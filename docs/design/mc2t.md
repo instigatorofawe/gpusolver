@@ -33,7 +33,7 @@ OMPEval's EquityCalculator is used only by the tool and the tests, as the brute-
 | `DeadClassTable` | 14,196 x 169 | f64 E2[i,j\|k] for i < j | 19,193,024 | `equity(i, j, k)` any i, j |
 
 * **Classes:** gpusolver's 13 x 13 grid (`hand_class_of`), which is the portfolio's infoset grid: AA = 0,
-  AKs = 1, AKo = 13, 32o = 168. Only class-level data was compared with the portfolio.
+  AKs = 1, AKo = 13, 32o = 167, 22 = 168. Only class-level data was compared with the portfolio.
 * **Deals are uniform:** every disjoint assignment of combos to the seats, then every board of the remaining
   cards (C(48,5) heads-up, C(46,5) three-way). That is OMPEval's enumeration and the portfolio's convention.
 * **Deal counts are per seating:** `deals(i, j)` = ordered deals with seat 0 in i and seat 1 in j; the full
@@ -98,9 +98,11 @@ Then share(a | b, c) = S12[a][b][c] / (12 n(a,b,c) C(46,5)), E2[i,j|k] = H2[i][j
 ### 3.3 Exact arithmetic
 
 All counts are integers. Per-thread totals are f64 (below 2^53: at most 12 x 1,728 x C(46,5) = 2.8e10), and
-the kernel's working sums are **f32 between flushes**: one board adds less than 2^20 to an entry
-(24 x 12 x (3 x 24^2 + 2 x 12^2)), so 16 boards stay below 2^24, where f32 holds every integer exactly; every
-16 boards the f32 slabs are added into f64 and cleared. The reduction over threads adds exact integers, so the
+the kernel's working sums are **f32 between flushes**: one unit of board weight adds at most 12 x (3 x 24^2 +
+2 x 12^2) = 24,192 to an entry, so a pending weight of 384 (16 boards of orbit size 24) stays at most
+9,289,728 < 2^24, where f32 holds every integer exactly. `add_board` flushes (adds the f32 slabs into f64 and
+clears them) before the pending weight would pass 384, and refuses weights that are not integers in [1, 384]
+(fix round, §11: the first version flushed every 16 calls, whatever their weights). The reduction over threads adds exact integers, so the
 order does not matter: the tables are independent of thread count and scheduling (the same hashes from 4
 threads on the Mac and 16 on the box). The first version used f64 throughout and produced the same hashes.
 
@@ -173,13 +175,23 @@ triples matched to the last integer.
 | `gs_equity_tests` `equity_colex_addressing` | the portfolio's first slots; dense, order-independent, inverse; generic k (k = 2, 4); orderings; triangles | < 0.1 s |
 | `equity_deal_counts` | sums 1,624,350 and 1,832,266,800; known counts (AA/AA 6, AKo/AKo 84, AKs x 3 = 24 as in the portfolio's test, AA AA KQo 72); symmetry; possible iff deals > 0; 40 seatings by brute force | 0.5 s |
 | `equity_threeway_kernel_vs_brute_force` | §4 last row | 0.3 s |
+| `equity_threeway_reduction_and_flush` | `accumulate_threeway` on 256 boards and 2 threads (flushes and a merge) equals one serial accumulator bit for bit and a weighted brute force on 12 class triples; bad weights refused; weights 384 + 384 + 7 on one board exact (§11) | 5.2 s |
 | `equity_hu_class_committed` | committed file's hash; deal counts; E(i,j) + E(j,i) = 1; AA vs KK 0.8195, AKo vs 22 0.4735; 4 pairs against OMPEval | 0.1 s |
 | `equity_golden_subset` | golden entries consistent with deal counts and summing to 1; 4 three-way, 2 E2 and 20 combo entries against OMPEval; the full tables when cached | 0.5 s (subset only) |
-| `equity_ensure_table_cache` | a verified file is used as is; a corrupted one is refused (`generate = false`) or regenerated with its sibling; readers refuse another kind; `GPUSOLVER_EQUITY_DIR` | 2.6 s (one heads-up sweep, 12 threads) |
-| `gs_equity_hu_regenerate` | the heads-up sweep reproduces the committed class table and the combo table's hash bit for bit | about 6-8 s |
+| `equity_ensure_table_cache` | a verified file is used as is; a corrupted one is refused (`generate = false`) or regenerated with its sibling, by two threads at once that generate once (§11); readers refuse another kind; `GPUSOLVER_EQUITY_DIR` | 5.6 s (one heads-up sweep, 4 threads) |
+| `gs_equity_hu_regenerate` | the heads-up sweep reproduces the committed class table and the combo table's hash bit for bit (4 threads) | about 6-8 s |
+| `gs_equity_portfolio_crosscheck` (opt-in) | `gs_equity_tables portfolio` with `GPUSOLVER_PORTFOLIO_DIR` naming a clone at e5e558b (skipped otherwise; warns on another commit): the committed heads-up table, and the three-way table when the full-table tests generated it | < 0.1 s heads-up only, 0.4 s with three-way (Mac) |
+| `gs_equity_full_generate`, `_check`, `_ompeval` (opt-in, label `equity_full`) | with `GPUSOLVER_EQUITY_FULL_TESTS=1` (skipped otherwise): all four tables generated into the build tree (self-checks, manifest hashes), `check` (deal counts, half-point sums, LoTE exact and in f64, ...), OMPEval brute force on 200 heads-up pairs, 208 three-way slots and 50 E2 entries | generation 320 s on the Mac (4 threads; about 3 min on the box at 16, §7), checks 0.5 s, OMPEval sample 3.3 s |
 | `gs_core_header_check_gs_equity` | gs_equity headers and sources include only gs_platform / gs_poker headers and their own | – |
 
-Full ctest: Mac (build `macos` preset, load about 3) 54 of 54 passed or skipped as on main (the two schema
+**Where the §6 V0 checks run** (fix round, §11): in every CI run, the golden subset against OMPEval (4
+three-way, 2 E2, 20 combo entries), the kernel and flush tests, the committed heads-up table and its
+regeneration. Opt-in CTest: the portfolio tolerances (`GPUSOLVER_PORTFOLIO_DIR`; heads-up from the committed
+table) and, with `GPUSOLVER_EQUITY_FULL_TESTS=1`, the full tables (generation, LoTE and the other `check`
+identities, an OMPEval sample, the three-way portfolio comparison). The large samples of §4 (all 14,365
+heads-up pairs, 20,308 slots, 2,104 E2 entries against OMPEval) were runs of the tool by hand.
+
+Full ctest (first round): Mac (build `macos` preset, load about 3) 54 of 54 passed or skipped as on main (the two schema
 validations skip without the validator), 149 s, at commit 7475602 (the later commits add the cache test, which
 passed alone, the private temporary file name and the per-class correction, with the equity tests rerun); box
 (CUDA build, load about 16 from other packages' benchmarks) 55 of 55 including `gpusolver_cuda_tests` (35 s),
@@ -196,7 +208,8 @@ One run per configuration (measure-once rule). Mac: M4 Pro, macOS 26, shared wit
 | HU class + combo (sweep) | Mac, 4 | 1.1-3.1 | 5.57 s | board loop 5.56 s; memory-bound (a 7 MB u32 matrix per thread, swept once per board) |
 | HU class + combo (sweep) | box, 16 | 0.44 | 8.38 s | first version (serial symmetrization); the final version was not re-timed alone on the box (another package's benchmarks held it); under ctest at load about 16 its regeneration test took 8.7 s |
 | 3-way + E2, first version (f64 working sums) | box, 16 | 1.43 | 371 s | 15.0 cores busy, 914 MB peak RSS; same hashes as the final |
-| 3-way + E2, final (f32 working sums, E2 rows i < j, per-class correction) | box, 16 | 8.5 (falling from another package's run that had just ended) | 182.6 s | board loop 180.5 s, 14.7 cores busy, 1.37 GB peak RSS; same hashes. An upper bound: another package's 16-thread benchmark started about 65 s before the end. Single-thread Mac extrapolation of the board loop: 1,711 s |
+| 3-way + E2, final (f32 working sums, E2 rows i < j, per-class correction) | box, 16 | 8.5 (falling from another package's run that had just ended) | 182.6 s | board loop 180.5 s, 14.7 cores busy, 1.37 GB peak RSS; same hashes. An upper bound: another package's 16-thread benchmark started about 65 s before the end |
+| 3-way + E2, final (review's run) | Mac, 4 | 2-6 | 311.5 s | board loop 311.1 s, 393 MB peak RSS, 1,265 CPU-s; same hashes (the first round's single-thread extrapolation from a `--board-limit` sample, 1,711 s, was about 35% high) |
 
 Other timings (indicative; the box had other packages' builds running, load about 14): OMPEval brute force of
 all 14,365 heads-up class pairs 12.6 s on the Mac (4 threads) and 8.6 s on the box (16); 20,008 three-way
@@ -226,8 +239,11 @@ README gives "40+ minutes" for its three-way generator (OMPEval per slot).
 1. **Cache location.** Large tables in `~/Library/Caches/gpusolver/equity` / `~/.cache/gpusolver/equity`
    (override `GPUSOLVER_EQUITY_DIR`) rather than `bench/data` as §6 planned. Keep?
 2. **Generation on first use.** `ensure_table` generates the three-way tables (minutes, all cores) when a
-   consumer asks for them and the cache is empty. Should MC5's reference tools do that silently, ask, or
-   require an explicit `gs_equity_tables generate`?
+   consumer asks for them and the cache is empty (since the fix round once per cache: concurrent callers
+   wait on a mutex and a lock file). Should MC5's reference tools do that silently, ask, or require an
+   explicit `gs_equity_tables generate`? The review recommends `generate = false` by default for the
+   three-way and E2 tables in library calls, with an explicit `gs_equity_tables generate`; the default was
+   left as it is until the user decides (a one-line change in `EnsureOptions`).
 3. **Commit the combo table?** It is 3.5 MB (under the 5 MB limit) and CI regenerates it in seconds
    (`gs_equity_hu_regenerate`), so it is not committed. Commit it if a consumer needs it without generating.
 4. **Re-run the portfolio's generators?** The comparison used the portfolio's committed generator output at
@@ -239,7 +255,8 @@ README gives "40+ minutes" for its three-way generator (OMPEval per slot).
 
 * **Files:** new `cmake/GsEquity.cmake` (included from `CMakeLists.txt` after `GsMccfr`), `include/gpusolver/
   equity/`, `src/equity/`, `tools/equity_tables/`, `tests/equity/`, `tests/data/equity/`; `tests/CMakeLists.txt`
-  appends `add_subdirectory(equity)` and the gs_equity header check at its end. No existing source changed.
+  appends `add_subdirectory(equity)` and the gs_equity header check at its end. No existing source changed,
+  apart from one comment in `include/gpusolver/hand_classes.hpp` (class 168 is "22", not "32o"; fix round).
 * **For MC5** (`pushfold_exact`, V1 / V5 compat): heads-up references read `tests/data/equity/hu_class.gseq`
   or `ensure_table(kHuClass)`; three-way terminals read `ensure_table(kThreeway)`, `ThreewayTable::share(a,
   b, c)` and the per-seating deals as weights (`deals(a, b, c)` = `deals[colex_index(a, b, c)]`); exact
@@ -249,3 +266,38 @@ README gives "40+ minutes" for its three-way generator (OMPEval per slot).
   generators are fixed at 2 and 3 seats (4-way class tables are not planned, §4.2: about 1e15 evaluations).
 * On merge, flip "on branch `mc/mc2t-equity-tables`, pending merge" to "done" in preflop_scope.md (status
   line, §4.2, the §8 MC2t row).
+
+## 11. Fix round (adversarial review of 6c7cd0a)
+
+The review found no blockers or majors, 3 minor findings and 4 nits; each was checked against the code first.
+
+| Finding | Done |
+|---|---|
+| Minor 1: the f32 exactness bound depends on the caller (`add_board` flushed every 16 calls whatever the weights); no test crosses a flush or the reduction | `add_board` flushes on accumulated weight (at most 384 pending, `kMaxPendingWeight`, with a `static_assert` of the 2^24 bound) and throws on weights that are not integers in [1, 384]; the board loop is `accumulate_threeway` (generate_threeway divides its sums); new test `equity_threeway_reduction_and_flush` (§6). A mutation that drops the pending f32 sums in `merge` fails it. |
+| Minor 2: §6 V0 table checks marked CI run only by hand | opt-in CTest `gs_equity_portfolio_crosscheck` (`GPUSOLVER_PORTFOLIO_DIR`, exits 77 = skipped otherwise; prints the clone's commit and warns if it is not e5e558b) and the box-oriented `gs_equity_full_*` tests (`GPUSOLVER_EQUITY_FULL_TESTS=1`, label `equity_full`); §6 says which check runs where |
+| Minor 3: `ensure_table` concurrency and the temporary name | generation serialized per table pair by a process-wide mutex and an advisory `flock` on `<dir>/.lock.hu` / `.lock.threeway`, with the hash re-checked under the lock (a second caller, thread or process, waits and returns the verified file); temporary names carry the pid and a per-process counter; the heads-up branch refuses self-check failures. The cache test now asks for both heads-up tables from two threads at once and expects one generation and no temporary file left. Generate-by-default stays an open question (§9 #2). |
+| Nit 1: "32o = 168" | 168 is 22, 32o is 167 (verified with `hand_class_name`, now a test): fixed in colex.hpp, tables.hpp, this doc and main's hand_classes.hpp |
+| Nit 2: the single-thread extrapolation | replaced by the review's measured Mac run (§7) |
+| Nit 3: colex "ported, not copied" | reworded: "the same algorithm as the portfolio lookups' Threeway ColexIndex / ColexTuple (the combinatorial number system)" |
+| Nit 4: write on failed self-checks; clang-format broke the header table; all-core pools under `ctest -j` | `generate` writes no table when its self-checks fail; the header table is in `// clang-format off`; `gs_equity_hu_regenerate` passes `--threads 4` and the cache test uses a 4-thread pool; the full-table generation test is `RUN_SERIAL` |
+
+Hashes: the flush schedule changed, the arithmetic did not (exact integers), so the tables must not change.
+Re-verification at f01462c (one run per configuration):
+
+* **Tables:** all four regenerated on the Mac (4 threads, load 3-6) with the new flush schedule: the same four
+  sha256 as the manifest (§5). Heads-up sweep 5.56 s; three-way + E2 314.1 s (board loop 313.7 s; the review
+  measured 311.1 s before the change, so no slowdown), 393 MB peak RSS, 1,274 CPU-s.
+* **Reference checks on those tables (Mac):** `check` passes (LoTE f64 max 1.110e-15); portfolio at e5e558b:
+  heads-up max 7.647e-6, three-way stored shares 7.658e-6 and remainder 1.528e-5, every deal count equal (as
+  in §4); OMPEval sample 200 heads-up pairs, 208 slots, 54 E2 entries, all exactly equal;
+  `equity_golden_subset` against the full tables passes. The three opt-in CTests (`gs_equity_full_check`,
+  `_ompeval`, `gs_equity_portfolio_crosscheck`) pass through CTest with these tables in the build tree.
+* **Full ctest, Mac** (`macos` preset, `ctest -j4`, load about 4, `GPUSOLVER_PORTFOLIO_DIR` set): 58 of 58
+  passed or skipped (the two schema validations without the validator, the three `equity_full` tests without
+  `GPUSOLVER_EQUITY_FULL_TESTS`), 86.5 s; `gs_equity_tests` 12.5 s.
+* **Full ctest, box** (CUDA build, `nice -n 19 ctest -j4`, built at nice 19 with -j8: another package's
+  16-thread benchmark series held the box, load 15-20): 59 of 59 passed or skipped as on the Mac (the
+  portfolio test skipped too), including `gpusolver_cuda_tests` (35.7 s), 135 s. The full-table tests were
+  not run on the box in this round: generating there would have taken the cores from that benchmark series,
+  and the Mac run above covers the same commands.
+
