@@ -673,7 +673,7 @@ class PreflopBackend final : public session::SolveBackend {
       m.push_back({"samples", double(engine_->iteration()) * double(n), it});
       const mccfr::TrainerStats st = engine_->stats();
       m.push_back({"pruned_pct",
-                   st.traverser_actions ? 100.0 * double(st.pruned_actions) / double(st.traverser_actions) : 0.0, it});
+                   st.prunable_actions ? 100.0 * double(st.pruned_actions) / double(st.prunable_actions) : 0.0, it});
     }
     if (cg_) {
       const pushfold::Evaluation e = pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get());

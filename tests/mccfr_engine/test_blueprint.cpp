@@ -406,7 +406,7 @@ TEST(mc10_training_and_pruning) {
   auto pruned = engine_for(b, true);
   pruned->run_rounds(6);
   const auto st = pruned->stats();
-  CHECK(st.pruned_actions > 0 && st.pruned_actions < st.traverser_actions);
+  CHECK(st.pruned_actions > 0 && st.pruned_actions < st.prunable_actions && st.prunable_actions < st.traverser_actions);
   auto again = engine_for(b, true);
   again->run_rounds(6);
   CHECK(again->store_hash() == pruned->store_hash());

@@ -11,7 +11,7 @@
 //                        [--pruning] [--prune-start-round r] [--prune-c c] [--deals n]
 //       Trains to each report point (rounds of T MCCFR iterations) and prints the elapsed time, MCCFR
 //       iterations per second (each iteration traverses once per seat), the average positive regret (mccfr.md
-//       §7: mbb/hand, preflop and per postflop street), the pruned share of traverser actions, the sampled
+//       §7: mbb/hand, preflop and per postflop street), the pruned share of prunable actions, the sampled
 //       root EVs (--deals, mbb/hand with standard errors) and the peak RSS. FP is "sha256:<hex>" (a gs.abs/1
 //       file in --abs-dir or the cache) or "synthetic:mod:F,T,R".
 #include <sys/resource.h>
@@ -239,7 +239,8 @@ int cmd_train(const Args& a) {
     for (double& x : part) x = x / W / seats * to_mbb;
     const double apr = part[0] + part[1] + part[2] + part[3];
     const auto st = e.stats();
-    const double pruned = st.traverser_actions ? 100.0 * double(st.pruned_actions) / double(st.traverser_actions) : 0;
+    // The engine's pruned_pct: of the actions at flop and turn decisions in traversals that prune.
+    const double pruned = st.prunable_actions ? 100.0 * double(st.pruned_actions) / double(st.prunable_actions) : 0;
     const auto prof = e.average_profile();
     const auto rv = nlhe::root_values(g, nlhe::Policy{prof, &e.postflop_policy()}, a.deals, a.seed + 7919, &e.pool());
     std::string evs;

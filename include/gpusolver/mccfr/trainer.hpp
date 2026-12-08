@@ -104,6 +104,7 @@ struct TrainerStats {
   uint64_t decision_visits = 0;  // decision nodes entered by traversals (infoset touches)
   uint64_t pass_visits = 0;      // nodes entered by average passes
   uint64_t traverser_actions = 0;  // actions at the traverser's own decision visits
+  uint64_t prunable_actions = 0;   // of those, at nodes with C_I < 0 in traversals that prune
   uint64_t pruned_actions = 0;     // of those, skipped by negative-regret pruning
 };
 
@@ -401,6 +402,7 @@ TrainerStats Trainer<G>::stats() const {
     s.decision_visits += w.stats.decision_visits;
     s.pass_visits += w.stats.pass_visits;
     s.traverser_actions += w.stats.traverser_actions;
+    s.prunable_actions += w.stats.prunable_actions;
     s.pruned_actions += w.stats.pruned_actions;
   }
   return s;
@@ -441,6 +443,7 @@ double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr
           rl[a] = detail::load_relaxed(r + a);
           any_pos = any_pos || rl[a] > 0;
         }
+        if (ps.prune) st.prunable_actions += k;
         uint32_t skipped = 0;  // bit a: action a pruned
         for (uint32_t a = 0; a < k; ++a) {
           const uint32_t child = tree_.children[n.first_child + a];
