@@ -986,29 +986,36 @@ detail below. Tab, splitters and panel visibility persist separately per layout.
 
 Edits live in the spot (`tree.edits`, keyed by template path), so they survive rebuilds, saves and paste.
 
-**Node Locking (v0.2, U11; Pio interface 2.0 [Pio S3])**
+**Node Locking and Compare Nodes (v0.2, U11 — built, [ui_u11.md](ui_u11.md))**
 
 ```
-+-- Node Locking: r:0:c:b18:c:8d  (OOP to act)  [Util v] [Select v] [View v] [Copy] [Paste] -------+
-| whole range [GGGGGGGGGG|RRRRRRR|DDDD]  Check 52%  Bet30 31%  Bet91 17%                             |
-| selection   [GGGGG|RRRRRRRRRRR|DD]     (34 combos selected)                                       |
-+--------------------------------------------------+------------------------------------------------+
-| 13x13 grid: selected = outline, locked = padlock  | Select by: grid | expression | category |        |
-| + hatch; preview of the adjusted strategy         |            locked / unlocked                    |
-|                                                   | Check  [====|------] 40%  [ ] don't touch       |
-|                                                   | Bet 30 [=======|---] 45%  [ ] don't touch       |
-|                                                   | Bet 91 [==|--------] 15%  [x] don't touch       |
-|                                                   | Mixing threshold [1.0]% pot (EV-aware moves)    |
-|                                                   | [Lock selected] [Unlock selected] [Revert sel.] |
-+--------------------------------------------------+------------------------------------------------+
-| [Lock all] [Unlock all]     Lock on: (o) this card  ( ) all runouts      [Compare...] [Save and Close]|
-+----------------------------------------------------------------------------------------------------+
++-- Node Locking: OOP (BB) · r:0:c:b18:c:8d  [Util v] [Select v] [View v] [Settings v] [Copy] [Paste] -+
+| [Adjusted][Original][Equity][EV][EV mistakes]   | Selection: [All][Unlocked][Locked]   34.2/287.3c   |
+| Highlight: [x] Selected [x] Locked [ ] Unlocked | [13x13 mini] [Filter expr] [Apply] [?]             |
+| [Whole-range ActionSummary + mix bar]           | [Select All][Clear][Invert][Browser][Categories v] |
++-------------------------------------------------+----------------------------------------------------+
+| 13x13 StrategyGrid                              | Strategy Sliders (Mix <= 1.0% pot)                 |
+|  - selected = outline                           |  Bet 68 [=======|---] [45.0%] [ ] Don't touch      |
+|  - locked = dashed amber border + padlock       |  Check  [====|------] [55.0%] [ ] Don't touch      |
+|  - heat legend in Equity / EV / EV mistakes     | [Selection preview bar]   EV cost: -0.14 chips     |
+|                                                 | Lock on: [This card][All runouts]                  |
+|                                                 | [Lock Selected] [Unlock Selected] [Revert]         |
+|                                                 | Combo Tiles (2x2 / 3x2 / 3x4, click to toggle)     |
++-------------------------------------------------+----------------------------------------------------+
+| [Lock All] [Unlock All]  Locked: 34.2c · Changed (unlocked): 4 combos   [Compare...] [Cancel] [Save] |
++------------------------------------------------------------------------------------------------------+
 ```
 
-Pio's workflow: changes apply at **Save and Close**, then Go re-solves. Raising an action's frequency moves
-the hands with the smallest EV loss first, within a mixing threshold [Pio S3]. Locking one specific card on
-an isomorphic tree offers a rebuild without isomorphism, with the memory delta (E10). **Compare** shows
-before / after grids with an EV-difference mode [GW S8].
+Changes apply at **Save and Close** through `Job::check_locks` and `Job::apply_locks`, then Go re-solves (with
+optional per-seat stop-on-gain via `Targets::target_seat` on the Tree tab). Moving sliders uses
+`adjust_lock_strategy` (smallest EV loss first within the mixing threshold). Modifying sliders without clicking
+**Lock Selected** writes `"lock": false` (E10b); locked combos write `"lock": true`. Locking an isomorphic
+runout opens the **Suit Isomorphism Conflict** sheet listing affected runouts and the memory delta, offering
+`Apply to Whole Class` (disabled for board-symmetry conflicts) or `Rebuild Without Isomorphism (+X MB)`.
+Opened `.isol` files open Node Locking in read-only mode. **Compare Nodes** (`Analysis ▸ Compare Nodes…`, or
+`Compare…` inside Node Locking) shows before / after `Strategy`, `EV`, `EV Diff`, and `Strategy Diff` views
+with synchronized hover and a per-combo delta table. Locked nodes carry padlocks in the Browser's line view,
+Node Info box, and StrategyGrid cells.
 
 **Library (v0.2)**: a window over the index: sidebar (All, Recent, Folders, Tags, Spots without solution),
 search (`board:K72 tag:srp explo<0.5`), generated names (`BB vs BTN SRP 100bb · K♠7♦2♣ · tree "S3"`
@@ -1058,7 +1065,7 @@ holds Settings… and Theme ▸ Light / Dark; the Window items sit in View ▸ W
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
 | Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
 | Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (brings up the tree-building tab, whose right column holds the log, L3; the Browser has no log since L2) |
-| Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (U7: shows the Browser's explorer tab); Node Locking… ⇧⌘L (v0.2); Compare Nodes… (v0.2); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
+| Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (U7: shows the Browser's explorer tab); Node Locking… ⇧⌘L (U11); Compare Nodes… (U11); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (v0.2); Job Queue ⌥⌘J (v0.3) |
 | Settings (Linux) | Settings… Ctrl+,; Theme ▸ Light / Dark |
 | Help | gpusolver Help; Keyboard Shortcuts ⌘/; What the Numbers Mean |
@@ -1074,7 +1081,7 @@ holds Settings… and Theme ▸ Light / Dark; the Window items sit in View ▸ W
   Range Explorer, lock… v0.2) and on line boxes (§2.5). The cell menu as built (S2, U4b): Copy Range of AJs
   (range text); Copy Range of AJs Taking `<filtered actions>` (only while a filter is set and the grid shows the
   actor); Copy Combos of AJs; Pin / Unpin; Add to / Remove from Selection; Clear Selection; Show AJs in Range
-  Explorer (U7: filters to the hand and shows the tab); Lock Strategy (hidden until U11 flips `Feature::kNodeLocking`). A right click inside the multi-selection applies to
+  Explorer (U7: filters to the hand and shows the tab); Lock Strategy… (U11: opens Node Locking with the targeted hands pre-selected). A right click inside the multi-selection applies to
   all of it.
 - **Drag and drop**: `.ispot`/`.isol` on the Dock icon open (S1: through the kAEOpenDocuments Apple Event).
   Drops into a window are not delivered by Slint's winit backend (accepted, R3.4), which also limits "range
@@ -1193,6 +1200,7 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Combo tiles draw the strategy as the tile's background | a strategy bar per tile; at the default window the offsuit tiles (108 × 56) leave the bar out so every action's line shows | Each line's swatch and frequency carry the mix; suited and pair tiles keep the bar |
 | Blockers data button per seat (3.8) | hidden until built (`Feature::kBlockersView`) | The view's semantics are not public (backlog B3); unbuilt features are hidden (2026-12-07 user decision) |
 | Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small) (unbuilt modes hidden until built); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels; 2026-12-07 user decision: hide unbuilt features |
+| Separate "Set strategy" and "Lock" tools; implicit rebuild on isomorphism conflict | Unified Node Locking window (`"lock": false` for unlocked edits, `"lock": true` for locked combos), explicit isomorphism conflict sheet with memory delta, data-driven `Stop on` selector (`Targets::target_seat`) (U11) | E10/E10b contract (`gui_contracts.md` §4.13), memory safety policy (§3.7), and multi-seat readiness |
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong
@@ -2232,14 +2240,14 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | U8 | `gui/u8-layout` | double grid = Pio 3.5 (two grids, one data selection per player, View ▸ Double Grid ⌥⌘G), small layout = Pio 3.12's two main tabs, persistent splitters, panel toggles | L2 | C6 | 0.6 |
 | U6 | `gui/u6-rangeeditor` | full range editor in L4's frame: select presets, range arithmetic, preflop orders and hand-orders tree, top-X % slider (From–To as an option), suit toggles + 2x2 tiles, Swap, clipboard importer (incl. GTO+ bracket weights) | L4 | C3 | 1.0 |
 | U9 | `gui/u9-treeeditor` | the line-editor window opened by Preview Tree (chip view of the tree with sizes and % pot, size sources from E8b, remove / add lines, the edit lists as `tree.edits`); the summary row on the tree tab comes from L3 | L3 / E8, E8b, E9 | C2+ | 0.75 |
-| U11 | `gui/u11-nodelock` (moved from v0.3 with E10, user 2026-12-07) | Pio 2.0-style Node Locking window mapped onto E10 / E10b (ui_layout_plan.md §3.6): presentation choice incl. EV mistakes, selection block, slider rows via `adjust_lock_strategy`, preview, Lock / Unlock / Revert, change without locking (`"lock": false`), Save and Close through `check_locks` and the rebuild offer, read-only mode for opened files, re-apply after a rebuild, locked-node marks in the Browser, the stop-on-gain control (`Targets::target_seat`), Compare Nodes (before / after) | L2, L3 / E10, E10b | C1+ | 1.75 |
+| U11 | `ui/u11` (**done 2026-12-08**, `ui_u11.md`; moved from v0.3 with E10, user 2026-12-07) | Node Locking window mapped onto E10 / E10b (ui_layout_plan.md §3.6): presentation choice incl. EV mistakes, selection block, slider rows via `adjust_lock_strategy`, preview, Lock / Unlock / Revert, change without locking (`"lock": false`), Save and Close through `check_locks` and the rebuild offer, read-only mode for opened files, re-apply after a rebuild, locked-node marks in the Browser, the stop-on-gain control (`Targets::target_seat`), Compare Nodes (before / after) | L2, L3 / E10, E10b | C1+ | 1.75 |
 | U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, size grouping (All / Bucket / Simple) and Grid Image export (from U7, user decision Q1), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
 | U5 | `gui/u5-library` | Save Full; Library window over `Store`; favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
 
 **v0.2 total ≈ 17.4 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.8`), up from 13.5 by
 E8b and E10b (0.5), the layout packages (3.1; they absorb the UX-2b migration, so they add about one cycle over
-it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, and UIHIDE. **Remaining: U10,
-U8, U6, U9, U11, U15, U5** (ui_layout_plan.md §5). Engine
+it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, UIHIDE, and U11. **Remaining: U10,
+U8, U6, U9, U15, U5** (ui_layout_plan.md §5). Engine
 follow-ups outside the package sizes: wave A's `summary/categories` and `Store` indexing of `spot_key` v2 /
 textures, the unscheduled streaming state writer for Full-save peak memory, and the open issues of
 v02_wave_b.md §7, v02_e10_integration.md §6 and v02_e8b_e10b.md §8.2.
