@@ -18,7 +18,7 @@ settings, 5.6 precondition), §2.4 (sizes), §6 (V0, the §5.6 precondition); mc
 | Flop canonicalization (1,755) | `canonical_flops()` (representatives, orbit sizes summing to 22,100), `canonical_flop(flop)` (id and suit permutation) through the same indexer (`flop_indexer()`); exhaustively tested | `abstraction.hpp` |
 | Tool | `gsabs build / info / verify / golden / check-golden / lookup / cache-dir` | `tools/gsabs/main.cpp` |
 | Tests | `gs_abs_tests` (14 cases), `gs_core_header_check_gs_abs`, `gs_abs_golden_cached`, opt-in `gs_abs_full_build` + `gs_abs_full_golden` (§6.1) | `tests/abs/`, `tests/fixtures/abs/bringup.golden` |
-| Measurements | bring-up generation on the Mac, twice (§6.2); the full default generation is pending for the box (§6.4) | below |
+| Measurements | bring-up generation on the Mac, three times (§6.2) and once more in the fix round; the default preset (B = 1,000) once on the Mac (§11.2); on the box pending (§6.4) | below |
 
 ## 2. Features
 
