@@ -68,6 +68,12 @@ class RiverOffload {
   // Node locking (E10): the engine has just rewritten p's locked rows in the arena after p's training traversal
   // (CpuEngine::iterate), before the next submit(). A device with its own memory rewrites its copies here.
   virtual void locks_written(int p) {}
+  // Public chance sampling (MC15b): between iterations (every part completed), the engine writes river rows of
+  // the device's boards in the arena (the settling after a zero DCFR factor, CpuEngine::
+  // pcs_settle_zero_factors). A device with its own memory copies its shards back in host_write_begin and
+  // forward again in host_write_end.
+  virtual void host_write_begin() {}
+  virtual void host_write_end() {}
 };
 
 // Which river boards the offload device takes, and the numbering of its items. Items are
@@ -154,6 +160,21 @@ class CpuEngine {
     std::array<std::vector<uint32_t>, 3> zeros;
     std::vector<int32_t> scratch;         // draw buffer
     std::vector<std::pair<int32_t, int32_t>> spans;  // [drawn turn] -> range of plan.river_list
+    // With a river offload (the hybrid, MC15b; docs/design/mc15b.md): plan holds, per drawn turn, CPU tasks
+    // over its drawn CPU boards in partial slots 1.., and an offload task over its drawn device boards in
+    // slot 0 (off_plan's layout); reduce_items finalize the chance nodes (times turn_scale). The device
+    // trains the drawn device boards' items, listed here with their boards' catch-up factors.
+    struct OffItem {
+      uint32_t item;      // OffloadPlan item (river board, root)
+      DiscountFactors d;  // the board's DCFR factors this iteration, missed iterations folded in
+    };
+    std::vector<OffItem> off_items;  // drawn turns ascending, their drawn device boards ascending, roots
+    // [device part + 1]: off_items ranges over whole turns (trailing parts: empty).
+    std::vector<size_t> off_part_begin;
+    std::vector<int> off_part_of_turn;  // [turn board]: the part holding the drawn turn's device items, or -1
+    // Device boards: every river decision instance of a board is trained exactly when the board is drawn
+    // (both traversals of that iteration), so one stamp per board gives each of them pcs_factors()'s factors.
+    std::vector<uint32_t> board_stamp;  // [river board]: 1 + the last iteration that trained it (0 = never)
   };
   // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {
@@ -293,13 +314,20 @@ class CpuEngine {
   // Discount factors of the current iteration for training decision instance (n, b), with the discounts of
   // the iterations it missed folded in; marks the instance trained in this iteration.
   DiscountFactors pcs_factors(uint32_t n, int b);
+  // The same for a training stamp `st` (1 + the last iteration that trained it; updated to this iteration).
+  DiscountFactors pcs_catch_up(uint32_t& st);
   void pcs_extend_tables(uint32_t upto);
+  // Hybrid: the drawn boards' tasks (CPU boards in segments, device boards in one offload task per turn),
+  // reduce items, device items and parts (after pcs_draw drew the boards).
+  void pcs_offload_plan();
   // After an iteration whose alpha or beta factor is 0 (DCFR: iterations 0 and 1): applies the discounts owed
   // by every instance trained before and not in this iteration, so no later strategy is read from regrets a
   // zero factor should have cleared.
   void pcs_settle_zero_factors();
   // set_iterations(t): every trained instance counts as trained in iteration t - 1 (no catch-up owed).
   void pcs_rewind();
+  // advance_iterations(t): iterations [iteration, t) pass without a draw on this engine (settling as iterate).
+  void pcs_advance(uint32_t t);
 
   // ---- Traversal ----
   template <Mode M>

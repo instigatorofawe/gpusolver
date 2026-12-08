@@ -80,6 +80,9 @@ struct RiverTables {
   std::array<const RiverTerminalIndex*, 2> terminals{};  // [traverser], over the unique river boards
   std::vector<uint16_t> board_index;                     // river board -> unique river board (table board)
   std::vector<RiverItem> items;                          // OffloadPlan item order
+  // Public chance sampling (MC15b): the most active-list entries a traversal can have (every item); 0 without
+  // sampling. A device allocates its active-list buffers for this many entries at upload_tables.
+  size_t max_active = 0;
   // Launch shape.
   int lanes = 0, threads = 0, threadgroups = 0, parts = 0;
   uint32_t out_stride = 0;  // floats per output row
@@ -228,6 +231,18 @@ concept GpuDevice =
 // devices (Metal, HostDevice) need neither: the engine's fix-up writes the arena they work on, before the next
 // submit (Metal: CPU writes to a shared, hazard-untracked buffer made before a command buffer's commit are visible
 // to it; tests/test_solver_hybrid.mm, solver_hybrid_lock_rows_reach_the_next_command_buffer).
+
+// Active list (public chance sampling, MC15b; docs/design/mc15b.md), required when
+// HybridSolverOptions::sampling is on (HybridSolver<D> refuses sampling on a device without it):
+//   d.set_active_items(std::span<const ActiveItem> list)
+//                            the active list of the next training traversal (at most RiverTables::max_active
+//                            entries): the drawn boards' items, turn by turn, with their boards' DCFR
+//                            factors. Called before the traversal's first submit, when every part of the
+//                            previous traversal has completed. Training submits with RiverParams::active = 1
+//                            then run list entries [item_begin, item_end) (river_program.hpp); a resident
+//                            device uploads those entries and the reach rows of their turns with the part.
+//                            The output rows stay indexed by item. Parts may be empty (item_begin ==
+//                            item_end): they are submitted and complete like the others.
 
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]

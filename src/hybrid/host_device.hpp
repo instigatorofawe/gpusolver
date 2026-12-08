@@ -54,6 +54,10 @@ class BasicHostDevice {
   void allocate_shards(Arena& arena, const ShardMap& shards);
   void upload_tables(const RiverTables& tables);
   double submit(int part, int p, const RiverParams& prm, std::span<const ByteRange> reach);
+  // Public chance sampling (gpu_device.hpp, active list): copied; training submits with RiverParams::active
+  // run its entries (resident: the reach rows of their turns are copied at submit, the output rows back per
+  // item).
+  void set_active_items(std::span<const ActiveItem> list);
   void settle() {}
   bool poll(int part) const;
   const float* out_rows() const;

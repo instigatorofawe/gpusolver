@@ -42,7 +42,19 @@ struct RiverParams {
   float root_scale = 0;        // 1 / 44
   uint32_t mode = kRiverTrain;  // kRiverTrain / kRiverAverage / kRiverBestResponse (Metal's mirror: pad0; it
                                 // runs training only)
-  uint32_t pad1 = 0, pad2 = 0;
+  // Training with public chance sampling (MC15b, docs/design/mc15b.md): 1 = [item_begin, item_end) index the
+  // active list (ActiveItem, GpuDevice::set_active_items) instead of the items; entry i runs item
+  // active[i].item (its output row stays out[item * out_stride]) with that entry's alpha / beta / gamma in
+  // place of the ones above (keep = gamma != 0). 0 = the items themselves (full width; every evaluation).
+  uint32_t active = 0;
+  uint32_t pad2 = 0;
+};
+
+// One entry of the active list (sampled training traversals): an item and the DCFR factors of its board for
+// this iteration (the factors of the iterations the board was not drawn folded in; CpuEngine::pcs_catch_up).
+struct ActiveItem {  // the kernels' uint4 / float4 view: (item, alpha, beta, gamma)
+  uint32_t item = 0;
+  float alpha = 0, beta = 0, gamma = 0;
 };
 
 struct SubtreeProg {  // per river subtree root, per traverser
@@ -86,5 +98,6 @@ static_assert(sizeof(SubtreeProg) == 48);
 static_assert(sizeof(DecOp) == 56);
 static_assert(sizeof(TermGroup) == 64);
 static_assert(sizeof(RiverItem) == 16);
+static_assert(sizeof(ActiveItem) == 16);
 
 }  // namespace gs::hybrid
