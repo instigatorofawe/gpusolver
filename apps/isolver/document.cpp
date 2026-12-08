@@ -648,6 +648,11 @@ bool Document::shell_command(std::string_view id) {
                                                             : gs::app::CellFill::kFull;
     s.appearance.fill_by_weight = s.appearance.cell_fill != gs::app::CellFill::kFull;
     app_.set_settings(s);
+  } else if (id == "view.freq.combo" || id == "view.freq.real") {
+    // Like Cell Fill: View ▸ Frequencies is the Settings ▸ Data presentation choice (every window, remembered).
+    auto s = app_.settings();
+    s.data.frequency_mode = id == "view.freq.real" ? gs::app::FrequencyMode::kReal : gs::app::FrequencyMode::kCombo;
+    app_.set_settings(s);
   } else if (id == "view.fullscreen") {
     fullscreen_ = !fullscreen_;
     window_->window().set_fullscreen(fullscreen_);
