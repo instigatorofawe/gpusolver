@@ -16,6 +16,14 @@
 //    ranks of the eligible seats on the dealt board. A flop root (a heads-up pot that reaches the flop) is the
 //    `equity` leaf of spot_v2.md §7 (leaf_model {kind: equity}): the two live hands are shown down on the dealt
 //    board, i.e. each wins the pot with its equity (MC8 brings equity-realization leaves, MC10 the postflop).
+//  * Heads-up showdowns in expectation (variance reduction, exact): with GameSettings::hu_combo set, a
+//    terminal or flop root at which both seats of a two-seat game are live pays its expectation over every
+//    board, u_lose + equity x (u_win - u_lose) with the exact combo-against-combo equity (gs_equity's
+//    HuComboTable), instead of the outcome on the dealt board. This equals settle_pots averaged over the
+//    boards whenever a split pot divides evenly (u_tie = (u_win + u_lose) / 2: no odd chip), which the
+//    constructor checks per terminal; a terminal with an odd chip keeps the dealt board. With folded seats
+//    (three or more seats) the folded hands' cards would change the board distribution, so those keep the
+//    dealt board too. Measured: heads-up push/fold NashConv at 1e7 iterations about 7x lower (mc6.md §5).
 //  * TerminalModel::kIndependentClasses (validation only, 2-3 seats, rake-free): the chart convention of
 //    pushfold.hpp: a contested pot of two seats is split by their heads-up class equity, of three seats by the
 //    three-way class shares; the deal is still one deck (the portfolio's deal weights).
@@ -31,6 +39,7 @@
 
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
+#include "gpusolver/equity/tables.hpp"
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/mccfr/game.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
@@ -51,6 +60,8 @@ struct GameSettings {
   std::vector<std::array<float, kNumCombos>> weights;
   // TerminalModel::kIndependentClasses: the class tables (heads-up, and three-way for 3 seats). Not owned.
   const pushfold::ClassTables* tables = nullptr;
+  // Exact heads-up showdowns in expectation (above); null = the dealt board. Not owned.
+  const equity::HuComboTable* hu_combo = nullptr;
 };
 
 struct Deal {
@@ -73,6 +84,9 @@ struct Terminal {
   bool raked = false;      // rake applies here (a board is seen, or no_flop_no_drop is off) and is > 0
   double cap = 0;          // rake cap for this terminal
   std::array<double, kMaxSeats> paid{};  // committed + dead per seat (chips put in)
+  // Heads-up expectation (GameSettings::hu_combo): seat s nets lose[s] + equity_s x (win[s] - lose[s]).
+  bool expect = false;
+  std::array<double, 2> win{}, lose{};
 };
 
 class PreflopGame {

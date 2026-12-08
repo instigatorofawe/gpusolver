@@ -21,3 +21,7 @@ target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/
 target_link_libraries(gpusolver_mccfr
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_equity gs_poker gs_platform
   PRIVATE gs_mccfr gpusolver_options)
+
+# M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
+add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
+target_link_libraries(mc6_validate PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -83,6 +84,7 @@ const char* kMccfrOptionsSchema =
     R"J("checkpoint_file":{"type":"string","description":"autosave target while running (a Full gs.sol/2 save); empty = no autosave"},)J"
     R"J("value_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled node-value query"},)J"
     R"J("metric_deals":{"type":"integer","minimum":1,"default":16384,"description":"deals per sampled ev_seat estimate"},)J"
+    R"J("showdown":{"enum":["expected","dealt"],"default":"expected","description":"heads-up all-in showdowns and equity leaves: the exact expectation over boards (combo equity) or the dealt board"},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
 
 const char* kPushfoldOptionsSchema =
@@ -110,6 +112,7 @@ struct Options {
   std::string checkpoint_file;
   int64_t value_deals = 1 << 16, metric_deals = 1 << 14;
   std::string tables_dir;
+  bool expected_showdown = true;  // nlhe_game.hpp: heads-up showdowns in expectation
   std::string resume_file;
   pushfold::SolveOptions pf;
   json given = json::object();  // the options as given (provenance; a resume starts from them)
@@ -168,7 +171,7 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
   check_keys(j,
              {"mode", "seed", "batch", "traversals_per_iteration", "discount", "average", "pruning", "buckets",
               "abstraction", "precision", "terminal_model", "checkpoint_every_s", "checkpoint_file", "value_deals",
-              "metric_deals", "tables_dir"},
+              "metric_deals", "tables_dir", "showdown"},
              "");
   mccfr::TrainerOptions& t = o.trainer;
   t = nlhe::default_options(has_flop_roots);
@@ -231,6 +234,11 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
   if (j.contains("value_deals")) o.value_deals = get_int(j, "value_deals", 1, "");
   if (j.contains("metric_deals")) o.metric_deals = get_int(j, "metric_deals", 1, "");
   if (j.contains("tables_dir")) o.tables_dir = j["tables_dir"].get<std::string>();
+  if (j.contains("showdown")) {
+    const std::string v = j["showdown"].is_string() ? j["showdown"].get<std::string>() : "";
+    if (v != "expected" && v != "dealt") throw std::invalid_argument("engine options: showdown must be expected or dealt");
+    o.expected_showdown = v == "expected";
+  }
   t.validate();
   return o;
 }
@@ -323,6 +331,26 @@ std::shared_ptr<const pushfold::ClassTables> load_tables(int seats, TerminalMode
   return std::make_shared<pushfold::ClassTables>(pushfold::load_equity_tables(seats, model, eo));
 }
 
+// The exact heads-up combo equities (nlhe_game.hpp: heads-up showdowns in expectation). Null when they are not
+// at hand (logged); `generate` follows the heads-up rule (seconds, on first use).
+std::shared_ptr<const equity::HuComboTable> load_hu_combo(const std::string& dir, bool generate,
+                                                          const session::SolveBackend::LogFn& log) {
+  try {
+    if (!dir.empty())
+      return std::make_shared<equity::HuComboTable>(
+          equity::read_hu_combo(std::filesystem::path(dir) / equity::table_file_name(equity::TableKind::kHuCombo)));
+    equity::EnsureOptions eo;
+    eo.generate = generate;
+    eo.log = [&](const std::string& m) {
+      if (log) log("Equity tables: " + m);
+    };
+    return std::make_shared<equity::HuComboTable>(equity::read_hu_combo(equity::ensure_table(equity::TableKind::kHuCombo, eo)));
+  } catch (const std::exception& e) {
+    if (log) log(std::string("heads-up showdowns on the dealt board (no combo equity table): ") + e.what());
+    return nullptr;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The backend
 
@@ -381,6 +409,8 @@ class PreflopBackend final : public session::SolveBackend {
     // The exact evaluator: push/fold (no flop root), 2-3 seats, full ranges, no rake.
     const bool exact_game = !flop && t.seats() <= pushfold::kMaxExactSeats && spot_.full_ranges &&
                             !spot_.settings.rake.raked();
+    if (t.seats() == 2 && opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
+      hu_combo_ = load_hu_combo(opts_.tables_dir, true, log);
     if (kind_ == Kind::kPushfold) {
       if (!exact_game)
         throw std::invalid_argument(
@@ -731,6 +761,9 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     opts_.value_deals = 1 << 16;
+    if (spot_.tree->seats() == 2 && opts_.model == TerminalModel::kTrueGame && prov.is_object() &&
+        prov.value("showdown", "dealt") == "expected")
+      hu_combo_ = load_hu_combo("", false, {});
     pool_ = std::make_unique<ThreadPool>(ThreadPoolOptions{0, 0, ThreadQos::kUserInitiated});
     value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
     memory_ = uint64_t(loaded_profile_.size()) * 8;
@@ -746,6 +779,7 @@ class PreflopBackend final : public session::SolveBackend {
     nlhe::GameSettings g = spot_.settings;
     g.model = opts_.model;
     g.tables = tables_.get();
+    g.hu_combo = hu_combo_.get();
     return g;
   }
   uint64_t tables_bytes() const {
@@ -758,6 +792,7 @@ class PreflopBackend final : public session::SolveBackend {
     p["engine"] = engine_id();
     p["leaf_model"] = "equity";
     p["terminal_model"] = pushfold::terminal_model_name(opts_.model);
+    p["showdown"] = hu_combo_ ? "expected" : "dealt";
     p["threads"] = threads();
     if (tables_) p["tables"] = tables_->provenance;
     if (engine_) {
@@ -1022,6 +1057,7 @@ class PreflopBackend final : public session::SolveBackend {
   api::Performance perf_ = api::Performance::kBalanced;
   uint64_t memory_ = 0;
   std::shared_ptr<const pushfold::ClassTables> tables_;
+  std::shared_ptr<const equity::HuComboTable> hu_combo_;
   std::unique_ptr<nlhe::Engine> engine_;
   std::unique_ptr<ThreadPool> pool_;  // pushfold_exact and loaded solutions
   std::unique_ptr<pushfold::ClassGame> cg_;

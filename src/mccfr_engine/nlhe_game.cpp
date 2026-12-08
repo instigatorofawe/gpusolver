@@ -123,6 +123,25 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       const RakeRule& r = settings_.rake;
       t.raked = r.raked() && (t.input.saw_flop || !r.no_flop_no_drop) && t.pots.total > 0;
       t.cap = r.cap_for(n, t.input.players_saw_flop);
+      if (settings_.hu_combo && n == 2 && settings_.model == TerminalModel::kTrueGame && t.input.saw_flop &&
+          std::popcount(uint32_t(nd.live_mask)) == 2) {
+        // Seat 0 wins / seat 1 wins / a split, from forced ranks on a throwaway deal.
+        std::array<std::array<double, 2>, 3> u{};
+        for (int o = 0; o < 3; ++o) {
+          Deal fake{};
+          fake.ranked = 3;
+          fake.rank[0] = o == 1 ? 1 : 2;
+          fake.rank[1] = o == 0 ? 1 : 2;
+          for (int q = 0; q < 2; ++q) u[size_t(o)][size_t(q)] = seat_net(t, q, fake);
+        }
+        bool even = true;
+        for (int q = 0; q < 2; ++q) even = even && 2 * u[2][size_t(q)] == u[0][size_t(q)] + u[1][size_t(q)];
+        if (even) {
+          t.expect = true;
+          t.win = {u[0][0], u[1][1]};
+          t.lose = {u[1][0], u[0][1]};
+        }
+      }
       p.aux = uint32_t(terminals_.size());
       terminal_of_[size_t(id)] = int32_t(terminals_.size());
       terminals_.push_back(t);
@@ -270,6 +289,10 @@ double PreflopGame::utility(uint32_t node, int p, Deal& d) const {
   if (!((uint32_t(t.live) >> p) & 1)) return -t.paid[size_t(p)];  // folded: never eligible, pays no rake
   if (settings_.model == TerminalModel::kIndependentClasses && t.kind != rules::NodeKind::kFold)
     return seat_net_classes(t, p, d);
+  if (t.expect) {
+    const double eq = settings_.hu_combo->equity(combo_index(d.hole[size_t(p)]), combo_index(d.hole[size_t(1 - p)]));
+    return t.lose[size_t(p)] + eq * (t.win[size_t(p)] - t.lose[size_t(p)]);
+  }
   return seat_net(t, p, d);
 }
 

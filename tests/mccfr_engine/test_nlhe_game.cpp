@@ -194,3 +194,70 @@ TEST(nlhe_engine_hu_pushfold_converges_and_is_deterministic) {
   CHECK(compared > 300);
   CHECK(worst < 1.5);  // per-class sampling noise at 2^18 deals (800-2,400 deals per class, payoffs up to 10 bb)
 }
+
+// Heads-up showdowns in expectation (GameSettings::hu_combo): for one deal, every all-in terminal pays the
+// average of settle_pots over all C(48,5) boards (a combo table holding the exact equity of that pair), with
+// rake; a terminal whose split pot has an odd chip keeps the dealt board.
+TEST(nlhe_game_hu_expected_showdown) {
+  const gs::Hole a = gs::canonical_hole(gs::Hole{*gs::parse_card("Ah"), *gs::parse_card("Kh")});
+  const gs::Hole b = gs::canonical_hole(gs::Hole{*gs::parse_card("Qs"), *gs::parse_card("Qd")});
+  const int ca = gs::combo_index(a), cb = gs::combo_index(b);
+  // All boards: wins, ties, and the settle_pots averages per terminal.
+  for (int odd : {0, 1}) {
+    // odd: a big-blind ante of 25 chips makes every pot odd, so a split leaves an odd chip.
+    std::string s = R"({"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50,"ante":)";
+    s += odd ? R"({"mode":"bb","amount":25})" : R"({"mode":"none"})";
+    s += R"(},"seats":[{"id":"BB","stack":1000},{"id":"SB","stack":1000}],"start":{"street":"preflop"},)";
+    s += R"("tree":{"kind":"rules","preflop":[{"when":{"facing":"unopened"},"allow":["fold","call","raise","allin"],"raise":["2.5bb"]},)";
+    s += R"({"allow":["fold","call","allin"]}]}})";
+    const rules::PreflopTree tree = compile_json(s);
+    GameSettings gs;
+    gs.rake.rate = 0.05;
+    gs.rake.cap = 30;
+    gs.rake.no_flop_no_drop = true;
+    gs::equity::HuComboTable combo;
+    combo.half_points.assign(size_t(gs::kNumCombos) * (gs::kNumCombos - 1) / 2, 0);
+    std::vector<gs::Card> rest;
+    for (int c = 0; c < gs::kNumCards; ++c)
+      if (!((a.mask() | b.mask()) >> c & 1)) rest.push_back(gs::Card(c));
+    const PreflopGame plain(tree, gs);
+    std::vector<std::array<double, 2>> sum(plain.terminals().size(), {0, 0});
+    uint64_t boards = 0, half = 0;
+    Deal d{};
+    d.hole[0] = a;
+    d.hole[1] = b;
+    for (size_t i0 = 0; i0 < rest.size(); ++i0)
+      for (size_t i1 = i0 + 1; i1 < rest.size(); ++i1)
+        for (size_t i2 = i1 + 1; i2 < rest.size(); ++i2)
+          for (size_t i3 = i2 + 1; i3 < rest.size(); ++i3)
+            for (size_t i4 = i3 + 1; i4 < rest.size(); ++i4) {
+              d.board = {rest[i0], rest[i1], rest[i2], rest[i3], rest[i4]};
+              d.ranked = 0;
+              d.board_ready = false;
+              for (size_t t = 0; t < plain.terminals().size(); ++t) {
+                const uint32_t node = uint32_t(plain.terminals()[t].node);
+                for (int p = 0; p < 2; ++p) sum[t][size_t(p)] += plain.utility(node, p, d);
+              }
+              const gs::HandRank ra = d.rank[0], rb = d.rank[1];
+              if ((d.ranked & 3) == 3) half += ra > rb ? 2 : ra == rb ? 1 : 0;
+              ++boards;
+            }
+    CHECK_EQ(boards, uint64_t(1712304));
+    if (ca < cb) combo.half_points[gs::equity::combo_pair_index(ca, cb)] = uint32_t(half);
+    else combo.half_points[gs::equity::combo_pair_index(cb, ca)] = uint32_t(2 * boards - half);
+    gs.hu_combo = &combo;
+    const PreflopGame g(tree, gs);
+    int expected = 0;
+    for (size_t t = 0; t < g.terminals().size(); ++t) {
+      const Terminal& term = g.terminals()[t];
+      if (term.kind == rules::NodeKind::kFold) continue;
+      expected += term.expect;
+      if (!term.expect) continue;
+      for (int p = 0; p < 2; ++p) CHECK_NEAR(g.utility(uint32_t(term.node), p, d), sum[t][size_t(p)] / double(boards), 1e-9);
+    }
+    // Without the odd ante every showdown is in expectation; with it none is (each keeps the dealt board).
+    if (odd == 0) CHECK(expected > 0);
+    if (odd == 1) CHECK_EQ(expected, 0);
+    std::printf("  %s: %d showdowns in expectation\n", odd ? "bb ante 25" : "no ante", expected);
+  }
+}
