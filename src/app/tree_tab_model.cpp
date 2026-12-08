@@ -516,6 +516,10 @@ std::string TreeTabModel::choice(std::string_view id) const {
   if (id == "calc.backend") return ws_.is_on("solver.backend.cpu") ? "cpu" : "hybrid";
   if (id == "calc.perf")
     return ws_.is_on("solver.perf.background") ? "background" : ws_.is_on("solver.perf.max") ? "max" : "balanced";
+  if (id == "calc.stop_on") {
+    const gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+    return std::to_string(t.target_seat);
+  }
   return setup_ ? setup_->choice(id) : std::string();
 }
 
@@ -529,9 +533,52 @@ bool TreeTabModel::set_choice(std::string_view id, std::string_view value) {
     ++revision_;
     return ok;
   }
+  if (id == "calc.stop_on") {
+    int32_t seat = -1;
+    try {
+      seat = std::stoi(std::string(value));
+    } catch (...) {
+      return false;
+    }
+    const int n_seats = setup_ ? setup_->seat_count() : 2;
+    if (seat < -1 || seat >= n_seats) return false;
+    gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+    if (t.target_seat == seat && ws_.document().doc().targets.has_value()) return false;
+    t.target_seat = seat;
+    return commit_doc({}, "Change Stop Metric", [&](SpotDocument& x) { x.targets = t; });
+  }
   if (!setup_) return false;
   const auto next = setup_->set_choice(id, value);
   return next && commit({}, edit_label(id), *next);
+}
+
+std::vector<std::string> TreeTabModel::stop_on_options() const {
+  std::vector<std::string> opts = {"Exploitability (both)"};
+  if (setup_) {
+    for (int i = 0; i < setup_->seat_count(); ++i) opts.push_back(setup_->seat_label(i) + " gain");
+  } else {
+    opts.push_back("OOP gain");
+    opts.push_back("IP gain");
+  }
+  return opts;
+}
+
+int TreeTabModel::stop_on_index() const {
+  const gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+  const int n_seats = setup_ ? setup_->seat_count() : 2;
+  return t.target_seat >= 0 && t.target_seat < n_seats ? int(t.target_seat) + 1 : 0;
+}
+
+bool TreeTabModel::set_stop_on_index(int index) {
+  return set_choice("calc.stop_on", std::to_string(index - 1));
+}
+
+std::string TreeTabModel::stop_on_suffix() const {
+  const int idx = stop_on_index();
+  if (idx <= 0) return "% of the pot exploitability";
+  const auto opts = stop_on_options();
+  if (size_t(idx) < opts.size()) return "% of the pot " + opts[size_t(idx)];
+  return "% of the pot gain";
 }
 
 // ---------------------------------------------------------------------------------------------------------

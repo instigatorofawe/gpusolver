@@ -4,6 +4,7 @@
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/node_lock.hpp"
 #include "app/pk_cards.hpp"
 
 namespace gs::app {
@@ -134,6 +135,11 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
     b.path = h.path;
     b.pio_id = h.pio_id.empty() ? pio_node_id(h.path) : h.pio_id;
     b.current = i + 1 == line.size();
+    if (o.locks && !o.locks->empty()) {
+      const LineBoxLockState ls = line_box_lock_state(*o.locks, b.path);
+      b.locked = ls.locked_here;
+      b.subtree_locked = ls.subtree_locked;
+    }
     const std::string pot = o.format.amount(double(h.pot), double(h.pot));
     b.help = b.pio_id + "  ·  pot " + pot + "  ·  stacks " + stacks_text(h, o.seats, o.format);
     switch (h.kind) {

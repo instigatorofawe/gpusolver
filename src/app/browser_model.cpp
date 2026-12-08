@@ -473,7 +473,7 @@ NumberFormat BrowserModel::number_format() const {
   return f;
 }
 
-std::vector<LineBox> BrowserModel::line_boxes() const {
+std::vector<LineBox> BrowserModel::line_boxes(const LockDoc* locks) const {
   if (!snapshot_) return {};
   LineOptions o;
   o.format = number_format();
@@ -481,6 +481,7 @@ std::vector<LineBox> BrowserModel::line_boxes() const {
   o.band_order = appearance_.band_order;
   o.seats = snapshot_->node().seats;
   o.resolved_path = snapshot_->node().resolved_path;
+  o.locks = locks;
   return build_line(snapshot_->nav->line, o);
 }
 

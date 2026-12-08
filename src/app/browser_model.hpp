@@ -105,7 +105,7 @@ class BrowserModel {
   const gs::api::Status& error() const { return error_; }  // last failed navigation (kOk otherwise)
   uint64_t queries_sent() const { return sent_; }
   // Display data derived from the snapshot in the current units (empty / default before the first answer).
-  std::vector<LineBox> line_boxes() const;
+  std::vector<LineBox> line_boxes(const LockDoc* locks = nullptr) const;
   NodePanel node_panel(NodeIdForm form) const;
   std::string node_id(NodeIdForm form) const;  // of path() (the requested node), Pio or canonical
   std::vector<int64_t> root_stacks() const;    // chips behind at the root, per seat (from the line)

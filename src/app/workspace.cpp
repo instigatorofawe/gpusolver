@@ -831,6 +831,47 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   t.job = job_->poll();
   if (t.job.rebuilt) {
     attach_source(job_->solution(), document_.doc().last_path);
+    locks_doc_ = {};
+    reapply_offer_.reset();
+    if (!pending_reapply_locks_json_.empty()) {
+      const std::string doc_to_apply = std::move(pending_reapply_locks_json_);
+      pending_reapply_locks_json_.clear();
+      const gs::api::LockResult lr = apply_locks(doc_to_apply);
+      t.locks_changed = true;
+      if (lr.applied) {
+        status_ = "Rebuilt without isomorphism and applied " + std::to_string(lr.locks) + " lock(s)";
+      } else {
+        set_status(lr.status, "Re-apply locks");
+      }
+    } else if (!saved_locks_json_.empty()) {
+      const gs::api::LockResult chk = job_->check_locks(saved_locks_json_);
+      const auto parsed = parse_locks_json(saved_locks_json_);
+      if (parsed && !parsed->locks.empty()) {
+        ReapplyOffer offer;
+        offer.total_locks = int(parsed->locks.size());
+        for (const auto& e : chk.errors) {
+          if (e.lock >= 0 && size_t(e.lock) < parsed->locks.size()) {
+            offer.bad_indices.push_back(e.lock);
+            offer.vanished_paths.push_back(parsed->locks[size_t(e.lock)].path + ": " + e.status.message);
+          }
+        }
+        std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
+        offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
+                                offer.bad_indices.end());
+        offer.valid_locks = std::max(0, offer.total_locks - int(offer.bad_indices.size()));
+        offer.message = "The rebuild dropped " + std::to_string(offer.total_locks) + " lock(s).";
+        if (!offer.vanished_paths.empty()) {
+          offer.message += " " + std::to_string(offer.vanished_paths.size()) + " no longer fit:";
+          for (const auto& vp : offer.vanished_paths) offer.message += "\n  • " + vp;
+        }
+        if (offer.valid_locks > 0)
+          offer.message += "\nRe-apply " + std::to_string(offer.valid_locks) + " compatible lock(s)?";
+        else
+          offer.message += "\nNone of the previous locks match the new tree.";
+        reapply_offer_ = std::move(offer);
+        t.reapply_offer = true;
+      }
+    }
     // Notice when hybrid was requested and the engine fell back to cpu (no GPU / buffer limit / failure).
     if (requested_backend_ == "hybrid" && job_->progress().backend == "cpu") {
       std::string reason;
@@ -930,6 +971,8 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
         document_.reset(std::move(d));
         document_.set_ui_state(last, view);
         attach_source(loader_.solution(), last);
+        sync_locks_from_source();
+        t.locks_changed = true;
         set_tab(Tab::kBrowser);
         status_.clear();
         if (env_.on_file_used) env_.on_file_used(solution_file_);
@@ -962,6 +1005,137 @@ void Workspace::remember_ui_state() { document_.set_ui_state(browser_->path(), b
 
 std::string Workspace::favorite_title() const {
   return document_.display_name() + "  " + display_node_id(browser_->path(), NodeIdForm::kCanonical);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// U11: Node locking, rebuild re-apply, and Compare Nodes
+// ---------------------------------------------------------------------------------------------------------
+
+void Workspace::sync_locks_from_source() {
+  std::string raw;
+  if (!browse_mode_) {
+    raw = job_->get_locks();
+  } else if (const auto& src = browser_->source()) {
+    raw = src->locks_json();
+  }
+  locks_doc_ = parse_locks_json(raw).value_or(LockDoc{});
+  if (!browse_mode_ && !locks_doc_.empty()) saved_locks_json_ = raw;
+}
+
+std::string Workspace::locks_json() const {
+  if (!browse_mode_) return job_->get_locks();
+  if (const auto& src = browser_->source()) return src->locks_json();
+  return {};
+}
+
+bool Workspace::can_lock_nodes() const {
+  if (browse_mode_) return false;
+  const auto& src = browser_->source();
+  return src && src->capabilities().node_locking;
+}
+
+gs::api::LockResult Workspace::check_locks(const std::string& json_doc) {
+  return job_->check_locks(json_doc);
+}
+
+gs::api::LockResult Workspace::apply_locks(const std::string& json_doc, const gs::api::NodeView* before_snapshot) {
+  if (before_snapshot) {
+    compare_before_ = *before_snapshot;
+    compare_after_.reset();
+    capture_after_next_ = true;
+  }
+  const gs::api::LockResult r = job_->apply_locks(json_doc);
+  if (r.applied) {
+    sync_locks_from_source();
+    if (locks_doc_.empty()) saved_locks_json_.clear();
+    reapply_offer_.reset();
+    // v02_e10_integration.md §6 item 12: values_iteration does not move on a lock change, so re-query now.
+    browser_->refresh(false);
+    if (r.rows > 0 && r.unlocked_rows > 0)
+      status_ = "Applied " + std::to_string(r.rows) + " locked and " + std::to_string(r.unlocked_rows) +
+                " unlocked strategy rows";
+    else if (r.rows > 0)
+      status_ = "Locked " + std::to_string(r.locks) + " node(s) (" + std::to_string(r.rows) + " rows)";
+    else if (r.unlocked_rows > 0)
+      status_ = "Updated strategy without locking (" + std::to_string(r.unlocked_rows) + " rows)";
+    else
+      status_ = "Cleared node locks";
+  } else {
+    capture_after_next_ = false;
+    set_status(r.status, "Node Locking");
+  }
+  return r;
+}
+
+Status Workspace::clear_locks() {
+  const Status st = job_->clear_locks();
+  if (st.ok()) {
+    locks_doc_ = {};
+    saved_locks_json_.clear();
+    reapply_offer_.reset();
+    browser_->refresh(false);
+    status_ = "Cleared all node locks";
+  } else {
+    set_status(st, "Clear Locks");
+  }
+  return st;
+}
+
+Outcome Workspace::rebuild_without_isomorphism(const std::string& pending_locks_json) {
+  SpotDocument::Engine e = document_.doc().engine.value_or(SpotDocument::Engine{});
+  if (!document_.doc().engine) {
+    e.engine_id = job_engine_id();
+    e.threads = settings_.solver.threads;
+    e.perf = perf_;
+    e.options_json = settings_.engine_options().engine_json;
+  }
+  json o = json::parse(e.options_json.empty() ? "{}" : e.options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  o["isomorphism"] = false;
+  e.options_json = o.dump();
+  document_.update("Disable Isomorphism for Node Lock", [&](SpotDocument& d) { d.engine = e; });
+  pending_reapply_locks_json_ = pending_locks_json;
+  pending_ = Pending::kRebuild;
+  Outcome res = build(true, false);
+  if (res.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
+  return res;
+}
+
+gs::api::LockResult Workspace::accept_reapply_locks() {
+  gs::api::LockResult r;
+  if (!reapply_offer_) {
+    r.status = {Code::kInvalidArgument, "no pending locks to re-apply", ""};
+    return r;
+  }
+  const auto parsed = parse_locks_json(saved_locks_json_);
+  const auto bad = reapply_offer_->bad_indices;
+  reapply_offer_.reset();
+  if (!parsed) {
+    saved_locks_json_.clear();
+    return r;
+  }
+  const LockDoc cleaned = remove_lock_entries(*parsed, bad);
+  if (cleaned.empty()) {
+    saved_locks_json_.clear();
+    status_ = "No compatible locks remained to re-apply";
+    return r;
+  }
+  return apply_locks(format_locks_json(cleaned));
+}
+
+void Workspace::discard_reapply_locks() {
+  reapply_offer_.reset();
+  saved_locks_json_.clear();
+}
+
+void Workspace::capture_compare_after_if_matching(const gs::api::NodeView& v) {
+  if (!compare_before_) return;
+  if (v.header.path == compare_before_->header.path) {
+    if (capture_after_next_ || !compare_after_ || v.iteration >= compare_after_->iteration) {
+      compare_after_ = v;
+      capture_after_next_ = false;
+    }
+  }
 }
 
 }  // namespace gs::app

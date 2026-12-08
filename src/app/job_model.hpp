@@ -103,10 +103,16 @@ class JobModel {
   bool is_solving() const;                         // Running / Stopping (closing would lose it too)
   bool close_needs_confirmation() const { return has_unsaved_solve() || is_solving(); }
 
+  // ---- Node locking (U11 / E10 / E10b; gui_contracts.md §4.13).
+  gs::api::LockResult check_locks(const std::string& locks_json);
+  gs::api::LockResult apply_locks(const std::string& locks_json);
+  gs::api::Status clear_locks();
+  std::string get_locks();
+
   // ---- Stats block (gui.md §2.3 "Above the log, a stats block"), formatted.
   struct Stats {
     std::string iteration, elapsed, it_per_s, exploitability, exploitability_chips, measured_at, eta, memory,
-        backend, threads, profile, stop_reason, values_at;
+        backend, threads, profile, stop_reason, values_at, gains;
   };
   Stats stats() const;
   // The primary metric's trace for the sparkline (x = seconds, y = value).

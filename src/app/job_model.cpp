@@ -211,6 +211,15 @@ std::string JobModel::status_line() const {
   }
   std::string s = "it " + std::to_string(p.iteration);
   if (const auto pct = metric("exploitability_pct")) s += " | " + NumberFormat::fixed(*pct, 2) + "% pot";
+  const auto g0 = metric("gain_pct_seat0");
+  const auto g1 = metric("gain_pct_seat1");
+  if (g0 || g1) {
+    s += " (";
+    if (g0) s += "OOP " + NumberFormat::fixed(*g0, 2) + "%";
+    if (g0 && g1) s += " / ";
+    if (g1) s += "IP " + NumberFormat::fixed(*g1, 2) + "%";
+    s += ")";
+  }
   s += " | " + NumberFormat::seconds(p.elapsed_s);
   if (p.state == JobState::kRunning && !p.phase.empty()) s += " | " + p.phase;
   if (p.state == JobState::kStopping) s += " | stopping";
@@ -297,7 +306,63 @@ JobModel::Stats JobModel::stats() const {
   st.profile = kProfiles[size_t(p.perf) < 3 ? size_t(p.perf) : 1];
   st.stop_reason = p.stop_reason;
   if (p.values_iteration > 0) st.values_at = "values @ it " + std::to_string(p.values_iteration);
+  const auto g0 = metric("gain_pct_seat0");
+  const auto g1 = metric("gain_pct_seat1");
+  if (g0 || g1) {
+    if (g0) st.gains += "OOP " + NumberFormat::fixed(*g0, 2) + "% pot";
+    if (g0 && g1) st.gains += "  ·  ";
+    if (g1) st.gains += "IP " + NumberFormat::fixed(*g1, 2) + "% pot";
+  }
   return st;
+}
+
+gs::api::LockResult JobModel::check_locks(const std::string& locks_json) {
+  gs::api::LockResult r;
+  if (!job_) {
+    r.status = {Code::kInvalidArgument, "build the tree first", ""};
+    return r;
+  }
+  return job_->check_locks(locks_json);
+}
+
+gs::api::LockResult JobModel::apply_locks(const std::string& locks_json) {
+  gs::api::LockResult r;
+  if (!job_) {
+    r.status = {Code::kInvalidArgument, "build the tree first", ""};
+    return r;
+  }
+  if (saving()) {
+    r.status = {Code::kBusy, "a solution save is running", ""};
+    return r;
+  }
+  r = job_->apply_locks(locks_json);
+  if (r.applied) {
+    saved_ = false;
+    ++solve_generation_;
+    poll();
+  } else if (!r.status.ok()) {
+    last_error_ = r.status;
+  }
+  return r;
+}
+
+Status JobModel::clear_locks() {
+  if (!job_) return {Code::kInvalidArgument, "build the tree first", ""};
+  if (saving()) return {Code::kBusy, "a solution save is running", ""};
+  Status st = job_->clear_locks();
+  if (st.ok()) {
+    saved_ = false;
+    ++solve_generation_;
+    poll();
+  } else {
+    last_error_ = st;
+  }
+  return st;
+}
+
+std::string JobModel::get_locks() {
+  if (!job_) return {};
+  return job_->get_locks();
 }
 
 std::vector<std::pair<float, float>> JobModel::trace() const {

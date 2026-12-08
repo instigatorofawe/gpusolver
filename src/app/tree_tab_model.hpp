@@ -96,9 +96,14 @@ class TreeTabModel {
   // The toggle that owns `field` ("" when none).
   static std::string_view toggle_of(std::string_view field);
   // ---- Choices: opt.force_flop, tree.syntax, calc.backend (hybrid | cpu), calc.perf (balanced |
-  // background | max).
+  // background | max), calc.stop_on ("-1" = exploitability, "0" / "1" / ... = seat gain, U11).
   std::string choice(std::string_view id) const;
   bool set_choice(std::string_view id, std::string_view value);
+  // U11: stop-on metric choices derived from the spot's seat list (index 0 = Exploitability, i+1 = seat i gain).
+  std::vector<std::string> stop_on_options() const;
+  int stop_on_index() const;
+  bool set_stop_on_index(int index);
+  std::string stop_on_suffix() const;  // "% of the pot exploitability" or "% of the pot OOP (BB) gain"
 
   // ---- Actions (each one undo step).
   bool swap_ranges();

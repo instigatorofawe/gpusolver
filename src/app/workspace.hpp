@@ -25,6 +25,7 @@
 #include "app/browser_model.hpp"
 #include "app/job_model.hpp"
 #include "app/library.hpp"
+#include "app/node_lock.hpp"
 #include "app/settings.hpp"
 #include "app/solution_loader.hpp"
 #include "app/spot_document.hpp"
@@ -183,8 +184,37 @@ class Workspace {
     std::optional<Prompt> prompt;  // a question to show now (kOpenLarge; the next close question)
     bool close = false;            // a Close continued after its save: the window may close now
     std::optional<Outcome> next;   // the outcome of a pending action that continued here
+    bool locks_changed = false;    // U11: locks were restored or auto-reapplied after a rebuild
+    bool reapply_offer = false;    // U11: a rebuild dropped previous locks; reapply_offer() is ready
   };
   Tick tick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+  // ---- Node locking & Compare Nodes (U11 / E10 / E10b; ui_layout_plan.md §3.6).
+  const LockDoc& locks_doc() const { return locks_doc_; }
+  std::string locks_json() const;
+  bool can_lock_nodes() const;  // live job with Capabilities::node_locking
+  gs::api::LockResult check_locks(const std::string& json);
+  gs::api::LockResult apply_locks(const std::string& json, const gs::api::NodeView* before_snapshot = nullptr);
+  gs::api::Status clear_locks();
+  // Turns isomorphism off in document options, remembers `pending_locks_json`, and triggers a rebuild.
+  Outcome rebuild_without_isomorphism(const std::string& pending_locks_json);
+
+  struct ReapplyOffer {
+    int total_locks = 0;
+    int valid_locks = 0;
+    std::vector<std::string> vanished_paths;
+    std::vector<int32_t> bad_indices;
+    std::string message;
+  };
+  const std::optional<ReapplyOffer>& reapply_offer() const { return reapply_offer_; }
+  gs::api::LockResult accept_reapply_locks();
+  void discard_reapply_locks();
+
+  bool has_compare() const { return compare_before_.has_value(); }
+  const std::optional<gs::api::NodeView>& compare_before() const { return compare_before_; }
+  const std::optional<gs::api::NodeView>& compare_after() const { return compare_after_; }
+  void set_compare_after(const gs::api::NodeView& v) { compare_after_ = v; }
+  void capture_compare_after_if_matching(const gs::api::NodeView& v);
 
   // ---- Status line (gui.md §2.2): errors from commands and saves; cleared by the next success.
   const std::string& status_message() const { return status_; }
@@ -238,6 +268,15 @@ class Workspace {
   std::string requested_backend_;                // backend requested by the last Build (for cpu-fallback notice)
   std::string cached_est_key_;
   std::optional<gs::api::Estimate> cached_est_;
+  // U11: active locks, rebuild re-apply, and Compare Nodes snapshots.
+  LockDoc locks_doc_;
+  std::string saved_locks_json_;
+  std::string pending_reapply_locks_json_;
+  std::optional<ReapplyOffer> reapply_offer_;
+  std::optional<gs::api::NodeView> compare_before_;
+  std::optional<gs::api::NodeView> compare_after_;
+  bool capture_after_next_ = false;
+  void sync_locks_from_source();
 };
 
 }  // namespace gs::app
