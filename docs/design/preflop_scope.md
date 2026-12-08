@@ -4,8 +4,7 @@ Status: **scoping document, 2026-12-06; MC0 contracts written 2026-12-07** (docs
 docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's decisions of 2026-12-07 are in
 §9.1, and §5.3, §7.3, §7.4 and §8 were updated for them; MC1, the core split, is done: mc1.md; MC2, the poker
 core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
-mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8; MC7, the GUI
-preflop browser on the stub engine, is done: mc7.md, whose §8 lists its contract notes for MC6). It merges
+mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8). It merges
 five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
 architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
