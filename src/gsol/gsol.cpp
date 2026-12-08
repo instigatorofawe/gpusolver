@@ -598,6 +598,8 @@ struct OutSection {
   const std::string& bytes() const { return ext ? *ext : own; }
 };
 
+std::string with_section_table(json::Value h, const std::vector<OutSection>& secs);
+
 std::string assemble_header(const StandardInput& in, const std::vector<OutSection>& secs, const std::string& tree_fp,
                             size_t tree_nodes, const std::string& boards_fp) {
   json::Value h = json::Value::object();
@@ -623,6 +625,10 @@ std::string assemble_header(const StandardInput& in, const std::vector<OutSectio
   json::Value prov = json::parse(in.provenance_json.empty() ? "{}" : in.provenance_json);
   if (!prov.is_object()) throw std::invalid_argument("gs.sol: provenance must be a JSON object");
   h.set("provenance", prov);
+  return with_section_table(std::move(h), secs);
+}
+
+std::string with_section_table(json::Value h, const std::vector<OutSection>& secs) {
   json::Value table = json::Value::array();
   uint64_t off = 0;
   for (const OutSection& s : secs) {
@@ -718,13 +724,30 @@ std::string parent_dir(const std::string& file) {
 }
 }  // namespace
 
+namespace {
+// Writes `header` and `secs` to `<file>.tmp-<tag>`, syncs, renames over `file` (gsol_format.md §6). `make`
+// builds them (inside the try, so its exceptions become a status).
+api::SaveResult write_atomic(const std::string& file, const std::string& tag,
+                             const std::function<void(std::string&, std::vector<OutSection>&)>& make);
+}  // namespace
+
 api::SaveResult save_standard(const std::string& file, const StandardInput& in) {
-  api::SaveResult r;
-  const std::string tmp = file + ".tmp-" + in.solution_id;
-  try {
+  return write_atomic(file, in.solution_id, [&](std::string& header, std::vector<OutSection>& secs) {
     std::string tree_fp, boards_fp;
-    const auto secs = build_sections(in, tree_fp, boards_fp);
-    const std::string header = assemble_header(in, secs, tree_fp, in.solver->tree().size(), boards_fp);
+    secs = build_sections(in, tree_fp, boards_fp);
+    header = assemble_header(in, secs, tree_fp, in.solver->tree().size(), boards_fp);
+  });
+}
+
+namespace {
+api::SaveResult write_atomic(const std::string& file, const std::string& tag,
+                             const std::function<void(std::string&, std::vector<OutSection>&)>& make) {
+  api::SaveResult r;
+  const std::string tmp = file + ".tmp-" + tag;
+  try {
+    std::string header;
+    std::vector<OutSection> secs;
+    make(header, secs);
     {
       std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
       if (!o) {
@@ -754,7 +777,7 @@ api::SaveResult save_standard(const std::string& file, const StandardInput& in) 
       return r;
     }
     sync_path(parent_dir(file), O_RDONLY | O_DIRECTORY);  // best effort: some file systems refuse directory syncs
-    r.solution_id = in.solution_id;
+    r.solution_id = tag;
     r.file = file;
   } catch (const std::bad_alloc&) {
     std::remove(tmp.c_str());
@@ -770,6 +793,25 @@ api::SaveResult save_standard(const std::string& file, const StandardInput& in) 
     r.status = {api::Code::kInternal, e.what(), ""};
   }
   return r;
+}
+}  // namespace
+
+// ---- Generic container (MC6)
+std::string container_bytes(json::Value header, const std::vector<ContainerSection>& sections) {
+  std::vector<OutSection> secs;
+  for (const ContainerSection& c : sections) secs.push_back({c.name, c.codec, c.street, {}, &c.bytes, c.required});
+  const std::string h = with_section_table(std::move(header), secs);
+  std::ostringstream o;
+  write_all(o, h, secs);
+  return o.str();
+}
+
+api::SaveResult save_container(const std::string& file, const std::string& solution_id, const json::Value& header,
+                               const std::vector<ContainerSection>& sections) {
+  return write_atomic(file, solution_id, [&](std::string& h, std::vector<OutSection>& secs) {
+    for (const ContainerSection& c : sections) secs.push_back({c.name, c.codec, c.street, {}, &c.bytes, c.required});
+    h = with_section_table(header, secs);
+  });
 }
 
 std::string make_provenance(const api::Progress& p, const std::string& backend, const std::string& options_json,
@@ -835,6 +877,25 @@ void read_at(std::ifstream& f, uint64_t off, char* dst, uint64_t n, const std::s
 }  // namespace
 
 FileInfo read_info(const std::string& path) {
+  FileInfo fi = read_container(path, [](const std::string&) { return true; });
+  // gs.sol/2 holds every engine's solutions (§8); this reader opens heads-up postflop ones.
+  try {
+    if (const std::string game = fi.header["game"].as_string("game"); game != kGameHuPostflop)
+      throw FormatError("gs.sol: a \"" + game + "\" solution is not a heads-up postflop one" +
+                        (game == "nlhe_preflop" ? std::string(" (the nlhe_mccfr engine opens it)")
+                                                : std::string(": it needs an engine this version does not have")));
+    if (fi.header["seats"].as_int("seats") != 2) throw FormatError("gs.sol: a hu_postflop solution has 2 seats");
+  } catch (const std::invalid_argument& e) {
+    throw FormatError(std::string("gs.sol: bad header: ") + e.what());
+  }
+  for (const SectionRef& s : fi.sections)
+    if (s.required && !known_required(s.name)) throw FormatError("gs.sol: unknown required section " + s.name);
+  for (const char* r : {"tree", "hands", "summary/root"})
+    if (!fi.find(r)) throw FormatError(std::string("gs.sol: missing required section ") + r);
+  return fi;
+}
+
+FileInfo read_container(const std::string& path, const std::function<bool(const std::string&)>& known_required) {
   FileInfo fi;
   fi.path = path;
   std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -864,10 +925,6 @@ FileInfo read_info(const std::string& path) {
   try {
     if (!fi.header.is_object() || fi.header["schema"].as_string("schema") != kSchema)
       throw FormatError("gs.sol: header schema is not gs.sol/2");
-    // gs.sol/2 holds every engine's solutions (§8); this reader opens heads-up postflop ones.
-    if (const std::string game = fi.header["game"].as_string("game"); game != kGameHuPostflop)
-      throw FormatError("gs.sol: a \"" + game + "\" solution needs an engine this version does not have");
-    if (fi.header["seats"].as_int("seats") != 2) throw FormatError("gs.sol: a hu_postflop solution has 2 seats");
     for (const json::Value& e : fi.header["sections"].as_array("sections")) {
       SectionRef s;
       s.name = e["name"].as_string("sections[].name");
@@ -890,8 +947,6 @@ FileInfo read_info(const std::string& path) {
   } catch (const std::invalid_argument& e) {
     throw FormatError(std::string("gs.sol: bad header: ") + e.what());
   }
-  for (const char* r : {"tree", "hands", "summary/root"})
-    if (!fi.find(r)) throw FormatError(std::string("gs.sol: missing required section ") + r);
   return fi;
 }
 

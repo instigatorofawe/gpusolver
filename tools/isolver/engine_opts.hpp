@@ -16,6 +16,12 @@ struct SolveSettings {
   gs::api::Performance perf = gs::api::Performance::kBalanced;
   gs::api::Targets targets;  // target 0.3 % pot, no iteration or time limit
   gs::api::SaveMode save_mode = gs::api::SaveMode::kStandard;
+  // MC6: the engine-specific options. `doc_options`: the .ispot's engine.options object (JSON text, "" = none);
+  // `engine_json`: --engine-json, whose members replace the document's. For hu_postflop, backend and
+  // isomorphism above come first and these members are merged on top.
+  std::string doc_options, engine_json;
+  bool engine_given = false;  // --engine or the document's engine.engine_id
+  bool target_given = false;  // --target or the document's targets.target_metric
 };
 
 // A gs.spotdoc/2 (.ispot) carries engine options and targets: they become the defaults that flags override.
@@ -31,6 +37,10 @@ gs::api::SaveMode parse_save_mode(const std::string& command, const std::string&
 const char* save_mode_name(gs::api::SaveMode m);
 const char* perf_name(gs::api::Performance p);
 
+// Throws Failure for --engine-json text that is not a JSON object.
 gs::api::EngineOptions engine_options(const SolveSettings& s);
+// The engine a spot is solved with when neither --engine nor the document names one: nlhe_mccfr for a
+// preflop-rooted spot (the normalized spot's start.street "preflop"), else hu_postflop.
+std::string default_engine_for(const std::string& normalized_spot_json);
 
 }  // namespace isolver

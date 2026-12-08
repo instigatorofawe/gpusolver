@@ -1,0 +1,27 @@
+# MC6: the nlhe_mccfr engine behind gs::api (docs/design/mc6.md, mccfr.md, preflop_scope.md §7.2).
+#
+# Targets:
+#   gpusolver_mccfr  src/mccfr_engine: the NLHE preflop game over MC3's compiled tree (true card removal, exact
+#                    pots and rake), MC4's trainer behind a non-template interface, the sampled value
+#                    estimators, gs.sol/2 `nlhe_preflop` solutions (writer, reader, resume), and the backends of
+#                    the engines nlhe_mccfr and pushfold_exact (session::SolveBackend), with their registry entries.
+#                    Links gs_mccfr, whose -ffp-contract=off then applies to these sources only (the facade and
+#                    the heads-up engine link this library but do not compile with that flag: it is not PUBLIC
+#                    here). Never compiles heads-up engine sources.
+#
+# Included from cmake/GpusolverAPI.cmake (needs gpusolver_session and gpusolver_gsol).
+add_library(gpusolver_mccfr STATIC
+  src/mccfr_engine/nlhe_game.cpp
+  src/mccfr_engine/nlhe_engine.cpp
+  src/mccfr_engine/preflop_solution.cpp
+  src/mccfr_engine/preflop_backend.cpp
+  src/api/stub/mccfr_stub_game.cpp)  # McTree: the node form of the compiled tree (stub and engines)
+target_include_directories(gpusolver_mccfr PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MIT
+target_link_libraries(gpusolver_mccfr
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_equity gs_poker gs_platform
+  PRIVATE gs_mccfr gpusolver_options)
+
+# M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
+add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
+target_link_libraries(mc6_validate PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)

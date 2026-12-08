@@ -3,6 +3,7 @@
 #include "spot/spot.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -13,6 +14,7 @@
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
+#include "gpusolver/range.hpp"
 #include "spot/json.hpp"
 #include "spot/spot_key.hpp"
 
@@ -1153,6 +1155,216 @@ CheckResult check(const std::string& text) {
   res.normalized_json = canonical(n);
   res.spot_key = spot_key_of(hs, res.normalized_json).spot_key;
   res.hu = std::move(hs);
+  return res;
+}
+
+// A rule's `when` in one form (spot_v2.md §7), from the parsed predicate, so equivalent spellings key alike:
+// `facing` always a list in the order unopened, limp, raise, allin; `position` in table order (SB, BB, UTG,
+// ..., BTN) and `seat` sorted, both without repeats; unset predicates absent.
+static json canonical_when(const mccfr::rules::When& w) {
+  json o = json::object();
+  auto set_int = [&](const char* k, int v) {
+    if (v >= 0) o[k] = v;
+  };
+  set_int("level", w.level);
+  set_int("level_gte", w.level_gte);
+  set_int("level_lte", w.level_lte);
+  set_int("in_pot_after_gte", w.in_pot_after_gte);
+  set_int("in_pot_after_lte", w.in_pot_after_lte);
+  set_int("limpers_gte", w.limpers_gte);
+  set_int("callers_gte", w.callers_gte);
+  if (w.eff_bb_lte >= 0) o["eff_bb_lte"] = w.eff_bb_lte;
+  if (w.eff_bb_gte >= 0) o["eff_bb_gte"] = w.eff_bb_gte;
+  if (w.ip_vs_aggressor >= 0) o["ip_vs_aggressor"] = w.ip_vs_aggressor == 1;
+  if (w.facing != 0) {
+    json f = json::array();
+    for (int k = 0; k < 4; ++k)
+      if ((w.facing >> k) & 1) f.push_back(mccfr::rules::facing_name(mccfr::rules::Facing(k)));
+    o["facing"] = f;
+  }
+  if (!w.position.empty()) {
+    const std::vector<std::string> order = mccfr::rules::position_names(mccfr::rules::kMaxSeats);
+    std::vector<std::string> p = w.position;
+    auto rank = [&](const std::string& x) {
+      return std::find(order.begin(), order.end(), x) - order.begin();
+    };
+    std::sort(p.begin(), p.end(), [&](const std::string& a, const std::string& b) {
+      return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+    });
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    o["position"] = p;
+  }
+  if (!w.seat.empty()) {
+    std::vector<std::string> p = w.seat;
+    std::sort(p.begin(), p.end());
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    o["seat"] = p;
+  }
+  return o;
+}
+
+CheckResult check_preflop(const std::string& text) {
+  CheckResult res;
+  Ctx c{res.diagnostics, ""};
+  json root;
+  try {
+    root = json::parse(text);
+  } catch (const json::exception& e) {
+    c.err("", std::string("not JSON: ") + e.what());
+    return res;
+  }
+  if (!root.is_object()) {
+    c.err("", "not a JSON object");
+    return res;
+  }
+  const json* sp = &root;
+  std::string base;
+  if (const json* sch = member(root, "schema"); sch && sch->is_string() && (*sch == "gs.spotdoc/1" || *sch == "gs.spot/1")) {
+    res.legacy = true;
+    c.err("/schema", kLegacySpotMessage);
+    return res;
+  } else if (sch && sch->is_string() && *sch == "gs.spotdoc/2") {
+    sp = member(root, "spot");
+    base = "/spot";
+    if (!sp || !sp->is_object()) {
+      c.err("/spot", "a gs.spotdoc/2 needs a \"spot\" object");
+      return res;
+    }
+    if (const json* s1 = member(*sp, "schema"); s1 && s1->is_string() && *s1 == "gs.spot/1") {
+      res.legacy = true;
+      c.err("/spot/schema", kLegacySpotMessage);
+      return res;
+    }
+  }
+  res.preflop_rooted = true;
+  const mccfr::rules::CompileResult cr = mccfr::rules::compile_json(text);
+  for (const mccfr::rules::Diagnostic& d : cr.diagnostics) {
+    res.diagnostics.push_back({d.severity, d.pointer, d.message, 0});
+    if (d.severity >= 2) ++c.errors;
+  }
+  if (!cr.ok) {
+    const json* tr = member(*sp, "tree");
+    const json* kd = tr && tr->is_object() ? member(*tr, "kind") : nullptr;
+    if (!(kd && kd->is_string() && *kd == "rules"))  // a postflop tree on a preflop start: name the street too
+      c.err(base + "/start/street", "a preflop-rooted spot needs tree.kind \"rules\" and an MCCFR engine "
+                                    "(nlhe_mccfr, pushfold_exact); the HU postflop engine starts on the flop, turn "
+                                    "or river");
+    if (!res.first_error()) c.err(base + "/tree", "the preflop tree could not be compiled");
+    return res;
+  }
+  const json& s = *sp;
+  const mccfr::rules::RulesSpot& r = cr.tree.spot();
+  // ---- normalized form (spot_v2.md §7)
+  json n;
+  n["schema"] = "gs.spot/2";
+  n["game"] = {{"variant", "nlhe"}, {"bb", r.bb}, {"sb", r.sb}, {"chip_unit", r.chip_unit}};
+  n["game"]["ante"] = {{"mode", r.ante_mode == mccfr::rules::AnteMode::kEach ? "each"
+                                : r.ante_mode == mccfr::rules::AnteMode::kBb ? "bb" : "none"}};
+  if (r.ante_mode != mccfr::rules::AnteMode::kNone) n["game"]["ante"]["amount"] = r.ante;
+  json rake = {{"pct", 0}, {"no_flop_no_drop", true}};
+  if (const json* g = member(s, "game"); g && g->is_object())
+    if (const json* rk = member(*g, "rake"); rk && rk->is_object()) {
+      if (const json* x = member(*rk, "pct"); x && x->is_number()) {
+        if (x->get<double>() < 0 || x->get<double>() > 100) c.err(base + "/game/rake/pct", "must be from 0 to 100");
+        rake["pct"] = *x;
+      }
+      if (const json* x = member(*rk, "cap"); x && x->is_number()) {
+        if (x->get<double>() < 0) c.err(base + "/game/rake/cap", "must not be negative");
+        rake["cap"] = *x;
+      }
+      if (const json* x = member(*rk, "no_flop_no_drop"); x && x->is_boolean()) rake["no_flop_no_drop"] = *x;
+      if (const json* x = member(*rk, "cap_tiers"); x && !x->is_null()) rake["cap_tiers"] = *x;
+    }
+  n["game"]["rake"] = rake;
+  n["seats"] = json::array();
+  const json* seats = member(s, "seats");
+  std::vector<std::array<float, kNumCombos>> weights(size_t(r.seats()), Range::full().weights());
+  bool ranges_ok = true;
+  for (int i = 0; i < r.seats(); ++i) {
+    json e = {{"id", r.ids[size_t(i)]}, {"stack", r.stacks[size_t(i)]}};
+    const json* sj = seats && seats->is_array() && size_t(i) < seats->size() ? &(*seats)[size_t(i)] : nullptr;
+    if (const json* rg = sj ? member(*sj, "range") : nullptr; rg && !rg->is_null()) {
+      if (!rg->is_string()) {
+        c.err(base + "/seats/" + std::to_string(i) + "/range", "a range is a string");
+        ranges_ok = false;
+      } else {
+        try {
+          const Range parsed = Range::parse(rg->get<std::string>());
+          if (parsed.empty()) c.err(base + "/seats/" + std::to_string(i) + "/range", "the range is empty");
+          ranges_ok = ranges_ok && !parsed.empty();
+          weights[size_t(i)] = parsed.weights();
+          const std::string t = parsed.to_string();
+          if (t != Range::full().to_string()) e["range"] = t;
+        } catch (const RangeParseError& ex) {
+          c.err(base + "/seats/" + std::to_string(i) + "/range", ex.what());
+          ranges_ok = false;
+        }
+      }
+    }
+    n["seats"].push_back(std::move(e));
+  }
+  // Every seat is dealt from one deck (true card removal): the ranges must have a deal without a shared card.
+  if (ranges_ok) {
+    const Dealable dealable = ranges_dealable(weights);
+    if (dealable == Dealable::kNo)
+      c.err(base + "/seats",
+            "the seats' ranges cannot be dealt together: every choice of one hand per seat shares "
+            "a card");
+    else if (dealable == Dealable::kUnknown)
+      c.warn(base + "/seats",
+             "could not confirm that the seats' ranges can be dealt together (narrow, overlapping "
+             "ranges); the engine checks again when it builds");
+  }
+  n["start"] = {{"street", "preflop"}};
+  json t;
+  t["kind"] = "rules";
+  t["max_postflop_players"] = r.max_postflop_players;
+  t["open_limps"] = r.open_limps;
+  const json* tj = member(s, "tree");
+  json pre = json::array();
+  static const char* kAllow[] = {"fold", "check", "call", "raise", "allin"};
+  if (const json* pj = tj ? member(*tj, "preflop") : nullptr; pj && pj->is_array()) {
+    for (size_t i = 0; i < pj->size() && i < r.preflop.size(); ++i) {
+      const json& src = (*pj)[i];
+      json e = json::object();
+      if (const json* w = member(src, "when"); w && w->is_object() && !w->empty()) {
+        const json cw = canonical_when(r.preflop[i].when);
+        if (!cw.empty()) e["when"] = cw;
+      }
+      json allow = json::array();
+      for (int b = 0; b < 5; ++b)
+        if (r.preflop[i].allow & (1u << b)) allow.push_back(kAllow[b]);
+      e["allow"] = allow;
+      if (!r.preflop[i].raise.empty()) {
+        json rs = json::array();
+        for (const auto& x : r.preflop[i].raise) rs.push_back(mccfr::rules::raise_size_text(x));
+        e["raise"] = rs;
+      }
+      pre.push_back(std::move(e));
+    }
+  }
+  t["preflop"] = pre;
+  json post = json::array();
+  if (const json* pj = tj ? member(*tj, "postflop") : nullptr; pj && pj->is_array())
+    for (const json& x : *pj) {
+      json e = x;
+      if (e.is_object()) e.erase("note");
+      post.push_back(std::move(e));
+    }
+  t["postflop"] = post;
+  if (const json* lm = tj ? member(*tj, "leaf_model") : nullptr; lm && !lm->is_null()) {
+    const json* k = lm->is_object() ? member(*lm, "kind") : nullptr;
+    if (!(k && k->is_string() && *k == "equity"))
+      c.err(base + "/tree/leaf_model", "the engines support leaf_model {\"kind\": \"equity\"} only (EQR leaves come "
+                                       "with MC8)");
+    t["leaf_model"] = *lm;
+  } else {
+    t["leaf_model"] = {{"kind", "equity"}};
+  }
+  n["tree"] = t;
+  if (res.first_error()) return res;
+  res.normalized_json = canonical(n);
+  res.spot_key = "3:" + sha256_hex(res.normalized_json).substr(0, 32);
   return res;
 }
 

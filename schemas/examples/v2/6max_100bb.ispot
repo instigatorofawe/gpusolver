@@ -157,7 +157,7 @@
       "traversals_per_iteration": 16384,
       "discount": {
         "kind": "linear",
-        "epoch_iterations": 1000000
+        "epoch_iterations": 1048576
       },
       "terminal_model": "true_game",
       "checkpoint_every_s": 1800

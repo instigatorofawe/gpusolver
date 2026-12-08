@@ -111,6 +111,18 @@ class SolveBackend {
   // ---- Save hook (E7a). Stopped / Finished only; on the worker; blocking.
   virtual api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) = 0;
 
+  // ---- Autosave (MC6; mccfr.md §8). checkpoint_file() non-empty: JobCore calls checkpoint() between batches
+  // while Running, every checkpoint_every_s() seconds of solving, and once when the run ends. A checkpoint is
+  // a resumable (Full) save, written atomically. Default: none.
+  virtual std::string checkpoint_file() const { return {}; }
+  virtual double checkpoint_every_s() const { return 0; }
+  virtual api::SaveResult checkpoint(const std::string& file) {
+    (void)file;
+    api::SaveResult r;
+    r.status = {api::Code::kUnsupported, "this engine has no checkpoints", ""};
+    return r;
+  }
+
   // ---- Node locking (E10; gui_contracts.md §4.13). A gs.locks/1 document: check only (apply = false) or
   // replace the locks (apply = true; not while iterating: JobCore runs it between batches in a state without
   // a run). Default: kUnsupported. locks_json(): the document in effect ("" = none).

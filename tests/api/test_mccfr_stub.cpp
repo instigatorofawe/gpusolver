@@ -215,7 +215,7 @@ TEST(api_mccfr_stub_profile_errors) {
 
 // The facade over the stub: an N-seat preflop engine (C1 addendum, mccfr.md §7).
 TEST(api_mccfr_stub_facade) {
-  CHECK_EQ(engines().size(), size_t(1));  // the stub is not listed (MC6 lists nlhe_mccfr)
+  for (const EngineInfo& e : engines()) CHECK(e.id != "nlhe_mccfr_stub");  // the stub is not listed (nlhe_mccfr is)
   Status st;
   JobRef job(job_create("nlhe_mccfr_stub", st));
   CHECK(job && st.ok());

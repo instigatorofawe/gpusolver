@@ -29,6 +29,8 @@ Status read_sol_header(const std::string& file, SolHeader& out);
 // Header-only files of the W0 stub ("stub": true or no sections) open on the stub backend (E9's outlines
 // compose through it); every other gs.sol/2 file is the HU engine's (E7a).
 bool is_stub_file(const SolHeader& h);
+// MC6: game "nlhe_preflop" (nlhe_mccfr, pushfold_exact): opened by src/mccfr_engine, outlines composed.
+bool is_preflop_file(const SolHeader& h);
 // Backend serving a loaded solution (W0: the stub over the stored spot).
 // browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only = false);

@@ -114,6 +114,15 @@ inline constexpr int64_t kMaxTemplateNodes = 1'000'000;
 // including a counting pass of the tree builder (builder limits such as kMaxActions and the
 // kMaxTemplateNodes budget are reported at /tree). Does not build the ActionTree.
 CheckResult check(const std::string& json_text);
+// MC6: a preflop-rooted spot (start.street "preflop", tree.kind "rules"), for the MCCFR engines. The rule
+// layer's diagnostics (MC3's parser and compiler: spot_v2.md §8), range problems at /seats/<i>/range; without
+// an error the normalized spot (spot_v2.md §7: every default explicit, `note`s dropped, raise sizes and `allow`
+// in canonical form, ranges in the engine's compact form, a full range absent) and its version-3 key, the
+// normalized spot hashed as is (no suit canonicalization: a preflop spot has no board). This answers mc0b.md's
+// open question 1: check_spot computes it (it routes on the spot) through this one normalizer, which the
+// library index and the gs.sol/2 writer of the MCCFR engines use too. Never throws for bad input.
+// `legacy` and `preflop_rooted` are set as by check(); `hu` stays empty.
+CheckResult check_preflop(const std::string& json_text);
 // check() that throws SpotError on the first error (for Build).
 struct SpotError : std::invalid_argument {
   std::string pointer;
