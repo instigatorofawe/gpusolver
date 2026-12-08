@@ -145,7 +145,7 @@ export component SaveSolutionSheet inherits Rectangle {
 
 export component OpenSolutionPanel inherits Rectangle {
     background: Surface.base;
-    TouchArea {}
+    TouchArea { clicked => { BrowserNav.panel-clicked(); } }
     VerticalLayout {
         alignment: center;
         HorizontalLayout {

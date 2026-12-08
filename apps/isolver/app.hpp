@@ -16,6 +16,7 @@
 
 #include "app.h"
 #include "app/app_model.hpp"
+#include "app/deep_link.hpp"
 #include "app/library.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
@@ -80,7 +81,8 @@ class App {
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
   Document* open_url(std::string_view url);           // U5: isolver://open or isolver://solve
   Document* open_favorite(size_t index);              // U5: Favorites ▸ <item>
-  Document* continue_solution_path(const std::filesystem::path& file);  // U5: Library Continue…
+  Document* continue_solution_path(const std::filesystem::path& file,
+                                   std::string known_spot_json = {});   // U5: Library Continue…
   Document* open_spot_document(gs::app::SpotDocument doc);              // U5: Library Re-solve…
   void add_node_favorite(Document& from);             // U5: ⌘D
   void add_spot_favorite(Document& from);             // U5: Favorites ▸ Add Current Spot
@@ -171,6 +173,7 @@ class App {
   void fill_favorites_window();
   Document* apply_route_result(const std::string& label, gs::app::Workspace* ws, bool created,
                                const gs::api::Status& st);
+  Document* route_link_nonblocking(const std::string& label, const gs::app::DeepLink& link);
   void quit_next(std::vector<int> serials);
   Document* add_document(gs::app::Workspace* ws);
   Document* find_document(const gs::app::Workspace* ws) const;

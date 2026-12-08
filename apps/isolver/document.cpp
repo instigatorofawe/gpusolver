@@ -19,6 +19,7 @@
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
+#include "platform.hpp"
 #include "tree_tab.hpp"  // S2 U3
 
 namespace isolver {
@@ -130,6 +131,10 @@ void Document::drop_hover() {
 
 Document::~Document() {
   *alive_ = false;
+  if (focus_token_ != 0) {
+    unregister_window_activated(focus_token_);
+    focus_token_ = 0;
+  }
   poll_timer_.stop();
   measure_timer_.stop();
   offscreen_timer_.stop();
@@ -287,6 +292,11 @@ void Document::show(const std::optional<gs::app::WindowFrame>& frame) {
     });
   }
   if (frame && frame->maximized) win.set_maximized(true);
+  std::weak_ptr<bool> focus_alive = alive_;
+  focus_token_ = register_window_activated(win, [this, focus_alive] {
+    if (!focus_alive.expired() && ws_ && !closing_) app_.note_activated(*this);
+  });
+  was_window_active_ = window_is_active(win) == 1;
   apply_view();
   poll_timer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(100), [this] { tick(); });
   if (autostart_) command("tree.build");
@@ -443,9 +453,13 @@ void Document::command(std::string_view id) {
     }
     return;
   }
-  if (id == "tree.build" || id == "solver.reset") went_ = false;
-  if (id == "solver.go") went_ = true;
+  if (id == "tree.build" || id == "solver.reset") {
+    went_ = false;
+    pending_go_after_stop_ = false;
+  }
+  if (id == "solver.stop") pending_go_after_stop_ = false;
   if (!shell_command(id)) {
+    if (id == "solver.go") went_ = true;
     const Outcome o = ws_->perform(id);
     if (o.kind == Outcome::Kind::kUnhandled) set_status(std::string(id) + ": not available");
     handle(o);
@@ -570,9 +584,18 @@ bool Document::shell_command(std::string_view id) {
       std::weak_ptr<bool> alive = alive_;
       app_.confirm(c, [this, alive, other](DialogChoice ch) {
         if (alive.expired() || !ws_ || closing_ || ch != DialogChoice::kAccept) return;
-        if (app_.model().registry().running_other_than(ws_) == other) other->job().stop();
-        handle(ws_->perform("solver.go"));
-        refresh_job_view();
+        if (app_.model().registry().running_other_than(ws_) == other) {
+          other->job().stop();
+          pending_go_after_stop_ = true;
+          set_status("Waiting for “" + other->document().display_name() + "” to stop...");
+          return;
+        }
+        // Other solve already stopped while the dialog was open: start immediately.
+        if (!app_.model().registry().running_other_than(ws_)) {
+          went_ = true;
+          handle(ws_->perform("solver.go"));
+          refresh_job_view();
+        }
       });
       return true;
     }
@@ -754,6 +777,11 @@ void Document::settle_close() {
 void Document::close_confirmed() {
   if (closing_) return;
   closing_ = true;
+  pending_go_after_stop_ = false;
+  if (focus_token_ != 0) {
+    unregister_window_activated(focus_token_);
+    focus_token_ = 0;
+  }
   emit("closed");
   poll_timer_.stop();
   measure_timer_.stop();
@@ -784,6 +812,31 @@ void Document::close_now() {
 
 void Document::tick() {
   if (!ws_ || closing_) return;
+  // B3: lazily attach native activation observer if the native window wasn't ready during show(), and
+  // poll rising edge of window_is_active() as a fallback.
+  if (focus_token_ == 0) {
+    std::weak_ptr<bool> focus_alive = alive_;
+    focus_token_ = register_window_activated(window_->window(), [this, focus_alive] {
+      if (!focus_alive.expired() && ws_ && !closing_) app_.note_activated(*this);
+    });
+  }
+  const int active_now = window_is_active(window_->window());
+  if (active_now >= 0) {
+    const bool active = active_now == 1;
+    if (active && !was_window_active_) app_.note_activated(*this);
+    was_window_active_ = active;
+  }
+  if (!ws_ || closing_) return;
+  // m3: start deferred Go only after the other window has fully left Running/Stopping.
+  if (pending_go_after_stop_ && !app_.model().registry().running_other_than(ws_)) {
+    pending_go_after_stop_ = false;
+    if (ws_->can("solver.go")) {
+      went_ = true;
+      handle(ws_->perform("solver.go"));
+      refresh_job_view();
+    }
+  }
+  if (!ws_ || closing_) return;
   const auto now = Clock::now();
   in_live_tick_ = true;
   const auto t = ws_->tick(now);
@@ -798,7 +851,13 @@ void Document::tick() {
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
     window_->set_has_source(true);
     views_.apply_state();
+    apply_spot_summary();
+    update_title();
+    if (tree_) tree_->refresh();
     app_.enforce_registry_budget(this);
+  }
+  if (t.park_changed) {
+    refresh_parked_view();
   }
   if (t.loader_changed) {
     if (files_) files_->apply_browse();  // S2 U4a
@@ -814,6 +873,10 @@ void Document::tick() {
     }
     if (phase == gs::app::SolutionLoader::Phase::kOpen) app_.enforce_registry_budget(this);
     applied_ = nullptr;
+  }
+  if (t.loader_saved && files_) {
+    // M3: overwriting an opened Full .isol as Standard drops resumability; refresh BrowseBanner immediately.
+    files_->apply_browse();
   }
   if (t.next) {
     handle(*t.next);
@@ -956,6 +1019,13 @@ void Document::refresh_job_view(bool update_menus) {
     w.set_connection_text(ss("Parked (focus to reload)"));
     w.set_readout_text(ss("Parked to save memory"));
     w.set_busy(false);
+    if (update_menus) refresh_menus();
+    return;
+  }
+  if (ws.parking()) {
+    w.set_connection_text(ss("Parking to save memory…"));
+    w.set_readout_text(ss("Parking…"));
+    w.set_busy(true);
     if (update_menus) refresh_menus();
     return;
   }

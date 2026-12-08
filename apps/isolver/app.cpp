@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <thread>
 
 #include "about_info.hpp"
 #include "adapters.hpp"
@@ -13,6 +14,7 @@
 #include "app/paths.hpp"
 #include "app/solution_sheet.hpp"
 #include "document.hpp"
+#include "gpusolver/api/threads.hpp"
 #include "library_controller.hpp"
 #include "menus.hpp"
 #include "platform.hpp"
@@ -333,7 +335,7 @@ Document* App::find_document(const gs::app::Workspace* ws) const {
 void App::note_activated(Document& d) {
   front_serial_ = d.serial();
   if (!d.workspace()) return;
-  const bool was_parked = d.workspace()->parked();
+  const bool was_parked = d.workspace()->parked() || d.workspace()->parking();
   std::vector<gs::app::Workspace*> parked;
   model_.registry().activate(d.workspace(), &parked);
   if (was_parked) d.refresh_parked_view();
@@ -398,7 +400,7 @@ Document* App::open_path(const fs::path& p) {
   if (gs::app::Workspace* w = model_.find(abs))
     if (Document* d = find_document(w)) {
       d->window()->show();  // bring it forward
-      front_serial_ = d->serial();
+      note_activated(*d);
       model_.open(abs);  // Open Recent: used again
       return d;
     }
@@ -456,23 +458,59 @@ Document* App::apply_route_result(const std::string& label, gs::app::Workspace* 
   return d;
 }
 
-Document* App::open_url(std::string_view url) {
+Document* App::route_link_nonblocking(const std::string& label, const gs::app::DeepLink& link) {
   gs::app::DeepLinkRouter router(model_, library_ ? library_->store() : nullptr);
-  const auto r = router.route_url(url);
-  return apply_route_result("Link", r.workspace, r.opened_new_window, r.status);
+  const auto r = router.route_link(link, /*allow_rescan=*/false);
+  if (!r.needs_rescan) return apply_route_result(label, r.workspace, r.opened_new_window, r.status);
+  if (auto* f = frontmost()) f->set_status("Searching library for solution...");
+  std::weak_ptr<bool> alive = alive_;
+  const fs::path root = model_.library_root();
+  gs::app::StoreRef store = library_ ? library_->store_ref() : gs::app::StoreRef{};
+  std::thread([this, alive, label, link, root, store = std::move(store)]() mutable {
+    gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
+    auto resolved = gs::app::DeepLinkRouter::resolve_solution_file_off_thread(link.solution_id, link.file_hint, root,
+                                                                              std::move(store));
+    slint::invoke_from_event_loop([this, alive, label, link, resolved = std::move(resolved)]() mutable {
+      if (alive.expired() || quitting_) return;
+      if (!resolved) {
+        apply_route_result(
+            label, nullptr, false,
+            {gs::api::Code::kNotFound, "solution not found in library (" + link.solution_id + ")", link.solution_id});
+        return;
+      }
+      const bool existed = model_.find(*resolved) != nullptr;
+      gs::api::Status st;
+      gs::app::Workspace* ws = model_.open_at(*resolved, link.path, link.view, &st);
+      apply_route_result(label, ws, ws != nullptr && !existed, st);
+      if (library_) library_->model().rescan();
+    });
+  }).detach();
+  return nullptr;
+}
+
+Document* App::open_url(std::string_view url) {
+  gs::api::Status st;
+  const auto link = gs::app::parse_deep_link(url, &st);
+  if (!link) return apply_route_result("Link", nullptr, false, st);
+  return route_link_nonblocking("Link", *link);
 }
 
 Document* App::open_favorite(size_t index) {
   const auto& favs = model_.favorites().items();
   if (index >= favs.size()) return nullptr;
-  gs::app::DeepLinkRouter router(model_, library_ ? library_->store() : nullptr);
-  const auto r = router.route_favorite(favs[index]);
-  return apply_route_result("Favorite", r.workspace, r.opened_new_window, r.status);
+  const auto& fav = favs[index];
+  gs::app::DeepLink d;
+  d.kind = gs::app::DeepLink::Kind::kOpen;
+  d.solution_id = fav.solution_id;
+  d.file_hint = fav.file;
+  d.path = fav.path.empty() ? "-" : fav.path;
+  if (!fav.view.empty()) d.view = gs::app::decode_link_view(fav.view);
+  return route_link_nonblocking("Favorite", d);
 }
 
-Document* App::continue_solution_path(const fs::path& file) {
+Document* App::continue_solution_path(const fs::path& file, std::string known_spot_json) {
   gs::api::Status st;
-  gs::app::Workspace* w = model_.continue_solution_file(file, &st);
+  gs::app::Workspace* w = model_.continue_solution_file(file, &st, std::move(known_spot_json));
   if (!w) {
     open_failed(file, st);
     return nullptr;
@@ -611,7 +649,7 @@ void App::app_command(std::string_view id, Document* from) {
     for (const auto& d : docs_)
       if (d->serial() == serial) {
         d->window()->show();
-        front_serial_ = serial;
+        note_activated(*d);
       }
   }
 }

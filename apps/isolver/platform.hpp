@@ -62,4 +62,11 @@ int native_menu_activate(std::string_view title);
 // Titles of the native menu bar's top-level menus (macOS; empty elsewhere), for the gate's report.
 std::vector<std::string> native_menu_titles();
 
+// Native window activation hooks (macOS: NSWindowDidBecomeKey / NSWindowDidBecomeMain; elsewhere: no-op / -1).
+// Returns an opaque token (> 0) for unregister_window_activated(), or 0 if the native handle is not ready yet.
+uint64_t register_window_activated(const slint::Window& w, std::function<void()> on_activated);
+void unregister_window_activated(uint64_t token);
+// Returns 1 when `w` is currently the active/key window, 0 when not, -1 when unsupported/unavailable.
+int window_is_active(const slint::Window& w);
+
 }  // namespace isolver

@@ -26,6 +26,7 @@ SolutionFilesController::SolutionFilesController(Document& doc) : doc_(doc) {
   g.on_save_cancelled([this] { cancel(); });
   g.on_edit_as_new([this] { doc_.command("file.edit_as_new"); });
   g.on_continue_solving([this] { doc_.continue_solving(); });
+  g.on_panel_clicked([this] { doc_.app_.note_activated(doc_); });
   apply_browse();
 }
 
@@ -36,6 +37,7 @@ SolutionFilesController::~SolutionFilesController() {
   g.on_save_cancelled([] {});
   g.on_edit_as_new([] {});
   g.on_continue_solving([] {});
+  g.on_panel_clicked([] {});
 }
 
 bool SolutionFilesController::sheet_open() const { return doc_.window()->global<BrowserNav>().get_save_open(); }
@@ -110,6 +112,18 @@ void SolutionFilesController::apply_browse() {
   g.set_browse(browse);
   g.set_browse_resumable(ws && ws->can_continue_solution());
   if (!browse) return;
+  if (ws->parked()) {
+    g.set_open_title(ss(ws->solution_file().filename().string()));
+    g.set_open_phase(ss("Parked to save memory — focus this window to reload"));
+    g.set_open_rows(rows_model({}));
+    g.set_open_memory(ss(""));
+    g.set_open_fits(true);
+    g.set_open_busy(false);
+    g.set_open_failed(false);
+    g.set_open_error(ss(""));
+    g.set_browse_banner(ss(ws->solution_file().filename().string() + "  ·  parked"));
+    return;
+  }
   const gs::app::OpenSolutionInfo o = gs::app::open_solution_info(ws->loader());
   g.set_open_title(ss(o.title));
   g.set_open_phase(ss(o.phase));

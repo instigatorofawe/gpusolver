@@ -3,6 +3,8 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 
 #include "app.h"
@@ -14,6 +16,13 @@ std::function<void(std::string)>* g_on_url = nullptr;
 std::vector<std::function<void()>>* g_on_launched = nullptr;
 std::function<void()>* g_on_quit = nullptr;
 bool g_launched = false;
+struct WindowFocusEntry {
+  uint64_t token = 0;
+  void* ns_window = nullptr;
+  std::function<void()> cb;
+};
+std::vector<WindowFocusEntry>* g_focus_entries = nullptr;
+uint64_t g_next_focus_token = 1;
 }
 
 // Receives kAEOpenDocuments. Installed before NSApplication finishes launching and again from
@@ -103,10 +112,26 @@ bool g_launched = false;
 }
 @end
 
+@interface ISolverWindowFocusObserver : NSObject
+- (void)windowActivated:(NSNotification*)n;
+@end
+
+@implementation ISolverWindowFocusObserver
+- (void)windowActivated:(NSNotification*)n {
+  if (!g_focus_entries || !n.object) return;
+  void* win = (__bridge void*)n.object;
+  std::vector<std::function<void()>> cbs;
+  for (const auto& e : *g_focus_entries)
+    if (e.ns_window == win && e.cb) cbs.push_back(e.cb);
+  for (auto& cb : cbs) slint::invoke_from_event_loop(std::move(cb));
+}
+@end
+
 namespace isolver {
 
 namespace {
 ISolverOpenHandler* g_handler = nil;
+ISolverWindowFocusObserver* g_focus_observer = nil;
 
 // The ANSI virtual key code of a Slint key name (Carbon kVK_*; US layout), as a real key press carries it.
 unsigned short key_code(std::string_view k) {
@@ -260,6 +285,44 @@ std::vector<std::string> native_menu_titles() {
   std::vector<std::string> out;
   for (NSMenuItem* item in NSApp.mainMenu.itemArray) out.emplace_back(item.title.UTF8String ?: "");
   return out;
+}
+
+uint64_t register_window_activated(const slint::Window& w, std::function<void()> on_activated) {
+  @autoreleasepool {
+    NSView* v = w.appkit_view();
+    if (!v || !v.window || !on_activated) return 0;
+    if (!g_focus_entries) g_focus_entries = new std::vector<WindowFocusEntry>();
+    if (!g_focus_observer) {
+      g_focus_observer = [[ISolverWindowFocusObserver alloc] init];
+      [[NSNotificationCenter defaultCenter] addObserver:g_focus_observer
+                                               selector:@selector(windowActivated:)
+                                                   name:NSWindowDidBecomeKeyNotification
+                                                 object:nil];
+      [[NSNotificationCenter defaultCenter] addObserver:g_focus_observer
+                                               selector:@selector(windowActivated:)
+                                                   name:NSWindowDidBecomeMainNotification
+                                                 object:nil];
+    }
+    const uint64_t tok = g_next_focus_token++;
+    g_focus_entries->push_back({tok, (__bridge void*)v.window, std::move(on_activated)});
+    return tok;
+  }
+}
+
+void unregister_window_activated(uint64_t token) {
+  if (token == 0 || !g_focus_entries) return;
+  g_focus_entries->erase(
+      std::remove_if(g_focus_entries->begin(), g_focus_entries->end(),
+                     [token](const WindowFocusEntry& e) { return e.token == token; }),
+      g_focus_entries->end());
+}
+
+int window_is_active(const slint::Window& w) {
+  @autoreleasepool {
+    NSView* v = w.appkit_view();
+    if (!v || !v.window) return -1;
+    return (v.window.isKeyWindow || v.window.isMainWindow) ? 1 : 0;
+  }
 }
 
 }  // namespace isolver

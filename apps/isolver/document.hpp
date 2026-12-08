@@ -91,7 +91,7 @@ class Document {
   // toggles a clicked checkable item itself).
   void apply_theme_menu();
 
-  bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
+  bool has_unsaved_solve() const { return ws_ && ws_->has_unsaved_solve(); }
   bool solving() const;  // Building, Running or Stopping
   bool saving_solution() const { return ws_ && ws_->saving_solution(); }
   void continue_solving();  // U5: BrowseBanner "Continue Solving" button
@@ -174,6 +174,9 @@ class Document {
   gs::app::WindowFrame frame_at_close_;
 
   bool went_ = false, autostart_ = false;
+  bool pending_go_after_stop_ = false;  // U5 (m3): wait for other solve to stop before issuing solver.go
+  uint64_t focus_token_ = 0;            // U5 (B3): native window activation observer token
+  bool was_window_active_ = false;      // U5 (B3): rising-edge fallback check in tick()
   bool first_grid_ = false, measuring_done_ = false, running_seen_ = false;
   int grid_updates_ = 0;
   std::string shown_path_, shown_status_, summary_for_;

@@ -40,4 +40,10 @@ int native_menu_activate(std::string_view) { return -1; }
 
 std::vector<std::string> native_menu_titles() { return {}; }
 
+uint64_t register_window_activated(const slint::Window&, std::function<void()>) { return 0; }
+
+void unregister_window_activated(uint64_t) {}
+
+int window_is_active(const slint::Window&) { return -1; }
+
 }  // namespace isolver

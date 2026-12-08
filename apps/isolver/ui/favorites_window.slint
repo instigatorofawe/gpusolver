@@ -6,6 +6,7 @@ import {
     Surface, Ink, Border, Accent, Space, Size, Radius, Stroke, ThemeSync, Body, Caption, Title, Tone
 } from "tokens/tokens.slint";
 import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+import { PlatformInfo } from "@shell-platform/platform_info.slint";
 
 export struct FavoriteRowData {
     title: string,
@@ -73,7 +74,7 @@ export component FavoritesWindow inherits AppWindowBase {
                 alignment: center;
                 padding: Space.xl;
                 Body {
-                    text: "No favorites yet. Press ⌘D in the Browser to bookmark the current node, or choose Favorites ▸ Add Current Spot.";
+                    text: "No favorites yet. Press " + (PlatformInfo.macos ? "⌘D" : "Ctrl+D") + " in the Browser to bookmark the current node, or choose Favorites ▸ Add Current Spot.";
                     tone: Tone.muted;
                     horizontal-alignment: center;
                     wrap: word-wrap;

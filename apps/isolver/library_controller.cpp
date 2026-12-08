@@ -211,7 +211,8 @@ void LibraryController::apply_sidebar() {
 
   auto views = std::make_shared<slint::VectorModel<LibrarySidebarItem>>();
   views->push_back({ss("view:all"), ss("All Solutions"), model_.total_solutions(), sec == Sec::kAll});
-  views->push_back({ss("view:recent"), ss("Recent"), std::min(model_.total_solutions(), 20), sec == Sec::kRecent});
+  views->push_back({ss("view:recent"), ss("Recent"),
+                    std::min(model_.total_solutions(), gs::app::LibraryModel::kRecentLimit), sec == Sec::kRecent});
   views->push_back({ss("view:full"), ss("Full Saves"), model_.full_solutions_count(), sec == Sec::kFull});
   views->push_back({ss("view:spots"), ss("Spots Without Solution"), int(model_.unsolved_spots().size()),
                     sec == Sec::kUnsolvedSpots});
@@ -319,8 +320,9 @@ void LibraryController::apply_inspector() {
     w.set_inspector_badge_kind(2);
     w.set_inspector_warning(
         ss(iss.is_legacy
-               ? "This file was made by an older version of iSolver and cannot be opened in this version."
-                     + (iss.message.empty() ? std::string() : ("\n" + iss.message))
+               ? (iss.message.empty()
+                      ? "This file was made by an older version of iSolver and cannot be opened in this version."
+                      : iss.message)
                : "This file could not be read: " + iss.message));
     info->push_back({ss("Path"), ss(iss.path.string())});
     info->push_back({ss("Type"), ss(iss.is_solution ? "Solution (.isol)" : "Spot (.ispot)")});
@@ -356,7 +358,10 @@ void LibraryController::apply_inspector() {
       (model_.detail() && model_.detail()->record.solution_id == rec.solution_id) ? &*model_.detail() : nullptr;
 
   w.set_inspector_title(ss(rec.title.empty() ? rec.file_name() : rec.title));
-  w.set_inspector_subtitle(ss(rec.files.empty() ? rec.solution_id : rec.files.front().relative));
+  const std::string sub = !rec.files.empty() && !rec.files.front().relative.empty()
+                              ? rec.files.front().relative
+                              : (!rec.primary_path().empty() ? rec.primary_path() : rec.solution_id);
+  w.set_inspector_subtitle(ss(sub));
   w.set_inspector_badge(ss(row.badge));
   w.set_inspector_badge_kind(badge_kind_for(row));
   w.set_inspector_missing(rec.missing);
@@ -468,7 +473,10 @@ void LibraryController::continue_selected() {
     return;
   const auto& rec = model_.records()[size_t(r.index)];
   if (!rec.resumable() || rec.primary_path().empty()) return;
-  app_.continue_solution_path(rec.primary_path());
+  std::string spot_json;
+  if (model_.detail() && model_.detail()->record.solution_id == rec.solution_id)
+    spot_json = model_.detail()->spot_json;
+  app_.continue_solution_path(rec.primary_path(), std::move(spot_json));
 }
 
 void LibraryController::resolve_selected() {
@@ -548,9 +556,8 @@ void LibraryController::delete_selected() {
 
 void LibraryController::save_tags(const std::string& text) {
   if (selected_sol_id_.empty()) return;
+  transient_status_.clear();
   model_.set_tags(selected_sol_id_, gs::app::parse_tags_input(text));
-  transient_status_ = "Saved tags";
-  if (win_) (*win_)->set_status_text(ss(transient_status_));
 }
 
 }  // namespace isolver

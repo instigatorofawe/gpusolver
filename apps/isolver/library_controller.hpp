@@ -25,6 +25,7 @@ class LibraryController {
   gs::app::LibraryModel& model() { return model_; }
   const gs::app::LibraryModel& model() const { return model_; }
   gs::api::Store* store() const { return model_.store(); }
+  gs::app::StoreRef store_ref() const { return model_.store_ref(); }
 
   void start();
   void set_root(const std::filesystem::path& root);
