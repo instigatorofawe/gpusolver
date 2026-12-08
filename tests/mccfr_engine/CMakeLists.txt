@@ -25,3 +25,40 @@ add_test(NAME gpusolver_mccfr_v2_determinism
   COMMAND mc6_validate determinism --seats 2 --stacks 10 --tables-dir ${_mc6_tables} --rounds 16
           --threads-list 1,4,12)
 set_tests_properties(gpusolver_mccfr_v2_determinism PROPERTIES FIXTURES_REQUIRED mc6_hu_tables)
+
+# V5 ES (preflop_scope.md §6; mc6.md §5.2): three-handed push/fold in the chart convention (compat mode), 1e7
+# iterations, NashConv <= 4e-4 bb against MC5's references. The three-way tables are generated only by an
+# explicit command (mc2t.md §9), so these skip (77) where the gs_equity cache (or GPUSOLVER_EQUITY_DIR) lacks them.
+set(_pfref ${PROJECT_SOURCE_DIR}/tests/data/pushfold_ref)
+foreach(_cfg 10bb_ante 10bb 5bb_ante 8_5_3_ante 3_5_8_ante)
+  add_test(NAME gpusolver_mccfr_v5_es_compat_${_cfg}
+    COMMAND mc6_validate es --seats 3 --model independent_classes --skip-missing
+            --ref ${_pfref}/3max_independent_classes_${_cfg}.pfref --report 1e7 --max-nashconv 4e-4)
+  set_tests_properties(gpusolver_mccfr_v5_es_compat_${_cfg} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+
+# V6 reduction tests (mc6.md §5.4): N-seat push/fold with every seat but the reference's forced to fold, trained
+# by ES on the N-seat true game (dealt boards), restricted to the live seats and evaluated exactly in the
+# reference's game; also zero-sum and folded seats at exactly 0. 3e7 iterations (2-9 s on the Mac at 6
+# threads). Heads-up at 3, 6 and 10 seats (the heads-up tables of the fixture above); three-handed at 6 seats
+# (the BTN or, permuted, the UTG live) and 10 seats, skipped without the three-way tables.
+foreach(_n 3 6 10)
+  add_test(NAME gpusolver_mccfr_v6_reduction_hu_${_n}
+    COMMAND mc6_validate reduction --seats ${_n} --ref ${_pfref}/hu_10bb.pfref --tables-dir ${_mc6_tables}
+            --report 3e7 --max-nashconv 1.5e-3 --max-value-bb 1e-3 --max-pp 1.5)
+  set_tests_properties(gpusolver_mccfr_v6_reduction_hu_${_n} PROPERTIES FIXTURES_REQUIRED mc6_hu_tables)
+endforeach()
+foreach(_case "6;BTN" "6;UTG" "10;CO")
+  list(GET _case 0 _n)
+  list(GET _case 1 _pos)
+  add_test(NAME gpusolver_mccfr_v6_reduction_3way_${_n}_${_pos}
+    COMMAND mc6_validate reduction --seats ${_n} --third ${_pos} --ref ${_pfref}/3max_true_game_10bb.pfref
+            --skip-missing --report 3e7 --max-nashconv 2.5e-3 --max-value-bb 2e-3 --max-pp 2)
+  set_tests_properties(gpusolver_mccfr_v6_reduction_3way_${_n}_${_pos} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+# Seat ids are free labels (the same spot with permuted ids trains to the same store bit for bit) and the
+# game is zero-sum without rake, at 6 and 10 seats.
+foreach(_n 6 10)
+  add_test(NAME gpusolver_mccfr_v6_invariants_${_n}
+    COMMAND mc6_validate invariants --seats ${_n} --stacks 10 --rounds 8)
+endforeach()
