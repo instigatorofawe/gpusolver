@@ -5,10 +5,12 @@
 #
 # The game: R2's narrow ranges (tests/data/pfs_ref/R2.pfsref) at S3's pot and stack (55 / 975), the lean tree
 # (flop 50%, turn and river 75%, no raises), the first K classes of pcs_multiflop's fixed flop order. Methods:
-# full width; PCS 16 x 16 with one flop drawn per iteration (local DCFR time; at K = 16 also global); ES up to
+# full width; PCS with one flop drawn per iteration (local DCFR time): 16 x 16 below it (at K = 16 also with
+# global time), 16 x 48 (turns sampled, every river) and "flops sampled, full width below" (mc15a.md §4's
+# hypothesis for many-flop trees); ES up to
 # K = 16 (its tables are 1.4x the engine's, and K = 64 would not leave the machine room), with a table sweep
 # every 2^23 iterations (mc15a.md §3.4: the default epoch of one round measures the sweep, not ES). --gpu adds
-# the hybrid (gfw, gpcs16) with the device memory split evenly over the K flops (11,000 MiB / K each). Training
+# the hybrid (gfw, gpcs16, gpcs16x48, gpcsf) with the device memory split evenly over the K flops (11,000 MiB / K each). Training
 # time 4K + 10 seconds (full width needs about 2.2 K seconds to reach 0.1% pot on 8 cores of the development Mac).
 # Before each run the script waits until no compiler, test runner or other gpusolver binary runs and, on
 # Linux, until no other process uses the GPU (polling every 3 minutes, as run_gpu_ab.sh does).
@@ -55,10 +57,14 @@ for k in $ks; do
   run "$k" fw --method fw
   run "$k" pcs16 --method pcs --flop-cards 1 --turn-cards 16 --river-cards 16
   ((k == 16)) && run "$k" pcs16g --method pcs --flop-cards 1 --turn-cards 16 --river-cards 16 --flop-time global
+  run "$k" pcs16x48 --method pcs --flop-cards 1 --turn-cards 16
+  run "$k" pcsf --method pcs --flop-cards 1
   if ((gpu)); then
-    run "$k" gfw --method fw --backend hybrid --gpu-budget $((11000 / k))
-    run "$k" gpcs16 --method pcs --backend hybrid --gpu-budget $((11000 / k)) --flop-cards 1 --turn-cards 16 \
-      --river-cards 16
+    hyb=(--backend hybrid --gpu-budget $((11000 / k)))
+    run "$k" gfw --method fw "${hyb[@]}"
+    run "$k" gpcs16 --method pcs "${hyb[@]}" --flop-cards 1 --turn-cards 16 --river-cards 16
+    run "$k" gpcs16x48 --method pcs "${hyb[@]}" --flop-cards 1 --turn-cards 16
+    run "$k" gpcsf --method pcs "${hyb[@]}" --flop-cards 1
   fi
   ((k <= 16)) && run "$k" es_e23 --method es --epoch $((1 << 23))
 done

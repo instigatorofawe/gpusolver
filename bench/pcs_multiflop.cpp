@@ -20,8 +20,8 @@
 // Methods (one engine instance per flop for fw / pcs; the MC4 trainer over the whole game for es):
 //   fw    every iteration trains every flop once, full width (DCFR, the engine as it ships)
 //   pcs   every iteration draws --flop-cards flops (in proportion to their weights, without replacement) and
-//         trains each once with public chance sampling (--turn-cards x --river-cards; 0 = all, which still
-//         runs the sampled path so that the catch-up discounts apply). --flop-time local (default): each
+//         trains each once with public chance sampling (--turn-cards x --river-cards; 0 = all: both 0 is
+//         "flops sampled, full width below", each flop's engine full width). --flop-time local (default): each
 //         flop's DCFR counts its own iterations (full width within a flop is then that flop's full-width
 //         solve); global: every flop runs on the game's iteration counter (advance_iterations), a flop
 //         not drawn gets the missed discounts folded in when it is next drawn (mc15a.md §1.1)
@@ -280,6 +280,8 @@ int main(int argc, char** argv) {
   if (a.flops < 1 || a.flops > 1755) usage("--flops must be in [1, 1755]");
   if (a.flop_cards < 1) usage("--flop-cards must be >= 1");
   if (a.flop_time != "local" && a.flop_time != "global") usage("--flop-time local|global");
+  if (a.method == "pcs" && a.flop_time == "global" && a.turn_cards == 0 && a.river_cards == 0)
+    usage("--flop-time global needs a sampled level below the flop (--turn-cards or --river-cards)");
   if (!(a.check_factor > 1)) usage("--check-factor must be > 1");
   if (a.epoch == 0) a.epoch = a.round;
   if (a.ranges.empty()) a.ranges = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/data/pfs_ref/S3.pfsref";
@@ -305,7 +307,9 @@ int main(int argc, char** argv) {
     co.num_threads = a.threads;
     co.dcfr = a.dcfr;
     if (a.method == "pcs") {
-      // turn / river 0 = all, still through the sampled path (k >= n draws everything): the catch-up applies.
+      // turn / river 0 = all. Both 0 ("flops sampled, full width below"): every outcome below the flop is drawn,
+      // so each flop's engine is the full-width one (MC15a's fix round); with local flop time each flop's
+      // DCFR counts its own iterations and owes no catch-up (global time is refused for it, below).
       co.sampling.turn_cards = a.turn_cards > 0 ? a.turn_cards : 1 << 20;
       co.sampling.river_cards = a.river_cards > 0 ? a.river_cards : 1 << 20;
     }

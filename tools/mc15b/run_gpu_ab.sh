@@ -58,10 +58,12 @@ for s in $spots; do
     S3)
       ((cpu)) && run S3 fw --method fw --seconds 240
       ((cpu)) && run S3 pcs_16x16 --method pcs --turn-cards 16 --river-cards 16 --seed 1 --seconds 600
+      ((cpu)) && run S3 pcs_16x48 --method pcs --turn-cards 16 --seed 1 --seconds 600
       run S3 gfw --method gfw --seconds 240
       run S3 gpcs_8x8 --method gpcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600
       run S3 gpcs_16x16 --method gpcs --turn-cards 16 --river-cards 16 --seed 1 --seconds 600
       run S3 gpcs_32x32 --method gpcs --turn-cards 32 --river-cards 32 --seed 1 --seconds 600
+      run S3 gpcs_16x48 --method gpcs --turn-cards 16 --seed 1 --seconds 600
       ;;
   esac
 done
