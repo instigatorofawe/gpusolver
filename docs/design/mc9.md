@@ -203,7 +203,7 @@ L2 and 2.1 ns for the 48-D L1 (the scope's 1.55 ns for 48-D L1 was measured unlo
 ### 6.4 Default generation (B = 1,000): measured on the Mac; the box is pending
 
 The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked (23:06-23:50 in
-the first round, again in the fix round, §11), so neither the CUDA build + ctest nor a generation ran there.
+the first round; 00:09-00:42 in the fix round, polled every minute for the last 20 minutes, §11), so neither the CUDA build + ctest nor a generation ran there.
 The first round estimated the default preset at about 6 min on the Mac with 3 threads (k-means about 5× the
 bring-up's); the review measured a reduced run (10 updates) and extrapolated 5 min with 5 threads, 7-8 min
 with 3, with k-means++ about 8× the bring-up's rather than 5×. The fix round then doubled the default's Lloyd
