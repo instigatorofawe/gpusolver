@@ -81,7 +81,8 @@ std::string spot() {
 const std::string kOpts =
     R"({"mode":"deterministic","traversals_per_iteration":2048,"batch":128,"seed":5,)"
     R"("abstraction":{"fingerprint":"synthetic:mod:8,8,8"},"buckets":{"flop":8,"turn":8,"river":8},)"
-    R"("pruning":{"start_round":2,"c":0.05},"value_deals":2048,"metric_deals":2048)";
+    R"("pruning":{"start_round":2,"c":0.05},"value_deals":2048,"metric_deals":2048,)"
+    R"("showdown":"dealt")";  // no heads-up combo table: nothing is generated (into the cache or the source tree)
 
 Progress run(Job& job, const std::string& opts, uint32_t rounds) {
   EngineOptions eo{"nlhe_mccfr", 2, Performance::kBalanced, opts + "}"};
@@ -269,7 +270,7 @@ TEST(mc10_api_estimate) {
   Status s;
   JobRef j(job_create("nlhe_mccfr", s));
   EngineOptions miss{"nlhe_mccfr", 1, Performance::kBalanced,
-                     R"({"abstraction":{"fingerprint":"sha256:)" + std::string(64, 'e') + R"("}})"};
+                     R"({"showdown":"dealt","abstraction":{"fingerprint":"sha256:)" + std::string(64, 'e') + R"("}})"};
   CHECK(j->build(spot(), miss).ok());
   const Progress p = wait_for(*j.p, JobState::kReady);
   CHECK(p.state == JobState::kFailed);
