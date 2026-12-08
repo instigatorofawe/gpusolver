@@ -13,6 +13,7 @@ import { SmallButton } from "browser_widgets.slint";
 
 export component NodeInfo inherits Rectangle {
     in property <bool> has-source;
+    in property <bool> compact: false;  // U8: compact Small layout combines pot & stacks onto one line
     in-out property <string> node-path;
     callback node-entered(string);
     callback command(string);
@@ -33,8 +34,8 @@ export component NodeInfo inherits Rectangle {
     accessible-label: "Node: " + ViewsBridge.node-description;
 
     VerticalLayout {
-        padding: Space.sm;
-        spacing: Space.xxs;
+        padding: compact ? Space.xs : Space.sm;
+        spacing: compact ? Space.none : Space.xxs;
         alignment: start;
         Emphasis {
             text: ViewsBridge.node-has-node ? ViewsBridge.node-heading : has-source ? "Loading the node…" : "No solution";
@@ -132,8 +133,13 @@ export component NodeInfo inherits Rectangle {
                 ViewsProbe { slot: 80 + Math.min(i, 9); }
             }
         }
-        Caption { text: ViewsBridge.node-pot-line; tone: Tone.primary; overflow: elide; }
-        Caption { text: ViewsBridge.node-stacks-line; tone: Tone.primary; overflow: elide; }
+        if !compact: Caption { text: ViewsBridge.node-pot-line; tone: Tone.primary; overflow: elide; }
+        if !compact: Caption { text: ViewsBridge.node-stacks-line; tone: Tone.primary; overflow: elide; }
+        if compact: Caption {
+            text: ViewsBridge.node-pot-line + (ViewsBridge.node-stacks-line != "" ? " · " + ViewsBridge.node-stacks-line : "");
+            tone: Tone.primary;
+            overflow: elide;
+        }
         HorizontalLayout {
             spacing: Space.xs;
             Caption {

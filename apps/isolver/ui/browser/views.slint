@@ -1,27 +1,24 @@
-// S2 U4b, L2: the Browser's content under the top row, in Pio's three columns (ui_layout_plan.md §3.2):
+// S2 U4b, L2, U7, U8: the Browser's content under the top row (ui_layout_plan.md §3.2; gui.md §2.5, §2.10):
 //
-//  * the grid column (x 0–47 %): the grid heading, the StrategyGrid with its cell context menu and the Show
-//    Folded Hands outlines, the heat legend in the value views;
-//  * the middle column (x 47–74 %): "Select data to display" (the strategy views, then a Range / Eq / EV
-//    row per seat of the node; Blockers hidden until built), the options (refresh on click; weight modes hidden until U15)
-//    and the suit rows of the hand filter (U7), the graph (U7: the seats' sorted equity / EV curves), and the
-//    combo tiles of the hovered class (every combo at once in the app core's grid, ⌥ freezes);
-//  * the right column (x 74–100 %): the action boxes with the range's strategy bar (right click: copy the
-//    range taking the action), then the tabs Range Explorer (U7) | Combos (the per-combo table).
+//  * Large layout (default at >= 1,280 x 800, or forced via View ▸ Layout ▸ Large):
+//    three columns separated by persistent draggable VerticalSplitters:
+//    - Left: StrategyGrid (or two side-by-side grids when View ▸ Double Grid ⌥⌘G is active) + HeatLegend(s);
+//    - Middle: Select data to display, Options & Suit filter rows, DistributionGraph and ComboTiles
+//      separated by a persistent draggable HorizontalSplitter;
+//    - Right: ActionSummary boxes + strategy mix bar, then Range Explorer | Combos tabs.
+//  * Small layout (Auto below 1,280 x 800, or forced via View ▸ Layout ▸ Small):
+//    compact header bar with two main tabs [Grid | Explorer], compact data buttons and Double Grid toggle:
+//    - Grid tab: Grid (or Double Grid) | VerticalSplitter | ActionSummary + Options/Suits + collapsible ComboTiles;
+//    - Explorer tab: Options/Suits + DistributionGraph | VerticalSplitter | Range Explorer | Combos.
 //
-// The browser frame (ui/browser_tab.slint: the top row, the bare keys' FocusScope and the placeholder)
-// instantiates one `BrowserViews {}`. Its data and callbacks go through the `ViewsBridge` global
-// (views_state.slint), which the C++ side (apps/isolver/browser_views.cpp) fills per window. Everything shown
-// is display-ready (src/app/views.hpp, grid_model.hpp, pk_*.hpp); nothing here interprets poker data. Seat
-// rows come from the node's seat list; nothing assumes two seats. On the design tokens (ux_tokens.md).
-//
-// Focus: the controls here never keep keyboard focus. After a click they hand it back to the frame
-// (`return-focus`), so 1-9, Backspace, Escape and Space stay the browser's (gui_contracts.md §3.1 rule 3).
+// Everything shown is display-ready (src/app/views.hpp, grid_model.hpp, browser_layout.hpp, pk_*.hpp);
+// nothing here interprets poker data. Seat rows come from the node's seat list; nothing assumes two seats.
+// On the design tokens (ux_tokens.md); zero raw colours, fonts, or layout px literals.
 import {
     Surface, Ink, Border, Accent, DataColors, Opacity, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis,
     Tone, PkTab
 } from "../tokens/tokens.slint";
-import { BrowserNav } from "nav_state.slint";  // S2 integration: U4a's 150 ms progress-and-dim rule
+import { BrowserNav } from "nav_state.slint";
 import { StrategyGrid } from "../components/strategy_grid.slint";
 import { ActionSummary } from "../components/action_summary.slint";
 import { ComboDetail, ComboTiles } from "../components/combo_detail.slint";
@@ -30,127 +27,312 @@ import {
     ViewsBridge, ViewsProbe, ViewOptionData, DataRowData, NodeSeatData, BoardCardData, DockTabData, ViewsRect,
     ViewsGeometry
 } from "views_state.slint";
-import { SectionCaption, DataButton, OptionBox, ToggleChip, FramedRegion } from "browser_widgets.slint";
+import {
+    SectionCaption, DataButton, OptionBox, ToggleChip, VerticalSplitter, HorizontalSplitter, CollapsibleHeader
+} from "browser_widgets.slint";
 import { DistributionGraph } from "../components/range_graph.slint";
 import { RangeExplorerPanel, ExplorerCustomizeSheet } from "range_explorer.slint";
 
-export component BrowserViews inherits Rectangle {
-    // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
+// One grid pane (heading, right-click cell context menu, StrategyGrid, optional HeatLegend).
+// `secondary == false` binds to Grid 0 (primary / seat 0); `secondary == true` binds to Grid 1 (seat 1 in Double Grid).
+component GridPane inherits VerticalLayout {
+    in property <bool> secondary: false;
+    in property <int> grid-slot: -1;
     callback return-focus();
-    // The grid's window rectangle (the frame's grid-x / grid-y / grid-width / grid-height, the gate's clicks).
-    out property <length> grid-x: grid.absolute-position.x;
-    out property <length> grid-y: grid.absolute-position.y;
-    out property <length> grid-width: grid.width;
-    out property <length> grid-height: grid.height;
-    out property <length> summary-x: summary.absolute-position.x;
-    out property <length> summary-y: summary.absolute-position.y;
-    out property <length> upper-height: root.height;  // the area the frame's placeholder covers
-    public function focus-grid() { grid.focus-grid(); }
-
-    out property <ViewsGeometry> geometry: {
-        grid: { x: grid.absolute-position.x, y: grid.absolute-position.y, width: grid.width, height: grid.height },
-        summary: { x: summary.absolute-position.x, y: summary.absolute-position.y, width: summary.width, height: summary.height },
-        combo: { x: combo.absolute-position.x, y: combo.absolute-position.y, width: combo.width, height: combo.height },
-        tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
-        row: Size.row-h,
-        numbers: grid.numbers-shown,
-        numbers-font: grid.numbers-font,
+    out property <ViewsRect> grid-rect: {
+        x: grid.absolute-position.x,
+        y: grid.absolute-position.y,
+        width: grid.width,
+        height: grid.height,
     };
-    changed geometry => { ViewsBridge.geometry = self.geometry; }
-    init => { ViewsBridge.geometry = self.geometry; }
+    out property <bool> numbers-shown: grid.numbers-shown;
+    out property <length> numbers-font: grid.numbers-font;
 
-    function run(id: string) {
-        ViewsBridge.command(id);
-        root.return-focus();
-    }
+    spacing: Space.xs;
+    private property <bool> is-active: ViewsBridge.double-grid && ((secondary && ViewsBridge.active-grid == 1) || (!secondary && ViewsBridge.active-grid == 0));
 
-    background: Surface.base;
-
-    // Pio's proportions: the grid column 47 %, the middle 27 %, the right column the rest.
-    private property <length> inner: root.width - 2 * Space.xs - 2 * Space.sm;
     HorizontalLayout {
-        padding: Space.xs;
         spacing: Space.sm;
-        // ---- Grid column (x 0–47 %)
-        VerticalLayout {
-            width: inner * 0.47;
-            spacing: Space.xs;
-            HorizontalLayout {
-                spacing: Space.md;
-                Caption {
-                    horizontal-stretch: 1;
-                    text: ViewsBridge.heading;
-                    tone: Tone.primary;
-                    overflow: elide;
+        Caption {
+            horizontal-stretch: 1;
+            text: secondary ? ViewsBridge.grid2-heading : ViewsBridge.heading;
+            tone: is-active ? Tone.link : Tone.primary;
+            font-weight: is-active ? Type.semibold : Type.regular;
+            overflow: elide;
+        }
+        if !secondary && BrowserNav.dim: Caption { text: "loading…"; }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        border-width: is-active ? Stroke.hairline : 0px;
+        border-color: Accent.base;
+        ContextMenuArea {
+            Menu {
+                for e in ViewsBridge.menu-copy: MenuItem {
+                    title: e.title;
+                    enabled: e.enabled;
+                    activated => { ViewsBridge.cell-menu(e.id); }
                 }
-                if BrowserNav.dim: Caption { text: "loading…"; }
-            }
-            Rectangle {
-                vertical-stretch: 1;
-                // Right click on a cell: copy its range or combos, pin, selection (gui.md §2.12). The menu
-                // is for the cell under the pointer: the grid reports hovers, and the last one is the target.
-                ContextMenuArea {
-                    Menu {
-                        for e in ViewsBridge.menu-copy: MenuItem {
-                            title: e.title;
-                            enabled: e.enabled;
-                            activated => { ViewsBridge.cell-menu(e.id); }
-                        }
-                        MenuSeparator {}
-                        for e in ViewsBridge.menu-select: MenuItem {
-                            title: e.title;
-                            enabled: e.enabled;
-                            activated => { ViewsBridge.cell-menu(e.id); }
-                        }
-                        if ViewsBridge.menu-later.length > 0: MenuSeparator {}
-                        for e in ViewsBridge.menu-later: MenuItem {
-                            title: e.title;
-                            enabled: e.enabled;
-                            activated => { ViewsBridge.cell-menu(e.id); }
-                        }
-                    }
-                    grid := StrategyGrid {
-                        width: parent.width;
-                        height: parent.height;
-                        cells: ViewsBridge.grid-cells;
-                        bands: ViewsBridge.grid-bands;
-                        descriptions: ViewsBridge.grid-descriptions;
-                        selected-cells: ViewsBridge.grid-selected;
-                        outlined-cells: ViewsBridge.grid-outlined;
-                        focus-cell <=> ViewsBridge.grid-focus-cell;
-                        columns: ViewsBridge.grid-columns;
-                        show-numbers: ViewsBridge.grid-numbers;
-                        numbers-sample: ViewsBridge.grid-numbers-sample;
-                        dimmed: BrowserNav.dim;
-                        pinned-cell: ViewsBridge.pinned-cell;
-                        empty-text: ViewsBridge.has-source ? "Loading…" : "No node";
-                        cell-hovered(c) => {
-                            if (c >= 0) { ViewsBridge.context-cell(c); }
-                            ViewsBridge.cell-hovered(c);
-                        }
-                        cell-clicked(c) => { ViewsBridge.cell-clicked(c); root.return-focus(); }
-                        cell-double-clicked(c) => { ViewsBridge.cell-activated(c); }
-                        cell-toggled(c) => { ViewsBridge.cell-toggled(c); root.return-focus(); }
-                        cell-activated(c) => { ViewsBridge.cell-activated(c); }
-                        focus-moved(c) => { ViewsBridge.focus-moved(c); }
-                        freeze-changed(f) => { ViewsBridge.freeze-changed(f); }
-                    }
+                MenuSeparator {}
+                for e in ViewsBridge.menu-select: MenuItem {
+                    title: e.title;
+                    enabled: e.enabled;
+                    activated => { ViewsBridge.cell-menu(e.id); }
+                }
+                if ViewsBridge.menu-later.length > 0: MenuSeparator {}
+                for e in ViewsBridge.menu-later: MenuItem {
+                    title: e.title;
+                    enabled: e.enabled;
+                    activated => { ViewsBridge.cell-menu(e.id); }
                 }
             }
-            if ViewsBridge.show-heat: HeatLegend {
-                stops: ViewsBridge.heat-stops;
-                low-label: ViewsBridge.heat-low;
-                mid-label: ViewsBridge.heat-mid;
-                high-label: ViewsBridge.heat-high;
-                description: ViewsBridge.heat-description;
+            grid := StrategyGrid {
+                width: parent.width;
+                height: parent.height;
+                cells: secondary ? ViewsBridge.grid2-cells : ViewsBridge.grid-cells;
+                bands: secondary ? ViewsBridge.grid2-bands : ViewsBridge.grid-bands;
+                descriptions: secondary ? ViewsBridge.grid2-descriptions : ViewsBridge.grid-descriptions;
+                selected-cells: secondary ? ViewsBridge.grid2-selected : ViewsBridge.grid-selected;
+                outlined-cells: secondary ? ViewsBridge.grid2-outlined : ViewsBridge.grid-outlined;
+                focus-cell: secondary ? ViewsBridge.grid2-focus-cell : ViewsBridge.grid-focus-cell;
+                columns: secondary ? ViewsBridge.grid2-columns : ViewsBridge.grid-columns;
+                show-numbers: ViewsBridge.grid-numbers;
+                numbers-sample: secondary ? ViewsBridge.grid2-numbers-sample : ViewsBridge.grid-numbers-sample;
+                dimmed: BrowserNav.dim;
+                pinned-cell: secondary ? ViewsBridge.grid2-pinned-cell : ViewsBridge.pinned-cell;
+                empty-text: ViewsBridge.has-source ? "Loading…" : "No node";
+                cell-hovered(c) => {
+                    if (secondary) {
+                        if (c >= 0) { ViewsBridge.grid2-context-cell(c); }
+                        ViewsBridge.grid2-cell-hovered(c);
+                    } else {
+                        if (c >= 0) { ViewsBridge.context-cell(c); }
+                        ViewsBridge.cell-hovered(c);
+                    }
+                }
+                cell-clicked(c) => {
+                    if (secondary) { ViewsBridge.grid2-cell-clicked(c); } else { ViewsBridge.cell-clicked(c); }
+                    root.return-focus();
+                }
+                cell-double-clicked(c) => {
+                    if (secondary) { ViewsBridge.grid2-cell-activated(c); } else { ViewsBridge.cell-activated(c); }
+                }
+                cell-toggled(c) => {
+                    if (secondary) { ViewsBridge.grid2-cell-toggled(c); } else { ViewsBridge.cell-toggled(c); }
+                    root.return-focus();
+                }
+                cell-activated(c) => {
+                    if (secondary) { ViewsBridge.grid2-cell-activated(c); } else { ViewsBridge.cell-activated(c); }
+                }
+                focus-moved(c) => {
+                    if (secondary) { ViewsBridge.grid2-focus-moved(c); } else { ViewsBridge.focus-moved(c); }
+                }
+                freeze-changed(f) => { ViewsBridge.freeze-changed(f); }
             }
         }
-        // ---- Middle column (x 47–74 %)
+        if grid-slot >= 0: ViewsProbe { slot: root.grid-slot; }
+    }
+    if (secondary ? ViewsBridge.grid2-show-heat : ViewsBridge.show-heat): HeatLegend {
+        stops: secondary ? ViewsBridge.grid2-heat-stops : ViewsBridge.heat-stops;
+        low-label: secondary ? ViewsBridge.grid2-heat-low : ViewsBridge.heat-low;
+        mid-label: secondary ? ViewsBridge.grid2-heat-mid : ViewsBridge.heat-mid;
+        high-label: secondary ? ViewsBridge.grid2-heat-high : ViewsBridge.heat-high;
+        description: secondary ? ViewsBridge.grid2-heat-description : ViewsBridge.heat-description;
+    }
+}
+
+// Single grid or side-by-side Double Grid (View ▸ Double Grid ⌥⌘G).
+component GridRegion inherits HorizontalLayout {
+    callback return-focus();
+    out property <ViewsRect> grid-rect: g1.grid-rect;
+    out property <bool> numbers-shown: g1.numbers-shown;
+    out property <length> numbers-font: g1.numbers-font;
+
+    spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
+    g1 := GridPane {
+        horizontal-stretch: 1;
+        secondary: false;
+        return-focus => { root.return-focus(); }
+    }
+    if ViewsBridge.double-grid: GridPane {
+        horizontal-stretch: 1;
+        secondary: true;
+        grid-slot: 206;  // views_slot::kGrid2
+        return-focus => { root.return-focus(); }
+    }
+}
+
+// Options checkboxes + per-hole-card suit filter rows (shared between Large and Small layouts).
+component OptionsAndSuits inherits VerticalLayout {
+    callback run(string);
+    spacing: Space.none;
+    for o[i] in ViewsBridge.options: OptionBox {
+        option: o;
+        slot: 40 + i;
+        run(id) => { root.run(id); }
+    }
+    for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
+        spacing: Space.xxs;
+        padding-top: Space.xxs;
+        Caption {
+            width: Size.control-h * 4;
+            text: row;
+            vertical-alignment: center;
+        }
+        for s[k] in [{ t: "♠", i: 3 }, { t: "♥", i: 2 }, { t: "♦", i: 1 }, { t: "♣", i: 0 }]: Rectangle {
+            width: Size.control-h;
+            private property <int> at: r * 4 + s.i;
+            ToggleChip {
+                text: s.t;
+                ink: DataColors.suits[s.i];
+                checked: at >= ViewsBridge.suit-on.length || ViewsBridge.suit-on[at] != 0;
+                slot: 50 + r * 4 + k;
+                clicked-with(add) => {
+                    root.run("filter.suit:" + r + ":" + s.i + (add ? ":add" : ""));
+                }
+            }
+            Tooltip { text: @markdown("\{ViewsBridge.suit-tip}"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+// Action boxes + strategy mix bar with right-click Copy Range Taking <Action>.
+component ActionSummaryBox inherits ContextMenuArea {
+    out property <ViewsRect> summary-rect: {
+        x: summary.absolute-position.x,
+        y: summary.absolute-position.y,
+        width: summary.width,
+        height: summary.height,
+    };
+    Menu {
+        MenuItem {
+            title: ViewsBridge.hovered-box >= 0 && ViewsBridge.hovered-box < ViewsBridge.actions.length
+                ? "Copy Range Taking " + ViewsBridge.actions[ViewsBridge.hovered-box].label
+                : "Copy Range Taking an Action";
+            enabled: ViewsBridge.hovered-box >= 0;
+            activated => { ViewsBridge.command("browser.copy_box_range:" + ViewsBridge.hovered-box); }
+        }
+    }
+    summary := ActionSummary {
+        vertical-stretch: 0;
+        actions: ViewsBridge.actions;
+        mix-bands: ViewsBridge.mix-bands;
+        selected: ViewsBridge.chip-selected;
+        chip-states: ViewsBridge.chip-states;
+        descriptions: ViewsBridge.chip-descriptions;
+        per-row: 3;
+        report: ViewsBridge.probes-on;
+        box-placed(i, x, y, w, h) => {
+            if (ViewsBridge.probes-on && i < 8) {
+                ViewsBridge.probes[90 + i] = { x: x, y: y, width: w, height: h };
+            }
+        }
+        changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
+        action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
+        filter-cleared => { ViewsBridge.filter-cleared(); }
+    }
+}
+
+// Range Explorer | Combos tab strip and content pane.
+component DockSection inherits VerticalLayout {
+    callback return-focus();
+    out property <ViewsRect> combo-rect: {
+        x: combo.absolute-position.x,
+        y: combo.absolute-position.y,
+        width: combo.width,
+        height: combo.height,
+    };
+    spacing: Space.sm;
+    HorizontalLayout {
+        visible: ViewsBridge.show-dock;
+        height: ViewsBridge.show-dock ? Size.control-h : 0px;
+        spacing: Space.xxs;
+        for t[i] in ViewsBridge.dock-tabs: Rectangle {
+            horizontal-stretch: 1;
+            PkTab {
+                width: parent.width;
+                text: t.title;
+                active: i == ViewsBridge.dock-tab;
+                enabled: t.enabled;
+                clicked => { ViewsBridge.dock-tab-clicked(i); root.return-focus(); }
+            }
+            if t.tip != "": Tooltip { text: @markdown("\{t.tip}"); }
+            ViewsProbe { slot: 65 + Math.min(i, 4); }
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        visible: ViewsBridge.show-dock;
+        if ViewsBridge.dock-tab == 0: RangeExplorerPanel {
+            width: parent.width;
+            height: parent.height;
+            return-focus => { root.return-focus(); }
+        }
+        combo := ComboDetail {
+            visible: ViewsBridge.dock-tab == 1;
+            show-matrix: false;
+            title: ViewsBridge.combo-title;
+            caption: ViewsBridge.combo-caption;
+            rows: ViewsBridge.combo-rows;
+            columns: ViewsBridge.combo-columns;
+            matrix: ViewsBridge.combo-matrix;
+            matrix-rows: ViewsBridge.combo-matrix-rows;
+            matrix-columns: ViewsBridge.combo-matrix-columns;
+            class-row: ViewsBridge.combo-class-row;
+            statuses: ViewsBridge.combo-statuses;
+            descriptions: ViewsBridge.combo-descriptions;
+            sort-column: ViewsBridge.combo-sort-column;
+            sort-descending: ViewsBridge.combo-sort-descending;
+            empty-text: ViewsBridge.combo-empty-text;
+            frozen: ViewsBridge.combo-frozen;
+            sort-requested(c) => { ViewsBridge.combo-sort-requested(c); }
+            copy-requested => { ViewsBridge.combo-copy-requested(); }
+        }
+    }
+}
+
+// ---- Large layout: three columns with persistent draggable splitters (default >= 1,280 x 800) ----------------
+component LargeBrowser inherits Rectangle {
+    callback run(string);
+    callback return-focus();
+
+    private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - 2 * Space.sm);
+    private property <ViewsGeometry> geo: {
+        grid: grid-reg.grid-rect,
+        grid2: ViewsBridge.double-grid ? ViewsBridge.probes[206] : { x: 0px, y: 0px, width: 0px, height: 0px },
+        summary: summary-box.summary-rect,
+        combo: dock-sec.combo-rect,
+        tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
+        row: Size.row-h,
+        numbers: grid-reg.numbers-shown,
+        numbers-font: grid-reg.numbers-font,
+    };
+    changed geo => { ViewsBridge.geometry = self.geo; }
+    init => { ViewsBridge.geometry = self.geo; }
+
+    HorizontalLayout {
+        padding: Space.xs;
+        spacing: Space.none;
+        // ---- Left column: Grid (or side-by-side Double Grid)
+        grid-reg := GridRegion {
+            width: Math.max(0px, inner * ViewsBridge.large-split1);
+            return-focus => { root.return-focus(); }
+        }
+        // ---- Splitter 1 (Grid | Middle)
+        VerticalSplitter {
+            slot: 197;  // views_slot::kSplitter1
+            drag-started => { ViewsBridge.splitter-drag-start("large.split1"); }
+            dragged(dx) => { ViewsBridge.splitter-dragged("large.split1", dx, inner); }
+            drag-finished => { ViewsBridge.splitter-drag-end("large.split1"); root.return-focus(); }
+            reset-requested => { ViewsBridge.splitter-reset("large.split1"); root.return-focus(); }
+        }
+        // ---- Middle column: Select data, Options/Suits, Graph | HorizontalSplitter | Combo Tiles
         VerticalLayout {
-            width: inner * 0.27;
+            width: Math.max(0px, inner * (ViewsBridge.large-split2 - ViewsBridge.large-split1));
             spacing: Space.sm;
-            // Select data to display: the strategy views, then one row per seat of the node.
             VerticalLayout {
+                vertical-stretch: 0;
                 spacing: Space.xxs;
                 SectionCaption { text: "Select data to display"; }
                 HorizontalLayout {
@@ -172,51 +354,208 @@ export component BrowserViews inherits Rectangle {
                     }
                     for o[k] in r.buttons: DataButton {
                         option: o;
-                        // views_slot::kSeat0 + kSeatButtons * seat + k, below kOption0 (kSeatProbeSeats seats);
-                        // a seat past that limit reports nothing rather than overwrite the options' slots.
                         slot: 10 + s * 4 + k < 40 ? 10 + s * 4 + k : -1;
                         run(id) => { root.run(id); }
                     }
                 }
             }
-            // Options: refresh on click; the weight modes and suit filter rows until U15 / U7.
-            VerticalLayout {
-                spacing: Space.none;
-                for o[i] in ViewsBridge.options: OptionBox {
-                    option: o;
-                    slot: 40 + i;
-                    run(id) => { root.run(id); }
+            OptionsAndSuits {
+                vertical-stretch: 0;
+                run(id) => { root.run(id); }
+            }
+            mid-lower := Rectangle {
+                vertical-stretch: 1;
+                private property <bool> both: ViewsBridge.show-node && ViewsBridge.show-combo;
+                private property <length> avail-h: Math.max(0px, self.height - (both ? Space.sm : 0px));
+                private property <length> graph-h: both ? avail-h * ViewsBridge.large-mid-vsplit
+                                                 : ViewsBridge.show-node ? self.height : 0px;
+                private property <length> tiles-y: both ? graph-h + Space.sm : 0px;
+                private property <length> tiles-h: both ? Math.max(0px, avail-h - graph-h)
+                                                 : ViewsBridge.show-combo ? self.height : 0px;
+
+                if ViewsBridge.show-node: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: graph-h;
+                    DistributionGraph {
+                        width: parent.width;
+                        height: parent.height;
+                        series: ViewsBridge.graph-series;
+                        legend: ViewsBridge.graph-legend;
+                        x-ticks: ViewsBridge.graph-x-ticks;
+                        y-ticks: ViewsBridge.graph-y-ticks;
+                        seats: ViewsBridge.graph-seats;
+                        view-width: ViewsBridge.graph-view-width;
+                        pad-x: ViewsBridge.graph-pad-x;
+                        pad-y: ViewsBridge.graph-pad-y;
+                        equity: ViewsBridge.graph-equity;
+                        ev: ViewsBridge.graph-ev;
+                        note: ViewsBridge.graph-note;
+                        readout: ViewsBridge.graph-readout;
+                        description: ViewsBridge.graph-description;
+                        resized(w, h) => { ViewsBridge.graph-resized(w, h); }
+                        toggle(id) => { root.run("graph." + id); }
+                    }
+                    ViewsProbe { slot: 72; }
                 }
-                for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
-                    spacing: Space.xxs;
-                    padding-top: Space.xxs;
-                    Caption {
-                        width: Size.control-h * 4;
-                        text: row;
-                        vertical-alignment: center;
-                    }
-                    for s[k] in [{ t: "♠", i: 3 }, { t: "♥", i: 2 }, { t: "♦", i: 1 }, { t: "♣", i: 0 }]: Rectangle {
-                        width: Size.control-h;
-                        // U7: on = the row allows the suit (every suit while the row is "any").
-                        private property <int> at: r * 4 + s.i;
-                        ToggleChip {
-                            text: s.t;
-                            ink: DataColors.suits[s.i];
-                            checked: at >= ViewsBridge.suit-on.length || ViewsBridge.suit-on[at] != 0;
-                            slot: 50 + r * 4 + k;
-                            clicked-with(add) => {
-                                root.run("filter.suit:" + r + ":" + s.i + (add ? ":add" : ""));
-                            }
+                if both: HorizontalSplitter {
+                    x: 0px;
+                    y: graph-h;
+                    width: parent.width;
+                    slot: 199;  // views_slot::kMidVSplitter
+                    drag-started => { ViewsBridge.splitter-drag-start("large.mid_v"); }
+                    dragged(dy) => { ViewsBridge.splitter-dragged("large.mid_v", dy, avail-h); }
+                    drag-finished => { ViewsBridge.splitter-drag-end("large.mid_v"); root.return-focus(); }
+                    reset-requested => { ViewsBridge.splitter-reset("large.mid_v"); root.return-focus(); }
+                }
+                tiles := ComboTiles {
+                    x: 0px;
+                    y: tiles-y;
+                    width: parent.width;
+                    height: tiles-h;
+                    visible: ViewsBridge.show-combo;
+                    title: ViewsBridge.tiles-title;
+                    tiles: ViewsBridge.tiles;
+                    columns: ViewsBridge.tiles-columns;
+                    rows: ViewsBridge.tiles-rows;
+                    frozen: ViewsBridge.combo-frozen;
+                    empty-text: ViewsBridge.tiles-empty-text;
+                    report: ViewsBridge.probes-on;
+                    tile-placed(i, x, y, w, h) => {
+                        if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
+                            ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
                         }
-                        Tooltip { text: @markdown("\{ViewsBridge.suit-tip}"); }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    tile-line-fit(i, k, f) => {
+                        if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
+                            ViewsBridge.tile-fits[i * 8 + k] = f;
+                        }
+                    }
                 }
             }
-            // U7: the graph (View ▸ Panels ▸ the graph slot).
-            if ViewsBridge.show-node: Rectangle {
+        }
+        // ---- Splitter 2 (Middle | Right)
+        VerticalSplitter {
+            slot: 198;  // views_slot::kSplitter2
+            drag-started => { ViewsBridge.splitter-drag-start("large.split2"); }
+            dragged(dx) => { ViewsBridge.splitter-dragged("large.split2", dx, inner); }
+            drag-finished => { ViewsBridge.splitter-drag-end("large.split2"); root.return-focus(); }
+            reset-requested => { ViewsBridge.splitter-reset("large.split2"); root.return-focus(); }
+        }
+        // ---- Right column: Action Summary + Range Explorer | Combos
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Space.sm;
+            summary-box := ActionSummaryBox {
+                vertical-stretch: 0;
+            }
+            dock-sec := DockSection {
                 vertical-stretch: 1;
-                min-height: Size.control-h * 5;
+                return-focus => { root.return-focus(); }
+            }
+        }
+    }
+}
+
+// ---- Small layout: Tab 0 (Grid | Splitter | Action Summary + Options + Collapsible Combo Tiles) --------------
+component SmallGridTab inherits Rectangle {
+    callback run(string);
+    callback return-focus();
+    private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - Space.sm);
+    private property <ViewsGeometry> geo: {
+        grid: grid-reg.grid-rect,
+        grid2: ViewsBridge.double-grid ? ViewsBridge.probes[206] : { x: 0px, y: 0px, width: 0px, height: 0px },
+        summary: summary-box.summary-rect,
+        combo: { x: 0px, y: 0px, width: 0px, height: 0px },
+        tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
+        row: Size.row-h,
+        numbers: grid-reg.numbers-shown,
+        numbers-font: grid-reg.numbers-font,
+    };
+    changed geo => { ViewsBridge.geometry = self.geo; }
+    init => { ViewsBridge.geometry = self.geo; }
+
+    HorizontalLayout {
+        padding: Space.xs;
+        spacing: Space.none;
+        grid-reg := GridRegion {
+            width: Math.max(0px, inner * ViewsBridge.small-grid-split);
+            return-focus => { root.return-focus(); }
+        }
+        VerticalSplitter {
+            slot: 202;  // views_slot::kSmallGridSplitter
+            drag-started => { ViewsBridge.splitter-drag-start("small.grid"); }
+            dragged(dx) => { ViewsBridge.splitter-dragged("small.grid", dx, inner); }
+            drag-finished => { ViewsBridge.splitter-drag-end("small.grid"); root.return-focus(); }
+            reset-requested => { ViewsBridge.splitter-reset("small.grid"); root.return-focus(); }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Space.xs;
+            summary-box := ActionSummaryBox {
+                vertical-stretch: 0;
+            }
+            OptionsAndSuits {
+                vertical-stretch: 0;
+                run(id) => { root.run(id); }
+            }
+            CollapsibleHeader {
+                vertical-stretch: 0;
+                title: "Combo Tiles";
+                expanded: ViewsBridge.show-combo;
+                tip: "Show or hide combo tiles in the compact layout (View ▸ Panels ▸ Combo Tiles)";
+                slot: 204;  // views_slot::kSmallDetailToggle
+                toggled => { root.run("view.panel.combo"); }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                tiles := ComboTiles {
+                    width: parent.width;
+                    height: ViewsBridge.show-combo ? parent.height : 0px;
+                    visible: ViewsBridge.show-combo;
+                    title: ViewsBridge.tiles-title;
+                    tiles: ViewsBridge.tiles;
+                    columns: ViewsBridge.tiles-columns;
+                    rows: ViewsBridge.tiles-rows;
+                    frozen: ViewsBridge.combo-frozen;
+                    empty-text: ViewsBridge.tiles-empty-text;
+                    report: ViewsBridge.probes-on;
+                    tile-placed(i, x, y, w, h) => {
+                        if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
+                            ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
+                        }
+                    }
+                    tile-line-fit(i, k, f) => {
+                        if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
+                            ViewsBridge.tile-fits[i * 8 + k] = f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Small layout: Tab 1 (Options + Graph | Splitter | Range Explorer | Combos) ------------------------------
+component SmallExplorerTab inherits Rectangle {
+    callback run(string);
+    callback return-focus();
+    private property <bool> both: ViewsBridge.show-node && ViewsBridge.show-dock;
+    private property <length> inner: Math.max(0px, root.width - 2 * Space.xs - (both ? Space.sm : 0px));
+
+    HorizontalLayout {
+        padding: Space.xs;
+        spacing: Space.none;
+        if ViewsBridge.show-node: VerticalLayout {
+            width: both ? Math.max(0px, inner * ViewsBridge.small-explorer-split) : inner;
+            spacing: Space.xs;
+            OptionsAndSuits {
+                vertical-stretch: 0;
+                run(id) => { root.run(id); }
+            }
+            Rectangle {
+                vertical-stretch: 1;
                 DistributionGraph {
                     width: parent.width;
                     height: parent.height;
@@ -238,115 +577,165 @@ export component BrowserViews inherits Rectangle {
                 }
                 ViewsProbe { slot: 72; }
             }
-            if !ViewsBridge.show-node: Rectangle { vertical-stretch: 1; }
-            tiles := ComboTiles {
-                height: ViewsBridge.show-combo ? Space.s8 * 8 + Space.s5 : 0px;
-                visible: ViewsBridge.show-combo;
-                title: ViewsBridge.tiles-title;
-                tiles: ViewsBridge.tiles;
-                columns: ViewsBridge.tiles-columns;
-                rows: ViewsBridge.tiles-rows;
-                frozen: ViewsBridge.combo-frozen;
-                empty-text: ViewsBridge.tiles-empty-text;
-                // Each tile's rectangle for the gate (ViewsProbe slots 100 + i, browser_views.hpp kTile0).
-                report: ViewsBridge.probes-on;
-                tile-placed(i, x, y, w, h) => {
-                    if (ViewsBridge.probes-on && 100 + i < ViewsBridge.probes.length) {
-                        ViewsBridge.probes[100 + i] = { x: x, y: y, width: w, height: h };
-                    }
-                }
-                // How each tile line fits (tile-fits[i * 8 + k], browser_views.hpp kTileLineProbes).
-                tile-line-fit(i, k, f) => {
-                    if (ViewsBridge.probes-on && k < 8 && i * 8 + k < ViewsBridge.tile-fits.length) {
-                        ViewsBridge.tile-fits[i * 8 + k] = f;
-                    }
+        }
+        if both: VerticalSplitter {
+            slot: 203;  // views_slot::kSmallExplorerSplitter
+            drag-started => { ViewsBridge.splitter-drag-start("small.explorer"); }
+            dragged(dx) => { ViewsBridge.splitter-dragged("small.explorer", dx, inner); }
+            drag-finished => { ViewsBridge.splitter-drag-end("small.explorer"); root.return-focus(); }
+            reset-requested => { ViewsBridge.splitter-reset("small.explorer"); root.return-focus(); }
+        }
+        if ViewsBridge.show-dock: DockSection {
+            horizontal-stretch: 1;
+            return-focus => { root.return-focus(); }
+        }
+        if !ViewsBridge.show-node && !ViewsBridge.show-dock: Rectangle {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                padding: Space.lg;
+                Body {
+                    text: "Panels hidden — re-enable Graph or Range Explorer in View ▸ Panels.";
+                    tone: Tone.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }
-        // ---- Right column (x 74–100 %)
-        VerticalLayout {
-            horizontal-stretch: 26;
-            spacing: Space.sm;
-            // Right click on an action box: copy the range taking that action (U7).
-            ContextMenuArea {
-                vertical-stretch: 0;
-                Menu {
-                    MenuItem {
-                        title: ViewsBridge.hovered-box >= 0 && ViewsBridge.hovered-box < ViewsBridge.actions.length
-                            ? "Copy Range Taking " + ViewsBridge.actions[ViewsBridge.hovered-box].label
-                            : "Copy Range Taking an Action";
-                        enabled: ViewsBridge.hovered-box >= 0;
-                        activated => { ViewsBridge.command("browser.copy_box_range:" + ViewsBridge.hovered-box); }
-                    }
+    }
+}
+
+// ---- Small layout container: compact header ([Grid | Explorer], compact data buttons, Double Grid) + active tab
+component SmallBrowser inherits VerticalLayout {
+    callback run(string);
+    callback return-focus();
+
+    spacing: Space.none;
+    Rectangle {
+        vertical-stretch: 0;
+        height: Size.control-h + Space.sm;
+        background: Surface.raised;
+        border-width: Stroke.hairline;
+        border-color: Border.subtle;
+        HorizontalLayout {
+            padding-left: Space.xs;
+            padding-right: Space.xs;
+            padding-top: Space.xxs;
+            padding-bottom: Space.xxs;
+            spacing: Space.xs;
+            // Two main tabs: Grid | Explorer (gui.md §2.10, ui_layout_plan.md §4 U8)
+            for t[i] in ["Grid", "Explorer"]: Rectangle {
+                width: Size.control-h * 3 + Space.sm;
+                PkTab {
+                    width: parent.width;
+                    text: t;
+                    active: ViewsBridge.small-tab == i;
+                    clicked => { ViewsBridge.small-tab-clicked(i); root.return-focus(); }
                 }
-            summary := ActionSummary {
-                vertical-stretch: 0;
-                actions: ViewsBridge.actions;
-                mix-bands: ViewsBridge.mix-bands;
-                selected: ViewsBridge.chip-selected;
-                chip-states: ViewsBridge.chip-states;
-                descriptions: ViewsBridge.chip-descriptions;
-                per-row: 3;
-                // Each box's rectangle for the gate (ViewsProbe slots kBox0 + i, browser_views.hpp).
-                report: ViewsBridge.probes-on;
-                box-placed(i, x, y, w, h) => {
-                    if (ViewsBridge.probes-on && i < 8) {
-                        ViewsBridge.probes[90 + i] = { x: x, y: y, width: w, height: h };
-                    }
-                }
-                changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
-                action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
-                filter-cleared => { ViewsBridge.filter-cleared(); }
-            }
-            }
-            // Range Explorer | Combos (View ▸ Panels hides the tabs and their content).
-            HorizontalLayout {
-                visible: ViewsBridge.show-dock;
-                height: ViewsBridge.show-dock ? Size.control-h : 0px;
-                spacing: Space.xxs;
-                for t[i] in ViewsBridge.dock-tabs: Rectangle {
-                    horizontal-stretch: 1;
-                    PkTab {
-                        width: parent.width;
-                        text: t.title;
-                        active: i == ViewsBridge.dock-tab;
-                        enabled: t.enabled;
-                        clicked => { ViewsBridge.dock-tab-clicked(i); root.return-focus(); }
-                    }
-                    if t.tip != "": Tooltip { text: @markdown("\{t.tip}"); }
-                    ViewsProbe { slot: 65 + Math.min(i, 4); }
-                }
+                ViewsProbe { slot: 200 + i; }  // kSmallTab0, kSmallTab1
             }
             Rectangle {
-                vertical-stretch: 1;
-                visible: ViewsBridge.show-dock;
-                if ViewsBridge.dock-tab == 0: RangeExplorerPanel {
-                    width: parent.width;
-                    height: parent.height;
-                    return-focus => { root.return-focus(); }
+                width: Stroke.hairline;
+                background: Border.subtle;
+            }
+            // Compact data-mode buttons (all seats from model)
+            for o[i] in ViewsBridge.data-strategy: DataButton {
+                option: o;
+                compact: true;
+                slot: i;
+                run(id) => { root.run(id); }
+            }
+            for r[s] in ViewsBridge.data-seats: HorizontalLayout {
+                spacing: Space.xxs;
+                Caption {
+                    text: r.label + ":";
+                    tone: Tone.muted;
+                    vertical-alignment: center;
                 }
-                combo := ComboDetail {
-                    visible: ViewsBridge.dock-tab == 1;
-                    show-matrix: false;
-                    title: ViewsBridge.combo-title;
-                    caption: ViewsBridge.combo-caption;
-                    rows: ViewsBridge.combo-rows;
-                    columns: ViewsBridge.combo-columns;
-                    matrix: ViewsBridge.combo-matrix;
-                    matrix-rows: ViewsBridge.combo-matrix-rows;
-                    matrix-columns: ViewsBridge.combo-matrix-columns;
-                    class-row: ViewsBridge.combo-class-row;
-                    statuses: ViewsBridge.combo-statuses;
-                    descriptions: ViewsBridge.combo-descriptions;
-                    sort-column: ViewsBridge.combo-sort-column;
-                    sort-descending: ViewsBridge.combo-sort-descending;
-                    empty-text: ViewsBridge.combo-empty-text;
-                    frozen: ViewsBridge.combo-frozen;
-                    sort-requested(c) => { ViewsBridge.combo-sort-requested(c); }
-                    copy-requested => { ViewsBridge.combo-copy-requested(); }
+                for o[k] in r.buttons: DataButton {
+                    option: o;
+                    compact: true;
+                    slot: 10 + s * 4 + k < 40 ? 10 + s * 4 + k : -1;
+                    run(id) => { root.run(id); }
                 }
             }
+            Rectangle { horizontal-stretch: 1; }
+            // Compact Double Grid toggle (View ▸ Double Grid ⌥⌘G)
+            Rectangle {
+                width: Size.control-h * 3;
+                height: Size.row-h;
+                y: (parent.height - self.height) / 2;
+                border-radius: Radius.control;
+                border-width: Stroke.hairline;
+                border-color: ViewsBridge.double-grid ? Accent.base : Border.control;
+                background: ViewsBridge.double-grid ? Accent.base : dbl-area.has-hover ? Surface.base : Surface.control;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Double Grid";
+                accessible-checkable: true;
+                accessible-checked: ViewsBridge.double-grid;
+                accessible-action-default => { root.run("view.double_grid"); }
+                Caption {
+                    text: "2× Grid";
+                    tone: ViewsBridge.double-grid ? Tone.on-accent : Tone.primary;
+                    font-weight: ViewsBridge.double-grid ? Type.semibold : Type.regular;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                dbl-area := TouchArea {
+                    clicked => { root.run("view.double_grid"); }
+                }
+                Tooltip { text: @markdown("Toggle Double Grid (show both players side by side)"); }
+                ViewsProbe { slot: 205; }  // views_slot::kSmallDoubleToggle
+            }
         }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        if ViewsBridge.small-tab == 0: SmallGridTab {
+            width: parent.width;
+            height: parent.height;
+            run(id) => { root.run(id); }
+            return-focus => { root.return-focus(); }
+        }
+        if ViewsBridge.small-tab != 0: SmallExplorerTab {
+            width: parent.width;
+            height: parent.height;
+            run(id) => { root.run(id); }
+            return-focus => { root.return-focus(); }
+        }
+    }
+}
+
+export component BrowserViews inherits Rectangle {
+    // The frame refocuses its key scope after a click here (bare keys, gui_contracts.md §3.1 rule 3).
+    callback return-focus();
+    // Geometry forwarded from ViewsBridge.geometry (populated by whichever layout is active).
+    out property <length> grid-x: ViewsBridge.geometry.grid.x;
+    out property <length> grid-y: ViewsBridge.geometry.grid.y;
+    out property <length> grid-width: ViewsBridge.geometry.grid.width;
+    out property <length> grid-height: ViewsBridge.geometry.grid.height;
+    out property <length> summary-x: ViewsBridge.geometry.summary.x;
+    out property <length> summary-y: ViewsBridge.geometry.summary.y;
+    out property <length> upper-height: root.height;  // the area the frame's placeholder covers
+
+    function run(id: string) {
+        ViewsBridge.command(id);
+        root.return-focus();
+    }
+
+    background: Surface.base;
+
+    if !ViewsBridge.small-layout: LargeBrowser {
+        width: root.width;
+        height: root.height;
+        run(id) => { root.run(id); }
+        return-focus => { root.return-focus(); }
+    }
+    if ViewsBridge.small-layout: SmallBrowser {
+        width: root.width;
+        height: root.height;
+        run(id) => { root.run(id); }
+        return-focus => { root.return-focus(); }
     }
     if ViewsBridge.customize-open: ExplorerCustomizeSheet {
         width: root.width;

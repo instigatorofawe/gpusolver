@@ -93,6 +93,13 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                           [this](const std::string& m) { set_status(m); },
                           [this]() -> const gs::app::Settings& { return app_.settings(); },
                           [this](const gs::app::Settings& st) { app_.set_settings(st); },
+                          [this]() -> gs::app::BrowserSplits {
+                            return gs::app::load_browser_splits(app_.model().ui_state());
+                          },
+                          [this](const gs::app::BrowserSplits& s, bool flush) {
+                            gs::app::save_browser_splits(app_.model().ui_state(), s);
+                            if (flush) app_.save_ui_state();
+                          },
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
@@ -159,6 +166,7 @@ Document::~Document() {
   // Until then, nothing may call into this Document: a changed handler (text-focused) or a late event would.
   // The controllers and BrowserViews unbind their globals in their destructors.
   window_->on_text_focus_changed([](bool) {});
+  window_->on_window_resized([](float, float) {});
   window_->on_command([](slint::SharedString) {});
   window_->on_take_action([](int) {});
   window_->on_node_entered([](slint::SharedString) {});
@@ -267,6 +275,7 @@ void Document::bind_window() {
     if (ws_) ws_->set_text_input_active(focused);  // U1-4: bare keys belong to the field
     refresh_menus();
   });
+  w.on_window_resized([this](float width, float height) { sync_window_layout(width, height); });
   w.on_copy_log([this] {
     flush_pending_logs();
     std::string all;
@@ -310,6 +319,10 @@ void Document::show(const std::optional<gs::app::WindowFrame>& frame) {
     if (!focus_alive.expired() && ws_ && !closing_) app_.note_activated(*this);
   });
   was_window_active_ = window_is_active(win) == 1;
+  if (sized)
+    sync_window_layout(float(frame->width), float(frame->height));
+  else
+    sync_window_layout();
   apply_view();
   poll_timer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(100), [this] { tick(); });
   if (autostart_) command("tree.build");
@@ -346,6 +359,7 @@ void Document::apply_theme_menu() {
 void Document::apply_settings() {
   if (!ws_) return;
   apply_theme_menu();
+  sync_window_layout();
   shown_path_.clear();  // re-show the node id in the new form
   applied_ = nullptr;
   apply_browser_now();
@@ -353,6 +367,31 @@ void Document::apply_settings() {
   if (tree_) tree_->apply_settings();
   if (tree_editor_) tree_editor_->apply_settings();
   if (runouts_) runouts_->apply_settings();
+}
+
+void Document::sync_window_layout(float width, float height) {
+  if (!ws_ || closing_) return;
+  if (width > 0.0f && height > 0.0f) {
+    last_win_w_ = width;
+    last_win_h_ = height;
+  } else {
+    const auto& win = window_->window();
+    const float scale = win.scale_factor() > 0 ? win.scale_factor() : 1.0f;
+    const auto sz = win.size();
+    if (sz.width > 0 && sz.height > 0) {
+      last_win_w_ = float(sz.width) / scale;
+      last_win_h_ = float(sz.height) / scale;
+    }
+  }
+  const gs::app::ActiveBrowserLayout next =
+      gs::app::resolve_browser_layout(app_.settings().appearance.browser_layout, last_win_w_, last_win_h_);
+  const bool changed = ws_->active_layout() != next;
+  ws_->set_active_layout(next);
+  views_.apply_layout(next);
+  if (changed) {
+    emit(std::string("layout:") + (next == gs::app::ActiveBrowserLayout::kSmall ? "small" : "large"));
+    refresh_menus();
+  }
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -418,6 +457,12 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "view.runout_strip") {
     m.enabled = w.supports_runouts();
     m.checked = w.browser().view().runout_strip;
+  } else if (id == "view.layout.auto" || id == "view.layout.large" || id == "view.layout.small") {
+    m.enabled = true;
+    const auto mode = app_.settings().appearance.browser_layout;
+    m.checked = (id == "view.layout.auto" && mode == gs::app::BrowserLayoutMode::kAuto) ||
+                (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
+                (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
@@ -458,6 +503,7 @@ void Document::command(std::string_view id) {
   emit("command:" + std::string(id));
   if (app_.dry_run || !ws_ || closing_) return;
   app_.note_activated(*this);
+  sync_window_layout();  // keep active layout in sync with programmatic resizes before view.panel.* runs
   if (App::is_app_command(id)) {
     app_.app_command(id, this);
     return;
@@ -509,6 +555,14 @@ bool Document::shell_command(std::string_view id) {
     auto s = app_.settings();
     s.data.show_folded_hands = !s.data.show_folded_hands;  // a setting (v0.1: the state; the overlay is U4b)
     app_.set_settings(s);
+  } else if (id == "view.layout.auto" || id == "view.layout.large" || id == "view.layout.small") {
+    auto s = app_.settings();
+    s.appearance.browser_layout = id == "view.layout.large"   ? gs::app::BrowserLayoutMode::kLarge
+                                  : id == "view.layout.small" ? gs::app::BrowserLayoutMode::kSmall
+                                                              : gs::app::BrowserLayoutMode::kAuto;
+    app_.set_settings(s);
+    sync_window_layout();
+    refresh_menus();
   } else if (id == "view.fullscreen") {
     fullscreen_ = !fullscreen_;
     window_->window().set_fullscreen(fullscreen_);
@@ -882,6 +936,7 @@ void Document::tick() {
     }
   }
   if (!ws_ || closing_) return;
+  sync_window_layout();
   const auto now = Clock::now();
   in_live_tick_ = true;
   const auto t = ws_->tick(now);

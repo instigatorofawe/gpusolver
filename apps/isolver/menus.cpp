@@ -88,7 +88,6 @@ void MenuAdapter::attach(DocumentWindow& w) {
   w.set_sub_recent(sub("sub:recent"));
   w.set_sub_load_range(sub("sub:load_range"));
   w.set_sub_export(sub("sub:export"));
-  w.set_sub_grid(sub("sub:grid"));
   w.set_sub_units(sub("sub:units"));
   w.set_sub_freq(sub("sub:freq"));
   w.set_sub_cell(sub("sub:cell"));

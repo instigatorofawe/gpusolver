@@ -11,9 +11,10 @@ import { Accent } from "../tokens/tokens.slint";
 
 // A button or option of the views (gs::app::ViewOption): a data button, an options checkbox.
 export struct ViewOptionData {
-    id: string,        // the command a click runs ("view.data:ev:0", "browser.option:refresh_on_click")
+    id: string,           // the command a click runs ("view.data:ev:0", "browser.option:refresh_on_click")
     title: string,
-    shortcut: string,  // "⌥⌘1" / "Ctrl+Alt+1"
+    short-title: string,  // U8: compact label for Small layout's top strip ("Strat", "S+EV", "Rng")
+    shortcut: string,     // "⌥⌘1" / "Ctrl+Alt+1"
     tip: string,
     enabled: bool,
     checked: bool,
@@ -83,6 +84,7 @@ export struct RunoutStripCardData {
 export struct ViewsRect { x: length, y: length, width: length, height: length }
 export struct ViewsGeometry {
     grid: ViewsRect,
+    grid2: ViewsRect,     // U8: second grid when View ▸ Double Grid is active
     summary: ViewsRect,   // the action boxes
     combo: ViewsRect,     // the Combos tab's table
     tiles: ViewsRect,     // the combo tiles' panel (each tile: ViewsProbe slots kTile0 + i)
@@ -136,6 +138,33 @@ export global ViewsBridge {
     in property <string> heat-mid;
     in property <string> heat-high;
     in property <string> heat-description;
+    // ---- U8: Double Grid (second player's grid side by side; View ▸ Double Grid ⌥⌘G).
+    in property <bool> double-grid: false;
+    in property <int> active-grid: 0;           // 0 = primary/seat 0, 1 = seat 1 (drives combo detail & menu)
+    in property <string> grid2-heading;
+    in property <[GridCellData]> grid2-cells;
+    in property <[GridBandData]> grid2-bands;
+    in property <[string]> grid2-descriptions;
+    in property <[int]> grid2-selected;
+    in property <[int]> grid2-outlined;
+    in-out property <int> grid2-focus-cell: -1;
+    in property <int> grid2-pinned-cell: -1;
+    in property <int> grid2-columns: 0;
+    in property <string> grid2-numbers-sample;
+    in property <bool> grid2-show-heat;
+    in property <[color]> grid2-heat-stops;
+    in property <string> grid2-heat-low;
+    in property <string> grid2-heat-mid;
+    in property <string> grid2-heat-high;
+    in property <string> grid2-heat-description;
+    // ---- U8: Adaptive layout (Large vs Small) and persistent splitters.
+    in property <bool> small-layout: false;
+    in property <int> small-tab: 0;             // Small layout main tab: 0 = Grid, 1 = Explorer
+    in property <float> large-split1: 0.47;
+    in property <float> large-split2: 0.74;
+    in property <float> large-mid-vsplit: 0.45;
+    in property <float> small-grid-split: 0.56;
+    in property <float> small-explorer-split: 0.45;
     // Cell context menu, three groups (separators between them).
     in property <[MenuEntry]> menu-copy;
     in property <[MenuEntry]> menu-select;
@@ -267,6 +296,18 @@ export global ViewsBridge {
     callback strip-metric-changed(int);
     callback strip-sort-toggled();
     callback strip-card-clicked(string);
+    // U8: Double Grid (Grid 2 interactions), Small layout main tabs, persistent splitters.
+    callback grid2-cell-hovered(int);
+    callback grid2-cell-clicked(int);
+    callback grid2-cell-toggled(int);
+    callback grid2-cell-activated(int);
+    callback grid2-focus-moved(int);
+    callback grid2-context-cell(int);
+    callback small-tab-clicked(int);
+    callback splitter-drag-start(string);
+    callback splitter-dragged(string, length /* delta */, length /* total */);
+    callback splitter-drag-end(string);
+    callback splitter-reset(string);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

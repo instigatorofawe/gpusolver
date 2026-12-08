@@ -134,6 +134,7 @@ class Document {
   void sync_status();      // the Workspace's status line into the status bar and the log
   // Views.
   void apply_view();
+  void sync_window_layout(float width = -1.0f, float height = -1.0f);  // U8: Auto/Large/Small resolution
   void apply_browser();
   void apply_browser_now();
   void apply_grid();
@@ -176,6 +177,7 @@ class Document {
   bool asking_ = false;                   // a prompt or file dialog of this window is open
   bool closing_ = false;
   bool fullscreen_ = false;
+  float last_win_w_ = 0.0f, last_win_h_ = 0.0f;  // U8: last reported logical window size
   gs::app::WindowFrame frame_at_close_;
 
   bool went_ = false, autostart_ = false;

@@ -52,7 +52,6 @@ export component DocumentWindow inherits Window {
     in property <[MenuEntry]> sub-recent;
     in property <[MenuEntry]> sub-load-range;
     in property <[MenuEntry]> sub-export;
-    in property <[MenuEntry]> sub-grid;
     in property <[MenuEntry]> sub-units;
     in property <[MenuEntry]> sub-freq;
     in property <[MenuEntry]> sub-cell;
@@ -118,6 +117,10 @@ export component DocumentWindow inherits Window {
     out property <bool> text-focused: TextInputInterface.text-input-focused;
     callback text-focus-changed(bool);
     changed text-focused => { root.text-focus-changed(self.text-focused); }
+    // U8: report logical window dimensions for Auto adaptive layout resolution (< 1280 x 800 -> Small).
+    callback window-resized(length, length);
+    changed width => { root.window-resized(self.width, self.height); }
+    changed height => { root.window-resized(self.width, self.height); }
 
     // ---- Clipboard (Slint's C++ API has none): a hidden TextInput's copy() / paste().
     // Clear clip.text after each call and isolate clip inside a 0x0 box so multi-line text never
@@ -262,11 +265,7 @@ export component DocumentWindow inherits Window {
             MenuSeparator {}
             for e in menu-view[1]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             MenuSeparator {}
-            if sub-grid.length > 0: Menu {
-                title: "Grid Player";
-                for e in sub-grid: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
-            }
-            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }
+            for e in menu-view[2]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             Menu {
                 title: "Units";
                 for e in sub-units: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }

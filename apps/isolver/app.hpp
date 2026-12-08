@@ -148,6 +148,7 @@ class App {
   gs::app::AppModel& model() { return model_; }
   const gs::app::Settings& settings() { return model_.settings().current(); }
   void set_settings(const gs::app::Settings& s);  // AppModel::update_settings: saved, pushed to every window
+  void save_ui_state();                           // U8: flush UI state (splitters, frames, tabs) to state.json
   const LaunchOptions& options() const { return opt_; }
   FileDialogs& dialogs() { return *dialogs_; }
   // Returns the dialogs it replaces (a gate step restores them).
@@ -184,7 +185,6 @@ class App {
   void reload_templates_and_ranges();
   void offer_recovery();
   void open_failed(const std::filesystem::path& p, const gs::api::Status& st);
-  void save_ui_state();
 
   LaunchOptions opt_;
   std::filesystem::path exe_, config_dir_;

@@ -159,7 +159,8 @@ export component NavBar inherits Rectangle {
     public function focus-node-field() { info.focus-node-field(); }
     background: Surface.base;
 
-    private property <length> row-h: Space.s8 * 3 + Space.s7 + Space.xs;
+    private property <bool> compact: ViewsBridge.small-layout;
+    private property <length> row-h: compact ? Space.s8 * 2 + Space.s7 + Space.sm : Space.s8 * 3 + Space.s7 + Space.xs;
     private property <string> message: error-text != "" ? error-text
         : BrowserNav.notice != "" ? BrowserNav.notice
         : BrowserNav.card-hint != "" ? BrowserNav.card-hint + (BrowserNav.typing-pending != "" ? "   typed " + BrowserNav.typing-pending + "…" : "")
@@ -172,8 +173,9 @@ export component NavBar inherits Rectangle {
             padding: Space.xs;
             spacing: Space.sm;
             info := NodeInfo {
-                horizontal-stretch: 15;
-                min-width: Size.control-h * 10;
+                horizontal-stretch: compact ? 25 : 15;
+                min-width: compact ? Size.control-h * 9 : Size.control-h * 10;
+                compact: root.compact;
                 has-source: root.has-source;
                 node-path <=> root.node-path;
                 node-entered(t) => { root.node-entered(t); }
@@ -210,7 +212,7 @@ export component NavBar inherits Rectangle {
                 }
                 ViewsProbe { slot: 74; }
             }
-            if ViewsBridge.show-runout-boxes: TopFreqBox {
+            if ViewsBridge.show-runout-boxes && !root.compact: TopFreqBox {
                 horizontal-stretch: 10;
                 min-width: Size.control-h * 6;
                 max-height: row-h;
@@ -223,7 +225,7 @@ export component NavBar inherits Rectangle {
                 box-tip: "Acting seat's action frequencies with card removal against the hovered or pinned hand";
                 slot: 70;
             }
-            if ViewsBridge.show-runout-boxes: TopFreqBox {
+            if ViewsBridge.show-runout-boxes && !root.compact: TopFreqBox {
                 horizontal-stretch: 10;
                 min-width: Size.control-h * 6;
                 max-height: row-h;

@@ -1095,6 +1095,7 @@ void App::fill_settings_window() {
   auto& w = **settings_win_;
   const auto& s = settings();
   w.set_theme_index(s.appearance.ui_theme() == gs::app::UiTheme::kDark ? 1 : 0);  // L1: 0 Light, 1 Dark
+  w.set_layout_index(int(s.appearance.browser_layout));                         // U8: 0 Auto, 1 Large, 2 Small
   w.set_palette_index(int(s.appearance.palette));  // 0 Classic, 1 Colour-blind, 2 Warm
   w.set_shading_index(int(s.appearance.shading));
   w.set_band_order_index(int(s.appearance.band_order));
@@ -1147,6 +1148,7 @@ void App::apply_settings_window() {
   if (!settings_win_ || filling_settings_) return;
   auto& w = **settings_win_;
   auto s = settings();
+  s.appearance.browser_layout = gs::app::BrowserLayoutMode(std::clamp(w.get_layout_index(), 0, 2));  // U8
   s.appearance.palette = gs::app::PalettePreset(std::clamp(w.get_palette_index(), 0, 2));
   s.appearance.shading = gs::app::SizeShading(std::clamp(w.get_shading_index(), 0, 1));
   s.appearance.band_order = gs::app::BandOrder(std::clamp(w.get_band_order_index(), 0, 1));
