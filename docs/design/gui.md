@@ -968,23 +968,9 @@ detail below. Tab, splitters and panel visibility persist separately per layout.
 
 ### 2.11 Later screens (sketches, to show the components slot in)
 
-**Tree editor (v0.2; Pio's visual line editor [Pio S2])**
+**Tree editor (U9, done 2026-12-08, `ui_u9.md`)**
 
-```
-+-- Tree Editor: QsJh2h SRP ------------------------------------------------------------------------+
-| TEMPLATE TREE (no cards)             | NODE  X / B18   (IP to act, pot 73, facing 18)            |
-| v Flop  OOP                          |  Actions:  Fold  Call  Raise 54  All-in 975               |
-|   v Check                            |  [+ Add size...]  [- Remove selected]  [Replace sizes...] |
-|     v IP Bet 18                      |  Raise cap below this node [ 2 ]                          |
-|       > OOP Fold / Call / Raise 54   |  Edits (applied in order):  1. add bet 120 at X/B18  [x]  |
-|     > IP Bet 41                      |                             2. remove A975 at X/B18 [x]   |
-| ...  (lazy: outline)                 |  Tree: decisions 18 -> 21   memory 1.72 -> 1.94 GB        |
-+--------------------------------------+-----------------------------------------------------------+
-|                                                    [Revert all]   [Cancel]   [Apply (rebuild)]   |
-+--------------------------------------------------------------------------------------------------+
-```
-
-Edits live in the spot (`tree.edits`, keyed by template path), so they survive rebuilds, saves and paste.
+Dedicated `TreeEditorWindow` opened by Tab 1's **Preview Tree**, **Extra lines ▸ Edit…**, or **Tree ▸ Tree Editor…** (`⌥⌘E`). Reuses the Browser's `LineView` chip strip on the cardless template tree (`gs::api::describe_tree`, E8) with sizes + `% pot` and `D*` chance placeholders, shows E8b bet-size provenance (`OutlineNode::action_provenance`) for the selected bet/raise/all-in chip with a **Remove** button, edits all four E8 operations (`add_size`, `remove_action`, `replace_sizes`, `raise_cap`) with live base → edited decision/node/memory diffs, displays the ordered `tree.edits` list with `All / Added / Removed / Other` filters and click-to-jump / dependency-safe delete, and commits on **Apply** as one undoable step (`Edit Tree Lines`) that syncs Tab 1's `Extra lines:` summary row. Edits live in the spot (`tree.edits`, keyed by template path), so they survive rebuilds, saves and paste.
 
 **Node Locking (v0.2, U11; Pio interface 2.0 [Pio S3])**
 
@@ -1053,7 +1039,7 @@ The gate checks the native order on macOS (`menu-order`).
 | Favorites (U5) | Add Current Node ⌘D; Add Current Spot; the dynamic favorites list (`SolutionID`-based, D36); Manage Favorites… |
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (v0.2); Range ⌥⌘6; Compare ⌥⌘7 (v0.2; Compare EV before L2, B10); Grid Player ▸ Actor / OOP / IP / Both and its cycle ⌥⌘G (disabled since L2: the data buttons pick the seat, and Strategy / Strategy+EV bring the grid back to the actor; U8 drops the submenu and gives ⌥⌘G to Double Grid, D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (v0.2); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (v0.2); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2); Line Frequency Overlay (v0.2, U10); Runout Strip (v0.2); Layout ▸ Auto / Large / Small (v0.2); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
-| Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (v0.2); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
+| Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (U9); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
 | Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (brings up the tree-building tab, whose right column holds the log, L3; the Browser has no log since L2) |
 | Analysis | Runouts (Hotness) ⇧⌘H (v0.2); Range Explorer ⇧⌘X (U7: shows the Browser's explorer tab); Node Locking… ⇧⌘L (v0.2); Compare Nodes… (v0.2); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (U5); Job Queue ⌥⌘J (v0.3) |
@@ -1179,7 +1165,7 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Clicking an earlier action re-branches [GK] | line memory: keep the rest where legal (setting) | Same rule as vertical browsing |
 | Mouse-only action taking [GK] | plus 1–9 keys | Additive, in the Navigate menu |
 | "Add all-in" / all-in threshold as % of stack [Pio S2] | Same, Pio semantics (E4, decision 3); the engine's SPR thresholds stay under Advanced | Pio configs transfer one to one |
-| Floating tool windows | range editor = sheet; tree editor = sheet; node lock = window; Range Explorer, Runouts, Combos, Log = dock panels | Pio 3.3+ itself moved to docked panels [Pio S8]; window sprawl is a complaint [Pio S12] |
+| Floating tool windows | range editor = sheet; tree editor = dedicated Preview Tree window (U9, `ui_u9.md`); node lock = window; Range Explorer, Runouts, Combos, Log = dock panels | Pio 3.3+ itself moved to docked panels [Pio S8]; Preview Tree as a separate window matches the established desktop workflow and keeps Tab 1 visible alongside the chip strip |
 | Classic and modern menu layouts | one task-oriented layout | Nothing to stay compatible with |
 | Windows-only, dated look [Pio S20] | native, dark mode, HiDPI, adaptive layout | The reason the app exists |
 | Action box label "B 96 (51.9%)" (3.8) | the line chip's label, "Bet 18 (32.7%)" (Browser follow-up) | One label for chips and boxes; it fits our boxes. The abbreviated form for narrow boxes is backlog B1 (ui_browser_followup.md) |
@@ -2228,15 +2214,15 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | U10 | `gui/u10-runouts` | runout windows (per player and metric, 13 × 4 heat cells, filters; the sortable table as a tab), card-picker colouring, the Browser's two top-right boxes (frequencies vs one combo, frequency across runouts), the **line frequency overlay** on the chips (View ▸ Line Frequency Overlay) | L2 / E9 | C1+ | 0.6 |
 | U8 | `gui/u8-layout` | double grid = Pio 3.5 (two grids, one data selection per player, View ▸ Double Grid ⌥⌘G), small layout = Pio 3.12's two main tabs, persistent splitters, panel toggles | L2 | C6 | 0.6 |
 | U6 | `gui/u6-rangeeditor` | full range editor in L4's frame: select presets, range arithmetic, preflop orders and hand-orders tree, top-X % slider (From–To as an option), suit toggles + 2x2 tiles, Swap, clipboard importer (incl. GTO+ bracket weights) | L4 | C3 | 1.0 |
-| U9 | `gui/u9-treeeditor` | the line-editor window opened by Preview Tree (chip view of the tree with sizes and % pot, size sources from E8b, remove / add lines, the edit lists as `tree.edits`); the summary row on the tree tab comes from L3 | L3 / E8, E8b, E9 | C2+ | 0.75 |
+| U9 | `ui/u9` (**done 2026-12-08**, `ui_u9.md`) | the line-editor window opened by Preview Tree (chip view of the tree with sizes and % pot, size sources from E8b, remove / add lines + `replace_sizes` / `raise_cap`, the edit list stored as `tree.edits`); the summary row on the tree tab comes from L3 | L3 / E8, E8b | C2+ | 0.75 |
 | U11 | `gui/u11-nodelock` (moved from v0.3 with E10, user 2026-12-07) | Pio 2.0-style Node Locking window mapped onto E10 / E10b (ui_layout_plan.md §3.6): presentation choice incl. EV mistakes, selection block, slider rows via `adjust_lock_strategy`, preview, Lock / Unlock / Revert, change without locking (`"lock": false`), Save and Close through `check_locks` and the rebuild offer, read-only mode for opened files, re-apply after a rebuild, locked-node marks in the Browser, the stop-on-gain control (`Targets::target_seat`), Compare Nodes (before / after) | L2, L3 / E10, E10b | C1+ | 1.75 |
 | U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, size grouping (All / Bucket / Simple) and Grid Image export (from U7, user decision Q1), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
 | U5 | `ui/u5` (**done 2026-12-08**, `ui_u5.md`) | Save Full; Library window over `Store` (incl. MC0b `"Made by an older version"` listing); favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
 
 **v0.2 total ≈ 17.4 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.8`), up from 13.5 by
 E8b and E10b (0.5), the layout packages (3.1; they absorb the UX-2b migration, so they add about one cycle over
-it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, UIHIDE, and U5. **Remaining: U10,
-U8, U6, U9, U11, U15** (ui_layout_plan.md §5). Engine
+it), UIHIDE (0.25), and the U size changes (+0.05). Done: the engine, W1, L1–L4, U7, UIHIDE, U5, and U9. **Remaining: U10,
+U8, U6, U11, U15** (ui_layout_plan.md §5). Engine
 follow-ups outside the package sizes: wave A's `summary/categories` and `Store` indexing of `spot_key` v2 /
 textures, the unscheduled streaming state writer for Full-save peak memory, and the open issues of
 v02_wave_b.md §7, v02_e10_integration.md §6 and v02_e8b_e10b.md §8.2.
