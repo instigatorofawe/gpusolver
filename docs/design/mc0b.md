@@ -129,9 +129,10 @@ padding). The HU numerics did not move. Script: `compare.py` over `<run>-<backen
 
 1. A preflop-rooted spot's key (deviation 3): computed by `check_spot` once MC6 routes such spots, or by a
    separate MCCFR check?
-2. Should `nlhe_mccfr_stub` map gs.spot/1 to `kFormat` like the HU path (deviation 4)?
-3. Old `.isol` files in a library are counted as scan errors; the Library could list them as "made by an
-   older version" instead of hiding them (a U-package question).
+2. ~~Should `nlhe_mccfr_stub` map gs.spot/1 to `kFormat` like the HU path (deviation 4)?~~ Yes: done in the
+   fix round (§8).
+3. Old `.isol` files, and since the fix round old `.ispot` files under Trees, are scan issues with the
+   "older version" message; the Library could list them as such instead of hiding them (a U-package question).
 
 ## 7. Merge notes
 
@@ -146,3 +147,32 @@ padding). The HU numerics did not move. Script: `compare.py` over `<run>-<backen
   `src/spot/spot_key_v2.hpp`, `tools/schemas/validate_v2.py` and the CTest `gpusolver_schema_validate_v2`.
 - Existing user files: `.ispot` (gs.spotdoc/1) and `.isol` (gs.sol/1) stop opening, with a message; the
   library index rebuilds on first open.
+
+## 8. Fix round (review of ab5329e / 8bc7e95)
+
+| # | Finding | What was done |
+|---|---|---|
+| 1 (major) | The Store merged suit-isomorphic spots: `spots` had one row per `spot_key`, and key version 3 is suit-canonical, so `list_json` / `get_json` answered one solution with the other's board and spot | `spots` rows are keyed by `spot_id` (SHA-256 hex of the normalized spot, exact identity); `spot_key` is an indexed grouping column (`spots_by_key`), `solutions.spot_id` references `spots`. The DDL's `user_version` is 2, so existing indexes rebuild once on open. gs.index.v1.sql comments, gui_contracts.md §4.6 and `tools/schemas/check_index.py` (two rows sharing a key) updated. Test `api_store_isomorphic_spots_and_old_files`: QsJh2h8d3c and QhJs2s8d3c share the key and the `spot:` group, and each keeps its own board, title and spot; removing one keeps the other's row |
+| 2 | No tests for the index rebuild on another `meta.spot_key_v` and for a gs.sol/1 file in the library | Same test: an old `.isol` (version word 1) is a kFormat issue with "older version"; an index with `meta.spot_key_v = '1'`, then one with `user_version = 1`, is rebuilt on open (empty until the scan, then the same rows; `spot_key_v` back to 3). `gpusolver_tests` links `gpusolver_sqlite` to edit the index |
+| 3 | A gs.spot/1 `.ispot` under Trees was indexed silently with a NULL key | `index_document` throws kFormat with `spot::kLegacySpotMessage` when `check()` says `legacy` (gs.spot/1, gs.spotdoc/1, or a gs.spotdoc/2 holding a gs.spot/1): a scan issue like an old `.isol`. Covered by the same test |
+| 4 | A gs.spotdoc/1 crash-recovery copy failed on every launch | `AppModel::restore_recovery` deletes the copy when the restore fails with kFormat and `kLegacySpotFileMessage` (the app shows the message once); other failures keep it. Test in `app_model_recovery_and_favorites` |
+| 5 | `sb` and `ante.amount` off the chip unit, and an ante mode without an amount, were accepted silently | Warnings (not errors: blinds and antes are display only for postflop-rooted spots, and the pot holds them) at `/game/sb` and `/game/ante/amount`; diagnostics.md and spot_v2.md §4 say so. Test in `spot_chip_unit_and_committed` |
+| 6 | `nlhe_mccfr_stub` answered gs.spot/1 with kInvalidArgument | The stub's build throws `BuildError(kFormat, kLegacySpotMessage)` for gs.spot/1, gs.spotdoc/1 and a gs.spotdoc/2 holding a gs.spot/1; other schemas stay kInvalidArgument (`parse_mc_spot` unchanged). `api_mccfr_stub_facade` checks both |
+| 7 (nit) | Stale gs.sol/1 and `spot_key_v2` references | cmake comments say gs.sol/2; e14_canon.md (banner plus the file and API rows), gui_contracts.md §4.11, gui.md and PLAN.md point at key version 3 and mark v1 / v2 as history |
+| 8 (nit) | Stub solution files had no `spot_key` | The stub writes the key (`spot::spot_key`) when its spot checks |
+
+Re-verification after the fix round (one run per configuration):
+
+| Platform | What | Result |
+|---|---|---|
+| macOS (`build/mc0b`) | full ctest; `tools/schemas/validate.py` (jsonschema venv); the Store's dumped answers (`GS_STORE_DUMP_DIR`) against gs.store.v1.json | 54 / 54 passed; schema checks ok; 6 / 6 answers valid |
+| macOS | GUI smoke (stub, real), stub gate, e2e real | all exit 0; smoke PASS (both); gate 168 PASS, 0 failures (incl. `legacy-open`); e2e real 17 PASS, 0 failures (load 2.8–5.0) |
+| Linux arm64 (Docker gpusolver-gui:24.04, xvfb) | `ctest -R "gpusolver_app\|isolver"`, smoke, stub gate, e2e real, e2e stub | build clean (no warnings of ours); ctest 17 / 17 passed; smoke PASS; gate exit 0, 167 PASS, 0 failures (incl. `legacy-open`, `json-save`); e2e real and stub exit 0, 17 PASS each, 0 failures; CLI `check` of a gs.spot/1 exits 1 with the older-version message |
+| Linux x86-64 + RTX 5070 (CUDA 13) | CUDA build, full ctest | build clean (0 warnings); 50 passed, 1 skipped (`gpusolver_schema_validate`: no jsonschema on the box), 0 failed |
+
+The HU numerics are untouched by the fix round (no solver, writer or reader change; the stub header gains a
+member), so the §5 comparison stands.
+
+Merge notes for the fix round: the M1a branches touch none of these files. Indexes built by any earlier
+build (user_version 1) rebuild once on first open. If the MC lane changes the `nlhe_mccfr_stub` build path,
+keep the legacy check before `parse_mc_spot`.
