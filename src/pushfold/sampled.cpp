@@ -17,7 +17,48 @@ namespace gs::pushfold {
 
 namespace {
 
-constexpr double kFixedScale = 65536.0;  // phase-A sums: chips x 2^16 in int64
+constexpr double kFixedScale = 65536.0;            // phase-A sums: chips x 2^16 in int64
+constexpr double kCellScale = 4294967296.0;        // phase-B cell sums: bb (and bb^2) x 2^32, 128-bit
+constexpr double kTwo64 = 18446744073709551616.0;  // 2^64
+
+// A signed 128-bit fixed-point accumulator (two's complement in two words): integer sums are exact and
+// order-free, so the per-cell sums do not depend on the thread count.
+struct Acc128 {
+  uint64_t lo = 0;
+  int64_t hi = 0;
+  void add(int64_t v) {
+    const uint64_t old = lo;
+    lo += uint64_t(v);
+    hi += (v < 0 ? -1 : 0) + (lo < old ? 1 : 0);
+  }
+  void add(const Acc128& o) {
+    const uint64_t old = lo;
+    lo += o.lo;
+    hi += o.hi + (lo < old ? 1 : 0);
+  }
+  double value() const {
+    if (hi >= 0) return double(hi) * kTwo64 + double(lo);
+    const uint64_t nlo = ~lo + 1;  // the negation, then the magnitude
+    const uint64_t nhi = ~uint64_t(hi) + (nlo == 0 ? 1 : 0);
+    return -(double(nhi) * kTwo64 + double(nlo));
+  }
+};
+
+int64_t fixed_cell(double x) { return int64_t(std::llround(x * kCellScale)); }
+
+// One-sided standard normal quantile: z with P(Z > z) = p (bisection on erfc; p in (0, 0.5]).
+double normal_upper_quantile(double p) {
+  double lo = 0, hi = 40;
+  for (int i = 0; i < 200; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    if (0.5 * std::erfc(mid / std::sqrt(2.0)) > p) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return 0.5 * (lo + hi);
+}
 
 uint64_t splitmix64(uint64_t& x) {
   uint64_t z = (x += 0x9E3779B97F4A7C15ull);
@@ -71,6 +112,7 @@ struct DealWork {
   std::vector<double> reach;   // nodes x n: own reach of each seat (profile)
   std::vector<double> breach;  // nodes x n: own reach under the response (phase B)
   std::vector<double> util;    // T x n
+  std::vector<double> cf;      // nodes x n: counterfactual value of each seat below each node (phase B)
 };
 
 void deal_cards(DealRng& rng, int n, DealWork& w, bool showdown) {
@@ -252,12 +294,17 @@ SampledResult evaluate_sampled(const rules::PreflopTree& tree, std::span<const d
     }
   }
 
-  // ---- Phase B: per-chunk sums of v_s, v_s^2, g_s, g_s^2, G, G^2.
+  // ---- Phase B: per-chunk sums of v_s, v_s^2, g_s, g_s^2, G, G^2; per thread, the cell sums of q, q^2,
+  // A = q - (the profile's value at the decision), A^2 per (profile cell) and the class counts per seat.
   const int64_t chunks_b = (opt.evaluate_deals + opt.chunk - 1) / opt.chunk;
   const size_t stride = 4 * n + 2;
   std::vector<double> part(size_t(chunks_b) * stride, 0.0);
+  std::vector<std::vector<Acc128>> cells(size_t(threads), std::vector<Acc128>(4 * psize));
+  std::vector<std::vector<int64_t>> counts(size_t(threads), std::vector<int64_t>(n * K, 0));
   run_chunks(opt.pool, chunks_b, [&](int64_t chunk, int worker) {
     DealWork& w = work[size_t(worker)];
+    Acc128* C = cells[size_t(worker)].data();
+    int64_t* N = counts[size_t(worker)].data();
     double* P = part.data() + size_t(chunk) * stride;
     std::array<double, kMaxSeats> others{}, v{}, g{};
     const int64_t end = std::min(opt.evaluate_deals, (chunk + 1) * opt.chunk);
@@ -290,6 +337,38 @@ SampledResult evaluate_sampled(const rules::PreflopTree& tree, std::span<const d
       }
       P[4 * n] += G;
       P[4 * n + 1] += G * G;
+      // Counterfactual values bottom-up (children have larger ids): at a terminal, the others' reach times
+      // the utility; at a decision, the actor's value is the profile's mixture of its children's, every
+      // other seat's the sum. The actor's child values are its action values at (decision, its class).
+      w.cf.resize(cx.nodes * n);
+      for (int32_t id = int32_t(cx.nodes) - 1; id >= 0; --id) {
+        const rules::Node& nd = tree.node(id);
+        double* cf = w.cf.data() + size_t(id) * n;
+        if (nd.kind != rules::NodeKind::kDecision) {
+          const size_t t = size_t(cx.terminal_index[size_t(id)]);
+          others_product(w.reach.data() + size_t(id) * n, n, others.data());
+          for (size_t s = 0; s < n; ++s) cf[s] = others[s] * w.util[t * n + s];
+          continue;
+        }
+        const auto edges = tree.edges(id);
+        const size_t k = edges.size();
+        const size_t x = size_t(nd.actor), c = size_t(w.cls[x]);
+        const size_t base = size_t(tree.action_offset(nd.decision)) * K + c * k;
+        std::fill(cf, cf + n, 0.0);
+        for (size_t a = 0; a < k; ++a) {
+          const double* ch = w.cf.data() + size_t(edges[a].child) * n;
+          for (size_t s = 0; s < n; ++s) cf[s] += s == x ? profile[base + a] * ch[s] : ch[s];
+        }
+        for (size_t a = 0; a < k; ++a) {
+          const double q = w.cf[size_t(edges[a].child) * n + x] / bb, adv = q - cf[x] / bb;
+          Acc128* cell = C + 4 * (base + a);
+          cell[0].add(fixed_cell(q));
+          cell[1].add(fixed_cell(q * q));
+          cell[2].add(fixed_cell(adv));
+          cell[3].add(fixed_cell(adv * adv));
+        }
+      }
+      for (size_t s = 0; s < n; ++s) ++N[s * K + size_t(w.cls[s])];
     }
   });
   std::vector<double> sum(stride, 0.0);
@@ -316,6 +395,68 @@ SampledResult evaluate_sampled(const rules::PreflopTree& tree, std::span<const d
     res.nash_conv_bb = mean / bb;
     res.nash_conv_se_bb = se / bb;
   }
+
+  // ---- Per-cell action values and the gain bounds.
+  std::vector<Acc128> cell(4 * psize);
+  std::vector<int64_t> count(n * K, 0);
+  for (int t = 0; t < threads; ++t) {
+    for (size_t i = 0; i < cell.size(); ++i) cell[i].add(cells[size_t(t)][i]);
+    for (size_t i = 0; i < count.size(); ++i) count[i] += counts[size_t(t)][i];
+  }
+  cells.clear();
+  res.action_value_bb.assign(psize, 0.0);
+  res.action_value_se_bb.assign(psize, 0.0);
+  std::vector<double> adv_mean(psize, 0.0), adv_se(psize, 0.0);
+  auto cell_stats = [](const Acc128& s1, const Acc128& s2, int64_t cnt, double& mean, double& se) {
+    mean = se = 0;
+    if (cnt <= 0) return;
+    const double m1 = s1.value() / kCellScale, m2 = s2.value() / kCellScale, c = double(cnt);
+    mean = m1 / c;
+    const double var = cnt > 1 ? std::max(0.0, (m2 - m1 * m1 / c) / (c - 1)) : 0.0;
+    se = std::sqrt(var / c);
+  };
+  // Seats that act at most once on every path (the bound needs it), and the cells of those seats.
+  std::vector<bool> once(n, true);
+  size_t bound_cells = 0;
+  for (size_t d = 0; d < dec.size(); ++d) {
+    const int32_t id = dec[d];
+    const int actor = tree.node(id).actor;
+    for (int32_t x = id; x != 0;) {  // the ancestors, up to and including the root (node 0)
+      x = tree.node(x).parent;
+      if (tree.node(x).kind == rules::NodeKind::kDecision && tree.node(x).actor == actor)
+        once[size_t(actor)] = false;
+    }
+  }
+  for (size_t d = 0; d < dec.size(); ++d) {
+    const rules::Node& nd = tree.node(dec[d]);
+    const size_t k = nd.num_edges, base = size_t(tree.action_offset(int32_t(d))) * K;
+    for (size_t c = 0; c < K; ++c)
+      for (size_t a = 0; a < k; ++a) {
+        const size_t i = base + c * k + a;
+        const int64_t cnt = count[size_t(nd.actor) * K + c];
+        cell_stats(cell[4 * i], cell[4 * i + 1], cnt, res.action_value_bb[i], res.action_value_se_bb[i]);
+        cell_stats(cell[4 * i + 2], cell[4 * i + 3], cnt, adv_mean[i], adv_se[i]);
+      }
+    if (once[size_t(nd.actor)]) bound_cells += K * k;
+  }
+  res.ucb_z = normal_upper_quantile(opt.ucb_alpha / double(std::max<size_t>(bound_cells, 1)));
+  std::array<int, 12> combos{};
+  for (size_t s = 0; s < n; ++s) res.seats[s].gain_ucb_bb = once[s] ? 0.0 : NAN;
+  for (size_t d = 0; d < dec.size(); ++d) {
+    const rules::Node& nd = tree.node(dec[d]);
+    if (!once[size_t(nd.actor)]) continue;
+    const size_t k = nd.num_edges, base = size_t(tree.action_offset(int32_t(d))) * K;
+    double sum_c = 0;
+    for (size_t c = 0; c < K; ++c) {
+      double best = 0;  // the profile's own mixture has advantage 0
+      for (size_t a = 0; a < k; ++a)
+        best = std::max(best, adv_mean[base + c * k + a] + res.ucb_z * adv_se[base + c * k + a]);
+      sum_c += best * double(hand_class_combos(int(c), combos)) / 1326.0;
+    }
+    res.seats[size_t(nd.actor)].gain_ucb_bb += sum_c;
+  }
+  res.nash_conv_ucb_bb = 0;
+  for (size_t s = 0; s < n; ++s) res.nash_conv_ucb_bb += res.seats[s].gain_ucb_bb;
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   return res;
 }

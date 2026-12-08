@@ -32,15 +32,26 @@ add_test(NAME pushfold_ref_resolve_threeway
           --only-if-env GPUSOLVER_PUSHFOLD_FULL_TESTS)
 set_tests_properties(pushfold_ref_check_threeway pushfold_ref_resolve_threeway PROPERTIES SKIP_RETURN_CODE 77)
 
-# The sampled N-seat evaluator on the true game, against the exact three-handed reference: the stored profile
-# as is (3 seats), and padded with one seat that always folds before everyone (4 seats: CO folds, then BTN, SB,
-# BB play the 3-handed game; the folder's cards are uniform dead cards, so values and gains must agree within
-# the sampling error, preflop_scope.md §6 V6/V8). Needs no table.
+# The sampled N-seat evaluator on the true game, against the exact three-handed references (preflop_scope.md
+# §6 V6/V8; mc5.md §3, §12). Needs no table. Each compares values (z = 4), gains (the lower estimate at most
+# 4 SE above the exact gain, the exact gain under the upper bound) and every action value per (decision,
+# class) with the file's `ev` rows: mean z^2 at most 1.1 over the 1,859 cells. At 2^24 deals that tells the
+# true game from the independent-classes model (mean z^2 1.03 against 1.29-1.98 here), which the seat values
+# alone cannot (they differ by at most 7 mbb, about 4 SE at 2^20 deals).
+#  * as is: 8/5/3 + ante (a side pot with a short, live but non-eligible BB);
+#  * padded with one seat that always folds before everyone (4 seats: CO folds, then BTN, SB, BB play the
+#    3-handed game; the folder's cards are uniform dead cards, so everything must agree): 10/10/10;
+#  * the negative control: the independent-classes 8/5/3 + ante file, whose action values are of the other
+#    model, must be rejected (--expect-mismatch).
 add_test(NAME pushfold_ref_sampled_threeway
-  COMMAND pushfold_ref sampled ${_pfref}/3max_true_game_10bb.pfref --select 1048576 --evaluate 1048576 --threads 4)
-add_test(NAME pushfold_ref_sampled_reduction
-  COMMAND pushfold_ref sampled ${_pfref}/3max_true_game_10bb.pfref --pad 1 --select 1048576 --evaluate 1048576
+  COMMAND pushfold_ref sampled ${_pfref}/3max_true_game_8_5_3_ante.pfref --select 1048576 --evaluate 16777216
           --threads 4)
+add_test(NAME pushfold_ref_sampled_reduction
+  COMMAND pushfold_ref sampled ${_pfref}/3max_true_game_10bb.pfref --pad 1 --select 1048576 --evaluate 16777216
+          --threads 4)
+add_test(NAME pushfold_ref_sampled_rejects_independent_classes
+  COMMAND pushfold_ref sampled ${_pfref}/3max_independent_classes_8_5_3_ante.pfref --expect-mismatch
+          --select 65536 --evaluate 16777216 --threads 4)
 
 # The fixtures' format and invariants, independently of the C++ reader (Python 3, standard library).
 find_package(Python3 COMPONENTS Interpreter)

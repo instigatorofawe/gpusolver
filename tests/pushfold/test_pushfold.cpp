@@ -7,12 +7,18 @@
 // evaluator is checked against the exact one on heads-up spots. Three-way checks on the real tables need the
 // cached tables and live in the opt-in CTests (tests/pushfold/CMakeLists.txt).
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <filesystem>
 #include <random>
+#include <span>
+#include <vector>
 
+#include "gpusolver/cards.hpp"
 #include "gpusolver/equity/tables.hpp"
 #include "gpusolver/hand_classes.hpp"
+#include "gpusolver/hand_eval.hpp"
 #include "gpusolver/mccfr/exact.hpp"
 #include "gpusolver/pushfold/pfref.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
@@ -234,6 +240,50 @@ const ClassTables& hu_tables() {
   return t;
 }
 
+// A seat's utility at a terminal by pot layering, written independently of gs::build_pots: one layer per
+// distinct commitment level, the antes in the first, each layer split among the live seats that reached it
+// with the best rank (a fold terminal: its one live seat takes everything).
+double layered_utility(const rules::PreflopTree& tree, int32_t id, int seat,
+                       std::span<const uint16_t> ranks) {
+  const int n = tree.seats();
+  const auto commit = tree.commit(id);
+  const auto dead = tree.dead();
+  const uint32_t live = tree.node(id).live_mask;
+  std::vector<int64_t> levels;
+  for (int s = 0; s < n; ++s)
+    if (commit[size_t(s)] > 0) levels.push_back(commit[size_t(s)]);
+  std::sort(levels.begin(), levels.end());
+  levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  double won = 0, antes = 0;
+  for (int s = 0; s < n; ++s) antes += double(dead[size_t(s)]);
+  int64_t prev = 0;
+  for (size_t l = 0; l < levels.size(); ++l) {
+    const int64_t L = levels[l];
+    double amount = l == 0 ? antes : 0.0;
+    std::vector<int> elig;
+    for (int s = 0; s < n; ++s) {
+      amount += double(std::min(commit[size_t(s)], L) - std::min(commit[size_t(s)], prev));
+      if (((live >> s) & 1) && commit[size_t(s)] >= L) elig.push_back(s);
+    }
+    prev = L;
+    if (elig.size() == 1) {
+      if (elig[0] == seat) won += amount;
+      continue;
+    }
+    uint16_t best = 0;
+    for (const int s : elig) best = std::max(best, ranks[size_t(s)]);
+    int winners = 0;
+    bool mine = false;
+    for (const int s : elig)
+      if (ranks[size_t(s)] == best) {
+        ++winners;
+        mine |= s == seat;
+      }
+    if (mine) won += amount / double(winners);
+  }
+  return won - double(commit[size_t(seat)]) - double(dead[size_t(seat)]);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -404,12 +454,125 @@ TEST(pushfold_sampled_matches_exact_hu) {
       // close to it when the gain is large (a wrong pick only costs where actions are near-indifferent).
       CHECK(s.seats[size_t(p)].gain_bb <= ex.gain_bb[size_t(p)] + 4 * s.seats[size_t(p)].gain_se_bb + 1e-12);
       CHECK(s.seats[size_t(p)].gain_bb >= ex.gain_bb[size_t(p)] - 4 * s.seats[size_t(p)].gain_se_bb - 2e-3);
+      // The upper confidence bound (95 %, jointly) holds.
+      CHECK(s.seats[size_t(p)].gain_ucb_bb >= ex.gain_bb[size_t(p)]);
     }
+    // Every action value against the exact one, cell by cell: mean z^2 about 1.
+    double z2 = 0;
+    int cells = 0;
+    for (size_t i = 0; i < ex.action_value_bb.size(); ++i) {
+      if (s.action_value_se_bb[i] <= 1e-7) {
+        CHECK_NEAR(s.action_value_bb[i], ex.action_value_bb[i], 1e-6);
+        continue;
+      }
+      const double z = (s.action_value_bb[i] - ex.action_value_bb[i]) / s.action_value_se_bb[i];
+      z2 += z * z;
+      ++cells;
+    }
+    CHECK(cells > 300);
+    CHECK(z2 / cells > 0.8 && z2 / cells < 1.2);
     // Reproducible at another thread count, bit for bit.
     so.pool = nullptr;
     const SampledResult s1 = evaluate_sampled(tree, *prof, so);
     CHECK(s1.seats[0].value_bb == s.seats[0].value_bb && s1.seats[1].gain_bb == s.seats[1].gain_bb);
     CHECK(s1.nash_conv_plugin_bb == s.nash_conv_plugin_bb);
+    CHECK(s1.action_value_se_bb == s.action_value_se_bb && s1.nash_conv_ucb_bb == s.nash_conv_ucb_bb);
+  }
+}
+
+TEST(pushfold_terminal_utility_multiway_matches_layered_pots) {
+  // 5 and 6 seats, unequal stacks, antes: terminals with 4+ live hands and 4+ seat side pots, against an
+  // independent pot layering, for random ranks with many ties.
+  std::mt19937 rng(11);
+  std::uniform_int_distribution<int> rk(1, 3);
+  const std::vector<std::vector<double>> stacks = {{6, 9, 4, 12, 7}, {3, 8, 5, 5, 11, 2}, {7, 7, 7, 7, 7, 7}};
+  for (const auto& st : stacks) {
+    const int n = int(st.size());
+    for (const double ante : {0.0, 0.125}) {
+      const rules::PreflopTree tree = compile_or_throw(pushfold_spot(n, st, ante, 1000));
+      const auto terms = terminal_infos(tree);
+      int multiway = 0;
+      for (const auto& t : terms) {
+        multiway += t.showdown && std::popcount(uint32_t(t.live)) >= 4;
+        for (int trial = 0; trial < 20; ++trial) {
+          std::vector<uint16_t> ranks(static_cast<size_t>(n));
+          for (auto& r : ranks) r = uint16_t(rk(rng));
+          double sum = 0;
+          for (int s = 0; s < n; ++s) {
+            const double u = terminal_utility(t, s, ranks);
+            CHECK_NEAR(u, layered_utility(tree, t.node, s, ranks), 1e-9);
+            sum += u;
+          }
+          CHECK_NEAR(sum, 0.0, 1e-9);
+        }
+      }
+      CHECK_EQ(multiway, n == 5 ? 6 : 22);  // every set of 4+ seats all-in: C(5, 4) + 1, C(6, 4) + 6 + 1
+    }
+  }
+}
+
+TEST(pushfold_sampled_multiway_matches_brute_force) {
+  // 5 seats, unequal stacks and antes, a random profile that never folds or pushes for sure: the sampled
+  // evaluator's values against a brute-force simulation that samples the actions and pays by
+  // layered_utility (its own deals, its own pot code), within the two standard errors; zero-sum.
+  gs::ThreadPoolOptions po;
+  po.num_threads = 4;
+  gs::ThreadPool pool(po);
+  const std::vector<double> st{6, 9, 4, 12, 7};
+  const rules::PreflopTree tree = compile_or_throw(pushfold_spot(5, st, 0.125, 1000));
+  const int n = tree.seats();
+  std::vector<double> prof = random_profile(tree, kClasses, 5);
+  for (double& p : prof) p = 0.2 + 0.6 * p;  // rows of k = 2: still sum to 1
+  SampledOptions so;
+  so.select_deals = 1 << 14;
+  so.evaluate_deals = 1 << 20;
+  so.pool = &pool;
+  const SampledResult s = evaluate_sampled(tree, prof, so);
+  double sum = 0;
+  for (const auto& x : s.seats) sum += x.value_bb;
+  CHECK_NEAR(sum, 0.0, 1e-9);
+
+  std::mt19937_64 rng(99);
+  std::uniform_real_distribution<double> u01(0.0, 1.0);
+  const int64_t deals = int64_t(1) << 20;
+  std::vector<double> s1(size_t(n), 0.0), s2(size_t(n), 0.0);
+  std::array<gs::Card, 52> deck;
+  std::vector<int> cls(static_cast<size_t>(n));
+  std::vector<uint16_t> ranks(static_cast<size_t>(n));
+  const double bb = double(tree.spot().bb);
+  for (int64_t d = 0; d < deals; ++d) {
+    for (int i = 0; i < 52; ++i) deck[size_t(i)] = gs::Card(i);
+    for (int i = 0; i < 2 * n + 5; ++i)
+      std::swap(deck[size_t(i)], deck[size_t(i) + size_t(rng() % uint64_t(52 - i))]);
+    for (int p = 0; p < n; ++p)
+      cls[size_t(p)] = gs::hand_class_of(gs::Hole{deck[size_t(2 * p)], deck[size_t(2 * p + 1)]});
+    int32_t id = 0;
+    while (tree.node(id).kind == rules::NodeKind::kDecision) {
+      const rules::Node& nd = tree.node(id);
+      const auto edges = tree.edges(id);
+      const double* row = prof.data() + size_t(tree.action_offset(nd.decision)) * kClasses +
+                          size_t(cls[size_t(nd.actor)]) * edges.size();
+      double x = u01(rng);
+      size_t a = 0;
+      while (a + 1 < edges.size() && x >= row[a]) x -= row[a++];
+      id = edges[a].child;
+    }
+    if (tree.node(id).kind == rules::NodeKind::kShowdown) {
+      const gs::BoardEval be(std::span<const gs::Card>(deck.data() + 2 * n, 5));
+      for (int p = 0; p < n; ++p) ranks[size_t(p)] = be.rank(deck[size_t(2 * p)], deck[size_t(2 * p + 1)]);
+    }
+    for (int p = 0; p < n; ++p) {
+      const double v = layered_utility(tree, id, p, ranks) / bb;
+      s1[size_t(p)] += v;
+      s2[size_t(p)] += v * v;
+    }
+  }
+  for (int p = 0; p < n; ++p) {
+    const double m = s1[size_t(p)] / double(deals);
+    const double se = std::sqrt((s2[size_t(p)] / double(deals) - m * m) / double(deals));
+    const auto& x = s.seats[size_t(p)];
+    CHECK_NEAR(x.value_bb, m, 4 * std::sqrt(se * se + x.value_se_bb * x.value_se_bb));
+    CHECK(std::isfinite(x.gain_ucb_bb) && x.gain_ucb_bb >= x.gain_bb);
   }
 }
 

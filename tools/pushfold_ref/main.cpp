@@ -65,7 +65,8 @@ struct Args {
   int64_t integer(const std::string& k, int64_t def) const { return has(k) ? std::stoll(get(k)) : def; }
 };
 
-const std::vector<std::string> kFlags = {"generate", "skip-missing", "resolve", "quiet", "no-ev"};
+const std::vector<std::string> kFlags = {"generate", "skip-missing", "resolve",
+                                         "quiet",    "no-ev",        "expect-mismatch"};
 
 Args parse_args(int argc, char** argv) {
   Args a;
@@ -583,6 +584,7 @@ int cmd_sampled(const Args& a) {
   for (int s = 0; s < r.seats; ++s) orig[size_t(map[size_t(s)])] = s;
   std::vector<double> profile = uniform_profile(tree);
   const auto& dec = tree.decision_nodes();
+  std::vector<int32_t> base_decision(dec.size(), -1);  // decision of the original tree, or -1
   for (size_t d = 0; d < dec.size(); ++d) {
     const int32_t id = dec[d];
     const auto edges = tree.edges(id);
@@ -623,6 +625,7 @@ int cmd_sampled(const Args& a) {
     if (!reachable) continue;  // zero reach: keep uniform
     if (base.node(b).kind != rules::NodeKind::kDecision || base.node(b).actor != orig[size_t(actor)])
       throw std::runtime_error("padded tree does not reduce to the original at " + tree.path(id));
+    base_decision[d] = base.node(b).decision;
     const double* src = base_profile.data() + size_t(base.action_offset(base.node(b).decision)) * kClasses;
     std::copy(src, src + kClasses * k, row);
   }
@@ -631,31 +634,93 @@ int cmd_sampled(const Args& a) {
   so.seed = uint64_t(a.integer("seed", 1));
   so.select_deals = a.integer("select", 1 << 22);
   so.evaluate_deals = a.integer("evaluate", 1 << 22);
+  so.ucb_alpha = a.num("ucb-alpha", so.ucb_alpha);
   so.pool = pool.get();
   const SampledResult s = evaluate_sampled(tree, profile, so);
   std::printf("%s: %d seats (%d padded folders), %" PRId64 " + %" PRId64 " deals, %.1f s, %d threads\n",
               a.pos[0].c_str(), tree.seats(), pad, s.select_deals, s.evaluate_deals, s.seconds,
               pool->num_threads());
   const double z = a.num("z", 4.0);
+  // The file is an exact reference of the game the evaluator plays (the true game) unless it says otherwise;
+  // --expect-mismatch takes any file with action values as the reference and passes only if the action
+  // values reject it (the negative control: an independent-classes file).
+  const bool expect_mismatch = a.has("expect-mismatch");
+  const bool reference = r.source == "gpusolver" && r.terminal_model == "true_game" && !expect_mismatch;
   int rc = 0;
   for (int t = 0; t < tree.seats(); ++t) {
     const auto& x = s.seats[size_t(t)];
-    std::printf("  %-4s value %+.5f +- %.5f, gain %.2e +- %.2e (plug-in %.2e)",
+    std::printf("  %-4s value %+.5f +- %.5f, gain %.2e +- %.2e (plug-in %.2e, upper bound %.2e)",
                 tree.positions()[size_t(t)].c_str(), x.value_bb, x.value_se_bb, x.gain_bb, x.gain_se_bb,
-                x.gain_plugin_bb);
+                x.gain_plugin_bb, x.gain_ucb_bb);
     const int o = orig[size_t(t)];
-    if (o >= 0 && r.source == "gpusolver" && r.terminal_model == "true_game") {
+    if (o >= 0 && reference) {
       const double dv = x.value_bb - r.value_bb[size_t(o)];
       const double dg = x.gain_bb - r.gain_bb[size_t(o)];
-      const bool ok = std::fabs(dv) <= z * x.value_se_bb + 1e-12 && dg <= z * x.gain_se_bb + 1e-9;
+      // Values within z SE; the lower gain estimate at most z SE above the exact gain; the exact gain under
+      // the upper bound.
+      const bool ok = std::fabs(dv) <= z * x.value_se_bb + 1e-12 && dg <= z * x.gain_se_bb + 1e-9 &&
+                      !(r.gain_bb[size_t(o)] > x.gain_ucb_bb);
       std::printf("; exact value %+.5f (%.1f se), exact gain %.2e: %s", r.value_bb[size_t(o)],
                   x.value_se_bb > 0 ? dv / x.value_se_bb : 0.0, r.gain_bb[size_t(o)], ok ? "ok" : "OUTSIDE");
       if (!ok) rc = 1;
     }
     std::printf("\n");
   }
-  std::printf("  NashConv (all seats) %.2e +- %.2e bb (plug-in %.2e)\n", s.nash_conv_bb, s.nash_conv_se_bb,
-              s.nash_conv_plugin_bb);
+  std::printf("  NashConv (all seats) %.2e +- %.2e bb (plug-in %.2e; upper bound %.2e at %.0f%%, z %.2f)\n",
+              s.nash_conv_bb, s.nash_conv_se_bb, s.nash_conv_plugin_bb, s.nash_conv_ucb_bb,
+              100.0 * (1.0 - so.ucb_alpha), s.ucb_z);
+  // Action values cell by cell against the file's `ev` rows: z = (sampled - exact) / SE per (decision,
+  // class, action) of the original seats. Under the right game the mean of z^2 is about 1; a wrong terminal
+  // model (independent classes) raises it by about 0.3-1 at 2^24 deals (mc5.md §12). Cells without variance
+  // (a constant value, or never reached) must agree to the file's rounding.
+  const bool has_ev = std::all_of(r.decisions.begin(), r.decisions.end(),
+                                  [](const PfrefDecision& d) { return !d.ev.empty(); });
+  if (has_ev && (reference || expect_mismatch)) {
+    std::map<std::string, const PfrefDecision*> by_path;
+    for (const auto& d : r.decisions) by_path[d.path] = &d;
+    double z2 = 0, zmax = 0;
+    int64_t cells = 0, over4 = 0, fixed_bad = 0;
+    for (size_t d = 0; d < dec.size(); ++d) {
+      if (base_decision[d] < 0) continue;
+      const int32_t bid = base.decision_nodes()[size_t(base_decision[d])];
+      const auto it = by_path.find(base.path(bid));
+      if (it == by_path.end()) throw std::runtime_error("no decision " + base.path(bid) + " in the file");
+      const PfrefDecision& pd = *it->second;
+      const auto edges = tree.edges(dec[d]);
+      const size_t k = edges.size();
+      for (size_t x = 0; x < k; ++x)
+        if (x >= pd.actions.size() || pd.actions[x] != rules::PreflopTree::token(edges[x]))
+          throw std::runtime_error("actions of " + pd.path + " differ from the file's");
+      const size_t off = size_t(tree.action_offset(int32_t(d))) * kClasses;
+      for (int c = 0; c < kClasses; ++c)
+        for (size_t x = 0; x < k; ++x) {
+          const size_t i = off + size_t(c) * k + x;
+          const double exact = pd.ev[x * kClasses + size_t(c)], m = s.action_value_bb[i];
+          const double se = s.action_value_se_bb[i];
+          const double round = 5e-6 * std::fabs(exact);  // the file's 6 significant digits
+          if (se <= 1e-7) {
+            fixed_bad += std::fabs(m - exact) > 1e-6 + 2 * round;
+            continue;
+          }
+          const double zz = (m - exact) / std::sqrt(se * se + round * round);
+          z2 += zz * zz;
+          zmax = std::max(zmax, std::fabs(zz));
+          over4 += std::fabs(zz) > 4;
+          ++cells;
+        }
+    }
+    const double mean_z2 = cells ? z2 / double(cells) : 0.0;
+    const double tol = a.num("chi-tol", 0.1);
+    const bool match = cells > 0 && mean_z2 <= 1 + tol && fixed_bad == 0;
+    std::printf("  action values vs the file's: %" PRId64
+                " cells, mean z^2 %.3f (gate %.3f), max |z| %.2f, %" PRId64 " with |z| > 4, %" PRId64
+                " constant cells off: %s\n",
+                cells, mean_z2, 1 + tol, zmax, over4, fixed_bad,
+                match ? "consistent" : (expect_mismatch ? "rejected, as expected" : "INCONSISTENT"));
+    if (match == expect_mismatch) rc = 1;
+  } else if (expect_mismatch) {
+    throw std::invalid_argument("--expect-mismatch needs a file with action values");
+  }
   return rc;
 }
 
