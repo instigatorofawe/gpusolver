@@ -88,32 +88,74 @@ void RangeSheet::refresh_text() {
   ++text_rev_;
 }
 
-void RangeSheet::replace(std::vector<float> w, const std::string& label) {
+void RangeSheet::apply_slider_state(const SliderState& s) {
+  top_from_ = s.from;
+  top_to_ = s.to;
+  slider_applied_ = s.applied;
+  from_to_mode_ = s.from_to;
+}
+
+void RangeSheet::replace(std::vector<float> w, const std::string& label, std::optional<SliderState> after_slider,
+                         std::optional<SliderState> before_slider) {
   end_text();
   end_slider();
-  if (w == weights_) return;
+  const SliderState before_s = before_slider ? *before_slider : current_slider_state();
+  const SliderState after_s = after_slider ? *after_slider : SliderState{top_from_, top_to_, false, from_to_mode_};
+  if (w == weights_) {
+    apply_slider_state(after_s);
+    return;
+  }
   auto before = weights_;
   weights_ = std::move(w);
+  apply_slider_state(after_s);
   auto after = weights_;
-  undo_.push(label, [this, before] { weights_ = before; refresh_text(); },
-             [this, after] { weights_ = after; refresh_text(); });
+  undo_.push(
+      label,
+      [this, before, before_s] {
+        weights_ = before;
+        apply_slider_state(before_s);
+        refresh_text();
+      },
+      [this, after, after_s] {
+        weights_ = after;
+        apply_slider_state(after_s);
+        refresh_text();
+      });
   refresh_text();
 }
 
 bool RangeSheet::press(int cls, bool erase, bool rect) {
   end_text();
   end_slider();
-  slider_applied_ = false;
-  return stroke_.press(weights_, cls, brush_, erase, rect, board_, &locked_, suit_masks_);
+  stroke_before_state_ = current_slider_state();
+  const bool started = stroke_.press(weights_, cls, brush_, erase, rect, board_, &locked_, suit_masks_);
+  if (started) slider_applied_ = false;
+  return started;
 }
 
 bool RangeSheet::drag(int cls) { return stroke_.drag(weights_, cls, board_, &locked_, suit_masks_); }
 
 bool RangeSheet::release() {
   const auto u = stroke_.end(weights_);
-  if (!u) return false;
-  undo_.push("Paint", [this, b = u->before] { weights_ = b; refresh_text(); },
-             [this, a = u->after] { weights_ = a; refresh_text(); });
+  if (!u) {
+    slider_applied_ = stroke_before_state_.applied;
+    return false;
+  }
+  const SliderState before_s = stroke_before_state_;
+  const SliderState after_s{top_from_, top_to_, false, from_to_mode_};
+  apply_slider_state(after_s);
+  undo_.push(
+      "Paint",
+      [this, b = u->before, before_s] {
+        weights_ = b;
+        apply_slider_state(before_s);
+        refresh_text();
+      },
+      [this, a = u->after, after_s] {
+        weights_ = a;
+        apply_slider_state(after_s);
+        refresh_text();
+      });
   refresh_text();
   return true;
 }
@@ -121,8 +163,8 @@ bool RangeSheet::release() {
 bool RangeSheet::key_paint(int cls, bool erase) {
   end_text();
   end_slider();
-  slider_applied_ = false;
-  stroke_.press(weights_, cls, brush_, erase, false, board_, &locked_, suit_masks_);
+  stroke_before_state_ = current_slider_state();
+  if (stroke_.press(weights_, cls, brush_, erase, false, board_, &locked_, suit_masks_)) slider_applied_ = false;
   return release();
 }
 
@@ -190,9 +232,8 @@ bool RangeSheet::apply_preset(std::string_view preset_id) {
   for (const auto& p : presets())
     if (p.id == preset_id) found = &p;
   if (!found) return false;
-  slider_applied_ = false;
   std::vector<float> w = weights_;
-  const float target = preset_add_ ? brush_ : (brush_ > 0.0f ? brush_ : 1.0f);
+  const float target = brush_ > 0.0f ? brush_ : 1.0f;
   const auto& classes = class_table();
   for (int cls = 0; cls < kNumClasses; ++cls) {
     const bool match = preset_matches_class(preset_id, cls);
@@ -201,7 +242,7 @@ bool RangeSheet::apply_preset(std::string_view preset_id) {
       const int c = info.combos[size_t(i)];
       if (locked_[size_t(c)] != 0) continue;
       if (match && combo_matches_suits(c, suit_masks_)) {
-        w[size_t(c)] = target;
+        w[size_t(c)] = preset_add_ ? std::max(w[size_t(c)], target) : target;
       } else if (!preset_add_) {
         w[size_t(c)] = 0.0f;
       }
@@ -239,7 +280,6 @@ FieldCheck RangeSheet::apply_arithmetic(RangeArithOp op, std::string_view clipbo
     c.message = r.error.empty() ? std::string("clipboard text is not a range") : r.error;
     return c;
   }
-  slider_applied_ = false;
   replace(combine_ranges(weights_, r.weights, op, &locked_), arith_label(op));
   return {};
 }
@@ -283,7 +323,6 @@ bool RangeSheet::click_combo(int combo, bool erase) {
   if (locked_[size_t(combo)] != 0) return false;
   end_text();
   end_slider();
-  slider_applied_ = false;
   float target = erase ? 0.0f : clamp_weight(brush_);
   if (!erase && target > 0.0f && std::fabs(weights_[size_t(combo)] - target) < 1e-6f) target = 0.0f;
   if (std::fabs(weights_[size_t(combo)] - target) < 1e-6f) return false;
@@ -375,11 +414,17 @@ bool RangeSheet::set_hand_order(std::string id, std::string title, const std::ar
   hand_order_title_ = std::move(title);
   hand_order_ = order;
   if (slider_applied_) {
+    const SliderState cur_s = current_slider_state();
     const float aw = brush_ > 0.0f ? brush_ : 1.0f;
     replace(range_from_hand_order(hand_order_, top_from_, top_to_, aw, weights_, suit_masks_, &locked_),
-            "Order: " + hand_order_title_);
+            "Order: " + hand_order_title_, cur_s, cur_s);
   }
   return true;
+}
+
+void RangeSheet::set_hand_order_identity(std::string id, std::string title) {
+  hand_order_id_ = std::move(id);
+  hand_order_title_ = std::move(title);
 }
 
 bool RangeSheet::reset_hand_order() {
@@ -402,11 +447,20 @@ FieldCheck RangeSheet::paste_hand_order(std::string_view text, int* parsed_count
 
 void RangeSheet::set_from_to_mode(bool on) {
   if (from_to_mode_ == on) return;
-  from_to_mode_ = on;
-  if (!on && top_from_ > 0.0) {
+  end_text();
+  end_slider();
+  if (!on && top_from_ > 0.0 && slider_applied_) {
+    const SliderState before_s = current_slider_state();
+    from_to_mode_ = false;
     top_from_ = 0.0;
-    if (slider_applied_) set_top_range(0.0, top_to_, false);
+    const SliderState after_s{0.0, top_to_, true, false};
+    const float aw = brush_ > 0.0f ? brush_ : 1.0f;
+    std::vector<float> next = range_from_hand_order(hand_order_, 0.0, top_to_, aw, weights_, suit_masks_, &locked_);
+    replace(std::move(next), top_undo_label(), after_s, before_s);
+    return;
   }
+  from_to_mode_ = on;
+  if (!on) top_from_ = 0.0;
 }
 
 std::string RangeSheet::top_from_text() const { return format_pct_field(top_from_); }
@@ -414,36 +468,58 @@ std::string RangeSheet::top_to_text() const { return format_pct_field(top_to_); 
 
 void RangeSheet::set_top_range(double from_pct, double to_pct, bool coalesce) {
   end_text();
+  if (!coalesce) end_slider();
   from_pct = std::clamp(std::round(from_pct * 10.0) / 10.0, 0.0, 100.0);
   to_pct = std::clamp(std::round(to_pct * 10.0) / 10.0, 0.0, 100.0);
   if (!from_to_mode_) from_pct = 0.0;
   if (to_pct < from_pct) to_pct = from_pct;
-  top_from_ = from_pct;
-  top_to_ = to_pct;
-  slider_applied_ = true;
 
+  const SliderState before_s = current_slider_state();
+  const SliderState after_s{from_pct, to_pct, true, from_to_mode_};
   const float aw = brush_ > 0.0f ? brush_ : 1.0f;
   std::vector<float> next =
-      range_from_hand_order(hand_order_, top_from_, top_to_, aw, weights_, suit_masks_, &locked_);
+      range_from_hand_order(hand_order_, from_pct, to_pct, aw, weights_, suit_masks_, &locked_);
   if (coalesce) {
-    if (!slider_before_) slider_before_ = weights_;
+    if (!slider_before_) {
+      slider_before_ = weights_;
+      slider_before_state_ = before_s;
+    }
+    apply_slider_state(after_s);
     if (next != weights_) {
       weights_ = std::move(next);
       refresh_text();
     }
   } else {
-    replace(std::move(next), top_undo_label());
+    top_from_ = from_pct;
+    top_to_ = to_pct;
+    const std::string label = top_undo_label();
+    replace(std::move(next), label, after_s, before_s);
   }
 }
 
 void RangeSheet::end_slider() {
   if (!slider_before_) return;
   auto before = std::move(*slider_before_);
+  const SliderState before_s = slider_before_state_;
   slider_before_.reset();
-  if (before == weights_) return;
+  if (before == weights_) {
+    apply_slider_state(before_s);
+    return;
+  }
+  const SliderState after_s = current_slider_state();
   auto after = weights_;
-  undo_.push(top_undo_label(), [this, before] { weights_ = before; refresh_text(); },
-             [this, after] { weights_ = after; refresh_text(); });
+  undo_.push(
+      top_undo_label(),
+      [this, before, before_s] {
+        weights_ = before;
+        apply_slider_state(before_s);
+        refresh_text();
+      },
+      [this, after, after_s] {
+        weights_ = after;
+        apply_slider_state(after_s);
+        refresh_text();
+      });
 }
 
 void RangeSheet::step_top(bool is_from, int direction) {
@@ -483,23 +559,27 @@ bool RangeSheet::swap_with_other() {
   if (!has_other_seat()) return false;
   end_text();
   end_slider();
-  slider_applied_ = false;
   auto before_w = weights_;
   auto before_o = other_weights_;
+  if (before_w == before_o) return false;
+  const SliderState before_s = current_slider_state();
+  const SliderState after_s{top_from_, top_to_, false, from_to_mode_};
   std::swap(weights_, other_weights_);
+  apply_slider_state(after_s);
   auto after_w = weights_;
   auto after_o = other_weights_;
-  if (before_w == after_w && before_o == after_o) return false;
   undo_.push(
       "Swap Ranges",
-      [this, before_w, before_o] {
+      [this, before_w, before_o, before_s] {
         weights_ = before_w;
         other_weights_ = before_o;
+        apply_slider_state(before_s);
         refresh_text();
       },
-      [this, after_w, after_o] {
+      [this, after_w, after_o, after_s] {
         weights_ = after_w;
         other_weights_ = after_o;
+        apply_slider_state(after_s);
         refresh_text();
       });
   refresh_text();
@@ -548,12 +628,15 @@ std::vector<RangeSheet::Menu> RangeSheet::menus() const {
 
 FieldCheck RangeSheet::set_text(const std::string& text) {
   end_slider();
-  slider_applied_ = false;
   text_ = text;
   if (blank(text)) {  // an empty box is the empty range
     text_check_ = {};
     text_check_.state = FieldState::kEmpty;
-    if (!text_before_) text_before_ = weights_;
+    if (!text_before_) {
+      text_before_ = weights_;
+      text_before_state_ = current_slider_state();
+    }
+    slider_applied_ = false;
     weights_.assign(size_t(kNumCombos), 0.0f);
     return text_check_;
   }
@@ -566,7 +649,11 @@ FieldCheck RangeSheet::set_text(const std::string& text) {
     return text_check_;
   }
   text_check_ = {};
-  if (!text_before_) text_before_ = weights_;
+  if (!text_before_) {
+    text_before_ = weights_;
+    text_before_state_ = current_slider_state();
+  }
+  slider_applied_ = false;
   weights_ = r.weights;
   return text_check_;
 }
@@ -574,15 +661,29 @@ FieldCheck RangeSheet::set_text(const std::string& text) {
 void RangeSheet::end_text() {
   if (!text_before_) return;
   auto before = std::move(*text_before_);
+  const SliderState before_s = text_before_state_;
   text_before_.reset();
-  if (before == weights_) return;
+  if (before == weights_) {
+    slider_applied_ = before_s.applied;
+    return;
+  }
+  const SliderState after_s{top_from_, top_to_, false, from_to_mode_};
   auto after = weights_;
-  undo_.push("Typing", [this, before] { weights_ = before; refresh_text(); },
-             [this, after] { weights_ = after; refresh_text(); });
+  undo_.push(
+      "Typing",
+      [this, before, before_s] {
+        weights_ = before;
+        apply_slider_state(before_s);
+        refresh_text();
+      },
+      [this, after, after_s] {
+        weights_ = after;
+        apply_slider_state(after_s);
+        refresh_text();
+      });
 }
 
 bool RangeSheet::invert() {
-  slider_applied_ = false;
   std::vector<float> w = weights_;
   for (size_t c = 0; c < size_t(kNumCombos); ++c) {
     if (locked_[c] != 0) continue;
@@ -593,7 +694,6 @@ bool RangeSheet::invert() {
 }
 
 bool RangeSheet::clear() {
-  slider_applied_ = false;
   std::vector<float> w = weights_;
   for (size_t c = 0; c < size_t(kNumCombos); ++c) {
     if (locked_[c] != 0) continue;
@@ -604,7 +704,6 @@ bool RangeSheet::clear() {
 }
 
 bool RangeSheet::select_all() {
-  slider_applied_ = false;
   std::vector<float> w = weights_;
   for (size_t c = 0; c < size_t(kNumCombos); ++c) {
     if (locked_[c] != 0) continue;
@@ -624,11 +723,12 @@ FieldCheck RangeSheet::replace_text(const std::string& text, const std::string& 
     c.message = r.ok ? std::string("not a range") : r.error;
     return c;
   }
-  slider_applied_ = false;
-  if (r.weights == weights_)
+  if (r.weights == weights_) {
+    slider_applied_ = false;
     refresh_text();  // nothing to undo; the box still shows the range formatted
-  else
+  } else {
     replace(r.weights, label);
+  }
   return {};
 }
 

@@ -23,16 +23,6 @@ std::string_view trim_sv(std::string_view s) {
 
 float round4(float w) { return clamp_weight(std::round(w * 10000.0f) / 10000.0f); }
 
-std::string format_weight_token(float w) {
-  w = round4(w);
-  char buf[32];
-  std::snprintf(buf, sizeof buf, "%.4f", double(w));
-  std::string s = buf;
-  while (s.size() > 1 && s.back() == '0') s.pop_back();
-  if (!s.empty() && s.back() == '.') s.pop_back();
-  return s;
-}
-
 bool parse_number_sv(std::string_view s, double& out, bool& has_percent) {
   s = trim_sv(s);
   has_percent = false;
@@ -74,6 +64,7 @@ struct Segment {
   bool bracketed = false;
   double raw_weight = 1.0;
   bool has_percent = false;
+  bool has_decimal = false;
   std::string_view body;
 };
 
@@ -184,11 +175,11 @@ RangeImportResult import_range_text(std::string_view text) {
       return res;
     }
     if (lb == std::string_view::npos) {
-      segments.push_back(Segment{false, 1.0, false, trimmed.substr(pos)});
+      segments.push_back(Segment{false, 1.0, false, false, trimmed.substr(pos)});
       break;
     }
     if (lb > pos) {
-      segments.push_back(Segment{false, 1.0, false, trimmed.substr(pos, lb - pos)});
+      segments.push_back(Segment{false, 1.0, false, false, trimmed.substr(pos, lb - pos)});
     }
     const size_t rb = trimmed.find(']', lb + 1);
     if (rb == std::string_view::npos) {
@@ -239,18 +230,26 @@ RangeImportResult import_range_text(std::string_view text) {
       return res;
     }
     res.used_brackets = true;
-    segments.push_back(Segment{true, w_val, pct, trimmed.substr(rb + 1, next_lb - rb - 1)});
+    const bool has_decimal = tag.find('.') != std::string_view::npos;
+    segments.push_back(Segment{true, w_val, pct, has_decimal, trimmed.substr(rb + 1, next_lb - rb - 1)});
     pos = close_rb + 1;
   }
 
-  // Decide bracket scale: percentage (0..100) if any bracket tag has '%' or value > 1.0, else fraction (0..1).
+  // Decide bracket scale: percentage (0..100) if any bracket tag has '%' or value > 1.0, or if an integer
+  // '[1]' tag (no '.') appears without any fractional decimal tag in (0, 1); otherwise fraction (0..1).
   bool bracket_is_percent = false;
+  bool has_int_one = false;
+  bool has_decimal_fraction = false;
   for (const auto& seg : segments) {
-    if (seg.bracketed && (seg.has_percent || seg.raw_weight > 1.0)) {
+    if (!seg.bracketed) continue;
+    if (seg.has_percent || seg.raw_weight > 1.0) {
       bracket_is_percent = true;
       break;
     }
+    if (seg.has_decimal && seg.raw_weight > 0.0 && seg.raw_weight < 1.0) has_decimal_fraction = true;
+    if (!seg.has_decimal && std::fabs(seg.raw_weight - 1.0) < 1e-9) has_int_one = true;
   }
+  if (!bracket_is_percent && has_int_one && !has_decimal_fraction) bracket_is_percent = true;
 
   for (const auto& seg : segments) {
     float bw = 1.0f;
@@ -263,7 +262,6 @@ RangeImportResult import_range_text(std::string_view text) {
     }
   }
 
-  (void)&format_weight_token;
   res.ok = true;
   return res;
 }

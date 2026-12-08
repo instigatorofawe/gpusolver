@@ -129,6 +129,8 @@ class RangeSheet {
   const std::string& hand_order_id() const { return hand_order_id_; }
   const std::string& hand_order_title() const { return hand_order_title_; }
   bool set_hand_order(std::string id, std::string title, const std::array<int, kNumClasses>& order);
+  // Updates active order id/title without changing weights (e.g., after saving the current order to disk).
+  void set_hand_order_identity(std::string id, std::string title);
   bool reset_hand_order();
   std::string copy_hand_order() const { return format_hand_order(hand_order_); }
   FieldCheck paste_hand_order(std::string_view text, int* parsed_count = nullptr);
@@ -137,6 +139,7 @@ class RangeSheet {
   void set_from_to_mode(bool on);
   double top_from() const { return top_from_; }
   double top_to() const { return top_to_; }
+  bool slider_applied() const { return slider_applied_; }
   std::string top_from_text() const;
   std::string top_to_text() const;
   // Updates the Top-X % or From–To range. `coalesce = true` (slider drag) coalesces until end_slider().
@@ -183,7 +186,16 @@ class RangeSheet {
   bool changed() const;  // edited range or swapped other range differs from when the sheet opened
 
  private:
-  void replace(std::vector<float> w, const std::string& label);
+  struct SliderState {
+    double from = 0.0;
+    double to = 100.0;
+    bool applied = false;
+    bool from_to = false;
+  };
+  SliderState current_slider_state() const { return {top_from_, top_to_, slider_applied_, from_to_mode_}; }
+  void apply_slider_state(const SliderState& s);
+  void replace(std::vector<float> w, const std::string& label, std::optional<SliderState> after_slider = std::nullopt,
+               std::optional<SliderState> before_slider = std::nullopt);
   void refresh_text();
   std::string top_undo_label() const;
 
@@ -205,6 +217,8 @@ class RangeSheet {
   double top_to_ = 100.0;
   bool slider_applied_ = false;
   std::optional<std::vector<float>> slider_before_;
+  SliderState slider_before_state_;
+  SliderState stroke_before_state_;
   float brush_ = 1.0f;
   bool show_weights_ = true;
   RangeStroke stroke_;
@@ -213,6 +227,7 @@ class RangeSheet {
   FieldCheck text_check_;
   uint32_t text_rev_ = 0;
   std::optional<std::vector<float>> text_before_;  // weights at the start of a typing burst
+  SliderState text_before_state_;
 };
 
 }  // namespace gs::app

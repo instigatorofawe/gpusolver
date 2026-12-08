@@ -91,6 +91,19 @@ TEST(app_u6_range_import_bracket_weights) {
     CHECK(r.ok && r.used_brackets);
     CHECK_NEAR(range_combos(r.weights, 0), 0.06 + 2.0, 1e-4);
   }
+  // Lone integer '[1]' uses percentage scale (1%), whereas '[1.0]' or mixed decimal '[0.5],[1]' uses fraction scale.
+  {
+    const auto pct1 = import_range_text("[1]72o[/1]");
+    CHECK(pct1.ok && pct1.used_brackets);
+    CHECK_NEAR(pct1.weights[size_t(combo_by_name("7s", "2h"))], 0.01, 1e-5);
+    const auto dec1 = import_range_text("[1.0]72o[/1.0]");
+    CHECK(dec1.ok && dec1.used_brackets);
+    CHECK_NEAR(dec1.weights[size_t(combo_by_name("7s", "2h"))], 1.0, 1e-5);
+    const auto mixed = import_range_text("[0.5]AA[/0.5],[1]KK[/1]");
+    CHECK(mixed.ok && mixed.used_brackets);
+    CHECK_NEAR(mixed.weights[size_t(combo_by_name("As", "Ah"))], 0.5, 1e-5);
+    CHECK_NEAR(mixed.weights[size_t(combo_by_name("Ks", "Kh"))], 1.0, 1e-5);
+  }
   // Percentage colon suffix & whitespace/newline/semicolon separation.
   {
     const auto r = import_range_text("AA:50% KK:25%\nQQ;AKs");
@@ -228,6 +241,17 @@ TEST(app_u6_range_sheet_full) {
   // Pairs stayed at 1.0, suited aces added at 0.5.
   CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ks"))], 0.5, 1e-5);
   CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ah"))], 1.0, 1e-5);
+  // M3 regression: Add mode must preserve higher existing weights (std::max) and treat brush == 0 as 1.0 (never erase).
+  CHECK(s.apply_preset("all_aces"));
+  CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ah"))], 1.0, 1e-5);  // kept at 1.0, not lowered to 0.5
+  CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Kd"))], 0.5, 1e-5);  // added at 0.5
+  CHECK(s.undo());
+  s.set_brush(0.0f);
+  CHECK(s.apply_preset("suited_connectors"));
+  CHECK_NEAR(s.weights()[size_t(combo_by_name("9s", "8s"))], 1.0, 1e-5);  // brush 0 falls back to 1.0
+  CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ah"))], 1.0, 1e-5);  // existing hands untouched
+  CHECK(s.undo());
+  s.set_brush(0.5f);
   CHECK(s.undo());
   CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ks"))], 0.0, 1e-5);
 
@@ -298,20 +322,50 @@ TEST(app_u6_range_sheet_full) {
 
   // 5. Top-X % slider & From-To option + hand order switching + coalesced slider undo.
   s.set_brush(1.0f);
+  s.replace_text("AA,KK", "Seed");
+  const auto seed_weights = s.weights();
+  CHECK(!s.slider_applied());
+  // M2 regression: drag 15% -> release 20% produces exactly one undo step, and Undo restores slider_applied_=false
+  // and top_to_=100 so switching hand order or toggling From-To afterwards does not clobber the undone range.
   s.set_top_range(0.0, 15.0, true);
   s.set_top_range(0.0, 20.0, true);
   s.end_slider();
-  CHECK(s.undo_title() == "Undo Top 20%");
+  CHECK(s.slider_applied() && s.undo_title() == "Undo Top 20%");
   const double c20 = range_combos(s.weights(), 0);
   CHECK_NEAR(c20, 265.2, 1.0);
+  CHECK(s.undo());
+  CHECK(s.weights() == seed_weights);
+  CHECK(!s.slider_applied());
+  CHECK_NEAR(s.top_to(), 100.0, 1e-5);
+  const auto* eqr = find_builtin_hand_order("equity_vs_random");
+  CHECK(eqr && s.set_hand_order(eqr->id, eqr->title, eqr->order));
+  CHECK(s.weights() == seed_weights);  // switching order after Undo must NOT re-apply Top 20%
+  CHECK(s.reset_hand_order());
+  CHECK(s.redo());
+  CHECK(s.slider_applied() && std::fabs(s.top_to() - 20.0) < 1e-5);
+  CHECK_NEAR(range_combos(s.weights(), 0), 265.2, 1.0);
+
   s.set_from_to_mode(true);
   CHECK(s.set_top_text(true, "5"));
   CHECK_NEAR(s.top_from(), 5.0, 1e-5);
   CHECK_NEAR(s.weights()[size_t(combo_by_name("As", "Ah"))], 0.0, 1e-5);  // AA is in top 5%, excluded
   // Switching hand order while slider is active re-applies [5%, 20%].
-  const auto* eqr = find_builtin_hand_order("equity_vs_random");
   CHECK(eqr && s.set_hand_order(eqr->id, eqr->title, eqr->order));
   CHECK(s.hand_order_id() == "equity_vs_random");
+  // m2: set_hand_order_identity updates active id/title without altering weights.
+  const auto before_id_w = s.weights();
+  s.set_hand_order_identity("file:saved.txt", "saved");
+  CHECK(s.hand_order_id() == "file:saved.txt" && s.hand_order_title() == "saved");
+  CHECK(s.weights() == before_id_w);
+  // n2: paste_hand_order (valid + invalid).
+  int pasted_n = 0;
+  CHECK(s.paste_hand_order("72o, 73o, AA", &pasted_n).ok());
+  CHECK_EQ(pasted_n, 3);
+  CHECK(s.hand_order_id() == "custom" && s.hand_order_title() == "Custom (pasted)");
+  CHECK_EQ(s.hand_order()[0], class_by_name("72o"));
+  CHECK(!s.paste_hand_order("   ").ok());
+  CHECK(!s.paste_hand_order("AA, AA").ok());
+  CHECK(s.hand_order_id() == "custom");  // failed paste leaves active order intact
   CHECK(s.reset_hand_order() && s.hand_order_id() == "default");
 
   // 6. Swap with the other seat inside the editor (undoable, staged until OK).
@@ -360,6 +414,17 @@ TEST(app_u6_tree_tab_swap_and_order_save) {
   m.sync();
   CHECK(m.setup()->range(0) == "AA,KK");
   CHECK(m.setup()->range(1) == "QQ,JJ");
+
+  // n2: close_sheet(true) refuses an empty swapped partner range and keeps the sheet open without mutating the doc.
+  CHECK(m.open_sheet(0));
+  CHECK(m.sheet()->clear());
+  CHECK(m.sheet()->swap_with_other());  // now OOP has QQ,JJ and IP (other) is empty
+  err.clear();
+  CHECK(!m.close_sheet(true, &err));
+  CHECK(!err.empty() && m.sheet() != nullptr);
+  CHECK(m.setup()->range(0) == "AA,KK");
+  CHECK(m.setup()->range(1) == "QQ,JJ");
+  m.close_sheet(false);
 
   // Save preflop hand order from the editor (with replace confirmation).
   CHECK(m.open_sheet(0));

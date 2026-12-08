@@ -22,8 +22,10 @@ struct RangeImportResult {
 //   - bracket-weight blocks ("[50]AKs,AQs[/50],[25.5]TT-88[/25.5]" or "[0.5]AKs[/0.5]")
 //   - percentage colon suffix ("AKs:50%")
 //   - comma, semicolon, or whitespace/newline separated tokens
-// Bracket weight scale: if any bracket tag has '%' or a value > 1, all bracket weights in the string are
-// interpreted as percentages (0..100 -> 0..1); otherwise they are fractions (0..1).
+// Bracket weight scale: if any bracket tag has '%', a value > 1, or is an integer '1' (no '.') with no
+// fractional decimal tag in (0, 1), all bracket weights in the string are interpreted as percentages
+// (0..100 -> 0..1); otherwise they are fractions (0..1). Thus "[1]72o[/1]" is 1%, whereas "[1.0]72o[/1.0]"
+// and "[0.5]AA[/0.5],[1]KK[/1]" use fraction scale.
 RangeImportResult import_range_text(std::string_view text);
 
 // Binary range arithmetic (gui.md §2.4, ui_layout_plan.md §3.4).
