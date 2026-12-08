@@ -82,9 +82,12 @@ void PreflopTabController::detach() {
   ws_ = nullptr;
 }
 
+// Never joins on the UI thread: on a live job each line() query waits for a batch boundary, so a join could
+// stall closing the window or a rebuild (mc7.md §8, merge note 8). The walker owns what it touches (the
+// solution, its cancel flag) and stops after the current query; its result is dropped (cancelled).
 void PreflopTabController::stop_walk() {
   if (cancel_) cancel_->store(true);
-  if (walker_.joinable()) walker_.join();
+  if (walker_.joinable()) walker_.detach();
   walking_ = false;
 }
 
@@ -381,15 +384,18 @@ void PreflopTabController::start_walk() {
   cancel_ = std::make_shared<std::atomic<bool>>(false);
   auto cancel = cancel_;
   std::weak_ptr<bool> alive = alive_;
+  // The thread itself reads no state of the controller (stop_walk may detach it): only the posted result
+  // touches it, on the UI thread, after checking that the controller is alive and this walk was not cancelled.
   walker_ = std::thread([this, sol, cancel, alive] {
     auto list = gs::app::preflop_spot_list([&](const std::string& path) { return sol->line(path); }, 4, 4000,
                                            [&] { return cancel->load(); });
     if (cancel->load()) return;
     slint::invoke_from_event_loop([this, alive, cancel, list = std::move(list)]() mutable {
-      if (!alive.lock() || cancel->load()) return;
+      const auto live = alive.lock();
+      if (!live || !*live || cancel->load()) return;
       spots_ = std::move(list);
       walking_ = false;
-      if (walker_.joinable()) walker_.join();
+      if (walker_.joinable()) walker_.join();  // it has posted this and returns: no wait
       event("pf-spots:ready:" + std::to_string(spots_.size()));
       push_spots();
     });
