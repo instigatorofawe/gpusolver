@@ -8,7 +8,7 @@
 //  * the NODE values panel: board, pot, stacks, per-seat combos / EV / equity / EQR, the iteration stamps
 //    ("strategy @ it 412", "values @ it 400 (stale)") and the Refresh button's state (⇧⌘R, nav.refresh);
 //  * the grid heading, the cell context menu (copy the class range in Pio text, copy the combo table, pin,
-//    selection, Show in Range Explorer (U7); locking disabled) and the texts it copies;
+//    selection, Show in Range Explorer (U7); locking hidden until U11) and the texts it copies;
 //  * the "Show folded hands" overlay: classes in the starting range whose reach is zero at the node;
 //  * the dock tabs (Log; Range Explorer, Runouts, Combos are v0.2).
 //
@@ -44,17 +44,16 @@ struct ViewOption {
   std::string id;        // the catalog command it runs: "view.mode.ev", "view.grid.oop", "view.units.pct"
   std::string title;     // "EV", "OOP (BB)", "% pot"
   std::string shortcut;  // "⌥⌘3" / "Ctrl+Alt+3"; "" when none
-  std::string tip;       // tooltip: "EV heat map  (⌥⌘3)", "EQR arrives in v0.2"
-  std::string since = "v0.1";
+  std::string tip;       // tooltip: "EV heat map  (⌥⌘3)"
   bool enabled = true;
   bool checked = false;
 };
 
 struct ViewColumn {
-  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, EQR (v0.2), Range, Compare (v0.2)
-  std::vector<ViewOption> players;  // Actor, OOP, IP, Both (v0.2)
+  std::vector<ViewOption> modes;    // Strategy, Strategy+EV, EV, Equity, Range (EQR / Compare gated in features.hpp)
+  std::vector<ViewOption> players;  // Actor, OOP, IP, Both (gated on Feature::kDoubleGrid)
   std::vector<ViewOption> units;    // chips, % pot, bb
-  std::vector<ViewOption> freqs;    // combo, real (both v0.2: the combo-weighted frequency is what v0.1 shows)
+  std::vector<ViewOption> freqs;    // combo, real (gated on Feature::kRealFrequency)
   ViewOption folded;                // Show Folded Hands (a setting; checkable)
   std::string player_cycle;         // "⌥⌘G" (View ▸ Cycle Grid Player)
   std::string units_cycle;          // "⌃⌘U, Space" (D14)
@@ -74,15 +73,15 @@ ViewColumn view_column(const ViewColumnInput& in);
 // the reference product's 3.8 ones; the tooltips carry the long names. A per-seat button sets the view mode
 // and the grid seat in one step; Strategy and Strategy+EV show the player to act. The button ids are
 // "view.data:<what>[:<seat>]" (data_button_view() applies them); S+R (Strategy+React), Compare and Blockers
-// are later versions (shown, disabled, with the version in the tooltip).
+// are hidden until their feature switches in features.hpp flip on.
 
 struct DataRow {
   std::string label;                // "OOP (BB)"
   int seat = 0;
-  std::vector<ViewOption> buttons;  // Range, Eq, EV, Blockers (later)
+  std::vector<ViewOption> buttons;  // Range, Eq, EV (Blockers gated on Feature::kBlockersView)
 };
 struct DataButtons {
-  std::vector<ViewOption> strategy;  // Strategy, Strategy+EV, S+R (v0.2), Compare (v0.2)
+  std::vector<ViewOption> strategy;  // Strategy, Strategy+EV (S+R / Compare gated in features.hpp)
   std::vector<DataRow> seats;        // one per seat of the node
 };
 // `actor` is the node's actor (-1 at chance / terminal nodes: the grid then shows seat 0 unless a seat is picked).
@@ -149,8 +148,8 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
 
 // L2 options under the data buttons (Pio's checkboxes, in our words), ids "browser.option:…":
 // "Update the tiles on click only" (refresh_on_click: Settings::data.refresh_on_hover inverted, wired), then
-// Square size by weight, Normalize squares and Bar width by weight ("browser.option:later:<n>", disabled
-// until U15, the version in the tooltip).
+// Square size by weight, Normalize squares and Bar width by weight ("browser.option:weight:<n>", hidden
+// until Feature::kWeightModes flips on in U15).
 std::vector<ViewOption> view_options(const Settings& settings);
 
 // L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).

@@ -8,7 +8,8 @@
 //
 // Menus: the static shape below mirrors shell_catalog.cpp's menu_layout() (sections s0..sN separated by
 // separators, named submenus); the C++ side fills each section and submenu model from the command catalog
-// and updates `enabled` / `checked` (items are disabled, never hidden). Every item calls command(id).
+// and updates `enabled` / `checked` (unbuilt features are hidden until built, gui.md §2.12; built items
+// are enabled or disabled by state). Every item calls command(id).
 //
 // Colours, type and spacing come from the design tokens (ui/tokens, docs/design/ux_tokens.md); ThemeSync keeps
 // the std widgets on the active theme. The tab contents are migrated by their own packages (L2, L3).

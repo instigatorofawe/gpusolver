@@ -146,6 +146,7 @@ class TreeTabModel {
   std::string proposed_config_name() const;
   // The extra lines row: "No extra lines" or "2 added, 1 removed" (tree.edits, E8).
   std::string extra_lines_text() const;
+  bool has_extra_lines() const;
 
   // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/2 JSON (pretty), and Paste of a
   // gs.spot/2 / gs.spotdoc/2 JSON or Pio's tree configuration text (replaces the setup; one undo step).

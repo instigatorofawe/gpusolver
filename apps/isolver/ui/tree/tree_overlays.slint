@@ -4,7 +4,7 @@
 //                Select / Arithmetic row, the grid with weight numbers, suit toggles, the weight for the
 //                selection, the Ranges list with Save current range, hand orders, the hovered class's combo
 //                tiles, From clipboard and the top-X % row, the range text, combos, Invert / Swap / Undo /
-//                Redo, Cancel / OK. Controls tagged U6 are drawn disabled until the range editor package.
+//                Redo, Cancel / OK. Controls gated on U6 feature switches are hidden until the range editor package ships.
 //   BoardPicker  the 4 x 13 board picker (the board field's "select…"): click order fills the slots, or type
 //                "QsJh2h"
 //   LoadRanges   Load ▾: the Ranges folder as a list (subfolders as headers)
@@ -216,9 +216,14 @@ export component RangeSheet inherits Backdrop {
         if (id != "") { TreeState.action(id); }
     }
     private property <length> edit-min-width: Size.control-h * 14;  // the editing column (right of the grid)
-    private property <length> open-menu-x: 0;
-    function toggle-menu(k: int, ax: length) {
-        root.open-menu-x = ax;
+    private property <length> anchor-x:
+        root.idx-copy >= 0 && root.open-menu == root.idx-copy ? m-copy.absolute-position.x
+      : root.idx-orders >= 0 && root.open-menu == root.idx-orders ? m-copy.absolute-position.x + m-copy.width + Space.xxs
+      : root.idx-select >= 0 && root.open-menu == root.idx-select ? m-select.absolute-position.x
+      : root.idx-view >= 0 && root.open-menu == root.idx-view ? m-view.absolute-position.x
+      : root.idx-arith >= 0 && root.open-menu == root.idx-arith ? m-view.absolute-position.x + m-view.width + Space.xxs
+      : m-file.absolute-position.x;
+    function toggle-menu(k: int) {
         root.open-menu = root.open-menu == k ? -1 : k;
     }
 
@@ -238,12 +243,12 @@ export component RangeSheet inherits Backdrop {
             HorizontalLayout {
                 spacing: Space.xxs;
                 alignment: start;
-                m-file := MenuButton { text: root.menu-title(root.idx-file); open: root.open-menu == root.idx-file && root.idx-file >= 0; clicked => { root.toggle-menu(root.idx-file, self.absolute-position.x); } }
-                m-copy := MenuButton { text: root.menu-title(root.idx-copy); open: root.open-menu == root.idx-copy && root.idx-copy >= 0; clicked => { root.toggle-menu(root.idx-copy, self.absolute-position.x); } }
-                if root.idx-orders >= 0: m-orders := MenuButton { text: root.menu-title(root.idx-orders); open: root.open-menu == root.idx-orders; clicked => { root.toggle-menu(root.idx-orders, self.absolute-position.x); } }
-                m-select := MenuButton { text: root.menu-title(root.idx-select); open: root.open-menu == root.idx-select && root.idx-select >= 0; clicked => { root.toggle-menu(root.idx-select, self.absolute-position.x); } }
-                m-view := MenuButton { text: root.menu-title(root.idx-view); open: root.open-menu == root.idx-view && root.idx-view >= 0; clicked => { root.toggle-menu(root.idx-view, self.absolute-position.x); } }
-                if root.idx-arith >= 0: m-arith := MenuButton { text: root.menu-title(root.idx-arith); open: root.open-menu == root.idx-arith; clicked => { root.toggle-menu(root.idx-arith, self.absolute-position.x); } }
+                m-file := MenuButton { text: root.menu-title(root.idx-file); open: root.open-menu == root.idx-file && root.idx-file >= 0; clicked => { root.toggle-menu(root.idx-file); } }
+                m-copy := MenuButton { text: root.menu-title(root.idx-copy); open: root.open-menu == root.idx-copy && root.idx-copy >= 0; clicked => { root.toggle-menu(root.idx-copy); } }
+                if root.idx-orders >= 0: m-orders := MenuButton { text: root.menu-title(root.idx-orders); open: root.open-menu == root.idx-orders; clicked => { root.toggle-menu(root.idx-orders); } }
+                m-select := MenuButton { text: root.menu-title(root.idx-select); open: root.open-menu == root.idx-select && root.idx-select >= 0; clicked => { root.toggle-menu(root.idx-select); } }
+                m-view := MenuButton { text: root.menu-title(root.idx-view); open: root.open-menu == root.idx-view && root.idx-view >= 0; clicked => { root.toggle-menu(root.idx-view); } }
+                if root.idx-arith >= 0: m-arith := MenuButton { text: root.menu-title(root.idx-arith); open: root.open-menu == root.idx-arith; clicked => { root.toggle-menu(root.idx-arith); } }
             }
             // 2. Select presets and range arithmetic.
             HorizontalLayout {
@@ -545,7 +550,7 @@ export component RangeSheet inherits Backdrop {
         }
         dropdown := Rectangle {
             visible: root.open-menu >= 0;
-            x: root.open-menu-x - sheet.absolute-position.x;
+            x: root.anchor-x - sheet.absolute-position.x;
             y: m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
             width: items.preferred-width;
             height: items.preferred-height;

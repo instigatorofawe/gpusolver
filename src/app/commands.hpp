@@ -39,7 +39,6 @@ struct Command {
                           // shown in the menu title and the cheat sheet but not bound as a menu shortcut
   MenuRole role = MenuRole::kNone;
   int group = 0;  // menu section (0..3); a separator goes between groups
-  std::string_view since = "v0.1";
   Feature feature = Feature::kAlways;
   // S1 additions.
   std::string_view submenu;      // items of one menu with the same submenu title form a submenu ("Units")

@@ -2,8 +2,8 @@
 // the reference product's grouping (Appearance opens with the theme and the browser layout, then the colours;
 // one Data presentation tab). One window for the app. Every change calls apply(); the C++ side reads the
 // properties into gs::app::Settings, saves them and pushes them to every open window at once.
-// L4: on the design tokens (both themes); the browser layout row is a placeholder until the adaptive
-// layouts (U8).
+// L4: on the design tokens (both themes); unbuilt settings (browser layout for U8, default save mode when
+// only Standard is available, vertical browsing modifier) are hidden until their feature switches flip on.
 import { TabWidget, ComboBox, CheckBox, SpinBox, LineEdit, Button } from "std-widgets.slint";
 import {
     Space, Size, Radius, Stroke, Border, Surface, ThemeSync, Body, Caption, Emphasis, Tone
@@ -27,13 +27,6 @@ component Row inherits HorizontalLayout {
 
 component Note inherits Caption {
     wrap: word-wrap;
-}
-
-// A control with a tooltip (a Tooltip cannot sit in a layout itself).
-component Tip inherits Rectangle {
-    in property <string> tip;
-    HorizontalLayout { @children }
-    Tooltip { text: @markdown("\{root.tip}"); }
 }
 
 // A group heading inside a tab ("Colours").
@@ -100,6 +93,7 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <string> library-root;
     in property <[string]> save-mode-names: ["Standard"];  // L4: the Save Solution sheet's names (C++)
     // Shortcuts
+    in property <bool> show-vertical-browsing-setting: false;
     in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
     in-out property <bool> number-keys;
     in property <string> primary-name: "⌘";
@@ -220,7 +214,7 @@ export component SettingsWindow inherits AppWindowBase {
         Tab {
             title: "Shortcuts";
             TabPage {
-                Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
+                if show-vertical-browsing-setting: Row { label: "Vertical browsing"; ComboBox { model: [primary-name + " + arrows", control-name + " + arrows (conflicts with Mission Control on macOS)"]; current-index <=> vertical-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Number keys 1-9 take actions in the browser"; checked <=> number-keys; toggled => { root.apply(); } } }
                 Note { text: "Every shortcut is listed in Help ▸ Keyboard Shortcuts."; }
             }

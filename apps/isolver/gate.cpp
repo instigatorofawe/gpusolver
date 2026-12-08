@@ -751,18 +751,32 @@ void Gate::build_steps() {
       if (saw("command:" + c.id)) bad += " key-fired:" + c.id;
     }
     A->command("view.mode.eqr");
-    A->command("browser.option:later:0");
+    A->command("file.new_from_template");
+    A->command("browser.option:weight:0");
+    A->command("view.data:strategy_react");
+    A->command("view.data:compare");
+    A->command("view.data:blockers:0");
+    A->command("view.grid_player");
     A->views().cell_menu("cell.lock");
     const std::string status_after(A->window()->get_status_message());
     if (status_after != status_before) bad += " status:'" + status_after + "'";
+    auto has_version_text = [](std::string s) {
+      for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      return s.find("v0.") != std::string::npos || s.find("later") != std::string::npos ||
+             s.find("coming in") != std::string::npos || s.find("arrives in") != std::string::npos;
+    };
+    A->command("help.help");
+    const std::string help_status(A->window()->get_status_message());
+    if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
     for (const char* title : {"Favorites", "EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
                               "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Library", "Console",
-                              "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player"})
+                              "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
+                              "New from Template..."})
       if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
 #endif
     record("uihide-hidden-inert", bad.empty() && checked >= 20,
-           std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged)" +
+           std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged); Help status clean" +
                (bad.empty() ? "" : "; WRONG:" + bad));
     return true;
   });
@@ -1137,6 +1151,7 @@ void Gate::build_steps() {
     const gs::app::Settings before = app.settings();
     auto& w = **s;
     const bool layout_hidden = !w.get_show_layout_setting();
+    const bool vertical_hidden = !w.get_show_vertical_browsing_setting();
     const auto names = w.get_save_mode_names();
     const bool modes = names->row_count() == 1 && std::string(*names->row_data(0)) == "Standard";
     w.set_heat_index(1);
@@ -1147,8 +1162,9 @@ void Gate::build_steps() {
                       saved.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen;
     const bool deck = app.settings().appearance.four_colour_deck != before.appearance.four_colour_deck &&
                       saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
-    record("l4-settings-controls", layout_hidden && modes && heat && deck,
+    record("l4-settings-controls", layout_hidden && vertical_hidden && modes && heat && deck,
            std::string("Appearance: browser layout ") + (layout_hidden ? "hidden" : "SHOWN") +
+               "; Shortcuts: vertical browsing " + (vertical_hidden ? "hidden" : "SHOWN") +
                "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
                (deck ? "the other deck, stored" : "NOT stored") + "; Files: " +
                std::to_string(names->row_count()) + " available save mode (" +
@@ -1512,8 +1528,11 @@ void Gate::build_steps() {
                ? "grid " + std::to_string(int(g.grid.x)) + "-" +
                      std::to_string(int(g.grid.x + g.grid.width)) + " of " + std::to_string(int(W)) +
                      " px, cells " + std::to_string(int(cw)) + "x" + std::to_string(int(ch)) + ", top row " +
-                     std::to_string(int(row)) +
-                     " px; node info, line, two frames on top; data buttons, options, "
+                     std::to_string(int(row)) + " px; " +
+                     std::string(gs::app::feature_available(gs::app::Feature::kRunouts)
+                                     ? "node info, line, two frames on top"
+                                     : "node info, line on top") +
+                     "; data buttons, options, "
                      "graph, tiles in the middle; action boxes, tabs on the right; heading '" +
                      std::string(v.get_node_heading()) + "', '" + std::string(v.get_node_pot_line()) + "'"
                : "wrong: " + bad + " (grid " + std::to_string(int(g.grid.width)) + "x" +
@@ -2269,7 +2288,17 @@ void Gate::build_steps() {
   add("numbers", [this] {
     auto* n = app.numbers_window();
     if (!n) return false;
-    record("numbers-window", (*n)->window().is_visible() && (*n)->get_rows()->row_count() > 5, "Help ▸ What the Numbers Mean");
+    bool clean_numbers = true;
+    const auto rows = (*n)->get_rows();
+    for (size_t i = 0; i < rows->row_count(); ++i) {
+      std::string txt = std::string(rows->row_data(i)->label) + " " + std::string(rows->row_data(i)->value);
+      for (char& ch : txt) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      if (txt.find("v0.") != std::string::npos || txt.find("later") != std::string::npos ||
+          txt.find("coming in") != std::string::npos || txt.find("arrives in") != std::string::npos)
+        clean_numbers = false;
+    }
+    record("numbers-window", (*n)->window().is_visible() && rows->row_count() > 5 && clean_numbers,
+           std::string("Help ▸ What the Numbers Mean") + (clean_numbers ? " (no version text)" : " (FOUND version text)"));
     (*n)->hide();
     // Scripted Save Spot As (the platform dialogs are covered by hand, gui_s1_shell.md §6).
     auto sd = std::make_unique<ScriptedDialogs>();

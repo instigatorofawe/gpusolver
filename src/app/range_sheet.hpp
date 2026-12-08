@@ -77,8 +77,9 @@ class RangeSheet {
   int hand_cards() const { return 2; }
 
   // ---- L4: the editor's pull-down menus in the reference product's order (File, Copy / Paste, Preflop
-  // orders, Selection, View, Range Arithmetic). `id` is a TreeTab action ("sheet.*"); items of a later
-  // package are disabled, their title carrying the version. The frame draws the menus it is given.
+  // orders, Selection, View, Range Arithmetic). `id` is a TreeTab action ("sheet.*"); items and menus of
+  // unbuilt packages are omitted until their feature switches in features.hpp flip on. The frame draws the
+  // menus it is given.
   struct MenuItem {
     std::string title;
     std::string id;

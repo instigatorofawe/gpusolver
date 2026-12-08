@@ -193,6 +193,7 @@ std::string Workspace::window_title() const {
 bool Workspace::can(std::string_view id) const {
   if (id == "browser.escape") id = "nav.clear";
   const Command* c = find_command(id);
+  if (c && !c->available()) return false;
   if (c && c->bare_key && text_input_active_) return false;  // U1-4
   const JobModel& j = *job_;
   const bool source = browser_->source() != nullptr;
@@ -204,11 +205,10 @@ bool Workspace::can(std::string_view id) const {
   if (id == "file.close") return true;
   if (id == "edit.undo") return !text_input_active_ && document_.undo_stack().can_undo();
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
-  // L2: the data buttons pick the grid's seat; View ▸ Grid Player and ⌥⌘G wait for U8's double grid
-  // (ui_layout_plan.md decision 4: ⌥⌘G becomes View ▸ Double Grid).
-  if (id.starts_with("view.grid")) return false;
-  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.units") ||
-      id.starts_with("view.panel.") || id.starts_with("view.cell.") || id == "view.folded_hands")
+  // view.grid* is gated on Feature::kDoubleGrid via Command::available() above (U8).
+  if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id.starts_with("view.grid") ||
+      id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
+      id == "view.folded_hands")
     return true;
   if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;

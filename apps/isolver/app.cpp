@@ -777,6 +777,7 @@ void App::show_settings(int tab) {
 #endif
     w.on_apply([this] { apply_settings_window(); });
     w.set_show_layout_setting(gs::app::feature_available(gs::app::Feature::kAdaptiveLayout));
+    w.set_show_vertical_browsing_setting(gs::app::feature_available(gs::app::Feature::kVerticalBrowsingCtrl));
     // L4: Settings ▸ Files lists the Save Solution sheet's available modes.
     auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const auto& m : gs::app::save_solution_modes()) modes->push_back(ss(m.name));

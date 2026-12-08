@@ -538,7 +538,7 @@ export component TreeTab inherits Rectangle {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
-                            if TreeState.tree-editor-available || TreeState.extra-lines-text != "No extra lines": HorizontalLayout {
+                            if TreeState.tree-editor-available || TreeState.has-extra-lines: HorizontalLayout {
                                 spacing: Space.sm;
                                 SentenceText { text: "Extra lines:"; }
                                 Body { text: TreeState.extra-lines-text; vertical-alignment: center; }

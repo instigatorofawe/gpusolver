@@ -55,7 +55,7 @@ constexpr std::array kCommands = {
     C("app.quit", M::kApp, "Quit iSolver", P("Q"), 2, false, R::kQuit),
 
     C("file.new", M::kFile, "New Spot", P("N"), 0),
-    C("file.new_from_template", M::kFile, "New from Template...", PS("N"), 0),
+    FEAT(C("file.new_from_template", M::kFile, "New from Template...", PS("N"), 0), Feature::kTemplateChooser),
     C("file.open", M::kFile, "Open...", P("O"), 0),
     C("file.open_recent", M::kFile, "Open Recent", {}, 0),
     C("file.close", M::kFile, "Close", P("W"), 1),

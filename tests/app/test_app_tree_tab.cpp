@@ -528,6 +528,7 @@ TEST(app_tree_tab_l3_toggles) {
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Clear Bet Sizes");
   CHECK(r.m.can_build());
   CHECK(r.m.extra_lines_text() == "No extra lines");
+  CHECK(!r.m.has_extra_lines());
 }
 
 TEST(app_tree_tab_l3_trees_folder) {

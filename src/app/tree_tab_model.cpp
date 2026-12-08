@@ -859,6 +859,12 @@ std::string TreeTabModel::extra_lines_text() const {
   return s;
 }
 
+bool TreeTabModel::has_extra_lines() const {
+  if (!setup_) return false;
+  const auto c = setup_->edit_counts();
+  return c.added != 0 || c.removed != 0 || c.other != 0;
+}
+
 std::string TreeTabModel::spr_text() const {
   if (!setup_ || setup_->pot() <= 0) return "";
   return "SPR " + NumberFormat::fixed(setup_->spr(), 1);

@@ -700,6 +700,7 @@ void TreeTabController::push() {
   g.set_max_seconds_on(model_->flag("calc.max_seconds.on"));
   g.set_force_flop_allowed(s && s->start_street() == 0);
   g.set_extra_lines_text(ss(model_->extra_lines_text()));
+  g.set_has_extra_lines(model_->has_extra_lines());
   g.set_spot_title(ss(ws_->document().doc().title()));
   push_layout();
   if (g.get_config_selected() >= 0 && model_->revision() != config_selected_rev_) g.set_config_selected(-1);

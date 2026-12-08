@@ -49,10 +49,15 @@ TEST(app_features_switch) {
     CHECK(!feature_available(Feature::kSaveFull));
   }
   CHECK(!feature_available(Feature::kNodeLocking));
-  // Grid Player commands are gated behind kDoubleGrid until U8.
+  // Grid Player commands are gated behind kDoubleGrid until U8; template chooser behind kTemplateChooser.
   CHECK(!find_command("view.grid_player")->available());
+  CHECK(!find_command("file.new_from_template")->available());
   {
     ScopedFeatureOverride ov(Feature::kDoubleGrid, true);
     CHECK(find_command("view.grid_player")->available());
+  }
+  {
+    ScopedFeatureOverride ov(Feature::kTemplateChooser, true);
+    CHECK(find_command("file.new_from_template")->available());
   }
 }

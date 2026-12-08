@@ -51,6 +51,8 @@ enum class Feature : uint8_t {
   kRoundStrategies,
   kConsole,
   kJobQueue,
+  kTemplateChooser,
+  kVerticalBrowsingCtrl,
   kCount,
 };
 
@@ -107,6 +109,8 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kRoundStrategies, "v03.round_strategies", "v0.3", false},
     {Feature::kConsole, "v03.console", "v0.3", false},
     {Feature::kJobQueue, "v03.job_queue", "v0.3", false},
+    {Feature::kTemplateChooser, "v03.template_chooser", "v0.3", false},
+    {Feature::kVerticalBrowsingCtrl, "v03.vertical_browsing_ctrl", "v0.3", false},
 }};
 
 namespace detail {
