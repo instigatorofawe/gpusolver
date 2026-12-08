@@ -849,6 +849,7 @@ int run_tests(const std::string& snapshot_dir) {
     tb->on_range_key_painted([&](int c, bool erase) { events.push_back("key:" + std::to_string(c) + (erase ? "e" : "")); ed.key_painted(c, erase); });
     tb->on_range_brush_preset_requested([&](int i) { events.push_back("preset:" + std::to_string(i)); ed.brush_preset(i); });
     tb->on_range_paint([&](int c, float wt) { events.push_back("paint:" + std::to_string(c) + "@" + std::to_string(int(wt * 100))); });
+    tb->on_range_cell_pinned([&](int c) { events.push_back("pin:" + std::to_string(c)); });
     auto rcx = [&](int c) { return 410 + (c % 13) * gp + gcw / 2; };
     auto rcy = [&](int c) { return 10 + (c / 13) * gp + gcw / 2; };
     auto cw_of = [&](int c) { return app::class_weights(ed.weights(), app::board_mask(d.flop))[size_t(c)]; };
@@ -906,6 +907,26 @@ int run_tests(const std::string& snapshot_dir) {
     events.clear();
     with(key_codes::Alt, [&] { click(rcx(0), rcy(0)); });
     t.check(saw("stroke:0e") && cw_of(0) == 0, "range: Alt-click AA -> stroke-started(erase) -> 0");
+    // U6 M1: Ctrl-click, Meta (Cmd)-click, and right-click pin a cell without painting it.
+    {
+      const double w_before_c = cw_of(2);
+      const double w_before_m = cw_of(3);
+      const double w_before_r = cw_of(4);
+      events.clear();
+      with(key_codes::Control, [&] { click(rcx(2), rcy(2)); });
+      t.check(saw("pin:2") && !saw("stroke:2") && cw_of(2) == w_before_c,
+              "range: Ctrl-click AQs -> cell-pinned(2) without painting");
+      events.clear();
+      with(key_codes::Meta, [&] { click(rcx(3), rcy(3)); });
+      t.check(saw("pin:3") && !saw("stroke:3") && cw_of(3) == w_before_m,
+              "range: Meta/Cmd-click AJs -> cell-pinned(3) without painting");
+      events.clear();
+      move(rcx(4), rcy(4));
+      w.dispatch_pointer_press_event(pos(rcx(4), rcy(4)), slint::PointerEventButton::Right);
+      w.dispatch_pointer_release_event(pos(rcx(4), rcy(4)), slint::PointerEventButton::Right);
+      t.check(saw("pin:4") && !saw("stroke:4") && cw_of(4) == w_before_r,
+              "range: right-click ATs -> cell-pinned(4) without painting");
+    }
     // Shift: rectangle KK..33-ish (rows 1-3, columns 1-3), then shrink back to 2 x 1.
     events.clear();
     w.dispatch_key_press_event(slint::SharedString(key_codes::Shift));

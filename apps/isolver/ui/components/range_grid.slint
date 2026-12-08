@@ -101,8 +101,8 @@ export component RangeGrid inherits Rectangle {
         // The weight number: the class's text for a partial weight, "1" for a full class (show-weights only),
         // where the cell is wide enough for it.
         if (show-weights || (i < weight-texts.length && weight-texts[i] != "")) && w > 0 && cw >= Size.control-h + Space.md: Text {
-            x: parent.width - self.width - inset;
-            y: parent.height - self.height - inset;
+            x: parent.width - self.width - Space.xs;
+            y: parent.height - self.height - Space.xs;
             text: i < weight-texts.length && weight-texts[i] != "" ? weight-texts[i] : "1";
             font-size: number-size;
             font-weight: Type.regular;

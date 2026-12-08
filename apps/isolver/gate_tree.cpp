@@ -1168,12 +1168,23 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const int c_aa = gs::app::combo_index(*gs::app::parse_card("As"), *gs::app::parse_card("Ad"));
     const int c_qq = gs::app::combo_index(*gs::app::parse_card("Qs"), *gs::app::parse_card("Qd"));
     const int c_aks = gs::app::combo_index(*gs::app::parse_card("As"), *gs::app::parse_card("Ks"));
-    const bool ok = sheet && saw("tree-sheet-paste:ok") &&
-                    std::abs(sheet->weights()[size_t(c_aa)] - 0.5f) < 1e-4f &&
-                    std::abs(sheet->weights()[size_t(c_qq)] - 1.0f) < 1e-4f &&
-                    std::abs(sheet->weights()[size_t(c_aks)] - 0.25f) < 1e-4f;
-    record("u6-clipboard-brackets", ok,
-           "From clipboard '[50]AA,KK[/50],QQ,[25]AKs[/25]' -> AA 0.50, QQ 1.00, AKs 0.25 ('" +
+    st->ok = sheet && saw("tree-sheet-paste:ok") &&
+             std::abs(sheet->weights()[size_t(c_aa)] - 0.5f) < 1e-4f &&
+             std::abs(sheet->weights()[size_t(c_qq)] - 1.0f) < 1e-4f &&
+             std::abs(sheet->weights()[size_t(c_aks)] - 0.25f) < 1e-4f;
+    // m4: whitespace-only clipboard must be rejected without clearing the current range.
+    st->T->window()->invoke_copy_to_clipboard("   \n\t  ");
+    at(kSheetFromClip);
+    return true;
+  });
+  add("u6-clipboard-blank-guard", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const int c_aa = gs::app::combo_index(*gs::app::parse_card("As"), *gs::app::parse_card("Ad"));
+    const bool kept = sheet && std::abs(sheet->weights()[size_t(c_aa)] - 0.5f) < 1e-4f;
+    record("u6-clipboard-brackets", st->ok && kept,
+           "From clipboard '[50]AA,KK[/50],QQ,[25]AKs[/25]' -> AA 0.50, QQ 1.00, AKs 0.25; whitespace paste preserved range ('" +
                (sheet ? sheet->result().substr(0, 32) : std::string()) + "')");
     // Range Arithmetic: +, -, Min, Max against clipboard (with bracket weights too).
     st->T->window()->invoke_copy_to_clipboard("[50]AA[/50],JJ");
@@ -1215,14 +1226,37 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     at(C(ts::kSheetArithMax));
     return true;
   });
+  add("u6-arith-menu-open", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
+    auto* sheet = st->T->tree_tab()->model().sheet();
+    const int c_aa = gs::app::combo_index(*gs::app::parse_card("As"), *gs::app::parse_card("Ad"));
+    st->ok = st->ok && sheet && std::abs(sheet->weights()[size_t(c_aa)] - 0.8f) < 1e-4f &&
+             sheet->undo_title() == "Undo Max Range";
+    // n2: also exercise the Range Arithmetic ▾ pull-down menu via pointer (row 2 = Maximum of Both).
+    st->T->window()->invoke_copy_to_clipboard("AA:0.9");
+    at(C(ts::kSheetMenuArith));
+    return true;
+  });
+  add("u6-arith-menu-pick", [=] {
+    if (!alive()) return true;
+    if (probe(kSheetMenuItem) < 0) {
+      if (waited() < 3) return false;
+      st->ok = false;
+      return true;
+    }
+    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1) + 2.0f * probe(kSheetMenuRowH));
+    return true;
+  });
   add("u6-arithmetic", [=] {
     if (!alive()) return true;
     if (waited() < 1) return false;
     auto* sheet = st->T->tree_tab()->model().sheet();
     const int c_aa = gs::app::combo_index(*gs::app::parse_card("As"), *gs::app::parse_card("Ad"));
-    const bool ok = st->ok && sheet && std::abs(sheet->weights()[size_t(c_aa)] - 0.8f) < 1e-4f &&
+    const bool ok = st->ok && sheet && std::abs(sheet->weights()[size_t(c_aa)] - 0.9f) < 1e-4f &&
                     sheet->undo_title() == "Undo Max Range";
-    record("u6-arithmetic", ok, "Range Arithmetic +, −, Min, Max buttons against clipboard (incl. bracket weights)");
+    record("u6-arithmetic", ok,
+           "Range Arithmetic +, −, Min, Max buttons and Range Arithmetic ▾ menu against clipboard (incl. bracket weights)");
     // Suit toggles + interactive combo tiles + pin-to-paint + combo locks.
     at(kSheetGrid + 12);  // Select: None
     tree().invoke_sheet_brush_changed(1.0f);
@@ -1300,6 +1334,15 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     record("u6-suits-and-tiles", st->ok && locked_kept,
            "Suit solo (spades on 1st card) filtered AKo painting, Reset restored all suits, Pin locked AKs tiles, "
            "tile click painted AsKs=0.50, right-click locked AsKs, Select None preserved locked combo");
+    // Toggle spades OFF on 1st card before capturing screenshots so the shots show an active suit filter
+    // (including the dark-theme unchecked spade contrast fix, m5) alongside pinned + locked AKs tiles.
+    const auto sr = tree_probe_rect(tree(), ts::kSheetSuitsBox);
+    click(win(), sr.x + sr.w * 7.0f / 8.0f, sr.y + sr.h / 4.0f);
+    return true;
+  });
+  add("u6-suits-and-tiles-shot-light", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
     shot_light("u6_range_editor_tiles");
     return true;
   });
@@ -1307,6 +1350,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 2) return false;
     shot_dark("u6_range_editor_tiles");
+    at(C(ts::kSheetSuitsReset));
     tree().invoke_action("sheet.lock.unlock_all");
     tree().invoke_action("sheet.tiles.pin");  // unpin
     tree().invoke_sheet_brush_changed(1.0f);
@@ -1361,12 +1405,38 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 2) return false;
     shot_dark("u6_range_editor_fromto");
-    // Preflop orders menu: Copy Current Preflop Order (169 classes) and Save Current Preflop Order.
-    tree().invoke_action("sheet.order.copy");
+    // n2: exercise Preflop orders ▾ menu via pointer -> Copy Current Preflop Order (row 1).
+    at(C(ts::kSheetMenuOrders));
+    return true;
+  });
+  add("u6-order-menu-copy", [=] {
+    if (!alive()) return true;
+    if (probe(kSheetMenuItem) < 0) {
+      if (waited() < 3) return false;
+      st->ok = false;
+      return true;
+    }
+    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1) + probe(kSheetMenuRowH));
+    return true;
+  });
+  add("u6-order-menu-save-open", [=] {
+    if (!alive()) return true;
+    if (waited() < 1) return false;
     const std::string copied_order(st->T->window()->invoke_paste_from_clipboard());
     const int commas = int(std::count(copied_order.begin(), copied_order.end(), ','));
     st->ok = st->ok && commas == 168;
-    tree().invoke_action("sheet.order.save");
+    // Open Preflop orders ▾ again -> Save Current Preflop Order… (row 0).
+    at(C(ts::kSheetMenuOrders));
+    return true;
+  });
+  add("u6-order-menu-save-pick", [=] {
+    if (!alive()) return true;
+    if (probe(kSheetMenuItem) < 0) {
+      if (waited() < 3) return false;
+      st->ok = false;
+      return true;
+    }
+    click(win(), probe(kSheetMenuItem), probe(kSheetMenuItem + 1));
     return true;
   });
   add("u6-order-save-type", [=] {
@@ -1385,16 +1455,20 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     if (waited() < 1) return false;
     const fs::path f = app->model().library_root() / "PreflopOrders" / "gate" / "u6 order.txt";
-    bool listed = false;
+    bool listed_selected = false;
     const auto ord_rows = tree().get_sheet_hand_orders();
-    for (size_t i = 0; i < ord_rows->row_count(); ++i)
-      if (std::string(ord_rows->row_data(i)->title) == "u6 order") listed = true;
+    for (size_t i = 0; i < ord_rows->row_count(); ++i) {
+      const auto r = ord_rows->row_data(i);
+      if (r && std::string(r->title) == "u6 order" && r->selected) listed_selected = true;
+    }
+    const bool title_ok = std::string(tree().get_sheet_order_title()) == "u6 order";
     tree().invoke_action("sheet.order.reset");
     auto* sheet = st->T->tree_tab()->model().sheet();
     const bool reset_ok = sheet && sheet->hand_order_id() == "default";
-    record("u6-hand-orders-and-top-pct", st->ok && fs::exists(f) && listed && reset_ok && !tree().get_save_open(),
-           "Top 20% -> Equity vs Random -> From-To 5%-20% (AA excluded) -> Copy order (169 classes) -> "
-           "Save 'gate/u6 order' (listed) -> Reset to Default");
+    record("u6-hand-orders-and-top-pct",
+           st->ok && fs::exists(f) && listed_selected && title_ok && reset_ok && !tree().get_save_open(),
+           "Top 20% -> Equity vs Random -> From-To 5%-20% (AA excluded) -> Preflop orders ▾ Copy (169 classes) -> "
+           "Preflop orders ▾ Save 'gate/u6 order' (listed & selected) -> Reset to Default");
     // Swap with the other seat inside the editor, then Cancel (must leave document untouched).
     st->u6_ip_before = spot()["seats"][1].value("range", std::string());
     at(C(ts::kSheetSwap));
