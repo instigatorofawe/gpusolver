@@ -1284,10 +1284,15 @@ CheckResult check_preflop(const std::string& text) {
       post.push_back(std::move(e));
     }
   t["postflop"] = post;
-  if (const json* lm = tj ? member(*tj, "leaf_model") : nullptr; lm && lm->is_object())
+  if (const json* lm = tj ? member(*tj, "leaf_model") : nullptr; lm && !lm->is_null()) {
+    const json* k = lm->is_object() ? member(*lm, "kind") : nullptr;
+    if (!(k && k->is_string() && *k == "equity"))
+      c.err(base + "/tree/leaf_model", "the engines support leaf_model {\"kind\": \"equity\"} only (EQR leaves come "
+                                       "with MC8)");
     t["leaf_model"] = *lm;
-  else
+  } else {
     t["leaf_model"] = {{"kind", "equity"}};
+  }
   n["tree"] = t;
   if (res.first_error()) return res;
   res.normalized_json = canonical(n);

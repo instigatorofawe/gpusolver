@@ -97,10 +97,6 @@ std::vector<float> root_strategy(Solution& s) {
   return s.navigate(q).node.strategy;
 }
 
-std::string env_or(const char* k) {
-  const char* v = std::getenv(k);
-  return v ? v : "";
-}
 
 const std::string kDet = R"({"mode":"deterministic","traversals_per_iteration":4096,"batch":256,"seed":3)";
 

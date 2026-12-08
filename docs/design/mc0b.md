@@ -127,8 +127,9 @@ padding). The HU numerics did not move. Script: `compare.py` over `<run>-<backen
 
 ## 6. Open questions
 
-1. A preflop-rooted spot's key (deviation 3): computed by `check_spot` once MC6 routes such spots, or by a
-   separate MCCFR check?
+1. ~~A preflop-rooted spot's key (deviation 3): computed by `check_spot` once MC6 routes such spots, or by a
+   separate MCCFR check?~~ **Decided in MC6: `check_spot` computes it** (`spot::check_preflop`, one
+   normalizer that `spot_key`, the library index and the gs.sol/2 writer share; mc6.md §4).
 2. ~~Should `nlhe_mccfr_stub` map gs.spot/1 to `kFormat` like the HU path (deviation 4)?~~ Yes: done in the
    fix round (§8).
 3. Old `.isol` files, and since the fix round old `.ispot` files under Trees, are scan issues with the

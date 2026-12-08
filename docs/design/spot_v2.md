@@ -321,8 +321,8 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   so suit-isomorphic HU spots share a key as they do today; seats are already in a canonical order (§3). A
   **preflop-rooted** spot has no board: the key hashes the normalized spot as is (ranges, usually absent,
   are not suit-canonicalized; two suit-permuted copies of a non-symmetric preflop range get two keys, which
-  is harmless; MC0b computes version 3 for postflop-rooted spots only, as the MCCFR engines are not wired to
-  `check_spot` yet). Keys are an index column (D36), so the library index rebuilds once (MC0b: a `meta`
+  is harmless; MC0b computed version 3 for postflop-rooted spots only; since MC6 `check_spot` routes a
+  preflop-rooted spot to `spot::check_preflop`, which normalizes and keys it, mc6.md §4). Keys are an index column (D36), so the library index rebuilds once (MC0b: a `meta`
   `spot_key_v` other than 3 rebuilds it).
 
 ## 8. Diagnostics (check_spot) the schema cannot express

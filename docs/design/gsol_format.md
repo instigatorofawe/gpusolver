@@ -323,8 +323,15 @@ and loaded solutions); the JobCore worker save hook followed by `solution_open`;
 
 ## 8. gs.sol/2: blueprints and preflop solutions (MC0 addendum, contract; MC6 implements)
 
-Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), the MCCFR games are
-not (MC6).** gs.sol/2 is the file of the MCCFR engines
+Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), `nlhe_preflop` by MC6
+(writer and reader in `src/mccfr_engine/preflop_solution.*`; `nlhe_blueprint` comes with MC10).** MC6
+implementation notes: `strategy/preflop` uses chunk record kind 5 (f32 strategy values) and
+`state/averages` record kind 6 (f64), `state/regrets` kind 3 as `state/<street>`; the `state` header object
+also carries every trainer option a restore checks (`traversals_per_iteration`, `epoch_iterations`,
+`discount_until`, `pass_every`, `average_policy`); provenance adds `engine_version`, `showdown` and
+`options` (the engine options as given, which `build_from_file` starts from). `preflop_only` writes the same
+sections as `standard` until flop roots have postflop subtrees (MC10). `summary/preflop` is written;
+`ev/preflop` is not yet (node values are sampled on demand). gs.sol/2 is the file of the MCCFR engines
 (docs/design/mccfr.md): N seats, a preflop-rooted gs.spot/2, preflop strategies per class and, for
 blueprints, abstracted postflop strategies per bucket. Heads-up postflop solutions move to it too and
 gs.sol/1 goes away with gs.spot/1 (user decision 2026-12-07, §8.6 option B, done in MC0b). The `nlhe_mccfr_stub`
