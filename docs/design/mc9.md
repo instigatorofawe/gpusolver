@@ -185,7 +185,7 @@ L2 and 2.1 ns for the 48-D L1 (the scope's 1.55 ns for 48-D L1 was measured unlo
 
 ### 6.4 Pending: full default generation (B = 1,000) on the box
 
-The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked, so the full
+The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked (23:06-23:50, polled every minute for the last 28 minutes), so neither the CUDA build + ctest nor the full
 default preset was not generated there. Estimate: features as above (about 21 s in run C), k-means about 5× the bring-up's
 (k-means++ and every distance pass scale with k): about 6 min on the Mac with 3 threads at run C's load, an
 estimated 2-4 min on the box with 16 threads; peak memory unchanged (about
