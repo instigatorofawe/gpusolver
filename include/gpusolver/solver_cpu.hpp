@@ -41,15 +41,21 @@ namespace gs {
 // regrets of every node above it get unbiased updates, and the drawn instances get their exact update for
 // that board. Instances not drawn are not touched; when an instance is trained again, the DCFR discounts of
 // the iterations it missed are applied first (one product per instance, folded into that iteration's
-// factors), so its regrets and cumulative strategy carry the same per-iteration weights as in a full-width
-// run whose updates on the missed iterations were zero. Evaluation (best responses, values) is always full
-// width. 0 (or k >= n) draws every outcome: with both 0 the solver is the full-width engine, bit for bit;
-// with any count set and every outcome drawn, the PCS path reproduces the full-width iterates bit for bit
-// too (tests). Requires use_isomorphism = false. A river root has no chance node: sampling changes nothing.
+// factors), so its regrets carry the same per-iteration weights as in a full-width run whose regret updates
+// on the missed iterations were zero; its cumulative strategy gains the current strategy on the drawn
+// iterations only (stochastically weighted averaging; full width adds it every iteration). The river work
+// of the drawn turns is split into segments as in the full-width plan (to as many river tasks as the drawn
+// boards allow, up to the full-width plan's target). Evaluation (best responses, values) is always full
+// width. When nothing is sampled (both counts 0, or k >= n at every chance node of the spot, e.g. turn_cards
+// alone on a turn root) the solver is the full-width engine, bit for bit. Requires use_isomorphism = false. A
+// river root has no chance node: sampling changes nothing.
 struct ChanceSampling {
   int turn_cards = 0;   // turn boards per iteration (flop roots); 0 = all
   int river_cards = 0;  // river boards per drawn turn board (flop and turn roots); 0 = all
   uint64_t seed = 1;
+  // Tests only: run the sampling path even when it draws every outcome (it then reproduces the full-width
+  // iterates bit for bit).
+  bool exhaustive_path = false;
   bool enabled() const { return turn_cards > 0 || river_cards > 0; }
 };
 

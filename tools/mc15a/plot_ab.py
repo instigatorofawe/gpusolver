@@ -2,7 +2,7 @@
 """Plots for the MC15a A/B (docs/design/mc15a.md).
 
 Reads pcs_es_ab logs (lines starting with "csv,"), writes one CSV with every row and, per spot, PNGs of
-exploitability (% pot, log scale) against training time and against infoset touches.
+exploitability (% pot, log scale) against training time, iterations and infoset touches.
 
     tools/mc15a/plot_ab.py OUT_DIR LOG [LOG ...]
 
@@ -78,6 +78,7 @@ def main():
         labels = sorted((l for s, l in series if s == spot), key=lambda l: rank.get(method[(spot, l)], 3))
         labels = labels[: len(PALETTE)]
         for xkey, xname, fname in (("train_s", "training time (s)", "time"),
+                                   ("iter", "iterations", "iterations"),
                                    ("touches", "infoset touches", "touches")):
             fig, ax = plt.subplots(figsize=(7.5, 4.8), dpi=150)
             for i, lab in enumerate(labels):

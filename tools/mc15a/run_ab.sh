@@ -4,8 +4,9 @@
 #   tools/mc15a/run_ab.sh BUILD_DIR REF_DIR OUT_DIR [S1|S2|S3 ...]
 #
 # REF_DIR holds S1.pfsref, S2.pfsref, S3.pfsref (S2 is generated, bench/data/pfs_ref). Before each run the
-# script waits until no compiler or ctest process is running (polling every 3 minutes) and records the load
-# average and the busiest processes in the run's log. Logs: OUT_DIR/<spot>_<label>.log.
+# script waits until the box is quiet (polling every 3 minutes): no compiler, test runner or solver binary,
+# and no other process at more than 50% of a core over a one-second sample (any user, any binary). It records
+# the load average and the busiest processes in the run's log. Logs: OUT_DIR/<spot>_<label>.log.
 set -euo pipefail
 build=$1 refs=$2 out=$3
 shift 3
@@ -13,9 +14,13 @@ spots=${*:-S1 S2 S3}
 bin=$build/bench/pcs_es_ab
 mkdir -p "$out"
 
-busy() {  # compilers, test runners and other packages' solver / benchmark binaries
-  ps -eo args | grep -E '(^|/)(clang\+\+|clang|cc1plus|nvcc|ninja|ctest|solve|solve_ref|mccfr_bench|gpusolver_tests|gs_[a-z_]+_tests)( |$)' |
-    grep -v grep | head -1
+busy() {  # compilers, test runners, solver / benchmark binaries, or any process busy right now
+  local named
+  named=$(ps -eo args | grep -E '(^|/)(clang\+\+|clang|cc1plus|cicc|nvcc|ninja|make|ctest|solve|solve_ref|mccfr_bench|pcs_es_ab|gpusolver_tests|gs_[a-z_]+_tests)( |$)' |
+    grep -v grep | head -1)
+  if [[ -n $named ]]; then echo "$named"; return; fi
+  # Second frame of top: CPU over the last second (the first frame averages since boot).
+  top -b -n 2 -d 1 -w 200 | awk '/^ *PID/ { f++; next } f == 2 && $9 + 0 > 50 && $12 != "top" { print $1, $9 "%", $12; exit }'
 }
 
 run() {  # spot label args...

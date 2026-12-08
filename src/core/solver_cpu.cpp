@@ -672,6 +672,17 @@ void CpuEngine::build_pcs() {
   if (!cs.enabled() || river_root) return;  // a river root has no chance node: full width is the same
   if (opts.use_isomorphism)
     throw std::invalid_argument("chance sampling requires use_isomorphism = false");
+  // Draw sizes: kt turn boards (1 on a turn root), up to kr rivers below each.
+  const int nt = layout.num_boards(Street::kTurn);
+  const int kt = s0 == Street::kFlop && cs.turn_cards > 0 ? std::min(cs.turn_cards, nt) : nt;
+  int min_rivers = 1 << 30, max_rivers = 0;
+  for (int t = 0; t < nt; ++t) {
+    const auto [c0, c1] = turn_rivers(t);
+    min_rivers = std::min(min_rivers, c1 - c0);
+    max_rivers = std::max(max_rivers, c1 - c0);
+  }
+  const bool every_outcome = kt == nt && (cs.river_cards == 0 || cs.river_cards >= max_rivers);
+  if (every_outcome && !cs.exhaustive_path) return;  // nothing is sampled: the full-width engine
   pcs.on = true;
   const size_t n_nodes = tree->size();
   pcs.stamp_base.assign(n_nodes, 0);
@@ -687,8 +698,27 @@ void CpuEngine::build_pcs() {
   for (uint32_t g = 0; g < pcs.batch_order.size(); ++g) pcs.batch_order[g] = g;
   std::stable_sort(pcs.batch_order.begin(), pcs.batch_order.end(),
                    [&](uint32_t a, uint32_t b) { return batches[a].rows > batches[b].rows; });
-  pcs.plan.nslots = 1;
-  pcs.plan.turn_scale.assign(size_t(layout.num_boards(Street::kTurn)), 1.0);
+  // River segments per drawn turn, as build_cpu_plan: enough tasks for the pool (kMinRiverTasks, a constant,
+  // so the results do not depend on the thread count), at most the fewest rivers a drawn turn has. With every
+  // outcome drawn this is cpu_plan's segmentation, so the f64 partial sums associate as at full width.
+  const int nb = int(batches.size());
+  const int kr_min = cs.river_cards > 0 ? std::min(cs.river_cards, min_rivers) : min_rivers;
+  int S = opts.river_segments;
+  if (S == 0) S = std::max(1, (kMinRiverTasks + kt * nb - 1) / (kt * nb));
+  pcs.segments = std::max(1, std::min(S, kr_min));
+  RiverPlan& plan = pcs.plan;
+  plan.nslots = pcs.segments;
+  plan.turn_scale.assign(size_t(nt), 1.0);
+  plan.tasks.reserve(size_t(nb) * size_t(kt) * size_t(pcs.segments));
+  plan.river_list.reserve(size_t(kt) * size_t(max_rivers));
+  if (pcs.segments > 1) {  // partial sums of the drawn turns only: kt rows, indexed through turn_pos
+    plan.turn_pos.assign(size_t(nt), 0);
+    plan.reduce_items.reserve(size_t(n_roots) * size_t(kt));
+    plan.partial.assign(size_t(kt) * size_t(plan.nslots) * size_t(n_roots) * size_t(1 + gmax) * ss, 0.0);
+  }
+  pcs.turns.reserve(size_t(kt));
+  pcs.spans.reserve(size_t(kt));
+  pcs.scratch.reserve(size_t(std::max(nt, max_rivers)));
   for (auto& v : pcs.log_prefix) v.reserve(4096);  // grows by doubling past 4096 iterations
   for (auto& v : pcs.zeros) v.reserve(64);
 }
@@ -711,7 +741,9 @@ DiscountFactors CpuEngine::pcs_factors(uint32_t n, int b) {
   uint32_t& st = pcs.stamp[pcs.stamp_base[n] + size_t(b)];
   const uint32_t last = st;  // 1 + the iteration that last trained (n, b); 0 = never (all rows still zero)
   st = iteration + 1;
-  if (last == 0 || last == iteration) return df;  // never trained, or trained in the previous iteration
+  // Never trained, or trained in the previous iteration (last > iteration cannot happen: set_iterations
+  // rewinds the stamps; treated as nothing owed).
+  if (last == 0 || last >= iteration) return df;
   // Missed iterations [last, iteration - 1]: full width would have multiplied by their factors (no update).
   const uint32_t a = last, e = iteration - 1;
   auto prod = [&](int k) {
@@ -746,7 +778,7 @@ void CpuEngine::pcs_draw() {
   for (const int32_t t : pcs.turns) pcs.active[street_index(Street::kTurn)][size_t(t)] = 1;
   if (s0 == Street::kFlop) pcs.active[street_index(Street::kFlop)].assign(1, 1);
 
-  // River boards below each drawn turn board, and the tasks: every batch x drawn turn, one task each.
+  // River boards below each drawn turn board, and the tasks: every batch x drawn turn x segment.
   RiverPlan& plan = pcs.plan;
   plan.tasks.clear();
   plan.river_list.clear();
@@ -761,9 +793,20 @@ void CpuEngine::pcs_draw() {
     span.push_back({at, int32_t(plan.river_list.size())});
     plan.turn_scale[size_t(t)] = double(n) / double(k);
   }
+  const int S = pcs.segments;
   for (const uint32_t g : pcs.batch_order)
-    for (size_t j = 0; j < pcs.turns.size(); ++j)
-      plan.tasks.push_back({g, pcs.turns[j], span[j].first, span[j].second, -1});
+    for (size_t j = 0; j < pcs.turns.size(); ++j) {
+      const int32_t at = span[j].first, len = span[j].second - span[j].first;
+      for (int s = 0; s < S; ++s)
+        plan.tasks.push_back({g, pcs.turns[j], at + int32_t(int64_t(len) * s / S),
+                              at + int32_t(int64_t(len) * (s + 1) / S), S == 1 ? -1 : s});
+    }
+  plan.reduce_items.clear();
+  if (S > 1) {
+    for (size_t j = 0; j < pcs.turns.size(); ++j) plan.turn_pos[size_t(pcs.turns[j])] = int32_t(j);
+    for (int r = 0; r < n_roots; ++r)
+      for (const int32_t t : pcs.turns) plan.reduce_items.push_back({uint32_t(r), t});
+  }
 
   // Upper items on the drawn boards (flop and root-street boards are always in).
   auto keep = [&](const Item& it) {
@@ -781,6 +824,37 @@ void CpuEngine::pcs_draw() {
       }
     }
   }
+}
+
+void CpuEngine::pcs_settle_zero_factors() {
+  // An instance trained before and not in this iteration owes the factors of [stamp, iteration]; a zero alpha
+  // or beta among them clears the positive or negative regrets, which the strategy (regret matching) of its
+  // next draw must see. pcs_factors gives that product (df = this iteration's factors).
+  const size_t n_nodes = tree->size();
+  for (uint32_t n = 0; n < n_nodes; ++n) {
+    const TreeNode& N = tree->node(n);
+    if (N.kind != NodeKind::kDecision) continue;
+    const int p = N.player, k = N.num_children, nt = nh[p];
+    const size_t st = size_t(layout.strategy_stride(p));
+    for (int b = 0; b < layout.num_boards(N.street); ++b) {
+      const uint32_t last = pcs.stamp[pcs.stamp_base[n] + size_t(b)];
+      if (last == 0 || last == iteration + 1) continue;
+      const DiscountFactors d = pcs_factors(n, b);
+      float* r = reg(n, b);
+      float* c = cum(n, b);
+      for (int a = 0; a < k; ++a)
+        for (int i = 0; i < nt; ++i) {
+          float& rv = r[size_t(a) * st + size_t(i)];
+          rv = std::signbit(rv) ? rv * d.beta : rv * d.alpha;
+          float& cv = c[size_t(a) * st + size_t(i)];
+          cv = d.gamma != 0.f ? cv * d.gamma : 0.f;
+        }
+    }
+  }
+}
+
+void CpuEngine::pcs_rewind() {
+  if (pcs.on) std::fill(pcs.stamp.begin(), pcs.stamp.end(), iteration);
 }
 
 void CpuEngine::enable_offload(RiverOffload* off, double fraction, int parts) {
@@ -1082,7 +1156,8 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
     GS_PT_LAP(pt, phase::kAcc);
   }
   GS_PT_BEGIN(ptf);
-  if (!plan.turn_scale.empty() && plan.turn_scale[size_t(t)] != 1.0)  // PCS: n / k of the turn's rivers
+  // PCS: n / k of the turn's rivers (a segmented turn: after the reduction, reduce_item).
+  if (task.slot < 0 && !plan.turn_scale.empty() && plan.turn_scale[size_t(t)] != 1.0)
     for (size_t j = 0; j < B.roots.size(); ++j) MapD(ws.acc + j * root_stride, nt) *= plan.turn_scale[size_t(t)];
   for (size_t j = 0; j < B.roots.size(); ++j) {
     const double* acc = ws.acc + j * root_stride;
@@ -1137,6 +1212,8 @@ void CpuEngine::reduce_item(int p, const RiverPlan& plan, const Item& it) {
     first = partial_at(plan, t, sl[0], r);
     for (size_t k = 1; k < sl.size(); ++k) add(first, partial_at(plan, t, sl[k], r));
   }
+  if (!plan.turn_scale.empty() && plan.turn_scale[size_t(t)] != 1.0)  // PCS: n / k of the turn's rivers
+    MapD(first, nt) *= plan.turn_scale[size_t(t)];
   finalize_chance(p, first, perm_ids, scr(uint32_t(all_root_parent[r]), t, 1));
 }
 
@@ -1240,6 +1317,11 @@ void CpuEngine::iterate(int n) {
         if (offload) offload->locks_written(p);
       }
     }
+    if (pcs.on && iteration > 0 && (df.alpha == 0.f || df.beta == 0.f)) {
+      pcs_settle_zero_factors();
+      if (!locks.empty())
+        for (int p = 0; p < 2; ++p) locks.write(arena, p);  // locked rows stay at the lock
+    }
     ++iteration;
   }
 }
@@ -1298,9 +1380,19 @@ size_t CpuEngine::memory_bytes() const {
              size_t(pool->num_threads()) * ws_bytes;
   for (const RiverTerminalIndex& ix : rix)
     b += ix.concat_order().size() * 2 + ix.segments().size() * 2 + ix.lookups().size() * sizeof(TravLookup);
-  // PCS (0 at full width): stamps, and the discount tables (24 bytes per iteration run so far).
-  b += pcs.stamp.size() * sizeof(uint32_t) + pcs.stamp_base.size() * sizeof(size_t);
-  for (const auto& v : pcs.log_prefix) b += v.capacity() * sizeof(double);
+  // PCS (0 at full width): stamps, the discount tables (24 bytes per iteration run so far), the draw's item
+  // and task lists and its partial sums.
+  const auto bytes = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
+  b += bytes(pcs.stamp) + bytes(pcs.stamp_base) + bytes(pcs.turns) + bytes(pcs.batch_order) +
+       bytes(pcs.scratch) + bytes(pcs.spans);
+  for (int k = 0; k < 3; ++k) b += bytes(pcs.log_prefix[size_t(k)]) + bytes(pcs.zeros[size_t(k)]);
+  for (const auto& v : pcs.active) b += bytes(v);
+  for (int p = 0; p < 2; ++p)
+    for (const auto* lv : {&pcs.top[size_t(p)], &pcs.bot[size_t(p)]})
+      for (const auto& l : *lv) b += bytes(l);
+  const RiverPlan& pp = pcs.plan;
+  b += bytes(pp.tasks) + bytes(pp.reduce_items) + bytes(pp.partial) + bytes(pp.river_list) +
+       bytes(pp.turn_scale) + bytes(pp.turn_pos);
   return b;
 }
 
@@ -1361,6 +1453,7 @@ Arena& CpuSolver::state_arena() {
 }
 void CpuSolver::set_iterations(uint32_t t) {
   impl_->iteration = t;  // also browse-only: the loaded solution's iteration, for the views
+  impl_->pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (no catch-up owed)
 }
 bool CpuSolver::browse_only() const { return impl_->opts.browse_only; }
 int CpuSolver::num_river_batches() const { return int(impl_->batches.size()); }

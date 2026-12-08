@@ -56,7 +56,7 @@ add_executable(pcs_es_ab pcs_es_ab.cpp)
 target_link_libraries(pcs_es_ab PRIVATE gs_mccfr_hu gpusolver_options)
 if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME pcs_es_ab_smoke_pcs
-    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method pcs --river-cards 1
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/R2.pfsref --method pcs --river-cards 4
             --threads 2 --max-iters 20 --seconds 5)
   add_test(NAME pcs_es_ab_smoke_es
     COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method es --round 1024
