@@ -127,8 +127,22 @@ gs::api::EngineOptions engine_options(const SolveSettings& s) {
     if (x.is_discarded() || !x.is_object()) throw Failure("--engine-json: not a JSON object");
     for (auto it = x.begin(); it != x.end(); ++it) j[it.key()] = it.value();
   }
+  if (s.engine_id == "nlhe_mccfr") {
+    if (s.no_autosave)
+      j["checkpoint_file"] = "";
+    else if (!s.autosave_default.empty() && !j.contains("checkpoint_file"))
+      j["checkpoint_file"] = s.autosave_default;
+  }
   o.engine_json = j.empty() ? std::string() : j.dump();
   return o;
+}
+
+std::string autosave_file(const gs::api::EngineOptions& o) {
+  if (o.engine_id != "nlhe_mccfr" || o.engine_json.empty()) return {};
+  const auto j = nlohmann::json::parse(o.engine_json, nullptr, false);
+  if (!j.is_object()) return {};
+  const auto f = j.find("checkpoint_file");
+  return f != j.end() && f->is_string() ? f->get<std::string>() : std::string();
 }
 
 std::string default_engine_for(const std::string& normalized_spot_json) {

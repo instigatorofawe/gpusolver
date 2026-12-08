@@ -395,7 +395,8 @@ tests, as for C1–C9 (gui.md §6).
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
-`Capabilities.runouts` is **true** (since E9), `tree_editing` **true** (since E8) and `node_locking` **true**
+`Capabilities.runouts` is **true** for heads-up postflop solutions (since E9; preflop engines report false,
+mccfr.md §7, mc7.md §8 merge note 10), `tree_editing` **true** (since E8) and `node_locking` **true**
 for solves (since E10; false on opened files, which refuse lock changes). The UI enables
 Analysis ▸ Runouts, View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id
 (gui.md §5.3).
@@ -1060,3 +1061,5 @@ Contract only for the GUI side (MC7, the preflop browser, consumes it); the engi
 UI rules that follow: a preflop browser is driven by `caps.preflop` / `caps.multiway`, never by the engine
 id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `caps.card_abstraction` solutions as
 abstracted; it does not offer runouts, locks, tree editing or Pio paths when the capabilities say so.
+MC7 (docs/design/mc7.md) implements these rules in the document window: a preflop spot's Tab 1 is "Preflop Setup
+and Calculations" and the Browser gains the SpotSelector strip; mc7.md §8 lists the engine-side gaps it found.

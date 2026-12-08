@@ -33,6 +33,7 @@ namespace isolver {
 
 class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
+class PreflopTabController;  // MC7: Tab 1 of a preflop document (preflop_tab.hpp)
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
 
@@ -103,7 +104,8 @@ class Document {
   FrameProbe& probe() { return probe_; }
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
-  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed and for preflop documents
+  PreflopTabController* preflop_tab() { return pf_.get(); }  // MC7; null for HU documents and once closed
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
@@ -200,6 +202,7 @@ class Document {
   std::vector<TabGeometry> tab_geometry_;
   std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
+  std::unique_ptr<PreflopTabController> pf_;  // MC7: a preflop document's Tab 1 and spot selector (no tree_)
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;
   std::unique_ptr<SolutionFilesController> files_;

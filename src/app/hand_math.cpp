@@ -11,17 +11,20 @@ bool is_actor(const gs::api::NodeView& n, int seat) {
   return n.header.actor == seat && na > 0 && int(n.strategy.size()) == na * kNumCombos;
 }
 
-// Value weights reach x matchups for HU nodes; plain reach for other seat counts.
+// Value weights reach x matchups: the engine's matchup rows when it sends them (any seat count; MC7), else for
+// HU nodes the opponent's reach with card removal; plain reach for other seat counts (the product over several
+// opponents' ranges is the engine's to send, mc7.md backlog).
 std::vector<double> value_weights(const gs::api::NodeView& n, int seat) {
   const float* reach = hand_row(n.reach, seat);
   std::vector<double> w(kNumCombos, 0);
   if (!reach) return w;
-  if (num_seats(n) != 2) {
+  const float* mrow = hand_row(n.matchups, seat);
+  if (num_seats(n) != 2 && !mrow) {
     for (int c = 0; c < kNumCombos; ++c) w[size_t(c)] = reach[c];
     return w;
   }
   std::vector<double> m;
-  if (const float* mrow = hand_row(n.matchups, seat)) {
+  if (mrow) {
     m.assign(mrow, mrow + kNumCombos);
   } else if (const float* opp = hand_row(n.reach, 1 - seat)) {
     m = matchups(opp, board_mask(n.header.board));

@@ -91,6 +91,10 @@ struct WorkspaceEnv {
   std::function<void(gs::api::EngineOptions&)> adjust_options;
   std::function<void(gs::api::Targets&)> adjust_targets;
   bool force_engine_id = false;
+  // MC7: the engine of preflop-rooted spots (spot_v2.md §2), whatever engine_id / force_engine_id say
+  // (engine_id runs the HU postflop spots). Empty = default_preflop_engine(engine_id) (preflop.hpp): the
+  // synthetic nlhe_mccfr_stub next to a stub HU engine, else nlhe_mccfr once the registry lists it (MC6).
+  std::string preflop_engine_id;
   // Optional override for Build's memory preflight (gui.md §3.7). When empty, Build uses the cached
   // Estimate or gs::api::estimate() for real engines (skipped for synthetic stub engines).
   std::function<gs::api::Estimate(const std::string& spot_json, const gs::api::EngineOptions&)> preflight_estimate;
@@ -120,6 +124,19 @@ class Workspace {
   // File ▸ Edit Spot as New…: a new untitled document with this window's spot (the AppModel opens it).
   SpotDocument spot_as_new() const;
 
+  // ---- MC7: the spot's shape. A preflop-rooted spot (the document's, or in browse mode the opened file's)
+  // runs on the preflop engine (WorkspaceEnv::preflop_engine_id) and shows the preflop setup tab, the spot
+  // selector and the seat list; a postflop spot keeps the HU screens.
+  bool preflop() const;
+  int seat_count() const;  // the spot's seats (2 for HU postflop spots)
+  // The spot those answer for: the opened file's in browse mode, else the document's.
+  std::string active_spot_json() const;
+  // The engine a Build would run now, and its primary metric for display (status line, calculation column).
+  std::string engine_id() const { return job_engine_id(); }
+  // The capabilities of the shown solution (live or opened); nullopt before there is one. The UI enables and
+  // hides by capability, never by engine id (gui_contracts.md §4.14).
+  std::optional<gs::api::Capabilities> capabilities() const;
+
   // ---- Window state.
   Tab tab() const { return browser_->view().tab; }
   void set_tab(Tab t);
@@ -141,7 +158,7 @@ class Workspace {
 
   // ---- Commands (catalog ids, commands.hpp).
   // Besides the catalog: "view.data:<what>[:<seat>]", the Browser's "Select data to display" buttons
-  // (views.hpp data_buttons()): mode and grid seat in one step.
+  // (views.hpp data_buttons()): mode and grid seat in one step (any seat: the preflop seat strip uses them).
   bool can(std::string_view id) const;
   bool is_on(std::string_view id) const;
   Outcome perform(std::string_view id);

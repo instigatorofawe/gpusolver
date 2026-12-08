@@ -34,12 +34,15 @@ const char* const kHelp =
     "boundary and still saves; a second Ctrl-C (or SIGTERM) quits without saving.\n"
     "\n"
     "A preflop-rooted spot (start.street \"preflop\", tree.kind \"rules\") solves on nlhe_mccfr unless\n"
-    "--engine names pushfold_exact (2-3 seats, push/fold trees: exact). For these engines an iteration is a\n"
-    "round of traversals_per_iteration MCCFR iterations (nlhe_mccfr) or one DCFR iteration (pushfold_exact),\n"
-    "--target is in the engine's primary metric (mbb/hand), and a limit is required. nlhe_mccfr autosaves\n"
-    "only when its options name a checkpoint_file: a Full save written every checkpoint_every_s seconds\n"
-    "(default 1800) and when the run ends, e.g. --engine-json '{\"checkpoint_file\":\"run.autosave.isol\"}'\n"
-    "(--continue resumes it). Without one, a crash loses the run; Ctrl-C still saves.\n"
+    "--engine names pushfold_exact (2-3 seats, push/fold trees: exact). For these engines an iteration\n"
+    "(--max-iters, the document's targets.max_iterations) is a round: traversals_per_iteration MCCFR\n"
+    "iterations, each one traversal per seat (nlhe_mccfr), or one DCFR iteration (pushfold_exact); --target\n"
+    "is in the engine's primary metric (mbb/hand), and a limit is required.\n"
+    "\n"
+    "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
+    "(default 1800) and when the run ends; --continue resumes it after a crash. A checkpoint_file in the\n"
+    "engine options names another file; --no-autosave turns it off. pushfold_exact and postflop solves do\n"
+    "not autosave (Ctrl-C still saves).\n"
     "\n"
     "Options:\n"
     "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
@@ -49,7 +52,7 @@ const char* const kHelp =
     "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
     "                        engine falls back to cpu and says so) or cpu\n"
     "  --target PCT          stop at this exploitability, % of the starting pot (default 0.3; '0.3%' works)\n"
-    "  --max-iters N         stop after N iterations (default: no limit)\n"
+    "  --max-iters N         stop after N iterations; rounds for nlhe_mccfr (default: no limit)\n"
     "  --max-seconds S       stop after S seconds of solving (default: no limit)\n"
     "  --threads N           worker threads (default 0 = all cores)\n"
     "  --perf P              background, balanced (default) or max: thread priority\n"
@@ -60,6 +63,7 @@ const char* const kHelp =
     "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
     "                        the iteration count goes on (--max-iters counts from the start); --backend as\n"
     "                        for a spot (the same backend and GPU share continue bit for bit)\n"
+    "  --no-autosave         no autosave of a preflop solve (see above)\n"
     "  -q, --quiet           only errors and the backend fallback note\n"
     "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
     "  -h, --help            show this help\n"
@@ -156,6 +160,7 @@ int cmd_solve(int argc, char** argv, int first) {
                              {"save", true},
                              {"continue", true},
                              {"no-isomorphism", false},
+                             {"no-autosave", false},
                              {"quiet", false, "-q"},
                              {"verbose", false, "-v"}});
   if (a.help) {
@@ -215,6 +220,8 @@ int cmd_solve(int argc, char** argv, int first) {
   if (target) s.target_given = true;
   if (backend) s.backend = *backend;
   if (a.flag("no-isomorphism")) s.isomorphism = false;
+  s.autosave_default = *out + ".autosave";  // used by nlhe_mccfr only (engine_options)
+  s.no_autosave = a.flag("no-autosave");
   if (target) s.targets.target_metric = *target;
   if (max_iters) s.targets.max_iterations = *max_iters;
   if (max_seconds) s.targets.max_seconds = *max_seconds;
@@ -230,6 +237,7 @@ int cmd_solve(int argc, char** argv, int first) {
       s.targets.max_seconds == 0)
     throw UsageError("solve", "nlhe_mccfr needs a limit: --max-iters (rounds), --max-seconds or --target (mbb/hand)");
   const EngineOptions eo = engine_options(s);
+  const std::string autosave = autosave_file(eo);
   std::string primary = "exploitability_pct", primary_unit = "% pot";
   for (const EngineInfo& e : engines())
     if (e.id == s.engine_id) {
@@ -312,6 +320,9 @@ int cmd_solve(int argc, char** argv, int first) {
     if (s.targets.max_iterations > 0) std::fprintf(stderr, ", max %u iterations", s.targets.max_iterations);
     if (s.targets.max_seconds > 0) std::fprintf(stderr, ", max %g s", s.targets.max_seconds);
     std::fprintf(stderr, "\n");
+    if (!autosave.empty())
+      std::fprintf(stderr, "Autosave: %s (a Full save while running and at the end; --no-autosave turns it off)\n",
+                   autosave.c_str());
   }
   using Clock = std::chrono::steady_clock;
   auto last_line = Clock::now();

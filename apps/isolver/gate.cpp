@@ -25,6 +25,7 @@
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
 #include "gate_u7.hpp"  // U7
+#include "gate_mc7.hpp"  // MC7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -2578,6 +2579,9 @@ void Gate::build_steps() {
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
   add_u4a_steps(h);
   // ---- end U4a
+  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp), last: its window takes and gives back the
+  // key window, which the macOS app-window menu steps above depend on.
+  add_mc7_steps(h);
 }
 
 }  // namespace

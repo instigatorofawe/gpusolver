@@ -377,6 +377,10 @@ CPU, 4.7×; river boards resident on the GPU, upper streets on the CPU):
 
 ## 7. Open questions for the user
 
+Answered by the user on 2026-12-08 (with mc15b.md §6). Not pursued for now either: chance-sampled CFR and
+other sampler comparisons for multiway; three-handed preflop stays ES with an abstracted postflop until the
+real use case can be measured.
+
 1. **The HU postflop trainer in the blueprint.** The A/B says vector beats scalar by two to three orders of
    magnitude on exact HU postflop (S2: 300× to 0.5% pot, 1,200× to 0.1%; S3: ES at 2.7% after 15 minutes,
    where PCS and full width were after 7-9 s). Accept the recommendation (vector trainer for HU postflop: full
@@ -384,12 +388,17 @@ CPU, 4.7×; river boards resident on the GPU, upper streets on the CPU):
    hypothesis for MC11b / MC10 to measure (flops sampled, full width below; §4), not a result. It changes
    MC10's HU part from ES over node × bucket to a vector trainer below an ES preflop, which needs a design for
    passing preflop reach into it.
+   **Resolved as a leaning (user, 2026-12-08): heads-up postflop trained full width over MC9's buckets
+   (MC11b's T0), with flop sampling only if memory forces it.** MC11b measures both before it is final.
 2. **MC15 (GPU PCS kernel)**: keep it as an option after MC11b (as rescoped in preflop_scope.md §8), or drop it
    given that single-flop solving gains nothing from it (§5)?
+   **Resolved (user, 2026-12-08): it stays an option, folded into MC11b** (mc15b.md §6 question 1).
 3. **PLO (PL14)**: the same harness applies (the adapter and PCS are game-agnostic below the hand list); run
    it when the PLO engine exists, or take this NLHE result as the decision for both?
+   **Resolved (user, 2026-12-08): decided later, by measurement** (when the PLO engine exists).
 4. **PCS in the product**: keep `ChanceSampling` as an engine option only (bench and tests), or expose it?
    This package exposes nothing in the GUI or CLI, since full width wins on every spot the product solves.
+   **Resolved (user, 2026-12-08): decided later, by measurement;** until then it stays an engine option.
 
 ## 8. Merge notes
 

@@ -15,6 +15,8 @@ import { NavCardPicker } from "browser/nav_card_picker.slint";
 import { OpenSolutionPanel, BrowseBanner } from "files/solution_panels.slint";
 // ---- end U4a
 import { BrowserViews } from "browser/views.slint";  // S2 U4b, L2: the content under the top row
+import { PreflopState } from "preflop/preflop_state.slint";        // MC7
+import { SpotSelector, SpotList } from "preflop/spot_selector.slint";
 
 export component BrowserTab inherits Rectangle {
     in property <bool> has-source;
@@ -93,6 +95,12 @@ export component BrowserTab inherits Rectangle {
                 visible: BrowserNav.browse && has-source;
                 height: self.visible ? Space.s8 + Space.xxs : 0px;
             }
+            // MC7: a preflop solution's spot selector (seat chips in action order, Spots ▾) over the top row.
+            selector := SpotSelector {
+                visible: PreflopState.active && has-source;
+                vertical-stretch: 0;
+                height: self.visible ? self.preferred-height : 0px;
+            }
             // Its own height only: the content under it takes every extra pixel of a taller window.
             nav := NavBar {
                 vertical-stretch: 0;
@@ -136,6 +144,13 @@ export component BrowserTab inherits Rectangle {
                     }
                 }
             }
+        }
+        // MC7: the Spots ▾ list under the selector strip.
+        if PreflopState.spots-open && PreflopState.active: SpotList {
+            x: 0;
+            y: selector.y + selector.height;
+            width: root.width;
+            height: root.height - self.y;
         }
         // ---- S2 U4a: the card picker under the column of the chance node it belongs to (gui.md §2.5). Always
         // instantiated (hidden when closed) so the gate and focus can reach it.

@@ -91,7 +91,9 @@ MC10).
   state sections), same NashConv.
 * **Autosave:** with `checkpoint_file`, JobCore calls `checkpoint()` between batches every
   `checkpoint_every_s` of run time (0: only at the end) and when the run stops; a log line names the file and
-  the time; the time counts as run time, not iteration time.
+  the time; the time counts as run time, not iteration time. `isolver solve` names `<output>.autosave` for
+  every `nlhe_mccfr` solve unless the options name a file, and `--no-autosave` turns it off (user decision
+  2026-12-08, §8 question 5, made on the MC7 branch: §11); the engine's own default stays none.
 
 ## 4. Spot keys of preflop-rooted spots (mc0b.md open question 1)
 
@@ -290,23 +292,38 @@ by design (they need explicitly generated tables).
 
 ## 8. Open questions for the user
 
+All five were answered by the user on 2026-12-08.
+
 1. Exact-mode 3-handed ES: accept the slower convergence (about 1e8 iterations for 4e-4, §5.2), or reduce the
    board variance (several boards per deal at showdowns, or per-combo three-way tables: large)?
+   **Resolved (user, 2026-12-08): the slower convergence is accepted.** Exact 3-seat push/fold uses
+   `pushfold_exact`; the GUI names it for new rake-free push/fold documents of 2-3 seats (mc7.md §8 merge
+   note 9).
 2. `Targets::max_iterations` counts rounds for `nlhe_mccfr` (mccfr.md §4), so `schemas/examples/v2/pushfold_6max_10bb.ispot`'s
    `max_iterations: 10000000` means 1.6e11 MCCFR iterations. Change the example to rounds (for example 610 ≈
    1e7 iterations), or should documents count MCCFR iterations?
+   **Resolved (user, 2026-12-08): `max_iterations` counts rounds** (one round = one training pass per seat:
+   `traversals_per_iteration` MCCFR iterations, each one traversal per seat), as the CLI does. The example
+   now asks for 610 rounds; the gs.spotdoc/2 schema says what the number counts; the `isolver_preflop` test
+   pins it (§11).
 3. V6 at 9-10 seats: the accepted 1 mbb bound at about 2^28 deals is MC5's 3-seat figure; 6-max needed 2^31
    (49 min on the Mac), 9-10 seats would need about 2^31 too at 13-30x the cost per deal (10-25 h on the Mac,
    §5.3). Run them on the Linux box when it is free for that long, or replace the per-cell Bonferroni bound
    by a tighter one (for example a bound on the phase-A response's gain with a held-out selection)?
-
+   **Resolved (user, 2026-12-08): run them on the Linux box when it is idle.** Still pending: the box is
+   building MC9's bucket ladder.
 4. V6's "ranges within 0.1 pp" for a sampled solver (§5.4): ES meets the value bound (1e-4 bb) at about 1e8
    iterations, but a near-indifferent class keeps the range percentage 0.2-0.3 pp off at 3 seats even at 3e8.
    Keep 0.1 pp as an exact-solver criterion (V1) and gate ES on values and NashConv, as the fix round does, or
    weight the range comparison by each class's value gap?
+   **Resolved (user, 2026-12-08): the 0.1 pp range criterion applies to exact solvers only; ES is judged on
+   values and NashConv**, as the fix round's gates do.
 5. Autosave default: nlhe_mccfr autosaves only with `checkpoint_file` (the help says so since the fix round).
    Should `isolver solve` default it to `<output>.autosave` for long runs (it also writes once when the run
    ends, an extra Full save of the store's size)?
+   **Resolved (user, 2026-12-08): autosave is on by default for preflop solves only.** `isolver solve`
+   writes `<output>.autosave` for `nlhe_mccfr` solves (`--no-autosave` turns it off); `pushfold_exact` has no
+   Full save and postflop solves stay as they were (§3, §11).
 
 ## 9. Merge notes
 
@@ -385,3 +402,18 @@ hash `7572e179f3ea82d9`, so deterministic ES is bitwise the same on both platfor
 
 **Still pending (long box runs):** V6's per-seat certification at 9 and 10 seats (§5.3, §8 question 3: about
 2^31 evaluation deals each, hours per configuration); the box was taken by MC15 measurements throughout.
+
+## 11. Follow-ups made on the MC7 branch (2026-12-08)
+
+These land with `mc/mc7-preflop-browser`, after MC6 (mc7.md §11).
+
+* **`Solution::capabilities()` and runouts** (mc7.md §8 merge note 10): the facade sets `runouts` only for
+  heads-up postflop backends; preflop solutions, live or loaded, report the engine's `false` (mccfr.md §7).
+  Tests: `api_mccfr_stub_facade`, `mc6_nlhe_mccfr_job_save_open_resume`.
+* **Autosave by default** (§8 question 5): `isolver solve` sets `checkpoint_file` to `<output>.autosave` for
+  `nlhe_mccfr` unless the options name one; `--no-autosave` clears it (also a document's or `--engine-json`'s).
+  The solve prints the path. Tests in `isolver_preflop` (the default file is a Full save, `--no-autosave`,
+  none for `pushfold_exact`) and `isolver_solve_info` (none for a postflop solve).
+* **Rounds** (§8 question 2): `pushfold_6max_10bb.ispot` asks for 610 rounds; the gs.spotdoc/2 schema and
+  `isolver solve --help` say that `max_iterations` counts rounds for `nlhe_mccfr`; `isolver_preflop` solves a
+  document with `max_iterations: 3` and checks 3 rounds = 12,288 MCCFR iterations at 4,096 per round.

@@ -79,10 +79,17 @@ ViewColumn view_column(const ViewColumnInput& in) {
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;
   c.players.push_back(option("view.grid.actor", "Actor", "Show the player to act", p, actor));
-  c.players.push_back(option("view.grid.oop", seat_label(in.seats, 0, "OOP"), "Show the out-of-position player",
-                             p, v.grid.kind == K::kSeat && v.grid.seat == 0));
-  c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
-                             v.grid.kind == K::kSeat && v.grid.seat == 1));
+  if (in.seats.size() <= 2) {
+    c.players.push_back(option("view.grid.oop", seat_label(in.seats, 0, "OOP"), "Show the out-of-position player",
+                               p, v.grid.kind == K::kSeat && v.grid.seat == 0));
+    c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
+                               v.grid.kind == K::kSeat && v.grid.seat == 1));
+  } else {  // MC7: one entry per seat (the seat list replaces OOP / IP)
+    for (size_t s = 0; s < in.seats.size(); ++s)
+      c.players.push_back(option("view.grid.seat:" + std::to_string(s), seat_label(in.seats, int(s), "Seat"),
+                                 "Show " + seat_label(in.seats, int(s), "this seat"), p,
+                                 v.grid.kind == K::kSeat && v.grid.seat == int(s)));
+  }
   c.players.push_back(later("view.grid.both", "Both", {}, p));
   if (const Command* cyc = find_command("view.grid_player")) c.player_cycle = shortcut_text(cyc->shortcut, p);
 
@@ -217,14 +224,22 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {
   if (line.empty()) return {};
   const gs::api::NodeHeader& h = line.back();
   const gs::api::NodeHeader* start = &line.front();
+  bool dealt = false;
   for (size_t i = line.size(); i-- > 0;)
     if (line[i].kind == gs::api::NodeKind::kChance) {
       start = &line[i];
+      dealt = true;
       break;
     }
+  // MC7: on a preflop-rooted line with no deal yet the street is preflop, whose bets include the blinds the
+  // root's header already counts as committed: no baseline (a postflop root's committed chips are dead money
+  // from earlier streets).
+  const bool preflop_street = !dealt && line.front().street == gs::api::Street::kPreflop;
   std::vector<int64_t> out(h.committed.size(), 0);
-  for (size_t s = 0; s < out.size(); ++s)
-    out[s] = std::max<int64_t>(0, h.committed[s] - (s < start->committed.size() ? start->committed[s] : 0));
+  for (size_t s = 0; s < out.size(); ++s) {
+    const int64_t base = preflop_street || s >= start->committed.size() ? 0 : start->committed[s];
+    out[s] = std::max<int64_t>(0, h.committed[s] - base);
+  }
   return out;
 }
 

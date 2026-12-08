@@ -28,6 +28,7 @@ class Document;
 struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
   std::string engine_id = "hu_postflop";
+  std::string preflop_engine_id;  // MC7 --preflop-engine: preflop documents' engine ("" = by --engine)
   std::optional<std::string> backend;  // overrides the document's engine options
   int32_t threads = 0;
   std::optional<gs::api::Performance> perf;  // --profile: overrides the document's performance profile
@@ -75,6 +76,7 @@ class App {
   Document* open_path(const std::filesystem::path& p);  // brings an existing window for the file forward
   Document* new_spot();                                 // the default document (first template, untitled)
   Document* new_from_template(size_t index);
+  Document* new_preflop(const std::string& preset_key);  // MC7: gs::app::preflop_presets()
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
   void open_with_dialog(Document* parent);
   std::vector<Document*> documents() const;

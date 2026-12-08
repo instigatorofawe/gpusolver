@@ -22,6 +22,8 @@
 #include <string_view>
 #include <vector>
 
+#include "gpusolver/api/types.hpp"
+
 namespace gs::app {
 
 // Node id form shown in the node field (Settings ▸ Data presentation; D20).
@@ -45,15 +47,21 @@ std::string format_step(const PathStep& step);
 std::vector<int> dealt_cards(std::string_view path);  // in order; empty on a bad path
 int path_depth(std::string_view path);                // number of steps ("-" = 0, bad = -1)
 
-// "r:0:c:b18:c:8d" for "X/B18/C/D8d"; seat prefixes are dropped. "" on a bad path.
+// "r:0:c:b18:c:8d" for "X/B18/C/D8d"; seat prefixes are dropped. "" on a bad path, and for a path of a
+// preflop-rooted tree (a flop deal "D" step with three cards): Pio ids exist only for HU postflop spots
+// (node_paths.md §8, the C4 addendum). The betting replay is heads-up: N-seat and preflop paths never reach it.
 std::string pio_node_id(std::string_view path);
+// MC7: whether Pio ids exist at a node (HU postflop spots only): two seats, a postflop street, and no flop
+// deal inside the path (a preflop-rooted tree).
+bool has_pio_ids(std::string_view path, gs::api::Street street, size_t seats);
 // The canonical path of a Pio node id ("r:0" prefix optional). `stacks` (chips behind at the spot root, per
 // seat) lets a b<n> that puts the actor all-in come back as A. nullopt on a malformed id or an impossible
 // amount (at or below the street's current bet).
 std::optional<std::string> path_from_pio(std::string_view pio, const std::vector<int64_t>* stacks = nullptr);
 // The node field's input in either form (canonical path, Pio id with or without "r:0"); trims whitespace.
 std::optional<std::string> parse_node_input(std::string_view text, const std::vector<int64_t>* stacks = nullptr);
-// The node field's text for `path`: the Pio form or the canonical form.
-std::string display_node_id(std::string_view path, NodeIdForm form);
+// The node field's text for `path`: the Pio form or the canonical form. `pio_ids` false (a preflop-rooted or
+// N-seat tree; has_pio_ids) always gives the canonical form.
+std::string display_node_id(std::string_view path, NodeIdForm form, bool pio_ids = true);
 
 }  // namespace gs::app

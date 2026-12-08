@@ -230,6 +230,7 @@ TEST(api_mccfr_stub_facade) {
   const Capabilities caps = sol->capabilities();
   CHECK(caps.multiway && caps.preflop && caps.sampled && !caps.card_abstraction);
   CHECK(!caps.exact_values && !caps.exploitability);
+  CHECK(!caps.runouts);  // the engine's value (mccfr.md §7), not the heads-up facade's E9 default
   CHECK_EQ(caps.max_seats, 10);
 
   NodeQuery q;

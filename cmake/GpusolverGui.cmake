@@ -72,6 +72,7 @@ add_library(gpusolver_app STATIC
   src/app/view_state.cpp
   src/app/views.cpp  # S2 U4b: browser content views
   src/app/filter_set.cpp src/app/range_explorer.cpp src/app/range_graph.cpp src/app/node_export.cpp  # U7
+  src/app/preflop.cpp src/app/preflop_tab_model.cpp src/app/spot_selector.cpp  # MC7: the preflop browser
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -104,6 +105,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_views.cpp  # S2 U4b
     tests/app/test_app_errors.cpp  # S3a error paths
     tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7
+    tests/app/test_app_preflop.cpp  # MC7
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -218,6 +220,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/png.cpp
   apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
   apps/isolver/gate_u7.cpp  # U7
+  apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

@@ -1029,6 +1029,11 @@ the library [GW S23].
 +----------------------------------------------------------------------------------------------------+
 ```
 
+**Deviation (MC7, 2026-12-08):** the first preflop browser does not open a Study window. It lives in the
+document window: a preflop spot's Tab 1 is "Preflop Setup and Calculations", and the SpotSelector (seat chips,
+Spots ▾) is a strip above the Browser tab's top row, over the same grid, data buttons, line and Range Explorer.
+A Study window can host the same strip later (docs/design/mc7.md §4, deviation 1; open question 1 there).
+
 ### 2.12 Interaction model: menus and shortcuts
 
 Menus follow Pio 3.12's task grouping [Pio S12] mapped onto the macOS menu bar. Items are **disabled, never
@@ -1186,6 +1191,9 @@ turns; Standard (every strategy, no regrets) has no Pio equivalent. No product n
 | Combo tiles draw the strategy as the tile's background | a strategy bar per tile; at the default window the offsuit tiles (108 × 56) leave the bar out so every action's line shows | Each line's swatch and frequency carry the mix; suited and pair tiles keep the bar |
 | Blockers data button per seat (3.8) | shown, disabled ("arrives in a later version") | The view's semantics are not public (backlog B3) |
 | Save types full / small / very small; node ids "Pio form"; a Pio key column in the shortcuts | Full, No rivers (small), No turns (very small); "r:0 form"; no reference key column | Decision 17: no other product's name in app labels |
+
+Deviations from our own sketches (not from Pio) are recorded beside the sketch: the preflop browser in the
+document window instead of the Study window is noted under §2.11.
 
 **Verification checklist** (decision 1: settle each item from screenshots and videos available on the web, in
 W0, before U3/U4a/U4b freeze their visuals; record the source per item; each item keeps a setting so a wrong

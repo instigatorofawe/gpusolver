@@ -22,6 +22,11 @@ struct SolveSettings {
   std::string doc_options, engine_json;
   bool engine_given = false;  // --engine or the document's engine.engine_id
   bool target_given = false;  // --target or the document's targets.target_metric
+  // Autosave (user decision 2026-12-08: on by default for preflop solves only). nlhe_mccfr writes its Full
+  // checkpoint to `autosave_default` unless the options name a checkpoint_file; `no_autosave` (--no-autosave)
+  // clears checkpoint_file, the document's and --engine-json's included. Other engines have no autosave.
+  std::string autosave_default;
+  bool no_autosave = false;
 };
 
 // A gs.spotdoc/2 (.ispot) carries engine options and targets: they become the defaults that flags override.
@@ -37,8 +42,10 @@ gs::api::SaveMode parse_save_mode(const std::string& command, const std::string&
 const char* save_mode_name(gs::api::SaveMode m);
 const char* perf_name(gs::api::Performance p);
 
-// Throws Failure for --engine-json text that is not a JSON object.
+// Throws Failure for --engine-json text that is not a JSON object. Applies the autosave settings above.
 gs::api::EngineOptions engine_options(const SolveSettings& s);
+// The checkpoint file engine_options gives the engine ("" = no autosave).
+std::string autosave_file(const gs::api::EngineOptions& o);
 // The engine a spot is solved with when neither --engine nor the document names one: nlhe_mccfr for a
 // preflop-rooted spot (the normalized spot's start.street "preflop"), else hu_postflop.
 std::string default_engine_for(const std::string& normalized_spot_json);

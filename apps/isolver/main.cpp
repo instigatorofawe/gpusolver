@@ -43,6 +43,7 @@ const char* const kUsage =
     "  FILE                 .ispot / gs.spot/2 .json spot (edit mode) or .isol solution (browse mode);\n"
     "                       without one, an untitled spot from the first template\n"
     "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n"
+    "  --preflop-engine ID  preflop documents' engine (default nlhe_mccfr when present, else the stub)\n"
     "  --backend B          hybrid or cpu (default: the document's)\n"
     "  --threads N          solver threads (default: all)\n"
     "  --profile P          performance profile: balanced (the Default), max or background\n"
@@ -272,6 +273,8 @@ int main(int argc, char** argv) {
       gallery = true;
     else if (a == "--engine")
       o.engine_id = value("--engine");
+    else if (a == "--preflop-engine")
+      o.preflop_engine_id = value("--preflop-engine");
     else if (!a.empty() && a[0] == '-' && a.size() > 1) {
       if (a.rfind("-psn_", 0) == 0) continue;  // old macOS Finder launches
       if (a == "-NSDocumentRevisionsDebugMode" || a.rfind("-Apple", 0) == 0) {  // Xcode / AppKit defaults

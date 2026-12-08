@@ -1,5 +1,7 @@
 #include "app/spot_document.hpp"
 
+#include "app/preflop.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -119,6 +121,8 @@ std::optional<SpotDocument> SpotDocument::parse(const std::string& text, Status*
     }
     if (const auto t = j.find("targets"); t != j.end() && t->is_object()) {
       gs::api::Targets tg;
+      // Absent = the engine's default (gs.spotdoc/2): 0.3 % pot for HU spots, none for preflop spots (MC7).
+      if (is_preflop_spot(d.spot_json)) tg.target_metric = 0;
       tg.target_metric = t->value("target_metric", tg.target_metric);
       tg.max_iterations = t->value("max_iterations", tg.max_iterations);
       tg.max_seconds = t->value("max_seconds", tg.max_seconds);
