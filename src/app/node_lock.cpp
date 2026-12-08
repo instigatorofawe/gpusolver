@@ -932,9 +932,15 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
   if (!open_) return out;
 
   // Keep locks for OTHER nodes unchanged; replace any existing lock matching this node (or its isomorphic class).
+  // "This card" on a runout an all-runouts lock covers keeps that lock (the other runouts stay locked) and adds
+  // this runout's own entry after it: later entries win on their instance (gui_contracts.md §4.13).
   const bool apply_class = existing_doc_.isomorphism == "apply_to_class";
   for (const auto& e : existing_doc_.locks) {
     if (!e.lock) continue;
+    if (!all_runouts_ && e.all_runouts) {
+      out.locks.push_back(e);
+      continue;
+    }
     if (lock_entry_matches_path(e, node_.header.path, node_.resolved_path, apply_class)) continue;
     if (all_runouts_ && canonical_template_path(e.path) == canonical_template_path(node_.header.path)) continue;
     out.locks.push_back(e);
@@ -961,13 +967,16 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
     }
   }
 
+  std::vector<float> lock_rows = adjusted_;
+  if (all_runouts_) n_locked += extend_all_runouts_rows(lock_rows, lock_combos);
+
   if (n_locked > 0) {
     LockEntry e;
     e.path = target_path;
     e.all_runouts = all_runouts_;
     e.lock = true;
     e.actions = tokens;
-    e.strategy = adjusted_;
+    e.strategy = std::move(lock_rows);
     e.combos = std::move(lock_combos);
     out.locks.push_back(std::move(e));
   }
@@ -982,6 +991,79 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
     out.locks.push_back(std::move(e));
   }
   return out;
+}
+
+int NodeLockModel::extend_all_runouts_rows(std::vector<float>& rows, std::vector<uint8_t>& mask) const {
+  // An all-runouts lock is edited on one runout, where some combos are dead (they hold a card dealt on this
+  // path, or the actor never reaches here with them) but live on other runouts. Without this, Lock All would
+  // leave them unlocked everywhere and every save from another runout would shrink the lock.
+  const int k = num_actions();
+  int added = 0;
+  auto set_row = [&](int c, const float* src, size_t stride) {
+    double sum = 0;
+    for (int a = 0; a < k; ++a) sum += double(src[size_t(a) * stride]);
+    if (sum <= 0) return false;
+    for (int a = 0; a < k; ++a) rows[size_t(a) * size_t(kCombos) + size_t(c)] = float(double(src[size_t(a) * stride]) / sum);
+    mask[size_t(c)] = 1;
+    ++added;
+    return true;
+  };
+  // 1. Keep what the existing all-runouts lock holds for combos that are not live here.
+  const std::string tmpl = canonical_template_path(node_.header.path);
+  for (const auto& e : existing_doc_.locks) {
+    if (!e.lock || !e.all_runouts || canonical_template_path(e.path) != tmpl) continue;
+    if (int(e.strategy.size() / size_t(kCombos)) != k) continue;
+    const bool has_mask = e.combos.size() == size_t(kCombos);
+    for (int c = 0; c < kCombos; ++c) {
+      if (in_range(c) || mask[size_t(c)] || (has_mask && !e.combos[size_t(c)])) continue;
+      set_row(c, e.strategy.data() + size_t(c), size_t(kCombos));
+    }
+  }
+  // 2. Combos dead here only because they hold a card dealt on this path: take the locked row of the combo with
+  // that card's suit swapped for another (the same hand on this runout, up to suits).
+  std::vector<int> dealt;
+  for (const auto& step : split_steps(node_.header.path))
+    if (is_deal_step(step) && step != "D*")
+      if (const auto card = parse_card(std::string_view(step).substr(1))) dealt.push_back(*card);
+  if (dealt.empty()) return added;
+  for (int c = 0; c < kCombos; ++c) {
+    if (in_range(c) || mask[size_t(c)]) continue;
+    const ComboCards cc = combo_table()[size_t(c)];
+    int blocker = -1;
+    for (const int d : dealt)
+      if (cc.lo == d || cc.hi == d) blocker = d;
+    if (blocker < 0) continue;
+    const int from = card_suit(blocker);
+    for (int to = 0; to < 4; ++to) {
+      if (to == from) continue;
+      std::array<int, 4> perm = {0, 1, 2, 3};
+      perm[size_t(from)] = to;
+      perm[size_t(to)] = from;
+      const int twin = permute_combo_suits(c, perm);
+      if (!in_range(twin) || !mask[size_t(twin)]) continue;
+      if (set_row(c, rows.data() + size_t(twin), size_t(kCombos))) break;
+    }
+  }
+  return added;
+}
+
+std::string NodeLockModel::save_problem() const {
+  // "This card" cannot release, on one runout, combos an all-runouts lock holds (the engine refuses an unlock
+  // entry under a lock): say so instead of writing a document the engine rejects.
+  if (!open_ || all_runouts_) return {};
+  const int k = num_actions();
+  const std::string tmpl = canonical_template_path(node_.header.path);
+  int held = 0;
+  for (const auto& e : existing_doc_.locks) {
+    if (!e.lock || !e.all_runouts || canonical_template_path(e.path) != tmpl) continue;
+    if (int(e.strategy.size() / size_t(kCombos)) != k) continue;
+    const bool has_mask = e.combos.size() == size_t(kCombos);
+    for (int c = 0; c < kCombos; ++c)
+      if (in_range(c) && !locked_[size_t(c)] && (!has_mask || e.combos[size_t(c)])) ++held;
+  }
+  if (held == 0) return {};
+  return std::to_string(held) + " unlocked combo(s) are locked on all runouts. Turn on All runouts to unlock "
+         "them everywhere, or keep them locked on this card.";
 }
 
 std::string NodeLockModel::build_locks_json(std::string_view isomorphism_policy) const {

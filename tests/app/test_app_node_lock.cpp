@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "app/cards.hpp"
 #include "app/compare_nodes.hpp"
 #include "app/node_lock.hpp"
 #include "app/spot_document.hpp"
@@ -545,6 +546,84 @@ TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
   CHECK(ws2.answer(Answer::kBuildAnyway).ok());
   CHECK(spin(ws2, ui2, [&] { return ws2.job().state() == gs::api::JobState::kReady; }));
   CHECK(ws2.locks_doc().empty());
+}
+
+
+TEST(app_node_lock_all_runouts_survive_this_card_and_cover_dealt_card) {
+  // Review fixes (U11): "This card" on a runout an all-runouts lock covers keeps that lock; an all-runouts lock
+  // covers the combos holding the card dealt on the runout it was edited on; a save from another runout keeps
+  // the combos that are dead there.
+  const auto nav = gs::app::test::load_nav("nav_X_B18_C_D8d");
+  const auto& node = nav.node;
+  ActionPalette pal;
+  NumberFormat fmt;
+  NodeLockModel m;
+  CHECK(m.open(node, LockDoc{}, false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+  CHECK(m.can_all_runouts());
+  m.set_all_runouts(true);
+  m.lock_all();
+  const LockDoc d1 = m.build_locks_doc("reject");
+  CHECK(d1.locks.size() == 1 && d1.locks[0].all_runouts && d1.locks[0].path == "X/B18/C/D*");
+
+  // "This card" without edits: the all-runouts entry stays, this runout's entry follows it.
+  NodeLockModel m2;
+  CHECK(m2.open(node, d1, false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+  m2.set_all_runouts(false);
+  CHECK(m2.save_problem().empty());
+  const LockDoc d2 = m2.build_locks_doc("reject");
+  CHECK(d2.locks.size() == 2);
+  if (d2.locks.size() == 2) {
+    CHECK(d2.locks[0].all_runouts && d2.locks[0].path == "X/B18/C/D*");
+    CHECK(!d2.locks[1].all_runouts && d2.locks[1].path == "X/B18/C/D8d");
+  }
+  // Unlocking on this card only what the all-runouts lock holds cannot be written: Save explains it.
+  m2.unlock_all();
+  CHECK(!m2.save_problem().empty());
+
+  // A sibling runout D8c: the 8c combos are dead there; an 8d combo has the reach its clubs<->diamonds twin
+  // has on D8d (the same hand up to suits).
+  gs::api::NodeView sib = node;
+  sib.header.path = "X/B18/C/D8c";
+  const int a = node.header.actor;
+  const int c8d = make_card(6, 1), c8c = make_card(6, 0);
+  auto swap_cd = [](int card) {
+    const int st = card_suit(card);
+    return make_card(card_rank(card), st == 0 ? 1 : st == 1 ? 0 : st);
+  };
+  for (int c = 0; c < kNumCombos; ++c) {
+    const auto cc = combo_table()[size_t(c)];
+    const size_t i = size_t(a) * kNumCombos + size_t(c);
+    const bool has8d = int(cc.hi) == c8d || int(cc.lo) == c8d, has8c = int(cc.hi) == c8c || int(cc.lo) == c8c;
+    if (has8c) {
+      if (sib.present.size() > i) sib.present[i] = 0;
+      sib.reach[i] = 0;
+    } else if (has8d) {
+      const size_t t = size_t(a) * kNumCombos + size_t(combo_index(swap_cd(int(cc.lo)), swap_cd(int(cc.hi))));
+      if (sib.present.size() > i) sib.present[i] = sib.present.size() > t ? node.present[t] : 1;
+      sib.reach[i] = node.reach[t];
+    }
+  }
+  const NodeLockSummary s = summarize_node_locks(d1, sib);
+  int live_unlocked_8d = 0;
+  for (int c = 0; c < kNumCombos; ++c) {
+    const auto cc = combo_table()[size_t(c)];
+    const size_t i = size_t(a) * kNumCombos + size_t(c);
+    if ((int(cc.hi) == c8d || int(cc.lo) == c8d) && sib.reach[i] > 0 && !s.locked_mask[size_t(c)]) ++live_unlocked_8d;
+  }
+  CHECK_EQ(live_unlocked_8d, 0);
+  CHECK(s.all_locked);
+
+  // Re-save from D8c without edits: nothing dropped from the all-runouts mask.
+  NodeLockModel m3;
+  CHECK(m3.open(sib, d1, false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+  CHECK(m3.all_runouts());
+  const LockDoc d3 = m3.build_locks_doc("reject");
+  CHECK(d3.locks.size() == 1);
+  int dropped = 0;
+  if (d3.locks.size() == 1)
+    for (int c = 0; c < kNumCombos; ++c)
+      if (d1.locks[0].combos[size_t(c)] && !d3.locks[0].combos[size_t(c)]) ++dropped;
+  CHECK_EQ(dropped, 0);
 }
 
 }  // namespace

@@ -212,6 +212,8 @@ class NodeLockModel {
 
   // ---- Build gs.locks/1 document for Job::check_locks / apply_locks
   const std::string& existing_isomorphism() const { return existing_doc_.isomorphism; }
+  // Why Save cannot write this edit ("" when it can): "This card" unlocking combos an all-runouts lock holds.
+  std::string save_problem() const;
   LockDoc build_locks_doc(std::string_view isomorphism_policy = "reject") const;
   std::string build_locks_json(std::string_view isomorphism_policy = "reject") const;
   // Builds a gs.locks/1 document containing only this node's entries (used to test whether this node alone
@@ -261,6 +263,9 @@ class NodeLockModel {
   LockSelectCriterion criterion_ = LockSelectCriterion::kAll;
   bool hl_selected_ = true, hl_locked_ = true, hl_unlocked_ = false;
   bool fill_by_weight_ = true, show_numbers_ = true;
+  // All runouts: rows and mask bits for combos not live on this runout (kept from the existing all-runouts lock,
+  // or the suit twin of a combo holding a card dealt on this path). Returns how many it added.
+  int extend_all_runouts_rows(std::vector<float>& rows, std::vector<uint8_t>& mask) const;
   bool all_runouts_ = false;
   double mixing_threshold_pct_ = 1.0;  // 1% of pot (default)
 
