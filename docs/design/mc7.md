@@ -10,7 +10,7 @@ documented contracts and does not touch MC6's files; the gaps it found are in §
 | Scope item | Result | Files |
 |---|---|---|
 | **Preflop documents and engine routing** | A spot is preflop when `start.street` is preflop (gs.spot/2). Its job runs on the preflop engine: `--preflop-engine ID`, else the document's engine when the registry lists it as a preflop engine for the spot's seat count (fix round), else `nlhe_mccfr` when the registry lists it, else `nlhe_mccfr_stub`. New push / fold documents of at most three seats name `pushfold_exact` once it is listed. With `--engine hu_postflop_stub` (the gate, tests), the stub is always used. A window's job is recreated when the spot's shape changes the engine. Rule diagnostics come from `check_spot`, without its "needs an MCCFR engine" error, until MC6 registers the engine. | `src/app/preflop.{hpp,cpp}`, `src/app/workspace.{hpp,cpp}` |
-| **Presets** | `preflop_presets()`: <br>• the user's game, 6-max 100bb rake-free (open 2.5bb, SB completes, rule 4b hybrid, heads-up cap); it compiles to exactly `schemas/examples/v2/6max_100bb.ispot`, and a test checks this <br>• heads-up and 3-handed 100bb <br>• equal-stack push / fold at 10 / 15 / 20bb heads-up, 10 / 15bb 3-handed and 10 / 15bb 6-max <br>Presets appear in the centre column of the setup tab and in File ▸ New from Template ▸ "Preflop: …". `PreflopSetup` ⇄ gs.spot/2 round-trips: a rule list that matches no profile is kept as *custom*, and so are its rake, unequal stacks and antes. | `src/app/preflop.cpp`, `apps/isolver/app.cpp` |
+| **Presets** | `preflop_presets()`: <br>• the user's game, 6-max 100bb rake-free (open 2.5bb, SB completes, rule 4b hybrid, heads-up cap); it compiles to exactly `schemas/examples/v2/6max_100bb.ispot`, and a test checks this <br>• heads-up 100bb (the button opens 2.5bb, user decision 2026-12-08) and 3-handed 100bb <br>• equal-stack push / fold at 10 / 15 / 20bb heads-up, 10 / 15bb 3-handed and 10 / 15bb 6-max <br>Presets appear in the centre column of the setup tab and in File ▸ New from Template ▸ "Preflop: …". `PreflopSetup` ⇄ gs.spot/2 round-trips: a rule list that matches no profile is kept as *custom*, and so are its rake, unequal stacks and antes. | `src/app/preflop.cpp`, `apps/isolver/app.cpp` |
 | **Setup tab ("Preflop Setup and Calculations")** | It replaces the HU tree tab in a preflop document and keeps the same three columns. <br>**Left:** seats (2–10), stack, betting profile (standard / push-fold / custom), the six raise sizes, rake (none, 5% cap 4bb for 50NL, 5% cap 0.6bb for 500NL), open limps, the heads-up cap, then the rules tree in words and the diagnostics. <br>**Bottom of the left column:** Build / Go / Stop, the job state strip, and the primary metric in its unit. <br>**Centre:** presets. <br>**Right:** the calculation column (below). Every edit is one undo step. An invalid size stays as a draft with its message and blocks Build. | `src/app/preflop_tab_model.{hpp,cpp}`, `apps/isolver/preflop_tab.{hpp,cpp}`, `apps/isolver/ui/preflop_tab.slint`, `apps/isolver/ui/preflop/preflop_state.slint` |
 | **Capability column** | Stop conditions are in the engine's primary metric and unit: average positive regret in mbb/hand for MCCFR, or % pot exploitability for the HU engine (`primary_metric_display`, from `engines()` metrics when listed). The column also has: engine mode (engine default / Hogwild / deterministic), threads, profile, tree size and memory, traversals, and notes from `Capabilities` (sampled, no exact exploitability, abstraction, no locking, no runouts, cannot save). It ends with the trace (labelled in the metric) and the log. | same |
 | **SpotSelector (Browser)** | A strip above the Browser's top row for a preflop solution. It has one chip per seat in preflop action order (UTG … BTN, SB, BB; heads-up SB, BB), each showing position, chips behind and last action, with to-act / folded / all-in states. The pot, the node state and a capability badge ("≈ estimates (sampled)", "≈ abstracted") follow the chips. **Spots ▾** opens the solution's common decisions, grouped as: Unopened ("UTG first in"), Facing a limp, Facing an open ("BTN vs CO open"), Facing a 3-bet, a 4-bet, and a 5-bet or more. The list is walked once per solution on a helper thread with `Solution::line`; lines with cold calls are not listed. | `src/app/spot_selector.{hpp,cpp}`, `apps/isolver/ui/preflop/spot_selector.slint`, `apps/isolver/ui/browser_tab.slint` |
@@ -66,7 +66,8 @@ and only when Spots ▾ is first opened.
 1. **The browser lives in the document window, not in a separate Study window** (gui.md §2.11 sketches a Study
    host; the note under that sketch records this). The SpotSelector is a strip above the Browser tab's top row. Tab 1 becomes "Preflop Setup and
    Calculations" for a preflop document. Every existing panel (grid, data buttons, line, Range Explorer) works
-   unchanged. A Study window can host the same strip later.
+   unchanged. A Study window can host the same strip later. *User decision 2026-12-08 (§9 question 1): the
+   browser stays in the document window for now.*
 2. **The rules editor is presets plus the standard profile's six sizes.** It is not a per-rule editor. A
    custom rule list loaded from a file is shown and kept, but cannot be edited in the tab. This follows the
    scope's "rules editor via presets".
@@ -199,28 +200,40 @@ solution, off the UI thread.
    the UI thread (`PreflopTabController::stop_walk`), so with a real engine the UI can stall until the
    current query returns. Before MC6 lands one of: walk a solution snapshot, make `line()` cancellable, or
    hand the thread to an owner that joins it off the UI thread. On the stub a query returns at once.
+   **Done (follow-up, §11):** `stop_walk` sets the cancel flag and detaches the helper, which holds the
+   solution and the flag itself; nothing joins on the UI thread.
 9. **Engine routing per document.** A preflop document now runs on its own engine block's engine when the
    registry lists it as a preflop engine for the spot's seat count (`engine_runs_preflop`); `--preflop-engine`
    still overrides every preflop document, and a forced HU stub keeps the preflop stub. `preflop_document`
    names `pushfold_exact` for push / fold setups of at most three seats once the registry lists it, else
    `nlhe_mccfr`. MC6: list `pushfold_exact` with `caps.preflop` and `max_seats = 3` for this to apply.
+   **Done:** MC6 lists it so. The follow-up (§11) names it only for rake-free push / fold, and runs a document
+   on it only while the spot is still a game it solves (`engine_runs_spot`).
 10. **`Solution::capabilities()` and runouts.** `src/api/facade.cpp` sets `runouts = true` for every solution
    (E9: `runouts()` works over every backend), so a preflop solution reports runouts although mccfr.md §7
    lists `runouts()` as unsupported for the MCCFR engines and the stub's `EngineInfo` says false. The browser
    hides the runouts frame for `caps.preflop` solutions meanwhile. MC6 (which edits the facade) should keep the
-   engine's value for preflop engines (`if (!c.preflop) c.runouts = true;`).
+   engine's value for preflop engines (`if (!c.preflop) c.runouts = true;`). **Done (follow-up, §11);** the
+   browser's extra `!caps.preflop` test is dropped.
 
 ## 9. Open questions for the user
 
+All four were answered by the user on 2026-12-08.
+
 1. Is it all right that the preflop browser lives in the document window (a strip above the Browser) rather
    than a separate Study window?
+   **Resolved (user, 2026-12-08): the browser stays in the document window for now.**
 2. Is the spot list's grouping right? It runs: unopened, facing a limp, open, 3-bet, 4-bet, 5-bet+, with cold
    calls left out. Should limp-raise lines be listed as well?
+   **Resolved (user, 2026-12-08): the grouping is kept** (with the fix round's "Raised after a limp" group).
 3. Is the default Stop after of 600 s (120 s for push / fold), with no metric target, what you want for
    preflop documents?
+   **Resolved (user, 2026-12-08): kept** (600 s, 120 s for push / fold, no metric target).
 4. The heads-up 100bb preset opens the SB to 3bb, the 6-max profile's SB size. Your decision says "open
    2.5bb": should the heads-up SB (the button) open to 2.5bb instead? It is one size in the preset; files
    keep whatever they say.
+   **Resolved (user, 2026-12-08): the heads-up preset opens 2.5bb;** the 6-max presets are unchanged (done
+   in the follow-up, §11).
 
 ## 10. Fix round (2026-12-08)
 
@@ -237,13 +250,13 @@ checked against the code first; all of them reproduced.
 | 6 | The seat strip assumed 100 chips per big blind | **Fixed.** It reads `game.bb` from the shown spot (`Workspace::active_spot_json`, the loader's spot in browse mode) |
 | 7 | A pasted HU spot showed as a 6-max setup and the next edit overwrote it | **Fixed.** The tab model keeps `readable()`. When it is false the game's controls are disabled and a note explains why; only a preset replaces the spot (test `app_preflop_tab_unreadable_spot`) |
 | 8 | The preflop browser offered the Board button, the runouts frame and the suit filter rows | **Fixed.** `ViewsBridge.postflop-controls` hides the Board button and the suit rows for a preflop spot, and `runouts-shown` hides the runouts frame. `Solution::capabilities()` reports runouts for every backend, so a preflop solution also needs `!caps.preflop`; merge note 10 asks MC6 to fix that in the facade |
-| 9 | The spot walk can block the UI with a live engine | **Merge note 8** (for MC6). On the stub each query returns at once; a fix needs a snapshot or a cancellable `line()`, which belong to MC6's engine |
+| 9 | The spot walk can block the UI with a live engine | **Merge note 8** (for MC6). On the stub each query returns at once; a fix needs a snapshot or a cancellable `line()`, which belong to MC6's engine. *Fixed in the follow-up (§11): the helper is detached, not joined* |
 | 10 | A user-visible string named a package | **Fixed** ("synthetic preflop engine for testing") |
 | 11 | "BTN (BTN) to act" | **Fixed** in `grid_model.cpp` (tested) |
 | 12 | `view.grid.seat:N` had no handlers | **Fixed.** They are window commands with `is_on` and `perform` handlers. They stay disabled, like View ▸ Grid Player since L2 (tested) |
 | 13 | Gate weaknesses | **Fixed.** A step that finds the window gone records a failure. `mc7-invalid-size` checks that the field shows 2.5bb: a commit now moves the field's revision, so the view takes the committed text (the screenshot had kept "big"). The step still calls the field callbacks instead of typing, because the preflop fields report no probes (`report-probe: false`, §5.3) |
 | 14 | Docs | **Fixed.** The §7 backlog now follows mccfr.md §7 (no multiway `matchups`; aggregates by reach). The in-window browser is recorded under the gui.md §2.11 Study sketch, with a pointer in §2.14. Commit `4814aca`'s subject cannot be changed without rewriting the branch's history, so it is left as it is |
-| 15 | Heads-up SB open 3bb vs "open 2.5bb" | **Open question 4** (§9) |
+| 15 | Heads-up SB open 3bb vs "open 2.5bb" | **Open question 4** (§9; resolved 2026-12-08: 2.5bb, §11) |
 | 16 | Build reused the old engine's job during a save | **Fixed.** Build stops with "the solution is still being saved; Build again when the save has finished" |
 
 ### Runs at the fix-round head
@@ -274,3 +287,50 @@ checked against the code first; all of them reproduced.
 The gate's screenshots show the fixes: "Pot 150 (SB 50 · BB 100 · UTG 0 · …)" at the root and "Pot 400 (SB 50 ·
 BB 100 · … CO 250 …)" at `F/F/R250`, no Board button, no runouts frame and no suit rows, and the Open field
 at 2.5bb after the invalid-size step. A trial merge into main `287d23f` is still clean.
+
+## 11. Follow-up after MC6 (2026-12-08)
+
+The branch merged `mc/mc6-backend` (5287f3a). This round closes merge notes 8-10 against MC6 and implements
+the user's decisions of 2026-12-08 (§9 here, mc6.md §8).
+
+| Item | What was done | Commit |
+|---|---|---|
+| Merge note 10 | `Solution::capabilities()` sets `runouts` for heads-up postflop backends only (`if (!c.preflop) c.runouts = true;`); preflop solutions, live and loaded, report the engine's `false`. The browser's `!caps.preflop` test on the runouts frame is dropped (the capabilities say it now; before a solution the spot's shape still decides). Analysis ▸ Runouts follows the capability too, so it is off for preflop solutions | `ee53051` |
+| Merge note 9 | MC6 lists `pushfold_exact` with `caps.preflop` and `max_seats = 3`, so new push / fold documents of 2-3 seats name it. Two gaps closed: `preferred_preflop_engine` names it only without rake (the engine refuses rake), and a document that names it runs on it only while the spot is still a game it solves (`engine_runs_spot`: push / fold profile, no rake, no seat ranges); a document edited into another game (standard profile, a rake) falls back to `nlhe_mccfr` instead of failing at Build. Test: `app_preflop_engines_and_metrics` (real registry) | `ee53051` |
+| Merge note 8 | `PreflopTabController::stop_walk` sets the cancel flag and detaches the helper instead of joining it on the UI thread. The helper holds the solution and the flag itself and reads no controller state; its posted result is dropped when the controller is gone or detached or the walk was cancelled. A finished walk is still joined from its own posted result (the thread is returning) | `26e8d2b` |
+| Autosave (mc6.md §8 #5) | `isolver solve` autosaves `nlhe_mccfr` solves to `<output>.autosave` unless the options name a `checkpoint_file`; `--no-autosave` turns it off; `pushfold_exact` and postflop solves do not autosave; help, mccfr.md §6, mc6.md §3 / §11 | `3b6367c` |
+| Rounds (mc6.md §8 #2) | `pushfold_6max_10bb.ispot` asks for 610 rounds (was 10,000,000, i.e. 1.6e11 MCCFR iterations); the gs.spotdoc/2 schema says what `max_iterations` counts per engine; `isolver_preflop` pins a document's `max_iterations: 3` = 3 rounds = 12,288 MCCFR iterations at 4,096 per round. The GUI's field already said rounds | `5e67918` |
+| Heads-up preset (§9 #4) | `hu_100bb` opens the button (SB) to 2.5bb; the 6-max and 3-handed presets keep SB 3bb (tested; the heads-up spot list now has "BB vs SB open" at `R250`) | `53a902e` |
+| Decisions recorded | §9 here; mc6.md §8; mc9.md §8; mc15a.md §7; mc15b.md §6; preflop_scope.md §8 (MC6, MC9, MC11b, MC15 rows) and §9.1 #12, #13; mccfr.md §4, §6; gui_contracts.md (runouts) | docs commit |
+
+Not changed: GUI jobs do not checkpoint (the decision is about `isolver solve`; the engine's own default stays
+none). A 3-handed push / fold document on `pushfold_exact` needs the three-way equity tables, which the engine
+never generates (mc2t.md §9): without them its Build fails with the engine's message naming
+`gs_equity_tables generate`.
+
+### Runs at the follow-up head
+
+Code at `53a902e` (the docs commit changes no code). Logs in the session scratchpad, not committed.
+
+**macOS** (arm64, build/mc7, GUI on, `GPUSOLVER_METAL_RUNTIME_SHADERS=ON` since `xcrun metal` finds no
+toolchain on this Mac; load 1-8):
+
+| Run | Result |
+|---|---|
+| full ctest (`-j4`) | 99 tests: 82 passed, 17 skipped by design (schema validation without jsonschema in CTest's Python; three-way tables; full equity and abstraction builds); `tools/schemas/validate.py` with the jsonschema venv: "schema checks: ok" |
+| `gpusolver_app_tests` | 193 / 193 |
+| token lint `--strict` | OK (53 .slint files) |
+| `--smoke`: 6max_100bb with `--engine hu_postflop_stub` and without `--engine`, pushfold_6max_10bb without `--engine`, the default spot | SMOKE PASS ×4 |
+| `--engine hu_postflop_stub --gate` | 0 failures, 179 PASS, all 10 `mc7-*` steps PASS (145 s) |
+| `--e2e` real, `--e2e` stub | 17 PASS / 0 failures each |
+
+**Linux arm64** (Docker `gpusolver-gui:24.04`, xvfb, clang, Release, GUI on):
+
+| Run | Result |
+|---|---|
+| token lint `--strict` | OK |
+| `ctest -R "gpusolver_app\|isolver\|mccfr_stub\|gpusolver_mccfr_tests"` | 19 / 19 |
+| full ctest (`-j4`) | 93 tests: 74 passed, 18 skipped by design (as on macOS plus `gs_abs_golden_cached`, no cache in the image), 1 failed: `gpusolver_tests` (147 s). It passed alone twice in a fresh container at the same code, and a full `-j4` ctest of a GUI-off build there passed 89 / 89; the failing case was not captured (a one-off under `-j4` load, not in the files this round touches) |
+| `--smoke`: 6max_100bb (stub and real), pushfold_6max_10bb (real), default | SMOKE PASS ×4 |
+| `--engine hu_postflop_stub --gate` | 0 failures, 177 PASS, all 10 `mc7-*` steps PASS (137 s) |
+| `--e2e` real, `--e2e` stub | 17 PASS / 0 failures each |

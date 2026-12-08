@@ -244,13 +244,22 @@ gsabs golden <default file> --out tests/fixtures/abs/default.golden     # once t
 
 ## 8. Open questions for the user
 
+All three were answered by the user on 2026-12-08.
+
 1. **Iterations and sample.** Bring-up used 100 Lloyd updates on a 4.2M sample; since the fix round the
    sample grows to 8,192 points per bucket (default: 8.2M). Keep these for the ladder, or spend more (the box
    makes 300 updates or a larger sample cheap) before the T0 ladder?
+   **Resolved (user, 2026-12-08): keep 100 Lloyd updates for now.** MC11b's bucket-ladder comparison measures
+   whether more updates matter. `default.golden` is committed only once the default's settings are final
+   (§6.4).
 2. **Default B** stays to be chosen by the ladder (§5.2): the presets b500 / default / b2000 / b5000 are ready;
    generating them all on the box takes an estimated 30-60 min. Run them as soon as the box is free?
+   **Resolved (user, 2026-12-08): build the whole ladder (b500, default, b2000, b5000) on the box.** The
+   builds are running on the box. B is still chosen by MC11b's ladder.
 3. **River feature quantization.** OCHS values are u16 fixed point (65535 = 1); a blocked cluster counts as
    0.5. Fine as is?
+   **Resolved (user, 2026-12-08): keep the blocked-cluster value 0.5 for now.** MC11b's bucket-ladder
+   comparison measures it alongside the Lloyd updates.
 
 ## 9. Merge notes
 

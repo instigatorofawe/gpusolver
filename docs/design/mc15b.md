@@ -576,11 +576,18 @@ flop per iteration).
 
 ## 6. Open questions for the user
 
+Answered by the user on 2026-12-08 (with mc15a.md §7), as far as noted below. Not pursued for now:
+chance-sampled CFR and other sampler comparisons for multiway; three-handed preflop stays ES with an
+abstracted postflop until the real use case can be measured.
+
 1. **Accept the recommendation (§5)?** GPU full width for single-flop solving; for the blueprint's HU
    postflop a vector trainer over MC9's buckets on the GPU, below the ES preflop, with "flops sampled, full
    width below" against a sweep over all flops as a measurement for MC11b (not decided here). It folds MC15's
    remaining work (device gather/scatter for buckets, the flop-level draw) into MC11b / MC10 instead of
    keeping MC15 as a separate option.
+   **Resolved as a leaning (user, 2026-12-08): heads-up postflop trained full width over MC9's buckets
+   (MC11b's T0), with flop sampling only if memory forces it;** MC11b measures both before it is final. The
+   GPU PCS kernel (MC15) stays an option, folded into MC11b.
 2. **Large-memory alternative.** Lossless all-flop training is out of reach on any machine considered
    (0.63 TiB for the leanest tree measured, 13 TiB for S3's tree with full ranges), and paging a flop per draw
    costs 6.5-13× the training (§4.3). Is a lossless many-flop trainer (flop library on disk, flops paged per
@@ -593,6 +600,8 @@ flop per iteration).
 4. **Sampling granularity in the blueprint:** one flop per iteration (measured here) or a block of
    iterations per drawn flop (cheaper to page, closer to sequential solving, staler for the preflop)? A
    choice for MC11b's measurement plan.
+   **Follows from question 1 (2026-12-08):** it matters only if memory forces flop sampling; MC11b's
+   measurement plan settles it then.
 
 ## 7. Merge notes
 

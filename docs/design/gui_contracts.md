@@ -395,7 +395,8 @@ tests, as for C1–C9 (gui.md §6).
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
-`Capabilities.runouts` is **true** (since E9), `tree_editing` **true** (since E8) and `node_locking` **true**
+`Capabilities.runouts` is **true** for heads-up postflop solutions (since E9; preflop engines report false,
+mccfr.md §7, mc7.md §8 merge note 10), `tree_editing` **true** (since E8) and `node_locking` **true**
 for solves (since E10; false on opened files, which refuse lock changes). The UI enables
 Analysis ▸ Runouts, View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id
 (gui.md §5.3).
