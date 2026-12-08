@@ -236,7 +236,7 @@
         "river": 1000
       },
       "pruning": {
-        "enabled": true,
+        "enabled": false,
         "start_round": 2000
       }
     }
