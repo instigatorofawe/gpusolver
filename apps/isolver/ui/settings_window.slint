@@ -64,14 +64,18 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <int> deck-index;          // L4: 0 two-colour, 1 four-colour
     in-out property <int> shading-index;       // 0 absolute, 1 relative to the node
     in-out property <int> band-order-index;    // 0 aggressive first, 1 engine order
-    in-out property <int> fill-index;          // 0 range height, 1 full cell
+    in-out property <int> fill-index;          // 0 range height, 1 full cell, 2 opacity, 3 square size, 4 bar width
+    in-out property <bool> normalize-weights;  // U15: scale weights to the heaviest class
     in property <[color]> swatches;
     in property <[string]> swatch-names;
     // Data presentation
     in-out property <int> units-index;         // 0 chips, 1 % pot, 2 bb
-    in-out property <int> node-id-index;       // 0 the reference product's form, 1 canonical
+    in-out property <int> freq-index;          // U15: 0 combo, 1 real (card-removal weighted)
+    in-out property <int> node-id-index;       // 0 r:0 form, 1 canonical
     in-out property <int> refresh-index;       // 0 hover, 1 click
     in-out property <bool> folded-hands;
+    in-out property <bool> line-memory;        // U15 (D15): keep downstream line when re-branching
+    in-out property <bool> auto-refresh-values;  // U15: automatic value passes while solving
     // U7: the Range Explorer's bucket groups (edges as "25, 50, 75"; an invalid list is ignored, the field
     // turns red).
     in-out property <bool> explorer-eq;
@@ -153,7 +157,10 @@ export component SettingsWindow inherits AppWindowBase {
                 }
                 Row {
                     label: "Cell fill";
-                    ComboBox { model: ["Range height", "Full cell"]; current-index <=> fill-index; selected => { root.apply(); } }
+                    ComboBox { model: ["Range height", "Full cell", "Opacity", "Square size by weight", "Bar width by weight"]; current-index <=> fill-index; selected => { root.apply(); } }
+                }
+                Row {
+                    CheckBox { text: "Normalize weights (scale to heaviest hand)"; checked <=> normalize-weights; toggled => { root.apply(); } }
                 }
                 Row {
                     label: "EV, equity and range maps";
@@ -170,9 +177,12 @@ export component SettingsWindow inherits AppWindowBase {
             title: "Data presentation";
             TabPage {
                 Row { label: "Units"; ComboBox { model: ["Chips", "% pot", "Big blinds"]; current-index <=> units-index; selected => { root.apply(); } } }
+                Row { label: "Frequencies"; ComboBox { model: ["Combo-weighted", "Real (card-removal weighted)"]; current-index <=> freq-index; selected => { root.apply(); } } }
                 Row { label: "Combo tiles refresh on"; ComboBox { model: ["Hover", "Click"]; current-index <=> refresh-index; selected => { root.apply(); } } }
                 Row { label: "Node id"; ComboBox { model: ["r:0 form (r:0:c:b18)", "Canonical (X/B18)"]; current-index <=> node-id-index; selected => { root.apply(); } } }
                 Row { CheckBox { text: "Show folded hands"; checked <=> folded-hands; toggled => { root.apply(); } } }
+                Row { CheckBox { text: "Line memory (keep downstream line when re-branching)"; checked <=> line-memory; toggled => { root.apply(); } } }
+                Row { CheckBox { text: "Auto-refresh values while solving"; checked <=> auto-refresh-values; toggled => { root.apply(); } } }
                 Row { CheckBox { text: "Range Explorer: equity buckets"; checked <=> explorer-eq; toggled => { root.apply(); } } }
                 Row { label: "Equity bucket edges (%)"; LineEdit { text <=> explorer-eq-edges; enabled: explorer-eq; edited => { root.apply(); } } }
                 Row { CheckBox { text: "Range Explorer: EV buckets"; checked <=> explorer-ev; toggled => { root.apply(); } } }

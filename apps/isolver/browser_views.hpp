@@ -72,7 +72,9 @@ enum : int {
   kSmallGridSplitter = 202, kSmallExplorerSplitter = 203,
   kSmallDetailToggle = 204, kSmallDoubleToggle = 205,
   kGrid2 = 206,
-  kCount = 207,
+  // U15: Compare swap and Size Grouping segmented buttons (All / Bucket / Simple).
+  kCompareSwap = 207, kSizeGroup0 = 208,
+  kCount = 211,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
@@ -105,6 +107,7 @@ class BrowserViews {
     std::function<void(const gs::app::Settings&)> set_settings;  // U7: the explorer's and graph's boxes
     std::function<gs::app::BrowserSplits()> load_splits;         // U8: persisted splitter fractions
     std::function<void(const gs::app::BrowserSplits&, bool flush)> save_splits;
+    std::function<void(std::vector<int>)> open_node_locking;     // U11: cell.lock opens with pre-selected classes
   };
 
   BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host host);
@@ -140,6 +143,7 @@ class BrowserViews {
   int context_cell() const { return context_cell_; }
   int dock_tab() const { return dock_tab_; }
   std::vector<int> folded() const { return folded_; }
+  const std::vector<int>& locked_classes() const { return locked_classes_; }
 
   // The context menu's commands (also what the gate runs on macOS, where the menu is a native popup).
   void cell_menu(std::string_view id);
@@ -155,6 +159,8 @@ class BrowserViews {
   void filter_edited(const std::string& text);
   // The node as CSV (File ▸ Export ▸ Node as CSV…); "" without a node.
   std::string node_csv() const;
+  // U15: Edit ▸ Copy Node Table (tab-separated per-class summary); "" without a node.
+  std::string node_table_tsv() const;
   const gs::app::RangeExplorer& explorer() const { return explorer_; }
   const gs::app::RangeGraph& graph() const { return graph_; }
   const std::string& hovered_row() const { return hovered_row_; }
@@ -217,12 +223,16 @@ class BrowserViews {
   std::shared_ptr<slint::VectorModel<int>> tile_fits_;
   std::shared_ptr<slint::VectorModel<int>> outlined_;
   std::shared_ptr<slint::VectorModel<int>> outlined2_;  // U8: Show Folded Hands for Grid 2
+  std::shared_ptr<slint::VectorModel<int>> locked_;
+  std::shared_ptr<slint::VectorModel<int>> locked2_;    // U11 + U8: locked hand classes for Grid 2
   std::shared_ptr<slint::VectorModel<GraphSeriesData>> graph_series_;
   std::shared_ptr<slint::VectorModel<GraphLegendData>> graph_legend_;
   std::shared_ptr<slint::VectorModel<GraphTickData>> graph_x_, graph_y_;
   std::shared_ptr<slint::VectorModel<GraphSeatData>> graph_seats_;
   std::shared_ptr<slint::VectorModel<ExplorerRowData>> explorer_rows_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> explorer_seats_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> compare_actions_;
+  std::vector<int> compare_order_;  // ComboBox display index -> engine action index
   std::shared_ptr<slint::VectorModel<int>> suit_on_;  // per suit row x 4 suits (card_suit order): 1 = allowed
   std::shared_ptr<slint::VectorModel<FreqBoxRowData>> combo_box_rows_;  // U10: top-right box #1
   std::shared_ptr<slint::VectorModel<GridBandData>> combo_box_mix_;
@@ -265,6 +275,8 @@ class BrowserViews {
   int context_grid_ = 0;
   gs::app::BrowserSplits splits_;
   double drag_start_ = 0.0;
+  std::vector<int> locked_classes_;
+  std::vector<int> locked_classes2_;
   // Starting ranges per seat for Show Folded Hands, cached per source. A weak reference, not an address: a
   // later Solution may be allocated where a freed one was.
   std::weak_ptr<gs::api::Solution> initial_for_;

@@ -162,6 +162,7 @@ struct LineFeed {
   LineFeed();
   void apply(const std::vector<gs::app::LineBox>& boxes, bool four_color);
   Vec<LineBoxData> boxes;
+  std::string widest_label;  // B7: longest action chip label across the current line
   std::vector<gs::app::LineBox> last_input;
   bool last_four_color = false;
   bool initialized = false;

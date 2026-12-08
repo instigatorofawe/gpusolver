@@ -24,6 +24,7 @@
 #include "app/filter_set.hpp"
 #include "app/format.hpp"
 #include "app/palette.hpp"
+#include "app/size_group.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -93,6 +94,8 @@ struct ExplorerInput {
   ExplorerSettings settings;
   ActionPalette palette;
   BandOrder band_order = BandOrder::kAggressiveFirst;
+  SizeGrouping size_grouping = SizeGrouping::kAll;
+  std::vector<double> bucket_edges = default_bucket_edges();
 };
 RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput& in);
 

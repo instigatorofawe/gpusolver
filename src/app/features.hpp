@@ -73,11 +73,11 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kLibraryWindow, "u5.library", "U5", true},
 
     // U6: Full range editor
-    {Feature::kRangePresets, "u6.range_presets", "U6", false},
-    {Feature::kRangeArithmetic, "u6.range_arithmetic", "U6", false},
-    {Feature::kRangeSuits, "u6.range_suits", "U6", false},
-    {Feature::kRangeHandOrders, "u6.range_hand_orders", "U6", false},
-    {Feature::kRangeSwap, "u6.range_swap", "U6", false},
+    {Feature::kRangePresets, "u6.range_presets", "U6", true},
+    {Feature::kRangeArithmetic, "u6.range_arithmetic", "U6", true},
+    {Feature::kRangeSuits, "u6.range_suits", "U6", true},
+    {Feature::kRangeHandOrders, "u6.range_hand_orders", "U6", true},
+    {Feature::kRangeSwap, "u6.range_swap", "U6", true},
 
     // U8: Double grid and adaptive layout
     {Feature::kDoubleGrid, "u8.double_grid", "U8", true},
@@ -91,16 +91,16 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kLineFreqOverlay, "u10.line_freq_overlay", "U10", true},
 
     // U11: Node locking
-    {Feature::kNodeLocking, "u11.node_locking", "U11", false},
+    {Feature::kNodeLocking, "u11.node_locking", "U11", true},
 
     // U15: Browser extras
-    {Feature::kEqrView, "u15.eqr_view", "U15", false},
-    {Feature::kCompareView, "u15.compare_view", "U15", false},
-    {Feature::kStrategyReact, "u15.strategy_react", "U15", false},
-    {Feature::kRealFrequency, "u15.real_frequency", "U15", false},
-    {Feature::kWeightModes, "u15.weight_modes", "U15", false},
-    {Feature::kGridImageExport, "u15.grid_image_export", "U15", false},
-    {Feature::kCopyNodeTable, "u15.copy_node_table", "U15", false},
+    {Feature::kEqrView, "u15.eqr_view", "U15", true},
+    {Feature::kCompareView, "u15.compare_view", "U15", true},
+    {Feature::kStrategyReact, "u15.strategy_react", "U15", true},
+    {Feature::kRealFrequency, "u15.real_frequency", "U15", true},
+    {Feature::kWeightModes, "u15.weight_modes", "U15", true},
+    {Feature::kGridImageExport, "u15.grid_image_export", "U15", true},
+    {Feature::kCopyNodeTable, "u15.copy_node_table", "U15", true},
 
     // v0.3 and later
     {Feature::kSmallSaves, "v03.small_saves", "v0.3", false},

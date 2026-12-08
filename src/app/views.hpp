@@ -64,6 +64,7 @@ struct ViewColumnInput {
   gs::api::SeatVec seats;  // the node's seats, for "OOP (BB)"; empty: plain "OOP" / "IP"
   bool show_folded_hands = false;
   Platform platform = Platform::kMac;
+  FrequencyMode frequency_mode = FrequencyMode::kCombo;
 };
 ViewColumn view_column(const ViewColumnInput& in);
 
@@ -150,7 +151,8 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
 // "Update the tiles on click only" (refresh_on_click: Settings::data.refresh_on_hover inverted, wired), then
 // Square size by weight, Normalize squares and Bar width by weight ("browser.option:weight:<n>", hidden
 // until Feature::kWeightModes flips on in U15).
-std::vector<ViewOption> view_options(const Settings& settings);
+std::vector<ViewOption> view_options(const Settings& settings, std::optional<CellFill> cell_fill = std::nullopt,
+                                     std::optional<bool> normalize_weights = std::nullopt);
 
 // L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).
 // The game's hand size comes from the caller (hold'em: kHoldemHandCards).
@@ -168,7 +170,8 @@ std::string node_link(const std::string& solution_id, const std::string& file_hi
 
 // "OOP (BB) to act   Strategy+EV   287.3 combos   @ it 412   EV in % pot" (the grid's title, the
 // iteration stamp, and the EV unit in the modes that print EVs).
-std::string grid_heading(const GridModel& g, ViewMode mode, Units units);
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units,
+                         FrequencyMode freq = FrequencyMode::kCombo);
 
 // ---- Cell context menu (gui.md §2.12 "Context menus on cells") ---------------------------------------------
 

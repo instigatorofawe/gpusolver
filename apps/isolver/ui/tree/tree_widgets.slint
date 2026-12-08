@@ -158,9 +158,10 @@ export component FlagBox inherits Rectangle {
 export component ChoiceBox inherits ComboBox {
     in property <string> id;
     in property <int> value;
+    in property <bool> allowed: true;
     changed value => { self.current-index = value; }
     init => { self.current-index = value; }
-    enabled: TreeState.editable;
+    enabled: TreeState.editable && allowed;
     selected(v) => { TreeState.choice-set(id, self.current-index); }
 }
 

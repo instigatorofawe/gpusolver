@@ -14,6 +14,10 @@
 // Everything shown is display-ready (src/app/views.hpp, grid_model.hpp, browser_layout.hpp, pk_*.hpp);
 // nothing here interprets poker data. Seat rows come from the node's seat list; nothing assumes two seats.
 // On the design tokens (ux_tokens.md); zero raw colours, fonts, or layout px literals.
+//
+// Focus: the controls here never keep keyboard focus. After a click they hand it back to the frame
+// (`return-focus`), so 1-9, Backspace, Escape and Space stay the browser's (gui_contracts.md §3.1 rule 3).
+import { ComboBox } from "std-widgets.slint";
 import {
     Surface, Ink, Border, Accent, DataColors, Opacity, Radius, Size, Space, Stroke, Type, Body, Caption, Emphasis,
     Tone, PkTab
@@ -28,7 +32,8 @@ import {
     ViewsGeometry
 } from "views_state.slint";
 import {
-    SectionCaption, DataButton, OptionBox, ToggleChip, VerticalSplitter, HorizontalSplitter, CollapsibleHeader
+    SectionCaption, DataButton, OptionBox, ToggleChip, VerticalSplitter, HorizontalSplitter, CollapsibleHeader,
+    SmallButton
 } from "browser_widgets.slint";
 import { DistributionGraph } from "../components/range_graph.slint";
 import { RangeExplorerPanel, ExplorerCustomizeSheet } from "range_explorer.slint";
@@ -100,6 +105,7 @@ component GridPane inherits VerticalLayout {
                 descriptions: secondary ? ViewsBridge.grid2-descriptions : ViewsBridge.grid-descriptions;
                 selected-cells: secondary ? ViewsBridge.grid2-selected : ViewsBridge.grid-selected;
                 outlined-cells: secondary ? ViewsBridge.grid2-outlined : ViewsBridge.grid-outlined;
+                locked-cells: secondary ? ViewsBridge.grid2-locked : ViewsBridge.grid-locked;
                 focus-cell: secondary ? ViewsBridge.grid2-focus-cell : ViewsBridge.grid-focus-cell;
                 columns: secondary ? ViewsBridge.grid2-columns : ViewsBridge.grid-columns;
                 show-numbers: ViewsBridge.grid-numbers;
@@ -147,33 +153,73 @@ component GridPane inherits VerticalLayout {
     }
 }
 
-// Single grid or side-by-side Double Grid (View ▸ Double Grid ⌥⌘G).
-component GridRegion inherits HorizontalLayout {
+// Single grid or side-by-side Double Grid (View ▸ Double Grid ⌥⌘G), with optional U15 Compare bar.
+component GridRegion inherits VerticalLayout {
     callback return-focus();
     out property <ViewsRect> grid-rect: g1.grid-rect;
     out property <ViewsRect> grid2-rect: ViewsBridge.double-grid ? g2.grid-rect : { x: 0px, y: 0px, width: 0px, height: 0px };
+    out property <ViewsRect> col-rect: {
+        x: self.absolute-position.x,
+        y: self.absolute-position.y,
+        width: self.width,
+        height: self.height,
+    };
     out property <bool> numbers-shown: g1.numbers-shown;
     out property <length> numbers-font: g1.numbers-font;
 
-    spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
-    private property <length> pane-w: ViewsBridge.double-grid ? Math.max(0px, (root.width - Space.xs) / 2) : root.width;
-    g1 := GridPane {
-        width: pane-w;
-        secondary: false;
-        return-focus => { root.return-focus(); }
+    spacing: Space.xs;
+    if ViewsBridge.show-compare: HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: Space.xs;
+        Caption { text: "Compare:"; tone: Tone.primary; vertical-alignment: center; }
+        ComboBox {
+            horizontal-stretch: 1;
+            model: ViewsBridge.compare-actions;
+            current-index <=> ViewsBridge.compare-a-index;
+            selected => {
+                ViewsBridge.compare-changed(ViewsBridge.compare-a-index, ViewsBridge.compare-b-index);
+                root.return-focus();
+            }
+        }
+        Caption { text: "−"; tone: Tone.primary; vertical-alignment: center; }
+        ComboBox {
+            horizontal-stretch: 1;
+            model: ViewsBridge.compare-actions;
+            current-index <=> ViewsBridge.compare-b-index;
+            selected => {
+                ViewsBridge.compare-changed(ViewsBridge.compare-a-index, ViewsBridge.compare-b-index);
+                root.return-focus();
+            }
+        }
+        SmallButton {
+            text: "Swap";
+            tip: "Swap compared actions (EV(A) − EV(B))";
+            slot: 207;  // views_slot::kCompareSwap
+            clicked => { ViewsBridge.compare-swapped(); root.return-focus(); }
+        }
     }
-    Rectangle {
-        visible: ViewsBridge.double-grid;
-        clip: true;
-        width: ViewsBridge.double-grid ? pane-w : 0px;
-        g2 := GridPane {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-            secondary: true;
-            grid-slot: 206;  // views_slot::kGrid2
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
+        private property <length> pane-w: ViewsBridge.double-grid ? Math.max(0px, (root.width - Space.xs) / 2) : root.width;
+        g1 := GridPane {
+            width: pane-w;
+            secondary: false;
             return-focus => { root.return-focus(); }
+        }
+        Rectangle {
+            visible: ViewsBridge.double-grid;
+            clip: true;
+            width: ViewsBridge.double-grid ? pane-w : 0px;
+            g2 := GridPane {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                secondary: true;
+                grid-slot: 206;  // views_slot::kGrid2
+                return-focus => { root.return-focus(); }
+            }
         }
     }
 }
@@ -217,40 +263,61 @@ component OptionsAndSuits inherits VerticalLayout {
     }
 }
 
-// Action boxes + strategy mix bar with right-click Copy Range Taking <Action>.
-component ActionSummaryBox inherits ContextMenuArea {
+// Action boxes + strategy mix bar with U15 size grouping (All / Bucket / Simple) and right-click Copy Range.
+component ActionSummaryBox inherits VerticalLayout {
+    callback return-focus();
     out property <ViewsRect> summary-rect: {
         x: summary.absolute-position.x,
         y: summary.absolute-position.y,
         width: summary.width,
         height: summary.height,
     };
-    Menu {
-        MenuItem {
-            title: ViewsBridge.hovered-box >= 0 && ViewsBridge.hovered-box < ViewsBridge.actions.length
-                ? "Copy Range Taking " + ViewsBridge.actions[ViewsBridge.hovered-box].label
-                : "Copy Range Taking an Action";
-            enabled: ViewsBridge.hovered-box >= 0;
-            activated => { ViewsBridge.command("browser.copy_box_range:" + ViewsBridge.hovered-box); }
-        }
-    }
-    summary := ActionSummary {
+    spacing: Space.xs;
+    // U15: action size grouping (All / Bucket / Simple).
+    HorizontalLayout {
         vertical-stretch: 0;
-        actions: ViewsBridge.actions;
-        mix-bands: ViewsBridge.mix-bands;
-        selected: ViewsBridge.chip-selected;
-        chip-states: ViewsBridge.chip-states;
-        descriptions: ViewsBridge.chip-descriptions;
-        per-row: 3;
-        report: ViewsBridge.probes-on;
-        box-placed(i, x, y, w, h) => {
-            if (ViewsBridge.probes-on && i < 8) {
-                ViewsBridge.probes[90 + i] = { x: x, y: y, width: w, height: h };
+        spacing: Space.xxs;
+        Caption { text: "Sizes:"; tone: Tone.muted; vertical-alignment: center; }
+        for lbl[gi] in ["All", "Bucket", "Simple"]: SmallButton {
+            text: lbl;
+            checked: ViewsBridge.size-grouping == gi;
+            tip: gi == 0 ? "Show every bet and raise size separately"
+               : gi == 1 ? "Group bet and raise sizes by pot-fraction bucket"
+                         : "Group all bets and raises into one aggressive action";
+            slot: 208 + gi;  // views_slot::kSizeGroup0 + gi
+            clicked => { ViewsBridge.size-grouping-changed(gi); root.return-focus(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    ContextMenuArea {
+        vertical-stretch: 0;
+        Menu {
+            MenuItem {
+                title: ViewsBridge.hovered-box >= 0 && ViewsBridge.hovered-box < ViewsBridge.actions.length
+                    ? "Copy Range Taking " + ViewsBridge.actions[ViewsBridge.hovered-box].label
+                    : "Copy Range Taking an Action";
+                enabled: ViewsBridge.hovered-box >= 0;
+                activated => { ViewsBridge.command("browser.copy_box_range:" + ViewsBridge.hovered-box); }
             }
         }
-        changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
-        action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
-        filter-cleared => { ViewsBridge.filter-cleared(); }
+        summary := ActionSummary {
+            vertical-stretch: 0;
+            actions: ViewsBridge.actions;
+            mix-bands: ViewsBridge.mix-bands;
+            selected: ViewsBridge.chip-selected;
+            chip-states: ViewsBridge.chip-states;
+            descriptions: ViewsBridge.chip-descriptions;
+            per-row: 3;
+            report: ViewsBridge.probes-on;
+            box-placed(i, x, y, w, h) => {
+                if (ViewsBridge.probes-on && i < 8) {
+                    ViewsBridge.probes[90 + i] = { x: x, y: y, width: w, height: h };
+                }
+            }
+            changed hovered-chip => { ViewsBridge.hovered-box = self.hovered-chip; }
+            action-clicked(a, add) => { ViewsBridge.action-clicked(a, add); }
+            filter-cleared => { ViewsBridge.filter-cleared(); }
+        }
     }
 }
 
@@ -321,6 +388,7 @@ component LargeBrowser inherits Rectangle {
     private property <ViewsGeometry> geo: {
         grid: grid-reg.grid-rect,
         grid2: grid-reg.grid2-rect,
+        grid-col: grid-reg.col-rect,
         summary: summary-box.summary-rect,
         combo: dock-sec.combo-rect,
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
@@ -472,6 +540,7 @@ component LargeBrowser inherits Rectangle {
             spacing: Space.sm;
             summary-box := ActionSummaryBox {
                 vertical-stretch: 0;
+                return-focus => { root.return-focus(); }
             }
             dock-sec := DockSection {
                 vertical-stretch: 1;
@@ -489,6 +558,7 @@ component SmallGridTab inherits Rectangle {
     private property <ViewsGeometry> geo: {
         grid: grid-reg.grid-rect,
         grid2: grid-reg.grid2-rect,
+        grid-col: grid-reg.col-rect,
         summary: summary-box.summary-rect,
         combo: { x: 0px, y: 0px, width: 0px, height: 0px },
         tiles: { x: tiles.absolute-position.x, y: tiles.absolute-position.y, width: tiles.width, height: tiles.height },
@@ -520,6 +590,7 @@ component SmallGridTab inherits Rectangle {
             spacing: Space.xs;
             summary-box := ActionSummaryBox {
                 vertical-stretch: 0;
+                return-focus => { root.return-focus(); }
             }
             OptionsAndSuits {
                 vertical-stretch: 0;
@@ -571,6 +642,7 @@ component SmallExplorerTab inherits Rectangle {
     private property <ViewsGeometry> geo: {
         grid: { x: 0px, y: 0px, width: 0px, height: 0px },
         grid2: { x: 0px, y: 0px, width: 0px, height: 0px },
+        grid-col: { x: 0px, y: 0px, width: 0px, height: 0px },
         summary: { x: 0px, y: 0px, width: 0px, height: 0px },
         combo: ViewsBridge.show-dock ? dock-sec.combo-rect : { x: 0px, y: 0px, width: 0px, height: 0px },
         tiles: { x: 0px, y: 0px, width: 0px, height: 0px },

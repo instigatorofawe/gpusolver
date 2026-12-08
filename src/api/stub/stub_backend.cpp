@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <map>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -55,6 +57,8 @@ class StubBackend final : public session::SolveBackend {
     if (req.options.engine_json.find("\"_test_fail_oom\":true") != std::string::npos) throw std::bad_alloc();
     backend_ = req.options.engine_json.find("\"backend\":\"cpu\"") != std::string::npos ? "cpu" : "hybrid";
     spot_json_ = req.spot_json.empty() ? default_stub_spot_json() : req.spot_json;
+    locks_json_.clear();
+    overrides_.clear();
     // U5: Job::build_from_file sets "_resume_file" in engine_json; restore the saved iteration from its header.
     const size_t rk = req.options.engine_json.find("\"_resume_file\":\"");
     if (rk != std::string::npos) {
@@ -92,6 +96,7 @@ class StubBackend final : public session::SolveBackend {
     c.resumable = has_full_state_;
     c.save_modes = 1u << uint32_t(SaveMode::kStandard);
     if (has_full_state_) c.save_modes |= 1u << uint32_t(SaveMode::kFull);
+    c.node_locking = !loaded_;
     return c;
   }
   std::string spot_json() const override { return spot_json_; }
@@ -114,12 +119,17 @@ class StubBackend final : public session::SolveBackend {
     const double pct = 25.0 * std::pow(double(iteration_) + 1.0, -0.75);
     const double pot = double(game_->spot().pot);
     const double ev0 = pot * 0.42, ev1 = pot - ev0;
-    return {{"exploitability_pct", pct, iteration_},
-            {"exploitability_chips", pct / 100.0 * pot, iteration_},
-            {"ev_seat0", ev0, iteration_},
-            {"ev_seat1", ev1, iteration_},
-            {"mes_seat0", ev0 + pct / 100.0 * pot, iteration_},
-            {"mes_seat1", ev1 + pct / 100.0 * pot, iteration_}};
+    MetricVec out = {{"exploitability_pct", pct, iteration_},
+                     {"exploitability_chips", pct / 100.0 * pot, iteration_},
+                     {"ev_seat0", ev0, iteration_},
+                     {"ev_seat1", ev1, iteration_},
+                     {"mes_seat0", ev0 + pct / 100.0 * pot, iteration_},
+                     {"mes_seat1", ev1 + pct / 100.0 * pot, iteration_}};
+    if (!locks_json_.empty()) {
+      out.push_back({"gain_pct_seat0", pct * 0.8, iteration_});
+      out.push_back({"gain_pct_seat1", pct * 1.2, iteration_});
+    }
+    return out;
   }
   std::string primary_metric() const override { return "exploitability_pct"; }
 
@@ -241,10 +251,143 @@ class StubBackend final : public session::SolveBackend {
   }
 
   void set_loaded(uint32_t it, bool full) {
+    loaded_ = true;
     iteration_ = it;
     values_iteration_ = it;
     has_full_state_ = full;
   }
+
+  // Minimal additive E10/E10b stub lock support for GUI gate tests (unlocked behavior is untouched).
+  LockResult set_locks(const std::string& json_str, bool apply) override {
+    using nlohmann::json;
+    LockResult r;
+    if (loaded_) {
+      r.status = {Code::kUnsupported, "loaded solution is read-only", ""};
+      return r;
+    }
+    const json doc = json::parse(json_str, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object() || doc.value("schema", std::string()) != "gs.locks/1" ||
+        !doc.contains("locks") || !doc["locks"].is_array()) {
+      r.status = {Code::kInvalidArgument, "invalid gs.locks/1 document", "/schema"};
+      r.errors.push_back({-1, r.status});
+      return r;
+    }
+    const std::string iso_pol = doc.value("isomorphism", std::string("reject"));
+    const auto& arr = doc["locks"];
+    r.locks = int32_t(arr.size());
+    std::map<std::string, std::vector<float>> next_overrides = overrides_;
+    if (apply) next_overrides.clear();
+    json kept_locks = json::array();
+    for (int32_t i = 0; i < r.locks; ++i) {
+      const auto& item = arr[size_t(i)];
+      const std::string path = item.value("path", std::string("-"));
+      const bool all_runouts = item.value("all_runouts", false);
+      const bool lock_flag = item.value("lock", true);
+      std::string probe_path = path;
+      if (all_runouts) {
+        size_t pos = 0;
+        while ((pos = probe_path.find("D*", pos)) != std::string::npos) {
+          probe_path.replace(pos, 2, "D8s");
+          pos += 3;
+        }
+      }
+      Status ws;
+      const auto w = game_->walk(probe_path, ws);
+      if (!w || w->states.back().kind != NodeKind::kDecision) {
+        Status es{w ? Code::kInvalidArgument : Code::kNotFound,
+                  w ? "not a decision node" : "path not found: " + path,
+                  "/locks/" + std::to_string(i) + "/path"};
+        r.errors.push_back({i, es});
+        continue;
+      }
+      const auto acts = game_->actions(w->states.back());
+      const size_t k = acts.size();
+      if (!item.contains("strategy") || !item["strategy"].is_array() || item["strategy"].size() != k) {
+        Status es{Code::kInvalidArgument, "strategy action count mismatch",
+                  "/locks/" + std::to_string(i) + "/strategy"};
+        r.errors.push_back({i, es});
+        continue;
+      }
+      const std::string canon = game_->canonical(*w);
+      const std::string resolved = game_->resolved(*w);
+      if (iso_ && !all_runouts && resolved != canon) {
+        LockConflict cf;
+        cf.lock = i;
+        cf.path = canon;
+        cf.solved_path = resolved;
+        cf.runouts = {resolved};
+        cf.reason = "card is solved together with its isomorphic class";
+        r.conflicts.push_back(std::move(cf));
+        r.rebuild_offer = true;
+        r.bytes = counts_.bytes;
+        r.bytes_without_isomorphism = stub_counts(*game_, false).bytes;
+      }
+      std::vector<float> flat(k * size_t(kNumCombos), 0.0f);
+      for (size_t a = 0; a < k; ++a) {
+        const auto& row = item["strategy"][a];
+        if (!row.is_array() || row.size() != size_t(kNumCombos)) {
+          r.errors.push_back({i, {Code::kInvalidArgument, "bad strategy row", "/locks/" + std::to_string(i) + "/strategy"}});
+          break;
+        }
+        for (size_t c = 0; c < size_t(kNumCombos); ++c) flat[a * size_t(kNumCombos) + c] = float(row[c].get<double>());
+      }
+      const bool has_mask = item.contains("combos") && item["combos"].is_array() && item["combos"].size() == size_t(kNumCombos);
+      int64_t entry_rows = 0;
+      const std::string key = all_runouts ? path : resolved;
+      auto& dst = next_overrides[key];
+      if (dst.size() != k * size_t(kNumCombos)) {
+        dst.assign(k * size_t(kNumCombos), 0.0f);
+        float tmp[16];
+        for (int c = 0; c < kNumCombos; ++c) {
+          game_->strategy(resolved, int(k), iteration_, c, tmp);
+          for (size_t a = 0; a < k; ++a) dst[a * size_t(kNumCombos) + size_t(c)] = tmp[a];
+        }
+      }
+      const auto sv = served(*w);
+      for (int c = 0; c < kNumCombos; ++c) {
+        if (has_mask && item["combos"][size_t(c)].get<int>() == 0) continue;
+        double s = 0;
+        for (size_t a = 0; a < k; ++a) s += double(flat[a * size_t(kNumCombos) + size_t(c)]);
+        if (s <= 0) continue;
+        ++entry_rows;
+        const int sc = sv.permuted ? combo_index(permute_suit(combo_hole(c), sv.perm)) : c;
+        for (size_t a = 0; a < k; ++a) dst[a * size_t(kNumCombos) + size_t(sc)] = float(flat[a * size_t(kNumCombos) + size_t(c)] / s);
+      }
+      ++r.instances;
+      if (lock_flag) {
+        r.rows += entry_rows;
+        kept_locks.push_back(item);
+      } else {
+        r.unlocked_rows += entry_rows;
+      }
+    }
+    if (!r.errors.empty()) {
+      r.status = r.errors.front().status;
+      r.conflicts.clear();
+      r.rebuild_offer = false;
+      r.bytes = r.bytes_without_isomorphism = 0;
+      r.instances = r.rows = r.unlocked_rows = 0;
+      return r;
+    }
+    if (!r.conflicts.empty() && iso_pol != "apply_to_class") {
+      r.status = {Code::kInvalidArgument, "lock conflicts with suit isomorphism",
+                  "/locks/" + std::to_string(r.conflicts.front().lock) + "/path"};
+      return r;
+    }
+    if (apply) {
+      overrides_ = std::move(next_overrides);
+      if (kept_locks.empty()) {
+        locks_json_.clear();
+      } else {
+        json out = {{"schema", "gs.locks/1"}, {"isomorphism", iso_pol}, {"locks", kept_locks}};
+        locks_json_ = out.dump();
+      }
+      r.applied = true;
+    }
+    return r;
+  }
+
+  std::string locks_json() const override { return locks_json_; }
 
  private:
   // Suit isomorphism as in the engine (nav/navigator.hpp): a node reached through an isomorphic card is its
@@ -297,6 +440,24 @@ class StubBackend final : public session::SolveBackend {
     permute_rows(v.draw_flags, sv.perm);
   }
 
+  void node_strategy(const std::string& path, int A, int c, float* out) const {
+    auto it = overrides_.find(path);
+    if (it == overrides_.end() && path.find("/D") != std::string::npos) {
+      std::string tmpl = path;
+      for (size_t pos = 0; (pos = tmpl.find("/D", pos)) != std::string::npos; pos += 3) {
+        const size_t slash = tmpl.find('/', pos + 2);
+        const size_t len = (slash == std::string::npos ? tmpl.size() : slash) - (pos + 2);
+        tmpl.replace(pos + 2, len, "*");
+      }
+      it = overrides_.find(tmpl);
+    }
+    if (it != overrides_.end() && it->second.size() == size_t(A) * size_t(kNumCombos)) {
+      for (int a = 0; a < A; ++a) out[a] = it->second[size_t(a) * size_t(kNumCombos) + size_t(c)];
+      return;
+    }
+    game_->strategy(path, A, iteration_, c, out);
+  }
+
   // Reach of `seat` per combo at state index `upto` of the walk.
   void reach(const StubGame::Walk& w, size_t upto, int seat, float* out) const {
     const auto& weights = game_->spot().weights[seat];
@@ -315,7 +476,7 @@ class StubBackend final : public session::SolveBackend {
         while (ai < int(acts.size()) && acts[ai].token != st.token) ++ai;
         for (int c = 0; c < kNumCombos; ++c) {
           if (out[c] == 0.f) continue;
-          game_->strategy(prefix, int(acts.size()), iteration_, c, strat);
+          node_strategy(prefix, int(acts.size()), c, strat);
           out[c] *= strat[ai];
         }
       }
@@ -350,7 +511,7 @@ class StubBackend final : public session::SolveBackend {
       float strat[16];
       for (int c = 0; c < kNumCombos; ++c) {
         if (r[c] == 0.f) continue;
-        game_->strategy(h.path, int(acts.size()), iteration_, c, strat);
+        node_strategy(h.path, int(acts.size()), c, strat);
         for (size_t a = 0; a < acts.size(); ++a) f[a] += double(r[c]) * strat[a];
         tot += r[c];
       }
@@ -391,7 +552,7 @@ class StubBackend final : public session::SolveBackend {
       float tmp[16];
       for (int c = 0; c < kNumCombos; ++c) {
         if (!v.present[s.actor * kNumCombos + c]) continue;
-        game_->strategy(v.header.path, A, iteration_, c, tmp);
+        node_strategy(v.header.path, A, c, tmp);
         for (int a = 0; a < A; ++a) strat[size_t(a) * kNumCombos + c] = tmp[a];
       }
       if (q.fields & kStrategy) v.strategy = strat;
@@ -489,9 +650,10 @@ class StubBackend final : public session::SolveBackend {
   StubBackendOptions opts_;
   std::unique_ptr<StubGame> game_;
   StubCounts counts_;
-  bool iso_ = true;
+  bool iso_ = true, loaded_ = false;
   bool has_full_state_ = true;
-  std::string backend_ = "hybrid", spot_json_;
+  std::string backend_ = "hybrid", spot_json_, locks_json_;
+  std::map<std::string, std::vector<float>> overrides_;
   int32_t threads_ = 12;
   uint32_t iteration_ = 0, values_iteration_ = 0;
 };

@@ -19,6 +19,8 @@
 
 namespace gs::app {
 
+struct LockDoc;
+
 // "Bet 18" / "Bet 33%" / "Bet 9.0 bb" per View ▸ Units; check / call / fold keep the engine label.
 std::string action_label(const gs::api::Action& a, const NumberFormat& f);
 // A bet, raise or all-in's size as a share of the pot (Action::pot_fraction), one decimal with a whole number
@@ -60,6 +62,9 @@ struct LineBox {
   double line_freq = -1.0;      // U10 (E9 kLineFreq): cumulative probability from root in [0, 1], -1 = absent
   std::string line_freq_text;   // formatted line_freq ("34.2%"), "" when not computed
   bool isomorphic() const { return !solved_as.empty(); }  // "~" in the line view (gui.md §2.5)
+  // U11: locked-node marks on the line chips (ui_layout_plan.md §3.6).
+  bool locked = false;          // a persistent lock applies directly to this node
+  bool subtree_locked = false;  // a persistent lock applies to a descendant below this node
 };
 
 struct LineOptions {
@@ -68,6 +73,7 @@ struct LineOptions {
   BandOrder band_order = BandOrder::kAggressiveFirst;
   gs::api::SeatVec seats;     // the node's seats (NodeView::seats)
   std::string resolved_path;  // the current node's solved instance (NodeView::resolved_path)
+  const LockDoc* locks = nullptr;  // U11: active locks for line-chip padlock marks
 };
 
 // One box per header of `line` (root .. current node).

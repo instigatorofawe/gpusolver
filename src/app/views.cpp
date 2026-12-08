@@ -103,8 +103,10 @@ ViewColumn view_column(const ViewColumnInput& in) {
   }
 
   if (feature_available(Feature::kRealFrequency)) {
-    c.freqs.push_back(gated_option("view.freq.combo", "combo", "Combo-weighted frequencies", {}, p, true));
-    c.freqs.push_back(gated_option("view.freq.real", "real", "Card-removal-weighted (real) frequencies", {}, p));
+    c.freqs.push_back(gated_option("view.freq.combo", "combo", "Combo-weighted frequencies", {}, p,
+                                   in.frequency_mode == FrequencyMode::kCombo));
+    c.freqs.push_back(gated_option("view.freq.real", "real", "Card-removal-weighted (real) frequencies", {}, p,
+                                   in.frequency_mode == FrequencyMode::kReal));
   }
 
   c.folded = option("view.folded_hands", "Folded hands",
@@ -139,12 +141,17 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
   top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
   top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
       "Strategy of the player to act, with each hand's EV");
-  if (feature_available(Feature::kStrategyReact))
-    d.strategy.push_back(gated_option(std::string(kDataPrefix) + "strategy_react", "S+R",
-                                      "Strategy+React: the strategy next to the opponent's response", {}, p));
-  if (feature_available(Feature::kCompareView))
-    d.strategy.push_back(gated_option(std::string(kDataPrefix) + "compare", "Compare",
-                                      "Compare the EV of two actions", {}, p));
+  if (feature_available(Feature::kStrategyReact)) {
+    const std::string id = std::string(kDataPrefix) + "strategy_react";
+    d.strategy.push_back(gated_option(id, "S+R",
+                                      "Strategy+React: hero's strategy split by the opponent's response", {}, p,
+                                      data_button_on(v, id, actor, seats.size())));
+  }
+  if (feature_available(Feature::kCompareView)) {
+    const std::string id = std::string(kDataPrefix) + "compare";
+    d.strategy.push_back(gated_option(id, "Compare", "Compare the EV of two actions", kAltPrimary("Digit7"), p,
+                                      data_button_on(v, id, actor, seats.size())));
+  }
 
   for (size_t s = 0; s < seats.size(); ++s) {
     DataRow r;
@@ -175,6 +182,16 @@ std::optional<ViewState> data_button_view(const ViewState& view, std::string_vie
     v.grid = {};
     return v;
   }
+  if (id == "strategy_react" && feature_available(Feature::kStrategyReact)) {
+    v.mode = ViewMode::kStrategyReact;
+    v.grid = {};
+    return v;
+  }
+  if (id == "compare" && feature_available(Feature::kCompareView)) {
+    v.mode = ViewMode::kCompareEv;
+    v.grid = {};
+    return v;
+  }
   const size_t colon = id.find(':');
   if (colon == std::string_view::npos) return std::nullopt;
   const std::string_view key = id.substr(0, colon), num = id.substr(colon + 1);
@@ -198,7 +215,8 @@ bool data_button_on(const ViewState& view, std::string_view id, int actor, size_
   return to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
-std::vector<ViewOption> view_options(const Settings& st) {
+std::vector<ViewOption> view_options(const Settings& st, std::optional<CellFill> cell_fill,
+                                     std::optional<bool> normalize_weights) {
   std::vector<ViewOption> opts(1);
   opts[0].id = "browser.option:refresh_on_click";
   opts[0].title = "Update the tiles on click only";
@@ -211,11 +229,15 @@ std::vector<ViewOption> view_options(const Settings& st) {
         {"Square size by weight", "Draw each hand's square in proportion to its weight"},
         {"Normalize squares", "Scale the squares to the largest weight"},
         {"Bar width by weight", "Draw each hand's bar in proportion to its weight"}};
+    const CellFill fill = cell_fill.value_or(st.appearance.cell_fill);
+    const bool norm = normalize_weights.value_or(st.appearance.normalize_weights);
+    const bool checked[3] = {fill == CellFill::kSquareSize, norm, fill == CellFill::kBarWidth};
     for (size_t i = 0; i < std::size(kWeights); ++i) {
       ViewOption o;
       o.id = "browser.option:weight:" + std::to_string(i);
       o.title = kWeights[i][0];
       o.tip = kWeights[i][1];
+      o.checked = checked[i];
       opts.push_back(std::move(o));
     }
   }
@@ -369,11 +391,12 @@ std::string node_link(const std::string& solution_id, const std::string& file_hi
 
 // ---- Grid heading ---------------------------------------------------------------------------------------------
 
-std::string grid_heading(const GridModel& g, ViewMode mode, Units units) {
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units, FrequencyMode freq) {
   if (g.cells.empty()) return "";
   std::string t = g.title + "   @ it " + NumberFormat::thousands(int64_t(g.iteration));
-  if (mode == ViewMode::kStrategyEv || mode == ViewMode::kEv)
+  if (mode == ViewMode::kStrategyEv || mode == ViewMode::kEv || mode == ViewMode::kCompareEv)
     t += units == Units::kChips ? "   EV in chips" : units == Units::kPotPercent ? "   EV in % pot" : "   EV in bb";
+  if (freq == FrequencyMode::kReal && !shows_heat_map(mode)) t += "   real freq";
   return t;
 }
 
@@ -399,9 +422,14 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.copy_range", "Copy Range of " + what + " (range text)", any_in_range && node, 0});
   if (!filter.empty() && grid.actor_shown) {
     std::string acts;
-    for (const auto& chip : grid.actions)
-      if (std::find(filter.begin(), filter.end(), chip.action) != filter.end())
-        acts += (acts.empty() ? "" : " or ") + chip.label;
+    for (const auto& chip : grid.actions) {
+      bool match = std::find(filter.begin(), filter.end(), chip.action) != filter.end();
+      if (!match) {
+        for (const int a : chip.group_actions)
+          if (std::find(filter.begin(), filter.end(), a) != filter.end()) match = true;
+      }
+      if (match) acts += (acts.empty() ? "" : " or ") + chip.label;
+    }
     m.push_back({"cell.copy_action_range", "Copy Range of " + what + " Taking " + acts, any_in_range && node, 0});
   }
   m.push_back({"cell.copy_combos", "Copy Combos of " + what + " (table)", valid && node, 0});

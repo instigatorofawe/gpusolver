@@ -85,6 +85,7 @@ export struct ViewsRect { x: length, y: length, width: length, height: length }
 export struct ViewsGeometry {
     grid: ViewsRect,
     grid2: ViewsRect,     // U8: second grid when View ▸ Double Grid is active
+    grid-col: ViewsRect,  // U15: heading + StrategyGrid + HeatLegend (Grid Image export crop)
     summary: ViewsRect,   // the action boxes
     combo: ViewsRect,     // the Combos tab's table
     tiles: ViewsRect,     // the combo tiles' panel (each tile: ViewsProbe slots kTile0 + i)
@@ -127,6 +128,7 @@ export global ViewsBridge {
     in property <[string]> grid-descriptions;
     in property <[int]> grid-selected;
     in property <[int]> grid-outlined;          // Show Folded Hands
+    in property <[int]> grid-locked;            // U11: locked hand classes at this node
     in-out property <int> grid-focus-cell: -1;
     in property <int> pinned-cell: -1;
     in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
@@ -147,6 +149,7 @@ export global ViewsBridge {
     in property <[string]> grid2-descriptions;
     in property <[int]> grid2-selected;
     in property <[int]> grid2-outlined;
+    in property <[int]> grid2-locked;           // U11 + U8: locked hand classes for seat 1 in Double Grid
     in-out property <int> grid2-focus-cell: -1;
     in property <int> grid2-pinned-cell: -1;
     in property <int> grid2-columns: 0;
@@ -165,6 +168,12 @@ export global ViewsBridge {
     in property <float> large-mid-vsplit: 0.45;
     in property <float> small-grid-split: 0.56;
     in property <float> small-explorer-split: 0.45;
+    // ---- U15: Compare action A/B selector (shown in Compare EV mode) and Size Grouping (All / Bucket / Simple).
+    in property <bool> show-compare;
+    in property <[string]> compare-actions;
+    in-out property <int> compare-a-index: 0;
+    in-out property <int> compare-b-index: 1;
+    in property <int> size-grouping: 0;  // 0 All, 1 Bucket, 2 Simple
     // Cell context menu, three groups (separators between them).
     in property <[MenuEntry]> menu-copy;
     in property <[MenuEntry]> menu-select;
@@ -190,6 +199,8 @@ export global ViewsBridge {
     in property <string> node-strategy-note;
     in property <string> node-values-note;
     in property <int> node-values-state;        // gs::app::ValuesState: 0 none, 1 unsolved, 2 current, 3 stale, 4 estimated
+    in property <bool> node-locked;             // U11: this node has locks
+    in property <string> node-lock-note;        // U11: "Locked (all hands)" or "Locked: 18 / 220 combos"
     in property <bool> refresh-enabled;
     in property <string> refresh-tip;
     in property <string> node-description;
@@ -308,6 +319,10 @@ export global ViewsBridge {
     callback splitter-dragged(string, length /* delta */, length /* total */);
     callback splitter-drag-end(string);
     callback splitter-reset(string);
+    // U15
+    callback compare-changed(int /* a */, int /* b */);
+    callback compare-swapped();
+    callback size-grouping-changed(int /* 0 All, 1 Bucket, 2 Simple */);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

@@ -16,6 +16,9 @@
 #include "app/pk_line.hpp"
 #include "app/views.hpp"
 #include "browser_nav.hpp"     // S2 U4a
+#include "compare_nodes_controller.hpp"  // U11
+#include "node_lock_controller.hpp"  // U11
+#include "png.hpp"             // U15: Grid Image export
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
@@ -53,10 +56,6 @@ std::string tip(std::string_view id, const std::string& text) {
   if (const auto c = find_shell_command(id); c && !c->shortcut.empty())
     return text + "  (" + gs::app::shortcut_text(c->shortcut, gs::app::current_platform()) + ")";
   return text;
-}
-
-bool is_value_mode(ViewMode m) {
-  return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
 }
 
 SparkData spark_data(const gs::app::SparklinePath& p) {
@@ -100,6 +99,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
                             gs::app::save_browser_splits(app_.model().ui_state(), s);
                             if (flush) app_.save_ui_state();
                           },
+                          [this](std::vector<int> preselect) { open_node_locking(std::move(preselect)); },
                       }) {
   autostart_ = app_.options().autostart && !ws.browse_mode();
   log_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
@@ -130,6 +130,34 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       },
       [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); });
   runouts_ = std::make_unique<RunoutsController>(app_, *this, ws);  // U10
+  node_lock_ = std::make_unique<NodeLockController>(app_, ws, NodeLockController::Host{
+      [this](const std::string& m) { set_status(m); },
+      [this](const std::string& e) { emit(e); },
+      [this] {
+        if (!ws_ || closing_) return;
+        applied_ = nullptr;
+        apply_browser_now();
+        refresh_menus();
+        refresh_job_view();
+        sync_status();
+      },
+      [this](const std::string& pending_json) {
+        if (!ws_ || closing_) return;
+        handle(ws_->rebuild_without_isomorphism(pending_json));
+        refresh_job_view();
+        if (tree_) tree_->refresh();
+        update_title();
+      },
+      [this](const gs::api::NodeView& before, const gs::api::NodeView& after) {
+        if (!ws_ || closing_ || !compare_nodes_) return;
+        emit("compare-preview:" + before.header.path);
+        compare_nodes_->open_pair(before, after, "Original", "Adjusted", false);
+      },
+  });
+  compare_nodes_ = std::make_unique<CompareNodesController>(app_, ws, CompareNodesController::Host{
+      [this](const std::string& m) { set_status(m); },
+      [this](const std::string& e) { emit(e); },
+  });
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -257,7 +285,7 @@ void Document::bind_window() {
   w.on_line_box_clicked([this](int box) {
     emit("line-box:" + std::to_string(box));
     if (!ws_) return;
-    const auto boxes = ws_->browser().line_boxes();
+    const auto boxes = ws_->browser().line_boxes(&ws_->locks_doc());
     if (box >= 0 && size_t(box) < boxes.size() && !boxes[size_t(box)].current)
       ws_->browser().go_to(boxes[size_t(box)].path);
   });
@@ -367,6 +395,12 @@ void Document::apply_settings() {
   if (tree_) tree_->apply_settings();
   if (tree_editor_) tree_editor_->apply_settings();
   if (runouts_) runouts_->apply_settings();
+  apply_theme();
+}
+
+void Document::apply_theme() {
+  if (node_lock_) node_lock_->apply_settings();
+  if (compare_nodes_) compare_nodes_->apply_settings();
 }
 
 void Document::sync_window_layout(float width, float height, bool force) {
@@ -466,8 +500,17 @@ MenuState Document::menu_state(std::string_view id) const {
     m.checked = (id == "view.layout.auto" && mode == gs::app::BrowserLayoutMode::kAuto) ||
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
+  } else if (id == "analysis.node_locking") {
+    const auto* snap = w.browser().snapshot();
+    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision;
+  } else if (id == "analysis.compare_nodes") {
+    m.enabled = w.has_compare();
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
+  } else if (id == "file.export.image") {
+    m.enabled = src && w.browser().snapshot() != nullptr && w.tab() == Tab::kBrowser;
+  } else if (id == "edit.copy_node_table") {
+    m.enabled = !text_focused_ && src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
     m.enabled = !text_focused_ && views_.has_hand_filter();
   }
@@ -566,6 +609,13 @@ bool Document::shell_command(std::string_view id) {
     app_.set_settings(s);
     sync_window_layout();
     refresh_menus();
+  } else if (id == "view.cell.range_height" || id == "view.cell.full" || id == "view.cell.opacity") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = id == "view.cell.range_height" ? gs::app::CellFill::kRangeHeight
+                             : id == "view.cell.opacity"    ? gs::app::CellFill::kOpacity
+                                                            : gs::app::CellFill::kFull;
+    s.appearance.fill_by_weight = s.appearance.cell_fill != gs::app::CellFill::kFull;
+    app_.set_settings(s);
   } else if (id == "view.fullscreen") {
     fullscreen_ = !fullscreen_;
     window_->window().set_fullscreen(fullscreen_);
@@ -598,10 +648,22 @@ bool Document::shell_command(std::string_view id) {
     w.browser().set_view(v);
     apply_view();
     if (runouts_) runouts_->sync_from_browser(false);
+  } else if (id == "analysis.node_locking") {
+    open_node_locking();
+  } else if (id == "analysis.compare_nodes") {
+    open_compare_nodes();
   } else if (id == "edit.clear_filter") {
     views_.command("filter.clear");
   } else if (id == "file.export.csv") {
     export_node_csv();
+  } else if (id == "file.export.image") {
+    export_grid_image();
+  } else if (id == "edit.copy_node_table") {
+    const std::string tsv = views_.node_table_tsv();
+    if (tsv.empty())
+      set_status("Copy Node Table: no node is shown");
+    else
+      copy_text(tsv, "node table");
   } else if (views_.command(id)) {
     // U7: the explorer's, graph's and suit rows' own ids (explorer.*, graph.*, filter.*, browser.copy_box_range:*)
   } else if ((id == "nav.clear" || id == "browser.escape") && nav_ && nav_->escape()) {
@@ -634,6 +696,24 @@ bool Document::shell_command(std::string_view id) {
     // L2 options: "Update the tiles on click only" is the refresh-on-hover setting, inverted.
     auto s = app_.settings();
     s.data.refresh_on_hover = !s.data.refresh_on_hover;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:0") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = s.appearance.cell_fill == gs::app::CellFill::kSquareSize
+                                 ? gs::app::CellFill::kRangeHeight
+                                 : gs::app::CellFill::kSquareSize;
+    s.appearance.fill_by_weight = true;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:1") {
+    auto s = app_.settings();
+    s.appearance.normalize_weights = !s.appearance.normalize_weights;
+    app_.set_settings(s);
+  } else if (id == "browser.option:weight:2") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = s.appearance.cell_fill == gs::app::CellFill::kBarWidth
+                                 ? gs::app::CellFill::kRangeHeight
+                                 : gs::app::CellFill::kBarWidth;
+    s.appearance.fill_by_weight = true;
     app_.set_settings(s);
   } else if (id.starts_with("browser.option:")) {
     // Hidden options are inert until their feature switch flips on.
@@ -738,6 +818,63 @@ void Document::export_node_csv() {
     out.close();
     emit("csv-to:" + file.string());
     set_status(out ? "Exported the node to " + file.filename().string() : "Could not write " + file.string());
+  });
+}
+
+// U15: File ▸ Export ▸ Grid Image…: snapshot the window before opening the Save dialog, crop to the grid column
+// (heading + StrategyGrid + HeatLegend), and write an RGBA8 PNG.
+void Document::export_grid_image() {
+  if (!ws_ || !ws_->browser().snapshot()) {
+    set_status("Grid Image: no node is shown");
+    return;
+  }
+  const auto buf = window_->window().take_snapshot();
+  if (!buf || buf->width() == 0 || buf->height() == 0) {
+    set_status("Grid Image: could not capture window snapshot");
+    return;
+  }
+  const int fw = int(buf->width()), fh = int(buf->height());
+  const float scale = std::max(1.0f, window_->window().scale_factor());
+  const auto rect = window_->global<ViewsBridge>().get_geometry().grid_col;
+  int x0 = 0, y0 = 0, x1 = fw, y1 = fh;
+  if (rect.width > 1.0f && rect.height > 1.0f) {
+    x0 = std::clamp(int(std::floor(rect.x * scale)), 0, fw - 1);
+    y0 = std::clamp(int(std::floor(rect.y * scale)), 0, fh - 1);
+    x1 = std::clamp(int(std::ceil((rect.x + rect.width) * scale)), x0 + 1, fw);
+    y1 = std::clamp(int(std::ceil((rect.y + rect.height) * scale)), y0 + 1, fh);
+  }
+  const uint32_t cw = uint32_t(x1 - x0), ch = uint32_t(y1 - y0);
+  auto rgba = std::make_shared<std::vector<uint8_t>>(size_t(cw) * size_t(ch) * 4);
+  const auto* src = reinterpret_cast<const uint8_t*>(buf->begin());
+  for (uint32_t row = 0; row < ch; ++row) {
+    const size_t src_off = (size_t(y0 + int(row)) * size_t(fw) + size_t(x0)) * 4;
+    const size_t dst_off = size_t(row) * size_t(cw) * 4;
+    std::copy_n(src + src_off, size_t(cw) * 4, rgba->data() + dst_off);
+  }
+
+  DialogRequest r;
+  r.kind = DialogKind::kSave;
+  r.title = "Export Grid Image";
+  r.directory = app_.library_folder(gs::app::LibraryFolder::kSolutions);
+  std::string name = ws_->browser().node_id(gs::app::NodeIdForm::kCanonical);
+  for (char& c : name)
+    if (c == '/' || c == ':' || c == '\\') c = '_';
+  r.file_name = (name.empty() || name == "-" ? std::string("root") : name) + "_grid.png";
+  r.filters = {{"PNG Image", {"png"}}};
+  r.parent = &window_->window();
+  std::weak_ptr<bool> alive = alive_;
+  app_.dialogs().run(r, [this, alive, rgba, cw, ch, filters = r.filters](std::optional<fs::path> p) {
+    if (alive.expired() || !ws_ || closing_) return;
+    if (!p) {
+      emit("grid-image-cancelled");
+      return;
+    }
+    const fs::path file = with_default_extension(*p, filters);
+    std::string err;
+    const bool ok = write_png_rgba(file.string(), rgba->data(), cw, ch, &err);
+    emit("grid-image-to:" + file.string());
+    set_status(ok ? "Exported grid image to " + file.filename().string()
+                  : "Could not write " + file.string() + (err.empty() ? "" : ": " + err));
   });
 }
 
@@ -896,6 +1033,8 @@ void Document::close_confirmed() {
   if (tree_) tree_->detach();
   if (tree_editor_) tree_editor_->detach();
   if (runouts_) runouts_->detach();
+  if (node_lock_) node_lock_->detach();
+  if (compare_nodes_) compare_nodes_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -951,6 +1090,7 @@ void Document::tick() {
     for (size_t i = log.size() - n; i < log.size(); ++i) pending_logs_.push_back(log[i]);
   }
   if (t.job.rebuilt) {
+    if (node_lock_ && node_lock_->is_open()) node_lock_->close();
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
     window_->set_has_source(true);
     views_.apply_state();
@@ -963,6 +1103,7 @@ void Document::tick() {
     refresh_parked_view();
   }
   if (t.loader_changed) {
+    if (node_lock_ && node_lock_->is_open()) node_lock_->close();
     if (files_) files_->apply_browse();  // S2 U4a
     const auto phase = ws_->loader().phase();
     window_->set_has_source(ws_->browser().source() != nullptr);
@@ -981,10 +1122,17 @@ void Document::tick() {
     // M3: overwriting an opened Full .isol as Standard drops resumability; refresh BrowseBanner immediately.
     files_->apply_browse();
   }
+  if (t.locks_changed) {
+    applied_ = nullptr;
+    apply_browser_now();
+    refresh_menus();
+  }
   if (t.next) {
     handle(*t.next);
   } else if (t.prompt && !asking_) {
     show_prompt(*t.prompt);
+  } else if (ws_->reapply_offer() && !asking_) {
+    show_reapply_offer();
   }
   if (!ws_ || closing_) return;
   const bool job_menus_changed = t.job.state_changed || t.job.saved || t.job.save_failed || t.loader_changed ||
@@ -1006,7 +1154,8 @@ void Document::tick() {
     apply_spot_summary();
     update_title();
   }
-  if (autostart_ && !went_ && state == JobState::kReady) command("solver.go");
+  if (autostart_ && !went_ && !asking_ && !ws_->reapply_offer() && state == JobState::kReady)
+    command("solver.go");
   if (!ws_ || closing_) return;
   if (state == JobState::kRunning && !running_seen_) {
     running_seen_ = true;
@@ -1094,7 +1243,7 @@ void Document::apply_view() {
   const bool tab_changed = v.tab != shown_view_.tab;
   const bool view_changed = !(v == shown_view_);
   shown_view_ = v;
-  const bool heat = is_value_mode(v.mode);
+  const bool heat = gs::app::shows_heat_map(v.mode);
   if (heat != shown_heat_) {  // a value view's heat map needs the snapshot re-applied
     shown_heat_ = heat;
     applied_ = nullptr;
@@ -1157,6 +1306,7 @@ void Document::refresh_job_view(bool update_menus) {
                                        pr.phase, job.saving()})));
   w.set_connection_text(ss(connection()));
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
+  if (node_lock_) node_lock_->sync_solving(solving());
 
   // The exploitability trace (gs::app::sparkline_path; log scale, the target as a line).
   // Recompute only when the trace, target, or aspect actually changed.
@@ -1216,6 +1366,7 @@ void Document::refresh_job_view(bool update_menus) {
     rows.emplace_back(
         "Exploitability",
         s.exploitability + (s.exploitability_chips.empty() ? "" : "  (" + s.exploitability_chips + ")"));
+  if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
   rows.emplace_back(
       "Target",
       fmt(target, 2) + "% pot" +
@@ -1327,7 +1478,9 @@ void Document::apply_browser_now() {
   ++grid_updates_;
   const auto& h = s->node().header;
   const auto form = app_.settings().data.node_id;
-  line_.apply(b.line_boxes(), app_.settings().appearance.four_colour_deck);
+  line_.apply(b.line_boxes(&ws_->locks_doc()), app_.settings().appearance.four_colour_deck);
+  window_->global<BrowserNav>().set_line_widest_label(ss(line_.widest_label));
+  ws_->capture_compare_after_if_matching(s->node());
   const std::string id = b.node_id(form);
   if (h.path != shown_path_) {  // only on navigation, so a 10 Hz refresh never overwrites typing
     shown_path_ = h.path;
@@ -1426,6 +1579,78 @@ void Document::refresh_parked_view() {
   views_.apply_state();
   refresh_job_view();
   sync_status();
+}
+
+void Document::open_node_locking(std::vector<int> preselect) {
+  if (!ws_ || closing_ || !node_lock_) return;
+  std::vector<uint8_t> filter_mask;
+  const auto* snap = ws_->browser().snapshot();
+  if (snap && ws_->browser().hand_filter() && ws_->browser().hand_filter()->active()) {
+    filter_mask = ws_->browser().hand_filter()->mask(snap->node(), snap->node().header.actor);
+  }
+  node_lock_->open(preselect, filter_mask);
+}
+
+void Document::open_compare_nodes() {
+  if (!ws_ || closing_ || !compare_nodes_) return;
+  compare_nodes_->open_workspace_compare();
+}
+
+void Document::show_reapply_offer() {
+  if (!ws_ || closing_ || !ws_->reapply_offer()) return;
+  const auto& offer = *ws_->reapply_offer();
+  ConfirmSpec spec;
+  spec.message = "Re-apply node locks?";
+  std::string detail = "The tree was rebuilt, which cleared the previous locks.";
+  if (offer.valid_locks > 0) {
+    detail += " " + std::to_string(offer.valid_locks) + " lock" +
+              (offer.valid_locks == 1 ? " still matches" : "s still match") + " the rebuilt tree.";
+  }
+  if (!offer.vanished_paths.empty()) {
+    detail += "\n\nSkipped (not compatible with rebuilt tree): ";
+    for (size_t i = 0; i < offer.vanished_paths.size(); ++i) {
+      if (i > 0) detail += ", ";
+      detail += offer.vanished_paths[i];
+    }
+  }
+  if (!offer.conflict_paths.empty()) {
+    detail += "\n\nSuit-isomorphism conflicts (will apply to whole class): ";
+    for (size_t i = 0; i < offer.conflict_paths.size(); ++i) {
+      if (i > 0) detail += ", ";
+      detail += offer.conflict_paths[i];
+    }
+  }
+  spec.detail = detail;
+  const bool can_reapply = offer.valid_locks > 0;
+  if (can_reapply) {
+    spec.accept = "Re-apply Locks";
+    spec.destructive = "Discard Locks";
+    spec.cancel = "";
+  } else {
+    spec.accept = "OK";
+    spec.destructive = "";
+    spec.cancel = "";
+  }
+  asking_ = true;
+  window_->show();
+  std::weak_ptr<bool> alive = alive_;
+  app_.confirm(spec, [this, alive, can_reapply](DialogChoice c) {
+    if (alive.expired()) return;
+    asking_ = false;
+    if (!ws_ || closing_) return;
+    if (can_reapply && c == DialogChoice::kAccept) {
+      emit("reapply-locks:accept");
+      const auto r = ws_->accept_reapply_locks();
+      if (!r.status.ok()) set_status("Re-apply locks: " + r.status.message);
+    } else {
+      emit("reapply-locks:discard");
+      ws_->discard_reapply_locks();
+    }
+    applied_ = nullptr;
+    apply_browser_now();
+    refresh_menus();
+    sync_status();
+  });
 }
 
 // ---- Measurement (--measure; the S0 frame probe) --------------------------------------------------------

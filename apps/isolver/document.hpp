@@ -37,6 +37,8 @@ class TreeEditorController;     // U9: tree_editor_controller.hpp
 class RunoutsController;        // U10: runouts_controller.hpp
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
+class NodeLockController;       // U11: node_lock_controller.hpp
+class CompareNodesController;   // U11: compare_nodes_controller.hpp
 
 class Document {
  public:
@@ -89,6 +91,7 @@ class Document {
 
   // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
   void apply_settings();
+  void apply_theme();  // U11: propagate ThemeState / DataColors to auxiliary windows (Node Locking, Compare Nodes)
   // Linux Settings ▸ Theme's radio items from the setting (also after a click that changed nothing: Slint
   // toggles a clicked checkable item itself).
   void apply_theme_menu();
@@ -111,6 +114,10 @@ class Document {
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
   TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
+  void open_node_locking(std::vector<int> preselect = {});  // U11
+  void open_compare_nodes();                                // U11
+  NodeLockController* node_lock() { return node_lock_.get(); }
+  CompareNodesController* compare_nodes() { return compare_nodes_.get(); }
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
@@ -128,6 +135,7 @@ class Document {
   // The Workspace's answers: prompts, save dialogs, closing.
   void handle(const gs::app::Outcome& o);
   void show_prompt(const gs::app::Prompt& p);
+  void show_reapply_offer();  // U11: offer to re-apply locks after a rebuild dropped them
   void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
   void close_confirmed();  // after Outcome::kClose
   void settle_close();     // a close in progress that can no longer complete reports done(false)
@@ -149,7 +157,8 @@ class Document {
   // Shell items.
   bool shell_command(std::string_view id);  // true when handled here
   void paste_config();
-  void export_node_csv();  // U7: File ▸ Export ▸ Node as CSV…
+  void export_node_csv();   // U7: File ▸ Export ▸ Node as CSV…
+  void export_grid_image(); // U15: File ▸ Export ▸ Grid Image…
   void apply_tree_template(size_t index);
   void revert();
   void measure_tick();
@@ -220,6 +229,8 @@ class Document {
   std::unique_ptr<NavController> nav_;
   std::unique_ptr<SolutionFilesController> files_;
   // ---- end U4a
+  std::unique_ptr<NodeLockController> node_lock_;  // U11
+  std::unique_ptr<CompareNodesController> compare_nodes_;  // U11
 };
 
 }  // namespace isolver

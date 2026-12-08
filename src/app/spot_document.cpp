@@ -76,7 +76,8 @@ bool SpotDocument::operator==(const SpotDocument& o) const {
   if (targets.has_value() != o.targets.has_value()) return false;
   if (targets && (targets->target_metric != o.targets->target_metric ||
                   targets->max_iterations != o.targets->max_iterations ||
-                  targets->max_seconds != o.targets->max_seconds))
+                  targets->max_seconds != o.targets->max_seconds ||
+                  targets->target_seat != o.targets->target_seat))
     return false;
   if (spot_json == o.spot_json) return true;
   const json a = json::parse(spot_json, nullptr, false), b = json::parse(o.spot_json, nullptr, false);
@@ -122,6 +123,7 @@ std::optional<SpotDocument> SpotDocument::parse(const std::string& text, Status*
       tg.target_metric = t->value("target_metric", tg.target_metric);
       tg.max_iterations = t->value("max_iterations", tg.max_iterations);
       tg.max_seconds = t->value("max_seconds", tg.max_seconds);
+      tg.target_seat = t->value("target_seat", tg.target_seat);
       d.targets = tg;
     }
     if (const auto s = j.find("solutions"); s != j.end() && s->is_array()) {
@@ -160,10 +162,13 @@ std::string SpotDocument::to_json() const {
                    {"perf", perf_name(engine->perf)},
                    {"options", o}};
   }
-  if (targets)
-    j["targets"] = {{"target_metric", targets->target_metric},
-                    {"max_iterations", targets->max_iterations},
-                    {"max_seconds", targets->max_seconds}};
+  if (targets) {
+    json tj = {{"target_metric", targets->target_metric},
+               {"max_iterations", targets->max_iterations},
+               {"max_seconds", targets->max_seconds}};
+    if (targets->target_seat >= 0) tj["target_seat"] = targets->target_seat;
+    j["targets"] = std::move(tj);
+  }
   json sols = json::array();
   for (const auto& s : solutions) {
     json x = {{"file", s.file}, {"solution_id", s.solution_id}, {"mode", save_mode_name(s.mode)}};

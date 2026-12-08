@@ -52,7 +52,24 @@ std::array<int, kNumClasses> live_combo_counts(CardMask board) {
   return out;
 }
 
-bool paint_class(std::vector<float>& w, int cls, float weight, CardMask board, const std::vector<uint8_t>* locked) {
+bool combo_matches_suits(int combo, std::span<const uint8_t> suit_masks) {
+  if (suit_masks.empty() || combo < 0 || combo >= kNumCombos) return true;
+  const ComboCards cc = combo_table()[size_t(combo)];
+  const int s0 = card_suit(cc.hi);
+  const int s1 = card_suit(cc.lo);
+  const uint8_t m0 = suit_masks[0] & 0x0Fu;
+  const uint8_t m1 = suit_masks.size() > 1 ? (suit_masks[1] & 0x0Fu) : 0x0Fu;
+  if (card_rank(cc.hi) == card_rank(cc.lo)) {
+    // Pair: cards are unordered, so either assignment satisfies the two suit rows.
+    const bool direct = ((m0 & (1u << s0)) != 0) && ((m1 & (1u << s1)) != 0);
+    const bool swapped = ((m0 & (1u << s1)) != 0) && ((m1 & (1u << s0)) != 0);
+    return direct || swapped;
+  }
+  return ((m0 & (1u << s0)) != 0) && ((m1 & (1u << s1)) != 0);
+}
+
+bool paint_class(std::vector<float>& w, int cls, float weight, CardMask board, const std::vector<uint8_t>* locked,
+                 std::span<const uint8_t> suit_masks) {
   if (cls < 0 || cls >= kNumClasses) return false;
   if (w.size() < size_t(kNumCombos)) w.resize(size_t(kNumCombos), 0.0f);
   weight = clamp_weight(weight);
@@ -60,7 +77,7 @@ bool paint_class(std::vector<float>& w, int cls, float weight, CardMask board, c
   bool changed = false;
   for (int i = 0; i < k.count; ++i) {
     const int c = k.combos[size_t(i)];
-    if (!live(c, board) || is_locked(locked, c)) continue;
+    if (!live(c, board) || is_locked(locked, c) || !combo_matches_suits(c, suit_masks)) continue;
     if (w[size_t(c)] != weight) w[size_t(c)] = weight, changed = true;
   }
   return changed;
@@ -86,7 +103,7 @@ std::vector<int> classes_in_rect(int a, int b) {
 // ---- RangeStroke ------------------------------------------------------------------------------------------
 
 bool RangeStroke::press(std::vector<float>& w, int cls, float brush, bool erase, bool rect, CardMask board,
-                        const std::vector<uint8_t>* locked) {
+                        const std::vector<uint8_t>* locked, std::span<const uint8_t> suit_masks) {
   if (w.size() < size_t(kNumCombos)) w.resize(size_t(kNumCombos), 0.0f);
   active_ = true;
   rect_ = rect;
@@ -95,24 +112,35 @@ bool RangeStroke::press(std::vector<float>& w, int cls, float brush, bool erase,
   last_ = cls;
   weight_ = erase ? 0.0f : clamp_weight(brush);
   if (cls < 0 || cls >= kNumClasses) return false;
-  // A click on a class already at the brush weight toggles it off (not for rectangles or the eraser).
+  // A click on a class whose target (live, unlocked, suit-matching) combos are already at the brush weight
+  // toggles them off (not for rectangles or the eraser).
   if (!rect && !erase && weight_ > 0) {
-    const double current = class_weights(w, board)[size_t(cls)];
-    if (std::fabs(current - double(weight_)) < 1e-6 && live_combo_counts(board)[size_t(cls)] > 0) {
-      return paint_class(w, cls, 0.0f, board, locked);
+    const HandClassInfo& info = class_table()[size_t(cls)];
+    int matched = 0;
+    bool all_at_brush = true;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      if (!live(c, board) || is_locked(locked, c) || !combo_matches_suits(c, suit_masks)) continue;
+      ++matched;
+      if (std::fabs(double(w[size_t(c)]) - double(weight_)) >= 1e-6) all_at_brush = false;
+    }
+    if (matched > 0 && all_at_brush) {
+      weight_ = 0.0f;  // drag continues erasing, matching single-click toggle-off
+      return paint_class(w, cls, 0.0f, board, locked, suit_masks);
     }
   }
-  return paint_class(w, cls, weight_, board, locked);
+  return paint_class(w, cls, weight_, board, locked, suit_masks);
 }
 
-bool RangeStroke::drag(std::vector<float>& w, int cls, CardMask board, const std::vector<uint8_t>* locked) {
+bool RangeStroke::drag(std::vector<float>& w, int cls, CardMask board, const std::vector<uint8_t>* locked,
+                       std::span<const uint8_t> suit_masks) {
   if (!active_ || cls < 0 || cls >= kNumClasses || cls == last_) return false;
   last_ = cls;
-  if (!rect_) return paint_class(w, cls, weight_, board, locked);
+  if (!rect_) return paint_class(w, cls, weight_, board, locked, suit_masks);
   // Rectangle: restart from the weights before the stroke, then paint anchor..cls.
   const std::vector<float> current = w;
   w = before_;
-  for (const int k : classes_in_rect(anchor_, cls)) paint_class(w, k, weight_, board, locked);
+  for (const int k : classes_in_rect(anchor_, cls)) paint_class(w, k, weight_, board, locked, suit_masks);
   return w != current;
 }
 

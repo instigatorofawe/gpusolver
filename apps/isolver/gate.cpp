@@ -25,11 +25,13 @@
 #include "file_dialog.hpp"
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
-#include "gate_u5.hpp"  // U5
-#include "gate_u7.hpp"  // U7
-#include "gate_u8.hpp"  // U8
-#include "gate_u9.hpp"  // U9
+#include "gate_u5.hpp"   // U5
+#include "gate_u7.hpp"   // U7
+#include "gate_u8.hpp"   // U8
+#include "gate_u9.hpp"   // U9
 #include "gate_u10.hpp"  // U10
+#include "gate_u11.hpp"  // U11
+#include "gate_u15.hpp"  // U15
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -754,13 +756,10 @@ void Gate::build_steps() {
       if (!c.shortcut.empty() && !c.bare_key) chord(win(A), c.shortcut);
       if (saw("command:" + c.id)) bad += " key-fired:" + c.id;
     }
-    A->command("view.mode.eqr");
     A->command("file.new_from_template");
-    A->command("browser.option:weight:0");
-    A->command("view.data:strategy_react");
-    A->command("view.data:compare");
     A->command("view.data:blockers:0");
-    A->views().cell_menu("cell.lock");
+    A->command("analysis.console");
+    A->command("window.job_queue");
     const std::string status_after(A->window()->get_status_message());
     if (status_after != status_before) bad += " status:'" + status_after + "'";
     auto has_version_text = [](std::string s) {
@@ -772,13 +771,11 @@ void Gate::build_steps() {
     const std::string help_status(A->window()->get_status_message());
     if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
-    for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...",
-                              "Copy Node Table", "Grid Image...", "Console",
-                              "Job Queue", "Frequencies", "Grid Player", "Cycle Grid Player",
-                              "New from Template..."})
+    for (const char* title : {"Solve Subtree from Here...", "Round Strategies...", "Console", "Job Queue",
+                              "Grid Player", "Cycle Grid Player", "New from Template..."})
       if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
 #endif
-    record("uihide-hidden-inert", bad.empty() && checked >= 13,
+    record("uihide-hidden-inert", bad.empty() && checked >= 5,
            std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged); Help status clean" +
                (bad.empty() ? "" : "; WRONG:" + bad));
     return true;
@@ -1373,10 +1370,11 @@ void Gate::build_steps() {
     const auto& v = vb();
     const auto first = v.get_menu_copy()->row_data(0);
     const auto later_menu = v.get_menu_later();
-    const bool no_lock = later_menu->row_count() == 1 &&
-                         std::string(later_menu->row_data(0)->id) == "cell.range_explorer";
+    const bool has_lock = later_menu->row_count() == 2 &&
+                          std::string(later_menu->row_data(0)->id) == "cell.range_explorer" &&
+                          std::string(later_menu->row_data(1)->id) == "cell.lock";
     u4b_ok = A->views().context_cell() == gs::app::class_at(0, 3) && first &&
-             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled && no_lock;
+             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled && has_lock;
     events.clear();
 #ifndef __APPLE__
     const auto gr = v.get_geometry().grid;
@@ -1503,12 +1501,15 @@ void Gate::build_steps() {
     need(graph.valid() && graph.x > g.grid.x + g.grid.width && graph.x < 0.75f * W, "graph slot in the middle column");
     need(g.summary.x > 0.72f * W && g.combo.x > 0.72f * W, "action boxes and Combos in the right column");
     need(g.tiles.x > g.grid.x + g.grid.width && g.tiles.x < 0.75f * W && g.tiles.height > 100, "combo tiles in the middle");
-    // Data buttons: built strategy views only (S+R, Compare hidden), then Range / Eq / EV per seat (Blockers hidden).
+    // Data buttons: Strategy, Strategy+EV, S+R, Compare (U15), then Range / Eq / EV per seat (Blockers hidden).
     const auto ds = v.get_data_strategy();
-    need(ds->row_count() == 2 && ds->row_data(0)->enabled && ds->row_data(1)->enabled &&
+    need(ds->row_count() == 4 && ds->row_data(0)->enabled && ds->row_data(1)->enabled &&
+             ds->row_data(2)->enabled && ds->row_data(3)->enabled &&
              std::string(ds->row_data(0)->title) == "Strategy" &&
-             std::string(ds->row_data(1)->title) == "Strategy+EV",
-         "Strategy, Strategy+EV on; S+R, Compare hidden");
+             std::string(ds->row_data(1)->title) == "Strategy+EV" &&
+             std::string(ds->row_data(2)->title) == "S+R" &&
+             std::string(ds->row_data(3)->title) == "Compare",
+         "Strategy, Strategy+EV, S+R, Compare on");
     bool rows = v.get_data_seats()->row_count() == s->node().seats.size();
     for (size_t r = 0; rows && r < v.get_data_seats()->row_count(); ++r) {
       const auto b = v.get_data_seats()->row_data(r)->buttons;
@@ -1520,7 +1521,9 @@ void Gate::build_steps() {
     }
     need(rows, "a Range / Eq / EV row per seat (Blockers hidden)");
     const auto op = v.get_options();
-    need(op->row_count() == 1 && op->row_data(0)->enabled, "only built option shown");
+    need(op->row_count() == 4 && op->row_data(0)->enabled && op->row_data(1)->enabled &&
+             op->row_data(2)->enabled && op->row_data(3)->enabled,
+         "refresh on click + U15 weight options shown");
     need(v.get_suit_rows()->row_count() == 2 && probe(views_slot::kSuit0).valid(), "suit rows");
     // Node info texts.
     need(std::string(v.get_node_heading()).find("Decision") != std::string::npos, "heading '... Decision'");
@@ -2096,8 +2099,10 @@ void Gate::build_steps() {
     bool cleared = true;
     for (size_t i = 0; i < st->row_count(); ++i) cleared = cleared && *st->row_data(i) != 1;
     const auto top = v.get_data_strategy();
-    const bool top_ok = top->row_count() == 2 && std::string(top->row_data(0)->title) == "Strategy" &&
-                        std::string(top->row_data(1)->title) == "Strategy+EV";
+    const bool top_ok = top->row_count() == 4 && std::string(top->row_data(0)->title) == "Strategy" &&
+                        std::string(top->row_data(1)->title) == "Strategy+EV" &&
+                        std::string(top->row_data(2)->title) == "S+R" &&
+                        std::string(top->row_data(3)->title) == "Compare";
     bool seats = v.get_data_seats()->row_count() > 0;
     std::string labels;
     for (size_t r = 0; seats && r < v.get_data_seats()->row_count(); ++r) {
@@ -2668,6 +2673,10 @@ void Gate::build_steps() {
   add_u10_steps(h);
   // ---- U8: Double Grid, persistent splitters, Small compact layout, Auto layout switching & Settings sync.
   add_u8_steps(h);
+  // ---- U11: Node Locking, Compare Nodes, Browser lock marks, Tree stop-on-gain (gate_u11.cpp).
+  add_u11_steps(h);
+  // ---- U15: browser extras (EQR, Compare, Strategy+React, real freq, fills, grouping, exports, cache, line memory).
+  add_u15_steps(h);
 }
 
 }  // namespace

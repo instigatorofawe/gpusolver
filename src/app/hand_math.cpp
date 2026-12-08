@@ -76,7 +76,8 @@ std::vector<double> action_weights(const gs::api::NodeView& n, int seat, const s
 }
 
 std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
-                                       const std::vector<float>* initial, const std::vector<uint8_t>* mask) {
+                                       const std::vector<float>* initial, const std::vector<uint8_t>* mask,
+                                       bool real_freq) {
   const bool masked = mask && mask->size() == size_t(kNumCombos);
   const CardMask board = board_mask(n.header.board);
   const float* reach = hand_row(n.reach, seat);
@@ -84,14 +85,17 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
   const int na = actor ? int(n.header.actions.size()) : 0;
   const float* ev_row = hand_row(n.ev, seat);
   const float* eq_row = hand_row(n.equity, seat);
+  const float* eqr_row = hand_row(n.eqr, seat);
   const bool has_aev = actor && int(n.action_ev.size()) == na * kNumCombos;
   const std::vector<double> w =
-      (ev_row || eq_row || has_aev) && reach ? value_weights(n, seat) : std::vector<double>{};
+      (ev_row || eq_row || eqr_row || has_aev || (real_freq && actor)) && reach ? value_weights(n, seat)
+                                                                                 : std::vector<double>{};
   const double pot = double(n.header.pot);
   const bool use_initial = initial && initial->size() == size_t(kNumCombos);
 
   std::vector<ClassAggregate> out(kNumClasses);
   std::vector<double> aev_w(static_cast<size_t>(na), 0.0);
+  std::vector<double> mix_real(static_cast<size_t>(na), 0.0);
   for (int k = 0; k < kNumClasses; ++k) {
     const HandClassInfo& info = class_table()[k];
     ClassAggregate& a = out[size_t(k)];
@@ -99,6 +103,7 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
     a.mix.assign(size_t(na), 0);
     a.action_ev.assign(has_aev ? size_t(na) : 0, 0);
     std::fill(aev_w.begin(), aev_w.end(), 0);
+    std::fill(mix_real.begin(), mix_real.end(), 0);
     double init = 0, ev_sum = 0, eq_sum = 0, w_sum = 0, ev_reach = 0, eq_reach = 0;
     for (int i = 0; i < info.count; ++i) {
       const int c = info.combos[i];
@@ -118,6 +123,7 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
       for (int x = 0; x < na; ++x) {
         const double p = n.strategy[size_t(x) * kNumCombos + size_t(c)];
         a.mix[size_t(x)] += r * p;
+        if (real_freq) mix_real[size_t(x)] += wc * p;
         if (has_aev) {
           a.action_ev[size_t(x)] += wc * p * double(n.action_ev[size_t(x) * kNumCombos + size_t(c)]);
           aev_w[size_t(x)] += wc * p;
@@ -128,7 +134,11 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
       if (eq_row) eq_sum += wc * eq_row[c], eq_reach += r * eq_row[c];
     }
     if (a.combos > 0) {
-      for (double& m : a.mix) m /= a.combos;
+      if (real_freq && w_sum > 0) {
+        for (int x = 0; x < na; ++x) a.mix[size_t(x)] = mix_real[size_t(x)] / w_sum;
+      } else {
+        for (double& m : a.mix) m /= a.combos;
+      }
     } else {
       a.mix.clear();
       a.action_ev.clear();
@@ -139,9 +149,48 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
     const bool use_w = w_sum > 0;
     if (ev_row && a.combos > 0) a.ev = use_w ? ev_sum / w_sum : ev_reach / a.combos;
     if (eq_row && a.combos > 0) a.equity = use_w ? eq_sum / w_sum : eq_reach / a.combos;
-    if (a.ev && a.equity) a.eqr = *a.equity > 0 && pot > 0 ? *a.ev / (*a.equity * pot) : 0;
+    // E2b contract (gui_contracts.md §4.12): never synthesize EQR from stale EV / current equity.
+    if ((eqr_row || !n.values_stale) && a.ev && a.equity)
+      a.eqr = *a.equity > 0 && pot > 0 ? *a.ev / (*a.equity * pot) : 0;
     const double denom = use_initial ? init : double(a.live_combos);
     a.weight = denom > 0 ? std::min(1.0, a.combos / denom) : 0;
+  }
+  return out;
+}
+
+std::vector<std::optional<double>> class_compare_ev(const gs::api::NodeView& n, int seat, int action_a, int action_b,
+                                                    const std::vector<uint8_t>* mask) {
+  std::vector<std::optional<double>> out(kNumClasses, std::nullopt);
+  const bool actor = is_actor(n, seat);
+  const int na = actor ? int(n.header.actions.size()) : 0;
+  if (!actor || action_a < 0 || action_a >= na || action_b < 0 || action_b >= na ||
+      int(n.action_ev.size()) != na * kNumCombos)
+    return out;
+  const float* reach = hand_row(n.reach, seat);
+  if (!reach) return out;
+  const bool masked = mask && mask->size() == size_t(kNumCombos);
+  const CardMask board = board_mask(n.header.board);
+  const std::vector<double> w = value_weights(n, seat);
+  const float* ev_a = n.action_ev.data() + size_t(action_a) * size_t(kNumCombos);
+  const float* ev_b = n.action_ev.data() + size_t(action_b) * size_t(kNumCombos);
+  for (int k = 0; k < kNumClasses; ++k) {
+    const HandClassInfo& info = class_table()[k];
+    double d_sum = 0, w_sum = 0, d_reach = 0, r_sum = 0;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[i];
+      if (combo_mask(c) & board) continue;
+      if (!present_at(n, seat, c)) continue;
+      const double r = reach[c];
+      if (r <= 0) continue;
+      if (masked && !(*mask)[size_t(c)]) continue;
+      const double diff = double(ev_a[c]) - double(ev_b[c]);
+      const double wc = w[size_t(c)];
+      d_sum += wc * diff;
+      w_sum += wc;
+      d_reach += r * diff;
+      r_sum += r;
+    }
+    if (r_sum > 0) out[size_t(k)] = w_sum > 0 ? d_sum / w_sum : d_reach / r_sum;
   }
   return out;
 }
@@ -156,11 +205,16 @@ RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vect
   const int na = actor ? int(n.header.actions.size()) : 0;
   const float* ev_row = hand_row(n.ev, seat);
   const float* eq_row = hand_row(n.equity, seat);
+  const float* eqr_row = hand_row(n.eqr, seat);
   const bool has_aev = actor && int(n.action_ev.size()) == na * kNumCombos;
-  const std::vector<double> w = ev_row || eq_row || has_aev ? value_weights(n, seat) : std::vector<double>{};
+  const bool has_matchups =
+      num_seats(n) == 2 && (hand_row(n.matchups, seat) != nullptr || hand_row(n.reach, 1 - seat) != nullptr);
+  const std::vector<double> w =
+      (ev_row || eq_row || eqr_row || has_aev || (actor && has_matchups)) ? value_weights(n, seat)
+                                                                          : std::vector<double>{};
   double w_sum = 0, ev = 0, eq = 0;
   s.action_combos.assign(size_t(na), 0);
-  std::vector<double> aev(size_t(na), 0), aw(size_t(na), 0);
+  std::vector<double> aev(size_t(na), 0), aw(size_t(na), 0), real_a(size_t(na), 0);
   for (int c = 0; c < kNumCombos; ++c) {
     if (!present_at(n, seat, c)) continue;
     if (mask && (mask->size() != size_t(kNumCombos) || !(*mask)[size_t(c)])) continue;
@@ -175,6 +229,7 @@ RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vect
     for (int x = 0; x < na; ++x) {
       const double p = n.strategy[size_t(x) * kNumCombos + size_t(c)];
       s.action_combos[size_t(x)] += r * p;
+      if (has_matchups) real_a[size_t(x)] += wc * p;
       if (has_aev) {
         aev[size_t(x)] += wc * p * double(n.action_ev[size_t(x) * kNumCombos + size_t(c)]);
         aw[size_t(x)] += wc * p;
@@ -183,11 +238,17 @@ RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vect
   }
   if (ev_row && w_sum > 0) s.ev = ev / w_sum;
   if (eq_row && w_sum > 0) s.equity = eq / w_sum;
-  if (s.ev && s.equity)
+  // E2b contract (gui_contracts.md §4.12): never synthesize EQR when values are stale and seat_eqr/eqr are empty.
+  if ((eqr_row || !n.values_stale) && s.ev && s.equity)
     s.eqr = *s.equity > 0 && n.header.pot > 0 ? *s.ev / (*s.equity * double(n.header.pot)) : 0;
   s.action_freq.resize(size_t(na));
   for (int x = 0; x < na; ++x)
     s.action_freq[size_t(x)] = s.combos > 0 ? s.action_combos[size_t(x)] / s.combos : 0;
+  if (has_matchups && na > 0) {
+    s.action_freq_real.resize(size_t(na));
+    for (int x = 0; x < na; ++x)
+      s.action_freq_real[size_t(x)] = w_sum > 0 ? real_a[size_t(x)] / w_sum : 0;
+  }
   if (has_aev) {
     s.action_ev.resize(size_t(na));
     for (int x = 0; x < na; ++x)
@@ -243,7 +304,7 @@ ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls, const st
     if (eq_row) row.equity = eq_row[row.combo];
     if (eqr_row)
       row.eqr = eqr_row[row.combo];
-    else if (row.ev && row.equity)
+    else if (!n.values_stale && row.ev && row.equity)
       row.eqr = *row.equity > 0 && pot > 0 ? *row.ev / (*row.equity * pot) : 0;
     d.rows.push_back(std::move(row));
   }

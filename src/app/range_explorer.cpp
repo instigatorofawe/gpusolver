@@ -204,8 +204,8 @@ RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput&
   for (int g = 0; g < kGroups; ++g)
     for (int s = 0; s < nseats; ++s)
       for (const double v : acc[size_t(g)][size_t(s)].count) scale[size_t(s)] = std::max(scale[size_t(s)], v);
-  const std::vector<Rgb> colors = in.palette.colors(actions);
-  const std::vector<int> order = band_permutation(actions, in.band_order);
+  const std::vector<ActionGroup> action_groups =
+      group_actions(actions, in.palette, in.band_order, in.size_grouping, NumberFormat{}, in.bucket_edges);
 
   std::vector<RowPick> picks = in.state ? in.state->picks : std::vector<RowPick>{};
   for (int g = 0; g < kGroups; ++g) {
@@ -230,9 +230,12 @@ RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput&
           if (s == x.actor && cell.combos > 1e-12) {
             cell.split = true;
             double at = 0;
-            for (const int ai : order) {
-              const double w = a.act[r][size_t(ai)] / cell.combos;
-              if (w > 1e-4) cell.segments.push_back({ai, float(at), float(std::min(1.0, at + w)), colors[size_t(ai)]});
+            for (const auto& grp : action_groups) {
+              double w = 0;
+              for (const int ai : grp.actions)
+                if (size_t(ai) < a.act[r].size()) w += a.act[r][size_t(ai)];
+              w /= cell.combos;
+              if (w > 1e-4) cell.segments.push_back({grp.id, float(at), float(std::min(1.0, at + w)), grp.color});
               at += w;
             }
             if (!cell.segments.empty()) cell.segments.back().x1 = 1.0f;

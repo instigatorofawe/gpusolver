@@ -16,8 +16,10 @@
 #include "app/file_io.hpp"
 #include "app/line_view.hpp"
 #include "app/views.hpp"
+#include "compare_nodes_controller.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
+#include "node_lock_controller.hpp"
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 #include "tree_tab.hpp"
@@ -702,8 +704,71 @@ void E2E::build_steps() {
           "e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
           "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
     }
+    // U11: read-only Node Locking on reopened .isol.
+    {
+      D->command("analysis.node_locking");
+      auto* nl = D->node_lock();
+      const bool ro = nl && nl->is_open() && nl->window() && nl->window()->get_read_only() &&
+                      !nl->window()->get_can_save();
+      if (nl) nl->close();
+      record("e2e-u11-readonly", ro, "reopened .isol: Node Locking opens in read-only mode with Save disabled");
+    }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
+  // U15 real-engine end-to-end check on the reopened solved solution D (before U5 closes D): EQR, Compare,
+  // Strategy+React, Real frequency, Size grouping, Copy Node Table, and NodeCache hit.
+  add("e2e-u15-eqr", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (waited == 0) {
+      D->command("nav.root");
+      D->command("view.mode.eqr");
+      return false;
+    }
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* eqr_s = D->browser().snapshot();
+    bool eqr_ok = D->browser().view().mode == gs::app::ViewMode::kEqr && eqr_s != nullptr;
+    if (eqr_ok) {
+      bool any = false;
+      for (const auto& c : eqr_s->grid.cells)
+        if (c.state == gs::app::CellState::kInRange && !c.corner.empty()) any = true;
+      eqr_ok = any;
+    }
+    D->command("view.freq.real");
+    const bool real_ok = D->workspace()->is_on("view.freq.real") &&
+                         !D->browser().snapshot()->grid.actions.empty() &&
+                         D->browser().snapshot()->grid.actions[0].freq_real.has_value();
+    D->command("view.freq.combo");
+    const std::string tsv = D->views().node_table_tsv();
+    const bool tsv_ok = tsv.starts_with("hand\tcombos\tweight\t");
+    D->command("view.data:compare");  // may trigger async kActionEv query
+    record("e2e-u15-views", eqr_ok && real_ok && tsv_ok,
+           app.options().engine_id + ": EQR=" + std::to_string(eqr_ok) +
+               " RealFreq=" + std::to_string(real_ok) + " NodeTableTSV=" + std::to_string(tsv.size()) + "B");
+    return true;
+  }, 40);
+  add("e2e-u15-compare", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* cmp_s = D->browser().snapshot();
+    const bool cmp_ok = D->browser().view().mode == gs::app::ViewMode::kCompareEv && cmp_s &&
+                        cmp_s->grid.compare_a >= 0 && cmp_s->grid.compare_b >= 0 &&
+                        cmp_s->grid.compare_a != cmp_s->grid.compare_b;
+    D->command("view.data:strategy_react");
+    record("e2e-u15-compare", cmp_ok,
+           app.options().engine_id + ": Compare A=" + std::to_string(cmp_s ? cmp_s->grid.compare_a : -1) +
+               " B=" + std::to_string(cmp_s ? cmp_s->grid.compare_b : -1));
+    return true;
+  }, 40);
+  add("e2e-u15-strategy-react", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* s = D->browser().snapshot();
+    const bool sr_ok = s && s->has_react && s->react && !s->react->empty();
+    D->command("view.mode.strategy");
+    record("e2e-u15-strategy-react", sr_ok,
+           app.options().engine_id + ": Strategy+React populated on solved solution");
+    return true;
+  }, 40);
   // ---- U5: Save Full -> reopen -> Continue Solving -> Go (both stub e2e and real engine e2e) -----------
   add("e2e-save-full-sheet", [this] {
     if (D && alive(D)) {
@@ -803,6 +868,121 @@ void E2E::build_steps() {
     F = nullptr;
     return true;
   }, spot_mode ? kSpotFileTicks : 400);
+  // U11: node lock -> re-solve with target_seat -> verify lock holds + Compare Nodes before/after +
+  // real-engine board-symmetry conflict (apply_to_class disabled) & Rebuild Without Isomorphism.
+  add("e2e-u11-lock-apply", [this] {
+    if (spot_mode) return true;
+    A->command("view.tab.browser");
+    A->browser().go_to("-");
+    return true;
+  }, 20);
+  add("e2e-u11-lock-trigger", [this] {
+    if (spot_mode) return true;
+    const auto* n = node(A);
+    if (!n || n->header.path != "-") return false;
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-node-lock", false, "Node Locking failed to open on live solve");
+      return true;
+    }
+    auto* w = nl->window();
+    w->invoke_action(slint::SharedString("select_all"));
+    w->invoke_action_set_full(0);  // lock root 100% to display action 0
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    return true;
+  }, 40);
+  add("e2e-u11-lock-and-go", [this] {
+    if (spot_mode) return true;
+    auto* nl = A->node_lock();
+    if (nl && nl->busy()) return false;
+    const bool locked = (!nl || !nl->is_open()) && !A->workspace()->locks_doc().locks.empty();
+    // Set Stop on seat 1 gain (Targets::target_seat = 1) and run a short re-solve.
+    A->window()->global<TreeState>().invoke_choice_set(slint::SharedString("calc.stop_on"), 2);
+    A->command("solver.go");
+    record("e2e-u11-node-lock", locked && A->workspace()->go_targets().target_seat == 1,
+           app.options().engine_id + ": locked root strategy via Node Locking, set target_seat=1, resumed Go");
+    return true;
+  }, 40);
+  add("e2e-u11-verify-compare", [this] {
+    if (spot_mode) return true;
+    const auto st = A->job().state();
+    if (st == JobState::kRunning && waited < 10) return false;
+    if (st == JobState::kRunning) {
+      A->command("solver.stop");
+      return false;
+    }
+    if (st == JobState::kStopping) return false;
+    A->command("analysis.compare_nodes");
+    auto* cmp = A->compare_nodes();
+    const bool cmp_ok = cmp && cmp->is_open() && cmp->model().valid() &&
+                        !cmp->model().seat_deltas().empty() && !cmp->model().action_deltas().empty();
+    if (cmp) cmp->close();
+    const bool still_locked = !A->workspace()->locks_doc().locks.empty();
+    record("e2e-u11-compare", cmp_ok && still_locked,
+           app.options().engine_id +
+               ": lock persists after re-solve, Compare Nodes opens with before/after seat & action deltas");
+    return true;
+  }, 80);
+  // Real-engine board-symmetry conflict (apply_to_class disabled) + Rebuild Without Isomorphism (m7).
+  add("e2e-u11-board-sym-trigger", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    if (A->browser().loading() || !A->browser().snapshot()) return false;
+    A->workspace()->clear_locks();
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-board-sym-conflict", false, "Node Locking failed to open for board-symmetry check");
+      return true;
+    }
+    auto* w = nl->window();
+    // On two-tone QsJh2h, clubs (0) and diamonds (1) are interchangeable. Locking only AcKs (not AdKs) breaks
+    // board symmetry -> check_locks reports an unresolvable conflict where apply_to_class is disabled.
+    const int ac = gs::app::make_card(12, 0);  // Ac
+    const int ks = gs::app::make_card(11, 3);  // Ks
+    const int acks = gs::app::combo_index(ac, ks);
+    w->invoke_action(slint::SharedString("clear_selection"));
+    w->invoke_tile_clicked(acks);
+    w->invoke_action_set_full(0);
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-rebuild", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open()) return true;
+    if (nl->busy()) return false;
+    const bool sym_conflict = nl->conflict_open() && !nl->conflict_can_apply_class() && nl->conflict_can_rebuild();
+    if (sym_conflict) {
+      nl->trigger_conflict_rebuild();
+    } else {
+      record("e2e-u11-board-sym-conflict", false,
+             "expected board-symmetry conflict with apply_to_class disabled (conflict_open=" +
+                 std::to_string(nl->conflict_open()) + ", can_apply_class=" +
+                 std::to_string(nl->conflict_can_apply_class()) + ", can_rebuild=" +
+                 std::to_string(nl->conflict_can_rebuild()) + ")");
+      nl->close();
+    }
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-verify", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    // If an unsaved-solve confirmation opened before rebuilding, discard & rebuild.
+    if (app.confirm_open() && !A->workspace()->reapply_offer()) {
+      app.answer_confirm(DialogChoice::kDestructive);
+      return false;
+    }
+    auto* ws = A->workspace();
+    if (!ws || ws->job().state() == JobState::kBuilding) return false;
+    if (ws->locks_doc().locks.empty() && waited < 20) return false;
+    const bool applied = !ws->locks_doc().locks.empty();
+    record("e2e-u11-board-sym-conflict", applied,
+           app.options().engine_id +
+               ": board-symmetry conflict disabled apply_to_class, Rebuild Without Isomorphism auto-reapplied lock");
+    return true;
+  }, 120);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)

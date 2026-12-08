@@ -7,8 +7,8 @@
 namespace gs::app {
 
 namespace {
-constexpr std::array<std::string_view, 7> kModes = {"strategy", "strategy_ev", "ev",        "equity",
-                                                    "eqr",      "range",       "compare_ev"};
+constexpr std::array<std::string_view, 8> kModes = {"strategy", "strategy_ev", "ev",         "equity",
+                                                    "eqr",      "range",       "compare_ev", "strategy_react"};
 constexpr std::array<std::string_view, 3> kUnits = {"chips", "pct", "bb"};
 
 std::string encode_value(std::string_view v) {
@@ -72,6 +72,10 @@ std::string ViewState::encode() const {
   if (line_freq_overlay) s += "&lfo=1";
   if (runout_strip) s += "&rstrip=1";
   if (double_grid) s += "&dbl=1";
+  if (size_grouping != SizeGrouping::kAll) {
+    s += "&group=";
+    s += size_grouping_name(size_grouping);
+  }
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -135,6 +139,8 @@ ViewState ViewState::decode(std::string_view q) {
       v.runout_strip = (val == "1" || val == "true");
     } else if (key == "dbl") {
       v.double_grid = (val == "1" || val == "true");
+    } else if (key == "group") {
+      v.size_grouping = size_grouping_from_name(val).value_or(SizeGrouping::kAll);
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

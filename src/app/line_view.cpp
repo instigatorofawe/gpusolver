@@ -4,6 +4,7 @@
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/node_lock.hpp"
 #include "app/pk_cards.hpp"
 #include "app/runouts_model.hpp"
 
@@ -115,6 +116,35 @@ int deal_count(const std::string& path) {
   return n;
 }
 
+std::string prefix_path(std::string_view p, size_t n_steps) {
+  if (n_steps == 0 || p.empty() || p == "-") return "-";
+  size_t pos = 0, seen = 0;
+  while (pos < p.size()) {
+    const size_t slash = p.find('/', pos);
+    const size_t end = slash == std::string_view::npos ? p.size() : slash;
+    if (end > pos) {
+      ++seen;
+      if (seen == n_steps) return std::string(p.substr(0, end));
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return std::string(p);
+}
+
+size_t count_path_steps(std::string_view p) {
+  if (p.empty() || p == "-") return 0;
+  size_t pos = 0, n = 0;
+  while (pos < p.size()) {
+    const size_t slash = p.find('/', pos);
+    const size_t end = slash == std::string_view::npos ? p.size() : slash;
+    if (end > pos) ++n;
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return n;
+}
+
 std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& seats, const NumberFormat& f) {
   std::string out;
   for (size_t i = 0; i < h.stacks.size(); ++i) {
@@ -137,6 +167,13 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
     b.current = i + 1 == line.size();
     b.line_freq = h.line_freq;
     b.line_freq_text = format_line_freq(h.line_freq);
+    if (o.locks && !o.locks->empty()) {
+      const std::string box_res =
+          o.resolved_path.empty() ? std::string{} : prefix_path(o.resolved_path, count_path_steps(b.path));
+      const LineBoxLockState ls = line_box_lock_state(*o.locks, b.path, box_res);
+      b.locked = ls.locked_here;
+      b.subtree_locked = ls.subtree_locked;
+    }
     const std::string pot = o.format.amount(double(h.pot), double(h.pot));
     b.help = b.pio_id + "  ·  pot " + pot + "  ·  stacks " + stacks_text(h, o.seats, o.format);
     if (!b.line_freq_text.empty()) b.help += "  ·  line " + b.line_freq_text;

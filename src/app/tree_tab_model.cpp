@@ -20,7 +20,7 @@ namespace {
 bool same_targets(const std::optional<gs::api::Targets>& a, const std::optional<gs::api::Targets>& b) {
   if (a.has_value() != b.has_value()) return false;
   return !a || (a->target_metric == b->target_metric && a->max_iterations == b->max_iterations &&
-                a->max_seconds == b->max_seconds);
+                a->max_seconds == b->max_seconds && a->target_seat == b->target_seat);
 }
 
 FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldCheck>>& diags, std::string_view id) {
@@ -516,6 +516,10 @@ std::string TreeTabModel::choice(std::string_view id) const {
   if (id == "calc.backend") return ws_.is_on("solver.backend.cpu") ? "cpu" : "hybrid";
   if (id == "calc.perf")
     return ws_.is_on("solver.perf.background") ? "background" : ws_.is_on("solver.perf.max") ? "max" : "balanced";
+  if (id == "calc.stop_on") {
+    const gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+    return std::to_string(t.target_seat);
+  }
   return setup_ ? setup_->choice(id) : std::string();
 }
 
@@ -529,9 +533,52 @@ bool TreeTabModel::set_choice(std::string_view id, std::string_view value) {
     ++revision_;
     return ok;
   }
+  if (id == "calc.stop_on") {
+    int32_t seat = -1;
+    try {
+      seat = std::stoi(std::string(value));
+    } catch (...) {
+      return false;
+    }
+    const int n_seats = setup_ ? setup_->seat_count() : 2;
+    if (seat < -1 || seat >= n_seats) return false;
+    gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+    if (t.target_seat == seat && ws_.document().doc().targets.has_value()) return false;
+    t.target_seat = seat;
+    return commit_doc({}, "Change Stop Metric", [&](SpotDocument& x) { x.targets = t; });
+  }
   if (!setup_) return false;
   const auto next = setup_->set_choice(id, value);
   return next && commit({}, edit_label(id), *next);
+}
+
+std::vector<std::string> TreeTabModel::stop_on_options() const {
+  std::vector<std::string> opts = {"Exploitability (both)"};
+  if (setup_) {
+    for (int i = 0; i < setup_->seat_count(); ++i) opts.push_back(setup_->seat_label(i) + " gain");
+  } else {
+    opts.push_back("OOP gain");
+    opts.push_back("IP gain");
+  }
+  return opts;
+}
+
+int TreeTabModel::stop_on_index() const {
+  const gs::api::Targets t = ws_.document().doc().effective_targets(settings_.targets());
+  const int n_seats = setup_ ? setup_->seat_count() : 2;
+  return t.target_seat >= 0 && t.target_seat < n_seats ? int(t.target_seat) + 1 : 0;
+}
+
+bool TreeTabModel::set_stop_on_index(int index) {
+  return set_choice("calc.stop_on", std::to_string(index - 1));
+}
+
+std::string TreeTabModel::stop_on_suffix() const {
+  const int idx = stop_on_index();
+  if (idx <= 0) return "% of the pot exploitability";
+  const auto opts = stop_on_options();
+  if (size_t(idx) < opts.size()) return "% of the pot " + opts[size_t(idx)];
+  return "% of the pot gain";
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -946,8 +993,11 @@ bool TreeTabModel::open_sheet(int seat) {
   end_edit();
   seat &= 1;
   active_seat_ = seat;
+  const int other = 1 - seat;
   const Field& f = field(seat == 0 ? "range.oop" : "range.ip");
-  sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask());
+  const Field& of = field(other == 0 ? "range.oop" : "range.ip");
+  sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask(),
+                                        of.value, setup_->seat_label(other));
   sheet_error_.clear();
   ++revision_;
   return true;
@@ -960,23 +1010,73 @@ bool TreeTabModel::close_sheet(bool apply, std::string* error) {
     // OK with a range the field would refuse (Clear, or every live combo erased: "empty range") keeps the
     // sheet open with the reason; its edits are not lost.
     const int seat = sheet_->seat();
+    const int other = 1 - seat;
     const FieldCheck c = setup_->check(seat == 0 ? "range.oop" : "range.ip", sheet_->result());
     if (c.state == FieldState::kError) {
       sheet_error_ = c.message;
       sheet_error_weights_ = sheet_->weights();
+      sheet_error_other_weights_ = sheet_->other_weights();
       if (error) *error = c.message;
       return false;
+    }
+    if (sheet_->other_changed()) {
+      const FieldCheck oc = setup_->check(other == 0 ? "range.oop" : "range.ip", sheet_->other_result());
+      if (oc.state == FieldState::kError) {
+        sheet_error_ = setup_->seat_label(other) + ": " + oc.message;
+        sheet_error_weights_ = sheet_->weights();
+        sheet_error_other_weights_ = sheet_->other_weights();
+        if (error) *error = sheet_error_;
+        return false;
+      }
     }
   }
   std::unique_ptr<RangeSheet> s = std::move(sheet_);
   sheet_error_.clear();
   if (!apply || !s->changed()) return false;
   const int seat = s->seat();
+  const int other = 1 - seat;
+  if (s->other_changed()) {
+    return set_values("Edit & Swap Ranges", {{seat == 0 ? "range.oop" : "range.ip", s->result()},
+                                             {other == 0 ? "range.oop" : "range.ip", s->other_result()}});
+  }
   return set_range(seat, s->result(), std::string("Edit ") + (seat == 0 ? "OOP" : "IP") + " Range");
 }
 
+std::optional<std::filesystem::path> TreeTabModel::save_hand_order(const std::filesystem::path& library_root,
+                                                                   const std::string& name, std::string* error,
+                                                                   bool replace, bool* exists) {
+  if (exists) *exists = false;
+  if (!sheet_) return std::nullopt;
+  std::string n = name;
+  while (!n.empty() && std::isspace(static_cast<unsigned char>(n.back()))) n.pop_back();
+  if (n.ends_with(".txt")) n.resize(n.size() - 4);
+  if (n.empty()) {
+    if (error) *error = "the preflop order needs a name";
+    return std::nullopt;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(library_folder(library_root, LibraryFolder::kPreflopOrders), ec);
+  if (ec) {
+    if (error) *error = "cannot create PreflopOrders folder: " + ec.message();
+    return std::nullopt;
+  }
+  if (!replace) {
+    const auto target = hand_order_file_path(library_root, n, error);
+    if (!target) return std::nullopt;
+    if (std::filesystem::exists(*target, ec)) {
+      if (exists) *exists = true;
+      if (error) *error = "“" + target->stem().string() + "” exists already";
+      return std::nullopt;
+    }
+  }
+  return save_hand_order_file(library_root, n, sheet_->hand_order(), error);
+}
+
 std::string TreeTabModel::sheet_error() const {
-  return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ ? sheet_error_ : std::string();
+  return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ &&
+                 sheet_->other_weights() == sheet_error_other_weights_
+             ? sheet_error_
+             : std::string();
 }
 
 }  // namespace gs::app

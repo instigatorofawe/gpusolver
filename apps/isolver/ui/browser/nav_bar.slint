@@ -195,6 +195,7 @@ export component NavBar inherits Rectangle {
                         vertical-stretch: 1;
                         boxes: line-boxes;
                         show-frequencies: ViewsBridge.show-line-freq;
+                        widest-label: BrowserNav.line-widest-label;
                         action-clicked(b, a) => { root.line-action-clicked(b, a); }
                         chance-clicked(b) => { root.line-chance-clicked(b); }
                         box-clicked(b) => { root.line-box-clicked(b); }

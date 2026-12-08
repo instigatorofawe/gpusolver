@@ -11,7 +11,7 @@
 // follow-up: a bet's chip carries its size in % of the pot ("Bet 18 (32.7%)", the reference product's 3.8
 // chips), so a column is five control heights wide.
 import {
-    Surface, Ink, Border, Accent, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
+    Surface, Ink, Border, Accent, Status, GridColors, CardColors, Space, Radius, Stroke, Size, Type, Caption, Emphasis,
     Tone
 } from "../tokens/tokens.slint";
 
@@ -33,12 +33,15 @@ export struct LineBoxData {
     description: string,
     current: bool,
     line-freq-text: string,  // U10 (View ▸ Line Frequency Overlay): cumulative line freq ("34.2%"), "" absent
+    locked: bool,            // U11: this node has a lock
+    subtree-locked: bool,    // U11: a descendant has a lock
 }
 
 export component LineView inherits Rectangle {
     in property <[LineBoxData]> boxes;
-    in property <length> box-width: Size.control-h * 5;  // a column's width
+    in property <length> box-width: Size.control-h * 5;  // minimum column width
     in property <bool> show-frequencies: false;          // U10: View ▸ Line Frequency Overlay
+    in property <string> widest-label;                   // B7: longest chip label in the line (measured)
     callback action-clicked(int /* box */, int /* engine action */);
     callback chance-clicked(int /* box */);
     callback box-clicked(int /* box */);
@@ -50,9 +53,20 @@ export component LineView inherits Rectangle {
     private property <length> col-gap: Space.sm;
     private property <length> root-w: Size.control-h * 2;
     private property <length> pad: Space.xs;
+    private property <length> effective-box-width: widest-label == ""
+        ? box-width
+        : Math.max(box-width, widest-measure.preferred-width + Space.md + Space.sm);
+    Rectangle {  // invisible measurement helper for B7 widest chip label
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        visible: false;
+        widest-measure := Caption { text: root.widest-label; font-weight: Type.semibold; }
+    }
     // Column geometry (exported for the card picker's placement and the gate's clicks): column i starts at
     // origin-x + i * pitch in window coordinates; its first chip at chip-top below the strip's top.
-    out property <length> pitch: box-width + col-gap;
+    out property <length> pitch: effective-box-width + col-gap;
     out property <length> chip-top: pad + Type.line-caption + Space.xxs;
     out property <length> chip-height: Size.row-h;
     out property <length> card-chip-height: Size.row-h + Size.control-h;
@@ -94,7 +108,7 @@ export component LineView inherits Rectangle {
             private property <length> ch: Math.max(Type.line-caption, Math.min(chip-height, (avail-h - (k - 1) * Space.xxs) / k));
             x: pad + root-w + col-gap + i * pitch;
             y: 0px;
-            width: box-width;
+            width: effective-box-width;
             height: root.height;
             accessible-role: AccessibleRole.groupbox;
             accessible-label: b.description;
@@ -103,7 +117,7 @@ export component LineView inherits Rectangle {
             Rectangle {
                 x: 0px;
                 y: pad;
-                width: parent.width;
+                width: (b.locked || b.subtree-locked) ? parent.width - Size.icon : parent.width;
                 height: Type.line-caption;
                 HorizontalLayout {
                     spacing: Space.xxs;
@@ -122,6 +136,22 @@ export component LineView inherits Rectangle {
                     }
                 }
                 TouchArea { clicked => { root.box-clicked(i); } }
+            }
+            if b.locked || b.subtree-locked: Rectangle {
+                x: parent.width - Size.icon + Space.xxs;
+                y: pad;
+                width: Size.icon - Space.xs;
+                height: Size.icon - Space.xs;
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                    stroke: b.locked ? Status.warning : Ink.muted;
+                    stroke-width: Stroke.thick;
+                    fill: b.locked ? Status.warning : transparent;
+                }
             }
             if b.current: Rectangle {
                 x: 0px;

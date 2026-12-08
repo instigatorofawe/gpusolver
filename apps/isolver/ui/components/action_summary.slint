@@ -59,8 +59,10 @@ export component ActionSummary inherits Rectangle {
     // between their boxes at most).
     private property <length> ring: Stroke.thick;
     private property <length> ring-off: Stroke.hairline + ring;
-    // The mix bar, or the hovered box's line in its place (a caption's height).
-    private property <length> bar-h: Type.line-caption + Space.xxs;
+    // The mix bar, or the hovered box's wrapped line in its place (B7: two caption lines so long raise labels
+    // never clip the real-frequency or Strategy+React suffix).
+    private property <length> mix-h: Type.line-caption + Space.xxs;
+    private property <length> bar-h: Type.line-caption * 2 + Space.xxs;
     // The boxes' block, then the bar.
     out property <length> boxes-height: rows * box-h + (rows - 1) * gap;
     preferred-height: 2 * pad + boxes-height + gap + bar-h;
@@ -156,9 +158,9 @@ export component ActionSummary inherits Rectangle {
         }
         if !hover-line: StrategyCell {
             x: pad;
-            y: pad + boxes-height + gap;
+            y: pad + boxes-height + gap + (bar-h - mix-h) / 2;
             width: root.width - 2 * pad;
-            height: bar-h;
+            height: mix-h;
             bands: mix-bands;
             border-radius: Radius.chip;
             description: "Range mix";
@@ -171,7 +173,7 @@ export component ActionSummary inherits Rectangle {
             text: actions[root.hovered-chip].hover-text;
             tone: Tone.primary;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
         }
     }
 }

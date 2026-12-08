@@ -39,27 +39,27 @@ TEST(app_commands_text_and_parts) {
 
 TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
-  // U5, U8, U9, and U10 features are enabled; later packages remain hidden until built.
-  CHECK(feature_available(Feature::kSaveFull));
-  CHECK(feature_available(Feature::kFavorites));
-  CHECK(feature_available(Feature::kLibraryWindow));
-  CHECK(feature_available(Feature::kDoubleGrid));
-  CHECK(feature_available(Feature::kAdaptiveLayout));
-  CHECK(feature_available(Feature::kTreeEditor));
-  CHECK(feature_available(Feature::kRunouts));
-  CHECK(feature_available(Feature::kLineFreqOverlay));
+  // All v0.2 UI packages (U5, U6, U8, U9, U10, U11, U15) are enabled; v0.3+ features remain hidden.
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
-    if (sp.feature != Feature::kAlways && sp.owner != "U5" && sp.owner != "U8" && sp.owner != "U9" && sp.owner != "U10")
+    if (sp.owner == "v0.3")
       CHECK(!feature_available(sp.feature));
+    else
+      CHECK(feature_available(sp.feature));
   }
   {
-    ScopedFeatureOverride ov(Feature::kNodeLocking, true);
-    CHECK(feature_available(Feature::kNodeLocking));
-    CHECK(!feature_available(Feature::kEqrView));
+    ScopedFeatureOverride ov(Feature::kNodeLocking, false);
+    CHECK(!feature_available(Feature::kNodeLocking));
+    CHECK(feature_available(Feature::kEqrView));
   }
-  CHECK(!feature_available(Feature::kNodeLocking));
-  // Double Grid (U8) is enabled; template chooser stays gated behind kTemplateChooser.
+  CHECK(feature_available(Feature::kNodeLocking));
+  {
+    ScopedFeatureOverride ov(Feature::kConsole, true);
+    CHECK(feature_available(Feature::kConsole));
+    CHECK(!feature_available(Feature::kJobQueue));
+  }
+  CHECK(!feature_available(Feature::kConsole));
+  // Double Grid (U8) is enabled; template chooser stays gated behind kTemplateChooser (v0.3).
   CHECK(find_command("view.double_grid")->available());
   CHECK(!find_command("file.new_from_template")->available());
   {

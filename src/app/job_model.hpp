@@ -30,6 +30,8 @@ namespace gs::app {
 // A +1 reference to a facade Solution, released (gs_api_solution_release) with the last copy.
 using SolutionRef = std::shared_ptr<gs::api::Solution>;
 SolutionRef adopt_solution(gs::api::Solution* retained);
+// A +1 reference to a facade Job, released (gs_api_job_release) with the last copy (for off-UI-thread lock ops).
+using JobRef = std::shared_ptr<gs::api::Job>;
 
 // The command half of contract C8 (tests/fixtures/jobstate/transitions.json, docs/design/jobcore.md):
 // kOk when the engine accepts `cmd` in state `s`, else the code it answers with.
@@ -53,6 +55,9 @@ class JobModel {
   gs::api::Status go(const gs::api::Targets& targets);
   gs::api::Status stop();
   gs::api::Status set_performance(gs::api::Performance perf, int32_t threads);
+  // U15: automatic periodic value passes while solving (Job::set_value_refresh).
+  gs::api::Status set_value_refresh(const gs::api::ValueRefreshOptions& opts);
+  const gs::api::ValueRefreshOptions& value_refresh() const { return value_refresh_; }
   gs::api::Status close();
 
   // Setup edited after the build (gui.md §2.2 "Stale tree"): Go is disabled until the next Build.
@@ -79,7 +84,7 @@ class JobModel {
   std::optional<double> metric(std::string_view id) const;
   std::optional<uint32_t> metric_iteration(std::string_view id) const;
   // Toolbar readout: "it 412 | 0.27% pot | 31.4 s" (gui.md §2.3), or the phase / state.
-  std::string status_line() const;
+  std::string status_line(const std::vector<std::string>& seat_labels = {}) const;
   uint64_t build_generation() const { return generation_; }
   const std::string& engine_id() const { return engine_id_; }
   const gs::api::Status& last_error() const { return last_error_; }
@@ -107,12 +112,21 @@ class JobModel {
   bool is_solving() const;                         // Running / Stopping (closing would lose it too)
   bool close_needs_confirmation() const { return has_unsaved_solve() || is_solving(); }
 
+  // ---- Node locking (U11 / E10 / E10b; gui_contracts.md §4.13).
+  JobRef job_handle() const;
+  gs::api::LockResult check_locks(const std::string& locks_json);
+  gs::api::LockResult apply_locks(const std::string& locks_json);
+  void note_locks_applied(const gs::api::LockResult& r);
+  gs::api::Status clear_locks();
+  void note_locks_cleared(const gs::api::Status& st);
+  std::string get_locks();
+
   // ---- Stats block (gui.md §2.3 "Above the log, a stats block"), formatted.
   struct Stats {
     std::string iteration, elapsed, it_per_s, exploitability, exploitability_chips, measured_at, eta, memory,
-        backend, threads, profile, stop_reason, values_at;
+        backend, threads, profile, stop_reason, values_at, gains;
   };
-  Stats stats() const;
+  Stats stats(const std::vector<std::string>& seat_labels = {}) const;
   // The primary metric's trace for the sparkline (x = seconds, y = value).
   std::vector<std::pair<float, float>> trace() const;
 
@@ -148,6 +162,8 @@ class JobModel {
   void abandon_save();  // detaches a running save (close / destructor)
   std::optional<gs::api::SaveResult> last_save_;
   gs::api::SaveMode last_save_mode_ = gs::api::SaveMode::kStandard;
+  std::vector<std::string> seat_labels_;
+  gs::api::ValueRefreshOptions value_refresh_;
 };
 
 }  // namespace gs::app

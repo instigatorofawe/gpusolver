@@ -445,13 +445,33 @@ TEST(app_graph_y_steps) {
 }
 
 TEST(app_action_chips_real_frequency) {
-  // The engine's real frequency is the whole range's: a part of the range (filter, selection) has none.
+  // U15 (E2b + U7-b7): real (matchup-weighted) frequency is computed for both the whole range and any
+  // filtered or action-weighted subrange.
   const api::NodeView n = cat_node();
   const auto all = action_chips(n, GridOptions{});
   CHECK(!all.empty());
-  for (const auto& c : all) CHECK(c.freq_real.has_value() == !n.action_freq_real.empty());
+  double all_real_sum = 0;
+  for (const auto& c : all) {
+    CHECK(c.freq_real.has_value());
+    all_real_sum += *c.freq_real;
+  }
+  CHECK_NEAR(all_real_sum, 1.0, 1e-4);
+
   const std::vector<uint8_t> mask = explorer_row_mask(n, n.header.actor, "made:top_pair", {});
-  for (const auto& c : action_chips(n, GridOptions{}, &mask)) CHECK(!c.freq_real.has_value());
+  const auto filt = action_chips(n, GridOptions{}, &mask);
+  double filt_real_sum = 0;
+  for (const auto& c : filt) {
+    CHECK(c.freq_real.has_value());
+    filt_real_sum += *c.freq_real;
+  }
+  CHECK_NEAR(filt_real_sum, 1.0, 1e-4);
+
   const std::vector<double> w = action_weights(n, n.header.actor, {0});
-  for (const auto& c : action_chips(n, GridOptions{}, nullptr, &w)) CHECK(!c.freq_real.has_value());
+  const auto wt = action_chips(n, GridOptions{}, nullptr, &w);
+  double wt_real_sum = 0;
+  for (const auto& c : wt) {
+    CHECK(c.freq_real.has_value());
+    wt_real_sum += *c.freq_real;
+  }
+  CHECK_NEAR(wt_real_sum, 1.0, 1e-4);
 }

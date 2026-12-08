@@ -1,0 +1,1253 @@
+// U11: Node Locking window (gui.md §2.11, ui_layout_plan.md §3.6, E10 / E10b).
+// Pure presentation on design tokens (ux_tokens.md); all logic lives in gs::app::NodeLockModel
+// (src/app/node_lock.hpp) and isolver::NodeLockController (apps/isolver/node_lock_controller.hpp).
+import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
+import { GridCellData, GridBandData, ActionChipData } from "types.slint";
+import {
+    ThemeSync, ThemeState, Surface, Ink, Border, Accent, Status, GridColors, CardColors, ChartColors,
+    DataColors, Space, Radius, Stroke, Size, Type, Opacity, Body, Caption, Emphasis, PanelHeader, Tone
+} from "tokens/tokens.slint";
+import { StrategyGrid } from "components/strategy_grid.slint";
+import { ActionSummary } from "components/action_summary.slint";
+import { HeatLegend } from "components/heat_map.slint";
+import { RangeGrid } from "components/range_grid.slint";
+import { TileCardData } from "components/combo_detail.slint";
+
+export struct LockSliderData {
+    label: string,
+    color: color,
+    ink: color,
+    pct: float,
+    pct-text: string,
+    rev: int,
+    dont-touch: bool,
+}
+
+export struct LockTileData {
+    combo: int,
+    cards: [TileCardData],
+    state: int,           // 0 in range, 1 out of range, 2 blocked
+    status: string,
+    bands: [GridBandData],
+    summary: string,
+    selected: bool,
+    locked: bool,
+}
+
+export struct LockExplorerRowData {
+    id: string,
+    name: string,
+    combos: string,
+    pct: string,
+    share: float,
+    depth: int,
+}
+
+export struct LockConflictRowData {
+    path: string,
+    runouts: string,
+    reason: string,
+}
+
+component PadlockIcon inherits Rectangle {
+    in property <color> stroke-color: Status.warning;
+    in property <color> fill-color: Status.warning;
+    width: Size.icon - Space.xs;
+    height: Size.icon - Space.xs;
+    Path {
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+        stroke: root.stroke-color;
+        stroke-width: Stroke.thick;
+        fill: root.fill-color;
+    }
+}
+
+component LockChipButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback clicked();
+
+    height: Size.control-h;
+    min-width: Size.control-h * 2;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: !enabled ? Border.subtle
+        : primary ? Accent.base
+        : active ? Accent.base
+        : area.has-hover ? Ink.muted : Border.control;
+    background: !enabled ? Surface.base
+        : primary ? Accent.base
+        : active ? Accent.base
+        : area.has-hover ? Surface.control : Surface.raised;
+    opacity: enabled ? 1.0 : Opacity.disabled;
+    accessible-role: AccessibleRole.button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        alignment: center;
+        Caption {
+            text: root.text;
+            color: !enabled ? Ink.muted
+                : (primary || active) ? Ink.on-accent
+                : danger ? Status.danger : Ink.primary;
+            font-weight: (primary || active) ? Type.semibold : Type.regular;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+component LockCheckBox inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    height: Size.control-h;
+    background: transparent;
+    opacity: enabled ? 1.0 : Opacity.disabled;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: text;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => {
+        if (enabled) {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Space.xs;
+        alignment: start;
+        Rectangle {
+            width: Size.icon;
+            height: Size.icon;
+            y: (parent.height - self.height) / 2;
+            border-radius: Radius.chip;
+            border-width: Stroke.hairline;
+            border-color: !root.enabled ? Border.subtle
+                : root.checked ? Accent.base
+                : cb-area.has-hover ? Ink.muted : Border.control;
+            background: root.checked && root.enabled ? Accent.base
+                : root.checked ? Border.control
+                : Surface.raised;
+            if root.checked: Caption {
+                width: parent.width;
+                height: parent.height;
+                text: "✓";
+                color: root.enabled ? Ink.on-accent : Ink.muted;
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Caption {
+            text: root.text;
+            color: root.enabled ? Ink.primary : Ink.muted;
+            vertical-alignment: center;
+        }
+    }
+    cb-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+component LockMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    callback clicked();
+    height: Size.row-h;
+    background: area.has-hover && enabled ? Accent.base : transparent;
+    border-radius: Radius.chip;
+    HorizontalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        spacing: Space.xs;
+        Caption {
+            width: Size.icon - Space.xs;
+            text: root.checked ? "✓" : "";
+            color: area.has-hover && enabled ? Ink.on-accent : Ink.primary;
+            vertical-alignment: center;
+        }
+        Caption {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: !enabled ? Ink.muted : area.has-hover ? Ink.on-accent : Ink.primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LockSliderRowView inherits HorizontalLayout {
+    in property <LockSliderData> data;
+    in property <bool> editable: true;
+    callback slider-moved(float);
+    callback text-committed(string);
+    callback dont-touch-toggled(bool);
+    callback set-full();
+
+    spacing: Space.xs;
+    height: Size.control-h;
+
+    private property <int> shown-rev: -1;
+    function sync-text() {
+        if (shown-rev != data.rev) {
+            shown-rev = data.rev;
+            pct-edit.text = data.pct-text;
+        }
+    }
+    property <int> rev-watch: data.rev;
+    changed rev-watch => { root.sync-text(); }
+    init => { root.sync-text(); }
+
+    // Action color swatch + label (click sets 100% of selection to this action).
+    Rectangle {
+        width: Size.control-h * 5;
+        height: Size.control-h;
+        border-radius: Radius.chip;
+        border-width: Stroke.hairline;
+        border-color: lbl-area.has-hover && editable && !data.dont-touch ? Ink.primary : Border.control;
+        background: data.color;
+        opacity: data.dont-touch ? Opacity.disabled : 1.0;
+        HorizontalLayout {
+            padding-left: Space.xs;
+            padding-right: Space.xs;
+            Caption {
+                text: data.label;
+                color: data.ink;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        lbl-area := TouchArea {
+            enabled: root.editable && !data.dont-touch;
+            mouse-cursor: pointer;
+            clicked => { root.set-full(); }
+        }
+        Tooltip { text: @markdown("Click to set 100% of the selected hands to this action"); }
+    }
+
+    Slider {
+        horizontal-stretch: 1;
+        minimum: 0;
+        maximum: 100;
+        value: data.pct;
+        enabled: root.editable && !data.dont-touch;
+        changed(v) => { root.slider-moved(v); }
+    }
+
+    pct-edit := LineEdit {
+        width: Size.control-h * 3;
+        height: Size.control-h;
+        font-size: Type.caption;
+        enabled: root.editable && !data.dont-touch;
+        accepted(t) => { root.text-committed(t); }
+        changed has-focus => { if (!self.has-focus && self.text != data.pct-text) { root.text-committed(self.text); } }
+    }
+
+    LockCheckBox {
+        text: "Don't touch";
+        checked: data.dont-touch;
+        enabled: root.editable;
+        toggled(on) => { root.dont-touch-toggled(on); }
+    }
+}
+
+export component NodeLockWindow inherits Window {
+    title: window-title;
+    preferred-width: Size.control-h * 54;
+    preferred-height: Size.control-h * 34;
+    min-width: Size.control-h * 40;
+    min-height: Size.control-h * 26;
+    background: Surface.base;
+
+    ThemeSync {}
+
+    // ---- Header / mode / status
+    in property <string> window-title: "Node Locking";
+    in property <string> node-heading;
+    in property <string> banner-text;
+    in property <bool> read-only: false;
+    in property <bool> solving: false;
+    in property <bool> can-edit: true;
+    in property <bool> can-save: true;
+    in property <string> save-tip: "Check and apply locks to the live solve";
+    in property <bool> can-all-runouts: false;
+    in property <bool> all-runouts: false;
+    in property <float> mixing-threshold: 1.0;
+    in property <string> mixing-label: "Mix ≤ 1.0% pot";
+    in property <bool> fill-by-weight: true;
+    in property <bool> show-numbers: true;
+
+    // ---- Presentation & highlights
+    in property <int> presentation: 0;  // 0 Adjusted, 1 Original, 2 Equity, 3 EV, 4 EV mistakes
+    in property <bool> has-action-ev: true;
+    in property <bool> hl-selected: true;
+    in property <bool> hl-locked: true;
+    in property <bool> hl-unlocked: false;
+
+    // ---- Main StrategyGrid & whole-range summary
+    in property <[GridCellData]> grid-cells;
+    in property <[GridBandData]> grid-bands;
+    in property <[string]> grid-descriptions;
+    in property <[int]> grid-selected;
+    in property <[int]> grid-locked;
+    in property <[int]> grid-unlocked;
+    in property <int> grid-pinned: -1;
+    in property <int> grid-columns: 13;
+    in property <string> grid-numbers-sample;
+    in property <bool> show-heat: false;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
+    in property <[ActionChipData]> whole-actions;
+    in property <[GridBandData]> whole-mix-bands;
+    in property <[int]> whole-chip-selected;
+    in property <[int]> whole-chip-states;
+    in property <[string]> whole-chip-descriptions;
+
+    // ---- Selection block
+    in property <int> criterion: 0;  // 0 All, 1 Unlocked, 2 Locked
+    in property <string> selection-summary;
+    in property <[float]> mini-weights;
+    in property <[string]> mini-labels;
+    in property <[bool]> mini-blocked;
+    in property <string> expr-text;
+    in property <int> expr-rev: 0;
+    in property <string> expr-error;
+    in property <string> expr-help;
+    in property <bool> has-browser-filter: false;
+    in property <[LockExplorerRowData]> explorer-rows;
+
+    // ---- Sliders & preview
+    in property <[LockSliderData]> slider-rows;
+    in property <[GridBandData]> preview-bands;
+    in property <string> preview-text;
+    in property <string> ev-cost-text;
+    in property <string> status-summary;
+
+    // ---- Click-to-select combo tiles
+    in property <string> tiles-title: "Hover or click a hand in the grid";
+    in property <[LockTileData]> tiles;
+    in property <int> tiles-columns: 2;
+    in property <int> tiles-rows: 2;
+    in property <bool> tiles-frozen: false;
+
+    // ---- Modals (isomorphism conflict sheet & validation errors)
+    in property <bool> conflict-open: false;
+    in property <[LockConflictRowData]> conflict-rows;
+    in property <string> conflict-note;
+    in property <string> conflict-memory-text;
+    in property <bool> conflict-can-apply-class: false;
+    in property <bool> conflict-can-rebuild: false;
+    in property <string> conflict-rebuild-label: "Rebuild Without Isomorphism";
+
+    in property <bool> error-open: false;
+    in property <[string]> error-lines;
+
+    // ---- Local UI popovers
+    private property <int> open-menu: 0;  // 0 none, 1 Util, 2 Select, 3 View, 4 Settings
+    private property <bool> explorer-open: false;
+    private property <bool> help-open: false;
+    private property <int> expr-shown-rev: -1;
+    function sync-expr() {
+        if (expr-shown-rev != expr-rev) {
+            expr-shown-rev = expr-rev;
+            expr-edit.text = expr-text;
+        }
+    }
+    changed expr-rev => { root.sync-expr(); }
+    init => { root.sync-expr(); }
+
+    // ---- Clipboard helpers (same pattern as DocumentWindow)
+    public function copy-to-clipboard(t: string) {
+        clip-helper.text = t;
+        clip-helper.select-all();
+        clip-helper.copy();
+    }
+    public function paste-from-clipboard() -> string {
+        clip-helper.text = "";
+        clip-helper.paste();
+        return clip-helper.text;
+    }
+    clip-helper := TextInput {
+        width: Space.none;
+        height: Space.none;
+        visible: false;
+    }
+
+    // ---- Callbacks
+    callback presentation-changed(int);
+    callback highlights-changed(bool, bool, bool);
+    callback criterion-changed(int);
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback cell-toggled(int);
+    callback freeze-changed(bool);
+    callback whole-action-clicked(int, bool);
+    callback whole-filter-cleared();
+    callback mini-clicked(int);
+    callback tile-clicked(int);
+    callback expr-applied(string);
+    callback explorer-row-selected(string);
+    callback slider-moved(int, float);
+    callback slider-text-committed(int, string);
+    callback dont-touch-toggled(int, bool);
+    callback action-set-full(int);
+    callback all-runouts-changed(bool);
+    callback mixing-threshold-changed(float);
+    callback action(string);  // lock_selected, unlock_selected, revert, lock_all, unlock_all,
+                              // select_all, clear_selection, invert_selection, select_locked, select_unlocked,
+                              // browser_filter, clear_tree_locks, toggle_fill, toggle_numbers,
+                              // copy, paste, compare, cancel, save
+    callback conflict-apply-class();
+    callback conflict-rebuild();
+    callback conflict-cancel();
+    callback error-dismiss();
+
+    VerticalLayout {
+        padding: Space.sm;
+        spacing: Space.xs;
+
+        // ---- Top menu & tool bar
+        HorizontalLayout {
+            spacing: Space.xs;
+            btn-util := LockChipButton {
+                text: "Util ▾";
+                active: root.open-menu == 1;
+                clicked => { root.open-menu = root.open-menu == 1 ? 0 : 1; }
+            }
+            btn-select := LockChipButton {
+                text: "Select ▾";
+                active: root.open-menu == 2;
+                clicked => { root.open-menu = root.open-menu == 2 ? 0 : 2; }
+            }
+            btn-view := LockChipButton {
+                text: "View ▾";
+                active: root.open-menu == 3;
+                clicked => { root.open-menu = root.open-menu == 3 ? 0 : 3; }
+            }
+            btn-settings := LockChipButton {
+                text: "Settings ▾";
+                active: root.open-menu == 4;
+                clicked => { root.open-menu = root.open-menu == 4 ? 0 : 4; }
+            }
+            Rectangle { width: Space.sm; }
+            LockChipButton {
+                text: "Copy";
+                tip: "Copy this node's adjusted strategy as gs.locks/1 JSON";
+                clicked => { root.open-menu = 0; root.action("copy"); }
+            }
+            LockChipButton {
+                text: "Paste";
+                enabled: root.can-edit;
+                tip: "Paste gs.locks/1 JSON or strategy probabilities from the clipboard";
+                clicked => { root.open-menu = 0; root.action("paste"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Emphasis {
+                text: root.node-heading;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // ---- Read-only / solving banner
+        if root.banner-text != "": Rectangle {
+            height: Size.control-h;
+            border-radius: Radius.control;
+            border-width: Stroke.hairline;
+            border-color: Status.warning;
+            background: Status.warning-surface;
+            HorizontalLayout {
+                padding-left: Space.sm;
+                padding-right: Space.sm;
+                Caption {
+                    text: root.banner-text;
+                    color: Ink.primary;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ---- Main split: Left (grid & presentation), Right (selection, sliders, preview, tiles)
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Space.sm;
+
+            // ---- Left column (~48%)
+            VerticalLayout {
+                horizontal-stretch: 48;
+                spacing: Space.xs;
+
+                // Presentation selector
+                HorizontalLayout {
+                    spacing: Space.xxs;
+                    LockChipButton {
+                        text: "Adjusted";
+                        active: root.presentation == 0;
+                        clicked => { root.presentation-changed(0); }
+                    }
+                    LockChipButton {
+                        text: "Original";
+                        active: root.presentation == 1;
+                        clicked => { root.presentation-changed(1); }
+                    }
+                    LockChipButton {
+                        text: "Equity";
+                        active: root.presentation == 2;
+                        clicked => { root.presentation-changed(2); }
+                    }
+                    LockChipButton {
+                        text: "EV";
+                        active: root.presentation == 3;
+                        clicked => { root.presentation-changed(3); }
+                    }
+                    LockChipButton {
+                        text: "EV mistakes";
+                        active: root.presentation == 4;
+                        enabled: root.has-action-ev;
+                        tip: "Per-combo EV loss relative to the highest-EV action: max(EV_a) - sum(s_a * EV_a)";
+                        clicked => { root.presentation-changed(4); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                // Highlight checkboxes
+                HorizontalLayout {
+                    spacing: Space.md;
+                    Caption { text: "Highlight:"; vertical-alignment: center; }
+                    LockCheckBox {
+                        text: "Selected";
+                        checked: root.hl-selected;
+                        toggled(on) => { root.highlights-changed(on, root.hl-locked, root.hl-unlocked); }
+                    }
+                    LockCheckBox {
+                        text: "Locked";
+                        checked: root.hl-locked;
+                        toggled(on) => { root.highlights-changed(root.hl-selected, on, root.hl-unlocked); }
+                    }
+                    LockCheckBox {
+                        text: "Unlocked";
+                        checked: root.hl-unlocked;
+                        toggled(on) => { root.highlights-changed(root.hl-selected, root.hl-locked, on); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                // Whole-range summary bar & action boxes
+                ActionSummary {
+                    vertical-stretch: 0;
+                    actions: root.whole-actions;
+                    mix-bands: root.whole-mix-bands;
+                    selected: root.whole-chip-selected;
+                    chip-states: root.whole-chip-states;
+                    descriptions: root.whole-chip-descriptions;
+                    per-row: 4;
+                    action-clicked(a, add) => { root.whole-action-clicked(a, add); }
+                    filter-cleared => { root.whole-filter-cleared(); }
+                }
+
+                // Main StrategyGrid
+                Rectangle {
+                    vertical-stretch: 1;
+                    StrategyGrid {
+                        width: parent.width;
+                        height: parent.height;
+                        cells: root.grid-cells;
+                        bands: root.grid-bands;
+                        descriptions: root.grid-descriptions;
+                        selected-cells: root.grid-selected;
+                        locked-cells: root.grid-locked;
+                        unlocked-cells: root.grid-unlocked;
+                        pinned-cell: root.grid-pinned;
+                        columns: root.grid-columns;
+                        show-numbers: root.show-numbers;
+                        numbers-sample: root.grid-numbers-sample;
+                        cell-hovered(c) => { root.cell-hovered(c); }
+                        cell-clicked(c) => { root.open-menu = 0; root.cell-clicked(c); }
+                        cell-toggled(c) => { root.open-menu = 0; root.cell-toggled(c); }
+                        freeze-changed(f) => { root.freeze-changed(f); }
+                    }
+                }
+
+                if root.show-heat: HeatLegend {
+                    stops: root.heat-stops;
+                    low-label: root.heat-low;
+                    mid-label: root.heat-mid;
+                    high-label: root.heat-high;
+                    description: root.heat-description;
+                }
+            }
+
+            // ---- Right column (~52%)
+            VerticalLayout {
+                horizontal-stretch: 52;
+                spacing: Space.xs;
+
+                // 1. Selection block
+                Rectangle {
+                    vertical-stretch: 0;
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xs;
+
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            Emphasis { text: "Selection"; vertical-alignment: center; }
+                            LockChipButton {
+                                text: "All";
+                                active: root.criterion == 0;
+                                clicked => { root.criterion-changed(0); }
+                            }
+                            LockChipButton {
+                                text: "Unlocked";
+                                active: root.criterion == 1;
+                                clicked => { root.criterion-changed(1); }
+                            }
+                            LockChipButton {
+                                text: "Locked";
+                                active: root.criterion == 2;
+                                clicked => { root.criterion-changed(2); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption {
+                                text: root.selection-summary;
+                                tone: Tone.primary;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            // Mini 13x13 click-to-toggle selection grid
+                            Rectangle {
+                                width: Size.control-h * 6;
+                                height: self.width;
+                                RangeGrid {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    editable: true;
+                                    weights: root.mini-weights;
+                                    labels: [];
+                                    blocked: root.mini-blocked;
+                                    weight-texts: [];
+                                    descriptions: [];
+                                    caption: "Selection";
+                                    stroke-started(c, e, r) => { root.mini-clicked(c); }
+                                }
+                            }
+                            // Filter expression, quick buttons, Range Explorer toggle
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Space.xs;
+                                HorizontalLayout {
+                                    spacing: Space.xs;
+                                    expr-edit := LineEdit {
+                                        horizontal-stretch: 1;
+                                        height: Size.control-h;
+                                        font-size: Type.caption;
+                                        placeholder-text: "Filter expression (e.g. top_pair || flush_draw)";
+                                        accepted(t) => { root.expr-applied(t); }
+                                    }
+                                    LockChipButton {
+                                        text: "Apply";
+                                        clicked => { root.expr-applied(expr-edit.text); }
+                                    }
+                                    LockChipButton {
+                                        text: "?";
+                                        active: root.help-open;
+                                        tip: "Show filter expression syntax";
+                                        clicked => { root.help-open = !root.help-open; }
+                                    }
+                                }
+                                if root.expr-error != "": Caption {
+                                    text: root.expr-error;
+                                    color: Status.danger;
+                                    wrap: word-wrap;
+                                }
+                                if root.help-open: Caption {
+                                    text: root.expr-help;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.xs;
+                                    LockChipButton {
+                                        text: "Select All";
+                                        clicked => { root.action("select_all"); }
+                                    }
+                                    LockChipButton {
+                                        text: "Clear";
+                                        clicked => { root.action("clear_selection"); }
+                                    }
+                                    LockChipButton {
+                                        text: "Invert";
+                                        clicked => { root.action("invert_selection"); }
+                                    }
+                                    LockChipButton {
+                                        text: "Browser Filter";
+                                        enabled: root.has-browser-filter;
+                                        tip: "Select hands matching the Browser's active hand filter";
+                                        clicked => { root.action("browser_filter"); }
+                                    }
+                                    LockChipButton {
+                                        text: root.explorer-open ? "Categories ▴" : "Categories ▾";
+                                        active: root.explorer-open;
+                                        tip: "Pick a Range Explorer hand category to select";
+                                        clicked => { root.explorer-open = !root.explorer-open; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Caption {
+                                    text: "Click grid cells, mini-grid, or combo tiles below to refine selection.";
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // Collapsible Range Explorer category selector
+                        if root.explorer-open: Rectangle {
+                            height: Size.control-h * 5;
+                            background: Surface.sunken;
+                            border-radius: Radius.control;
+                            border-width: Stroke.hairline;
+                            border-color: Border.field;
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding: Space.xxs;
+                                    spacing: Space.none;
+                                    for r in root.explorer-rows: Rectangle {
+                                        height: Size.row-h;
+                                        background: er-area.has-hover ? Surface.control : transparent;
+                                        HorizontalLayout {
+                                            padding-left: Space.xs + Space.md * r.depth;
+                                            padding-right: Space.xs;
+                                            spacing: Space.xs;
+                                            Caption {
+                                                horizontal-stretch: 1;
+                                                text: r.name;
+                                                tone: Tone.primary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                width: Size.control-h * 3;
+                                                height: Space.sm;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: Radius.chip;
+                                                background: ChartColors.track;
+                                                Rectangle {
+                                                    x: Space.none;
+                                                    y: Space.none;
+                                                    width: parent.width * Math.clamp(r.share, 0.0, 1.0);
+                                                    height: parent.height;
+                                                    border-radius: Radius.chip;
+                                                    background: Accent.base;
+                                                }
+                                            }
+                                            Caption {
+                                                width: Size.control-h * 2;
+                                                text: r.combos;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                            Caption {
+                                                width: Size.control-h * 2;
+                                                text: r.pct;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        er-area := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.explorer-row-selected(r.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Per-action sliders
+                Rectangle {
+                    vertical-stretch: 0;
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xs;
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            Emphasis { text: "Strategy Sliders"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption { text: root.mixing-label; vertical-alignment: center; }
+                        }
+                        for row[i] in root.slider-rows: LockSliderRowView {
+                            data: row;
+                            editable: root.can-edit;
+                            slider-moved(v) => { root.slider-moved(i, v); }
+                            text-committed(t) => { root.slider-text-committed(i, t); }
+                            dont-touch-toggled(on) => { root.dont-touch-toggled(i, on); }
+                            set-full => { root.action-set-full(i); }
+                        }
+                    }
+                }
+
+                // 3. Selection preview, EV cost, scope, Lock / Unlock / Revert
+                Rectangle {
+                    vertical-stretch: 0;
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xs;
+
+                        // Stacked strategy preview bar
+                        Rectangle {
+                            height: Space.lg;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.control;
+                            background: Surface.sunken;
+                            clip: true;
+                            for b in root.preview-bands: Rectangle {
+                                x: parent.width * b.x0;
+                                y: Space.none;
+                                width: parent.width * (b.x1 - b.x0);
+                                height: parent.height;
+                                background: b.color;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Caption {
+                                horizontal-stretch: 1;
+                                text: root.preview-text;
+                                tone: Tone.primary;
+                                overflow: elide;
+                            }
+                            Caption {
+                                text: root.ev-cost-text;
+                                color: Ink.primary;
+                                font-weight: Type.semibold;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            Caption { text: "Lock on:"; vertical-alignment: center; }
+                            LockChipButton {
+                                text: "This card";
+                                active: !root.all-runouts;
+                                enabled: root.can-edit;
+                                clicked => { root.all-runouts-changed(false); }
+                            }
+                            LockChipButton {
+                                text: "All runouts";
+                                active: root.all-runouts;
+                                enabled: root.can-edit && root.can-all-runouts;
+                                tip: root.can-all-runouts
+                                    ? "Apply this lock across every dealt card along this line"
+                                    : "Available at nodes after a dealt turn or river card";
+                                clicked => { root.all-runouts-changed(true); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            LockChipButton {
+                                text: "Lock Selected";
+                                enabled: root.can-edit;
+                                primary: true;
+                                clicked => { root.action("lock_selected"); }
+                            }
+                            LockChipButton {
+                                text: "Unlock Selected";
+                                enabled: root.can-edit;
+                                clicked => { root.action("unlock_selected"); }
+                            }
+                            LockChipButton {
+                                text: "Revert";
+                                enabled: root.can-edit;
+                                tip: "Restore original strategies for the selected combos";
+                                clicked => { root.action("revert"); }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Click-to-select combo tiles (suited 2x2, pairs 3x2, offsuit 3x4)
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: Size.control-h * 6;
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    clip: true;
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xs;
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            Emphasis {
+                                horizontal-stretch: 1;
+                                text: root.tiles-title;
+                                overflow: elide;
+                            }
+                            if root.tiles-frozen: Caption {
+                                text: "Frozen (⌥)";
+                                color: Accent.base;
+                                font-weight: Type.semibold;
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            private property <int> tc: Math.max(1, root.tiles-columns);
+                            private property <int> tr: Math.max(1, root.tiles-rows);
+                            private property <length> tw: (self.width - (tc - 1) * Space.xs) / tc;
+                            private property <length> th: (self.height - (tr - 1) * Space.xs) / tr;
+                            for tile[i] in root.tiles: Rectangle {
+                                x: Math.mod(i, tc) * (tw + Space.xs);
+                                y: Math.floor(i / tc) * (th + Space.xs);
+                                width: tw;
+                                height: th;
+                                border-radius: Radius.chip;
+                                border-width: tile.selected ? Stroke.thick : Stroke.hairline;
+                                border-color: tile.selected ? Accent.base
+                                    : tile.locked ? Status.warning
+                                    : tile-area.has-hover ? Ink.muted : Border.control;
+                                background: tile.state == 0 ? Surface.sunken
+                                    : tile.state == 2 ? GridColors.blocked : Surface.control;
+                                clip: true;
+
+                                VerticalLayout {
+                                    padding: Space.xxs;
+                                    spacing: Space.xxs;
+                                    HorizontalLayout {
+                                        spacing: Space.xxs;
+                                        for c in tile.cards: Rectangle {
+                                            border-radius: Radius.chip;
+                                            background: tile.state == 2 ? transparent : CardColors.face;
+                                            HorizontalLayout {
+                                                padding-left: Space.xxs;
+                                                padding-right: Space.xxs;
+                                                Caption {
+                                                    text: c.text;
+                                                    color: tile.state == 2 ? GridColors.blocked-ink : c.color;
+                                                    font-weight: Type.semibold;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        if tile.locked: PadlockIcon {}
+                                    }
+                                    if tile.state == 0: Rectangle {
+                                        height: Space.sm;
+                                        border-radius: Radius.chip;
+                                        background: Surface.control;
+                                        clip: true;
+                                        for b in tile.bands: Rectangle {
+                                            x: parent.width * b.x0;
+                                            y: Space.none;
+                                            width: parent.width * (b.x1 - b.x0);
+                                            height: parent.height;
+                                            background: b.color;
+                                        }
+                                    }
+                                    Caption {
+                                        text: tile.state == 0 ? tile.summary : tile.status;
+                                        tone: tile.state == 0 ? Tone.primary : Tone.muted;
+                                        overflow: elide;
+                                    }
+                                }
+                                tile-area := TouchArea {
+                                    enabled: tile.state == 0;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.tile-clicked(tile.combo); }
+                                }
+                            }
+                            if root.tiles.length == 0: Body {
+                                text: "Hover or click a hand in the grid to pick individual combos";
+                                tone: Tone.muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Bottom bar
+        Rectangle { height: Stroke.hairline; background: Border.subtle; }
+        HorizontalLayout {
+            spacing: Space.xs;
+            LockChipButton {
+                text: "Lock All";
+                enabled: root.can-edit;
+                clicked => { root.action("lock_all"); }
+            }
+            LockChipButton {
+                text: "Unlock All";
+                enabled: root.can-edit;
+                clicked => { root.action("unlock_all"); }
+            }
+            Caption {
+                horizontal-stretch: 1;
+                text: root.status-summary;
+                tone: Tone.primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            LockChipButton {
+                text: "Compare…";
+                tip: "Compare Original vs Adjusted strategy in Compare Nodes";
+                clicked => { root.action("compare"); }
+            }
+            LockChipButton {
+                text: "Cancel";
+                clicked => { root.action("cancel"); }
+            }
+            LockChipButton {
+                text: "Save and Close";
+                primary: true;
+                enabled: root.can-save;
+                tip: root.save-tip;
+                clicked => { root.action("save"); }
+            }
+        }
+    }
+
+    // ---- Pull-down menu overlay (Util / Select / View / Settings)
+    if root.open-menu > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        TouchArea { clicked => { root.open-menu = 0; } }
+        Rectangle {
+            private property <length> anchor-x: root.open-menu == 1 ? btn-util.absolute-position.x
+                : root.open-menu == 2 ? btn-select.absolute-position.x
+                : root.open-menu == 3 ? btn-view.absolute-position.x
+                : btn-settings.absolute-position.x;
+            x: Math.max(Space.sm, Math.min(anchor-x, root.width - self.width - Space.sm));
+            y: btn-util.absolute-position.y + btn-util.height + Space.xxs;
+            width: Size.control-h * 9;
+            background: Surface.raised;
+            border-radius: Radius.panel;
+            border-width: Stroke.hairline;
+            border-color: Border.field;
+            drop-shadow-blur: Space.md;
+            drop-shadow-color: Surface.shadow;
+            VerticalLayout {
+                padding: Space.xs;
+                spacing: Space.xxs;
+                if root.open-menu == 1: VerticalLayout {
+                    spacing: Space.xxs;
+                    LockMenuItem { text: "Revert All Hands"; enabled: root.can-edit; clicked => { root.open-menu = 0; root.action("revert_all"); } }
+                    LockMenuItem { text: "Unlock All at This Node"; enabled: root.can-edit; clicked => { root.open-menu = 0; root.action("unlock_all"); } }
+                    LockMenuItem { text: "Clear All Locks in Tree"; enabled: root.can-save; clicked => { root.open-menu = 0; root.action("clear_tree_locks"); } }
+                    LockMenuItem { text: "Copy Strategy (JSON)"; clicked => { root.open-menu = 0; root.action("copy"); } }
+                    LockMenuItem { text: "Paste Strategy"; enabled: root.can-edit; clicked => { root.open-menu = 0; root.action("paste"); } }
+                }
+                if root.open-menu == 2: VerticalLayout {
+                    spacing: Space.xxs;
+                    LockMenuItem { text: "Select All"; clicked => { root.open-menu = 0; root.action("select_all"); } }
+                    LockMenuItem { text: "Clear Selection"; clicked => { root.open-menu = 0; root.action("clear_selection"); } }
+                    LockMenuItem { text: "Invert Selection"; clicked => { root.open-menu = 0; root.action("invert_selection"); } }
+                    LockMenuItem { text: "Select Locked Hands"; clicked => { root.open-menu = 0; root.action("select_locked"); } }
+                    LockMenuItem { text: "Select Unlocked Hands"; clicked => { root.open-menu = 0; root.action("select_unlocked"); } }
+                    LockMenuItem { text: "Use Browser Filter"; enabled: root.has-browser-filter; clicked => { root.open-menu = 0; root.action("browser_filter"); } }
+                }
+                if root.open-menu == 3: VerticalLayout {
+                    spacing: Space.xxs;
+                    LockMenuItem { text: "Fill Cells by Weight"; checked: root.fill-by-weight; clicked => { root.open-menu = 0; root.action("toggle_fill"); } }
+                    LockMenuItem { text: "Action Numbers in Cells"; checked: root.show-numbers; clicked => { root.open-menu = 0; root.action("toggle_numbers"); } }
+                }
+                if root.open-menu == 4: VerticalLayout {
+                    spacing: Space.xxs;
+                    Caption { text: "Mixing threshold (% of pot):"; }
+                    LockMenuItem { text: "0.0% (strict EV order)"; checked: root.mixing-threshold < 0.05; clicked => { root.open-menu = 0; root.mixing-threshold-changed(0.0); } }
+                    LockMenuItem { text: "0.5% of pot"; checked: root.mixing-threshold >= 0.45 && root.mixing-threshold <= 0.55; clicked => { root.open-menu = 0; root.mixing-threshold-changed(0.5); } }
+                    LockMenuItem { text: "1.0% of pot (default)"; checked: root.mixing-threshold >= 0.95 && root.mixing-threshold <= 1.05; clicked => { root.open-menu = 0; root.mixing-threshold-changed(1.0); } }
+                    LockMenuItem { text: "2.0% of pot"; checked: root.mixing-threshold >= 1.95 && root.mixing-threshold <= 2.05; clicked => { root.open-menu = 0; root.mixing-threshold-changed(2.0); } }
+                    LockMenuItem { text: "5.0% of pot"; checked: root.mixing-threshold >= 4.95 && root.mixing-threshold <= 5.05; clicked => { root.open-menu = 0; root.mixing-threshold-changed(5.0); } }
+                }
+            }
+        }
+    }
+
+    // ---- Isomorphism conflict sheet (E10 check_locks conflicts)
+    if root.conflict-open: Rectangle {
+        x: Space.none;
+        y: Space.none;
+        width: parent.width;
+        height: parent.height;
+        background: Surface.scrim;
+        TouchArea {}
+        VerticalLayout {
+            x: Space.none;
+            y: Space.none;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Math.min(root.width - Space.xxl * 2, Size.control-h * 26);
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.field;
+                    drop-shadow-blur: Space.lg;
+                    drop-shadow-color: Surface.shadow;
+                    VerticalLayout {
+                        padding: Space.lg;
+                        spacing: Space.sm;
+                        PanelHeader { text: "Suit Isomorphism Conflict"; }
+                        Body {
+                            text: "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: Size.control-h * 5;
+                            background: Surface.sunken;
+                            border-radius: Radius.control;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding: Space.sm;
+                                    spacing: Space.xs;
+                                    for c in root.conflict-rows: VerticalLayout {
+                                        spacing: Space.xxs;
+                                        Emphasis { text: c.path + (c.runouts != "" ? "  (" + c.runouts + ")" : ""); }
+                                        Caption { text: c.reason; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+                        if root.conflict-note != "": Caption {
+                            text: root.conflict-note;
+                            color: Status.warning;
+                            wrap: word-wrap;
+                        }
+                        if root.conflict-memory-text != "": Body {
+                            text: root.conflict-memory-text;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            alignment: end;
+                            LockChipButton {
+                                text: "Cancel";
+                                clicked => { root.conflict-cancel(); }
+                            }
+                            LockChipButton {
+                                text: "Apply to Whole Class";
+                                enabled: root.conflict-can-apply-class;
+                                tip: root.conflict-can-apply-class
+                                    ? "Lock the entire suit-isomorphism class with suit permutation"
+                                    : "Not available for board-symmetry conflicts";
+                                clicked => { root.conflict-apply-class(); }
+                            }
+                            LockChipButton {
+                                text: root.conflict-rebuild-label;
+                                primary: true;
+                                enabled: root.conflict-can-rebuild;
+                                clicked => { root.conflict-rebuild(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Validation error modal (LockResult::errors)
+    if root.error-open: Rectangle {
+        x: Space.none;
+        y: Space.none;
+        width: parent.width;
+        height: parent.height;
+        background: Surface.scrim;
+        TouchArea {}
+        VerticalLayout {
+            x: Space.none;
+            y: Space.none;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Math.min(root.width - Space.xxl * 2, Size.control-h * 22);
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Status.danger;
+                    VerticalLayout {
+                        padding: Space.lg;
+                        spacing: Space.sm;
+                        PanelHeader { text: "Cannot Apply Locks"; color: Status.danger; }
+                        for e in root.error-lines: Body { text: e; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: end;
+                            LockChipButton {
+                                text: "OK";
+                                primary: true;
+                                clicked => { root.error-dismiss(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,14 +1,16 @@
-// S2 U3, L4: the tree tab's modal overlays, drawn inside the window (not native popups, so every one of them
-// works the same on macOS, Linux and Windows and the gate can drive them with pointer events):
-//   RangeSheet   the range editor (gui.md §2.4; L4 frame of ui_layout_plan.md §3.4): pull-down menus, the
-//                Select / Arithmetic row, the grid with weight numbers, suit toggles, the weight for the
-//                selection, the Ranges list with Save current range, hand orders, the hovered class's combo
-//                tiles, From clipboard and the top-X % row, the range text, combos, Invert / Swap / Undo /
-//                Redo, Cancel / OK. Controls gated on U6 feature switches are hidden until the range editor package ships.
+// S2 U3, L4, U6: the tree tab's modal overlays, drawn inside the window (not native popups, so every one of
+// them works the same on macOS, Linux and Windows and the gate can drive them with pointer events):
+//   RangeSheet   the full range editor (gui.md §2.4; L4 frame + U6 contents, ui_layout_plan.md §3.4):
+//                pull-down menus, Select presets and Range Arithmetic row, the 13x13 grid with weight
+//                numbers, pinned class & locked-class badges, per-card suit toggles, weight for selection,
+//                the Ranges list with Save current range, Preflop hand orders tree, interactive combo tiles
+//                (2x2 suited, 3x2 pairs, 3x4 offsuit; pin-to-paint, per-combo weights and locks), From
+//                clipboard (including [w]hand[/w] bracket weights) and Top-X % / From–To slider, the range
+//                text, combos, Invert / Swap / Undo / Redo, Cancel / OK.
 //   BoardPicker  the 4 x 13 board picker (the board field's "select…"): click order fills the slots, or type
 //                "QsJh2h"
 //   LoadRanges   Load ▾: the Ranges folder as a list (subfolders as headers)
-//   SaveRange    Save… (and the editor's Save current range): the file name in the Ranges folder
+//   SaveRange    Save… (and the editor's Save current range / Save current preflop order): file name sheet
 // Each is always present and only visible when open, so its geometry can be probed. On the design tokens
 // (both themes). The grid is one hand-space view (RangeGrid, 169 classes); the tiles take any number of
 // combos per class, all at once in the app core's grid (suited 2 x 2, pairs 3 x 2, offsuit 3 x 4;
@@ -20,7 +22,8 @@ import {
 } from "../tokens/tokens.slint";
 import { RangeGrid } from "../components/range_grid.slint";
 import { CardPicker } from "../components/card_picker.slint";
-import { TreeState, TreeComboTile, SheetMenuItem } from "tree_state.slint";
+import { TreeState, TreeComboTile, SheetMenuItem, SheetHandOrderRow } from "tree_state.slint";
+import { TreeProbeSlot } from "tree_widgets.slint";
 
 // The dimmed window behind a sheet; it takes the clicks of the tab underneath.
 // The gate's probes report logical px as plain numbers (the only px literal of this file).
@@ -48,6 +51,7 @@ component Panel inherits Rectangle {
 component MenuButton inherits Rectangle {
     in property <string> text;
     in property <bool> open;
+    in property <int> slot: -1;
     callback clicked();
     min-width: label.preferred-width + Space.lg;
     height: Size.control-h;
@@ -63,13 +67,15 @@ component MenuButton inherits Rectangle {
         vertical-alignment: center;
     }
     area := TouchArea { clicked => { root.clicked(); } }
+    if slot >= 0: TreeProbeSlot { slot: root.slot; }
 }
 
-// A small square toggle (the suit toggles): a suit symbol on a card face.
+// A small square toggle (the suit toggles): a suit symbol on a card face. Click toggles; Shift-click solos.
 component SuitToggle inherits Rectangle {
     in property <int> suit;          // 0 c, 1 d, 2 h, 3 s
     in property <bool> on: true;
-    in property <bool> enabled: false;
+    in property <bool> enabled: true;
+    callback toggled(bool /* solo */);
     width: Size.control-h;
     height: Size.control-h;
     border-radius: Radius.chip;
@@ -81,34 +87,51 @@ component SuitToggle inherits Rectangle {
     accessible-checked: root.on;
     accessible-enabled: root.enabled;
     accessible-label: ["clubs", "diamonds", "hearts", "spades"][root.suit];
+    accessible-action-default => { if (root.enabled) { root.toggled(false); } }
     Body {
         text: ["♣", "♦", "♥", "♠"][root.suit];
-        color: root.suit < DataColors.suits.length ? DataColors.suits[root.suit] : GridColors.ink;
+        color: !root.on ? Ink.muted
+             : (root.suit < DataColors.suits.length ? DataColors.suits[root.suit] : GridColors.ink);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.toggled(e.modifiers.shift);
+            }
+        }
+    }
 }
 
-// A small square button (−, +, ‹, ›).
+// A small square button (−, +).
 component SquareButton inherits PkButton {
     width: Size.control-h + Space.xs;
 }
 
-// One combo tile: its cards in the suit colours, filled from the bottom by the weight (as the grid). The
-// type steps down with the tile (Title, Body, Caption) so the cards and the weight line always fit.
+// One combo tile: its cards in the suit colours, filled from the bottom by the weight (as the grid).
+// Left-click paints (⌥-click erases), right-click locks/unlocks the combo (U6). The type steps down with
+// the tile (Title, Body, Caption) so the cards and the weight line always fit.
 component ComboTile inherits Rectangle {
     in property <TreeComboTile> tile;
+    callback combo-clicked(int /* combo */, bool /* erase */);
+    callback combo-lock-toggled(int /* combo */);
     property <length> pad: Space.sm;
     property <int> step: root.height >= 2 * pad + Type.line-title + Type.line-body ? 2
                        : root.height >= 2 * Space.xs + Type.line-body + Type.line-caption ? 1 : 0;
     property <length> card-size: step == 2 ? Type.title : step == 1 ? Type.body : Type.caption;
     property <length> text-size: step == 0 ? Type.caption : Type.body;
     background: tile.blocked ? GridColors.blocked : GridColors.nir;
-    border-width: Stroke.hairline;
-    border-color: GridColors.line;
+    border-width: tile.locked ? Stroke.thick : Stroke.hairline;
+    border-color: tile.locked ? Status.warning : area.has-hover && !tile.blocked ? GridColors.hover : GridColors.line;
+    opacity: (!tile.blocked && !tile.suit-match) ? Opacity.inactive : 1.0;
     clip: true;
-    accessible-role: AccessibleRole.text;
-    accessible-label: tile.name + ": " + tile.text;
+    accessible-role: AccessibleRole.button;
+    accessible-enabled: !tile.blocked;
+    accessible-label: tile.name + ": " + tile.text + (tile.locked ? " (locked)" : "");
+    accessible-action-default => { if (!tile.blocked) { root.combo-clicked(tile.combo, false); } }
     if tile.weight > 0: Rectangle {
         y: parent.height * (1 - Math.min(tile.weight, 1));
         height: parent.height * Math.min(tile.weight, 1);
@@ -118,27 +141,62 @@ component ComboTile inherits Rectangle {
         padding: step == 2 ? pad : Space.xs;
         alignment: space-between;
         HorizontalLayout {
-            alignment: start;
-            for c in tile.cards: HorizontalLayout {
-                // A blocked tile is muted throughout (its background is Surface-dark in the dark theme, where
-                // the grid ink and the deck's dark suits vanish), as the grid's blocked cells are.
-                Text { text: c.rank; color: tile.blocked ? GridColors.blocked-ink : GridColors.ink; font-size: card-size; font-weight: Type.semibold; }
-                Text {
-                    text: ["♣", "♦", "♥", "♠"][c.suit];
-                    color: tile.blocked ? GridColors.blocked-ink : c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink;
-                    font-size: card-size;
-                    font-weight: Type.semibold;
+            alignment: space-between;
+            HorizontalLayout {
+                alignment: start;
+                for c in tile.cards: HorizontalLayout {
+                    // A blocked tile is muted throughout (its background is Surface-dark in the dark theme,
+                    // where the grid ink and the deck's dark suits vanish), as the grid's blocked cells are.
+                    Text { text: c.rank; color: tile.blocked ? GridColors.blocked-ink : GridColors.ink; font-size: card-size; font-weight: Type.semibold; }
+                    Text {
+                        text: ["♣", "♦", "♥", "♠"][c.suit];
+                        color: tile.blocked ? GridColors.blocked-ink : c.suit < DataColors.suits.length ? DataColors.suits[c.suit] : GridColors.ink;
+                        font-size: card-size;
+                        font-weight: Type.semibold;
+                    }
+                }
+            }
+            if tile.locked: Rectangle {
+                width: Size.icon - Space.xs;
+                height: self.width;
+                border-radius: Radius.chip;
+                background: Surface.raised;
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                    stroke: Status.warning;
+                    stroke-width: Stroke.thick;
+                    fill: Status.warning;
                 }
             }
         }
         Text {
-            text: tile.blocked ? "blocked" : "weight " + tile.text;
+            text: tile.blocked ? "blocked" : tile.locked ? "locked " + tile.text : "weight " + tile.text;
             color: tile.blocked ? GridColors.blocked-ink : GridColors.ink;
             font-size: text-size;
             overflow: elide;
         }
     }
-    property <string> tip: tile.name + ": " + (tile.blocked ? "blocked by the board" : "weight " + tile.text);
+    area := TouchArea {
+        enabled: !tile.blocked;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind != PointerEventKind.down) { return; }
+            if (e.button == PointerEventButton.left) {
+                root.combo-clicked(tile.combo, e.modifiers.alt);
+            } else if (e.button == PointerEventButton.right) {
+                root.combo-lock-toggled(tile.combo);
+            }
+        }
+    }
+    property <string> tip: tile.blocked
+        ? tile.name + ": blocked by the board"
+        : tile.locked
+            ? tile.name + ": locked at weight " + tile.text + " (right-click to unlock)"
+            : tile.name + ": weight " + tile.text + " (click to paint, ⌥-click to erase, right-click to lock)";
     Tooltip { text: @markdown("\{root.tip}"); }
 }
 
@@ -148,7 +206,7 @@ export component RangeSheet inherits Backdrop {
     // first row's y, 18 row height, 19–20 Save current range, 21–22 From clipboard, 23–24 Select All,
     // 25–26 the Selection menu button, 27–28 the tiles' top-left, 29–30 the weight's +, 31–32 the View menu
     // button, 33–34 the open menu's first item (−1 when closed), 35 a menu item's height, 36–37 the Copy /
-    // Paste menu button].
+    // Paste menu button]. U6 controls report via TreeProbeSlot (tree_slot::kSheet* = 300..318).
     out property <[float]> probe: [
         Probe.px(grid.absolute-position.x), Probe.px(grid.absolute-position.y), Probe.px(grid.width), Probe.px(grid.height),
         Probe.px(invert.absolute-position.x + invert.width / 2), Probe.px(invert.absolute-position.y + invert.height / 2),
@@ -171,7 +229,7 @@ export component RangeSheet inherits Backdrop {
         Probe.px(m-copy.absolute-position.x + m-copy.width / 2), Probe.px(m-copy.absolute-position.y + m-copy.height / 2)];
     visible: TreeState.sheet-open;
 
-    // The open pull-down (-1 = none).
+    // The open pull-down (-1 = none, 0..5 = top menu index, 100 = Select More presets… dropdown).
     in-out property <int> open-menu: -1;
 
     private property <int> text-rev: TreeState.sheet-text-rev;
@@ -184,7 +242,7 @@ export component RangeSheet inherits Backdrop {
             grid.focus-grid();
         }
     }
-    // The tiles follow the hovered class; leaving the grid keeps the last one (to read its tiles).
+    // The tiles follow the hovered class unless a class is pinned; leaving the grid keeps the last one.
     private property <int> hovered: grid.hovered-cell;
     changed hovered => { if (hovered >= 0) { TreeState.sheet-hovered(hovered); } }
     // The weight field shows the brush (the app core's text) unless the user is typing in it.
@@ -209,20 +267,28 @@ export component RangeSheet inherits Backdrop {
     private property <int> idx-view: root.find-menu("View");
     private property <int> idx-arith: root.find-menu("Range Arithmetic");
     pure function menu-title(k: int) -> string { return k >= 0 && k < TreeState.sheet-menus.length ? TreeState.sheet-menus[k].title : ""; }
-    private property <[SheetMenuItem]> open-items: root.open-menu >= 0 && root.open-menu < TreeState.sheet-menus.length
-        ? TreeState.sheet-menus[root.open-menu].items : [];
+    private property <[SheetMenuItem]> open-items: root.open-menu == 100
+        ? TreeState.sheet-presets
+        : (root.open-menu >= 0 && root.open-menu < TreeState.sheet-menus.length
+            ? TreeState.sheet-menus[root.open-menu].items : []);
     function menu-chosen(id: string) {
+        // Keeping "Add to current range" toggle open or closing? Closing matches every menu item cleanly.
         root.open-menu = -1;
         if (id != "") { TreeState.action(id); }
     }
-    private property <length> edit-min-width: Size.control-h * 14;  // the editing column (right of the grid)
+    private property <length> edit-min-width: Size.control-h * 15;  // the editing column (right of the grid)
     private property <length> anchor-x:
-        root.idx-copy >= 0 && root.open-menu == root.idx-copy ? m-copy.absolute-position.x
+        root.open-menu == 100 ? clear.absolute-position.x + clear.width + Space.sm
+      : root.idx-copy >= 0 && root.open-menu == root.idx-copy ? m-copy.absolute-position.x
       : root.idx-orders >= 0 && root.open-menu == root.idx-orders ? m-copy.absolute-position.x + m-copy.width + Space.xxs
       : root.idx-select >= 0 && root.open-menu == root.idx-select ? m-select.absolute-position.x
       : root.idx-view >= 0 && root.open-menu == root.idx-view ? m-view.absolute-position.x
       : root.idx-arith >= 0 && root.open-menu == root.idx-arith ? m-view.absolute-position.x + m-view.width + Space.xxs
       : m-file.absolute-position.x;
+    private property <length> anchor-y:
+        root.open-menu == 100
+            ? clear.absolute-position.y - sheet.absolute-position.y + Size.control-h
+            : m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
     function toggle-menu(k: int) {
         root.open-menu = root.open-menu == k ? -1 : k;
     }
@@ -234,7 +300,16 @@ export component RangeSheet inherits Backdrop {
         height: Math.min(parent.height - Space.xl, Size.control-h * 34);
         keys := FocusScope {
             focus-on-click: false;
-            KeyBinding { keys: @keys(Escape); activated => { root.open-menu = -1; } }
+            KeyBinding {
+                keys: @keys(Escape);
+                activated => {
+                    if (root.open-menu >= 0) {
+                        root.open-menu = -1;
+                    } else if (TreeState.sheet-pinned-class >= 0) {
+                        TreeState.sheet-pin-toggled(-1);
+                    }
+                }
+            }
         VerticalLayout {
             padding: Space.lg;
             spacing: Space.sm;
@@ -245,10 +320,10 @@ export component RangeSheet inherits Backdrop {
                 alignment: start;
                 m-file := MenuButton { text: root.menu-title(root.idx-file); open: root.open-menu == root.idx-file && root.idx-file >= 0; clicked => { root.toggle-menu(root.idx-file); } }
                 m-copy := MenuButton { text: root.menu-title(root.idx-copy); open: root.open-menu == root.idx-copy && root.idx-copy >= 0; clicked => { root.toggle-menu(root.idx-copy); } }
-                if root.idx-orders >= 0: m-orders := MenuButton { text: root.menu-title(root.idx-orders); open: root.open-menu == root.idx-orders; clicked => { root.toggle-menu(root.idx-orders); } }
+                if root.idx-orders >= 0: m-orders := MenuButton { text: root.menu-title(root.idx-orders); open: root.open-menu == root.idx-orders; slot: 311; clicked => { root.toggle-menu(root.idx-orders); } }
                 m-select := MenuButton { text: root.menu-title(root.idx-select); open: root.open-menu == root.idx-select && root.idx-select >= 0; clicked => { root.toggle-menu(root.idx-select); } }
                 m-view := MenuButton { text: root.menu-title(root.idx-view); open: root.open-menu == root.idx-view && root.idx-view >= 0; clicked => { root.toggle-menu(root.idx-view); } }
-                if root.idx-arith >= 0: m-arith := MenuButton { text: root.menu-title(root.idx-arith); open: root.open-menu == root.idx-arith; clicked => { root.toggle-menu(root.idx-arith); } }
+                if root.idx-arith >= 0: m-arith := MenuButton { text: root.menu-title(root.idx-arith); open: root.open-menu == root.idx-arith; slot: 312; clicked => { root.toggle-menu(root.idx-arith); } }
             }
             // 2. Select presets and range arithmetic.
             HorizontalLayout {
@@ -259,21 +334,46 @@ export component RangeSheet inherits Backdrop {
                 clear := PkButton { text: "None"; clicked => { TreeState.action("sheet.clear"); } }
                 if TreeState.sheet-has-presets: Rectangle {
                     width: more.preferred-width;
-                    more := PkButton { text: "More presets…"; }
-                    Tooltip { text: @markdown("Select preset hand groups"); }
-                }
-                if TreeState.sheet-has-arithmetic: Rectangle { width: Space.xl; }
-                if TreeState.sheet-has-arithmetic: Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
-                if TreeState.sheet-has-arithmetic: Rectangle {
-                    width: arith.preferred-width;
-                    arith := HorizontalLayout {
-                        spacing: Space.xxs;
-                        SquareButton { text: "+"; }
-                        SquareButton { text: "−"; }
-                        PkButton { text: "Max"; }
-                        PkButton { text: "Min"; }
+                    height: Size.control-h;
+                    more := PkButton {
+                        text: "More presets… ▾";
+                        clicked => { root.toggle-menu(100); }
                     }
-                    Tooltip { text: @markdown("Combine this range with the clipboard's: add, subtract, maximum, minimum"); }
+                    TreeProbeSlot { slot: 300; }
+                    Tooltip { text: @markdown("Select preset hand groups (replace or add to current range)"); }
+                }
+                if TreeState.sheet-has-arithmetic: Rectangle { width: Space.lg; }
+                if TreeState.sheet-has-arithmetic: Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
+                if TreeState.sheet-has-arithmetic: HorizontalLayout {
+                    spacing: Space.xxs;
+                    Rectangle {
+                        width: Size.control-h + Space.xs;
+                        height: Size.control-h;
+                        SquareButton { text: "+"; clicked => { TreeState.action("sheet.arith.add"); } }
+                        TreeProbeSlot { slot: 301; }
+                        Tooltip { text: @markdown("Add clipboard range to current range (clamped to 1)"); }
+                    }
+                    Rectangle {
+                        width: Size.control-h + Space.xs;
+                        height: Size.control-h;
+                        SquareButton { text: "−"; clicked => { TreeState.action("sheet.arith.sub"); } }
+                        TreeProbeSlot { slot: 302; }
+                        Tooltip { text: @markdown("Subtract clipboard range from current range (clamped to 0)"); }
+                    }
+                    Rectangle {
+                        width: arith-max.preferred-width;
+                        height: Size.control-h;
+                        arith-max := PkButton { text: "Max"; clicked => { TreeState.action("sheet.arith.max"); } }
+                        TreeProbeSlot { slot: 303; }
+                        Tooltip { text: @markdown("Take combo-by-combo maximum with clipboard range"); }
+                    }
+                    Rectangle {
+                        width: arith-min.preferred-width;
+                        height: Size.control-h;
+                        arith-min := PkButton { text: "Min"; clicked => { TreeState.action("sheet.arith.min"); } }
+                        TreeProbeSlot { slot: 304; }
+                        Tooltip { text: @markdown("Take combo-by-combo minimum with clipboard range"); }
+                    }
                 }
             }
             // 3. Grid left, the editing column right.
@@ -295,6 +395,8 @@ export component RangeSheet inherits Backdrop {
                             height: self.width;
                             editable: true;
                             show-weights: TreeState.sheet-show-weights;
+                            pinned-cell: TreeState.sheet-pinned-class;
+                            locked-cells: TreeState.sheet-locked-cells;
                             weights: TreeState.sheet-grid.weights;
                             labels: TreeState.sheet-grid.labels;
                             blocked: TreeState.sheet-grid.blocked;
@@ -307,22 +409,24 @@ export component RangeSheet inherits Backdrop {
                             paint-finished => { TreeState.sheet-stroke-finished(); }
                             key-painted(c, e) => { TreeState.sheet-key-painted(c, e); }
                             brush-preset-requested(i) => { TreeState.sheet-brush-preset(i); }
+                            cell-pinned(c) => { TreeState.sheet-pin-toggled(c); }
                         }
                     }
                     // One line (no wrap): the column's width follows the grid's height, so its height must not
                     // follow its width.
                     Caption {
-                        text: "Click or drag to paint, ⌥ to erase, ⇧ for a rectangle; keys 0–4 set the weight.";
+                        text: "Click/drag to paint, ⌥ erase, ⇧ rect, right-click pin; keys 0–4 set weight.";
                         overflow: elide;
                     }
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     min-width: root.edit-min-width;
-                    spacing: Space.md;
+                    spacing: Space.sm;
                     // Suit toggles (one row per card of a hand: two in hold'em).
                     if TreeState.sheet-has-suits: HorizontalLayout {
-                        spacing: Space.lg;
+                        spacing: Space.md;
+                        alignment: start;
                         Rectangle {
                             width: suits.preferred-width;
                             height: suits.preferred-height;
@@ -330,12 +434,34 @@ export component RangeSheet inherits Backdrop {
                                 spacing: Space.xxs;
                                 for row in TreeState.sheet-hand-cards: HorizontalLayout {
                                     spacing: Space.xxs;
-                                    for s in [0, 1, 2, 3]: SuitToggle { suit: s; enabled: true; }
+                                    for s in [0, 1, 2, 3]: SuitToggle {
+                                        suit: s;
+                                        enabled: true;
+                                        on: (row * 4 + s) < TreeState.sheet-suit-on.length ? TreeState.sheet-suit-on[row * 4 + s] : true;
+                                        toggled(solo) => { TreeState.sheet-suit-toggled(row, s, solo); }
+                                    }
                                 }
                             }
-                            Tooltip { text: @markdown("Suit toggles limit painting to the chosen suits"); }
+                            TreeProbeSlot { slot: 316; }
+                            Tooltip { text: @markdown("Limit painting and presets to selected suits (click to toggle, Shift-click to solo one suit)"); }
                         }
-                        Caption { text: "Suits"; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: Space.xxs;
+                            Caption {
+                                text: TreeState.sheet-suits-filtered ? "Suits (filtered)" : "Suits";
+                                tone: TreeState.sheet-suits-filtered ? Tone.primary : Tone.muted;
+                            }
+                            if TreeState.sheet-suits-filtered: Rectangle {
+                                width: sreset.preferred-width;
+                                height: Size.control-h;
+                                sreset := PkButton {
+                                    text: "Reset";
+                                    clicked => { TreeState.action("sheet.suits.reset"); }
+                                }
+                                TreeProbeSlot { slot: 318; }
+                            }
+                        }
                     }
                     // The weight for the selection: field, − / +, slider, our presets.
                     VerticalLayout {
@@ -379,7 +505,7 @@ export component RangeSheet inherits Backdrop {
                             }
                         }
                     }
-                    // The Ranges folder (Save current range over the list) and the preflop hand orders.
+                    // The Ranges folder (Save current range over the list) and the preflop hand orders tree.
                     HorizontalLayout {
                         spacing: Space.md;
                         vertical-stretch: 1;
@@ -428,25 +554,72 @@ export component RangeSheet inherits Backdrop {
                         if TreeState.sheet-has-hand-orders: VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: Space.xs;
-                            Body { text: "Preflop hand orders"; tone: Tone.muted; min-height: Size.control-h; vertical-alignment: center; }
+                            Body {
+                                text: "Preflop hand orders: " + TreeState.sheet-order-title;
+                                tone: Tone.muted;
+                                min-height: Size.control-h;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             Rectangle {
                                 vertical-stretch: 1;
                                 min-height: Size.row-h * 3;
                                 background: Surface.sunken;
                                 border-width: Stroke.hairline;
-                                border-color: Border.subtle;
+                                border-color: Border.field;
                                 VerticalLayout {
-                                    padding: Space.sm;
+                                    padding: Space.xs;
                                     spacing: Space.xs;
-                                    alignment: start;
-                                    LegendBar { stops: DataColors.range-ramp; low-label: "best"; high-label: "worst"; }
-                                    Body { text: "default"; }
-                                    Body { text: "equity vs random"; }
+                                    LegendBar {
+                                        vertical-stretch: 0;
+                                        height: self.preferred-height;
+                                        stops: DataColors.range-ramp.length >= 5
+                                            ? [DataColors.range-ramp[4], DataColors.range-ramp[3], DataColors.range-ramp[2], DataColors.range-ramp[1], DataColors.range-ramp[0]]
+                                            : DataColors.range-ramp;
+                                        low-label: "best";
+                                        high-label: "worst";
+                                    }
+                                    Rectangle {
+                                        vertical-stretch: 1;
+                                        ScrollView {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            orders-list := VerticalLayout {
+                                                alignment: start;
+                                                spacing: Space.none;
+                                                for o[i] in TreeState.sheet-hand-orders: Rectangle {
+                                                    height: Size.row-h;
+                                                    background: o.selected ? Accent.base
+                                                              : !o.folder && orow.has-hover ? Surface.control : transparent;
+                                                    accessible-role: AccessibleRole.button;
+                                                    accessible-enabled: !o.folder;
+                                                    accessible-label: o.title;
+                                                    accessible-action-default => { if (!o.folder) { TreeState.sheet-order-chosen(i); } }
+                                                    Body {
+                                                        x: Space.xs + o.depth * Space.md;
+                                                        width: parent.width - self.x - Space.xs;
+                                                        text: o.folder ? "▾ " + o.title : o.title;
+                                                        tone: o.selected ? Tone.on-accent : o.folder ? Tone.muted : Tone.primary;
+                                                        font-weight: o.folder || o.selected ? Type.semibold : Type.regular;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                    orow := TouchArea {
+                                                        enabled: !o.folder;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { TreeState.sheet-order-chosen(i); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        TreeProbeSlot { slot: 315; }
+                                    }
                                 }
                             }
                         }
                     }
-                    // The hovered class's combo tiles, all at once in the app core's grid.
+                    // The hovered or pinned class's combo tiles, all at once in the app core's grid
+                    // (suited 2x2, pairs 3x2, offsuit 3x4; interactive per-combo painting and locking).
                     VerticalLayout {
                         spacing: Space.xs;
                         HorizontalLayout {
@@ -457,14 +630,41 @@ export component RangeSheet inherits Backdrop {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
+                            if TreeState.sheet-locked-count > 0: Caption {
+                                text: TreeState.sheet-locked-count + " locked";
+                                color: Status.warning;
+                                vertical-alignment: center;
+                            }
+                            if TreeState.sheet-has-suits && TreeState.sheet-tiles-title != "": Rectangle {
+                                width: pin-btn.preferred-width;
+                                height: Size.control-h;
+                                pin-btn := PkTab {
+                                    text: TreeState.sheet-tiles-pinned ? "Pinned" : "Pin";
+                                    active: TreeState.sheet-tiles-pinned;
+                                    clicked => { TreeState.action("sheet.tiles.pin"); }
+                                }
+                                TreeProbeSlot { slot: 313; }
+                                Tooltip { text: @markdown("Pin this hand class to edit its individual combos (or right-click a cell)"); }
+                            }
+                            if TreeState.sheet-has-suits && TreeState.sheet-tiles-title != "": Rectangle {
+                                width: lock-btn.preferred-width;
+                                height: Size.control-h;
+                                lock-btn := PkTab {
+                                    text: TreeState.sheet-tiles-locked ? "Unlock" : "Lock";
+                                    active: TreeState.sheet-tiles-locked;
+                                    clicked => { TreeState.action("sheet.tiles.lock"); }
+                                }
+                                TreeProbeSlot { slot: 314; }
+                                Tooltip { text: @markdown("Lock or unlock all combos of this hand class against edits"); }
+                            }
                         }
                         tiles := Rectangle {
                             height: Size.control-h * 7;
                             background: Surface.sunken;
                             border-width: Stroke.hairline;
-                            border-color: Border.subtle;
+                            border-color: TreeState.sheet-tiles-pinned ? Accent.base : Border.subtle;
                             if TreeState.sheet-tiles.length == 0: Caption {
-                                text: "Point at a hand to see its combos.";
+                                text: "Point at a hand to see its combos (right-click a cell to pin).";
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -476,27 +676,152 @@ export component RangeSheet inherits Backdrop {
                                 width: parent.width / parent.cols;
                                 height: parent.height / parent.rws;
                                 tile: t;
+                                combo-clicked(c, er) => { TreeState.sheet-combo-clicked(c, er); }
+                                combo-lock-toggled(c) => { TreeState.sheet-combo-lock-toggled(c); }
                             }
+                            TreeProbeSlot { slot: 317; }
                         }
                     }
                 }
             }
-            // 4. From clipboard and the top-X % row.
+            // 4. From clipboard and the Top-X % / From–To slider row.
             HorizontalLayout {
                 spacing: Space.sm;
-                from-clip := PkButton { text: "From clipboard"; clicked => { TreeState.action("sheet.paste"); } }
-                if TreeState.sheet-has-hand-orders: Rectangle { width: Space.lg; }
-                if TreeState.sheet-has-hand-orders: Rectangle {
+                from-clip := PkButton {
+                    text: "From clipboard";
+                    clicked => { TreeState.action("sheet.paste"); }
+                    Tooltip { text: @markdown("Import range from clipboard (supports standard syntax and [w]hand[/w] bracket weights)"); }
+                }
+                if TreeState.sheet-has-hand-orders: Rectangle { width: Space.sm; }
+                if TreeState.sheet-has-hand-orders && !TreeState.sheet-from-to: HorizontalLayout {
                     horizontal-stretch: 1;
-                    topx := HorizontalLayout {
-                        spacing: Space.xs;
-                        Body { text: "Top"; vertical-alignment: center; }
-                        LineEdit { width: Size.control-h * 3; min-height: Size.control-h; font-size: Type.body; text: "100"; }
-                        Body { text: "%"; vertical-alignment: center; }
-                        SquareButton { text: "−"; }
-                        Slider { horizontal-stretch: 1; minimum: 0; maximum: 100; value: 100; }
-                        SquareButton { text: "+"; }
+                    spacing: Space.xs;
+                    Body { text: "Top"; vertical-alignment: center; }
+                    Rectangle {
+                        width: Size.control-h * 2.5;
+                        height: Size.control-h;
+                        top-field := LineEdit {
+                            width: parent.width;
+                            min-height: Size.control-h;
+                            font-size: Type.body;
+                            input-type: decimal;
+                            accessible-label: "Top percent";
+                            init => { self.text = TreeState.sheet-top-to-text; }
+                            property <string> synced: TreeState.sheet-top-to-text;
+                            changed synced => { if (!self.has-focus) { self.text = self.synced; } }
+                            accepted(t) => {
+                                TreeState.sheet-top-typed(false, t);
+                                self.text = TreeState.sheet-top-to-text;
+                            }
+                            changed has-focus => { if (!self.has-focus) { self.text = TreeState.sheet-top-to-text; } }
+                        }
+                        TreeProbeSlot { slot: 309; }
                     }
+                    Body { text: "%"; vertical-alignment: center; }
+                    Rectangle {
+                        width: Size.control-h + Space.xs;
+                        height: Size.control-h;
+                        SquareButton { text: "−"; clicked => { TreeState.sheet-top-step(false, -1); } }
+                        TreeProbeSlot { slot: 308; }
+                    }
+                    top-slider := Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 100;
+                        value: TreeState.sheet-top-to;
+                        accessible-label: "Top percent";
+                        property <float> synced: TreeState.sheet-top-to;
+                        changed synced => { if (Math.abs(self.value - self.synced) > 0.05) { self.value = self.synced; } }
+                        changed(v) => { TreeState.sheet-top-changed(0, Math.round(v * 2) / 2, false); }
+                        released(v) => { TreeState.sheet-top-changed(0, Math.round(v * 2) / 2, true); }
+                    }
+                    Rectangle {
+                        width: Size.control-h + Space.xs;
+                        height: Size.control-h;
+                        SquareButton { text: "+"; clicked => { TreeState.sheet-top-step(false, 1); } }
+                        TreeProbeSlot { slot: 307; }
+                    }
+                }
+                if TreeState.sheet-has-hand-orders && TreeState.sheet-from-to: HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.xs;
+                    Body { text: "From"; vertical-alignment: center; }
+                    Rectangle {
+                        width: Size.control-h * 2.5;
+                        height: Size.control-h;
+                        from-field := LineEdit {
+                            width: parent.width;
+                            min-height: Size.control-h;
+                            font-size: Type.body;
+                            input-type: decimal;
+                            accessible-label: "From percent";
+                            init => { self.text = TreeState.sheet-top-from-text; }
+                            property <string> synced: TreeState.sheet-top-from-text;
+                            changed synced => { if (!self.has-focus) { self.text = self.synced; } }
+                            accepted(t) => {
+                                TreeState.sheet-top-typed(true, t);
+                                self.text = TreeState.sheet-top-from-text;
+                            }
+                            changed has-focus => { if (!self.has-focus) { self.text = TreeState.sheet-top-from-text; } }
+                        }
+                        TreeProbeSlot { slot: 310; }
+                    }
+                    Body { text: "%"; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 100;
+                        value: TreeState.sheet-top-from;
+                        accessible-label: "From percent";
+                        property <float> synced: TreeState.sheet-top-from;
+                        changed synced => { if (Math.abs(self.value - self.synced) > 0.05) { self.value = self.synced; } }
+                        changed(v) => { TreeState.sheet-top-changed(Math.round(v * 2) / 2, TreeState.sheet-top-to, false); }
+                        released(v) => { TreeState.sheet-top-changed(Math.round(v * 2) / 2, TreeState.sheet-top-to, true); }
+                    }
+                    Body { text: "To"; vertical-alignment: center; }
+                    Rectangle {
+                        width: Size.control-h * 2.5;
+                        height: Size.control-h;
+                        to-field := LineEdit {
+                            width: parent.width;
+                            min-height: Size.control-h;
+                            font-size: Type.body;
+                            input-type: decimal;
+                            accessible-label: "To percent";
+                            init => { self.text = TreeState.sheet-top-to-text; }
+                            property <string> synced: TreeState.sheet-top-to-text;
+                            changed synced => { if (!self.has-focus) { self.text = self.synced; } }
+                            accepted(t) => {
+                                TreeState.sheet-top-typed(false, t);
+                                self.text = TreeState.sheet-top-to-text;
+                            }
+                            changed has-focus => { if (!self.has-focus) { self.text = TreeState.sheet-top-to-text; } }
+                        }
+                        TreeProbeSlot { slot: 309; }
+                    }
+                    Body { text: "%"; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 100;
+                        value: TreeState.sheet-top-to;
+                        accessible-label: "To percent";
+                        property <float> synced: TreeState.sheet-top-to;
+                        changed synced => { if (Math.abs(self.value - self.synced) > 0.05) { self.value = self.synced; } }
+                        changed(v) => { TreeState.sheet-top-changed(TreeState.sheet-top-from, Math.round(v * 2) / 2, false); }
+                        released(v) => { TreeState.sheet-top-changed(TreeState.sheet-top-from, Math.round(v * 2) / 2, true); }
+                    }
+                }
+                if TreeState.sheet-has-hand-orders: Rectangle {
+                    width: ft-btn.preferred-width;
+                    height: Size.control-h;
+                    ft-btn := PkTab {
+                        text: "From–To";
+                        active: TreeState.sheet-from-to;
+                        clicked => { TreeState.sheet-from-to-toggled(!TreeState.sheet-from-to); }
+                    }
+                    TreeProbeSlot { slot: 306; }
+                    Tooltip { text: @markdown("Select a From–To percentile band instead of Top-X %"); }
                 }
                 if !TreeState.sheet-has-hand-orders: Rectangle { horizontal-stretch: 1; }
             }
@@ -526,12 +851,18 @@ export component RangeSheet inherits Backdrop {
                 invert := PkButton { text: "Invert"; clicked => { TreeState.action("sheet.invert"); } }
                 if TreeState.sheet-has-swap: Rectangle {
                     width: swap.preferred-width;
-                    swap := PkButton { text: "Swap with the other seat"; }
-                    Tooltip { text: @markdown("Exchange this range with the other seat's"); }
+                    height: Size.control-h;
+                    swap := PkButton {
+                        text: TreeState.sheet-swap-label;
+                        enabled: TreeState.sheet-has-other-seat;
+                        clicked => { TreeState.action("sheet.swap"); }
+                    }
+                    TreeProbeSlot { slot: 305; }
+                    Tooltip { text: @markdown("\{TreeState.sheet-swap-tip}"); }
                 }
                 undo := PkButton { text: "Undo"; enabled: TreeState.sheet-can-undo; clicked => { TreeState.action("sheet.undo"); } }
                 PkButton { text: "Redo"; enabled: TreeState.sheet-can-redo; clicked => { TreeState.action("sheet.redo"); } }
-                Rectangle { width: Space.xl; }
+                Rectangle { width: Space.md; }
                 cancel := PkButton { text: "Cancel"; clicked => { TreeState.action("sheet.cancel"); } }
                 ok := PkButton { text: "OK"; variant: ButtonVariant.primary; clicked => { TreeState.action("sheet.ok"); } }
             }
@@ -539,19 +870,29 @@ export component RangeSheet inherits Backdrop {
         }
         // The open pull-down: a click elsewhere in the sheet closes it; the menu buttons stay clickable, so a
         // click on another one switches menus at once.
-        if root.open-menu >= 0: TouchArea {
+        if root.open-menu >= 0 && root.open-menu < 100: TouchArea {
             height: m-file.absolute-position.y - sheet.absolute-position.y;
             clicked => { root.open-menu = -1; }
         }
-        if root.open-menu >= 0: TouchArea {
+        if root.open-menu >= 0 && root.open-menu < 100: TouchArea {
             y: m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
+            height: parent.height - self.y;
+            clicked => { root.open-menu = -1; }
+        }
+        if root.open-menu == 100: TouchArea {
+            height: clear.absolute-position.y - sheet.absolute-position.y;
+            clicked => { root.open-menu = -1; }
+        }
+        if root.open-menu == 100: TouchArea {
+            y: clear.absolute-position.y - sheet.absolute-position.y + Size.control-h;
             height: parent.height - self.y;
             clicked => { root.open-menu = -1; }
         }
         dropdown := Rectangle {
             visible: root.open-menu >= 0;
-            x: root.anchor-x - sheet.absolute-position.x;
-            y: m-file.absolute-position.y - sheet.absolute-position.y + Size.control-h;
+            x: Math.min(Math.max(Space.xs, root.anchor-x - sheet.absolute-position.x),
+                        Math.max(Space.xs, sheet.width - self.width - Space.sm));
+            y: root.anchor-y;
             width: items.preferred-width;
             height: items.preferred-height;
             background: Surface.raised;
@@ -721,7 +1062,10 @@ export component SaveRange inherits Backdrop {
                 edited(t) => { TreeState.save-replace = false; }
             }
             Caption {
-                text: TreeState.save-message != "" ? TreeState.save-message : "Saved as a plain .txt in the library's Ranges folder; \"/\" makes a subfolder.";
+                text: TreeState.save-message != ""
+                    ? TreeState.save-message
+                    : (TreeState.save-hint != "" ? TreeState.save-hint
+                        : "Saved as a plain .txt in the library's Ranges folder; \"/\" makes a subfolder.");
                 tone: TreeState.save-message != "" ? Tone.danger : Tone.muted;
                 wrap: word-wrap;
             }

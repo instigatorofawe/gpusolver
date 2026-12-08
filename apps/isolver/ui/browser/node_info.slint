@@ -37,9 +37,50 @@ export component NodeInfo inherits Rectangle {
         padding: compact ? Space.xs : Space.sm;
         spacing: compact ? Space.none : Space.xxs;
         alignment: start;
-        Emphasis {
-            text: ViewsBridge.node-has-node ? ViewsBridge.node-heading : has-source ? "Loading the node…" : "No solution";
-            overflow: elide;
+        HorizontalLayout {
+            spacing: Space.xs;
+            Emphasis {
+                horizontal-stretch: 1;
+                text: ViewsBridge.node-has-node ? ViewsBridge.node-heading : has-source ? "Loading the node…" : "No solution";
+                overflow: elide;
+            }
+            if ViewsBridge.node-locked: Rectangle {
+                height: Size.row-h;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: Status.warning;
+                background: Status.warning-surface;
+                HorizontalLayout {
+                    padding-left: Space.xs;
+                    padding-right: Space.xs;
+                    spacing: Space.xxs;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: Size.icon - Space.xs;
+                            height: Size.icon - Space.xs;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: "M 5 7 L 5 5.5 C 5 3.6 6.3 2.5 8 2.5 C 9.7 2.5 11 3.6 11 5.5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z";
+                            stroke: Status.warning;
+                            stroke-width: Stroke.thick;
+                            fill: Status.warning;
+                        }
+                    }
+                    Caption {
+                        text: ViewsBridge.node-lock-note;
+                        color: Ink.primary;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.command("analysis.node_locking"); root.return-focus(); }
+                }
+                Tooltip { text: @markdown("Open Node Locking for this node"); }
+            }
         }
         // The node id: a text that turns into a field on a click (or ⌘L).
         Rectangle {

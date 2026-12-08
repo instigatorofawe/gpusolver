@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 
 #include "app.hpp"
 #include "app/features.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
+#include "app/paths.hpp"
 #include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -21,6 +23,12 @@ namespace fs = std::filesystem;
 namespace {
 
 slint::SharedString ss(const std::string& s) { return slint::SharedString(s); }
+
+bool is_blank(std::string_view s) {
+  for (char c : s)
+    if (!std::isspace(static_cast<unsigned char>(c))) return false;
+  return true;
+}
 
 template <class T>
 std::shared_ptr<slint::VectorModel<T>> vec() {
@@ -91,9 +99,14 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   load_nodes_ = vec<TreeRangeNode>();
   sheet_tiles_ = vec<TreeComboTile>();
   sheet_menus_ = vec<SheetMenu>();
+  sheet_presets_ = vec<SheetMenuItem>();
+  sheet_suit_on_ = vec<bool>();
+  sheet_locked_cells_ = vec<int>();
+  sheet_hand_orders_ = vec<SheetHandOrderRow>();
   est_rows_ = vec<TreeEstimateRow>();
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
+  stop_on_options_ = vec<slint::SharedString>();
   seats_ = vec<TreeSeat>();
   size_rows_ = vec<TreeSizeRow>();
   configs_model_ = vec<TreeConfigRow>();
@@ -165,9 +178,14 @@ void TreeTabController::bind() {
   g.set_load_nodes(load_nodes_);
   g.set_sheet_tiles(sheet_tiles_);
   g.set_sheet_menus(sheet_menus_);
+  g.set_sheet_presets(sheet_presets_);
+  g.set_sheet_suit_on(sheet_suit_on_);
+  g.set_sheet_locked_cells(sheet_locked_cells_);
+  g.set_sheet_hand_orders(sheet_hand_orders_);
   g.set_est_rows(est_rows_);
   g.set_est_warnings(est_warnings_);
   g.set_notes(notes_);
+  g.set_stop_on_options(stop_on_options_);
   g.set_board_slots(board_.slots);
   g.set_picker_cards(picker_.cards);
   g.set_picker_descriptions(picker_.descriptions);
@@ -215,6 +233,12 @@ void TreeTabController::bind() {
     if (k == "opt.force_flop" && index >= 0 && index < 3) v = kForce[index];
     if (k == "tree.syntax" && index >= 0 && index < 2) v = kSyntax[index];
     if (k == "calc.backend" && index >= 0 && index < 2) v = kBackend[index];
+    if (k == "calc.stop_on") {
+      event("tree-choice:" + k + ":" + std::to_string(index));
+      model_->set_stop_on_index(index);
+      refresh();
+      return;
+    }
     if (!v) return;
     event("tree-choice:" + k + ":" + v);
     model_->set_choice(k, v);
@@ -294,6 +318,35 @@ void TreeTabController::bind() {
     // A second Save with the same name (the button reads "Replace") replaces an existing file.
     const bool replace = g.get_save_replace() && std::string(name) == save_confirm_name_;
     bool exists = false;
+    if (save_is_order_) {
+      const auto p = model_->save_hand_order(app_.model().library_root(), std::string(name), &err, replace, &exists);
+      if (!p) {
+        if (exists) {
+          save_confirm_name_ = std::string(name);
+          g.set_save_replace(true);
+          err += ": Replace overwrites it";
+          event("tree-order-save-exists");
+        }
+        g.set_save_message(ss(err));
+        return;
+      }
+      g.set_save_replace(false);
+      save_confirm_name_.clear();
+      save_is_order_ = false;
+      g.set_save_open(false);
+      event("tree-order-save:" + p->filename().string());
+      if (auto* s = model_->sheet()) {
+        const fs::path base =
+            gs::app::library_folder(app_.model().library_root(), gs::app::LibraryFolder::kPreflopOrders);
+        std::error_code ec;
+        const std::string rel = fs::relative(*p, base, ec).generic_string();
+        s->set_hand_order_identity("file:" + (ec ? p->filename().string() : rel), p->stem().string());
+      }
+      fill_hand_order_list();
+      push_sheet();
+      status("Saved the preflop order to " + p->string());
+      return;
+    }
     const auto p = model_->save_range(save_seat_, app_.model().library_root(), std::string(name), &err, replace, &exists);
     if (!p) {
       if (exists) {
@@ -366,7 +419,94 @@ void TreeTabController::bind() {
   g.on_sheet_hovered([this, live](int c) {
     if (!live() || !model_->sheet() || c == sheet_hover_) return;
     sheet_hover_ = c;
-    push_sheet_tiles();
+    if (model_->sheet()->pinned_class() < 0) push_sheet_tiles();
+  });
+  // U6 range editor callbacks.
+  g.on_sheet_suit_toggled([this, live](int row, int suit, bool solo) {
+    if (!live() || !model_->sheet()) return;
+    model_->sheet()->toggle_suit(row, suit, solo);
+    event("tree-sheet:suit");
+    push_sheet();
+  });
+  g.on_sheet_pin_toggled([this, live](int cls) {
+    if (!live() || !model_->sheet()) return;
+    if (cls < 0)
+      model_->sheet()->set_pinned_class(-1);
+    else
+      model_->sheet()->toggle_pin(cls);
+    event("tree-sheet:pin");
+    push_sheet();
+  });
+  g.on_sheet_combo_clicked([this, live](int combo, bool erase) {
+    if (!live() || !model_->sheet()) return;
+    if (model_->sheet()->click_combo(combo, erase)) {
+      event("tree-sheet:combo-paint");
+      model_->touch();
+    }
+    push_sheet();
+  });
+  g.on_sheet_combo_lock_toggled([this, live](int combo) {
+    if (!live() || !model_->sheet()) return;
+    if (model_->sheet()->toggle_combo_lock(combo)) event("tree-sheet:combo-lock");
+    push_sheet();
+  });
+  g.on_sheet_order_chosen([this, live](int row) {
+    if (!live() || !model_->sheet() || row < 0 || size_t(row) >= hand_orders_.size()) return;
+    const auto& entry = hand_orders_[size_t(row)];
+    if (entry.folder || entry.id == "custom") return;
+    auto* s = model_->sheet();
+    if (entry.builtin) {
+      if (const auto* o = gs::app::find_builtin_hand_order(entry.id)) {
+        s->set_hand_order(o->id, o->title, o->order);
+        status("Preflop order: " + o->title);
+        event("tree-sheet:order:" + o->id);
+      }
+    } else {
+      const auto p = gs::app::load_hand_order_file(entry.path);
+      if (p.ok) {
+        s->set_hand_order(entry.id, entry.title, p.order);
+        status("Loaded preflop order “" + entry.title + "”");
+        event("tree-sheet:order:file");
+      } else {
+        status("Preflop order: " + p.error);
+      }
+    }
+    fill_hand_order_list();
+    model_->touch();
+    push_sheet();
+  });
+  g.on_sheet_top_changed([this, live](float from, float to, bool commit) {
+    if (!live() || !model_->sheet()) return;
+    auto* s = model_->sheet();
+    s->set_top_range(double(from), double(to), true);
+    if (commit) {
+      s->end_slider();
+      event("tree-sheet:top-pct");
+    }
+    model_->touch();
+    push_sheet();
+  });
+  g.on_sheet_top_step([this, live](bool is_from, int dir) {
+    if (!live() || !model_->sheet()) return;
+    model_->sheet()->step_top(is_from, dir);
+    event("tree-sheet:top-step");
+    model_->touch();
+    push_sheet();
+  });
+  g.on_sheet_top_typed([this, live](bool is_from, slint::SharedString t) {
+    if (!live() || !model_->sheet()) return;
+    if (model_->sheet()->set_top_text(is_from, std::string(t))) {
+      event("tree-sheet:top-typed");
+      model_->touch();
+    }
+    push_sheet();
+  });
+  g.on_sheet_from_to_toggled([this, live](bool on) {
+    if (!live() || !model_->sheet()) return;
+    model_->sheet()->set_from_to_mode(on);
+    event(on ? "tree-sheet:from-to:on" : "tree-sheet:from-to:off");
+    model_->touch();
+    push_sheet();
   });
   // The board picker.
   g.on_picker_picked([this, live](int card) {
@@ -418,7 +558,10 @@ void TreeTabController::action(const std::string& id) {
     return;
   } else if (id.starts_with("sheet:")) {
     sheet_hover_ = -1;
-    if (model_->open_sheet(seat_of(6))) fill_range_list();  // L4: the editor's Ranges list
+    if (model_->open_sheet(seat_of(6))) {
+      fill_range_list();       // L4: the editor's Ranges list
+      fill_hand_order_list();  // U6: the editor's Preflop hand orders tree
+    }
   } else if (id == "sheet.invert" || id == "sheet.clear" || id == "sheet.undo" || id == "sheet.redo" ||
              id == "sheet.all") {
     if (auto* s = model_->sheet()) {
@@ -427,6 +570,115 @@ void TreeTabController::action(const std::string& id) {
       if (id == "sheet.all") s->select_all();
       if (id == "sheet.undo") s->undo();
       if (id == "sheet.redo") s->redo();
+    }
+    model_->touch();
+  } else if (id == "sheet.preset.add") {
+    if (auto* s = model_->sheet()) {
+      s->toggle_preset_add();
+      status(s->preset_add() ? "Presets now add to the current range" : "Presets now replace the current range");
+    }
+    push_sheet();
+    return;
+  } else if (id.starts_with("sheet.preset:")) {
+    if (auto* s = model_->sheet()) {
+      const std::string pid = id.substr(13);
+      if (s->apply_preset(pid)) {
+        status("Applied preset (“" + s->caption() + "”; Undo takes it back)");
+        event("tree-sheet-preset:" + pid);
+        model_->touch();
+      }
+    }
+  } else if (id == "sheet.arith.add" || id == "sheet.arith.sub" || id == "sheet.arith.max" ||
+             id == "sheet.arith.min") {
+    if (auto* s = model_->sheet()) {
+      const std::string clip(window_.invoke_paste_from_clipboard());
+      const gs::app::RangeArithOp op = id == "sheet.arith.add"   ? gs::app::RangeArithOp::kAdd
+                                     : id == "sheet.arith.sub"   ? gs::app::RangeArithOp::kSub
+                                     : id == "sheet.arith.max"   ? gs::app::RangeArithOp::kMax
+                                                                 : gs::app::RangeArithOp::kMin;
+      const auto check = s->apply_arithmetic(op, clip);
+      status(check.state == FieldState::kError
+                 ? "Range Arithmetic: " + check.message
+                 : gs::app::arith_label(op) + " applied (" + s->caption() + "; Undo takes it back)");
+      event(std::string("tree-sheet-arith:") + (check.state == FieldState::kError ? "error" : "ok"));
+    }
+    model_->touch();
+  } else if (id == "sheet.swap") {
+    if (auto* s = model_->sheet()) {
+      if (s->swap_with_other()) {
+        status("Swapped with " + s->other_label() + " (OK applies both seats; Cancel discards)");
+        event("tree-sheet-swap:ok");
+        model_->touch();
+      } else {
+        status(s->has_other_seat() ? "Both seats already have the same range" : "No other seat to swap with");
+      }
+    }
+  } else if (id == "sheet.suits.reset") {
+    if (auto* s = model_->sheet()) s->reset_suits();
+    push_sheet();
+    return;
+  } else if (id == "sheet.tiles.pin") {
+    if (auto* s = model_->sheet()) {
+      const int cls = s->pinned_class() >= 0 ? s->pinned_class() : sheet_hover_;
+      if (cls >= 0) s->toggle_pin(cls);
+    }
+    push_sheet();
+    return;
+  } else if (id == "sheet.tiles.lock") {
+    if (auto* s = model_->sheet()) {
+      const int cls = s->pinned_class() >= 0 ? s->pinned_class() : sheet_hover_;
+      if (cls >= 0) s->toggle_class_lock(cls);
+    }
+    push_sheet();
+    return;
+  } else if (id == "sheet.lock.in_range") {
+    if (auto* s = model_->sheet()) {
+      s->lock_in_range();
+      status("Locked " + std::to_string(s->locked_count()) + " in-range combos");
+    }
+    push_sheet();
+    return;
+  } else if (id == "sheet.lock.unlock_all") {
+    if (auto* s = model_->sheet()) {
+      s->unlock_all();
+      status("Unlocked all combos");
+    }
+    push_sheet();
+    return;
+  } else if (id == "sheet.order.save") {
+    if (model_->sheet()) open_save_order();
+    return;
+  } else if (id == "sheet.order.copy") {
+    if (auto* s = model_->sheet()) {
+      window_.invoke_copy_to_clipboard(ss(s->copy_hand_order()));
+      status("Copied preflop hand order (“" + s->hand_order_title() + "”, 169 classes) to the clipboard");
+    }
+    return;
+  } else if (id == "sheet.order.paste") {
+    if (auto* s = model_->sheet()) {
+      const std::string clip(window_.invoke_paste_from_clipboard());
+      if (is_blank(clip)) {
+        status("Paste Preflop Order: the clipboard is empty");
+        return;
+      }
+      int count = 0;
+      const auto check = s->paste_hand_order(clip, &count);
+      if (check.state == FieldState::kError) {
+        status("Paste Preflop Order: " + check.message);
+        event("tree-sheet-order-paste:error");
+      } else {
+        status("Pasted preflop order (" + std::to_string(count) + " classes" +
+               (count < gs::app::kNumClasses ? "; remaining filled from Default)" : ")"));
+        event("tree-sheet-order-paste:ok");
+        fill_hand_order_list();
+      }
+    }
+    model_->touch();
+  } else if (id == "sheet.order.reset") {
+    if (auto* s = model_->sheet()) {
+      s->reset_hand_order();
+      fill_hand_order_list();
+      status("Reset preflop hand order to Default");
     }
     model_->touch();
   } else if (id == "sheet.copy") {  // L4: the editor's Copy / Paste ▾ and From clipboard
@@ -439,7 +691,7 @@ void TreeTabController::action(const std::string& id) {
   } else if (id == "sheet.paste") {
     if (auto* s = model_->sheet()) {
       const std::string text(window_.invoke_paste_from_clipboard());
-      if (text.empty()) {
+      if (is_blank(text)) {
         status("From clipboard: the clipboard is empty");
         return;
       }
@@ -480,7 +732,10 @@ void TreeTabController::action(const std::string& id) {
     if (host_.command) host_.command("file.ranges_folder");
     return;
   } else if (id == "sheet.ok" || id == "sheet.cancel") {
-    if (model_->sheet()) model_->sheet()->end_text();
+    if (model_->sheet()) {
+      model_->sheet()->end_text();
+      model_->sheet()->end_slider();
+    }
     if (id == "sheet.ok" && model_->sheet() && model_->sheet()->text_check().state == FieldState::kError) {
       status("The range text is invalid: " + model_->sheet()->text_check().message);
       return;
@@ -508,6 +763,7 @@ void TreeTabController::action(const std::string& id) {
     open_save(seat_of(5));
     return;
   } else if (id == "save.cancel") {
+    save_is_order_ = false;
     g.set_save_open(false);
     return;
   } else if (id == "config.copy_json") {
@@ -540,6 +796,25 @@ void TreeTabController::fill_range_list() {
   pk::sync(*load_nodes_, nodes);
 }
 
+void TreeTabController::fill_hand_order_list() {
+  hand_orders_ = gs::app::list_hand_orders(app_.model().library_root());
+  const std::string active_id = model_->sheet() ? model_->sheet()->hand_order_id() : std::string("default");
+  if (active_id == "custom" && model_->sheet()) {
+    hand_orders_.push_back({model_->sheet()->hand_order_title(), 0, false, false, "custom", {}});
+  }
+  std::vector<SheetHandOrderRow> rows;
+  rows.reserve(hand_orders_.size());
+  for (const auto& e : hand_orders_) {
+    SheetHandOrderRow r{};
+    r.title = ss(e.title);
+    r.depth = e.depth;
+    r.folder = e.folder;
+    r.selected = !e.folder && e.id == active_id;
+    rows.push_back(r);
+  }
+  pk::sync(*sheet_hand_orders_, rows);
+}
+
 void TreeTabController::open_load(int seat) {
   load_seat_ = seat;
   model_->set_active_seat(seat);
@@ -552,6 +827,7 @@ void TreeTabController::open_load(int seat) {
 }
 
 void TreeTabController::open_save(int seat) {
+  save_is_order_ = false;
   save_seat_ = seat;
   model_->set_active_seat(seat);
   auto& g = window_.global<TreeState>();
@@ -559,6 +835,22 @@ void TreeTabController::open_save(int seat) {
   g.set_save_title(ss("Save " + (s ? s->seat_label(seat) : std::string("the")) + " range"));
   g.set_save_name(ss(model_->proposed_range_name(seat)));
   g.set_save_message("");
+  g.set_save_hint("");
+  g.set_save_replace(false);
+  save_confirm_name_.clear();
+  g.set_save_open(true);
+  g.set_save_rev(++save_rev_);
+  if (host_.covered) host_.covered();
+}
+
+void TreeTabController::open_save_order() {
+  save_is_order_ = true;
+  auto& g = window_.global<TreeState>();
+  const auto* sh = model_->sheet();
+  g.set_save_title("Save current preflop order");
+  g.set_save_name(ss(sh ? sh->hand_order_title() : std::string("Custom Order")));
+  g.set_save_message("");
+  g.set_save_hint("Saved as a plain .txt in the library's PreflopOrders folder; \"/\" makes a subfolder.");
   g.set_save_replace(false);
   save_confirm_name_.clear();
   g.set_save_open(true);
@@ -701,6 +993,13 @@ void TreeTabController::push() {
   g.set_cap_on(model_->flag("opt.cap.on"));
   g.set_accuracy_on(model_->flag("calc.accuracy.on"));
   g.set_max_seconds_on(model_->flag("calc.max_seconds.on"));
+  {
+    std::vector<slint::SharedString> opts;
+    for (const auto& o : model_->stop_on_options()) opts.push_back(ss(o));
+    pk::sync(*stop_on_options_, opts);
+    g.set_stop_on_index(model_->stop_on_index());
+    g.set_stop_on_suffix(ss(model_->stop_on_suffix()));
+  }
   g.set_force_flop_allowed(s && s->start_street() == 0);
   g.set_extra_lines_text(ss(model_->extra_lines_text()));
   g.set_has_extra_lines(model_->has_extra_lines());
@@ -859,6 +1158,32 @@ void TreeTabController::push_sheet() {
   push_sheet_menus(*s);
   g.set_sheet_can_undo(s->can_undo());
   g.set_sheet_can_redo(s->can_redo());
+  // U6 state: suits, locks, pin, hand orders, Top-X % / From-To, Swap.
+  {
+    std::vector<bool> suit_on;
+    suit_on.reserve(size_t(s->hand_cards()) * 4);
+    for (int row = 0; row < s->hand_cards(); ++row)
+      for (int st = 0; st < 4; ++st) suit_on.push_back(s->suit_on(row, st));
+    pk::sync(*sheet_suit_on_, suit_on);
+    g.set_sheet_suits_filtered(s->suits_filtered());
+    g.set_sheet_pinned_class(s->pinned_class());
+    const auto lc = s->locked_classes();
+    std::vector<int> locked_cls;
+    for (int k = 0; k < gs::app::kNumClasses; ++k)
+      if (lc[size_t(k)]) locked_cls.push_back(k);
+    pk::sync(*sheet_locked_cells_, locked_cls);
+    g.set_sheet_locked_count(s->locked_count());
+    g.set_sheet_order_title(ss(s->hand_order_title()));
+    g.set_sheet_from_to(s->from_to_mode());
+    g.set_sheet_top_from(float(s->top_from()));
+    g.set_sheet_top_to(float(s->top_to()));
+    g.set_sheet_top_from_text(ss(s->top_from_text()));
+    g.set_sheet_top_to_text(ss(s->top_to_text()));
+    g.set_sheet_has_other_seat(s->has_other_seat());
+    g.set_sheet_swap_label(ss(s->has_other_seat() ? "Swap with " + s->other_label() : std::string("Swap")));
+    g.set_sheet_swap_tip(ss(s->has_other_seat() ? "Exchange this range with " + s->other_label() + "'s (applied on OK)"
+                                                : std::string("No other seat to swap with")));
+  }
   const std::string ok_error = model_->sheet_error();  // OK refused (e.g. "empty range")
   const bool text_error = s->text_check().state == FieldState::kError;
   g.set_sheet_text_state(!text_error && !ok_error.empty() ? int(FieldState::kError) : int(s->text_check().state));
@@ -872,14 +1197,17 @@ void TreeTabController::push_sheet() {
   }
 }
 
-// L4: the editor's pull-down menus from the app core (rebuilt only when a title or state changes).
+// L4 + U6: the editor's pull-down menus and presets dropdown from the app core (rebuilt only on change).
 void TreeTabController::push_sheet_menus(const gs::app::RangeSheet& s) {
   const auto menus = s.menus();
+  const auto presets = s.preset_menu_items();
   std::string key;
   for (const auto& m : menus) {
     key += m.title + "\n";
     for (const auto& it : m.items) key += it.title + "\t" + it.id + char('0' + it.enabled) + char('0' + it.checked) + "\n";
   }
+  key += "---presets---\n";
+  for (const auto& it : presets) key += it.title + "\t" + it.id + char('0' + it.enabled) + char('0' + it.checked) + "\n";
   if (key == sheet_menus_key_) return;
   sheet_menus_key_ = key;
   std::vector<SheetMenu> v;
@@ -889,18 +1217,24 @@ void TreeTabController::push_sheet_menus(const gs::app::RangeSheet& s) {
     v.push_back({ss(m.title), std::make_shared<slint::VectorModel<SheetMenuItem>>(std::move(items))});
   }
   sheet_menus_->set_vector(std::move(v));
+  std::vector<SheetMenuItem> pv;
+  pv.reserve(presets.size());
+  for (const auto& it : presets) pv.push_back({ss(it.title), ss(it.id), it.enabled, it.checked});
+  pk::sync(*sheet_presets_, pv);
 }
 
-// L4: the combo tiles of the hovered class, all at once (read-only until U6 makes them editable).
+// L4 + U6: the combo tiles of the hovered or pinned class, all at once (interactive per-combo editing & locks).
 void TreeTabController::push_sheet_tiles() {
   auto& g = window_.global<TreeState>();
   const gs::app::RangeSheet* s = model_->sheet();
+  const int cls = s && s->pinned_class() >= 0 ? s->pinned_class() : sheet_hover_;
   std::vector<TreeComboTile> tiles;
   std::string title;
-  if (s && sheet_hover_ >= 0 && sheet_hover_ < gs::app::kNumClasses) {
-    title = gs::app::class_table()[size_t(sheet_hover_)].name;
-    for (const auto& t : s->combo_tiles(sheet_hover_)) {
+  if (s && cls >= 0 && cls < gs::app::kNumClasses) {
+    title = gs::app::class_table()[size_t(cls)].name;
+    for (const auto& t : s->combo_tiles(cls)) {
       TreeComboTile x{};
+      x.combo = t.combo;
       std::vector<TreeTileCard> cards;
       std::string name;
       for (const int c : t.cards) {
@@ -912,11 +1246,15 @@ void TreeTabController::push_sheet_tiles() {
       x.weight = t.blocked ? 0.0f : t.weight;
       x.text = ss(t.blocked ? std::string("blocked") : NumberFormat::fixed(t.weight, 2));
       x.blocked = t.blocked;
+      x.locked = t.locked;
+      x.suit_match = t.suit_match;
       tiles.push_back(x);
     }
   }
   pk::sync(*sheet_tiles_, tiles);
   g.set_sheet_tiles_title(ss(title));
+  g.set_sheet_tiles_pinned(s && s->pinned_class() >= 0);
+  g.set_sheet_tiles_locked(s && cls >= 0 && s->class_all_locked(cls));
   const gs::app::TileGrid grid = gs::app::tile_grid(int(tiles.size()));  // every combo at once
   g.set_sheet_tile_columns(grid.columns);
   g.set_sheet_tile_rows(grid.rows);
@@ -991,8 +1329,10 @@ void TreeTabController::push_job() {
                             st == gs::api::JobState::kStopped || st == gs::api::JobState::kFinished;
   g.set_exploit_text(ss(pct && solved_state ? "Exploitable for " + NumberFormat::fixed(*pct, 3) + " % of the pot per hand"
                                             : std::string()));
+  const std::string gains = job.stats().gains;
   g.set_exploit_detail(ss(pct && solved_state ? "it " + std::to_string(pr.iteration) + " · " +
                                                     NumberFormat::seconds(pr.elapsed_s) +
+                                                    (gains.empty() ? "" : " · " + gains) +
                                                     (pr.stop_reason.empty() ? "" : " · " + pr.stop_reason)
                                               : std::string()));
   g.set_can_calc(ws_->can("nav.refresh"));

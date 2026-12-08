@@ -61,13 +61,16 @@ bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kF
 // other tools, so Save asks for an .ispot (as the Swift app's writableContentTypes [.ispot]).
 bool saves_in_place(const DocumentModel& d) { return !d.untitled() && d.file().extension() == ".ispot"; }
 
-constexpr std::string_view kStrategyData[] = {"view.data:strategy", "view.data:strategy_ev"};
-constexpr std::array<std::pair<std::string_view, ViewMode>, 5> kModes = {{
+constexpr std::string_view kStrategyData[] = {"view.data:strategy", "view.data:strategy_ev",
+                                              "view.data:strategy_react", "view.data:compare"};
+constexpr std::array<std::pair<std::string_view, ViewMode>, 7> kModes = {{
     {"view.mode.strategy", ViewMode::kStrategy},
     {"view.mode.strategy_ev", ViewMode::kStrategyEv},
     {"view.mode.ev", ViewMode::kEv},
     {"view.mode.equity", ViewMode::kEquity},
+    {"view.mode.eqr", ViewMode::kEqr},
     {"view.mode.range", ViewMode::kRange},
+    {"view.mode.compare_ev", ViewMode::kCompareEv},
 }};
 constexpr std::array<std::pair<std::string_view, Units>, 3> kUnitIds = {{
     {"view.units.chips", Units::kChips},
@@ -124,8 +127,14 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
   a.palette = settings.action_palette();
   a.band_order = settings.appearance.band_order;
   a.fill_by_weight = settings.appearance.fill_by_weight;
+  a.cell_fill = settings.appearance.cell_fill;
+  a.normalize_weights = settings.appearance.normalize_weights;
+  a.frequency_mode = settings.data.frequency_mode;
+  a.bucket_edges = settings.data.bucket_edges;
   browser_->set_appearance(a);
+  browser_->set_line_memory(settings.data.line_memory);
   browser_->set_custom_groups(settings.data.explorer.custom);  // U7: the filter's custom groups
+  sync_value_refresh();
   document_.on_changed = [this](bool spot_changed) {
     if (spot_changed && document_.spot_revision() != built_spot_revision_) job_->set_setup_edited();
   };
@@ -397,11 +406,46 @@ void Workspace::set_tab(Tab t) {
   ViewState v = browser_->view();
   v.tab = t;
   browser_->set_view(v);
+  sync_value_refresh();
   if (t == Tab::kBrowser && !browse_mode_ && browser_->source() && !browser_->loading() &&
-      job_->progress().iteration != shown_iteration_) {
+      (job_->progress().iteration != shown_iteration_ ||
+       job_->progress().values_iteration != shown_values_iteration_)) {
     shown_iteration_ = job_->progress().iteration;
+    shown_values_iteration_ = job_->progress().values_iteration;
+    browser_->invalidate_cache();
     browser_->refresh();
   }
+}
+
+void Workspace::set_active_layout(ActiveBrowserLayout layout) {
+  active_layout_ = layout;
+  sync_value_refresh();
+}
+
+void Workspace::set_panels(const Panels& p) { set_panels_for(active_layout_, p); }
+
+void Workspace::set_panels_for(ActiveBrowserLayout layout, const Panels& p) {
+  if (layout == ActiveBrowserLayout::kSmall)
+    small_panels_ = p;
+  else
+    panels_ = p;
+  sync_value_refresh();
+}
+
+void Workspace::sync_value_refresh() {
+  const ViewMode m = browser_->view().mode;
+  const bool value_visible = m == ViewMode::kEv || m == ViewMode::kStrategyEv || m == ViewMode::kEqr ||
+                             m == ViewMode::kCompareEv || (panels().node && settings_.data.graph.ev);
+  const bool want = !browse_mode_ && settings_.data.auto_refresh_values && tab() == Tab::kBrowser && value_visible;
+  if (want == value_refresh_enabled_) return;
+  value_refresh_enabled_ = want;
+  gs::api::ValueRefreshOptions opts;
+  opts.enabled = want;
+  job_->set_value_refresh(opts);
+}
+
+void Workspace::sync_prefetch() {
+  browser_->set_prefetch_enabled(browse_mode_ || !job_->is_solving());
 }
 
 std::string Workspace::window_title() const {
@@ -433,8 +477,8 @@ bool Workspace::can(std::string_view id) const {
   if (id == "edit.redo") return !text_input_active_ && document_.undo_stack().can_redo();
   // view.double_grid is gated on Feature::kDoubleGrid via Command::available() above (U8).
   if (id.starts_with("view.tab.") || id.starts_with("view.mode.") || id == "view.double_grid" ||
-      id.starts_with("view.units") || id.starts_with("view.panel.") || id.starts_with("view.cell.") ||
-      id == "view.folded_hands")
+      id.starts_with("view.units") || id.starts_with("view.freq.") || id.starts_with("view.panel.") ||
+      id.starts_with("view.cell.") || id == "view.folded_hands")
     return true;
   if (id.starts_with("view.data:")) return data_view(id).has_value();
   if (id == "view.zoom_in") return zoom_ < 3;
@@ -470,13 +514,18 @@ bool Workspace::is_on(std::string_view id) const {
     // The strategy views show the actor (as their data buttons do).
     if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv)
       return data_view_on(kStrategyData[*m == ViewMode::kStrategyEv ? 1 : 0]);
+    if (*m == ViewMode::kCompareEv) return v.mode == ViewMode::kCompareEv;
     return v.mode == *m;
   }
   if (const Units* u = lookup(kUnitIds, id)) return v.units == *u;
   if (id == "view.double_grid") return v.is_double_grid();
+  if (id == "view.freq.combo") return browser_->appearance().frequency_mode == FrequencyMode::kCombo;
+  if (id == "view.freq.real") return browser_->appearance().frequency_mode == FrequencyMode::kReal;
   if (id == "view.folded_hands") return settings_.data.show_folded_hands;
-  if (id == "view.cell.range_height") return browser_->appearance().fill_by_weight;
-  if (id == "view.cell.full") return !browser_->appearance().fill_by_weight;
+  const CellFill cf = browser_->appearance().effective_cell_fill();
+  if (id == "view.cell.range_height") return cf == CellFill::kRangeHeight;
+  if (id == "view.cell.full") return cf == CellFill::kFull;
+  if (id == "view.cell.opacity") return cf == CellFill::kOpacity;
   const Panels& p = panels();
   if (id == "view.panel.node") return p.node;
   if (id == "view.panel.combo") return p.combo;
@@ -514,28 +563,43 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "view.tab.tree") return set_tab(Tab::kTree), done();
   if (id == "view.tab.browser") return set_tab(Tab::kBrowser), done();
   if (const ViewMode* m = lookup(kModes, id)) {
-    // Strategy and Strategy+EV are the actor's (Pio; the data buttons): they bring the grid back to the
-    // actor.
-    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv) {
+    // Strategy, Strategy+EV and Compare are the actor's: they bring the grid back to the actor.
+    if (*m == ViewMode::kStrategy || *m == ViewMode::kStrategyEv || *m == ViewMode::kCompareEv) {
       ViewState v = browser_->view();
       v.mode = *m;
       v.grid = {};
       browser_->set_view(v);
+      sync_value_refresh();
       return done();
     }
-    return browser_->set_mode(*m), done();
+    browser_->set_mode(*m);
+    sync_value_refresh();
+    return done();
   }
   if (const Units* u = lookup(kUnitIds, id)) return browser_->set_units(*u), done();
   if (id == "view.units") return browser_->cycle_units(), done();
   if (id == "view.double_grid") return browser_->toggle_double_grid(), done();
-  if (id == "view.cell.range_height" || id == "view.cell.full") {
+  if (id == "view.freq.combo" || id == "view.freq.real") {
     GridAppearance a = browser_->appearance();
-    a.fill_by_weight = id == "view.cell.range_height";
+    a.frequency_mode = id == "view.freq.real" ? FrequencyMode::kReal : FrequencyMode::kCombo;
+    browser_->set_appearance(a);
+    return done();
+  }
+  if (id == "view.cell.range_height" || id == "view.cell.full" || id == "view.cell.opacity") {
+    GridAppearance a = browser_->appearance();
+    a.cell_fill = id == "view.cell.range_height" ? CellFill::kRangeHeight
+                  : id == "view.cell.opacity"    ? CellFill::kOpacity
+                                                 : CellFill::kFull;
+    a.fill_by_weight = *a.cell_fill != CellFill::kFull;
     browser_->set_appearance(a);
     return done();
   }
   Panels& p = active_layout_ == ActiveBrowserLayout::kSmall ? small_panels_ : panels_;
-  if (id == "view.panel.node") return p.node = !p.node, done();
+  if (id == "view.panel.node") {
+    p.node = !p.node;
+    sync_value_refresh();
+    return done();
+  }
   if (id == "view.panel.combo") return p.combo = !p.combo, done();
   if (id == "view.panel.dock") return p.dock = !p.dock, done();
   // L2: the Browser has no log pane any more; Show Log brings up the Tree tab, whose right column holds it.
@@ -544,6 +608,7 @@ Outcome Workspace::perform(std::string_view id) {
     const auto v = data_view(id);
     if (!v) return done(Status{Code::kInvalidArgument, "no such data view", std::string(id)});
     browser_->set_view(*v);
+    sync_value_refresh();
     return done();
   }
   if (id == "view.zoom_in") return ++zoom_, done();
@@ -795,6 +860,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     built_spot_revision_ = document_.spot_revision();
     finished_seen_ = false;
     shown_iteration_ = 0;
+    shown_values_iteration_ = 0;
     status_ = std::move(est_warning);
   } else {
     set_status(st, "Build");
@@ -805,7 +871,11 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
 Outcome Workspace::go() {
   Status st = job_->go(go_targets());
   set_status(st, "Go");
-  if (st.ok()) finished_seen_ = false;
+  if (st.ok()) {
+    finished_seen_ = false;
+    browser_->set_prefetch_enabled(false);
+    sync_value_refresh();
+  }
   return done(st);
 }
 
@@ -843,16 +913,32 @@ bool Workspace::apply_settings(const Settings& s) {
   a.palette = s.action_palette();
   a.band_order = s.appearance.band_order;
   // Cell fill is a per-window View choice; a Settings change of it applies to every window.
-  if (s.appearance.fill_by_weight != before.appearance.fill_by_weight)
+  if (s.appearance.cell_fill != before.appearance.cell_fill) {
+    a.cell_fill = s.appearance.cell_fill;
+    a.fill_by_weight = s.appearance.cell_fill != CellFill::kFull;
+  } else if (s.appearance.fill_by_weight != before.appearance.fill_by_weight) {
     a.fill_by_weight = s.appearance.fill_by_weight;
+    a.cell_fill = s.appearance.fill_by_weight ? CellFill::kRangeHeight : CellFill::kFull;
+  }
+  if (s.appearance.normalize_weights != before.appearance.normalize_weights)
+    a.normalize_weights = s.appearance.normalize_weights;
+  if (s.data.frequency_mode != before.data.frequency_mode) a.frequency_mode = s.data.frequency_mode;
+  if (s.data.bucket_edges != before.data.bucket_edges) a.bucket_edges = s.data.bucket_edges;
   const bool appearance_changed = !(a.palette.preset == old.palette.preset && a.palette.shading == old.palette.shading &&
                                     a.palette.overrides == old.palette.overrides && a.palette.heat == old.palette.heat &&
-                                    a.band_order == old.band_order &&
-                                    a.fill_by_weight == old.fill_by_weight);
+                                    a.band_order == old.band_order && a.fill_by_weight == old.fill_by_weight &&
+                                    a.effective_cell_fill() == old.effective_cell_fill() &&
+                                    a.normalize_weights == old.normalize_weights &&
+                                    a.frequency_mode == old.frequency_mode && a.bucket_edges == old.bucket_edges);
   if (appearance_changed) browser_->set_appearance(a);
+  browser_->set_line_memory(s.data.line_memory);
   browser_->set_custom_groups(s.data.explorer.custom);  // U7: a no-op unless they changed
-  return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph || before.data.show_folded_hands != s.data.show_folded_hands ||
-         before.data.node_id != s.data.node_id || before.appearance.heat_palette != s.appearance.heat_palette ||
+  sync_value_refresh();
+  return appearance_changed || before.data.explorer != s.data.explorer || before.data.graph != s.data.graph ||
+         before.data.show_folded_hands != s.data.show_folded_hands || before.data.node_id != s.data.node_id ||
+         before.data.line_memory != s.data.line_memory ||
+         before.data.auto_refresh_values != s.data.auto_refresh_values ||
+         before.appearance.heat_palette != s.appearance.heat_palette ||
          before.appearance.four_colour_deck != s.appearance.four_colour_deck ||
          before.appearance.action_numbers != s.appearance.action_numbers ||
          before.appearance.browser_layout != s.appearance.browser_layout;
@@ -961,6 +1047,7 @@ void Workspace::cancel_pending() {
   after_save_ = Pending::kNone;
   pending_save_ = SaveKind::kNone;
   pending_solution_path_.clear();
+  pending_reapply_locks_json_.clear();
   if (loader_.phase() == SolutionLoader::Phase::kNeedsConfirmation) loader_.cancel();
 }
 
@@ -1105,8 +1192,10 @@ Outcome Workspace::close(bool confirmed) {
 // ---------------------------------------------------------------------------------------------------------
 
 void Workspace::attach_source(const SolutionRef& s, const std::string& path) {
+  sync_prefetch();
   browser_->set_source(s, path.empty() ? "-" : path);
   shown_iteration_ = 0;
+  shown_values_iteration_ = 0;
 }
 
 Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
@@ -1130,11 +1219,96 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
     attach_source(job_->solution(), document_.doc().last_path);
     shown_iteration_ = job_->progress().iteration;
+    shown_values_iteration_ = job_->progress().values_iteration;
     if (!continued_from_.empty()) {
       const std::string name = continued_from_.filename().string();
       continued_from_.clear();
       status_ = "Restored " + name + " at iteration " + NumberFormat::thousands(job_->progress().iteration) +
                 " (" + job_->progress().backend + ") — press Go to continue";
+    }
+    locks_doc_ = {};
+    reapply_offer_.reset();
+    if (!pending_reapply_locks_json_.empty()) {
+      const std::string doc_to_apply = std::move(pending_reapply_locks_json_);
+      pending_reapply_locks_json_.clear();
+      const gs::api::LockResult lr = apply_locks(doc_to_apply);
+      t.locks_changed = true;
+      if (lr.applied) {
+        status_ = "Rebuilt without isomorphism and applied " + std::to_string(lr.locks) + " lock(s)";
+      } else {
+        set_status(lr.status, "Re-apply locks");
+      }
+    } else {
+      // If the build itself restored locks (e.g. build_from_file on a locked Full save), sync them immediately.
+      sync_locks_from_source();
+      if (!locks_doc_.empty()) {
+        t.locks_changed = true;
+      } else if (!saved_locks_json_.empty()) {
+        const gs::api::LockResult chk = job_->check_locks(saved_locks_json_);
+        const auto parsed = parse_locks_json(saved_locks_json_);
+        if (parsed && !parsed->locks.empty()) {
+          ReapplyOffer offer;
+          offer.total_locks = int(parsed->locks.size());
+          for (const auto& e : chk.errors) {
+            if (e.lock >= 0 && size_t(e.lock) < parsed->locks.size()) {
+              offer.bad_indices.push_back(e.lock);
+              offer.vanished_paths.push_back(parsed->locks[size_t(e.lock)].path + ": " + e.status.message);
+            }
+          }
+          std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
+          offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
+                                  offer.bad_indices.end());
+
+          // Inspect suit-isomorphism conflicts on the remaining structurally valid locks.
+          const LockDoc remaining = remove_lock_entries(*parsed, offer.bad_indices);
+          if (!remaining.empty()) {
+            const gs::api::LockResult rem_chk =
+                offer.bad_indices.empty() ? chk : job_->check_locks(format_locks_json(remaining));
+            if (!rem_chk.conflicts.empty() && !rem_chk.status.ok()) {
+              LockDoc cls_doc = remaining;
+              cls_doc.isomorphism = "apply_to_class";
+              const gs::api::LockResult cls_chk = job_->check_locks(format_locks_json(cls_doc));
+              if (cls_chk.status.ok() && cls_chk.errors.empty()) {
+                offer.use_apply_to_class = true;
+                for (const auto& c : rem_chk.conflicts)
+                  offer.conflict_paths.push_back(c.path + " (" + c.reason + ")");
+              } else {
+                std::vector<int32_t> orig_indices;
+                for (size_t i = 0; i < parsed->locks.size(); ++i) {
+                  if (std::find(offer.bad_indices.begin(), offer.bad_indices.end(), int32_t(i)) ==
+                      offer.bad_indices.end())
+                    orig_indices.push_back(int32_t(i));
+                }
+                for (const auto& c : rem_chk.conflicts) {
+                  if (c.lock >= 0 && size_t(c.lock) < orig_indices.size())
+                    offer.bad_indices.push_back(orig_indices[size_t(c.lock)]);
+                  offer.vanished_paths.push_back(c.path + ": suit isomorphism conflict (" + c.reason + ")");
+                }
+                std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
+                offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
+                                        offer.bad_indices.end());
+              }
+            }
+          }
+
+          offer.valid_locks = std::max(0, offer.total_locks - int(offer.bad_indices.size()));
+          offer.message = "The rebuild dropped " + std::to_string(offer.total_locks) + " lock(s).";
+          if (!offer.vanished_paths.empty()) {
+            offer.message += " " + std::to_string(offer.vanished_paths.size()) + " no longer fit:";
+            for (const auto& vp : offer.vanished_paths) offer.message += "\n  • " + vp;
+          }
+          if (!offer.conflict_paths.empty()) {
+            offer.message += "\nSuit-isomorphism conflicts (will apply to whole class):";
+            for (const auto& cp : offer.conflict_paths) offer.message += "\n  • " + cp;
+          }
+          if (offer.valid_locks > 0)
+            offer.message += "\nRe-apply " + std::to_string(offer.valid_locks) + " compatible lock(s)?";
+          else
+            offer.message += "\nNone of the previous locks match the new tree.";
+          reapply_offer_ = std::move(offer);
+          t.reapply_offer = true;
+        }
+      }
     }
     // Notice when hybrid was requested and the engine fell back to cpu (no GPU / buffer limit / failure).
     if (requested_backend_ == "hybrid" && job_->progress().backend == "cpu") {
@@ -1152,6 +1326,10 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
   const JobState state = job_->state();
+  if (t.job.state_changed) {
+    sync_prefetch();
+    sync_value_refresh();
+  }
   if (t.job.state_changed && state == JobState::kFailed) {
     const Status& err = job_->progress().error;
     if (err.code == Code::kOutOfMemory) {
@@ -1161,16 +1339,26 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
   }
 
-  // Live grid feed while solving (D5): re-query the current node when the iteration moved and the previous
-  // query has been answered, at most once per tick (the window's 100 ms poll: <= 10 Hz). Skip while the
-  // Browser tab is hidden (Tab::kTree) once the initial snapshot is populated; switching to Browser
-  // (set_tab) or a solve stopping / finishing refreshes at once.
+  // Live grid feed while solving (D5) + auto-refresh values (U15): re-query the current node when the
+  // iteration or values_iteration moved and the previous query has been answered, at most once per tick
+  // (<= 10 Hz). Invalidate NodeCache so cached entries from an earlier iteration are not served.
   const bool live = state == JobState::kRunning || state == JobState::kStopping || has_solve(state);
   const bool browser_needed = tab() == Tab::kBrowser || !browser_->snapshot() || has_solve(state);
+  const auto& prog = job_->progress();
   if (!browse_mode_ && live && browser_needed && browser_->source() && !browser_->loading() &&
-      job_->progress().iteration != shown_iteration_) {
-    shown_iteration_ = job_->progress().iteration;
-    browser_->refresh();
+      (prog.iteration != shown_iteration_ || prog.values_iteration != shown_values_iteration_)) {
+    // If a manual Refresh (nav.refresh) already fetched fresh values at the current iteration while stopped,
+    // sync shown_values_iteration_ instead of invalidating the freshly populated cache and re-querying.
+    const auto* snap = browser_->snapshot();
+    if (prog.iteration == shown_iteration_ && snap && !snap->node().values_stale &&
+        snap->node().iteration == prog.iteration && snap->node().values_iteration >= prog.values_iteration) {
+      shown_values_iteration_ = prog.values_iteration;
+    } else {
+      shown_iteration_ = prog.iteration;
+      shown_values_iteration_ = prog.values_iteration;
+      browser_->invalidate_cache();
+      browser_->refresh();
+    }
   }
 
   // Stop and Save: save once stopped.
@@ -1302,6 +1490,8 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
           document_.reset(std::move(d));
           document_.set_ui_state(last, view);
           attach_source(loader_.solution(), last);
+          sync_locks_from_source();
+          t.locks_changed = true;
           set_tab(Tab::kBrowser);
           status_.clear();
           if (env_.on_file_used) env_.on_file_used(solution_file_);
@@ -1309,6 +1499,8 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
           // Reloaded a parked live solve (browse-only cache; spot document stays editable).
           parked_reloaded_ = true;
           attach_source(loader_.solution(), document_.doc().last_path);
+          sync_locks_from_source();
+          t.locks_changed = true;
           status_ = "Reloaded parked solution (Build to solve again)";
         }
         break;
@@ -1341,6 +1533,183 @@ void Workspace::remember_ui_state() { document_.set_ui_state(browser_->path(), b
 
 std::string Workspace::favorite_title() const {
   return document_.display_name() + "  " + display_node_id(browser_->path(), NodeIdForm::kCanonical);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// U11: Node locking, rebuild re-apply, and Compare Nodes
+// ---------------------------------------------------------------------------------------------------------
+
+void Workspace::resolve_lock_entry_paths(LockDoc& doc, const gs::api::LockResult* hint) const {
+  if (doc.isomorphism != "apply_to_class" || doc.locks.empty()) return;
+  if (hint) {
+    for (const auto& c : hint->conflicts) {
+      if (c.solved_path.empty()) continue;
+      for (auto& e : doc.locks) {
+        if (e.lock && !e.all_runouts && e.path == c.path && e.resolved_path.empty()) e.resolved_path = c.solved_path;
+      }
+    }
+  }
+  const auto& src = browser_->source();
+  if (!src || (!browse_mode_ && job_->is_solving())) return;
+  for (auto& e : doc.locks) {
+    if (!e.lock || e.all_runouts || !path_has_deal_step(e.path) || !e.resolved_path.empty()) continue;
+    gs::api::NodeQuery q;
+    q.path = e.path;
+    q.fields = 0;
+    q.allow_stale_values = true;
+    q.with_line = false;
+    const gs::api::NodeView nv = src->node(q);
+    if (nv.status.ok() && !nv.resolved_path.empty()) e.resolved_path = nv.resolved_path;
+  }
+}
+
+void Workspace::sync_locks_from_source(const gs::api::LockResult* hint) {
+  std::string raw;
+  if (!browse_mode_) {
+    raw = job_->get_locks();
+  } else if (const auto& src = browser_->source()) {
+    raw = src->locks_json();
+  }
+  locks_doc_ = parse_locks_json(raw).value_or(LockDoc{});
+  resolve_lock_entry_paths(locks_doc_, hint);
+  if (!browse_mode_ && !locks_doc_.empty()) saved_locks_json_ = raw;
+}
+
+std::string Workspace::locks_json() const {
+  if (!browse_mode_) return job_->get_locks();
+  if (const auto& src = browser_->source()) return src->locks_json();
+  return {};
+}
+
+bool Workspace::can_lock_nodes() const {
+  if (browse_mode_) return false;
+  const auto& src = browser_->source();
+  return src && src->capabilities().node_locking;
+}
+
+gs::api::LockResult Workspace::check_locks(const std::string& json_doc) {
+  return job_->check_locks(json_doc);
+}
+
+gs::api::LockResult Workspace::apply_locks(const std::string& json_doc, const gs::api::NodeView* before_snapshot) {
+  const gs::api::LockResult r = job_->apply_locks(json_doc);
+  const std::string raw = r.applied ? job_->get_locks() : std::string{};
+  on_locks_applied(r, raw, before_snapshot, false);
+  return r;
+}
+
+void Workspace::on_locks_applied(const gs::api::LockResult& r, const std::string& applied_locks_json,
+                                 const gs::api::NodeView* before_snapshot, bool notify_job) {
+  if (before_snapshot && r.applied) {
+    compare_before_ = *before_snapshot;
+    compare_after_.reset();
+    capture_after_next_ = true;
+  }
+  if (notify_job) job_->note_locks_applied(r);
+  if (r.applied) {
+    locks_doc_ = parse_locks_json(applied_locks_json).value_or(LockDoc{});
+    resolve_lock_entry_paths(locks_doc_, &r);
+    if (locks_doc_.empty())
+      saved_locks_json_.clear();
+    else if (!browse_mode_)
+      saved_locks_json_ = applied_locks_json;
+    reapply_offer_.reset();
+    // v02_e10_integration.md §6 item 12: values_iteration does not move on a lock change, so invalidate
+    // NodeCache and re-query now.
+    browser_->invalidate_cache();
+    browser_->refresh(false);
+    if (r.rows > 0 && r.unlocked_rows > 0)
+      status_ = "Applied " + std::to_string(r.rows) + " locked and " + std::to_string(r.unlocked_rows) +
+                " unlocked strategy rows";
+    else if (r.rows > 0)
+      status_ = "Locked " + std::to_string(r.locks) + " node(s) (" + std::to_string(r.rows) + " rows)";
+    else if (r.unlocked_rows > 0)
+      status_ = "Updated strategy without locking (" + std::to_string(r.unlocked_rows) + " rows)";
+    else
+      status_ = "Cleared node locks";
+  } else {
+    capture_after_next_ = false;
+    set_status(r.status, "Node Locking");
+  }
+}
+
+Status Workspace::clear_locks() {
+  const Status st = job_->clear_locks();
+  on_locks_cleared(st, false);
+  return st;
+}
+
+void Workspace::on_locks_cleared(const Status& st, bool notify_job) {
+  if (notify_job) job_->note_locks_cleared(st);
+  if (st.ok()) {
+    locks_doc_ = {};
+    saved_locks_json_.clear();
+    reapply_offer_.reset();
+    browser_->invalidate_cache();
+    browser_->refresh(false);
+    status_ = "Cleared all node locks";
+  } else {
+    set_status(st, "Clear Locks");
+  }
+}
+
+Outcome Workspace::rebuild_without_isomorphism(const std::string& pending_locks_json) {
+  SpotDocument::Engine e = document_.doc().engine.value_or(SpotDocument::Engine{});
+  if (!document_.doc().engine) {
+    e.engine_id = job_engine_id();
+    e.threads = settings_.solver.threads;
+    e.perf = perf_;
+    e.options_json = settings_.engine_options().engine_json;
+  }
+  json o = json::parse(e.options_json.empty() ? "{}" : e.options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  o["isomorphism"] = false;
+  e.options_json = o.dump();
+  document_.update("Disable Isomorphism for Node Lock", [&](SpotDocument& d) { d.engine = e; });
+  pending_reapply_locks_json_ = pending_locks_json;
+  pending_ = Pending::kRebuild;
+  Outcome res = build(true, false);
+  if (res.kind != Outcome::Kind::kPrompt) pending_ = Pending::kNone;
+  return res;
+}
+
+gs::api::LockResult Workspace::accept_reapply_locks() {
+  gs::api::LockResult r;
+  if (!reapply_offer_) {
+    r.status = {Code::kInvalidArgument, "no pending locks to re-apply", ""};
+    return r;
+  }
+  const auto parsed = parse_locks_json(saved_locks_json_);
+  const auto bad = reapply_offer_->bad_indices;
+  const bool apply_class = reapply_offer_->use_apply_to_class;
+  reapply_offer_.reset();
+  if (!parsed) {
+    saved_locks_json_.clear();
+    return r;
+  }
+  LockDoc cleaned = remove_lock_entries(*parsed, bad);
+  if (cleaned.empty()) {
+    saved_locks_json_.clear();
+    status_ = "No compatible locks remained to re-apply";
+    return r;
+  }
+  if (apply_class) cleaned.isomorphism = "apply_to_class";
+  return apply_locks(format_locks_json(cleaned));
+}
+
+void Workspace::discard_reapply_locks() {
+  reapply_offer_.reset();
+  saved_locks_json_.clear();
+}
+
+void Workspace::capture_compare_after_if_matching(const gs::api::NodeView& v) {
+  if (!compare_before_) return;
+  if (v.header.path == compare_before_->header.path) {
+    if (capture_after_next_ || !compare_after_ || v.iteration >= compare_after_->iteration) {
+      compare_after_ = v;
+      capture_after_next_ = false;
+    }
+  }
 }
 
 }  // namespace gs::app
