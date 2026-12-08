@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "app/features.hpp"
 #include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -107,24 +108,30 @@ std::string RangeSheet::brush_field_text() const {
 }
 
 std::vector<RangeSheet::Menu> RangeSheet::menus() const {
-  const auto later = [](const std::string& title) { return MenuItem{title + " (v0.2)", "", false, false}; };
-  return {
+  std::vector<Menu> out = {
       {"File", {{"Save Current Range…", "sheet.save"}, {"Show Ranges Folder", "sheet.ranges_folder"}}},
       {"Copy / Paste", {{"Copy Range", "sheet.copy"}, {"Paste Range", "sheet.paste"}}},
-      {"Preflop orders",
-       {later("Save Current Preflop Order"), later("Copy Current Preflop Order"), later("Paste Preflop Order"),
-        later("Reset to Default")}},
-      {"Selection",
-       {{"Select All", "sheet.all"},
-        {"Select None", "sheet.clear"},
-        {"Invert", "sheet.invert"},
-        {"Undo", "sheet.undo", can_undo()},
-        {"Redo", "sheet.redo", can_redo()}}},
-      {"View", {{"Weights in Cells", "sheet.weights", true, show_weights_}}},
-      {"Range Arithmetic",
-       {later("Add the Clipboard Range (+)"), later("Subtract the Clipboard Range (−)"), later("Maximum of Both"),
-        later("Minimum of Both")}},
   };
+  if (feature_available(Feature::kRangeHandOrders))
+    out.push_back({"Preflop orders",
+                   {{"Save Current Preflop Order", "sheet.order.save"},
+                    {"Copy Current Preflop Order", "sheet.order.copy"},
+                    {"Paste Preflop Order", "sheet.order.paste"},
+                    {"Reset to Default", "sheet.order.reset"}}});
+  out.push_back({"Selection",
+                 {{"Select All", "sheet.all"},
+                  {"Select None", "sheet.clear"},
+                  {"Invert", "sheet.invert"},
+                  {"Undo", "sheet.undo", can_undo()},
+                  {"Redo", "sheet.redo", can_redo()}}});
+  out.push_back({"View", {{"Weights in Cells", "sheet.weights", true, show_weights_}}});
+  if (feature_available(Feature::kRangeArithmetic))
+    out.push_back({"Range Arithmetic",
+                   {{"Add the Clipboard Range (+)", "sheet.arith.add"},
+                    {"Subtract the Clipboard Range (−)", "sheet.arith.sub"},
+                    {"Maximum of Both", "sheet.arith.max"},
+                    {"Minimum of Both", "sheet.arith.min"}}});
+  return out;
 }
 
 FieldCheck RangeSheet::set_text(const std::string& text) {

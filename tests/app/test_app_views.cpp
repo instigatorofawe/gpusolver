@@ -45,11 +45,11 @@ TEST(app_views_view_column) {
   in.seats = {{0, "BB", "OOP"}, {1, "BTN", "IP"}};
   in.platform = Platform::kMac;
   const ViewColumn c = view_column(in);
-  // The seven view buttons in Pio's order with ours added (gui.md §2.5): EQR and Compare are v0.2.
-  CHECK_EQ(c.modes.size(), size_t(7));
+  // Unbuilt view modes (EQR, Compare), Both grid player and Frequencies are hidden until their feature switches
+  // flip on (features.hpp).
+  CHECK_EQ(c.modes.size(), size_t(5));
   const std::vector<std::string> ids = {"view.mode.strategy", "view.mode.strategy_ev", "view.mode.ev",
-                                        "view.mode.equity",   "view.mode.eqr",         "view.mode.range",
-                                        "view.mode.compare_ev"};
+                                        "view.mode.equity", "view.mode.range"};
   for (size_t i = 0; i < ids.size(); ++i) CHECK(c.modes[i].id == ids[i]);
   int checked = 0;
   for (const auto& m : c.modes) checked += m.checked;
@@ -57,21 +57,34 @@ TEST(app_views_view_column) {
   CHECK(find(c.modes, "view.mode.ev")->checked);
   CHECK(find(c.modes, "view.mode.ev")->shortcut == "⌥⌘3");
   CHECK(find(c.modes, "view.mode.range")->shortcut == "⌥⌘6");
-  CHECK(!find(c.modes, "view.mode.eqr")->enabled && find(c.modes, "view.mode.eqr")->since == "v0.2");
-  CHECK(find(c.modes, "view.mode.eqr")->shortcut == "⌥⌘5");
-  CHECK(!find(c.modes, "view.mode.compare_ev")->enabled);
+  CHECK(find(c.modes, "view.mode.eqr") == nullptr);
+  CHECK(find(c.modes, "view.mode.compare_ev") == nullptr);
   CHECK(find(c.modes, "view.mode.ev")->tip.find("(⌥⌘3)") != std::string::npos);
-  // Grid player: Actor / OOP / IP with the seat ids, Both is v0.2; IP is the selection.
-  CHECK_EQ(c.players.size(), size_t(4));
+  // Grid player: Actor / OOP / IP with the seat ids; Both is hidden until U8.
+  CHECK_EQ(c.players.size(), size_t(3));
   CHECK(c.players[1].title == "OOP (BB)" && c.players[2].title == "IP (BTN)");
   CHECK(c.players[2].checked && !c.players[0].checked && !c.players[1].checked);
-  CHECK(!c.players[3].enabled);
-  CHECK(c.player_cycle == "⌥⌘G");
+  CHECK(c.player_cycle.empty());
   // Units (D14): ⌃⌘U in the menu, Space in the browser.
   CHECK(find(c.units, "view.units.pct")->checked && !find(c.units, "view.units.chips")->checked);
   CHECK(c.units_cycle == "⌃⌘U, Space");
-  CHECK(!c.freqs[0].enabled && c.freqs[0].checked && !c.freqs[1].enabled);
+  CHECK(c.freqs.empty());
   CHECK(!c.folded.checked && c.folded.id == "view.folded_hands");
+  // Flipping the switches reveals EQR, Compare, Both and Frequencies.
+  {
+    ScopedFeatureOverride eqr(Feature::kEqrView, true);
+    ScopedFeatureOverride cmp(Feature::kCompareView, true);
+    ScopedFeatureOverride dbl(Feature::kDoubleGrid, true);
+    ScopedFeatureOverride freq(Feature::kRealFrequency, true);
+    const ViewColumn full = view_column(in);
+    CHECK_EQ(full.modes.size(), size_t(7));
+    CHECK(find(full.modes, "view.mode.eqr")->enabled && find(full.modes, "view.mode.eqr")->shortcut == "⌥⌘5");
+    CHECK(find(full.modes, "view.mode.compare_ev")->enabled);
+    CHECK_EQ(full.players.size(), size_t(4));
+    CHECK(full.players[3].id == "view.grid.both" && full.players[3].enabled);
+    CHECK(full.player_cycle == "⌥⌘G");
+    CHECK_EQ(full.freqs.size(), size_t(2));
+  }
   // Elsewhere the glyphs are Ctrl / Alt text; the actor default.
   in.platform = Platform::kOther;
   in.view.grid = {};
@@ -175,7 +188,13 @@ TEST(app_views_cell_menu) {
   CHECK(!find(m, "cell.clear_selection")->enabled);
   CHECK(find(m, "cell.range_explorer")->title == "Show AJs in Range Explorer");  // U7
   CHECK(find(m, "cell.range_explorer")->enabled == (g.cells[size_t(aj)].state == CellState::kInRange));
-  CHECK(!find(m, "cell.lock")->enabled);
+  CHECK(find(m, "cell.lock") == nullptr);  // hidden until U11 flips kNodeLocking
+  {
+    ScopedFeatureOverride ov(Feature::kNodeLocking, true);
+    const auto with_lock = cell_menu(g, &nav.node, i, aj, {});
+    CHECK(find(with_lock, "cell.lock") != nullptr);
+    CHECK(find(with_lock, "cell.lock")->title == "Lock Strategy…" && find(with_lock, "cell.lock")->enabled);
+  }
   CHECK(find(m, "cell.copy_action_range") == nullptr);  // no filter
   // Groups ascend (separators between them).
   for (size_t k = 1; k < m.size(); ++k) CHECK(m[k].group >= m[k - 1].group);
@@ -364,28 +383,34 @@ TEST(app_views_data_buttons) {
   ViewState v;
   v.mode = ViewMode::kStrategy;
   DataButtons d = data_buttons(v, seats, 1);
-  CHECK_EQ(d.strategy.size(), size_t(4));
+  // Only built views are shown (S+R, Compare, Blockers are hidden until their switches flip on).
+  CHECK_EQ(d.strategy.size(), size_t(2));
   CHECK(d.strategy[0].id == "view.data:strategy" && d.strategy[0].checked && d.strategy[0].enabled);
   CHECK(d.strategy[0].shortcut == "⌥⌘1" && d.strategy[1].shortcut == "⌥⌘2");
   CHECK(d.strategy[1].title == "Strategy+EV" && !d.strategy[1].checked);
-  // The reference product's 3.8 short labels; the long name is in the tooltip.
-  CHECK(d.strategy[2].title == "S+R" && !d.strategy[2].enabled);
-  CHECK(d.strategy[2].tip.find("v0.2") != std::string::npos);
-  CHECK(d.strategy[2].tip.find("Strategy+React") != std::string::npos);
-  CHECK(d.strategy[3].title == "Compare" && !d.strategy[3].enabled);
   CHECK_EQ(d.seats.size(), size_t(3));
   CHECK(d.seats[0].label == "OOP (SB)" && d.seats[2].label == "IP (BTN)" && d.seats[1].seat == 1);
   for (const auto& r : d.seats) {
-    CHECK_EQ(r.buttons.size(), size_t(4));
+    CHECK_EQ(r.buttons.size(), size_t(3));
     CHECK(r.buttons[0].title == "Range" && r.buttons[1].title == "Eq" && r.buttons[2].title == "EV");
     CHECK(r.buttons[1].tip.rfind("Equity of " + r.label, 0) == 0);
     for (size_t k = 0; k < 3; ++k) CHECK(!r.buttons[k].checked && r.buttons[k].enabled);
-    // Blockers: shown, disabled, "a later version" in the tooltip.
-    CHECK(r.buttons[3].title == "Blockers" && !r.buttons[3].enabled && !r.buttons[3].checked);
-    CHECK(r.buttons[3].id == "view.data:blockers:" + std::to_string(r.seat));
-    CHECK(r.buttons[3].tip.find("later version") != std::string::npos);
   }
   CHECK(d.seats[2].buttons[2].id == "view.data:ev:2");
+  {
+    ScopedFeatureOverride sr(Feature::kStrategyReact, true);
+    ScopedFeatureOverride cmp(Feature::kCompareView, true);
+    ScopedFeatureOverride blk(Feature::kBlockersView, true);
+    const DataButtons full = data_buttons(v, seats, 1);
+    CHECK_EQ(full.strategy.size(), size_t(4));
+    CHECK(full.strategy[2].title == "S+R" && full.strategy[2].enabled);
+    CHECK(full.strategy[3].title == "Compare" && full.strategy[3].enabled);
+    for (const auto& r : full.seats) {
+      CHECK_EQ(r.buttons.size(), size_t(4));
+      CHECK(r.buttons[3].title == "Blockers" && r.buttons[3].enabled &&
+            r.buttons[3].id == "view.data:blockers:" + std::to_string(r.seat));
+    }
+  }
 
   // EV of the actor (grid = actor): the actor's EV button is the checked one.
   v.mode = ViewMode::kEv;
@@ -425,20 +450,24 @@ TEST(app_views_data_buttons) {
 }
 
 TEST(app_views_options) {
-  // L2 options: refresh on click (the refresh-on-hover setting inverted), then three disabled v0.2 options.
+  // Options: refresh on click (refresh-on-hover inverted); weight modes stay hidden until U15 flips kWeightModes.
   Settings s;
   s.data.refresh_on_hover = true;
   std::vector<ViewOption> o = view_options(s);
-  CHECK_EQ(o.size(), size_t(4));
+  CHECK_EQ(o.size(), size_t(1));
   CHECK(o[0].id == "browser.option:refresh_on_click" && o[0].enabled && !o[0].checked);
   CHECK(o[0].title == "Update the tiles on click only" && !o[0].tip.empty());
-  for (size_t i = 1; i < o.size(); ++i)
-    CHECK(o[i].id == "browser.option:later:" + std::to_string(i - 1) && !o[i].enabled && !o[i].checked &&
-          o[i].since == "v0.2" && o[i].tip.find("v0.2") != std::string::npos);
-  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" &&
-        o[3].title == "Bar width by weight");
   s.data.refresh_on_hover = false;
   CHECK(view_options(s)[0].checked);
+  {
+    ScopedFeatureOverride ov(Feature::kWeightModes, true);
+    const auto full = view_options(s);
+    CHECK_EQ(full.size(), size_t(4));
+    CHECK(full[1].title == "Square size by weight" && full[2].title == "Normalize squares" &&
+          full[3].title == "Bar width by weight");
+    for (size_t i = 1; i < full.size(); ++i)
+      CHECK(full[i].enabled && full[i].tip.find("v0.2") == std::string::npos);
+  }
 }
 
 TEST(app_views_node_info) {

@@ -36,3 +36,23 @@ TEST(app_commands_text_and_parts) {
   CHECK(shortcut_parts(find_command("app.about")->shortcut).empty());
   CHECK(menu_title(MenuId::kNavigate) == "Navigate");
 }
+
+TEST(app_features_switch) {
+  CHECK(feature_available(Feature::kAlways));
+  for (const auto& sp : feature_specs()) {
+    CHECK(!sp.id.empty() && !sp.owner.empty());
+    if (sp.feature != Feature::kAlways) CHECK(!feature_available(sp.feature));
+  }
+  {
+    ScopedFeatureOverride ov(Feature::kNodeLocking, true);
+    CHECK(feature_available(Feature::kNodeLocking));
+    CHECK(!feature_available(Feature::kSaveFull));
+  }
+  CHECK(!feature_available(Feature::kNodeLocking));
+  // Grid Player commands are gated behind kDoubleGrid until U8.
+  CHECK(!find_command("view.grid_player")->available());
+  {
+    ScopedFeatureOverride ov(Feature::kDoubleGrid, true);
+    CHECK(find_command("view.grid_player")->available());
+  }
+}

@@ -8,6 +8,7 @@
 #include <iterator>
 #include <nlohmann/json.hpp>
 
+#include "app/features.hpp"
 #include "app/solution_sheet.hpp"
 #include "fixtures.hpp"
 #include "temp_dir.hpp"
@@ -59,15 +60,23 @@ TEST(app_solution_sheet_save) {
   CHECK(row(s.rows, "Solve").find("iteration 10") != std::string::npos);
   CHECK(!row(s.rows, "Exploitability").empty());
   CHECK(row(s.rows, "Folder") == (tmp / "lib/Solutions").string());
-  CHECK_EQ(s.modes.size(), size_t(4));
+  CHECK_EQ(s.modes.size(), size_t(1));
   CHECK(s.modes[0].name == "Standard" && s.modes[0].available && s.modes[0].selected);
-  for (size_t i = 1; i < s.modes.size(); ++i) CHECK(!s.modes[i].available && !s.modes[i].selected);
-  // Named by what the file holds, no other product's name (Browser follow-up).
-  CHECK(s.modes[1].name == "Full");
-  CHECK(s.modes[2].name == "No rivers (small)");
-  CHECK(s.modes[3].name == "No turns (very small)");
-  for (const auto& m : s.modes)
-    CHECK(m.name.find("Pio") == std::string::npos && m.detail.find("Pio") == std::string::npos);
+  CHECK(s.note.find("v0.") == std::string::npos);
+  // Flipping the feature switches reveals Full (U5) and smaller modes (v0.3) with no version / product text.
+  {
+    ScopedFeatureOverride full(Feature::kSaveFull, true);
+    ScopedFeatureOverride small(Feature::kSmallSaves, true);
+    const auto modes = save_solution_modes();
+    CHECK_EQ(modes.size(), size_t(4));
+    CHECK(modes[0].name == "Standard" && modes[0].available && modes[0].selected);
+    CHECK(modes[1].name == "Full" && modes[1].available);
+    CHECK(modes[2].name == "No rivers (small)" && modes[2].available);
+    CHECK(modes[3].name == "No turns (very small)" && modes[3].available);
+    for (const auto& m : modes)
+      CHECK(m.name.find("Pio") == std::string::npos && m.detail.find("Pio") == std::string::npos &&
+            m.detail.find("v0.") == std::string::npos);
+  }
 }
 
 TEST(app_solution_sheet_open_info) {

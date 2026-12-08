@@ -33,15 +33,15 @@ ViewOption option(std::string_view id, std::string title, std::string tip, Platf
   return o;
 }
 
-// A v0.2 item the catalog does not carry yet (the shell's extras): shown, disabled, never hidden.
-ViewOption later(std::string_view id, std::string title, Shortcut sc, Platform p, std::string since = "v0.2") {
+// A feature-gated option: omitted until its feature switch is on (features.hpp).
+ViewOption gated_option(std::string_view id, std::string title, std::string tip, Shortcut sc, Platform p,
+                        bool checked = false) {
   ViewOption o;
   o.id = std::string(id);
   o.title = std::move(title);
   if (!sc.empty()) o.shortcut = shortcut_text(sc, p);
-  o.since = since;
-  o.enabled = false;
-  o.tip = o.title + " arrives in " + since;
+  o.tip = with_shortcut(tip.empty() ? o.title : tip, o.shortcut);
+  o.checked = checked;
   return o;
 }
 
@@ -72,9 +72,13 @@ ViewColumn view_column(const ViewColumnInput& in) {
   mode("view.mode.strategy_ev", ViewMode::kStrategyEv, "Strategy with the hand's EV in the corner");
   mode("view.mode.ev", ViewMode::kEv, "EV heat map: chips the hand expects to win from the pot");
   mode("view.mode.equity", ViewMode::kEquity, "Equity heat map: showdown share against the opponent's range");
-  c.modes.push_back(later("view.mode.eqr", "EQR", kAltPrimary("Digit5"), p));
+  if (feature_available(Feature::kEqrView))
+    c.modes.push_back(gated_option("view.mode.eqr", "EQR", "Equity realisation: EV divided by (equity x pot)",
+                                   kAltPrimary("Digit5"), p, v.mode == ViewMode::kEqr));
   mode("view.mode.range", ViewMode::kRange, "Range: weight in range at this node");
-  c.modes.push_back(later("view.mode.compare_ev", "Compare", kAltPrimary("Digit7"), p));
+  if (feature_available(Feature::kCompareView))
+    c.modes.push_back(gated_option("view.mode.compare_ev", "Compare", "Compare EV of two actions",
+                                   kAltPrimary("Digit7"), p, v.mode == ViewMode::kCompareEv));
 
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;
@@ -83,8 +87,11 @@ ViewColumn view_column(const ViewColumnInput& in) {
                              p, v.grid.kind == K::kSeat && v.grid.seat == 0));
   c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
                              v.grid.kind == K::kSeat && v.grid.seat == 1));
-  c.players.push_back(later("view.grid.both", "Both", {}, p));
-  if (const Command* cyc = find_command("view.grid_player")) c.player_cycle = shortcut_text(cyc->shortcut, p);
+  if (feature_available(Feature::kDoubleGrid))
+    c.players.push_back(gated_option("view.grid.both", "Both", "Show both seats side by side", {}, p,
+                                     v.grid.kind == K::kAll));
+  if (const Command* cyc = find_command("view.grid_player"); cyc && cyc->available())
+    c.player_cycle = shortcut_text(cyc->shortcut, p);
 
   c.units.push_back(option("view.units.chips", "chips", "Amounts and EVs in chips", p, v.units == Units::kChips));
   c.units.push_back(
@@ -95,9 +102,10 @@ ViewColumn view_column(const ViewColumnInput& in) {
     if (!cyc->browser_key.empty()) c.units_cycle += ", " + std::string(cyc->browser_key);
   }
 
-  c.freqs.push_back(later("view.freq.combo", "combo", {}, p));
-  c.freqs.push_back(later("view.freq.real", "real", {}, p));
-  c.freqs.front().checked = true;  // v0.1's frequencies are combo-weighted (gui.md §2.6)
+  if (feature_available(Feature::kRealFrequency)) {
+    c.freqs.push_back(gated_option("view.freq.combo", "combo", "Combo-weighted frequencies", {}, p, true));
+    c.freqs.push_back(gated_option("view.freq.real", "real", "Card-removal-weighted (real) frequencies", {}, p));
+  }
 
   c.folded = option("view.folded_hands", "Folded hands",
                     "Outline the hands that were in the starting range but folded earlier on the line", p,
@@ -131,10 +139,12 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
   top("strategy", "view.mode.strategy", ViewMode::kStrategy, "Strategy of the player to act: each hand's action mix");
   top("strategy_ev", "view.mode.strategy_ev", ViewMode::kStrategyEv,
       "Strategy of the player to act, with each hand's EV");
-  d.strategy.push_back(later(std::string(kDataPrefix) + "strategy_react", "S+R", {}, p));
-  d.strategy.back().tip = "Strategy+React (the strategy next to the opponent's response) arrives in v0.2";
-  d.strategy.push_back(later(std::string(kDataPrefix) + "compare", "Compare", {}, p));
-  d.strategy.back().tip = "Comparing the EV of two actions arrives in v0.2";
+  if (feature_available(Feature::kStrategyReact))
+    d.strategy.push_back(gated_option(std::string(kDataPrefix) + "strategy_react", "S+R",
+                                      "Strategy+React: the strategy next to the opponent's response", {}, p));
+  if (feature_available(Feature::kCompareView))
+    d.strategy.push_back(gated_option(std::string(kDataPrefix) + "compare", "Compare",
+                                      "Compare the EV of two actions", {}, p));
 
   for (size_t s = 0; s < seats.size(); ++s) {
     DataRow r;
@@ -148,10 +158,9 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
       o.tip = std::string(k.name) + " of " + r.label + " as a heat map";
       r.buttons.push_back(std::move(o));
     }
-    // Blockers (the reference product's 3.8 per-seat view): shown, disabled, until a later version.
-    r.buttons.push_back(
-        later(std::string(kDataPrefix) + "blockers:" + std::to_string(s), "Blockers", {}, p, "later"));
-    r.buttons.back().tip = "Blockers of " + r.label + ": arrives in a later version";
+    if (feature_available(Feature::kBlockersView))
+      r.buttons.push_back(gated_option(std::string(kDataPrefix) + "blockers:" + std::to_string(s), "Blockers",
+                                       "Blockers of " + r.label, {}, p));
     d.seats.push_back(std::move(r));
   }
   return d;
@@ -195,18 +204,18 @@ std::vector<ViewOption> view_options(const Settings& st) {
       "When on, the combo tiles and the Combos tab change only when you click a hand, not while the "
       "pointer moves over the grid (Settings ▸ Data presentation)";
   opts[0].checked = !st.data.refresh_on_hover;
-  static constexpr const char* kLater[][2] = {
-      {"Square size by weight", "Drawing each hand's square in proportion to its weight arrives in v0.2"},
-      {"Normalize squares", "Scaling the squares to the largest weight arrives in v0.2"},
-      {"Bar width by weight", "Drawing each hand's bar in proportion to its weight arrives in v0.2"}};
-  for (size_t i = 0; i < std::size(kLater); ++i) {
-    ViewOption o;
-    o.id = "browser.option:later:" + std::to_string(i);
-    o.title = kLater[i][0];
-    o.tip = kLater[i][1];
-    o.since = "v0.2";
-    o.enabled = false;
-    opts.push_back(std::move(o));
+  if (feature_available(Feature::kWeightModes)) {
+    static constexpr const char* kWeights[][2] = {
+        {"Square size by weight", "Draw each hand's square in proportion to its weight"},
+        {"Normalize squares", "Scale the squares to the largest weight"},
+        {"Bar width by weight", "Draw each hand's bar in proportion to its weight"}};
+    for (size_t i = 0; i < std::size(kWeights); ++i) {
+      ViewOption o;
+      o.id = "browser.option:weight:" + std::to_string(i);
+      o.title = kWeights[i][0];
+      o.tip = kWeights[i][1];
+      opts.push_back(std::move(o));
+    }
   }
   return opts;
 }
@@ -403,7 +412,7 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
   m.push_back({"cell.clear_selection", "Clear Selection", !interaction.selection.empty(), 1});
 
   m.push_back({"cell.range_explorer", "Show " + what + " in Range Explorer", any_in_range && node, 2});
-  m.push_back({"cell.lock", "Lock Strategy… (v0.2)", false, 2});
+  if (feature_available(Feature::kNodeLocking)) m.push_back({"cell.lock", "Lock Strategy…", valid && node, 2});
   return m;
 }
 

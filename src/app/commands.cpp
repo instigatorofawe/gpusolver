@@ -43,6 +43,10 @@ constexpr Command EXTRA(Command c, std::string_view key) {
   c.browser_key = key;
   return c;
 }
+constexpr Command FEAT(Command c, Feature f) {
+  c.feature = f;
+  return c;
+}
 
 // gui.md §2.12, v0.1 items (v0.2+ items arrive with the package that implements them). Menu order.
 constexpr std::array kCommands = {
@@ -77,10 +81,10 @@ constexpr std::array kCommands = {
     CHK(C("view.mode.ev", M::kView, "EV", PA("Digit3"), 1)),
     CHK(C("view.mode.equity", M::kView, "Equity", PA("Digit4"), 1)),
     CHK(C("view.mode.range", M::kView, "Range", PA("Digit6"), 1)),
-    SUB("view.grid.actor", M::kView, "Grid Player", "Actor", 2),
-    SUB("view.grid.oop", M::kView, "Grid Player", "OOP", 2),
-    SUB("view.grid.ip", M::kView, "Grid Player", "IP", 2),
-    C("view.grid_player", M::kView, "Cycle Grid Player", PA("G"), 2),
+    FEAT(SUB("view.grid.actor", M::kView, "Grid Player", "Actor", 2), Feature::kDoubleGrid),
+    FEAT(SUB("view.grid.oop", M::kView, "Grid Player", "OOP", 2), Feature::kDoubleGrid),
+    FEAT(SUB("view.grid.ip", M::kView, "Grid Player", "IP", 2), Feature::kDoubleGrid),
+    FEAT(C("view.grid_player", M::kView, "Cycle Grid Player", PA("G"), 2), Feature::kDoubleGrid),
     SUB("view.units.chips", M::kView, "Units", "Chips", 2),
     SUB("view.units.pct", M::kView, "Units", "% Pot", 2),
     SUB("view.units.bb", M::kView, "Units", "Big Blinds", 2),

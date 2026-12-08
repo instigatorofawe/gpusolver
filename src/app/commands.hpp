@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+#include "app/features.hpp"
+
 namespace gs::app {
 
 enum class MenuId : uint8_t { kApp, kFile, kEdit, kView, kNavigate, kTree, kSolver, kWindow, kHelp };
@@ -38,10 +40,12 @@ struct Command {
   MenuRole role = MenuRole::kNone;
   int group = 0;  // menu section (0..3); a separator goes between groups
   std::string_view since = "v0.1";
+  Feature feature = Feature::kAlways;
   // S1 additions.
   std::string_view submenu;      // items of one menu with the same submenu title form a submenu ("Units")
   bool checkable = false;        // shows a check mark: Workspace::is_on(id) tells its state
   std::string_view browser_key;  // an extra bare key the focused browser also takes ("Space" for Cycle Units)
+  bool available() const { return feature_available(feature); }
 };
 
 std::span<const Command> commands();  // in menu order

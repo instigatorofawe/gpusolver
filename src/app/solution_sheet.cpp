@@ -3,6 +3,7 @@
 #include <cmath>
 #include <nlohmann/json.hpp>
 
+#include "app/features.hpp"
 #include "app/format.hpp"
 
 namespace gs::app {
@@ -57,21 +58,22 @@ void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
 }  // namespace
 
 std::vector<SaveSolutionSheet::Mode> save_solution_modes() {
-  // What the reference product saves, by content: full trees (with the solver state, so solving and node
-  // locking go on), small trees (rivers dropped) and very small trees (turns dropped); its docs, saving_trees.
-  // Standard keeps every street but not the solver state. The names describe the content; the reference
-  // product's size words stay in brackets so its users find their mode.
-  return {
+  // Modes available in this build (features.hpp): unbuilt save modes are hidden until their package enables them.
+  std::vector<SaveSolutionSheet::Mode> out = {
       {"Standard",
        "All strategies (16-bit) and the root values. Opens for browsing; to solve on, use Edit Spot as New.",
        true, true},
-      {"Full", "Coming in v0.2: also the regrets, so the solve can continue exactly and nodes can be locked.",
-       false, false},
-      {"No rivers (small)", "Coming in v0.3: the river strategies are left out and re-solved on demand.", false,
-       false},
-      {"No turns (very small)",
-       "Coming in v0.3: the turn and river strategies are left out and re-solved on demand.", false, false},
   };
+  if (feature_available(Feature::kSaveFull))
+    out.push_back({"Full",
+                   "All strategies and regrets, so the solve can continue exactly and nodes can be locked.",
+                   true, false});
+  if (feature_available(Feature::kSmallSaves)) {
+    out.push_back({"No rivers (small)", "The river strategies are left out and re-solved on demand.", true, false});
+    out.push_back({"No turns (very small)",
+                   "The turn and river strategies are left out and re-solved on demand.", true, false});
+  }
+  return out;
 }
 
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder) {
@@ -92,7 +94,7 @@ SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem:
   if (job.is_solving()) s.rows.push_back({"Note", "The solve stops before it is saved"});
   if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
   s.modes = save_solution_modes();
-  s.note = "Standard is the only mode in v0.1. The file name is asked next.";
+  s.note = "The file name is asked next.";
   s.can_save = w.can("file.save_solution") && !job.saving() && !w.awaiting_save();
   return s;
 }
@@ -133,7 +135,7 @@ OpenSolutionInfo open_solution_info(const SolutionLoader& l) {
   o.fits = probe.fits_ram;
   if (probe.open_bytes > 0)
     o.memory = std::string(probe.fits_ram ? "Opening needs " : "Not enough free memory: opening needs ") +
-               NumberFormat::bytes(probe.open_bytes) + " (v0.1 rebuilds the solver)";
+               NumberFormat::bytes(probe.open_bytes) + " (rebuilds the solver)";
   return o;
 }
 
