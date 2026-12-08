@@ -8,8 +8,9 @@
 # the box has been quiet for three checks a minute apart (polling every 3 minutes while busy): no compiler,
 # test runner or solver binary, and no other process above 50% of a core over a one-second sample (any user,
 # any binary). It records the load average and the busiest processes in the run's log, samples the other
-# processes every 15 s while the run lasts, and if any of them went above 50% of a core it keeps the log as
-# <log>.disturbed<N> and repeats the run (at most 3 attempts; the last one is kept either way, marked).
+# processes every 15 s while the run lasts, and if one of them was above 50% of a core in two or more samples
+# (busy for about 15 s or longer; single spikes of a system daemon are only noted in the log) it keeps the log
+# as <log>.disturbed<N> and repeats the run (at most 3 attempts; the last one is kept either way, marked).
 # Logs: OUT_DIR/<spot>_<label>.log.
 set -euo pipefail
 build=$1 refs=$2 out=$3
@@ -69,7 +70,12 @@ run() {  # spot label args... (THREADS overrides 16)
     done
     wait "$pid" || true
     echo "# end $(date -Is) $(uptime)" >> "$log"
-    if [[ -s $log.watch ]]; then
+    local repeated
+    repeated=$(awk '{ n[$1]++ } END { for (p in n) if (n[p] >= 2) print p }' "$log.watch")
+    if [[ -s $log.watch && -z $repeated ]]; then
+      echo "# brief spikes only: $(sort -k3 -u "$log.watch" | head -3 | tr '\n' ';')" >> "$log"
+    fi
+    if [[ -n $repeated ]]; then
       echo "# disturbed (attempt $attempt): $(sort -k3 -u "$log.watch" | head -3 | tr '\n' ';')" >> "$log"
       if ((attempt < 3)); then
         mv "$log" "$log.disturbed$attempt"
