@@ -1158,6 +1158,51 @@ CheckResult check(const std::string& text) {
   return res;
 }
 
+// A rule's `when` in one form (spot_v2.md §7), from the parsed predicate, so equivalent spellings key alike:
+// `facing` always a list in the order unopened, limp, raise, allin; `position` in table order (SB, BB, UTG,
+// ..., BTN) and `seat` sorted, both without repeats; unset predicates absent.
+static json canonical_when(const mccfr::rules::When& w) {
+  json o = json::object();
+  auto set_int = [&](const char* k, int v) {
+    if (v >= 0) o[k] = v;
+  };
+  set_int("level", w.level);
+  set_int("level_gte", w.level_gte);
+  set_int("level_lte", w.level_lte);
+  set_int("in_pot_after_gte", w.in_pot_after_gte);
+  set_int("in_pot_after_lte", w.in_pot_after_lte);
+  set_int("limpers_gte", w.limpers_gte);
+  set_int("callers_gte", w.callers_gte);
+  if (w.eff_bb_lte >= 0) o["eff_bb_lte"] = w.eff_bb_lte;
+  if (w.eff_bb_gte >= 0) o["eff_bb_gte"] = w.eff_bb_gte;
+  if (w.ip_vs_aggressor >= 0) o["ip_vs_aggressor"] = w.ip_vs_aggressor == 1;
+  if (w.facing != 0) {
+    json f = json::array();
+    for (int k = 0; k < 4; ++k)
+      if ((w.facing >> k) & 1) f.push_back(mccfr::rules::facing_name(mccfr::rules::Facing(k)));
+    o["facing"] = f;
+  }
+  if (!w.position.empty()) {
+    const std::vector<std::string> order = mccfr::rules::position_names(mccfr::rules::kMaxSeats);
+    std::vector<std::string> p = w.position;
+    auto rank = [&](const std::string& x) {
+      return std::find(order.begin(), order.end(), x) - order.begin();
+    };
+    std::sort(p.begin(), p.end(), [&](const std::string& a, const std::string& b) {
+      return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+    });
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    o["position"] = p;
+  }
+  if (!w.seat.empty()) {
+    std::vector<std::string> p = w.seat;
+    std::sort(p.begin(), p.end());
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    o["seat"] = p;
+  }
+  return o;
+}
+
 CheckResult check_preflop(const std::string& text) {
   CheckResult res;
   Ctx c{res.diagnostics, ""};
@@ -1282,7 +1327,10 @@ CheckResult check_preflop(const std::string& text) {
     for (size_t i = 0; i < pj->size() && i < r.preflop.size(); ++i) {
       const json& src = (*pj)[i];
       json e = json::object();
-      if (const json* w = member(src, "when"); w && w->is_object() && !w->empty()) e["when"] = *w;
+      if (const json* w = member(src, "when"); w && w->is_object() && !w->empty()) {
+        const json cw = canonical_when(r.preflop[i].when);
+        if (!cw.empty()) e["when"] = cw;
+      }
       json allow = json::array();
       for (int b = 0; b < 5; ++b)
         if (r.preflop[i].allow & (1u << b)) allow.push_back(kAllow[b]);
