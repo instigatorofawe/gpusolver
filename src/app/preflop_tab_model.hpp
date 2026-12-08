@@ -1,0 +1,99 @@
+// C3' app core: the preflop setup and calculation tab of a preflop document (MC7; docs/design/mc7.md §2).
+//
+// Same three-column workflow as the HU tree-building tab (gui.md §2.3): the game on the left (seats, stack
+// depth, rake, the raise sizes of the standard profile or push/fold, open limps and the heads-up cap, shown
+// as settings of the spot's rules tree), presets in the centre (the user's 6-max 100bb default, heads-up and
+// 3-handed 100bb, push/fold depths), and on the right the calculation column gated by the engine's
+// capabilities and metrics (stop conditions in the primary metric's unit, engine mode, threads, profile, the
+// tree and memory figures, the trace and the log).
+//
+// Every edit is one undo step of the document (DocumentModel::update). A field keeps an invalid draft (shown
+// with its message, Build blocked) until it is fixed or another edit replaces it. UI thread only.
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "app/preflop.hpp"
+#include "app/workspace.hpp"
+
+namespace gs::app {
+
+class PreflopTabModel {
+ public:
+  explicit PreflopTabModel(Workspace& ws);
+
+  // ---- Text fields (index = PreflopTabModel::Field order; the .slint side binds by index).
+  enum FieldId : int {
+    kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetOop, kFourbet,  // the game
+    kMaxSeconds, kMaxIterations, kTarget, kThreads,                              // the calculation
+    kFieldCount
+  };
+  struct Field {
+    std::string id, label, text, placeholder, tip, message;
+    bool enabled = true;
+    bool error = false;
+    int rev = 0;  // moves when the text is pushed from the document (the view replaces its text then)
+  };
+  const std::vector<Field>& fields() const { return fields_; }
+  // Typing: kept as a draft; Return / focus loss commits it (one undo step) when it is valid.
+  void edit_field(int index, const std::string& text);
+  void commit_field(int index);
+
+  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf"; "pf.open_limps").
+  int choice(std::string_view id) const;
+  std::vector<std::string> choice_items(std::string_view id) const;
+  void set_choice(std::string_view id, int index);
+  bool flag(std::string_view id) const;
+  void set_flag(std::string_view id, bool on);
+  bool choice_enabled(std::string_view id) const;
+
+  // ---- Presets (the centre column).
+  const std::vector<PreflopPreset>& presets() const { return preflop_presets(); }
+  int preset_selected() const;  // the preset the document equals, -1 when none
+  void load_preset(size_t index);
+
+  // ---- What the setup means (read-only lines of the left column).
+  const PreflopSetup& setup() const { return setup_; }
+  std::string seats_line() const;                // "UTG 100bb · HJ 100bb · ... · BB 100bb" (preflop order)
+  std::vector<std::string> rule_lines() const;   // the rules tree in words, one line per rule
+  std::string cap_line() const;                  // the heads-up cap and open limps as settings
+  std::string custom_note() const;               // why a profile / rake is "custom", "" otherwise
+  std::string diagnostics_text() const;          // the rule compiler's first error or warning, "" when none
+
+  // ---- The calculation column, capability-gated.
+  std::string engine_line() const;               // "nlhe_mccfr_stub: synthetic preflop engine (stub)"
+  MetricDisplay metric() const { return primary_metric_display(ws_.engine_id()); }
+  std::string target_label() const;              // "Stop at average positive regret of", unit after the field
+  struct InfoRow {
+    std::string label, value;
+    bool warn = false;
+  };
+  std::vector<InfoRow> tree_rows() const;        // engine, mode, tree size, memory (after Build), capabilities
+  std::vector<std::string> capability_notes() const;  // "values are estimates (sampled)", "no node locking", ...
+
+  bool can_build() const;      // no invalid draft and no rule error
+  std::string blocked_text() const;
+
+  // Re-reads the document (after undo / redo, paste, a preset): fields without a pending draft follow it.
+  void sync();
+  uint64_t revision() const { return revision_; }  // bumps whenever something shown changed
+
+ private:
+  void set_field_text(int i, const std::string& text);
+  void apply(const std::string& label, const PreflopSetup& s);
+  bool commit_targets(int i, const std::string& text, std::string& msg);
+  std::string field_text_from_doc(int i) const;
+  std::string validate(int i, const std::string& text) const;
+
+  Workspace& ws_;
+  PreflopSetup setup_;
+  std::vector<Field> fields_;
+  std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field
+  uint64_t revision_ = 0;
+  std::string diag_;
+};
+
+}  // namespace gs::app

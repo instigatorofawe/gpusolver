@@ -79,10 +79,17 @@ ViewColumn view_column(const ViewColumnInput& in) {
   using K = GridSelection::Kind;
   const bool actor = v.grid.kind != K::kSeat;
   c.players.push_back(option("view.grid.actor", "Actor", "Show the player to act", p, actor));
-  c.players.push_back(option("view.grid.oop", seat_label(in.seats, 0, "OOP"), "Show the out-of-position player",
-                             p, v.grid.kind == K::kSeat && v.grid.seat == 0));
-  c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
-                             v.grid.kind == K::kSeat && v.grid.seat == 1));
+  if (in.seats.size() <= 2) {
+    c.players.push_back(option("view.grid.oop", seat_label(in.seats, 0, "OOP"), "Show the out-of-position player",
+                               p, v.grid.kind == K::kSeat && v.grid.seat == 0));
+    c.players.push_back(option("view.grid.ip", seat_label(in.seats, 1, "IP"), "Show the in-position player", p,
+                               v.grid.kind == K::kSeat && v.grid.seat == 1));
+  } else {  // MC7: one entry per seat (the seat list replaces OOP / IP)
+    for (size_t s = 0; s < in.seats.size(); ++s)
+      c.players.push_back(option("view.grid.seat:" + std::to_string(s), seat_label(in.seats, int(s), "Seat"),
+                                 "Show " + seat_label(in.seats, int(s), "this seat"), p,
+                                 v.grid.kind == K::kSeat && v.grid.seat == int(s)));
+  }
   c.players.push_back(later("view.grid.both", "Both", {}, p));
   if (const Command* cyc = find_command("view.grid_player")) c.player_cycle = shortcut_text(cyc->shortcut, p);
 

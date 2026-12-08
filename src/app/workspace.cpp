@@ -1,5 +1,7 @@
 #include "app/workspace.hpp"
 
+#include "app/preflop.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -380,10 +382,46 @@ Outcome Workspace::take_action_key(int n) {
 
 std::string Workspace::job_engine_id() const {
   const SpotDocument& d = document_.doc();
+  // MC7: preflop-rooted spots run on the preflop engine, whatever the HU engine override says.
+  if (is_preflop_spot(d.spot_json))
+    return env_.preflop_engine_id.empty() ? default_preflop_engine(env_.engine_id) : env_.preflop_engine_id;
   return d.engine && !env_.force_engine_id ? d.engine->engine_id : env_.engine_id;
 }
 
+bool Workspace::preflop() const {
+  if (browse_mode_ && !loader_.spot_json().empty()) return is_preflop_spot(loader_.spot_json());
+  return is_preflop_spot(document_.doc().spot_json);
+}
+
+int Workspace::seat_count() const {
+  const int n = spot_seat_count(browse_mode_ && !loader_.spot_json().empty() ? loader_.spot_json()
+                                                                               : document_.doc().spot_json);
+  return n > 0 ? n : 2;
+}
+
+std::optional<gs::api::Capabilities> Workspace::capabilities() const {
+  if (const SolutionRef& s = browser_->source()) return s->capabilities();
+  return std::nullopt;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
+  if (preflop()) {
+    // MC7: the preflop engines take their own options (mccfr.md §6): the document's block only, never the HU
+    // settings' backend / isomorphism keys, and no --backend override.
+    gs::api::EngineOptions fallback;
+    fallback.engine_json = "{}";
+    fallback.threads = settings_.engine_options().threads;
+    gs::api::EngineOptions o = document_.doc().engine_options(fallback);
+    o.perf = perf_;
+    if (env_.adjust_options) {
+      gs::api::EngineOptions a = o;
+      env_.adjust_options(a);
+      o.threads = a.threads;
+      o.perf = a.perf;
+    }
+    o.engine_id = job_engine_id();
+    return o;
+  }
   gs::api::EngineOptions o = document_.doc().engine_options(settings_.engine_options());
   o.perf = perf_;
   if (env_.adjust_options) env_.adjust_options(o);
@@ -392,8 +430,12 @@ gs::api::EngineOptions Workspace::engine_options() const {
 }
 
 gs::api::Targets Workspace::go_targets() const {
-  gs::api::Targets t = document_.doc().effective_targets(settings_.targets());
+  gs::api::Targets fallback = settings_.targets();
+  if (preflop()) fallback = gs::api::Targets{0, 0, 0, -1};  // nlhe_mccfr: no target metric (mccfr.md §7)
+  gs::api::Targets t = document_.doc().effective_targets(fallback);
   if (env_.adjust_targets) env_.adjust_targets(t);
+  if (preflop() && t.target_metric > 0 && primary_metric_display(job_engine_id()).exploitability)
+    t.target_metric = 0;  // never an HU exploitability target on a preflop engine
   return t;
 }
 
@@ -461,7 +503,8 @@ std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string
                                                                const gs::api::EngineOptions& opts) const {
   if (env_.preflight_estimate) return env_.preflight_estimate(spot_json, opts);
   const std::string eng = job_engine_id();
-  if (eng.starts_with("hu_postflop_stub") || eng.starts_with("hu_postflop_fixtures")) return std::nullopt;
+  if (is_stub_engine(eng)) return std::nullopt;
+  if (preflop() && !engine_listed(eng)) return std::nullopt;  // no estimate before the engine is registered (MC6)
   const std::string key = estimate_cache_key(spot_json, opts);
   if (cached_est_ && cached_est_key_ == key) return *cached_est_;
   gs::api::EngineOptions eo = opts;
@@ -477,10 +520,13 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   }
   const std::string& spot_json = document_.doc().spot_json;
   const gs::api::EngineOptions opts = engine_options();
-  // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3).
+  // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3). Preflop spots: the
+  // rule layer's diagnostics (MC7; preflop_diagnostics drops the HU engine's refusal).
   if (!spot_json.empty()) {
-    const gs::api::SpotCheck chk = gs::api::check_spot(spot_json);
-    for (const auto& d : chk.diagnostics) {
+    const bool pf = preflop();
+    const std::vector<gs::api::Diagnostic> diags =
+        pf ? preflop_diagnostics(spot_json) : gs::api::check_spot(spot_json).diagnostics;
+    for (const auto& d : diags) {
       if (d.severity >= 2) {
         Status st{Code::kInvalidArgument, d.message, d.pointer};
         set_status(st, "Build");
@@ -542,6 +588,12 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   requested_backend_ = "hybrid";
   if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
     if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
+  // MC7: the spot's shape picks the engine; a document whose engine changed gets a new job (the old one, its
+  // arena and its Solution go; the browser keeps showing the old solution until the new build is Ready).
+  if (const std::string eng = job_engine_id(); job_->engine_id() != eng && !job_->saving()) {
+    job_->close();
+    job_ = std::make_unique<JobModel>(eng);
+  }
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();

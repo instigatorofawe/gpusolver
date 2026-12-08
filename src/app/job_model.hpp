@@ -107,6 +107,9 @@ class JobModel {
   struct Stats {
     std::string iteration, elapsed, it_per_s, exploitability, exploitability_chips, measured_at, eta, memory,
         backend, threads, profile, stop_reason, values_at;
+    // MC7: the engine's primary metric (preflop.hpp primary_metric_display), formatted with its unit, and the
+    // sampled engines' traversal count.
+    std::string primary_label, primary, samples;
   };
   Stats stats() const;
   // The primary metric's trace for the sparkline (x = seconds, y = value).

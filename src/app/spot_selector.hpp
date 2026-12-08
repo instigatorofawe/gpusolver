@@ -1,0 +1,71 @@
+// C3' app core: the preflop browser's spot selector (MC7; gui.md §2.11 "Study", preflop_scope.md §7.6).
+//
+// * SeatStrip: one chip per seat in preflop action order (UTG ... BTN, SB, BB; heads-up SB, BB) with what the
+//   seat did on the line to the shown node (folded, called, raised to 2.5bb, all-in), who acts now and who is
+//   still to act, its chips behind, and whether the grid shows it. A click selects that seat in the grid:
+//   the actor's strategy, another seat's range at this node (the data buttons' "view.data:" ids).
+// * Spot list: the common preflop decisions of a solution, found by walking its tree along folds, raises,
+//   all-ins and the small blind's limp: unopened (first in), facing a limp, an open, a 3-bet, a 4-bet, ...
+//   Lines with cold calls are left out (under the heads-up cap they lead to fold-or-all-in spots; the line
+//   view still reaches them). Engine-neutral: it reads Solution::line answers only.
+//
+// gs::api and the standard library only.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "app/format.hpp"
+#include "app/view_state.hpp"
+#include "gpusolver/api/types.hpp"
+
+namespace gs::app {
+
+struct SeatChip {
+  enum class State : uint8_t { kWaiting, kToAct, kActed, kFolded, kAllIn };
+  int seat = -1;
+  std::string position;  // canonical position (Seat::role), "UTG"
+  std::string id;        // the spot's seat id when it differs from the position, else ""
+  std::string stack;     // chips behind at the shown node, in bb ("97.5bb")
+  std::string action;    // the seat's last action on the line ("Raise 2.5", "Call", "Fold"); "" = none yet
+  State state = State::kWaiting;
+  bool selected = false;  // the grid shows this seat
+  std::string command;    // the click: "view.data:strategy" (the actor) or "view.data:range:<seat>"
+  std::string tip;
+};
+
+struct SeatStrip {
+  std::vector<SeatChip> seats;  // preflop action order
+  std::string summary;          // "UTG raises to 2.5bb, HJ folds; CO to act" (accessibility, gate)
+  std::string pot;              // "Pot 4bb"
+  std::string state;            // "CO to act", "Hand over: folds", "Flop: BTN vs BB", "All-in: 3 players"
+};
+
+// `line` is the navigation line (root .. node, as BrowserModel's snapshot has it), `node` the shown node.
+// Amounts in bb (`big_blind` chips per bb).
+SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::NodeView& node, const ViewState& view,
+                           double big_blind);
+
+// Short preflop action text: "Fold", "Check", "Call", "Limp", "Raise 2.5", "All-in 100" (amounts in bb).
+std::string preflop_action_text(const gs::api::Action& a, double big_blind);
+
+struct SpotEntry {
+  std::string group;  // "Unopened", "Facing a limp", "Facing an open", "Facing a 3-bet", ...
+  std::string title;  // "UTG first in", "BB vs SB limp", "BTN vs CO open", "CO vs BTN 3-bet"
+  std::string path;   // canonical path of the decision node
+  int actor = -1;
+  int raises = 0;     // raises (and all-ins) before the node
+};
+
+// Walks the tree from the root with `line_of` (Solution::line), along folds, raises / all-ins (up to
+// `max_raises`) and one limp, and lists the decision nodes of the common lines in group order (unopened,
+// limp, open, 3-bet, ...), each group in walk order. At most `max_nodes` line queries; `cancelled` is polled
+// between them (a closing window, a rebuilt tree). Errors end the walk with what was found.
+std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,
+                                         int max_raises = 4, size_t max_nodes = 4000,
+                                         const std::function<bool()>& cancelled = {});
+
+}  // namespace gs::app

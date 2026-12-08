@@ -1,0 +1,525 @@
+#include "app/preflop_tab_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <nlohmann/json.hpp>
+
+#include "app/format.hpp"
+#include "gpusolver/api/engine.hpp"
+
+namespace gs::app {
+
+using nlohmann::json;
+
+namespace {
+
+struct FieldSpec {
+  const char* id;
+  const char* label;
+  const char* placeholder;
+  const char* tip;
+};
+constexpr FieldSpec kFields[] = {
+    {"pf.stack", "Stack", "100", "Every seat's stack in big blinds (equal stacks); blinds 0.5 / 1, 100 chips per bb"},
+    {"pf.open", "Open", "2.5bb", "First raise of the seats after the blinds, in bb (2.5bb) or as a multiple (3x)"},
+    {"pf.sb_open", "SB open", "3bb", "The small blind's raise when folded to"},
+    {"pf.bb_vs_limp", "BB vs limp", "4x", "The big blind's raise over the small blind's limp"},
+    {"pf.3bet_ip", "3-bet", "3x", "Re-raise of a seat after the blinds facing an open (a multiple of the open)"},
+    {"pf.3bet_oop", "3-bet from the blinds", "4x", "Re-raise of the small and big blind facing an open"},
+    {"pf.4bet", "4-bet", "2.2x", "Re-raise facing a 3-bet; after it only fold, call or all-in"},
+    {"pf.max_seconds", "Stop after", "none", "Stop the solve after this many seconds (empty: no time limit)"},
+    {"pf.max_iter", "Max iterations", "none",
+     "Stop after this many iterations (rounds of sampled traversals per seat; empty: no limit)"},
+    {"pf.target", "Stop at", "none",
+     "Stop when the engine's primary metric reaches this value (empty: stop by time or iterations, the usual "
+     "case for sampled engines)"},
+    {"pf.threads", "Threads", "auto", "Solver threads (empty: the profile's default)"},
+};
+static_assert(std::size(kFields) == PreflopTabModel::kFieldCount);
+
+std::string trim(std::string s) {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+  size_t i = 0;
+  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+  return s.substr(i);
+}
+
+std::optional<double> number(const std::string& t) {
+  if (t.empty()) return std::nullopt;
+  char* end = nullptr;
+  const double v = std::strtod(t.c_str(), &end);
+  if (!end || *end || !std::isfinite(v)) return std::nullopt;
+  return v;
+}
+
+std::string num_text(double v) {
+  std::string s = NumberFormat::fixed(v, 2);
+  while (s.find('.') != std::string::npos && (s.back() == '0' || s.back() == '.')) {
+    const bool dot = s.back() == '.';
+    s.pop_back();
+    if (dot) break;
+  }
+  return s;
+}
+
+std::string& size_of(PreflopSizes& z, int i) {
+  switch (i) {
+    case PreflopTabModel::kOpen:
+      return z.open;
+    case PreflopTabModel::kSbOpen:
+      return z.sb_open;
+    case PreflopTabModel::kBbVsLimp:
+      return z.bb_vs_limp;
+    case PreflopTabModel::kThreebetIp:
+      return z.threebet_ip;
+    case PreflopTabModel::kThreebetOop:
+      return z.threebet_oop;
+    default:
+      return z.fourbet;
+  }
+}
+
+std::string engine_mode(const SpotDocument& d) {
+  if (!d.engine) return "";
+  const json o = json::parse(d.engine->options_json, nullptr, false);
+  return o.is_object() ? o.value("mode", std::string()) : std::string();
+}
+
+// One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb").
+std::string rule_text(const json& r) {
+  std::string when;
+  auto add = [&](const std::string& t) { when += (when.empty() ? "" : ", ") + t; };
+  const json w = r.value("when", json::object());
+  if (w.is_object()) {
+    for (const auto& [k, v] : w.items()) {
+      if (k == "facing" && v.is_string()) {
+        const std::string f = v;
+        add(f == "unopened" ? "Unopened" : f == "limp" ? "Facing a limp" : f == "raise" ? "Facing a raise"
+                                                                           : f == "allin" ? "Facing an all-in" : f);
+      } else if (k == "level" && v.is_number_integer()) {
+        static const char* kLevel[] = {"Unopened", "Facing an open", "Facing a 3-bet", "Facing a 4-bet"};
+        const int l = v.get<int>();
+        add(l >= 0 && l < 4 ? kLevel[l] : "Facing a " + std::to_string(l + 1) + "-bet");
+      } else if ((k == "position" || k == "seat") && v.is_array()) {
+        std::string p;
+        for (const auto& x : v)
+          if (x.is_string()) p += (p.empty() ? "" : " / ") + x.get<std::string>();
+        add(p);
+      } else {
+        add(k + " " + v.dump());
+      }
+    }
+  }
+  std::string allow;
+  const json a = r.value("allow", json::array());
+  for (const auto& x : a) {
+    if (!x.is_string()) continue;
+    std::string t = x;
+    if (t == "raise") {
+      std::string sizes;
+      for (const auto& z : r.value("raise", json::array()))
+        if (z.is_string()) sizes += (sizes.empty() ? "" : " / ") + z.get<std::string>();
+      if (!sizes.empty()) t += " " + sizes;
+    } else if (t == "allin") {
+      t = "all-in";
+    }
+    allow += (allow.empty() ? "" : ", ") + t;
+  }
+  return (when.empty() ? std::string("Otherwise") : when) + ": " + allow;
+}
+
+}  // namespace
+
+PreflopTabModel::PreflopTabModel(Workspace& ws) : ws_(ws) {
+  fields_.resize(kFieldCount);
+  drafts_.resize(kFieldCount);
+  for (int i = 0; i < kFieldCount; ++i) {
+    fields_[size_t(i)].id = kFields[i].id;
+    fields_[size_t(i)].label = kFields[i].label;
+    fields_[size_t(i)].placeholder = kFields[i].placeholder;
+    fields_[size_t(i)].tip = kFields[i].tip;
+  }
+  sync();
+}
+
+// ---- Document -> view ----------------------------------------------------------------------------------------
+
+std::string PreflopTabModel::field_text_from_doc(int i) const {
+  const SpotDocument& d = ws_.document().doc();
+  const gs::api::Targets t = ws_.go_targets();
+  switch (i) {
+    case kStack:
+      return setup_.equal_stacks ? num_text(setup_.stack_bb) : std::string();
+    case kOpen:
+    case kSbOpen:
+    case kBbVsLimp:
+    case kThreebetIp:
+    case kThreebetOop:
+    case kFourbet: {
+      PreflopSizes z = setup_.sizes;
+      return setup_.profile == PreflopProfile::kStandard ? size_of(z, i) : std::string();
+    }
+    case kMaxSeconds:
+      return t.max_seconds > 0 ? num_text(t.max_seconds) : std::string();
+    case kMaxIterations:
+      return t.max_iterations > 0 ? std::to_string(t.max_iterations) : std::string();
+    case kTarget:
+      return t.target_metric > 0 ? num_text(t.target_metric) : std::string();
+    case kThreads:
+      return d.engine && d.engine->threads > 0 ? std::to_string(d.engine->threads) : std::string();
+    default:
+      return {};
+  }
+}
+
+void PreflopTabModel::sync() {
+  const SpotDocument& d = ws_.document().doc();
+  setup_ = preflop_setup_from_spot(d.spot_json).value_or(PreflopSetup{});
+  const bool standard = setup_.profile == PreflopProfile::kStandard;
+  for (int i = 0; i < kFieldCount; ++i) {
+    Field& f = fields_[size_t(i)];
+    const bool game = i <= kFourbet;
+    f.enabled = !ws_.browse_mode() && (i == kStack ? setup_.equal_stacks : game ? standard : true);
+    if (drafts_[size_t(i)]) continue;  // the user's text stays until committed or replaced
+    const std::string t = field_text_from_doc(i);
+    if (t != f.text) {
+      f.text = t;
+      ++f.rev;
+    }
+    f.error = false;
+    f.message.clear();
+  }
+  diag_.clear();
+  for (const auto& dg : preflop_diagnostics(d.spot_json))
+    if (dg.severity >= 1) {
+      diag_ = std::string(dg.severity >= 2 ? "Error" : "Warning") + " at " + dg.pointer + ": " + dg.message;
+      if (dg.severity >= 2) break;
+    }
+  ++revision_;
+}
+
+std::string PreflopTabModel::validate(int i, const std::string& raw) const {
+  const std::string t = trim(raw);
+  if (i == kStack) {
+    const auto v = number(t);
+    if (!v) return "a stack in big blinds, e.g. 100";
+    if (*v < 1 || *v > 1000) return "between 1 and 1,000 bb";
+    if (std::abs(*v * 100 - std::round(*v * 100)) > 1e-6) return "at most two decimals (100 chips per bb)";
+    return {};
+  }
+  if (i >= kOpen && i <= kFourbet) return check_size(t);
+  if (t.empty()) return {};  // the calculation fields: empty = none / auto
+  const auto v = number(t);
+  if (!v || *v < 0) return "a number of at least 0";
+  if ((i == kMaxIterations || i == kThreads) && std::abs(*v - std::round(*v)) > 1e-9) return "a whole number";
+  if (i == kMaxIterations && *v > 4294967295.0) return "at most 4,294,967,295";
+  if (i == kThreads && *v > 1024) return "at most 1,024";
+  return {};
+}
+
+void PreflopTabModel::set_field_text(int i, const std::string& text) {
+  Field& f = fields_[size_t(i)];
+  f.text = text;
+  const std::string msg = validate(i, text);
+  f.error = !msg.empty();
+  f.message = msg;
+}
+
+void PreflopTabModel::edit_field(int i, const std::string& text) {
+  if (i < 0 || i >= kFieldCount) return;
+  drafts_[size_t(i)] = text;
+  set_field_text(i, text);
+  ++revision_;
+}
+
+void PreflopTabModel::commit_field(int i) {
+  if (i < 0 || i >= kFieldCount || !drafts_[size_t(i)]) return;
+  const std::string text = trim(*drafts_[size_t(i)]);
+  if (!validate(i, text).empty()) {
+    ++revision_;
+    return;  // stays a draft with its message; Build is blocked
+  }
+  drafts_[size_t(i)].reset();
+  if (i == kStack || (i >= kOpen && i <= kFourbet)) {
+    PreflopSetup s = setup_;
+    if (i == kStack) {
+      s.stack_bb = *number(text);
+    } else {
+      size_of(s.sizes, i) = text;
+    }
+    if (!(s == setup_)) apply(std::string("Edit ") + kFields[i].label, s);
+  } else {
+    std::string msg;
+    commit_targets(i, text, msg);
+  }
+  sync();
+}
+
+bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string&) {
+  const std::optional<double> v = text.empty() ? std::optional<double>(0.0) : number(text);
+  if (!v) return false;
+  const gs::api::Targets cur = ws_.go_targets();
+  return ws_.document().update(std::string("Edit ") + kFields[i].label, [&](SpotDocument& d) {
+    if (i == kThreads) {
+      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+      if (!d.engine) e.engine_id = "nlhe_mccfr", e.options_json = "{}";
+      e.threads = int32_t(*v);
+      d.engine = e;
+      return;
+    }
+    gs::api::Targets t = d.targets.value_or(cur);
+    if (i == kMaxSeconds) t.max_seconds = *v;
+    if (i == kMaxIterations) t.max_iterations = uint32_t(*v);
+    if (i == kTarget) t.target_metric = *v;
+    d.targets = t;
+  });
+}
+
+void PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
+  const std::string old_title = setup_.title();
+  const std::string spot = preflop_spot_json(s);
+  ws_.document().update(label, [&](SpotDocument& d) {
+    d.spot_json = spot;
+    if (d.name.empty() || d.name == old_title) d.name = s.title();  // an automatic name follows the setup
+  });
+}
+
+// ---- Choices and flags -------------------------------------------------------------------------------------
+
+std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) const {
+  if (id == "pf.profile") return {"Open, 3-bet, 4-bet, all-in", "Push / fold", "Custom (rules from the file)"};
+  if (id == "pf.seats") {
+    std::vector<std::string> v;
+    for (int n = 2; n <= 10; ++n)
+      v.push_back(n == 2 ? "2 (heads-up)" : n == 6 ? "6 (6-max)" : n == 9 ? "9 (full ring)" : std::to_string(n));
+    return v;
+  }
+  if (id == "pf.rake") {
+    std::vector<std::string> v;
+    for (RakePreset r : {RakePreset::kNone, RakePreset::kLow, RakePreset::kHigh, RakePreset::kCustom})
+      v.emplace_back(rake_preset_title(r));
+    return v;
+  }
+  if (id == "pf.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
+  if (id == "pf.perf") return {"Balanced", "Background", "Max"};
+  return {};
+}
+
+int PreflopTabModel::choice(std::string_view id) const {
+  if (id == "pf.profile") return int(setup_.profile);
+  if (id == "pf.seats") return std::clamp(setup_.seats, 2, 10) - 2;
+  if (id == "pf.rake") return int(setup_.rake);
+  if (id == "pf.mode") {
+    const std::string m = engine_mode(ws_.document().doc());
+    return m == "hogwild" ? 1 : m == "deterministic" ? 2 : 0;
+  }
+  if (id == "pf.perf") return ws_.is_on("solver.perf.background") ? 1 : ws_.is_on("solver.perf.max") ? 2 : 0;
+  return 0;
+}
+
+bool PreflopTabModel::choice_enabled(std::string_view id) const {
+  if (ws_.browse_mode()) return false;
+  if (id == "pf.seats") return setup_.profile != PreflopProfile::kCustom;
+  return true;
+}
+
+void PreflopTabModel::set_choice(std::string_view id, int index) {
+  if (ws_.browse_mode() || index < 0 || index == choice(id)) return;
+  PreflopSetup s = setup_;
+  if (id == "pf.profile") {
+    if (index > 1) return;  // custom comes only from a file
+    s.profile = PreflopProfile(index);
+    s.custom_rules_json.clear();
+    apply("Change Betting Rules", s);
+  } else if (id == "pf.seats") {
+    if (setup_.profile == PreflopProfile::kCustom) return;
+    s.seats = index + 2;
+    apply("Change Seats", s);
+  } else if (id == "pf.rake") {
+    if (index > 2) return;
+    s.rake = RakePreset(index);
+    s.custom_rake_json.clear();
+    apply("Change Rake", s);
+  } else if (id == "pf.mode") {
+    ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
+      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+      if (!d.engine) e.engine_id = "nlhe_mccfr", e.options_json = "{}";
+      json o = json::parse(e.options_json, nullptr, false);
+      if (!o.is_object()) o = json::object();
+      if (index == 0)
+        o.erase("mode");
+      else
+        o["mode"] = index == 1 ? "hogwild" : "deterministic";
+      e.options_json = o.dump();
+      d.engine = e;
+    });
+  } else if (id == "pf.perf") {
+    static const char* kPerf[] = {"solver.perf.balanced", "solver.perf.background", "solver.perf.max"};
+    if (index < 3) ws_.perform(kPerf[index]);
+  }
+  sync();
+}
+
+bool PreflopTabModel::flag(std::string_view id) const {
+  if (id == "pf.open_limps") return setup_.open_limps;
+  return false;
+}
+
+void PreflopTabModel::set_flag(std::string_view id, bool on) {
+  if (ws_.browse_mode() || id != "pf.open_limps" || on == setup_.open_limps) return;
+  PreflopSetup s = setup_;
+  s.open_limps = on;
+  apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
+  sync();
+}
+
+// ---- Presets -----------------------------------------------------------------------------------------------
+
+int PreflopTabModel::preset_selected() const {
+  const auto& p = preflop_presets();
+  for (size_t i = 0; i < p.size(); ++i)
+    if (preflop_setup_from_spot(preflop_spot_json(p[i].setup)) == setup_) return int(i);
+  return -1;
+}
+
+void PreflopTabModel::load_preset(size_t i) {
+  const auto& p = preflop_presets();
+  if (ws_.browse_mode() || i >= p.size()) return;
+  for (auto& d : drafts_) d.reset();
+  const PreflopSetup& s = p[i].setup;
+  const SpotDocument fresh = preflop_document(s);
+  const std::string old_title = setup_.title();
+  ws_.document().update("Load Preset " + p[i].title, [&](SpotDocument& d) {
+    d.spot_json = fresh.spot_json;
+    if (d.name.empty() || d.name == old_title) d.name = fresh.name;
+    gs::api::Targets t = d.targets.value_or(*fresh.targets);
+    t.max_seconds = fresh.targets->max_seconds;
+    d.targets = t;
+  });
+  sync();
+}
+
+// ---- Read-only lines ---------------------------------------------------------------------------------------
+
+std::string PreflopTabModel::seats_line() const {
+  const json s = json::parse(ws_.browse_mode() ? ws_.loader().spot_json() : ws_.document().doc().spot_json, nullptr, false);
+  const json* spot = &s;
+  if (s.is_object() && s.contains("spot") && s["spot"].is_object()) spot = &s["spot"];
+  if (!spot->is_object() || !spot->contains("seats") || !(*spot)["seats"].is_array()) return {};
+  const json& seats = (*spot)["seats"];
+  double bb = 100;
+  if (spot->contains("game") && (*spot)["game"].is_object()) bb = (*spot)["game"].value("bb", 100.0);
+  const auto names = position_names(int(seats.size()));
+  std::string out;
+  for (const int i : preflop_order(int(seats.size()))) {
+    const json& x = seats[size_t(i)];
+    const double st = x.is_object() ? x.value("stack", 0.0) : 0.0;
+    std::string id = x.is_object() ? x.value("id", std::string()) : std::string();
+    std::string name = names[size_t(i)];
+    if (!id.empty() && id != name) name += " (" + id + ")";
+    out += (out.empty() ? "" : " · ") + name + " " + num_text(st / bb) + "bb";
+  }
+  return out;
+}
+
+std::vector<std::string> PreflopTabModel::rule_lines() const {
+  const json s = json::parse(preflop_spot_json(setup_), nullptr, false);
+  std::vector<std::string> out;
+  if (!s.is_object()) return out;
+  for (const auto& r : s["tree"].value("preflop", json::array())) out.push_back(rule_text(r));
+  return out;
+}
+
+std::string PreflopTabModel::cap_line() const {
+  std::string t = setup_.max_postflop_players == 2
+                      ? "Heads-up pots only: once two players are in, a third may only fold or go all-in "
+                        "(max players postflop 2)."
+                      : "Up to " + std::to_string(setup_.max_postflop_players) +
+                            " players postflop (max players postflop " + std::to_string(setup_.max_postflop_players) + ").";
+  t += setup_.open_limps ? " Open limps: on (every seat may limp where the rules allow a call)."
+                         : " Open limps: off (only the small blind completes when folded to).";
+  t += " Both are settings of the spot's rules, not of the tree's shape.";
+  return t;
+}
+
+std::string PreflopTabModel::custom_note() const {
+  std::string t;
+  if (setup_.profile == PreflopProfile::kCustom)
+    t += "The spot's rules are not one of the profiles: they are kept as they are (the list below). ";
+  if (setup_.rake == RakePreset::kCustom) t += "Its rake is not one of the presets and is kept. ";
+  if (!setup_.equal_stacks) t += "Its stacks differ by seat and are kept. ";
+  if (!setup_.ante_json.empty()) t += "It has antes, which are kept. ";
+  return trim(t);
+}
+
+std::string PreflopTabModel::diagnostics_text() const { return diag_; }
+
+// ---- Calculation column ------------------------------------------------------------------------------------
+
+std::string PreflopTabModel::engine_line() const {
+  const std::string id = ws_.engine_id();
+  if (is_stub_engine(id))
+    return id + ": synthetic preflop engine. Strategies and values are made up; the real engine arrives with MC6.";
+  return id;
+}
+
+std::string PreflopTabModel::target_label() const {
+  const MetricDisplay m = metric();
+  return m.label + (m.unit.empty() ? "" : " (" + m.unit + ")");
+}
+
+std::vector<PreflopTabModel::InfoRow> PreflopTabModel::tree_rows() const {
+  std::vector<InfoRow> rows;
+  const JobModel& j = ws_.job();
+  rows.push_back({"Engine", ws_.engine_id() + (is_stub_engine(ws_.engine_id()) ? " (synthetic)" : ""), false});
+  // The tree's size: the engine's log line after Build (MC6 adds estimate() for preflop spots).
+  std::string tree;
+  for (auto it = j.log().rbegin(); it != j.log().rend(); ++it) {
+    const size_t p = it->find("decision nodes");
+    if (p == std::string::npos) continue;
+    const size_t start = it->find("... ");
+    tree = start != std::string::npos ? it->substr(start + 4) : *it;
+    break;
+  }
+  if (tree.empty() && engine_listed(ws_.engine_id())) {
+    const gs::api::Estimate e = gs::api::estimate(ws_.document().doc().spot_json, ws_.build_options());
+    if (e.status.ok()) {
+      int64_t dec = 0;
+      for (const auto& s : e.streets) dec += s.decisions;
+      tree = NumberFormat::thousands(dec) + " decision nodes, " + NumberFormat::bytes(e.bytes) + " estimated";
+    }
+  }
+  rows.push_back({"Tree", tree.empty() ? "after Build (in the log)" : tree, false});
+  if (j.progress().memory_bytes) rows.push_back({"Memory", NumberFormat::bytes(j.progress().memory_bytes), false});
+  const JobModel::Stats st = j.stats();
+  if (!st.samples.empty()) rows.push_back({"Traversals", st.samples, false});
+  return rows;
+}
+
+std::vector<std::string> PreflopTabModel::capability_notes() const {
+  std::vector<std::string> out;
+  const auto caps = ws_.capabilities();
+  if (!caps) {
+    out.push_back("The engine's capabilities show after Build.");
+    return out;
+  }
+  if (caps->sampled) out.push_back("Sampled: values and metrics are estimates (≈).");
+  if (!caps->exploitability) out.push_back("No exact exploitability: the solve stops by time or iterations.");
+  if (caps->card_abstraction) out.push_back("Abstracted postflop: hands in a bucket share a strategy (≈).");
+  if (!caps->node_locking) out.push_back("No node locking.");
+  if (!caps->runouts) out.push_back("No runout reports.");
+  if (caps->save_modes == 0) out.push_back("This engine cannot save solutions.");
+  return out;
+}
+
+bool PreflopTabModel::can_build() const { return blocked_text().empty(); }
+
+std::string PreflopTabModel::blocked_text() const {
+  for (const Field& f : fields_)
+    if (f.error) return f.label + ": " + f.message;
+  if (diag_.starts_with("Error")) return diag_;
+  return {};
+}
+
+}  // namespace gs::app

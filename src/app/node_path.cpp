@@ -172,9 +172,16 @@ int path_depth(std::string_view path) {
   return steps ? int(steps->size()) : -1;
 }
 
+bool has_pio_ids(std::string_view path, gs::api::Street street, size_t seats) {
+  if (seats != 2 || street == gs::api::Street::kPreflop) return false;
+  return !pio_node_id(path).empty() || path == "-";
+}
+
 std::string pio_node_id(std::string_view path) {
   const auto steps = parse_path(path);
   if (!steps) return {};
+  for (const auto& s : *steps)  // a flop dealt inside the path: a preflop-rooted tree (no Pio form)
+    if (s.kind == PathStep::Kind::kDeal && s.cards.size() >= 3) return {};
   Betting b;
   std::string out = "r:0";
   for (const auto& s : *steps) {
@@ -254,8 +261,8 @@ std::optional<std::string> parse_node_input(std::string_view text, const std::ve
   return path_from_pio(t, stacks);
 }
 
-std::string display_node_id(std::string_view path, NodeIdForm form) {
-  if (form == NodeIdForm::kCanonical) return std::string(path);
+std::string display_node_id(std::string_view path, NodeIdForm form, bool pio_ids) {
+  if (form == NodeIdForm::kCanonical || !pio_ids) return std::string(path);
   std::string pio = pio_node_id(path);
   return pio.empty() ? std::string(path) : pio;
 }
