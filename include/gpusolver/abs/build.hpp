@@ -26,9 +26,13 @@ struct BuildConfig {
   std::array<uint32_t, 3> buckets{200, 200, 200};    // flop, turn, river
   std::array<uint32_t, 3> max_iters{100, 100, 100};  // Lloyd updates at most, per street
   uint64_t seed = 20261207;
-  uint64_t init_sample = uint64_t(1) << 20;   // k-means++ sample (per street)
-  uint64_t lloyd_sample = uint64_t(1) << 22;  // Lloyd on a sample of this many points, then a full assignment
-                                              // (flop: all 1,286,792 points; turn and river sampled); 0 = all
+  uint64_t init_sample = uint64_t(1) << 20;  // k-means++ sample (per street)
+  // Lloyd on a sample of max(lloyd_sample, lloyd_per_bucket x k) points per street, then one full
+  // assignment; a street with fewer points runs on all of them (the flop's 1,286,792 always do). 0 = all
+  // points everywhere. The per-bucket floor keeps the sampled points per bucket from falling with B, so the
+  // §5.2 ladder compares bucket counts, not sample quality (mc9.md §11): 2^22 for k <= 512, 8,192 x k above.
+  uint64_t lloyd_sample = uint64_t(1) << 22;
+  uint32_t lloyd_per_bucket = 8192;
   int ochs_clusters = 8;
   bool hamerly = true;
   // Brute-force feature checks on seeded samples (classes per street); 0 skips.

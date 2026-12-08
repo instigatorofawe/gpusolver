@@ -3,6 +3,7 @@
 
 #include <sys/resource.h>
 
+#include <algorithm>
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -40,7 +41,7 @@ void pfor(ThreadPool* pool, size_t n, size_t grain, F&& f) {
   pool->parallel_for(0, n, grain, [&](size_t b, size_t e, int w) { f(b, e, w); });
 }
 
-json kmeans_json(const KMeansConfig& c, const KMeansResult& r, uint64_t points) {
+json kmeans_json(const KMeansConfig& c, const KMeansResult& r, uint64_t points, uint32_t per_bucket) {
   return {{"k", c.k},
           {"metric", metric_name(c.metric)},
           {"seed", std::to_string(c.seed)},
@@ -49,6 +50,7 @@ json kmeans_json(const KMeansConfig& c, const KMeansResult& r, uint64_t points) 
           {"init_sample", c.init_sample},
           {"points", points},
           {"lloyd_sample", c.lloyd_sample != 0 && c.lloyd_sample < points ? c.lloyd_sample : 0},
+          {"lloyd_per_bucket", per_bucket},
           {"iterations", r.iterations},
           {"converged", r.converged},
           {"inertia", u128_string(r.inertia)},
@@ -67,7 +69,8 @@ KMeansResult cluster_street(Street s, const std::vector<uint16_t>& feats, uint32
   kc.seed = street_seed(cfg.seed, int(s));
   kc.max_iters = cfg.max_iters[size_t(slot(s))];
   kc.init_sample = cfg.init_sample;
-  kc.lloyd_sample = cfg.lloyd_sample;
+  kc.lloyd_sample =
+      cfg.lloyd_sample == 0 ? 0 : std::max<uint64_t>(cfg.lloyd_sample, uint64_t(cfg.lloyd_per_bucket) * kc.k);
   kc.hamerly = cfg.hamerly;
   const std::string nm = street_name(s);
   KMeansResult r = kmeans(feats, dim, w, kc, pool, [&](const std::string& m) {
@@ -216,7 +219,7 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
   rep.seconds_kmeans_init[2] = r_r.init_seconds;
   rep.iterations[2] = r_r.iterations;
   rep.converged[2] = r_r.converged;
-  clustering["river"] = kmeans_json(kc_r, r_r, kRiverClasses);
+  clustering["river"] = kmeans_json(kc_r, r_r, kRiverClasses, cfg.lloyd_per_bucket);
   r_r.trace.clear();
   std::vector<uint16_t>().swap(rf);
   fill_stats(parts.streets[2], rs.weight, [&](size_t i) { return uint64_t(rs.hs2[i]); }, pool);
@@ -274,7 +277,7 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
   rep.seconds_kmeans_init[1] = r_t.init_seconds;
   rep.iterations[1] = r_t.iterations;
   rep.converged[1] = r_t.converged;
-  clustering["turn"] = kmeans_json(kc_t, r_t, kTurnClasses);
+  clustering["turn"] = kmeans_json(kc_t, r_t, kTurnClasses, cfg.lloyd_per_bucket);
   std::vector<uint16_t>().swap(tf.cdf);
   fill_stats(parts.streets[1], tf.weight, [&](size_t i) { return uint64_t(tf.hs_sum[i]); }, pool);
 
@@ -287,7 +290,7 @@ Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const Bu
   rep.seconds_kmeans_init[0] = r_f.init_seconds;
   rep.iterations[0] = r_f.iterations;
   rep.converged[0] = r_f.converged;
-  clustering["flop"] = kmeans_json(kc_f, r_f, kFlopClasses);
+  clustering["flop"] = kmeans_json(kc_f, r_f, kFlopClasses, cfg.lloyd_per_bucket);
   fill_stats(parts.streets[0], ff.weight, [&](size_t i) { return uint64_t(ff.hs_sum[i]); }, pool);
 
   // 6. Header members.
