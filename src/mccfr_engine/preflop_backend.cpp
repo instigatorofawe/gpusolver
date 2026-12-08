@@ -416,6 +416,16 @@ std::shared_ptr<const pushfold::ClassTables> load_tables(int seats, TerminalMode
   return std::make_shared<pushfold::ClassTables>(pushfold::load_equity_tables(seats, model, eo));
 }
 
+// An abstraction file_hint that does not resolve from the working directory: the file of that name next to the
+// solution file, if there is one (else the hint unchanged: the cache and GPUSOLVER_ABS_DIR are tried next).
+std::string hint_near(const std::string& hint, const std::string& solution_path) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (hint.empty() || solution_path.empty() || fs::exists(hint, ec)) return hint;
+  const fs::path p = fs::path(solution_path).parent_path() / fs::path(hint).filename();
+  return fs::is_regular_file(p, ec) ? p.string() : hint;
+}
+
 // The exact heads-up combo equities (nlhe_game.hpp: heads-up showdowns in expectation). Null when they are not
 // at hand (logged); `generate` follows the heads-up rule (seconds, on first use).
 std::shared_ptr<const equity::HuComboTable> load_hu_combo(const std::string& dir, bool generate,
@@ -487,7 +497,7 @@ class PreflopBackend final : public session::SolveBackend {
             " flop roots have a postflop tree, but no card abstraction is chosen (engine option "
             "abstraction.fingerprint): they are equity leaves");
       } else {
-        setup_blueprint(log);
+        setup_blueprint(log, resume ? resume->info.path : std::string());
         if (resume && resume->blueprint && resume->abstraction_fingerprint != bk_->fingerprint())
           throw BuildError(Code::kUnsupported, "continuing needs the same abstraction: the file has " +
                                                    resume->abstraction_fingerprint + ", these options give " +
@@ -929,7 +939,7 @@ class PreflopBackend final : public session::SolveBackend {
       abs_json_ = f.abstraction_json;
       try {
         bk_ = std::make_shared<const nlhe::Bucketing>(
-            nlhe::Bucketing::load(f.abstraction_fingerprint, f.abstraction_file_hint));
+            nlhe::Bucketing::load(f.abstraction_fingerprint, hint_near(f.abstraction_file_hint, path)));
         if (bk_->counts() != f.buckets) throw solfile::FormatError("gs.sol: layout.buckets differ from the abstraction's");
       } catch (const solfile::FormatError&) {
         throw;
@@ -1038,7 +1048,7 @@ class PreflopBackend final : public session::SolveBackend {
     return g;
   }
   // MC10: the blueprint's postflop trees and card buckets (build: options; throws BuildError / invalid_argument).
-  void setup_blueprint(const LogFn& log) {
+  void setup_blueprint(const LogFn& log, const std::string& resume_path) {
     if (opts_.model != TerminalModel::kTrueGame)
       throw std::invalid_argument("engine options: a blueprint with postflop plays the true game (terminal_model true_game)");
     try {
@@ -1047,7 +1057,8 @@ class PreflopBackend final : public session::SolveBackend {
       throw std::invalid_argument(std::string("/tree/postflop: ") + e.what());
     }
     try {
-      bk_ = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::load(opts_.abs_fingerprint, opts_.abs_file_hint));
+      bk_ = std::make_shared<const nlhe::Bucketing>(
+          nlhe::Bucketing::load(opts_.abs_fingerprint, hint_near(opts_.abs_file_hint, resume_path)));
     } catch (const std::exception& e) {
       throw BuildError(Code::kUnsupported, e.what());
     }
