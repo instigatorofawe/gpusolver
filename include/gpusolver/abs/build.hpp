@@ -1,0 +1,63 @@
+// The offline abstraction pipeline (gs_abs; docs/design/mc9.md §1-4, preflop_scope.md §5.4):
+//   1. river hand strength over the 134,459 canonical river boards (pass A), preflop histograms
+//   2. 8 OCHS opponent clusters of the 169 classes (k-means, EMD)
+//   3. river OCHS features (pass B), k-means (L2) -> river buckets
+//   4. turn histograms from the river table, flop histograms from the turn table
+//   5. k-means (EMD) -> turn and flop buckets
+//   6. self-checks of sampled features against brute-force enumeration; statistics per bucket
+// Output: an Abstraction (abstraction.hpp), bitwise identical for every thread count and machine.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include "gpusolver/abs/abstraction.hpp"
+
+namespace gs {
+class ThreadPool;
+}
+
+namespace gs::abs {
+
+struct BuildConfig {
+  std::string preset = "custom";
+  std::array<uint32_t, 3> buckets{200, 200, 200};    // flop, turn, river
+  std::array<uint32_t, 3> max_iters{100, 100, 100};  // Lloyd updates at most, per street
+  uint64_t seed = 20261207;
+  uint64_t init_sample = uint64_t(1) << 20;   // k-means++ sample (per street)
+  uint64_t lloyd_sample = uint64_t(1) << 22;  // Lloyd on a sample of this many points, then a full assignment
+                                              // (flop: all 1,286,792 points; turn and river sampled); 0 = all
+  int ochs_clusters = 8;
+  bool hamerly = true;
+  // Brute-force feature checks on seeded samples (classes per street); 0 skips.
+  std::array<uint32_t, 3> check_samples{64, 256, 4096};
+  std::string provenance_json;  // "" = no provenance (reproducible file bytes)
+};
+
+// Named presets: "bringup" (200 per street, preflop_scope.md §5.2), "default" (1,000, the v1 default),
+// "b500" / "b2000" / "b5000" (the ladder). Throws std::invalid_argument for an unknown name.
+BuildConfig preset_config(const std::string& name);
+
+struct BuildReport {
+  double seconds_total = 0;
+  double seconds_river_strength = 0, seconds_ochs = 0, seconds_river_features = 0, seconds_turn_features = 0,
+         seconds_flop_features = 0, seconds_checks = 0;
+  std::array<double, 3> seconds_kmeans{};
+  std::array<double, 3> seconds_kmeans_init{};
+  std::array<uint32_t, 3> iterations{};
+  std::array<bool, 3> converged{};
+  uint64_t peak_rss_bytes = 0;
+  int threads = 1;
+};
+
+using BuildLog = std::function<void(const std::string&)>;
+
+Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const BuildLog& log = {},
+                              BuildReport* report = nullptr);
+
+// Peak resident set size of this process so far (getrusage), bytes.
+uint64_t peak_rss_bytes();
+
+}  // namespace gs::abs

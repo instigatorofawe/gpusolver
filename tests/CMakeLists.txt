@@ -172,3 +172,7 @@ foreach(_h IN LISTS _gs_rules_h_for_pf _gs_pushfold_h)
   string(APPEND _gs_pushfold_allowed "|${_h}")
 endforeach()
 gs_core_header_check(gs_pushfold gs_pushfold "${_gs_pushfold_allowed}" "${_gs_pushfold_h}" "${_gs_pushfold_src}" "")
+
+# MC9: the postflop card abstraction (docs/design/mc9.md): gs_abs_tests, gs_core_header_check_gs_abs, the
+# golden subset checks.
+add_subdirectory(abs)

@@ -181,6 +181,7 @@ target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_opti
 
 include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
 include(GsEquity)  # gs_equity: exact preflop equity tables on gs_poker (docs/design/mc2t.md)
+include(GsAbs)  # gs_abs: the postflop card abstraction and gs.abs/1 (docs/design/mc9.md)
 
 # ---------------------------------------------------------------------------
 # Heads-up postflop engine core (tree, CPU solvers, terminal evaluation, isomorphism). Links the shared core

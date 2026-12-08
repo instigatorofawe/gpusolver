@@ -158,7 +158,7 @@ src/api/stub/mccfr_stub_backend.cpp). None of these enter the spot key; all ente
 | `average` | `{preflop: pass, postflop: swa, pass_every: P}` | §3. ~~P is a multiple of T; default T (one pass per seat per round; Pluribus used 10,000 iterations)~~ **MC4 proposal (mc4.md §4, open question 1): P any positive count, default 16** (one pass per seat every 16 MCCFR iterations: measured: +25% time preflop-only, +9% on the 6-max B = 1,000 blueprint; P = T gave too few samples per infoset) |
 | `pruning` | off until MC10 | scope §3.4 |
 | `buckets` | `{flop: 1000, turn: 1000, river: 1000}` | MC9/MC10 (200 for bring-up) |
-| `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4) |
+| `abstraction` | – | `{fingerprint, file_hint}` of the gs.abs/1 file (scope §5.4; format docs/design/gsabs_format.md, MC9: `fingerprint` is `"sha256:<hex>"` of the file's identity, i.e. of its bucket tables; generated files are `<hex>.gsabs` in the abstraction cache). `buckets` must equal the file's per-street bucket counts |
 | `precision` | `{regret: f32, average: f64}` | f32 averages opt-in |
 | `terminal_model` | `true_game` | §2.3 |
 | `checkpoint_every_s` | 1,800 | autosave while running (§8) |
