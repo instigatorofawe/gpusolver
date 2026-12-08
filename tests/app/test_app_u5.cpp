@@ -567,6 +567,41 @@ TEST(app_u5_loader_unload_and_continue_file_and_overwrite_std) {
   CHECK_EQ(cont->job().progress().iteration, 8u);
   app.close_window(cont);
 
+  // Review fix (gui.md §3.7): Continue Solving runs Build's memory preflight on the probe's open_bytes before
+  // anything is unloaded: > memory_warning asks, > 95% is refused.
+  {
+    const api::SolutionProbe probe = api::probe_solution(river_full.string());
+    CHECK(probe.status.ok() && probe.open_bytes > 0);
+    uint64_t avail = probe.open_bytes * 10 / 8;  // 80%
+    WorkspaceEnv env;
+    env.engine_id = "hu_postflop";
+    env.post_to_ui = ui.poster();
+    env.library_root = tmp / "lib";
+    env.preflight_estimate = [&](const std::string&, const api::EngineOptions&) {
+      api::Estimate e;
+      e.bytes = probe.open_bytes;
+      e.bytes_available = avail;
+      return e;
+    };
+    const std::string spot = small_river_spot().spot_json;
+    Workspace ws(env, Settings{}, SpotDocument{});
+    Outcome o = ws.continue_from_file(river_full, spot);
+    CHECK(o.kind == Outcome::Kind::kPrompt && o.prompt.kind == Prompt::Kind::kBuildLargeMemory);
+    CHECK(o.prompt.buttons.size() == 2 && o.prompt.buttons[1] == Answer::kOpenAnyway);
+    CHECK(ws.job().state() == api::JobState::kEmpty);
+    CHECK(ws.answer(Answer::kCancel).ok());
+    CHECK(ws.job().state() == api::JobState::kEmpty);
+    o = ws.continue_from_file(river_full, spot);
+    CHECK(o.kind == Outcome::Kind::kPrompt);
+    CHECK(ws.answer(Answer::kOpenAnyway).ok());
+    CHECK(wait_workspace(ws, ui, [&] { return ws.job().state() == api::JobState::kReady; }));
+    avail = probe.open_bytes * 100 / 96;  // 96%: refused
+    Workspace ws2(env, Settings{}, SpotDocument{});
+    o = ws2.continue_from_file(river_full, spot);
+    CHECK(o.kind == Outcome::Kind::kDone && o.status.code == api::Code::kOutOfMemory);
+    CHECK(ws2.job().state() == api::JobState::kEmpty);
+  }
+
   // M3: Saving As Standard over the SAME opened Full .isol drops resumability and updates solution_id().
   Workspace* b = app.open(river_full);
   CHECK(b != nullptr && b->browse_mode());

@@ -518,12 +518,15 @@ Document* App::open_favorite(size_t index) {
 
 Document* App::continue_solution_path(const fs::path& file, std::string known_spot_json) {
   gs::api::Status st;
-  gs::app::Workspace* w = model_.continue_solution_file(file, &st, std::move(known_spot_json));
+  gs::app::Outcome o;
+  gs::app::Workspace* w = model_.continue_solution_file(file, &st, std::move(known_spot_json), &o);
   if (!w) {
     open_failed(file, st);
     return nullptr;
   }
-  return add_document(w);
+  Document* d = add_document(w);
+  if (d && o.kind == gs::app::Outcome::Kind::kPrompt) d->handle_outcome(o);  // the memory preflight's question
+  return d;
 }
 
 Document* App::open_spot_document(gs::app::SpotDocument doc) {

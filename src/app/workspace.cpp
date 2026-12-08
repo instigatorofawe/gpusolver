@@ -219,7 +219,8 @@ Outcome Workspace::continue_solution() {
   return continue_from_file(solution_file_);
 }
 
-Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std::string known_spot_json) {
+Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std::string known_spot_json,
+                                      bool confirmed_memory) {
   // Copy before mutating solution_file_ (continue_solution() passes solution_file_ by reference).
   const std::filesystem::path file = file_in;
   if (job_->saving() || loader_.saving()) {
@@ -227,15 +228,61 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
     set_status(st, "Continue");
     return done(st);
   }
-  remember_ui_state();
-  const std::string keep_path = browser_->path();
-  const std::string keep_view = browser_->view().encode();
   // Never inherit an unrelated default spot when continuing a file from Library / CLI: take the known
   // spot_json (from browse loader or Library detail) if available, otherwise sync from job_->solution()->spot_json()
   // off the UI thread once Job::build_from_file finishes restoring in tick().
   std::string spot_json = !known_spot_json.empty() ? std::move(known_spot_json)
                           : browse_mode_           ? loader_.spot_json()
                                                    : std::string();
+  // Memory preflight (gui.md §3.7: "the same preflight thresholds as Build apply"), before anything is
+  // unloaded so a refusal or Cancel keeps the browse view. The browse arena is freed before the training arena
+  // is allocated, so it counts as available.
+  if (!confirmed_memory) {
+    const gs::api::SolutionProbe probe = gs::api::probe_solution(file.string());
+    if (probe.status.ok() && probe.open_bytes > 0) {
+      uint64_t available = 0;
+      if (!spot_json.empty())
+        if (const auto est = preflight_estimate(spot_json, engine_options()); est && est->status.ok())
+          available = est->bytes_available;
+      MemoryCheck mc = MemoryCheck::kOk;
+      int pct = 0;
+      if (available > 0) {
+        available += browse_mode_ ? arena_bytes() : 0;
+        mc = check_memory(probe.open_bytes, available, settings_.solver.memory_warning);
+        pct = int(std::lround(100.0 * double(probe.open_bytes) / double(available)));
+      } else if (!probe.fits_ram) {
+        mc = MemoryCheck::kWarn;  // no available-memory figure: the probe's own fit check
+      }
+      const std::string name = file.filename().string();
+      if (mc == MemoryCheck::kExceeds) {
+        Status st{Code::kOutOfMemory,
+                  "continuing needs " + NumberFormat::bytes(probe.open_bytes) + " (" + std::to_string(pct) +
+                      "% of the " + NumberFormat::bytes(available) +
+                      " available memory, over the 95% limit). Close other windows and try again.",
+                  ""};
+        set_status(st, "Continue");
+        return done(st);
+      }
+      if (mc == MemoryCheck::kWarn) {
+        Prompt p;
+        p.kind = Prompt::Kind::kBuildLargeMemory;
+        p.title = "Continuing “" + name + "” needs " + NumberFormat::bytes(probe.open_bytes) +
+                  (pct > 0 ? " (" + std::to_string(pct) + "% of available memory)." : ".");
+        p.message = "Continue Solving restores the whole solver state, which uses most of the available memory "
+                    "and may slow down your computer. Close other windows to reduce it.";
+        p.buttons = {Answer::kCancel, Answer::kOpenAnyway};
+        pending_ = Pending::kContinueMemory;
+        pending_continue_file_ = file;
+        pending_continue_spot_ = std::move(spot_json);
+        Outcome o = kind(Outcome::Kind::kPrompt);
+        o.prompt = std::move(p);
+        return o;
+      }
+    }
+  }
+  remember_ui_state();
+  const std::string keep_path = browser_->path();
+  const std::string keep_view = browser_->view().encode();
   // Free the browse-only arena before allocating the training arena (no double memory).
   cancel_parking();
   browser_->set_source(nullptr);
@@ -1154,6 +1201,8 @@ void Workspace::cancel_pending() {
   pending_save_ = SaveKind::kNone;
   pending_solution_path_.clear();
   pending_reapply_locks_json_.clear();
+  pending_continue_file_.clear();
+  pending_continue_spot_.clear();
   if (loader_.phase() == SolutionLoader::Phase::kNeedsConfirmation) loader_.cancel();
 }
 
@@ -1201,6 +1250,14 @@ Outcome Workspace::answer(Answer a) {
     case Pending::kBuildMemory:
       if (a == Answer::kBuildAnyway) return build(true, true);
       return done();
+    case Pending::kContinueMemory: {
+      const std::filesystem::path f = std::move(pending_continue_file_);
+      std::string spot = std::move(pending_continue_spot_);
+      pending_continue_file_.clear();
+      pending_continue_spot_.clear();
+      if (a == Answer::kOpenAnyway) return continue_from_file(f, std::move(spot), true);
+      return done();
+    }
     case Pending::kClose: {
       if (a == Answer::kDiscard) return close(true);
       const auto q = close_prompt();

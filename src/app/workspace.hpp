@@ -129,7 +129,11 @@ class Workspace {
   // U5 (E7b / E7c): continue solving a Full save (from the current browse window or directly from a path).
   bool can_continue_solution() const;
   Outcome continue_solution();
-  Outcome continue_from_file(const std::filesystem::path& file, std::string known_spot_json = {});
+  // Continue Solving runs Build's memory preflight first (gui.md §3.7): the probe's open_bytes (the training
+  // arena) against available memory; > 95% is refused, > memory_warning asks (kBuildLargeMemory, Open Anyway)
+  // before the browse arena is unloaded.
+  Outcome continue_from_file(const std::filesystem::path& file, std::string known_spot_json = {},
+                             bool confirmed_memory = false);
   // U5 (gui.md §3.7): arena accounting and parking (SolverRegistry).
   uint64_t arena_bytes() const;
   uint64_t parked_bytes() const { return parked_bytes_; }
@@ -297,7 +301,9 @@ class Workspace {
  private:
   std::optional<ViewState> data_view(std::string_view id) const;  // "view.data:…" at the shown node
   bool data_view_on(std::string_view id) const;                   // data_button_on at the shown node
-  enum class Pending : uint8_t { kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory };
+  enum class Pending : uint8_t {
+    kNone, kRebuild, kReset, kClose, kSaveSpot, kSaveSolution, kOpenLarge, kBuildMemory, kContinueMemory
+  };
   Outcome build(bool confirmed_unsaved, bool confirmed_memory = false);
   Outcome go();
   Outcome close(bool confirmed);
@@ -377,6 +383,8 @@ class Workspace {
   LockDoc locks_doc_;
   std::string saved_locks_json_;
   std::string pending_reapply_locks_json_;
+  std::filesystem::path pending_continue_file_;  // Continue Solving waiting for the memory prompt's answer
+  std::string pending_continue_spot_;
   std::optional<ReapplyOffer> reapply_offer_;
   std::optional<gs::api::NodeView> compare_before_;
   std::optional<gs::api::NodeView> compare_after_;

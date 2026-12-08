@@ -126,6 +126,8 @@ class Document {
   };
   std::optional<TabGeometry> tab_geometry(gs::app::Tab t) const;
   std::string connection() const;  // the status bar's "Connected: ..." text
+  // A Workspace outcome produced outside this window's own commands (App: Library ▸ Continue's memory question).
+  void handle_outcome(const gs::app::Outcome& o) { handle(o); }
 
  private:
   friend class NavController;            // S2 U4a

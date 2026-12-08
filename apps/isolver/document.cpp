@@ -958,8 +958,15 @@ void Document::show_prompt(const gs::app::Prompt& p) {
                      : c == DialogChoice::kDestructive ? Answer::kDiscard
                                                        : Answer::kCancel;
     emit("prompt-answer:" + std::string(gs::app::answer_title(a)));
+    const bool was_browse = ws_->browse_mode();
     handle(ws_->answer(a));
     if (!ws_ || closing_) return;
+    if (was_browse && !ws_->browse_mode()) {  // Continue Solving after its memory question
+      if (files_) files_->apply_browse();
+      window_->set_has_source(ws_->browser().source() != nullptr);
+      views_.apply_state();
+      apply_spot_summary();
+    }
     apply_view();
     refresh_job_view();
     update_title();

@@ -200,7 +200,8 @@ Workspace* AppModel::open_at(const fs::path& file, const std::string& path, cons
   return w;
 }
 
-Workspace* AppModel::continue_solution_file(const fs::path& file, Status* error, std::string known_spot_json) {
+Workspace* AppModel::continue_solution_file(const fs::path& file, Status* error, std::string known_spot_json,
+                                            Outcome* outcome) {
   Workspace* w = new_window(SpotDocument{});
   const Outcome o = w->continue_from_file(file, std::move(known_spot_json));
   if (!o.status.ok()) {
@@ -208,6 +209,7 @@ Workspace* AppModel::continue_solution_file(const fs::path& file, Status* error,
     close_window(w);
     return nullptr;
   }
+  if (outcome) *outcome = o;
   return w;
 }
 
