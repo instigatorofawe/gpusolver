@@ -546,6 +546,13 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     o.prompt = rebuild_prompt();
     return o;
   }
+  // The spot now needs another engine while the old engine's job is still saving: wait for the save (building
+  // on the old job would run the spot on the wrong engine).
+  if (job_->engine_id() != job_engine_id() && job_->saving()) {
+    Status st{Code::kBusy, "the solution is still being saved; Build again when the save has finished", ""};
+    set_status(st, "Build");
+    return done(st);
+  }
   const std::string& spot_json = document_.doc().spot_json;
   const gs::api::EngineOptions opts = engine_options();
   // Validate spot fields before allocating or discarding a previous solve (gui.md §2.3). Preflop spots: the
@@ -618,7 +625,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
   // MC7: the spot's shape picks the engine; a document whose engine changed gets a new job (the old one, its
   // arena and its Solution go; the browser keeps showing the old solution until the new build is Ready).
-  if (const std::string eng = job_engine_id(); job_->engine_id() != eng && !job_->saving()) {
+  if (const std::string eng = job_engine_id(); job_->engine_id() != eng) {
     job_->close();
     job_ = std::make_unique<JobModel>(eng);
   }
