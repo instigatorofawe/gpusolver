@@ -29,7 +29,8 @@
 namespace gs::equity {
 
 struct GenerateStats {
-  double seconds = 0;          // wall time of the board loop and the reduction
+  double seconds = 0;          // wall time, board loop to finished tables (checks included)
+  double board_seconds = 0;    // of which the board loop
   uint64_t boards = 0;         // canonical boards processed
   uint64_t board_weight = 0;   // sum of orbit sizes (C(52,5) for a full run)
   int threads = 0;

@@ -149,34 +149,50 @@ HuTables generate_hu(ThreadPool* pool, const ProgressFn& progress) {
     }
   });
 
-  // Reduce, then symmetrize: T(x, y) = (1/24) sum over suit permutations s of U(s x, s y).
+  const double board_seconds = seconds_since(t0);
+  // Reduce (in parallel over rows), then symmetrize: T(x, y) = (1/24) sum over suit permutations s of
+  // U(s x, s y), also in parallel over rows x.
   std::vector<uint32_t> U(size_t(kNumCombos) * kNumCombos, 0);
   uint64_t total_weight = 0;
-  for (int t = 0; t < nt; ++t) {
-    total_weight += weight[size_t(t)];
-    if (acc[size_t(t)].empty()) continue;
-    for (size_t i = 0; i < U.size(); ++i) U[i] += acc[size_t(t)][i];
-    std::vector<uint32_t>().swap(acc[size_t(t)]);
-  }
+  for (int t = 0; t < nt; ++t) total_weight += weight[size_t(t)];
+  pool->parallel_for(0, size_t(kNumCombos), 16, [&](size_t x0, size_t x1, int) {
+    for (int t = 0; t < nt; ++t) {
+      if (acc[size_t(t)].empty()) continue;
+      const uint32_t* src = acc[size_t(t)].data();
+      for (size_t i = x0 * kNumCombos; i < x1 * kNumCombos; ++i) U[i] += src[i];
+    }
+  });
+  acc.clear();
   HuTables out;
   out.stats.boards = nboards;
   out.stats.board_weight = total_weight;
   out.stats.threads = nt;
+  out.stats.board_seconds = board_seconds;
   if (total_weight != kRiverBoards) out.stats.failures.push_back("board weights sum to " + std::to_string(total_weight));
 
+  std::vector<uint32_t> T(size_t(kNumCombos) * kNumCombos, 0);
+  std::atomic<uint64_t> not_divisible{0};
+  pool->parallel_for(0, size_t(kNumCombos), 8, [&](size_t x0, size_t x1, int) {
+    for (size_t x = x0; x < x1; ++x)
+      for (int y = 0; y < kNumCombos; ++y) {
+        if (int(x) == y || (combo_mask(int(x)) & combo_mask(y))) continue;
+        uint64_t sum = 0;
+        for (int k = 0; k < 24; ++k)
+          sum += U[size_t(lk.perm_combo[x][size_t(k)]) * kNumCombos + size_t(lk.perm_combo[size_t(y)][size_t(k)])];
+        if (sum % 24 != 0) not_divisible.fetch_add(1);
+        T[x * kNumCombos + size_t(y)] = uint32_t(sum / 24);
+      }
+  });
+  if (not_divisible.load() != 0)
+    out.stats.failures.push_back("suit symmetrization not divisible by 24 at " + std::to_string(not_divisible.load()) + " pairs");
   out.combo.half_points.assign(kComboPairs, 0);
   std::vector<uint64_t> hp_class(size_t(kClasses) * kClasses, 0);
   for (int x = 0; x < kNumCombos; ++x)
     for (int y = 0; y < kNumCombos; ++y) {
       if (x == y || (combo_mask(x) & combo_mask(y))) continue;
-      uint64_t s = 0;
-      for (int k = 0; k < 24; ++k)
-        s += U[size_t(lk.perm_combo[size_t(x)][size_t(k)]) * kNumCombos + size_t(lk.perm_combo[size_t(y)][size_t(k)])];
-      if (s % 24 != 0) note(out.stats.failures, 20, "suit symmetrization not divisible by 24 at combos " +
-                                                       std::to_string(x) + ", " + std::to_string(y));
-      s /= 24;
-      if (x < y) out.combo.half_points[combo_pair_index(x, y)] = uint32_t(s);
-      hp_class[size_t(kComboClass[size_t(x)]) * kClasses + size_t(kComboClass[size_t(y)])] += s;
+      const uint32_t v = T[size_t(x) * kNumCombos + size_t(y)];
+      if (x < y) out.combo.half_points[combo_pair_index(x, y)] = v;
+      hp_class[size_t(kComboClass[size_t(x)]) * kClasses + size_t(kComboClass[size_t(y)])] += v;
     }
   const std::vector<uint32_t> deals = hu_class_deals();
   out.cls.deals.assign(kClassPairs, 0);
@@ -431,6 +447,7 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
       progress(d, nboards);
     }
   });
+  const double board_seconds = seconds_since(t0);
   // Reduce into the first accumulator (exact integer sums: order does not matter).
   std::unique_ptr<ThreewayAccumulator> total;
   uint64_t total_weight = 0;
@@ -446,6 +463,7 @@ ThreewayTables generate_threeway(ThreadPool* pool, const ProgressFn& progress, u
   if (!total) total = std::make_unique<ThreewayAccumulator>();
 
   ThreewayTables out;
+  out.stats.board_seconds = board_seconds;
   out.stats.boards = nboards;
   out.stats.board_weight = total_weight;
   out.stats.threads = nt;

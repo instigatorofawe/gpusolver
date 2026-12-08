@@ -119,8 +119,8 @@ int cmd_generate(const Args& a) {
   };
   if (which == "hu" || which == "all") {
     HuTables t = generate_hu(&pool, progress);
-    std::printf("heads-up sweep: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s, %d threads\n",
-                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.threads);
+    std::printf("heads-up sweep: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s (board loop %.2f s), %d threads\n",
+                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds, t.stats.threads);
     rc |= report("heads-up checks", t.stats.failures);
     write_table(dir / table_file_name(TableKind::kHuClass), t.cls);
     write_table(dir / table_file_name(TableKind::kHuCombo), t.combo);
@@ -129,11 +129,11 @@ int cmd_generate(const Args& a) {
   }
   if (which == "threeway" || which == "all") {
     ThreewayTables t = generate_threeway(&pool, progress, limit);
-    std::printf("three-way generator: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s, %d threads\n",
-                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.threads);
+    std::printf("three-way generator: %" PRIu64 " canonical boards (weight %" PRIu64 "), %.2f s (board loop %.2f s), %d threads\n",
+                t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds, t.stats.threads);
     if (limit > 0) {
-      std::printf("board limit %" PRIu64 ": partial tables, not written; extrapolated full run %.1f s\n", limit,
-                  t.stats.seconds * 134459.0 / double(limit));
+      std::printf("board limit %" PRIu64 ": partial tables, not written; board loop extrapolated to all boards %.1f s\n", limit,
+                  t.stats.board_seconds * 134459.0 / double(limit));
       return rc;
     }
     rc |= report("three-way generator self-checks", t.stats.failures);
