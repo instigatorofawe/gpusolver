@@ -15,6 +15,7 @@
 #include "app/pk_line.hpp"
 #include "app/views.hpp"
 #include "browser_nav.hpp"     // S2 U4a
+#include "compare_nodes_controller.hpp"  // U11
 #include "node_lock_controller.hpp"  // U11
 #include "solution_files.hpp"  // S2 U4a
 #include "status_text.hpp"     // L1: the status bar
@@ -129,10 +130,14 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
         update_title();
       },
       [this](const gs::api::NodeView& before, const gs::api::NodeView& after) {
-        if (!ws_ || closing_) return;
+        if (!ws_ || closing_ || !compare_nodes_) return;
         emit("compare-preview:" + before.header.path);
-        (void)after;
+        compare_nodes_->open_pair(before, after, "Original", "Adjusted", false);
       },
+  });
+  compare_nodes_ = std::make_unique<CompareNodesController>(app_, ws, CompareNodesController::Host{
+      [this](const std::string& m) { set_status(m); },
+      [this](const std::string& e) { emit(e); },
   });
   if (app_.options().measure_s > 0) {
     std::string err;
@@ -349,6 +354,7 @@ void Document::apply_settings() {
   refresh_menus();
   if (tree_) tree_->apply_settings();
   if (node_lock_) node_lock_->apply_settings();
+  if (compare_nodes_) compare_nodes_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -766,6 +772,7 @@ void Document::close_confirmed() {
   if (w) w->browser().on_changed = nullptr;
   if (tree_) tree_->detach();
   if (node_lock_) node_lock_->detach();
+  if (compare_nodes_) compare_nodes_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -1233,8 +1240,8 @@ void Document::open_node_locking(std::vector<int> preselect) {
 }
 
 void Document::open_compare_nodes() {
-  if (!ws_ || closing_) return;
-  emit("compare-nodes:open");
+  if (!ws_ || closing_ || !compare_nodes_) return;
+  compare_nodes_->open_workspace_compare();
 }
 
 void Document::show_reapply_offer() {

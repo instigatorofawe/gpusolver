@@ -36,6 +36,7 @@ class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
 class NodeLockController;       // U11: node_lock_controller.hpp
+class CompareNodesController;   // U11: compare_nodes_controller.hpp
 
 class Document {
  public:
@@ -108,6 +109,7 @@ class Document {
   void open_node_locking(std::vector<int> preselect = {});  // U11
   void open_compare_nodes();                                // U11
   NodeLockController* node_lock() { return node_lock_.get(); }
+  CompareNodesController* compare_nodes() { return compare_nodes_.get(); }
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
@@ -210,6 +212,7 @@ class Document {
   std::unique_ptr<SolutionFilesController> files_;
   // ---- end U4a
   std::unique_ptr<NodeLockController> node_lock_;  // U11
+  std::unique_ptr<CompareNodesController> compare_nodes_;  // U11
 };
 
 }  // namespace isolver

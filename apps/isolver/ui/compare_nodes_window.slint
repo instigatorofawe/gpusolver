@@ -1,0 +1,390 @@
+// U11: Compare Nodes window (gui.md §2.11, ui_layout_plan.md §3.6): before / after comparison of a node's
+// strategies and EVs. Pure presentation on design tokens (ux_tokens.md); all logic lives in
+// gs::app::CompareNodesModel (src/app/compare_nodes.hpp) and isolver::CompareNodesController.
+import { ScrollView } from "std-widgets.slint";
+import { GridCellData, GridBandData } from "types.slint";
+import {
+    ThemeSync, Surface, Ink, Border, Accent, Status, ChartColors, Space, Radius, Stroke, Size, Type, Opacity,
+    Body, Caption, Emphasis, PanelHeader, Tone
+} from "tokens/tokens.slint";
+import { StrategyGrid } from "components/strategy_grid.slint";
+import { HeatLegend } from "components/heat_map.slint";
+
+export struct CompareSeatData {
+    name: string,
+    before-ev: string,
+    after-ev: string,
+    delta-ev: string,
+    before-eq: string,
+    after-eq: string,
+    positive: bool,
+    negative: bool,
+}
+
+export struct CompareActionData {
+    label: string,
+    color: color,
+    ink: color,
+    before-pct: string,
+    after-pct: string,
+    delta-pct: string,
+}
+
+export struct CompareComboData {
+    combo: string,
+    before-str: string,
+    after-str: string,
+    before-ev: string,
+    after-ev: string,
+    delta-ev: string,
+    positive: bool,
+    negative: bool,
+}
+
+component CompareButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback clicked();
+
+    height: Size.control-h;
+    min-width: Size.control-h * 2;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: !enabled ? Border.subtle : active ? Accent.base : area.has-hover ? Ink.muted : Border.control;
+    background: !enabled ? Surface.base : active ? Accent.base : area.has-hover ? Surface.control : Surface.raised;
+    opacity: enabled ? 1.0 : Opacity.disabled;
+    accessible-role: AccessibleRole.button;
+    accessible-label: text;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        alignment: center;
+        Caption {
+            text: root.text;
+            color: active ? Ink.on-accent : Ink.primary;
+            font-weight: active ? Type.semibold : Type.regular;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+export component CompareNodesWindow inherits Window {
+    title: window-title;
+    preferred-width: Size.control-h * 52;
+    preferred-height: Size.control-h * 34;
+    min-width: Size.control-h * 38;
+    min-height: Size.control-h * 24;
+    background: Surface.base;
+
+    ThemeSync {}
+
+    in property <string> window-title: "Compare Nodes";
+    in property <string> heading;
+    in property <int> mode: 0;  // 0 Strategy, 1 EV, 2 EV Diff, 3 Strategy Diff
+    in property <[string]> seat-labels;
+    in property <int> selected-seat: 0;
+    in property <bool> can-refresh: false;
+    in property <string> before-label: "Before";
+    in property <string> after-label: "After";
+
+    in property <[CompareSeatData]> seat-deltas;
+    in property <[CompareActionData]> action-deltas;
+
+    // Side-by-side grids (modes 0, 1)
+    in property <[GridCellData]> before-cells;
+    in property <[GridBandData]> before-bands;
+    in property <[string]> before-descriptions;
+    in property <[GridCellData]> after-cells;
+    in property <[GridBandData]> after-bands;
+    in property <[string]> after-descriptions;
+
+    // Diff grid (modes 2, 3)
+    in property <[GridCellData]> diff-cells;
+    in property <[GridBandData]> diff-bands;
+    in property <[string]> diff-descriptions;
+
+    in property <int> grid-columns: 13;
+    in property <int> pinned-cell: -1;
+    in property <bool> show-heat: false;
+    in property <[color]> heat-stops;
+    in property <string> heat-low;
+    in property <string> heat-mid;
+    in property <string> heat-high;
+    in property <string> heat-description;
+
+    // Bottom combo table for hovered/pinned class
+    in property <string> combo-heading: "Hover or click a hand in the grid";
+    in property <[CompareComboData]> combo-rows;
+
+    callback mode-changed(int);
+    callback seat-changed(int);
+    callback cell-hovered(int);
+    callback cell-clicked(int);
+    callback refresh-requested();
+    callback close-requested();
+
+    VerticalLayout {
+        padding: Space.sm;
+        spacing: Space.xs;
+
+        // ---- Header toolbar
+        HorizontalLayout {
+            spacing: Space.xs;
+            Emphasis {
+                text: root.heading;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { width: Space.sm; }
+            CompareButton { text: "Strategy"; active: root.mode == 0; clicked => { root.mode-changed(0); } }
+            CompareButton { text: "EV"; active: root.mode == 1; clicked => { root.mode-changed(1); } }
+            CompareButton { text: "EV Diff"; active: root.mode == 2; clicked => { root.mode-changed(2); } }
+            CompareButton { text: "Strategy Diff"; active: root.mode == 3; clicked => { root.mode-changed(3); } }
+            Rectangle { width: Space.sm; }
+            for s[i] in root.seat-labels: CompareButton {
+                text: s;
+                active: root.selected-seat == i;
+                clicked => { root.seat-changed(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.can-refresh: CompareButton {
+                text: "Refresh After";
+                tip: "Re-query the current live node to update the After snapshot";
+                clicked => { root.refresh-requested(); }
+            }
+            CompareButton {
+                text: "Close";
+                clicked => { root.close-requested(); }
+            }
+        }
+
+        // ---- Summary strip: seat EV deltas + action frequency shifts
+        Rectangle {
+            background: Surface.raised;
+            border-radius: Radius.panel;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            VerticalLayout {
+                padding: Space.sm;
+                spacing: Space.xs;
+                HorizontalLayout {
+                    spacing: Space.md;
+                    for sd in root.seat-deltas: HorizontalLayout {
+                        spacing: Space.xs;
+                        Emphasis { text: sd.name + ":"; vertical-alignment: center; }
+                        Caption {
+                            text: "EV " + sd.before-ev + " → " + sd.after-ev;
+                            tone: Tone.primary;
+                            vertical-alignment: center;
+                        }
+                        Caption {
+                            text: "(" + sd.delta-ev + ")";
+                            color: sd.positive ? ChartColors.pick-in : sd.negative ? Status.danger : Ink.muted;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                        }
+                        if sd.before-eq != "": Caption {
+                            text: "Eq " + sd.before-eq + " → " + sd.after-eq;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.action-deltas.length > 0: HorizontalLayout {
+                    spacing: Space.xs;
+                    for ad in root.action-deltas: Rectangle {
+                        height: Size.row-h;
+                        border-radius: Radius.chip;
+                        border-width: Stroke.hairline;
+                        border-color: Border.control;
+                        background: Surface.sunken;
+                        HorizontalLayout {
+                            padding-left: Space.xs;
+                            padding-right: Space.xs;
+                            spacing: Space.xs;
+                            Rectangle {
+                                width: Space.sm;
+                                height: Space.sm;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: Radius.chip;
+                                background: ad.color;
+                            }
+                            Caption {
+                                text: ad.label + ": " + ad.before-pct + " → " + ad.after-pct + " (" + ad.delta-pct + ")";
+                                tone: Tone.primary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // ---- Main comparison grids
+        if root.mode <= 1: HorizontalLayout {
+            vertical-stretch: 3;
+            spacing: Space.sm;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Space.xxs;
+                Emphasis { text: root.before-label; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    StrategyGrid {
+                        width: parent.width;
+                        height: parent.height;
+                        cells: root.before-cells;
+                        bands: root.before-bands;
+                        descriptions: root.before-descriptions;
+                        pinned-cell: root.pinned-cell;
+                        columns: root.grid-columns;
+                        cell-hovered(c) => { root.cell-hovered(c); }
+                        cell-clicked(c) => { root.cell-clicked(c); }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Space.xxs;
+                Emphasis { text: root.after-label; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    StrategyGrid {
+                        width: parent.width;
+                        height: parent.height;
+                        cells: root.after-cells;
+                        bands: root.after-bands;
+                        descriptions: root.after-descriptions;
+                        pinned-cell: root.pinned-cell;
+                        columns: root.grid-columns;
+                        cell-hovered(c) => { root.cell-hovered(c); }
+                        cell-clicked(c) => { root.cell-clicked(c); }
+                    }
+                }
+            }
+        }
+
+        if root.mode >= 2: VerticalLayout {
+            vertical-stretch: 3;
+            spacing: Space.xxs;
+            Emphasis {
+                text: root.mode == 2
+                    ? "EV Difference (" + root.after-label + " − " + root.before-label + ")"
+                    : "Max Strategy Shift (" + root.after-label + " vs " + root.before-label + ")";
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                StrategyGrid {
+                    width: parent.width;
+                    height: parent.height;
+                    cells: root.diff-cells;
+                    bands: root.diff-bands;
+                    descriptions: root.diff-descriptions;
+                    pinned-cell: root.pinned-cell;
+                    columns: root.grid-columns;
+                    cell-hovered(c) => { root.cell-hovered(c); }
+                    cell-clicked(c) => { root.cell-clicked(c); }
+                }
+            }
+        }
+
+        if root.show-heat: HeatLegend {
+            stops: root.heat-stops;
+            low-label: root.heat-low;
+            mid-label: root.heat-mid;
+            high-label: root.heat-high;
+            description: root.heat-description;
+        }
+
+        // ---- Bottom combo delta table
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: Size.control-h * 6;
+            background: Surface.raised;
+            border-radius: Radius.panel;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            VerticalLayout {
+                padding: Space.sm;
+                spacing: Space.xs;
+                Emphasis { text: root.combo-heading; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    Caption { width: Size.control-h * 2 + Space.sm; text: "Combo"; font-weight: Type.semibold; }
+                    Caption { horizontal-stretch: 2; text: root.before-label + " strategy"; font-weight: Type.semibold; }
+                    Caption { horizontal-stretch: 2; text: root.after-label + " strategy"; font-weight: Type.semibold; }
+                    Caption { width: Size.control-h * 3; text: root.before-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
+                    Caption { width: Size.control-h * 3; text: root.after-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
+                    Caption { width: Size.control-h * 3; text: "ΔEV"; font-weight: Type.semibold; horizontal-alignment: right; }
+                }
+                Rectangle { height: Stroke.hairline; background: Border.subtle; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: Space.xxs;
+                        for r in root.combo-rows: HorizontalLayout {
+                            height: Size.row-h;
+                            spacing: Space.sm;
+                            Caption {
+                                width: Size.control-h * 2 + Space.sm;
+                                text: r.combo;
+                                tone: Tone.primary;
+                                font-family: Type.family-mono;
+                                vertical-alignment: center;
+                            }
+                            Caption {
+                                horizontal-stretch: 2;
+                                text: r.before-str;
+                                tone: Tone.primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Caption {
+                                horizontal-stretch: 2;
+                                text: r.after-str;
+                                tone: Tone.primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Caption {
+                                width: Size.control-h * 3;
+                                text: r.before-ev;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Caption {
+                                width: Size.control-h * 3;
+                                text: r.after-ev;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Caption {
+                                width: Size.control-h * 3;
+                                text: r.delta-ev;
+                                color: r.positive ? ChartColors.pick-in : r.negative ? Status.danger : Ink.muted;
+                                font-weight: (r.positive || r.negative) ? Type.semibold : Type.regular;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.combo-rows.length == 0: Body {
+                            text: "Hover or click a hand class in the grid to inspect per-combo changes.";
+                            tone: Tone.muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

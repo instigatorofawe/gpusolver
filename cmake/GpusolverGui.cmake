@@ -220,7 +220,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/png.cpp
   apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
   apps/isolver/gate_u7.cpp  # U7
-  apps/isolver/node_lock_controller.cpp  # U11
+  apps/isolver/node_lock_controller.cpp apps/isolver/compare_nodes_controller.cpp  # U11
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
