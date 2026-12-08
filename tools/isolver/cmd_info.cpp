@@ -162,15 +162,31 @@ int cmd_info(int argc, char** argv, int first) {
     if (preflop) {
       for (const char* k : {"nashconv_mbb", "avg_pos_regret_mbb"})
         if (m.contains(k)) std::printf("  %-13s %.6g mbb/hand\n", k, num(k));
+      // Sampled engines record the standard errors (provenance.ev_estimate); exact EVs have none.
+      const ojson* est =
+          prov.contains("ev_estimate") && prov["ev_estimate"].is_object() ? &prov["ev_estimate"] : nullptr;
+      const ojson* se =
+          est && est->contains("se_mbb") && (*est)["se_mbb"].is_array() ? &(*est)["se_mbb"] : nullptr;
       std::string evs;
       for (int i = 0; i < 10; ++i) {
         const std::string k = "ev_seat" + std::to_string(i);
         if (!m.contains(k)) break;
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "%s%.3f", evs.empty() ? "" : ", ", num(k.c_str()));
+        char buf[64];
+        if (se && size_t(i) < se->size() && (*se)[size_t(i)].is_number())
+          std::snprintf(buf, sizeof buf, "%s%.1f ± %.1f", evs.empty() ? "" : ", ", num(k.c_str()),
+                        (*se)[size_t(i)].get<double>());
+        else
+          std::snprintf(buf, sizeof buf, "%s%.3f", evs.empty() ? "" : ", ", num(k.c_str()));
         evs += buf;
       }
-      if (!evs.empty()) std::printf("  EV            %s mbb/hand (seat order)\n", evs.c_str());
+      if (!evs.empty()) {
+        if (se)
+          std::printf(
+              "  EV            %s mbb/hand (seat order; sampled over %s deals, ± one standard error)\n",
+              evs.c_str(), str(*est, "deals").c_str());
+        else
+          std::printf("  EV            %s mbb/hand (seat order)\n", evs.c_str());
+      }
     } else if (m.contains("ev_seat0"))
       std::printf("  EV            OOP %.4f, IP %.4f chips (MES %.4f / %.4f)\n", num("ev_seat0"), num("ev_seat1"),
                   num("mes_seat0"), num("mes_seat1"));

@@ -364,7 +364,10 @@ int cmd_solve(int argc, char** argv, int first) {
         for (const Metric& m : p.metrics)
           if (m.id == primary || m.id == "nashconv_mbb" || m.id == "avg_pos_regret_mbb")
             std::fprintf(stderr, "%s: %.6g mbb/hand\n", m.id.c_str(), m.value);
-        std::fprintf(stderr, "EV (mbb/hand):");
+        // Exact where the engine has the exact evaluator (it reports nashconv_mbb), else sampled estimates.
+        const bool exact = find_metric(p.metrics, "nashconv_mbb") != nullptr;
+        std::fprintf(stderr,
+                     "EV (mbb/hand%s):", exact ? "" : ", sampled estimates; isolver info shows their errors");
         for (const Metric& m : p.metrics)
           if (m.id.rfind("ev_seat", 0) == 0) std::fprintf(stderr, " seat %s %.3f", m.id.c_str() + 7, m.value);
         std::fprintf(stderr, "\n");

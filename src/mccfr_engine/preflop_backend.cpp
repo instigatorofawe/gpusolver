@@ -84,7 +84,7 @@ const char* kMccfrOptionsSchema =
     R"J("checkpoint_every_s":{"type":"number","minimum":0,"default":1800},)J"
     R"J("checkpoint_file":{"type":"string","description":"autosave target while running (a Full gs.sol/2 save); empty = no autosave"},)J"
     R"J("value_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled node-value query"},)J"
-    R"J("metric_deals":{"type":"integer","minimum":1,"default":16384,"description":"deals per sampled ev_seat estimate"},)J"
+    R"J("metric_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled ev_seat estimate (the standard errors are saved with it)"},)J"
     R"J("showdown":{"enum":["expected","dealt"],"default":"expected","description":"heads-up all-in showdowns and equity leaves: the exact expectation over boards (combo equity) or the dealt board"},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
 
@@ -111,7 +111,7 @@ struct Options {
   TerminalModel model = TerminalModel::kTrueGame;
   double checkpoint_every_s = 1800;
   std::string checkpoint_file;
-  int64_t value_deals = 1 << 16, metric_deals = 1 << 14;
+  int64_t value_deals = 1 << 16, metric_deals = 1 << 16;
   std::string tables_dir;
   bool expected_showdown = true;  // nlhe_game.hpp: heads-up showdowns in expectation
   std::string resume_file;
@@ -567,7 +567,11 @@ class PreflopBackend final : public session::SolveBackend {
     } else if (engine_) {
       const auto rv = nlhe::root_values(engine_->game(), prof, opts_.metric_deals, opts_.trainer.seed + 7919,
                                         &engine_->pool());
-      for (int s = 0; s < n; ++s) ev[size_t(s)] = rv.mean[size_t(s)] * to_mbb;
+      ev_se_mbb_.assign(size_t(n), 0.0);
+      for (int s = 0; s < n; ++s) {
+        ev[size_t(s)] = rv.mean[size_t(s)] * to_mbb;
+        ev_se_mbb_[size_t(s)] = rv.se[size_t(s)] * to_mbb;
+      }
     }
     for (int s = 0; s < n; ++s) m.push_back({"ev_seat" + std::to_string(s), ev[size_t(s)], it});
     last_metrics_ = m;
@@ -705,6 +709,7 @@ class PreflopBackend final : public session::SolveBackend {
           evs.push_back(metrics.contains(id) ? metrics[id] : json(0.0));
         }
         root["ev"] = evs;
+        if (!ev_se_mbb_.empty()) root["ev_se"] = ev_se_mbb_;  // sampled estimates (metric_deals deals)
         root["iteration"] = iteration();
         root["samples"] = samples;
         root["metrics"] = metrics;
@@ -857,6 +862,8 @@ class PreflopBackend final : public session::SolveBackend {
       p["traversals_per_iteration"] = o.iterations_per_round;
       p["mccfr_iterations"] = engine_->iteration();
       p["sampling"] = spot_.full_ranges ? "fisher_yates" : "rejection";
+      if (!ev_se_mbb_.empty())  // ev_seat<s> are sampled: over how many deals, and their standard errors
+        p["ev_estimate"] = {{"deals", opts_.metric_deals}, {"se_mbb", ev_se_mbb_}};
     } else if (pf_) {
       p["algorithm"] = pushfold::algorithm_name(opts_.pf.algorithm);
       p["alpha"] = opts_.pf.alpha;
@@ -1122,6 +1129,7 @@ class PreflopBackend final : public session::SolveBackend {
   uint32_t values_iteration_ = 0;
   std::map<int32_t, nlhe::NodeValues> value_cache_;
   MetricVec last_metrics_;
+  std::vector<double> ev_se_mbb_;  // sampled ev_seat<s>: the standard errors of the last measure() (mbb)
   std::string parent_id_;
   // loaded
   std::unique_ptr<PreflopFile> loaded_file_;
