@@ -220,7 +220,9 @@ void put(W& w, const NodeView& v) {
   w.key("seat_equity").arr(v.seat_equity).key("seat_eqr").arr(v.seat_eqr);
   w.key("action_freq").arr(v.action_freq).key("action_freq_real").arr(v.action_freq_real);
   w.key("action_combos").arr(v.action_combos).key("action_ev_avg").arr(v.action_ev_avg);
-  w.key("made_category").arr(v.made_category).key("draw_flags").arr(v.draw_flags).close();
+  w.key("made_category").arr(v.made_category).key("draw_flags").arr(v.draw_flags);
+  if (!v.bucket.empty()) w.key("bucket").arr(v.bucket);  // MC10: blueprint postflop decisions only
+  w.close();
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -101,6 +102,28 @@ std::vector<float> root_strategy(Solution& s) {
 
 const std::string kDet = R"({"mode":"deterministic","traversals_per_iteration":4096,"batch":256,"seed":3)";
 
+// Points GPUSOLVER_EQUITY_DIR at the source tree's tables for one test and restores the old value after it, so
+// later tests in the process never generate tables into the source tree.
+struct EquityDirScope {
+  bool had = false;
+  std::string old;
+  EquityDirScope() {
+    if (const char* v = std::getenv("GPUSOLVER_EQUITY_DIR")) {
+      had = true;
+      old = v;
+    }
+    setenv("GPUSOLVER_EQUITY_DIR", kTables.c_str(), 1);
+  }
+  EquityDirScope(const EquityDirScope&) = delete;
+  EquityDirScope& operator=(const EquityDirScope&) = delete;
+  ~EquityDirScope() {
+    if (had)
+      setenv("GPUSOLVER_EQUITY_DIR", old.c_str(), 1);
+    else
+      unsetenv("GPUSOLVER_EQUITY_DIR");
+  }
+};
+
 }  // namespace
 
 // check_spot: a preflop-rooted spot is valid, normalized (spot_v2.md §7) and keyed "3:<32 hex>"; notes, member
@@ -174,7 +197,7 @@ TEST(mc6_estimate_preflop) {
 // nlhe_mccfr on heads-up push/fold: metrics (nashconv_mbb exact with the committed heads-up table), queries,
 // Full save, open, continue = uninterrupted run, Standard and PreflopOnly saves, autosave.
 TEST(mc6_nlhe_mccfr_job_save_open_resume) {
-  setenv("GPUSOLVER_EQUITY_DIR", kTables.c_str(), 1);
+  const EquityDirScope equity_dir;
   const std::string spot = hu_pushfold(10);
   const fs::path full = scratch("hu_full.gsol"), cont = scratch("hu_cont.gsol"), ref = scratch("hu_ref.gsol");
   const fs::path std_file = scratch("hu_std.gsol"), pre = scratch("hu_pre.gsol"), ck = scratch("hu_ck.gsol");
@@ -374,7 +397,7 @@ TEST(mc6_nlhe_mccfr_6max_profile) {
 // Continuing a Full save keeps the game (gsol_format.md §8.5): another terminal model or showdown rule is
 // refused (kUnsupported), the trainer's options too; the same options continue.
 TEST(mc6_nlhe_mccfr_resume_refuses_another_game) {
-  setenv("GPUSOLVER_EQUITY_DIR", kTables.c_str(), 1);
+  const EquityDirScope equity_dir;
   const std::string spot = hu_pushfold(10);
   const fs::path full = scratch("hu_game_full.gsol");
   Status st;

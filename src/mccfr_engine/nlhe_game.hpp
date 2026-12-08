@@ -28,12 +28,22 @@
 //    pushfold.hpp: a contested pot of two seats is split by their heads-up class equity, of three seats by the
 //    three-way class shares; the deal is still one deck (the portfolio's deal weights).
 //
+// MC10, the blueprint (GameSettings::blueprint, blueprint.hpp): a flop root that matches a tree.postflop entry is
+// a chance node over its heads-up postflop subtree (the exact engine's ActionTree, node ids after the preflop
+// tree's); a postflop decision's class is the actor's card bucket on that street (GameSettings::buckets, true
+// cards: the dealt board's first 3 / 4 / 5 cards), averaged by SWA; turn and river chance nodes have one child
+// (the cards are in the deal and reach the strategy only through the buckets). Postflop terminals pay exactly
+// what gs::settle_pots pays on the dealt cards (one pot between the two live seats with the preflop dead money,
+// uncalled chips returned, odd chips to the first seat in seat order, rake on the pot: tested against
+// settle_pots), never an expectation. prune_threshold() gives the pruning thresholds of preflop_scope.md §3.4.
+//
 // Utilities are chips (the spot's chip unit), zero-sum without rake. The game is copyable data plus pointers
 // to the tree and the tables, which must outlive it.
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -46,6 +56,8 @@
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
+#include "mccfr_engine/blueprint.hpp"
+#include "mccfr_engine/buckets.hpp"
 
 namespace gs::mccfr::nlhe {
 
@@ -63,6 +75,13 @@ struct GameSettings {
   const pushfold::ClassTables* tables = nullptr;
   // Exact heads-up showdowns in expectation (above); null = the dealt board. Not owned.
   const equity::HuComboTable* hu_combo = nullptr;
+  // MC10: the blueprint's postflop subtrees and their card buckets (both or neither; null: flop roots are
+  // equity leaves). The blueprint must have been built from the same tree.
+  std::shared_ptr<const Blueprint> blueprint;
+  std::shared_ptr<const Bucketing> buckets;
+  // Negative-regret pruning threshold (preflop_scope.md §3.4): C_I = -prune_c x (pot + effective stack behind)
+  // at postflop decisions before the river, in chips.
+  double prune_c = 1000;
 };
 
 struct Deal {
@@ -73,6 +92,8 @@ struct Deal {
   uint32_t ranked = 0;   // bit s: rank[s] is computed (lazily, on the first showdown that needs it)
   bool board_ready = false;
   BoardEval eval;        // the board, prepared on first use
+  std::array<std::array<uint16_t, 3>, kMaxSeats> bucket{};  // MC10: per seat and street slot, lazily
+  uint32_t bucketed = 0;  // bit 3 x seat + slot: bucket[seat][slot] is computed
 };
 
 // A terminal's money, prepared once: the pots of gs::build_pots and what does not depend on the cards.
@@ -111,15 +132,45 @@ class PreflopGame {
   void deal(RngStream& rng, Deal& d) const;
   static constexpr uint64_t kTrialDeals = uint64_t(1) << 20;
   static constexpr uint64_t kMaxDealTries = uint64_t(1) << 26;
-  uint32_t infoset_class(uint32_t node, Deal& d) const { return d.cls[pub_.nodes[node].actor]; }
+  // Deals with the first board.size() board cards fixed (values at a postflop node: its flop, turn, river);
+  // the hole cards and the remaining board cards as deal() deals them, from the cards left. Weighted ranges by
+  // rejection (throws like deal()).
+  void deal_fixed(RngStream& rng, Deal& d, std::span<const Card> board) const;
+  uint32_t infoset_class(uint32_t node, Deal& d) const {
+    const PublicNode& n = pub_.nodes[node];
+    if (n.aux == 0) return d.cls[n.actor];
+    return bucket_of(d, n.actor, int(n.aux) - 1);
+  }
   uint32_t chance_child(uint32_t, Deal&) const { return 0; }
+  // The seat's bucket on street slot 0 flop .. 2 river of the dealt board (blueprints only).
+  uint16_t bucket_of(Deal& d, int seat, int slot) const {
+    const uint32_t bit = 1u << (3 * seat + slot);
+    if (!(d.bucketed & bit)) {
+      d.bucket[size_t(seat)][size_t(slot)] = buckets_->bucket(slot, d.hole[size_t(seat)], d.board.data());
+      d.bucketed |= bit;
+    }
+    return d.bucket[size_t(seat)][size_t(slot)];
+  }
+  // Chips the seat has put in (blinds, bets, antes) at a public node; for a postflop node of a live seat its
+  // preflop chips plus its postflop bets on the path (the template's commitment).
+  double paid_at(uint32_t node, int seat) const;
+  // MC10: C_I of a decision node (< 0 at postflop decisions before the river, else 0).
+  float prune_threshold(uint32_t node) const { return node < n_pre_ ? 0.f : prune_[node - n_pre_]; }
+  const Blueprint* blueprint() const { return bp_; }
+  const Bucketing* buckets() const { return buckets_; }
+  bool has_postflop() const { return bp_ != nullptr; }
+  uint32_t preflop_nodes() const { return n_pre_; }
+  // Street slot of a public node: -1 preflop, 0 flop, 1 turn, 2 river (postflop decisions, chance and terminal
+  // nodes by their template street).
+  int street_slot(uint32_t node) const { return node < n_pre_ ? -1 : int(post_street_[node - n_pre_]); }
   // At a terminal: the seat's net chips. At a node where the seat has folded: minus what it put in.
   double utility(uint32_t node, int player, Deal& d) const;
   // Every seat's net chips at a terminal.
   void utilities(uint32_t node, Deal& d, double* out) const;
 
-  // The terminal record of a terminal node (index into terminals()), -1 for decisions.
-  int32_t terminal_of(uint32_t node) const { return terminal_of_[node]; }
+  // The terminal record of a preflop terminal node (index into terminals()), -1 for decisions, flop roots
+  // with postflop and postflop nodes.
+  int32_t terminal_of(uint32_t node) const { return node < n_pre_ ? terminal_of_[node] : -1; }
   const std::vector<Terminal>& terminals() const { return terminals_; }
 
  private:
@@ -129,6 +180,18 @@ class PreflopGame {
   HandRank rank_of(Deal& d, int seat) const;
   double seat_net(const Terminal& t, int p, Deal& d) const;
   double seat_net_classes(const Terminal& t, int p, const Deal& d) const;
+  double post_utility(uint32_t node, int p, Deal& d) const;
+  void build_postflop();
+  bool try_holes_avoiding(RngStream& rng, Deal& d, CardMask& used, CardMask fixed) const;
+
+  // MC10: a postflop terminal (one per root and template terminal).
+  struct PostTerm {
+    uint16_t root = 0;
+    uint8_t showdown = 0;  // 0 fold, 1 showdown
+    uint8_t folder = 0;    // fold: the seat that folded
+    std::array<int32_t, 2> post{};  // chips OOP, IP put in since the flop root
+  };
+  static constexpr uint32_t kPostTerm = 0x80000000u;  // PublicNode::aux of a postflop terminal: flag | index
 
   const rules::PreflopTree* tree_;
   GameSettings settings_;
@@ -144,6 +207,15 @@ class PreflopGame {
     std::vector<double> prob;
   };
   std::vector<Alias> alias_;
+  // MC10
+  const Blueprint* bp_ = nullptr;
+  const Bucketing* buckets_ = nullptr;
+  uint32_t n_pre_ = 0;  // preflop nodes (the rules tree's size)
+  std::vector<PostTerm> post_terms_;
+  std::vector<float> prune_;          // per postflop node: C_I
+  std::vector<uint8_t> post_street_;  // per postflop node: street slot
+  std::array<double, kMaxSeats> antes_{};  // dead money per seat (antes)
+  double post_cap_ = 0;               // rake cap of a heads-up pot that saw the flop
 };
 
 }  // namespace gs::mccfr::nlhe

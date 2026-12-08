@@ -2,11 +2,13 @@
 // implementations of
 //
 //  * nlhe_mccfr      ES-MCCFR (MC4's trainer) on the NLHE preflop game (nlhe_game.hpp) for 2-10 seats and any
-//                    rules tree; flop roots are equity leaves until MC8/MC10; Full saves resume.
+//                    rules tree; flop roots are equity leaves, or (MC10, docs/design/mc10.md) blueprints with an
+//                    abstracted heads-up postflop where tree.postflop matches and an abstraction is chosen;
+//                    Full saves resume.
 //  * pushfold_exact  MC5's full-width class CFR (DCFR) for 2-3 seats on trees without flop roots, with exact
 //                    NashConv; a reference engine (Standard and PreflopOnly saves, not resumable).
 //
-// and the loaded form of their gs.sol/2 files (game "nlhe_preflop", preflop_solution.hpp), plus the registry
+// and the loaded form of their gs.sol/2 files (games "nlhe_preflop", "nlhe_blueprint": preflop_solution.hpp), plus the registry
 // facts: EngineInfo, estimate(). Queries (C1 addendum, mccfr.md §7) are served over the stub's node form of the
 // compiled tree (McTree) with the engine's average strategy; values are sampled estimates (values_estimated).
 #pragma once
@@ -38,6 +40,10 @@ std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& pa
 bool is_pfref_file(const std::string& path);
 // Bytes open_preflop_solution allocates (the profile, the tree), from the header. Throws like the reader.
 uint64_t preflop_open_bytes(const std::string& path);
+// MC10: whether the abstraction a blueprint header names can be loaded (a synthetic one, an existing file_hint
+// (from the working directory or next to `solution_path`) or the content-addressed file in the abstraction
+// cache); true for a header without `abstraction`.
+bool abstraction_available(const std::string& header_json, const std::string& solution_path = "");
 
 // estimate() of a preflop-rooted spot for one of the two engines: decision nodes, exact table bytes
 // (StoreLayout for nlhe_mccfr; the full-width solver's vectors for pushfold_exact), RAM check.

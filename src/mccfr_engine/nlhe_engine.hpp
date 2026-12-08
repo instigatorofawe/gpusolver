@@ -21,6 +21,22 @@ namespace gs::mccfr::nlhe {
 // order) with k actions, class c: profile[169 * action_offset(d) + c * k + a].
 using Profile = std::vector<double>;
 
+// MC10: the average strategy at the blueprint's postflop decisions, per (public node, bucket): the trainer's
+// averages (Engine::postflop_policy) or a loaded file's (blueprint_solution.hpp).
+class PostflopPolicy {
+ public:
+  virtual ~PostflopPolicy() = default;
+  // out = the node's k action probabilities (sum 1) for the bucket.
+  virtual void row(uint32_t node, uint32_t bucket, double* out) const = 0;
+};
+
+// A strategy over the whole public tree: the class profile preflop, the bucket rows postflop (null without
+// postflop).
+struct Policy {
+  std::span<const double> preflop;
+  const PostflopPolicy* postflop = nullptr;
+};
+
 class Engine {
  public:
   // The tree and the tables are owned by the engine (the game points into them). Throws std::invalid_argument
@@ -51,7 +67,14 @@ class Engine {
 
   // The average strategy as a profile (rows normalized; uniform where never reached).
   Profile average_profile() const;
+  // Any decision node of the public tree (preflop: class; postflop: bucket).
   void average_strategy(int32_t node, int cls, double* out) const;
+  // The trainer's postflop averages as a PostflopPolicy (valid while the engine lives; read between rounds).
+  const PostflopPolicy& postflop_policy() const;
+  TrainerStats stats() const;
+  // Raw tables of one decision node and class (k regrets, k averages), for the blueprint writer.
+  const float* regrets(uint32_t node, uint32_t cls) const;
+  const double* averages(uint32_t node, uint32_t cls) const;
 
   // Checkpoint state (gs.sol/2 Full: `state` header and state/regrets, state/averages in store order).
   TrainerState state() const;
@@ -77,6 +100,10 @@ struct SampledValues {
 // passes, mccfr.md §4). Bitwise reproducible for any thread count. `pool` may be null.
 SampledValues root_values(const PreflopGame& game, std::span<const double> profile, int64_t deals, uint64_t seed,
                           ThreadPool* pool);
+// MC10: the same over a policy with postflop: preflop enumerated, the postflop played out by sampling each
+// postflop action from the policy (unbiased).
+SampledValues root_values(const PreflopGame& game, const Policy& policy, int64_t deals, uint64_t seed,
+                          ThreadPool* pool);
 
 // Counterfactual values at one node, per seat and class, in the Pio convention (chips won from the pot as it
 // stands; folding 0): ev[s * 169 + c] = E[u_s + paid_s(node) | class c, the node reached], the deal weighted by
@@ -85,9 +112,16 @@ SampledValues root_values(const PreflopGame& game, std::span<const double> profi
 struct NodeValues {
   std::vector<double> ev, weight, action_ev;
   int64_t deals = 0;
+  int classes = 169;  // 169 hand classes, or 1,326 combos at a postflop node (MC10)
 };
 // `line` = node ids from the root to the node (inclusive).
 NodeValues node_values(const PreflopGame& game, std::span<const double> profile, std::span<const int32_t> line,
                        int64_t deals, uint64_t seed, ThreadPool* pool);
+// MC10: any node of the public tree, `line` = public node ids from the root. At a postflop node the deals hold
+// `board` (the cards dealt on the path: 3 to 5) and the values are per combo, not per class: ev[s * 1326 +
+// combo], weight likewise, action_ev[a * 1326 + combo] (NodeValues::classes = 1326). Below the node the
+// postflop is played out by sampling, as root_values does.
+NodeValues node_values(const PreflopGame& game, const Policy& policy, std::span<const int32_t> line,
+                       std::span<const Card> board, int64_t deals, uint64_t seed, ThreadPool* pool);
 
 }  // namespace gs::mccfr::nlhe

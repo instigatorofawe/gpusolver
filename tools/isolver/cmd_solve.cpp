@@ -204,7 +204,7 @@ int cmd_solve(int argc, char** argv, int first) {
     if (!pr.resumable) throw Failure(file + ": not a Full save (save mode " + pr.save_mode + "); nothing to continue");
     // The engine that wrote it (gs.sol/2 provenance.engine; a preflop solution names nlhe_mccfr).
     const nlohmann::json header = nlohmann::json::parse(pr.header_json, nullptr, false);
-    if (header.is_object() && header.value("game", "") == "nlhe_preflop") {
+    if (header.is_object() && (header.value("game", "") == "nlhe_preflop" || header.value("game", "") == "nlhe_blueprint")) {
       s.engine_id = "nlhe_mccfr";
       s.engine_given = true;
     }

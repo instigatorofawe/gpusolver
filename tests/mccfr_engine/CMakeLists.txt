@@ -2,7 +2,9 @@
 add_executable(gpusolver_mccfr_tests
   ${PROJECT_SOURCE_DIR}/tests/test_main.cpp
   test_nlhe_game.cpp
-  test_preflop_api.cpp)
+  test_preflop_api.cpp
+  test_blueprint.cpp
+  test_blueprint_api.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)

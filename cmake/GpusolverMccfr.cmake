@@ -5,12 +5,15 @@
 #                    pots and rake), MC4's trainer behind a non-template interface, the sampled value
 #                    estimators, gs.sol/2 `nlhe_preflop` solutions (writer, reader, resume), and the backends of
 #                    the engines nlhe_mccfr and pushfold_exact (session::SolveBackend), with their registry entries.
-#                    Links gs_mccfr, whose -ffp-contract=off then applies to these sources only (the facade and
+#                    MC10: the blueprint's postflop (per-root heads-up ActionTrees, card buckets over MC9's gs_abs,
+#                    negative-regret pruning) and gs.sol/2 `nlhe_blueprint` files. Links gs_mccfr, whose -ffp-contract=off then applies to these sources only (the facade and
 #                    the heads-up engine link this library but do not compile with that flag: it is not PUBLIC
 #                    here). Never compiles heads-up engine sources.
 #
 # Included from cmake/GpusolverAPI.cmake (needs gpusolver_session and gpusolver_gsol).
 add_library(gpusolver_mccfr STATIC
+  src/mccfr_engine/blueprint.cpp
+  src/mccfr_engine/buckets.cpp
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
   src/mccfr_engine/preflop_solution.cpp
@@ -19,9 +22,14 @@ add_library(gpusolver_mccfr STATIC
 target_include_directories(gpusolver_mccfr PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MIT
 target_link_libraries(gpusolver_mccfr
-  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_equity gs_poker gs_platform
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_abs gs_equity gs_poker gs_platform
   PRIVATE gs_mccfr gpusolver_options)
 
 # M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
 add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
 target_link_libraries(mc6_validate PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC10 (docs/design/mc10.md §5): blueprint sizes, training speed and regret trends.
+add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
+target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)

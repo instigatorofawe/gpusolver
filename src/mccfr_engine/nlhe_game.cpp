@@ -55,6 +55,17 @@ void build_alias(const std::array<float, kNumCombos>& w, std::vector<uint16_t>& 
 PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
     : tree_(&tree), settings_(std::move(settings)), n_(tree.seats()) {
   const int n = n_;
+  n_pre_ = uint32_t(tree.size());
+  if (bool(settings_.blueprint) != bool(settings_.buckets))
+    throw std::invalid_argument("a blueprint needs both its postflop trees and its card buckets");
+  if (settings_.blueprint && !settings_.blueprint->empty()) {
+    bp_ = settings_.blueprint.get();
+    buckets_ = settings_.buckets.get();
+    if (bp_->preflop_nodes() != n_pre_) throw std::invalid_argument("the blueprint belongs to another tree");
+    if (settings_.model != TerminalModel::kTrueGame)
+      throw std::invalid_argument("a blueprint with postflop plays the true game (terminal_model true_game)");
+    if (!(settings_.prune_c > 0)) throw std::invalid_argument("pruning.c must be positive");
+  }
   if (std::string why = settings_.rake.validate(); !why.empty()) throw std::invalid_argument("rake: " + why);
   if (!settings_.weights.empty()) {
     if (settings_.weights.size() != size_t(n)) throw std::invalid_argument("one range per seat");
@@ -103,6 +114,9 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       p.actor = uint8_t(nd.actor);
       p.num_children = nd.num_edges;
       p.num_classes = K;
+    } else if (bp_ && bp_->root_of_pre(id) >= 0) {
+      p.kind = NodeKind::kChance;  // a flop root with postflop: its subtree's root is the only child
+      p.num_children = 1;
     } else {
       p.kind = NodeKind::kTerminal;
       p.num_children = 0;
@@ -153,7 +167,70 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
     const auto edges = tree.edges(id);
     for (size_t a = 0; a < edges.size(); ++a) pub_.set_child(uint32_t(id), uint32_t(a), uint32_t(edges[a].child));
   }
+  for (int s = 0; s < n; ++s) antes_[size_t(s)] = double(dead[size_t(s)]);
+  if (bp_) build_postflop();
   pub_.validate(n);
+}
+
+void PreflopGame::build_postflop() {
+  const Blueprint& bp = *bp_;
+  const uint32_t all = (1u << n_) - 1;
+  const uint32_t total = bp.total_nodes();
+  pub_.nodes.reserve(total);
+  prune_.assign(total - n_pre_, 0.f);
+  post_street_.assign(total - n_pre_, 0);
+  post_cap_ = settings_.rake.cap_for(n_, 2);
+  for (int r = 0; r < int(bp.roots().size()); ++r) {
+    const PostflopRoot& root = bp.root(r);
+    const ActionTree& at = bp.tree_of(r);
+    if (pub_.size() != root.first) throw std::logic_error("blueprint numbering");
+    pub_.set_child(uint32_t(root.pre), 0, root.first);
+    const uint32_t others = all & ~(1u << root.oop) & ~(1u << root.ip);
+    for (uint32_t i = 0; i < at.size(); ++i) {
+      const TreeNode& tn = at.node(i);
+      const size_t j = root.first + i - n_pre_;
+      post_street_[j] = uint8_t(street_index(tn.street));
+      PublicNode p;
+      p.exited = others;
+      switch (tn.kind) {
+        case gs::NodeKind::kDecision: {
+          const int slot = street_index(tn.street);
+          p.kind = NodeKind::kDecision;
+          p.average = AverageKind::kSwa;
+          p.actor = tn.player == 0 ? root.oop : root.ip;
+          p.num_children = tn.num_children;
+          p.num_classes = buckets_->buckets(slot);
+          p.aux = uint32_t(1 + slot);
+          if (tn.street != Street::kRiver) {
+            const int64_t behind = root.eff - std::max(tn.commit[0], tn.commit[1]);
+            const double delta = double(at.pot(i)) + double(std::max<int64_t>(behind, 0));
+            prune_[j] = float(-settings_.prune_c * delta);
+          }
+          break;
+        }
+        case gs::NodeKind::kChance:
+          p.kind = NodeKind::kChance;
+          p.num_children = 1;
+          break;
+        default: {
+          PostTerm t;
+          t.root = uint16_t(r);
+          t.showdown = tn.kind == gs::NodeKind::kShowdown ? 1 : 0;
+          t.folder = tn.kind == gs::NodeKind::kFold ? (tn.player == 0 ? root.oop : root.ip) : 0;
+          t.post = tn.commit;
+          p.kind = NodeKind::kTerminal;
+          p.aux = kPostTerm | uint32_t(post_terms_.size());
+          post_terms_.push_back(t);
+          break;
+        }
+      }
+      pub_.add(p);
+    }
+    for (uint32_t i = 0; i < at.size(); ++i) {
+      const auto kids = at.children(i);
+      for (uint32_t a = 0; a < kids.size(); ++a) pub_.set_child(root.first + i, a, root.first + kids[a]);
+    }
+  }
 }
 
 bool PreflopGame::try_holes(RngStream& rng, Deal& d, CardMask& used) const {
@@ -176,6 +253,7 @@ void PreflopGame::deal(RngStream& rng, Deal& d) const {
   const int n = n_;
   d.ranked = 0;
   d.board_ready = false;
+  d.bucketed = 0;
   if (full_) {
     // Partial Fisher-Yates over one deck: 2N hole cards, then the board (exact for full, equal ranges).
     std::array<Card, kNumCards> deck;
@@ -210,6 +288,66 @@ void PreflopGame::deal(RngStream& rng, Deal& d) const {
     const int j = b + int(rng.below(uint32_t(m - b)));
     std::swap(rest[size_t(b)], rest[size_t(j)]);
     d.board[size_t(b)] = rest[size_t(b)];
+  }
+}
+
+bool PreflopGame::try_holes_avoiding(RngStream& rng, Deal& d, CardMask& used, CardMask fixed) const {
+  used = fixed;
+  bool ok = true;
+  for (int s = 0; s < n_ && ok; ++s) {
+    const Alias& a = alias_[size_t(s)];
+    const uint32_t i = rng.below(uint32_t(a.combo.size()));
+    const uint16_t c = rng.uniform() < a.prob[i] ? a.combo[i] : a.combo[a.alias[i]];
+    const CardMask m = combo_mask(c);
+    if (used & m) ok = false;
+    used |= m;
+    d.hole[size_t(s)] = combo_hole(c);
+    d.cls[size_t(s)] = uint8_t(hand_class_of_combo(c));
+  }
+  return ok;
+}
+
+void PreflopGame::deal_fixed(RngStream& rng, Deal& d, std::span<const Card> board) const {
+  const int n = n_;
+  d.ranked = 0;
+  d.board_ready = false;
+  d.bucketed = 0;
+  CardMask fixed = 0;
+  for (size_t b = 0; b < board.size(); ++b) {
+    d.board[b] = board[b];
+    fixed |= card_bit(board[b]);
+  }
+  std::array<Card, kNumCards> rest;
+  int m = 0;
+  if (full_) {
+    for (int c = 0; c < kNumCards; ++c)
+      if (!((fixed >> c) & 1)) rest[size_t(m++)] = Card(c);
+    const int need = 2 * n + 5 - int(board.size());
+    for (int i = 0; i < need; ++i) {
+      const int j = i + int(rng.below(uint32_t(m - i)));
+      std::swap(rest[size_t(i)], rest[size_t(j)]);
+    }
+    for (int s = 0; s < n; ++s) {
+      const Hole h = canonical_hole(Hole{rest[size_t(2 * s)], rest[size_t(2 * s + 1)]});
+      d.hole[size_t(s)] = h;
+      d.cls[size_t(s)] = uint8_t(hand_class_of(h));
+    }
+    for (size_t b = board.size(); b < 5; ++b) d.board[b] = rest[size_t(2 * n) + b - board.size()];
+    return;
+  }
+  CardMask used = 0;
+  uint64_t tries = 0;
+  while (!try_holes_avoiding(rng, d, used, fixed))
+    if (++tries >= kMaxDealTries)
+      throw std::runtime_error("the seats' ranges did not deal around the board without a card conflict in " +
+                               std::to_string(kMaxDealTries) + " tries");
+  for (int c = 0; c < kNumCards; ++c)
+    if (!((used >> c) & 1)) rest[size_t(m++)] = Card(c);
+  for (size_t b = board.size(); b < 5; ++b) {
+    const size_t i = b - board.size();
+    const int j = int(i) + int(rng.below(uint32_t(m - int(i))));
+    std::swap(rest[i], rest[size_t(j)]);
+    d.board[b] = rest[i];
   }
 }
 
@@ -312,7 +450,54 @@ double PreflopGame::seat_net_classes(const Terminal& t, int p, const Deal& d) co
   return won - t.paid[size_t(p)];
 }
 
+// A heads-up postflop terminal, settled as gs::settle_pots settles it (tests check equality): one pot of the
+// preflop dead money (antes, folded seats' chips) plus the matched chips of the two live seats, uncalled chips
+// returned, the winner (or both, split, odd units to the first seat in seat order) pays the rake.
+double PreflopGame::post_utility(uint32_t node, int p, Deal& d) const {
+  const PublicNode& nd = pub_.nodes[node];
+  if (nd.kind != NodeKind::kTerminal) {  // p has left the hand before the flop
+    const auto [r, at] = bp_->locate(node);
+    return -paid_[size_t(bp_->root(r).pre)][size_t(p)];
+  }
+  const PostTerm& t = post_terms_[nd.aux & ~kPostTerm];
+  const PostflopRoot& root = bp_->root(t.root);
+  if (p != root.oop && p != root.ip) return -paid_[size_t(root.pre)][size_t(p)];
+  const int me = p == root.oop ? 0 : 1;
+  const int other = root.oop + root.ip - p;
+  const double x_me = double(root.c_pre + t.post[size_t(me)]), x_ot = double(root.c_pre + t.post[size_t(1 - me)]);
+  const double m = std::min(x_me, x_ot);
+  const double dead_money = double(root.pot - 2 * root.c_pre);  // antes and the folded seats' chips
+  const double total = dead_money + 2 * m;
+  const double rake = settings_.rake.raked() && total > 0 ? std::min(settings_.rake.rate * total, post_cap_) : 0.0;
+  const double paid = x_me + antes_[size_t(p)];
+  if (!t.showdown) {
+    if (t.folder == p) return -paid;
+    return (x_me - m) + total - rake - paid;
+  }
+  const HandRank a = rank_of(d, p), b = rank_of(d, other);
+  if (a < b) return -paid;
+  if (a > b) return (x_me - m) + total - rake - paid;
+  // A split: whole chip units each, the odd unit and anything below a unit to the first seat in seat order.
+  const Chips u = tree_->spot().chip_unit;
+  const Chips tot = Chips(std::llround(total));
+  const Chips units = tot / u, below = tot % u;
+  double won = double((units / 2) * u);
+  if (p < other) won += double((units % 2) * u + below);
+  return (x_me - m) + won - rake / 2 - paid;
+}
+
+double PreflopGame::paid_at(uint32_t node, int seat) const {
+  if (node < n_pre_) return paid_[node][size_t(seat)];
+  const auto [r, at] = bp_->locate(node);
+  const PostflopRoot& root = bp_->root(r);
+  const double pre = paid_[size_t(root.pre)][size_t(seat)];
+  if (seat == root.oop) return pre + bp_->tree_of(r).node(at).commit[0];
+  if (seat == root.ip) return pre + bp_->tree_of(r).node(at).commit[1];
+  return pre;
+}
+
 double PreflopGame::utility(uint32_t node, int p, Deal& d) const {
+  if (node >= n_pre_) return post_utility(node, p, d);
   const int32_t ti = terminal_of_[node];
   if (ti < 0) return -paid_[node][size_t(p)];  // folded at a decision node: what it put in is lost
   const Terminal& t = terminals_[size_t(ti)];
