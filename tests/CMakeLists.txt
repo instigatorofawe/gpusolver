@@ -7,6 +7,7 @@ set(TEST_SOURCES
   test_ranges.cpp
   test_smoke.cpp
   test_solver_cpu.cpp
+  test_solver_pcs.cpp
   test_solver_ref.cpp
   test_rake.cpp
   test_terminal_eval.cpp
@@ -148,3 +149,4 @@ add_test(NAME gs_core_link_check COMMAND gs_core_link_check)
 
 # MCCFR core (docs/design/mc4.md): gs_mccfr_tests, gs_core_header_check_gs_mccfr.
 add_subdirectory(mccfr)
+add_subdirectory(mccfr_hu)  # MC15a: the HU postflop game adapter (gs_mccfr_hu)

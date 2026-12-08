@@ -49,3 +49,16 @@ if(GPUSOLVER_BUILD_API)
       COMMAND mccfr_bench --game nlhe --seats 3 --threads 2 --round 1024 --seconds 0.2 --warmup 0)
   endif()
 endif()
+
+# MC15a A/B harness (docs/design/mc15a.md): full width vs public chance sampling vs ES on one HU postflop spot,
+# exploitability from the exact engine's best response.
+add_executable(pcs_es_ab pcs_es_ab.cpp)
+target_link_libraries(pcs_es_ab PRIVATE gs_mccfr_hu gpusolver_options)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME pcs_es_ab_smoke_pcs
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method pcs --river-cards 1
+            --threads 2 --max-iters 20 --seconds 5)
+  add_test(NAME pcs_es_ab_smoke_es
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method es --round 1024
+            --threads 2 --max-iters 4096 --seconds 5)
+endif()

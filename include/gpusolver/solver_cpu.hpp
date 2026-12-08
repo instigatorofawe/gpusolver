@@ -31,6 +31,28 @@
 
 namespace gs {
 
+// Public chance sampling (PCS; Johanson, Bard, Lanctot, Gibson & Bowling 2012, "Efficient Nash Equilibrium
+// Approximation through Monte Carlo Counterfactual Regret Minimization", AAMAS; docs/design/mc15a.md).
+// Each training iteration draws the public chance outcomes once, for both players' traversals: `turn_cards`
+// turn boards (flop roots) out of all of them, and below each drawn turn board `river_cards` river boards
+// (flop and turn roots), uniformly without replacement, from a stream keyed by (seed, iteration). The
+// traversals then run the engine's full per-hand vector update on the drawn boards only. A chance node sums
+// its drawn children times n / k (n outcomes, k drawn): an unbiased estimate of its full-width value, so the
+// regrets of every node above it get unbiased updates, and the drawn instances get their exact update for
+// that board. Instances not drawn are not touched; when an instance is trained again, the DCFR discounts of
+// the iterations it missed are applied first (one product per instance, folded into that iteration's
+// factors), so its regrets and cumulative strategy carry the same per-iteration weights as in a full-width
+// run whose updates on the missed iterations were zero. Evaluation (best responses, values) is always full
+// width. 0 (or k >= n) draws every outcome: with both 0 the solver is the full-width engine, bit for bit;
+// with any count set and every outcome drawn, the PCS path reproduces the full-width iterates bit for bit
+// too (tests). Requires use_isomorphism = false. A river root has no chance node: sampling changes nothing.
+struct ChanceSampling {
+  int turn_cards = 0;   // turn boards per iteration (flop roots); 0 = all
+  int river_cards = 0;  // river boards per drawn turn board (flop and turn roots); 0 = all
+  uint64_t seed = 1;
+  bool enabled() const { return turn_cards > 0 || river_cards > 0; }
+};
+
 struct CpuSolverOptions {
   bool use_isomorphism = false;  // suit isomorphism at chance nodes (M1 / isomorphic_outcomes)
   DcfrParams dcfr;
@@ -58,6 +80,8 @@ struct CpuSolverOptions {
   // current / root values and average_cfv work as usual; iterate() and current_strategy() throw
   // std::logic_error (they need regrets).
   bool browse_only = false;
+  // Public chance sampling of training iterations (MC15a); default off (full width).
+  ChanceSampling sampling;
 };
 
 class CpuSolver final : public Solver {

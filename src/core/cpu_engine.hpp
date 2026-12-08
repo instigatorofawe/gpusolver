@@ -125,6 +125,31 @@ class CpuEngine {
     std::vector<std::vector<uint8_t>> turn_slots;  // [turn]: slots in use, in summation order
     // [turn][slot][root_index][1 + gmax][ss] (written while traversing)
     mutable std::vector<double, VectorAlignedAllocator<double>> partial;
+    // Public chance sampling (pcs.plan only; empty in every other plan): a task's [rb0, rb1) indexes
+    // river_list, which holds the drawn river boards; turn_scale[turn board] (n / k of its rivers) multiplies
+    // the f64 sums before the chance nodes are finalized.
+    std::vector<int32_t> river_list;
+    std::vector<double> turn_scale;
+  };
+  // Public chance sampling (CpuSolverOptions::sampling, MC15a): the draw of the current training iteration
+  // and the per-instance training stamps for the catch-up discount.
+  struct Pcs {
+    bool on = false;                      // sampling enabled and the spot has a chance street
+    std::vector<int32_t> turns;           // drawn turn boards, ascending ({0} for a turn root)
+    double turn_scale = 1;                // flop roots: n / k of the turn boards
+    std::array<std::vector<uint8_t>, kNumStreets> active;  // [street][board]: board drawn (flop / turn)
+    std::array<std::vector<std::vector<Item>>, 2> top, bot;  // the drawn boards' upper items
+    RiverPlan plan;                       // the drawn boards' river tasks
+    std::vector<uint32_t> batch_order;    // batches, larger first (as cpu_plan)
+    // Decision instance (n, b) -> stamp[stamp_base[n] + b] = 1 + the last iteration that trained it (0 = never).
+    std::vector<size_t> stamp_base;
+    std::vector<uint32_t> stamp;
+    // Per iteration s: prefix sums of log(factor_s) over the nonzero factors and the last s with factor 0,
+    // for alpha, beta, gamma (DiscountFactors of s): products over missed iterations.
+    std::array<std::vector<double>, 3> log_prefix;
+    std::array<std::vector<int64_t>, 3> last_zero;
+    std::vector<int32_t> scratch;         // draw buffer
+    std::vector<std::pair<int32_t, int32_t>> spans;  // [drawn turn] -> range of plan.river_list
   };
   // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {
@@ -196,6 +221,8 @@ class CpuEngine {
   LockTable locks;
   DiscountFactors df;
   uint32_t iteration = 0;
+  Pcs pcs;
+  bool pcs_now = false;  // inside a PCS training traversal
   std::array<std::vector<float>, 2> equity;
 
   // `who` prefixes exception messages ("CpuSolver", "HybridSolver").
@@ -256,6 +283,13 @@ class CpuEngine {
   void build_iso_groups();
   void build_cpu_plan();
   void alloc_partial(RiverPlan& plan) const;
+  void build_pcs();
+  // Draws the public chance outcomes of training iteration `iteration` and builds its items and tasks.
+  void pcs_draw();
+  // Discount factors of the current iteration for training decision instance (n, b), with the discounts of
+  // the iterations it missed folded in; marks the instance trained in this iteration.
+  DiscountFactors pcs_factors(uint32_t n, int b);
+  void pcs_extend_tables(uint32_t upto);
 
   // ---- Traversal ----
   template <Mode M>
