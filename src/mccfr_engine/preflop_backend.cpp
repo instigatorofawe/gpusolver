@@ -1841,11 +1841,11 @@ uint64_t preflop_open_bytes(const std::string& path) {
   return bytes;
 }
 
-bool abstraction_available(const std::string& header_json) {
+bool abstraction_available(const std::string& header_json, const std::string& solution_path) {
   const json h = json::parse(header_json, nullptr, false);
   if (!h.is_object() || !h.contains("abstraction") || !h["abstraction"].is_object()) return true;
   const json& ab = h["abstraction"];
-  const std::string fp = ab.value("fingerprint", ""), hint = ab.value("file_hint", "");
+  const std::string fp = ab.value("fingerprint", ""), hint = hint_near(ab.value("file_hint", ""), solution_path);
   std::array<uint32_t, 3> syn{};
   if (nlhe::Bucketing::parse_synthetic(fp, syn)) return true;
   if (!hint.empty() && std::filesystem::is_regular_file(hint)) return true;

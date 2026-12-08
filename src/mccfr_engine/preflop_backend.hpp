@@ -41,8 +41,9 @@ bool is_pfref_file(const std::string& path);
 // Bytes open_preflop_solution allocates (the profile, the tree), from the header. Throws like the reader.
 uint64_t preflop_open_bytes(const std::string& path);
 // MC10: whether the abstraction a blueprint header names can be loaded (a synthetic one, an existing file_hint
-// or the content-addressed file in the abstraction cache); true for a header without `abstraction`.
-bool abstraction_available(const std::string& header_json);
+// (from the working directory or next to `solution_path`) or the content-addressed file in the abstraction
+// cache); true for a header without `abstraction`.
+bool abstraction_available(const std::string& header_json, const std::string& solution_path = "");
 
 // estimate() of a preflop-rooted spot for one of the two engines: decision nodes, exact table bytes
 // (StoreLayout for nlhe_mccfr; the full-width solver's vectors for pushfold_exact), RAM check.

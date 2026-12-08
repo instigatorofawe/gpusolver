@@ -628,7 +628,7 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.solution_id = str("solution_id");
     p.save_mode = str("save_mode");
     p.resumable = p.save_mode == "full";
-    if (str("game") == "nlhe_blueprint") p.abstraction_available = mccfr_engine::abstraction_available(h.header_json);
+    if (str("game") == "nlhe_blueprint") p.abstraction_available = mccfr_engine::abstraction_available(h.header_json, file);
   } catch (const std::bad_alloc&) {
     p.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)
