@@ -29,9 +29,9 @@ def class_name(c):
 def compare(a, b, gap_tol):
     dv = max(abs(x - y) for x, y in zip(a["value"], b["value"]))
     db = {d["path"]: d for d in b["decisions"]}
-    best_r = (0.0, "")
-    best_p = (0.0, "")
-    best_g = (0.0, "")
+    best_r = (0.0, "-")
+    best_p = (0.0, "-")
+    best_g = (0.0, "-")
     for d in a["decisions"]:
         e = db[d["path"]]
         where = f"{d['actor']}@{d['path']}"

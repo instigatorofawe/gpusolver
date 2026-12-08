@@ -8,10 +8,9 @@
 //  * deal weights are the exact deal counts per seating (gs_equity: 1,624,350 heads-up, 1,832,266,800
 //    three-way): card removal between all dealt hands, folded ones included, is exact in the weights;
 //  * pots are built from the terminal's commitments by gs::build_pots (main and side pots, antes dead,
-//  uncalled
-//    chips returned) and split by the class-level win shares of their eligible seats; ties split exactly
-//    (fractional chips: the engine's odd-chip rule, mc2.md §4 rule 3, moves at most one chip unit on a tie
-//    and is not modeled here);
+//    uncalled chips returned) and split by the class-level win shares of their eligible seats; ties split
+//    exactly (fractional chips: the engine's odd-chip rule, mc2.md §4 rule 3, moves at most one chip unit on
+//    a tie and is not modeled here);
 //  * TerminalModel::kTrueGame (the reference, user decision 2026-12-07): a pot contested by two seats while a
 //    third hand is out (folded, or all-in for less and not eligible) uses E2[i, j | k], the heads-up equity
 //    with the third hand's cards dead; a pot of all three uses the three-way shares. With two seats the

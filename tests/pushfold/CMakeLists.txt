@@ -21,7 +21,7 @@ add_test(NAME pushfold_ref_check_hu
 
 # Three-handed fixtures need the three-way tables (and E2 for the true game) from the gs_equity cache
 # ($GPUSOLVER_EQUITY_DIR or the per-user cache, mc2t.md §5); skipped (77) when they are not there. The
-# re-solve of two of them (about a minute each on 4 threads) is opt-in: GPUSOLVER_PUSHFOLD_FULL_TESTS=1.
+# re-solve of two of them (7 minutes in all on 4 threads of a loaded Mac) is opt-in: GPUSOLVER_PUSHFOLD_FULL_TESTS=1.
 file(GLOB _pfref_3 RELATIVE ${_pfref} CONFIGURE_DEPENDS ${_pfref}/3max_*.pfref)
 list(TRANSFORM _pfref_3 PREPEND "${_pfref}/")
 add_test(NAME pushfold_ref_check_threeway
