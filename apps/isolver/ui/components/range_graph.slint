@@ -1,0 +1,205 @@
+// U7 DistributionGraph: the graph in the Browser's middle column (docs/design/ui_u7.md §1.2). Per shown seat and
+// metric a sorted-value curve of the seat's range (x = position in the range by matchup weight, 0-100; y =
+// equity in %, or EV in % of the pot), its combos as round markers; the legend above (the seats' values in the
+// current units, the combos and EQR in the tooltip), the show boxes on the right. Every path, tick and text is
+// gs::app::range_graph() (range_graph.hpp); this file only draws them. The paths live in a viewbox of
+// view-width x 100 that has the plot's aspect ratio (a Path keeps the viewbox's aspect): the plot reports its
+// size (`resized`) and the app core recomputes. On the design tokens (ChartColors, ux_tokens.md §2.1-2.2).
+import { CheckBox } from "std-widgets.slint";
+import {
+    Surface, Border, ChartColors, Radius, Space, Size, Stroke, Type, Caption, Tone
+} from "../tokens/tokens.slint";
+
+export struct GraphSeriesData {
+    line: string,      // SVG commands in the viewbox (view-width x 100)
+    marks: string,     // filled circles
+    hover: string,     // the hovered explorer row's combos (ChartColors.highlight)
+    tone: int,         // ChartColors.series index (already reduced modulo its length)
+    thin: bool,        // a selection is active: the markers carry it
+}
+export struct GraphLegendData { text: string, tone: int, tip: string }
+export struct GraphTickData { label: string, at: float }
+export struct GraphSeatData { name: string, on: bool }
+
+// A show box (the std CheckBox loses its binding when clicked: re-set from the model on every change).
+export component ShowBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled();
+    height: Size.control-h;
+    HorizontalLayout {
+        cb := CheckBox {
+            text: root.text;
+            init => { self.checked = root.checked; }
+            toggled => { root.toggled(); }
+        }
+    }
+    changed checked => { cb.checked = root.checked; }
+}
+
+export component DistributionGraph inherits Rectangle {
+    in property <[GraphSeriesData]> series;
+    in property <[GraphLegendData]> legend;
+    in property <[GraphTickData]> x-ticks;
+    in property <[GraphTickData]> y-ticks;
+    in property <[GraphSeatData]> seats;
+    in property <float> view-width: 160;
+    in property <float> pad-x;
+    in property <float> pad-y;
+    in property <bool> equity: true;
+    in property <bool> ev;
+    in property <string> note;
+    in property <string> readout;      // G5 ("OOP Equity: 50.14"), the value views only
+    in property <string> description;
+    callback resized(length, length);  // the plot's size
+    callback toggle(string);           // "seat:<i>", "equity", "ev"
+    out property <length> plot-x: plot.absolute-position.x;
+    out property <length> plot-y: plot.absolute-position.y;
+    out property <length> plot-width: plot.width;
+    out property <length> plot-height: plot.height;
+
+    accessible-role: AccessibleRole.image;
+    accessible-label: description;
+
+    private property <length> axis-w: Size.control-h * 1.25;
+    private property <length> label-w: Size.control-h * 1.5;
+
+    HorizontalLayout {
+        spacing: Space.xs;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Space.xxs;
+            HorizontalLayout {
+                spacing: Space.sm;
+                // A series' colour is its swatch; the text stays in the ink colour (the light EV tones are
+                // below 3:1 on the light plot).
+                for l in root.legend: Rectangle {
+                    min-width: legend-row.preferred-width;
+                    legend-row := HorizontalLayout {
+                        spacing: Space.xxs;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: Space.sm;
+                                height: Space.sm;
+                                border-radius: Radius.chip;
+                                background: ChartColors.series[l.tone];
+                            }
+                        }
+                        Caption {
+                            text: l.text;
+                            tone: Tone.primary;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if l.tip != "": Tooltip { text: @markdown("\{l.tip}"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Caption {
+                    text: root.readout;
+                    tone: Tone.primary;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Rectangle {
+                    width: root.axis-w;
+                    for t in root.y-ticks: Caption {
+                        x: 0;
+                        width: parent.width - Space.xxs;
+                        y: plot.height * (1 - root.pad-y - t.at * (1 - 2 * root.pad-y)) - self.height / 2;
+                        text: t.label;
+                        horizontal-alignment: right;
+                    }
+                }
+                plot := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Surface.raised;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    clip: true;
+                    changed width => { root.resized(self.width, self.height); }
+                    changed height => { root.resized(self.width, self.height); }
+                    init => { root.resized(self.width, self.height); }
+                    for t in root.y-ticks: Rectangle {
+                        x: 0;
+                        width: parent.width;
+                        height: Stroke.hairline;
+                        y: plot.height * (1 - root.pad-y - t.at * (1 - 2 * root.pad-y));
+                        background: ChartColors.track;
+                    }
+                    for s in root.series: Rectangle {
+                        if s.line != "": Path {
+                            width: plot.width;
+                            height: plot.height;
+                            viewbox-width: root.view-width;
+                            viewbox-height: 100;
+                            commands: s.line;
+                            stroke: ChartColors.series[s.tone];
+                            stroke-width: s.thin ? Stroke.hairline : Stroke.thick;
+                        }
+                        if s.marks != "": Path {
+                            width: plot.width;
+                            height: plot.height;
+                            viewbox-width: root.view-width;
+                            viewbox-height: 100;
+                            commands: s.marks;
+                            fill: ChartColors.series[s.tone];
+                        }
+                    }
+                    for s in root.series: Rectangle {
+                        if s.hover != "": Path {
+                            width: plot.width;
+                            height: plot.height;
+                            viewbox-width: root.view-width;
+                            viewbox-height: 100;
+                            commands: s.hover;
+                            fill: ChartColors.highlight;
+                        }
+                    }
+                    if root.note != "": Caption {
+                        width: parent.width - 2 * Space.sm;
+                        x: Space.sm;
+                        text: root.note;
+                        tone: Tone.primary;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                height: Type.line-caption;
+                for t in root.x-ticks: Caption {
+                    width: root.label-w;
+                    x: root.axis-w + plot.width * (root.pad-x + t.at * (1 - 2 * root.pad-x)) - self.width / 2;
+                    text: t.label;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            spacing: Space.none;
+            for s[i] in root.seats: ShowBox {
+                text: s.name;
+                checked: s.on;
+                toggled => { root.toggle("seat:" + i); }
+            }
+            ShowBox {
+                text: "Equity";
+                checked: root.equity;
+                toggled => { root.toggle("equity"); }
+            }
+            ShowBox {
+                text: "EV";
+                checked: root.ev;
+                toggled => { root.toggle("ev"); }
+            }
+        }
+    }
+}

@@ -37,13 +37,13 @@ json array_at(const json& j, const char* key) {
   return it != j.end() && it->is_array() ? *it : json::array();
 }
 
-// Spot facts of a gs.spot/1 object: board, pot, stacks.
+// Spot facts of a gs.spot/2 object: board, pot, stacks.
 void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
   const json start = object_at(spot, "start");
   if (const std::string b = string_of(start, "board"); !b.empty()) rows.push_back({"Board", b});
   if (const double pot = number(start, "pot"); std::isfinite(pot)) rows.push_back({"Pot", NumberFormat::fixed(pot, 1)});
   std::string stacks;
-  for (const json& p : array_at(spot, "players")) {
+  for (const json& p : array_at(spot, "seats")) {
     if (!p.is_object()) continue;
     const double st = number(p, "stack");
     if (!std::isfinite(st)) continue;

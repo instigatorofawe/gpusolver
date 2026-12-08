@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #include "app.hpp"
@@ -118,6 +119,7 @@ struct State {
   bool range_invalid_refused = false;
   bool range_invalid_stayed_blocked = true;
   bool view_switch_sent = false;
+  std::optional<gs::app::Settings> view_settings;  // U7: the graph / explorer equity boxes, restored after
   bool view_busy_ok = false;
   bool view_equity_applied = false;
   bool view_applied_with_answer = false;  // shown from the answer's own notification, not a later tick
@@ -531,7 +533,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const auto f = field(0);
     if (!st->range_invalid_refused) {
-      const std::string doc_range = spot()["ranges"].value("BB", std::string());
+      const std::string doc_range = spot()["seats"][0].value("range", std::string());
       const bool blocked =
           !st->T->window()->get_can_build() && std::string(tree().get_blocked_text()).find("OOP") != std::string::npos;
       events->clear();
@@ -560,7 +562,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("u3-range-field", [=] {
     if (!alive()) return true;
     const auto f = field(0);
-    const std::string doc_range = spot()["ranges"].value("BB", std::string());
+    const std::string doc_range = spot()["seats"][0].value("range", std::string());
     const std::string caption(tree().get_seats()->row_data(0)->grid.caption);
     record("u3-range-field",
            doc_range == "AA,KQs" && f.state == 0 && std::string(f.summary).find("combos") != std::string::npos &&
@@ -574,7 +576,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const std::string title = st->T->menus().title("edit.undo");
     chord(win(), find_shell_command("edit.undo")->shortcut);
-    const std::string after = spot()["ranges"].value("BB", std::string());
+    const std::string after = spot()["seats"][0].value("range", std::string());
     record("u3-undo",
            title == "Undo Edit OOP Range" && after.starts_with("99-22") && std::string(field(0).text) == after,
            "Edit ▸ '" + title + "' through ⌘Z/Ctrl+Z: the whole typing burst is one step; the field shows the "
@@ -592,7 +594,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const auto td = gs::app::parse_card("Td");
     record("u3-board-field",
            s["start"].value("board", std::string()) == "Td9d4c" && std::string(field(2).text) == "Td9d4c" && slot &&
-               td && slot->card == *td && spot()["ranges"].value("BB", std::string()) == "AA,KQs",
+               td && slot->card == *td && spot()["seats"][0].value("range", std::string()) == "AA,KQs",
            "typed 'td 9d 4c' + Return -> board '" + s["start"].value("board", std::string()) +
                "' (normalized in the field once it lost focus), board slots redrawn; Redo restored 'AA,KQs'");
     at(kPick);
@@ -708,7 +710,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     auto* sheet = st->T->tree_tab()->model().sheet();
     const std::string undone = sheet ? sheet->result() : "";
-    const std::string doc = spot()["ranges"].value("BB", std::string());
+    const std::string doc = spot()["seats"][0].value("range", std::string());
     record("u3-sheet-invert-undo", sheet && st->detail != doc && api_same_range(undone, doc) && sheet->can_redo(),
            "Edit… -> range editor sheet; Invert -> '" + st->detail.substr(0, 24) + "…'; the sheet's Undo -> '" +
                undone.substr(0, 24) + "' (its own stack, D29; the document's Undo untouched)");
@@ -740,7 +742,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   });
   add("u3-sheet-ok", [=] {
     if (!alive()) return true;
-    const std::string r = spot()["ranges"].value("BB", std::string());
+    const std::string r = spot()["seats"][0].value("range", std::string());
     record("u3-sheet-ok",
            !tree().get_sheet_open() && r == st->detail && st->T->menus().title("edit.undo") == "Undo Edit OOP Range",
            "OK -> the document's OOP range is the sheet's ('" + r.substr(0, 30) + "…'), one undo step '" +
@@ -763,7 +765,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const fs::path f = app->model().library_root() / "Ranges" / "gate" / "u3 oop.txt";
     const auto text = gs::app::load_range_file(f);
-    record("u3-save-range", text && *text == spot()["ranges"].value("BB", std::string()) && !tree().get_save_open(),
+    record("u3-save-range", text && *text == spot()["seats"][0].value("range", std::string()) && !tree().get_save_open(),
            "Save… -> name 'gate/u3 oop' -> " + f.lexically_relative(app->model().library_root()).string() +
                (text ? " (" + std::to_string(text->size()) + " characters)" : " missing"));
     at(kOopSave);  // the same name again: Save… asks before replacing the file
@@ -820,7 +822,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   });
   add("u3-load-range-check", [=] {
     if (!alive()) return true;
-    const std::string r = spot()["ranges"].value("BB", std::string());
+    const std::string r = spot()["seats"][0].value("range", std::string());
     record("u3-load-range", r == "22+" && !tree().get_load_open() && std::string(field(0).text) == "22+",
            "Load ▾ -> Ranges folder list (subfolder 'gate') -> 'u3 pairs' -> OOP range '" + r + "' (one undo step)");
     at(kOopEdit);  // L4: the range editor frame next
@@ -894,7 +896,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     const auto file = gs::app::load_range_file(app->model().library_root() / "Ranges" / "gate" / "u3 oop.txt");
     const bool loaded = sheet && file && api_same_range(sheet->result(), *file) && saw("tree-sheet-range:u3 oop.txt") &&
                         std::string(tree().get_sheet_text()) == sheet->result() && sheet->undo_title() == "Undo Load Range" &&
-                        spot()["ranges"].value("BB", std::string()) == "22+";
+                        spot()["seats"][0].value("range", std::string()) == "22+";
     record("l4-sheet-ranges", loaded,
            "the editor's Ranges list (row " + st->detail + ") 'u3 oop' -> into the editor ('" +
                (sheet ? sheet->result().substr(0, 24) : std::string()) + "…', the text box shows it; one undo step); the document's range unchanged until OK");
@@ -1084,7 +1086,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("l4-sheet-cancel", [=] {
     if (!alive()) return true;
     if (waited() < 1) return false;
-    record("l4-sheet-cancel", !tree().get_sheet_open() && spot()["ranges"].value("BB", std::string()) == "22+",
+    record("l4-sheet-cancel", !tree().get_sheet_open() && spot()["seats"][0].value("range", std::string()) == "22+",
            "Cancel -> the editor closes, the document's OOP range is still '22+'");
     at(kPick);
     return true;
@@ -1139,11 +1141,11 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   add("u3-template", [=] {
     if (!alive()) return true;
     const auto s = spot();
-    const bool applied = s["players"][0].value("id", std::string()) == "SB" &&
+    const bool applied = s["seats"][0].value("id", std::string()) == "SB" &&
                          s["start"].value("board", std::string()) == "AhKh7s2c" && std::string(field(0).text).starts_with("QQ+");
     const std::string title = st->T->menus().title("edit.undo");
     chord(win(), find_shell_command("edit.undo")->shortcut);
-    const bool undone = spot()["players"][0].value("id", std::string()) == "BB";
+    const bool undone = spot()["seats"][0].value("id", std::string()) == "BB";
     record("u3-template", applied && undone && title == "Undo Load Tree Configuration",
            "Trees list ▸ Templates ▸ '3-bet pot SB vs BTN 100bb' (row " + st->detail + ") -> seats SB/BTN, pot " +
                s["start"]["pot"].dump() + ", board kept (" + s["start"].value("board", std::string()) + "); Edit ▸ '" +
@@ -1167,11 +1169,11 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const auto s = spot();
     const std::string title = st->T->menus().title("edit.undo");
-    const bool kept = s["players"][0].value("id", std::string()) == "BB" && s["ranges"].value("BB", std::string()) == "22+" &&
+    const bool kept = s["seats"][0].value("id", std::string()) == "BB" && s["seats"][0].value("range", std::string()) == "22+" &&
                       s["start"].value("board", std::string()) == "AhKh7s2c";
     record("l3-tree-only", kept && title == "Undo Load Betting Structure",
-           "betting structure only on, the same template -> seats " + s["players"][0].value("id", std::string()) +
-               ", OOP range '" + s["ranges"].value("BB", std::string()) + "' and the board kept, pot " +
+           "betting structure only on, the same template -> seats " + s["seats"][0].value("id", std::string()) +
+               ", OOP range '" + s["seats"][0].value("range", std::string()) + "' and the board kept, pot " +
                s["start"]["pot"].dump() + ", turn sizes '" + s["tree"]["sizes"]["turn"][0].value("bet", std::string()) +
                "'; Edit ▸ '" + title + "'");
     chord(win(), find_shell_command("edit.undo")->shortcut);
@@ -1188,7 +1190,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const std::string copied(st->T->window()->invoke_paste_from_clipboard());
     const auto j = json::parse(copied, nullptr, false);
-    st->ok = j.is_object() && j.value("schema", std::string()) == "gs.spot/1";
+    st->ok = j.is_object() && j.value("schema", std::string()) == "gs.spot/2";
     type_into(kPotField, "60", true);
     unfocus();
     st->detail = spot()["start"]["pot"].dump();
@@ -1199,19 +1201,19 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!alive()) return true;
     const std::string pot = spot()["start"]["pot"].dump();
     record("u3-config", st->ok && st->detail == "60" && pot == "55" && saw("tree-paste:ok"),
-           "Copy JSON -> clipboard gs.spot/1; pot typed 60; Paste -> the copied setup again (pot " + pot + ")");
+           "Copy JSON -> clipboard gs.spot/2; pot typed 60; Paste -> the copied setup again (pot " + pot + ")");
     return true;
   });
   add("u3-swap", [=] {
     if (!alive()) return true;
-    st->detail = spot()["ranges"].value("BB", std::string());
+    st->detail = spot()["seats"][0].value("range", std::string());
     at(kSwap);
     return true;
   });
   add("u3-swap-back", [=] {
     if (!alive()) return true;
     if (waited() < 4) return false;  // a second click at once would be a double click
-    const std::string bb = spot()["ranges"].value("BB", std::string());
+    const std::string bb = spot()["seats"][0].value("range", std::string());
     st->ok = st->detail == "22+" && bb.starts_with("22+,A2s+");  // OOP now holds IP's range
     st->detail = bb;
     at(kSwap);
@@ -1219,7 +1221,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
   });
   add("u3-swap-check", [=] {
     if (!alive()) return true;
-    const std::string bb = spot()["ranges"].value("BB", std::string());
+    const std::string bb = spot()["seats"][0].value("range", std::string());
     int clicks = 0;
     for (const auto& e : *events) clicks += e == "tree-action:swap";
     record("u3-swap", st->ok && bb == "22+", "Swap exchanges the two ranges (OOP became '" + st->detail.substr(0, 16) +
@@ -1379,6 +1381,18 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     if (!st->view_switch_sent) {
       if (st->T->tab() != gs::app::Tab::kBrowser || st->T->grid_updates() == 0 || st->T->browser().loading())
         return false;
+      // U7: the graph and the explorer's buckets ask for equity while they show it; turn them off so the
+      // Equity view is the switch that needs it (a new query to hold).
+      if (!st->view_settings) {
+        st->view_settings = app->settings();
+        auto s = app->settings();
+        s.data.graph.equity = false;
+        s.data.explorer.show_eq = false;
+        app->set_settings(s);
+      }
+      // A live refresh drops the field (a running solve re-queries the shown node).
+      const auto* snap = st->T->browser().snapshot();
+      if (st->T->browser().loading() || !snap || (snap->fields & gs::api::kEquity)) return false;
       st->T->on_snapshot_applied = [st](const gs::app::BrowserSnapshot& s) {
         if (!st->view_equity_applied && (s.fields & gs::api::kEquity) != 0) {
           st->view_equity_applied = true;
@@ -1427,6 +1441,7 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
                ", " + std::to_string(int(std::lround(st->view_apply_ms))) + " ms after release");
     st->T->command("view.mode.strategy");
     st->T->command("view.tab.tree");
+    if (st->view_settings) app->set_settings(*st->view_settings);
     return true;
   }, 40);
   add("u3-running-stop-click", [=] {

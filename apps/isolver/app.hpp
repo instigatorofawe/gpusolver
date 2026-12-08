@@ -128,7 +128,11 @@ class App {
   void set_settings(const gs::app::Settings& s);  // AppModel::update_settings: saved, pushed to every window
   const LaunchOptions& options() const { return opt_; }
   FileDialogs& dialogs() { return *dialogs_; }
-  void set_dialogs(std::unique_ptr<FileDialogs> d) { dialogs_ = std::move(d); }
+  // Returns the dialogs it replaces (a gate step restores them).
+  std::unique_ptr<FileDialogs> set_dialogs(std::unique_ptr<FileDialogs> d) {
+    std::swap(d, dialogs_);
+    return d;
+  }
   std::filesystem::path library_folder(gs::app::LibraryFolder which) const;
   std::filesystem::path config_dir() const { return config_dir_; }
   const std::vector<gs::app::SpotTemplate>& templates() const { return templates_; }

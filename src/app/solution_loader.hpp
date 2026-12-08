@@ -1,4 +1,4 @@
-// C3' app core: opening a saved solution (.isol, gs.sol/1) for a browse-mode Spot window (gui.md §2.2
+// C3' app core: opening a saved solution (.isol, gs.sol/2) for a browse-mode Spot window (gui.md §2.2
 // "Browse mode", "Opening costs memory", D24, §3.7). Port of Workspace.openSolution() (b845c16).
 //
 // probe_solution() reads the header (milliseconds); solution_open() rebuilds the solver and loads the
@@ -51,7 +51,7 @@ class SolutionLoader {
   const gs::api::SolutionProbe& probe() const { return probe_; }
   const SolutionRef& solution() const { return solution_; }
   const gs::api::Status& error() const { return error_; }
-  // From the probed header: the solution id (D36), the spot (gs.spot/1 JSON text), the save mode name.
+  // From the probed header: the solution id (D36), the spot (gs.spot/2 JSON text), the save mode name.
   std::string solution_id() const;
   std::string spot_json() const;
   // Status line: "Opening needs 1.72 GB" / "Not enough memory: needs 12.1 GB" / the error.

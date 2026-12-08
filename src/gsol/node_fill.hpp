@@ -1,5 +1,5 @@
 // C5 value fields of a NodeView from E2's ValueEvaluator, shared by the live HU backend (session::HuBackend)
-// and loaded gs.sol/1 solutions (E7b: a loaded solution answers per-node values like a stopped solve, not only
+// and loaded gs.sol/2 solutions (E7b: a loaded solution answers per-node values like a stopped solve, not only
 // the root as in v0.1).
 #pragma once
 

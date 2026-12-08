@@ -44,10 +44,9 @@ using SolRef = Ref<Solution, gs_api_solution_release>;
 
 // Flop QsJh2h (clubs and diamonds interchangeable), small ranges (E9's test flop).
 const char* kFlop =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":80},{"id":"BTN","role":"IP","stack":80}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-    R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+    R"("seats":[{"id":"BB","stack":80,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":80,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
     R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
     R"("turn":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}],)"
     R"("river":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}]}}})";

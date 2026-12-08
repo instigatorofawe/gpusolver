@@ -34,10 +34,9 @@ namespace {
 
 // A small turn spot: Ks7s2s5h (clubs and diamonds interchangeable: isomorphic rivers), one bet size per street.
 const char* kTurn =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":300},{"id":"BTN","role":"IP","stack":300}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"Ks7s2s5h","pot":100},)"
-    R"("ranges":{"BB":"AA,KK,AK,KQs,T9s,A5s,87s,65s,QQ","BTN":"QQ-99,AQ,KJs,76s,A5s,JTs,KQ"},)"
+    R"("seats":[{"id":"BB","stack":300,"range":"AA,KK,AK,KQs,T9s,A5s,87s,65s,QQ"},{"id":"BTN","stack":300,"range":"QQ-99,AQ,KJs,76s,A5s,JTs,KQ"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"turn":[{"seat":"BB","bet":"75","raise":""},)"
     R"({"seat":"BTN","bet":"75","raise":""}],"river":[{"seat":"BB","bet":"75","raise":""},)"
     R"({"seat":"BTN","bet":"75","raise":""}]}}})";
@@ -774,10 +773,9 @@ TEST(api_e10b_errors_clear_conflicts_and_apply_to_class_pointer) {
   // E10b review minor (b): under "apply_to_class", status and JSON pointer name the unresolvable conflict the
   // policy actually refused, not an earlier resolvable dealt-card conflict.
   const std::string flop =
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
       R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-      R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+      R"("seats":[{"id":"BB","stack":100,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":100,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{)"
       R"("flop":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"
       R"("turn":[{"seat":"BB","bet":"50","raise":"3x"},{"seat":"BTN","bet":"50","raise":"3x"}],)"

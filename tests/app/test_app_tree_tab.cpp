@@ -114,7 +114,7 @@ TEST(app_tree_tab_invalid_text_blocks_build) {
   CHECK(f.rev == rev0);  // the widget keeps the user's text
   CHECK(!r.m.can_build());
   CHECK(r.m.invalid_fields().size() == 1 && r.m.invalid_fields()[0] == "OOP Range");
-  CHECK(r.spot()["ranges"]["BB"] != "AA,KQx");
+  CHECK(r.spot()["seats"][0]["range"] != "AA,KQx");
   // An unrelated edit does not overwrite the draft.
   CHECK(r.m.edit("pot", "60"));
   CHECK(r.m.field("range.oop").text == "AA,KQx");
@@ -122,7 +122,7 @@ TEST(app_tree_tab_invalid_text_blocks_build) {
   // Fixing it commits.
   CHECK(r.m.edit("range.oop", "AA,KQs"));
   CHECK(r.m.can_build());
-  CHECK(r.spot()["ranges"]["BB"] == "AA,KQs");
+  CHECK(r.spot()["seats"][0]["range"] == "AA,KQs");
 }
 
 TEST(app_tree_tab_sizes_and_options) {
@@ -186,7 +186,7 @@ TEST(app_tree_tab_ranges_folder_and_templates) {
       for (const auto& c : e.children) found |= c.title == "BB test";
   CHECK(found);
   CHECK(r.m.load_range(1, lib / "Ranges" / "x.txt", &err));
-  CHECK(r.spot()["ranges"]["BTN"] == "AA,KK");
+  CHECK(r.spot()["seats"][1]["range"] == "AA,KK");
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Load Range");
   CHECK(r.m.active_seat() == 1);
   CHECK(save_range_file(lib, "bad", "AA,zz"));
@@ -200,7 +200,7 @@ TEST(app_tree_tab_ranges_folder_and_templates) {
   r.m.end_edit();
   const auto list = setup_templates({});
   CHECK(r.m.apply_template(list[2], &err));
-  CHECK(r.spot()["players"][0]["id"] == "SB");
+  CHECK(r.spot()["seats"][0]["id"] == "SB");
   CHECK(r.spot()["start"]["board"] == "Td9d4c");
   CHECK(r.m.field("range.oop").text.starts_with("QQ+"));
 }
@@ -208,7 +208,7 @@ TEST(app_tree_tab_ranges_folder_and_templates) {
 TEST(app_tree_tab_config_copy_paste) {
   Rig r;
   const std::string text = r.m.config_text();
-  CHECK(json::parse(text)["schema"] == "gs.spot/1");
+  CHECK(json::parse(text)["schema"] == "gs.spot/2");
   CHECK(r.m.edit("pot", "60"));
   r.m.end_edit();
   std::string msg;
@@ -224,8 +224,8 @@ TEST(app_tree_tab_config_copy_paste) {
   r.m.end_edit();
   CHECK(r.m.paste_config(pio.text, &msg));
   CHECK(r.spot()["start"]["pot"] == 55);
-  // A gs.spotdoc/1 document's spot.
-  const std::string doc = R"({"schema":"gs.spotdoc/1","spot":)" + r.ws.document().doc().spot_json + "}";
+  // A gs.spotdoc/2 document's spot.
+  const std::string doc = R"({"schema":"gs.spotdoc/2","spot":)" + r.ws.document().doc().spot_json + "}";
   CHECK(r.m.edit("pot", "80"));
   r.m.end_edit();
   CHECK(r.m.paste_config(doc, &msg));
@@ -264,12 +264,12 @@ TEST(app_tree_tab_board_picker_and_sheet) {
   s->end_text();
   CHECK(r.m.close_sheet(true));
   CHECK(!r.m.sheet());
-  CHECK(r.spot()["ranges"]["BTN"] == "KK+");
+  CHECK(r.spot()["seats"][1]["range"] == "KK+");
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Edit IP Range");
   CHECK(r.m.open_sheet(0));
   r.m.sheet()->clear();
   CHECK(!r.m.close_sheet(false));  // Cancel
-  CHECK(r.spot()["ranges"]["BB"] != "");
+  CHECK(r.spot()["seats"][0]["range"] != "");
 }
 
 // L4: Save Current Range in the editor saves the editor's range, not the document's.
@@ -284,10 +284,10 @@ TEST(app_tree_tab_sheet_saves_its_range) {
   CHECK(p.has_value());
   const auto text = load_range_file(*p);
   CHECK(text && *text == "KK+");
-  CHECK(r.spot()["ranges"]["BB"] != "KK+");  // the document is unchanged until OK
+  CHECK(r.spot()["seats"][0]["range"] != "KK+");  // the document is unchanged until OK
   CHECK(!r.m.close_sheet(false));
   const auto q = r.m.save_range(0, tmp.path(), "l4/document", &err);
-  CHECK(q && load_range_file(*q) && *load_range_file(*q) == r.spot()["ranges"]["BB"].get<std::string>());
+  CHECK(q && load_range_file(*q) && *load_range_file(*q) == r.spot()["seats"][0]["range"].get<std::string>());
 }
 
 TEST(app_tree_tab_estimate) {
@@ -373,7 +373,7 @@ TEST(app_tree_tab_paste_config_reports_every_note) {
   CHECK(foo);
   CHECK(msg.find(std::to_string(log.size())) != std::string::npos);
   CHECK(msg.find("in the log") != std::string::npos);
-  // A gs.spot/1 paste has no importer notes.
+  // A gs.spot/2 paste has no importer notes.
   const std::string json_text = r.m.config_text();
   CHECK(r.m.edit("pot", "70"));
   r.m.end_edit();
@@ -383,7 +383,7 @@ TEST(app_tree_tab_paste_config_reports_every_note) {
 
 TEST(app_tree_tab_sheet_ok_refuses_an_empty_range) {
   Rig r;
-  const std::string before = r.spot()["ranges"]["BB"];
+  const std::string before = r.spot()["seats"][0]["range"];
   CHECK(r.m.open_sheet(0));
   CHECK(r.m.sheet()->clear());
   std::string err;
@@ -393,7 +393,7 @@ TEST(app_tree_tab_sheet_ok_refuses_an_empty_range) {
   CHECK(r.m.sheet_error() == err);
   CHECK(r.m.field("range.oop").check.ok());
   CHECK(r.m.can_build());
-  CHECK(r.spot()["ranges"]["BB"] == before);
+  CHECK(r.spot()["seats"][0]["range"] == before);
   // Editing the sheet again clears the reason; a valid result closes it.
   CHECK(r.m.sheet()->undo());
   CHECK(r.m.sheet_error().empty());
@@ -565,18 +565,18 @@ TEST(app_tree_tab_l3_trees_folder) {
   r.m.end_edit();
   CHECK(r.m.set_flag("ui.tree_only", true));
   CHECK(r.m.load_tree_config(*builtin3, &err));
-  CHECK(r.spot()["players"][0]["id"] == "BB" && r.spot()["start"]["pot"] == 60);
+  CHECK(r.spot()["seats"][0]["id"] == "BB" && r.spot()["start"]["pot"] == 60);
   CHECK(r.m.field("size.river.ip.bet").text == "75, a");
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Load Betting Structure");
   // The whole setup.
   CHECK(r.m.set_flag("ui.tree_only", false));
   CHECK(r.m.load_tree_config(*builtin3, &err));
-  CHECK(r.spot()["players"][0]["id"] == "SB");
+  CHECK(r.spot()["seats"][0]["id"] == "SB");
   CHECK(r.m.edit("calc.max_seconds", "90"));
   r.m.end_edit();
   CHECK_NEAR(r.ws.go_targets().max_seconds, 90.0, 1e-12);
   CHECK(r.m.load_tree_config(*mine, &err));
-  CHECK(r.spot()["players"][0]["id"] == "BB" && r.m.field("size.flop.oop.bet").text == "25");
+  CHECK(r.spot()["seats"][0]["id"] == "BB" && r.m.field("size.flop.oop.bet").text == "25");
   CHECK_NEAR(r.ws.go_targets().max_seconds, 45.0, 1e-12);  // the saved stop conditions come back
   CHECK(r.ws.document().undo_stack().undo_title() == "Undo Load Tree Configuration");
   CHECK(!r.m.proposed_config_name().empty());

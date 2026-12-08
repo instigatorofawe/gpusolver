@@ -18,11 +18,10 @@ namespace gs::test {
 // A small turn spot whose root board QsJs2s8h makes clubs and diamonds interchangeable (suit isomorphism on the
 // river), with enough hands that strategy/river is zstd-compressed.
 inline constexpr const char* kTurnSpotJson =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"ante":0,"rake":{"pct":0},"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":300},{"id":"BTN","role":"IP","stack":300}],)"
-    R"("start":{"street":"turn","board":"QsJs2s8h","pot":100,"in_hand":["BB","BTN"],"to_act":"BB"},)"
-    R"("ranges":{"BB":"AA,KK,QQ,JJ,TT,99,88,77,AKs,AQs,AJs,ATs,KQs,KJs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo",)"
-    R"("BTN":"AA,KK,QQ,JJ,TT,99,AKs,AQs,AJs,KQs,KJs,QJs,JTs,T9s,AKo,AQo,KJo"},)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"rake":{"pct":0},"chip_unit":1},)"
+    R"("start":{"street":"turn","board":"QsJs2s8h","pot":100},)"
+    R"("seats":[{"id":"BB","stack":300,"range":"AA,KK,QQ,JJ,TT,99,88,77,AKs,AQs,AJs,ATs,KQs,KJs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo"},)"
+    R"({"id":"BTN","stack":300,"range":"AA,KK,QQ,JJ,TT,99,AKs,AQs,AJs,KQs,KJs,QJs,JTs,T9s,AKo,AQo,KJo"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"turn":[{"seat":"BB","bet":"50","raise":""},)"
     R"({"seat":"BTN","bet":"50","raise":"3x"}],"river":[{"seat":"BB","bet":"75","raise":"3x"},)"
     R"({"seat":"BTN","bet":"75","raise":"3x"}]}}})";

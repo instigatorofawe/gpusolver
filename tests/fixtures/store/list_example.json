@@ -6,7 +6,7 @@
   "records": [
     {
       "solution_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
-      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
+      "spot_key": "3:286e481d05ad6994041b450747c1558f",
       "title": "BB vs BTN · QsJh2h · 97.5bb",
       "save_mode": "standard",
       "engine": "hu_postflop",
@@ -38,7 +38,7 @@
     },
     {
       "solution_id": "0193a1c0-0001-7abc-9def-000000000002",
-      "spot_key": "1:394a6d0198e185f18cfc5174502304f8",
+      "spot_key": "3:286e481d05ad6994041b450747c1558f",
       "parent_id": "0193a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
       "title": "BB vs BTN · QsJh2h · 97.5bb",
       "save_mode": "full",

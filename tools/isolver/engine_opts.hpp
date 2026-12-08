@@ -18,8 +18,8 @@ struct SolveSettings {
   gs::api::SaveMode save_mode = gs::api::SaveMode::kStandard;
 };
 
-// A gs.spotdoc/1 (.ispot) carries engine options and targets: they become the defaults that flags override.
-// Anything else (a plain gs.spot/1, or text that is not JSON) leaves `s` unchanged. Returns an error
+// A gs.spotdoc/2 (.ispot) carries engine options and targets: they become the defaults that flags override.
+// Anything else (a plain gs.spot/2, or text that is not JSON) leaves `s` unchanged. Returns an error
 // (severity 2, with its JSON pointer) for each threads / perf / targets value isolver cannot use as given:
 // out of range for the API's integer types, negative, or of the wrong type. check_spot only warns about the
 // envelope, so solve and check treat these as errors of the document.

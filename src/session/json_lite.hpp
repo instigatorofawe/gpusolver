@@ -1,5 +1,5 @@
 // Minimal JSON reader for the session layer (internal; the interim spot adapter and engine options).
-// E4 brings the real gs.spot/1 parser with JSON-pointer diagnostics; this one only reads well-formed text and
+// E4 brought the real spot parser (gs.spot/2 since MC0b) with JSON-pointer diagnostics; this one only reads well-formed text and
 // throws std::invalid_argument with an offset otherwise.
 #pragma once
 

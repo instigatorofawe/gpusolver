@@ -9,25 +9,30 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | Pointer | Severity | Condition |
 |---|---|---|
 | `` (empty) | error | not JSON, or not an object; schema violations without a narrower pointer |
-| `/schema` | error | missing or not `gs.spot/1` |
+| `/schema` | error | missing or not `gs.spot/2`; a `gs.spot/1` or `gs.spotdoc/1` gets the "made by an older version of iSolver" message and `Status.code` kFormat (MC0b) |
 | `/game/variant` | error | not supported by the engine (HU engine: `nlhe`) |
 | `/game/bb` | error | ≤ 0 |
+| `/game/sb` | error | larger than the big blind (default floor(bb / 2 / chip_unit) × chip_unit) |
+| `/game/ante`, `/game/ante/mode` | error | not an object `{mode, amount}`; mode not `none` / `each` / `bb` |
+| `/game/rake/no_flop_no_drop` | error | not a boolean |
+| `/game/rake/cap_tiers` | error | reserved, not supported yet |
 | `/game/rake/pct`, `/game/rake/cap` | error | out of range (pct outside 0–100, cap < 0). E15 applies rake in every HU backend (docs/design/rake.md), so the earlier "rake ignored" warning is gone |
 | `/game/rake/cap` | warning | `pct` > 0 and `cap` = 0: "cap 0 means no rake (postflop-solver rule); use null for no cap" (the solve runs unraked) |
 | `/game/chip_unit` | error | ≤ 0, or amounts not multiples of it |
-| `/players` | error | not exactly 2 players (HU engine); duplicate ids |
-| `/players/<i>/stack` | error | ≤ 0; warning when stacks differ (the HU engine uses the effective stack) |
-| `/start/street` | error | `preflop` (HU postflop engine) |
+| `/seats` | error | missing, not an array, or not exactly 2 seats (HU postflop engine) |
+| `/seats/<i>/id` | error | malformed seat id; duplicate id |
+| `/seats/<i>/stack` | error | ≤ 0; warning when stacks differ (the HU engine uses the effective stack) |
+| `/seats/<i>/committed` | error | negative |
+| `/start/street` | error | `preflop`, or a `rules` tree with no street: a preflop-rooted spot needs an MCCFR engine; the rule layer's own diagnostics are reported first (spot_v2.md §8) |
 | `/start/board` | error | malformed card, duplicate card, wrong card count for the street |
 | `/start/pot` | error | ≤ 0 |
-| `/start/in_hand` | error | unknown seat id, or not every player |
-| `/start/to_act` | error | not the first seat to act postflop |
-| `/start/committed/<id>` | warning / info | committed amounts sum to more than the pot (warning); less (info: dead money); unknown seat id (error) |
-| `/ranges/<id>` | error | parse error (message names the token); empty range; unknown seat id |
-| `/ranges/<id>` | error | every combo of the range conflicts with the board (E4: error, no solver can be built) |
-| `/tree/kind` | error | `rules` (not implemented by the HU engine) |
+| `/seats/<i>/committed` | warning / info | (on the last seat) committed amounts sum to more than the pot (warning); less (info: dead money) |
+| `/seats/<i>/range` | error | missing; parse error (message names the token); empty range |
+| `/seats/<i>/range` | error | every combo of the range conflicts with the board (E4: error, no solver can be built) |
+| `/tree/kind` | error | `rules` on a postflop-rooted spot |
 | `/tree/syntax` | error | unknown syntax |
-| `/tree/sizes/<street>/<i>/seat` | error | unknown seat id, or a seat listed twice on a street |
+| `/tree/sizes/<street>/<i>/seat`, `/tree/sizes/<street>/<i>/role` | error | unknown seat id or role, or a seat listed twice on a street |
+| `/tree/sizes/<street>/<i>` | error | both `seat` and `role` given |
 | `/tree/sizes/<street>/<i>/bet` | error | size expression parse error (message names the token) |
 | `/tree/sizes/<street>/<i>/raise` | error | size expression parse error; bare `x` below 2 (minimum legal raise) |
 | `/tree/sizes/donk/<street>` | error | parse error |
@@ -45,15 +50,15 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/tree` | warning | estimated tree too large for RAM (also in `Estimate.warnings`) |
 | `/tree` | error | the tree builder rejects the configuration (more than 16 actions at a node, a forced flop action without sizes) (E4) |
 | `<any>/<member>` | error | unknown member (`additionalProperties: false`) (E4) |
-| `/players/<i>/id`, `/players/<i>/role` | error | malformed seat id; both seats with the same role (E4) |
-| `/game/ante` | error | negative (E4) |
+| `/game/ante/amount` | error | negative |
+| `/game/sb`, `/game/ante/amount` | warning | not a multiple of `game.chip_unit` (display only for postflop-rooted spots); ante mode `each` / `bb` with no amount or 0 (MC0b) |
 | `/tree/sizes/<street>/<i>/add_allin`, `/tree/sizes/<street>/<i>/dont_3bet` | error / warning | not a boolean; `dont_3bet` on the OOP seat is ignored (warning) (E4) |
 | `/tree/sizes/donk/<street>` | warning | donk sizes for a street that has no previous street in the tree (ignored) (E4) |
 | `/tree/force_flop` | warning | set on a spot that does not start on the flop (ignored) (E4) |
 | `/game/chip_unit` | error | also for pot and stacks that are not multiples of it; `Nc` sizes and `min_bet` report at their own pointer (E4) |
 | `/tree` | error | tree too large: more than 1,000,000 template nodes (E4; `estimate` also sets `fits_ram = false` with the message in `warnings`) |
 | `/tree/sizes/<street>/<i>/bet` … | error | a size number of 10^15 or more ("number too large") (E4) |
-| `/<member>`, `/engine/<member>`, `/engine/options` (gs.spotdoc/1 envelope, no `/spot` prefix) | warning | unknown member; engine options the HU engine rejects (E4) |
+| `/<member>`, `/engine/<member>`, `/engine/options` (gs.spotdoc/2 envelope, no `/spot` prefix) | warning | unknown member; engine options the HU engine rejects (E4) |
 
 E4 notes: `check_spot` reports every problem it finds, not only the first; `SpotCheck.status.location` is the
 first error's pointer. Pio configuration import / export diagnostics (`import_pio_config`,

@@ -1,6 +1,11 @@
-# gs.sol/1: the solution file format (contract C9)
+# gs.sol: the solution file format (contract C9)
 
-Status: **frozen in W0** (gui.md §3.8, §6.1 C9). Files use the extension `.isol` (UTI
+Status: **gs.sol/2 since MC0b (2026-12-07).** §1-7 were frozen in W0 as gs.sol/1 (gui.md §3.8, §6.1 C9) and
+describe the container and the section encodings that gs.sol/2 keeps unchanged for heads-up postflop solutions
+(§8.6): a heads-up postflop file is `version` 2, header `schema` `"gs.sol/2"`, `game` `"hu_postflop"`, `seats`
+2, and its `spot` is the normalized gs.spot/2. gs.sol/1 files (`version` 1) are refused with `kFormat` and the
+message "this solution was made by an older version of iSolver (gs.sol/1) and can no longer be opened; solve
+the spot again"; there is no converter. §8 covers the MCCFR games. Files use the extension `.isol` (UTI
 `local.gpusolver.solution`). Writers: `Job::save` (E7a). Readers: `probe_solution`, `solution_open`
 (E7a), the library indexer (v0.2), the study app and the database importer later. The golden file
 `tests/fixtures/gsol/golden_river.isol` (§7) was written by the hand-made writer in
@@ -24,7 +29,7 @@ Status: **frozen in W0** (gui.md §3.8, §6.1 C9). Files use the extension `.iso
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 6 | magic `"GSSOL\0"` (`47 53 53 4F 4C 00`) |
-| 6 | 4 | u32 `version` = 1 |
+| 6 | 4 | u32 `version` = 2 (1 before MC0b: refused) |
 | 10 | 8 | u64 `header_len` (bytes of the header JSON) |
 | 18 | header_len | header JSON (UTF-8, canonical) |
 | … | | zero padding to a multiple of 64 → `data_start` |
@@ -37,11 +42,13 @@ offsets are relative to `data_start` so the header never depends on its own leng
 
 | Key | Type | Content |
 |---|---|---|
-| `schema` | string | `"gs.sol/1"` |
+| `schema` | string | `"gs.sol/2"` |
+| `game` | string | `"hu_postflop"` (§8.6; the MCCFR games of §8.1 use others) |
+| `seats` | number | 2 |
 | `solution_id` | string | UUIDv7, lowercase, generated **per save** (JobCore draws a fresh ID on each save; `v02_w1.md §3`). Identity of the file (D36) |
 | `save_mode` | string | `standard` (v0.1), `full`, `no_rivers`, `no_turns` |
-| `spot` | object | the normalized `gs.spot/1` the tree was built from (schemas/gs.spot.v1.json) |
-| `spot_key` | string | `"<v>:<hex>"` index key (D36); omitted when not computed |
+| `spot` | object | the normalized `gs.spot/2` the tree was built from (schemas/gs.spot.v2.json) |
+| `spot_key` | string | `"<v>:<hex>"` index key (D36), version 3 (`3:<hex>`, spot_v2.md §7); omitted when not computed |
 | `provenance` | object | `engine`, `version`, `git`, `backend`, `options` (engine JSON), `iterations`, `metrics` (id → value), `trace` (array of `[iteration, seconds, value]`), `wall_s`, `machine`, `created` (RFC 3339 UTC); optional (v0.2, W1): `parent_solution_id`, the solution this one re-saves or continues (gui_contracts.md §4.5–§4.6) |
 | `tree` | object | `fingerprint` (`"fnv1a64:<16 hex>"` over the `tree` section bytes), `nodes`, `section` (`"tree"`) |
 | `layout` | object | `hand_order` (`"engine"`: hands section order), `isomorphism` (bool), `quant` (`u16` / `u8`), `boards_fingerprint` (`"fnv1a64:<hex>"` over the `boards` section; omitted without chance nodes) |
@@ -123,7 +130,7 @@ chunk data
   the lower action index, an action's fraction becoming 0 once it got a unit. Store `q_0 … q_{k−2}`.
   Decode `p_a = q_a / 65535`, last = `(65535 − Σ stored) / 65535`. Error < 1/65535 for **every** action,
   the last included (relative to `p_a / S`; the float strategy's row sum differs from 1 by ~1e-7).
-  Reference: `quantize_u16` in tools/gsol_golden/gsol_v1.hpp (tested for k ≤ 8 by
+  Reference: `quantize_u16` in tools/gsol_golden/gsol_v2.hpp (tested for k ≤ 8 by
   `api_gsol_quantize_u16`). **u8** (small, v0.3): same with 255.
 - **Chunks** hold whole records, ≤ 1 MiB raw each, filled greedily in record order: a record starts a new
   chunk when appending it would take the current chunk above 1 MiB (E7a; the byte-exact rule). A record
@@ -233,7 +240,9 @@ damaged state fails the load (`kFormat`, the job `kFailed`) instead of continuin
 
 ## 5. Reading rules
 
-1. Bad magic, `version` ≠ 1, truncated header, header not JSON, `schema` ≠ `gs.sol/1` → `kFormat`.
+1. Bad magic, `version` ≠ 2, truncated header, header not JSON, `schema` ≠ `gs.sol/2`, `game` ≠
+   `hu_postflop` or `seats` ≠ 2 (the HU reader) → `kFormat`; `version` 1 (gs.sol/1) → `kFormat` with the
+   "older version" message above.
 2. A section outside the file, an unaligned offset, or an unknown section marked `required` → `kFormat`.
 3. Unknown optional sections are ignored. Unknown header keys are ignored.
 4. Record arithmetic that does not consume a chunk exactly → `kFormat`. Never crash on hostile input
@@ -286,6 +295,8 @@ last (offsets known) and written first.
 contains `tree` (9 nodes), `hands`, `strategy/river` (one raw chunk), `summary/root`; no `boards` (no chance
 nodes). Regenerate (only with a format change):
 `cmake --build build --target make_gsol_golden && ./build/make_gsol_golden tests/fixtures/gsol/golden_river.isol`.
+MC0b regenerated both goldens as gs.sol/2 (the spot as gs.spot/2); their sections are byte-identical to the
+gs.sol/1 goldens.
 
 **Turn golden (E7a).** `tests/fixtures/gsol/golden_turn.isol` (55 KB): the turn spot of
 `tools/gsol_golden/turn_golden.hpp` (QsJs2s8h, clubs and diamonds interchangeable on the river; pot 100,
@@ -312,7 +323,8 @@ and loaded solutions); the JobCore worker save hook followed by `solution_open`;
 
 ## 8. gs.sol/2: blueprints and preflop solutions (MC0 addendum, contract; MC6 implements)
 
-Status: **contract, MC0 (2026-12-07); no writer or reader yet.** gs.sol/2 is the file of the MCCFR engines
+Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), the MCCFR games are
+not (MC6).** gs.sol/2 is the file of the MCCFR engines
 (docs/design/mccfr.md): N seats, a preflop-rooted gs.spot/2, preflop strategies per class and, for
 blueprints, abstracted postflop strategies per bucket. Heads-up postflop solutions move to it too and
 gs.sol/1 goes away with gs.spot/1 (user decision 2026-12-07, §8.6 option B, done in MC0b). The `nlhe_mccfr_stub`
@@ -332,7 +344,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 | `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
 | `save_mode` | `full`, `standard`, `preflop_only` |
 | `rules_fingerprint` | `"sha256:<hex>"` of the canonical JSON of the normalized `spot.tree` (the bet abstraction) |
-| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4); a reader needs it only to expand bucket strategies to combos |
+| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4; format: gsabs_format.md, MC9); a reader needs it only to expand bucket strategies to combos (`gs::cardabs::Abstraction::bucket`, `board_buckets`) |
 | `provenance` | §3's plus `sampler` (`es`), `mode` (`hogwild` / `deterministic`), `seed`, `threads`, `batch`, `traversals_per_iteration`, `terminal_model`, the equity-table hashes, and `metrics` in explicit units (`avg_pos_regret_mbb`, `samples`, `ev_seat<s>` in mbb/hand; never `exploitability_pct`) |
 | `tree` | `{"fingerprint": "fnv1a64:<hex>" over the tree/v2 bytes, "nodes", "section": "tree/v2"}` |
 | `layout` | `{"classes": 169, "quant": "f32" or "u16", "buckets": {"flop": B, "turn": B, "river": B}}` |
@@ -416,5 +428,8 @@ Options:
 **Decided (user, 2026-12-07): option B.** One gs.sol/2 for every engine: HU postflop solutions move to
 gs.sol/2 (`game: "hu_postflop"`, §4's sections unchanged) in MC0b (+0.25 cycle, preflop_scope.md §8), and
 gs.sol/1 reading is deleted together with gs.spot/1: one breaking change instead of two. Sections 1-7 stay
-the description of the section encodings that gs.sol/2 reuses for HU; MC0b updates the status line and the
-golden files (`golden_river.isol`, `golden_turn.isol`, `tools/gsol_golden`).
+the description of the section encodings that gs.sol/2 reuses for HU. **Done in MC0b** (docs/design/mc0b.md):
+the writer, the reader, `probe_solution`, the stub's header-only files and the Store index use gs.sol/2 only,
+and the goldens (`golden_river.isol`, `golden_turn.isol`, `tools/gsol_golden`) were regenerated: every
+section's bytes are unchanged, only the preamble version and the header (`schema`, `game`, `seats`, `spot`)
+differ.

@@ -1,6 +1,7 @@
-// The C9 golden solution: a small river spot solved by RefSolver, written by the hand-made gs.sol/1 writer
-// (gsol_v1.hpp). tools/gsol_golden writes tests/fixtures/gsol/golden_river.isol; tests/api/test_gsol.cpp
-// regenerates it and reads it back. The spot (gs.spot/1, canonical) is tests/fixtures/gsol/golden_river.spot.json.
+// The C9 golden solution: a small river spot solved by RefSolver, written by the hand-made gs.sol/2 writer
+// (gsol_v2.hpp). tools/gsol_golden writes tests/fixtures/gsol/golden_river.isol; tests/api/test_gsol.cpp
+// regenerates it and reads it back. The spot (gs.spot/2, canonical) is
+// tests/fixtures/gsol/golden_river.spot.json.
 #pragma once
 
 #include <map>
@@ -10,11 +11,11 @@
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_ref.hpp"
 #include "gpusolver/tree_config.hpp"
-#include "gsol_v1.hpp"
+#include "gsol_v2.hpp"
 
 namespace gs::gsol {
 
-inline constexpr const char* kGoldenSpotJson = "{\"game\":{\"ante\":0,\"bb\":2,\"chip_unit\":1,\"rake\":{\"pct\":0},\"variant\":\"nlhe\"},\"players\":[{\"id\":\"BB\",\"role\":\"OOP\",\"stack\":200},{\"id\":\"BTN\",\"role\":\"IP\",\"stack\":200}],\"ranges\":{\"BB\":\"QQ,JJ,AQs,KQs,T9s,76s\",\"BTN\":\"AA,KK,AJs,QJs,A5s\"},\"schema\":\"gs.spot/1\",\"start\":{\"board\":\"QsJh2h8d3c\",\"committed\":{\"BB\":50,\"BTN\":50},\"in_hand\":[\"BB\",\"BTN\"],\"pot\":100,\"street\":\"river\",\"to_act\":\"BB\"},\"tree\":{\"add_allin_spr\":0,\"cap_mode\":\"nl\",\"dont_3bet\":false,\"edits\":[],\"force_allin_spr\":0,\"force_flop\":\"none\",\"kind\":\"sizes\",\"merging\":0,\"sizes\":{\"river\":[{\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BB\"},{\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BTN\"}]},\"syntax\":\"pio\"}}";
+inline constexpr const char* kGoldenSpotJson = "{\"game\":{\"bb\":2,\"chip_unit\":1,\"rake\":{\"pct\":0},\"variant\":\"nlhe\"},\"schema\":\"gs.spot/2\",\"seats\":[{\"committed\":50,\"id\":\"BB\",\"range\":\"QQ,JJ,AQs,KQs,T9s,76s\",\"stack\":200},{\"committed\":50,\"id\":\"BTN\",\"range\":\"AA,KK,AJs,QJs,A5s\",\"stack\":200}],\"start\":{\"board\":\"QsJh2h8d3c\",\"pot\":100,\"street\":\"river\"},\"tree\":{\"add_allin_spr\":0,\"cap_mode\":\"nl\",\"dont_3bet\":false,\"edits\":[],\"force_allin_spr\":0,\"force_flop\":\"none\",\"kind\":\"sizes\",\"merging\":0,\"sizes\":{\"river\":[{\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BB\"},{\"bet\":\"50\",\"raise\":\"\",\"seat\":\"BTN\"}]},\"syntax\":\"pio\"}}";
 inline constexpr const char* kGoldenBoard = "QsJh2h8d3c";
 inline constexpr const char* kGoldenOop = "QQ,JJ,AQs,KQs,T9s,76s";
 inline constexpr const char* kGoldenIp = "AA,KK,AJs,QJs,A5s";
@@ -69,7 +70,9 @@ inline std::string golden_bytes(GoldenSolve& g) {
   secs.push_back({"strategy/river", "chunked", "river", true, strategy_section(s, g.board, Street::kRiver)});
   secs.push_back({"summary/root", "json", "", true, summary});
   std::map<std::string, std::string> h;
-  h["schema"] = "\"gs.sol/1\"";
+  h["schema"] = "\"gs.sol/2\"";
+  h["game"] = "\"hu_postflop\"";
+  h["seats"] = "2";
   h["solution_id"] = std::string("\"") + kGoldenSolutionId + "\"";
   h["save_mode"] = "\"standard\"";
   h["spot"] = kGoldenSpotJson;

@@ -45,11 +45,10 @@ namespace {
 
 // S2-like turn spot (as test_gsol_e7b.cpp): QsJh2h8d, pot 120, stacks 940.
 const char* kS2 =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":940},{"id":"BTN","role":"IP","stack":940}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"QsJh2h8d","pot":120},)"
-    R"("ranges":{"BB":"99-22,AJs-A2s,KJs-K9s,QJs-Q9s,J9s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo,KJo,QJo",)"
-    R"("BTN":"AA-22,AKs-A2s,KQs-KTs,QJs-QTs,JTs,T9s,98s,87s,76s,65s,AKo-ATo,KQo,KJo,QJo"},)"
+    R"("seats":[{"id":"BB","stack":940,"range":"99-22,AJs-A2s,KJs-K9s,QJs-Q9s,J9s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo,KJo,QJo"},)"
+    R"({"id":"BTN","stack":940,"range":"AA-22,AKs-A2s,KQs-KTs,QJs-QTs,JTs,T9s,98s,87s,76s,65s,AKo-ATo,KQo,KJo,QJo"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"turn":[{"seat":"BB","bet":"75","raise":"3x"},)"
     R"({"seat":"BTN","bet":"75","raise":"3x"}],"river":[{"seat":"BB","bet":"75","raise":""},)"
     R"({"seat":"BTN","bet":"75","raise":""}]}}})";
@@ -287,7 +286,7 @@ TEST(api_e7c_build_from_file_errors) {
   const api::Progress p = wait_state(*job.p, api::JobState::kReady);
   CHECK(p.state == api::JobState::kReady && p.iteration == 3 && p.error.ok());
   // A plain build's errors are typed the same way: a wrong spot is kInvalidArgument.
-  CHECK(job->build(R"({"schema":"gs.spot/1"})", opts("cpu", 2)).ok());
+  CHECK(job->build(R"({"schema":"gs.spot/2"})", opts("cpu", 2)).ok());
   CHECK(wait_state(*job.p, api::JobState::kFailed).error.code == api::Code::kInvalidArgument);
   // The stub engine: the header is read before its backend, so a missing file is kIo there too.
   JobRef stub(api::job_create("hu_postflop_stub", st));

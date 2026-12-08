@@ -10,7 +10,7 @@
 // field whose document value did not change, so a draft is never overwritten by an unrelated edit.
 //
 // Also here: toggles and choices, Same sizes / Copy OOP -> IP, swap ranges, the Ranges folder (Load / Save),
-// built-in and file templates, the config text (Copy / Paste: gs.spot/1 JSON or Pio's tree configuration),
+// built-in and file templates, the config text (Copy / Paste: gs.spot/2 JSON or Pio's tree configuration),
 // the check_spot diagnostics that name no field, the board picker, the range editor sheet, and the Tree
 // block's estimate (EstimateWorker: debounced 150 ms, off the UI thread).
 #pragma once
@@ -147,8 +147,8 @@ class TreeTabModel {
   // The extra lines row: "No extra lines" or "2 added, 1 removed" (tree.edits, E8).
   std::string extra_lines_text() const;
 
-  // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/1 JSON (pretty), and Paste of a
-  // gs.spot/1 / gs.spotdoc/1 JSON or Pio's tree configuration text (replaces the setup; one undo step).
+  // ---- Config text (gui.md §2.3 "Config text"): the spot's gs.spot/2 JSON (pretty), and Paste of a
+  // gs.spot/2 / gs.spotdoc/2 JSON or Pio's tree configuration text (replaces the setup; one undo step).
   // `log` gets the Pio importer's diagnostics, one line each (also when the import fails): the shell writes
   // them to the log pane, never drops them (gui.md §2.3).
   std::string config_text() const;

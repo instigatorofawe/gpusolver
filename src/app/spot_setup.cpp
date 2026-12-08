@@ -268,7 +268,7 @@ std::string edit_label(std::string_view field) {
 
 struct SpotSetup::Impl {
   Json j;
-  std::array<int, 2> player{0, 1};  // players[] index of OOP, IP
+  std::array<int, 2> player{0, 1};  // seats[] index of OOP, IP: gs.spot/2 lists OOP first (spot_v2.md §3)
   std::array<std::string, 2> ids;
   std::array<std::string, 2> roles{"OOP", "IP"};
 
@@ -292,8 +292,14 @@ struct SpotSetup::Impl {
     const auto a = s->find(std::string(kStreets[size_t(street)]));
     if (a == s->end() || !a->is_array()) return nullptr;
     for (const auto& e : *a)
-      if (e.is_object() && e.value("seat", std::string()) == ids[size_t(seat)]) return &e;
+      if (entry_is(e, seat)) return &e;
     return nullptr;
+  }
+  // Whether a tree.sizes entry belongs to `seat`: by seat id, or by postflop role (spot_v2.md §6).
+  bool entry_is(const Json& e, int seat) const {
+    if (!e.is_object()) return false;
+    if (const auto r = e.find("role"); r != e.end() && r->is_string()) return *r == roles[size_t(seat & 1)];
+    return e.value("seat", std::string()) == ids[size_t(seat & 1)];
   }
   std::string size_text(const SizeRef& r) const {
     if (r.donk) {
@@ -326,11 +332,17 @@ void put_size(Json& j, const std::array<std::string, 2>& ids, const SizeRef& r, 
   }
   Json& arr = sizes[std::string(kStreets[size_t(r.street)])];
   if (!arr.is_array()) arr = Json::array();
-  for (auto& e : arr)
-    if (e.is_object() && e.value("seat", std::string()) == ids[size_t(r.seat)]) {
+  static constexpr std::array<const char*, 2> kRoles = {"OOP", "IP"};
+  for (auto& e : arr) {
+    if (!e.is_object()) continue;
+    const auto ro = e.find("role");
+    const bool mine = ro != e.end() && ro->is_string() ? *ro == kRoles[size_t(r.seat & 1)]
+                                                       : e.value("seat", std::string()) == ids[size_t(r.seat)];
+    if (mine) {
       e[r.raise ? "raise" : "bet"] = text;
       return;
     }
+  }
   Json e = {{"seat", ids[size_t(r.seat)]}, {"bet", ""}, {"raise", ""}};
   e[r.raise ? "raise" : "bet"] = text;
   // OOP's entry first, as the examples list them.
@@ -454,26 +466,14 @@ std::optional<SpotSetup> SpotSetup::parse(const std::string& spot_json, std::str
     if (error) *error = "the spot is not a JSON object";
     return std::nullopt;
   }
-  const auto pl = impl->j.find("players");
-  if (pl == impl->j.end() || !pl->is_array() || pl->size() != 2) {
-    if (error) *error = "the spot needs exactly two players";
+  const auto pl = impl->j.find("seats");
+  if (pl == impl->j.end() || !pl->is_array() || pl->size() != 2 || !(*pl)[0].is_object() || !(*pl)[1].is_object()) {
+    if (error) *error = "the spot needs exactly two seats";
     return std::nullopt;
   }
   const Json& p = *pl;
-  // OOP: the seat with role OOP, else the other seat of an IP role, else start.to_act, else players[0].
-  int oop = -1;
-  for (int i = 0; i < 2; ++i)
-    if (p[size_t(i)].value("role", std::string()) == "OOP") oop = i;
-  if (oop < 0)
-    for (int i = 0; i < 2; ++i)
-      if (p[size_t(i)].value("role", std::string()) == "IP") oop = 1 - i;
-  if (oop < 0) {
-    const std::string to_act = impl->start().value("to_act", std::string());
-    for (int i = 0; i < 2; ++i)
-      if (!to_act.empty() && p[size_t(i)].value("id", std::string()) == to_act) oop = i;
-  }
-  if (oop < 0) oop = 0;
-  impl->player = {oop, 1 - oop};
+  // gs.spot/2 lists the seats in postflop action order: seats[0] is OOP, seats[1] IP (spot_v2.md §3).
+  impl->player = {0, 1};
   for (int s = 0; s < 2; ++s) {
     impl->ids[size_t(s)] = p[size_t(impl->player[size_t(s)])].value("id", s == 0 ? std::string("OOP") : std::string("IP"));
   }
@@ -514,7 +514,7 @@ double SpotSetup::pot() const {
 }
 
 double SpotSetup::stack(int seat) const {
-  const Json& p = impl_->j["players"][size_t(impl_->player[size_t(seat & 1)])];
+  const Json& p = impl_->j["seats"][size_t(impl_->player[size_t(seat & 1)])];
   const auto it = p.find("stack");
   return it != p.end() && it->is_number() ? it->get<double>() : 0.0;
 }
@@ -534,9 +534,8 @@ double SpotSetup::big_blind() const {
 bool SpotSetup::engine_syntax() const { return impl_->engine_syntax(); }
 
 std::string SpotSetup::range(int seat) const {
-  const auto r = impl_->j.find("ranges");
-  if (r == impl_->j.end() || !r->is_object()) return "";
-  return r->value(seat_id(seat), std::string());
+  const Json& p = impl_->j["seats"][size_t(impl_->player[size_t(seat & 1)])];
+  return p.is_object() ? p.value("range", std::string()) : std::string();
 }
 
 std::string SpotSetup::value(std::string_view field) const {
@@ -546,7 +545,7 @@ std::string SpotSetup::value(std::string_view field) const {
   if (field == "board") return m.start().value("board", std::string());
   if (field == "pot") return json_number_text(m.start().value("pot", Json()));
   if (field == "stack.oop" || field == "stack.ip") {
-    const Json& p = m.j["players"][size_t(m.player[field == "stack.oop" ? 0 : 1])];
+    const Json& p = m.j["seats"][size_t(m.player[field == "stack.oop" ? 0 : 1])];
     return json_number_text(p.value("stack", Json()));
   }
   const Json game = m.j.value("game", Json::object());
@@ -580,7 +579,7 @@ std::string SpotSetup::value(std::string_view field) const {
   }
   if (field == "opt.min_bet") return json_number_text(t.value("min_bet", Json()));
   if (field == "stack.eff") {
-    if (m.j["players"][0].value("stack", Json()).is_null()) return "";
+    if (m.j["seats"][0].value("stack", Json()).is_null()) return "";
     return format_number(std::min(stack(0), stack(1)));
   }
   if (field.starts_with("opt.bets.")) {
@@ -732,9 +731,7 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
     return tr;
   };
   if (field == "range.oop" || field == "range.ip") {
-    Json& r = j["ranges"];
-    if (!r.is_object()) r = Json::object();
-    r[seat_id(field == "range.oop" ? 0 : 1)] = t;
+    j["seats"][size_t(m.player[field == "range.oop" ? 0 : 1])]["range"] = t;
   } else if (field == "board") {
     const auto b = parse_board_text(text);
     Json& s = j["start"];
@@ -747,19 +744,22 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
     if (!s.is_object()) s = Json::object();
     const double before = pot();
     s["pot"] = number_json(*num);
-    // Equal committed shares (the examples' "committed": pot / 2 each) follow the pot; other splits (dead
-    // money) stay as they are.
-    if (s.contains("committed") && s["committed"].is_object() && s["committed"].size() == 2) {
+    // Equal committed shares (the examples' seats[].committed: pot / 2 each) follow the pot; other splits
+    // (dead money) stay as they are.
+    Json& seats = j["seats"];
+    if (seats.is_array() && seats.size() == 2) {
       bool equal_halves = true;
-      for (const auto& [k, v] : s["committed"].items())
-        equal_halves &= v.is_number() && std::fabs(v.get<double>() - before / 2) < 1e-9;
+      for (const auto& x : seats) {
+        const auto c = x.find("committed");
+        equal_halves &= c != x.end() && c->is_number() && std::fabs(c->get<double>() - before / 2) < 1e-9;
+      }
       if (equal_halves)
-        for (auto& [k, v] : s["committed"].items()) v = number_json(*num / 2);
+        for (auto& x : seats) x["committed"] = number_json(*num / 2);
     }
   } else if (field == "stack.oop" || field == "stack.ip") {
-    j["players"][size_t(m.player[field == "stack.oop" ? 0 : 1])]["stack"] = number_json(*num);
+    j["seats"][size_t(m.player[field == "stack.oop" ? 0 : 1])]["stack"] = number_json(*num);
   } else if (field == "stack.eff") {
-    for (auto& p : j["players"]) p["stack"] = number_json(*num);
+    for (auto& p : j["seats"]) p["stack"] = number_json(*num);
   } else if (field.starts_with("opt.bets.")) {
     const int st = street_index(field.substr(9));
     Json& cap = tree()["raise_cap"];
@@ -925,19 +925,15 @@ std::optional<std::string> SpotSetup::set_choice(std::string_view id, std::strin
 
 std::optional<std::string> SpotSetup::swap_ranges() const {
   Json j = impl_->j;
-  Json& r = j["ranges"];
-  if (!r.is_object()) return std::nullopt;
   const std::string a = range(0), b = range(1);
-  r[seat_id(0)] = b;
-  r[seat_id(1)] = a;
+  j["seats"][size_t(impl_->player[0])]["range"] = b;
+  j["seats"][size_t(impl_->player[1])]["range"] = a;
   return j.dump();
 }
 
 std::optional<std::string> SpotSetup::with_range(int seat, const std::string& text) const {
   Json j = impl_->j;
-  Json& r = j["ranges"];
-  if (!r.is_object()) r = Json::object();
-  r[seat_id(seat)] = trim(text);
+  j["seats"][size_t(impl_->player[size_t(seat & 1)])]["range"] = trim(text);
   return j.dump();
 }
 
@@ -1019,18 +1015,17 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
     return std::pair{s.substr(0, i), i == std::string_view::npos ? std::string_view() : s.substr(i + 1)};
   };
   if (p.starts_with("/spot/")) p = p.substr(5);
-  if (p.starts_with("/ranges/")) {
-    const int s = seat_of(p.substr(8));
-    return s < 0 ? "" : s == 0 ? "range.oop" : "range.ip";
-  }
   if (p == "/start/board" || p == "/start/street") return "board";
-  if (p == "/start/pot" || p.starts_with("/start/committed")) return "pot";
-  if (p.starts_with("/players/")) {
-    const auto [idx, rest] = next(p.substr(9));
-    if (rest != "stack") return "";
+  if (p == "/start/pot") return "pot";
+  if (p.starts_with("/seats/")) {
+    const auto [idx, rest] = next(p.substr(7));
     const int pi = idx == "0" ? 0 : idx == "1" ? 1 : -1;
     if (pi < 0) return "";
-    return impl_->player[0] == pi ? "stack.oop" : "stack.ip";
+    const bool oop = impl_->player[0] == pi;
+    if (rest == "range") return oop ? "range.oop" : "range.ip";
+    if (rest == "stack") return oop ? "stack.oop" : "stack.ip";
+    if (rest == "committed") return "pot";
+    return "";
   }
   if (p == "/game/bb") return "bb";
   if (p == "/game/rake/pct") return "rake.pct";
@@ -1051,7 +1046,9 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
     size_t i = 0;
     const auto r = std::from_chars(idx.data(), idx.data() + idx.size(), i);
     if (!arr || r.ec != std::errc() || i >= arr->size()) return "";
-    const int seat = seat_of((*arr)[i].value("seat", std::string()));
+    int seat = seat_of((*arr)[i].value("seat", std::string()));
+    if (const auto ro = (*arr)[i].find("role"); ro != (*arr)[i].end() && ro->is_string())
+      seat = *ro == "OOP" ? 0 : *ro == "IP" ? 1 : -1;
     if (seat < 0) return "";
     const std::string kind = member == "raise" ? "raise" : "bet";
     return "size." + std::string(street) + (seat == 0 ? ".oop." : ".ip.") + kind;

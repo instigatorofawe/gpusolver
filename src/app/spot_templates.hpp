@@ -36,7 +36,7 @@ struct SetupTemplate {
 // The chooser's list: the built-in setups first, then `files` (list_templates()).
 std::vector<SetupTemplate> setup_templates(const std::vector<SpotTemplate>& files);
 
-// `spot_json` with the template applied (a new gs.spot/1 text), or nullopt with `error`.
+// `spot_json` with the template applied (a new gs.spot/2 text), or nullopt with `error`.
 std::optional<std::string> apply_setup_template(const std::string& spot_json, const SetupTemplate& t,
                                                 std::string* error = nullptr);
 // The built-in setup as a whole spot on `board` ("QsJh2h"): what applying it to an empty spot gives.

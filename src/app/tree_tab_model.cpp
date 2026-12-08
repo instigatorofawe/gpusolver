@@ -656,12 +656,17 @@ bool TreeTabModel::paste_config(const std::string& text, std::string* message, s
   const json j = json::parse(text, nullptr, false);
   if (j.is_object()) {
     const std::string schema = j.value("schema", std::string());
-    if (schema == "gs.spotdoc/1" && j.contains("spot") && j["spot"].is_object())
+    const std::string inner = j.contains("spot") && j["spot"].is_object() ? j["spot"].value("schema", std::string())
+                                                                            : std::string();
+    if (schema == "gs.spotdoc/2" && j.contains("spot") && j["spot"].is_object()) {
       spot = j["spot"].dump();
-    else if (schema == "gs.spot/1")
+    } else if (schema == "gs.spot/2") {
       spot = j.dump();
-    else {
-      if (message) *message = "not a gs.spot/1 or gs.spotdoc/1 document";
+    } else if (schema == "gs.spot/1" || schema == "gs.spotdoc/1" || inner == "gs.spot/1") {
+      if (message) *message = "gs.spot/1 is no longer supported (made by an older version of iSolver); paste a gs.spot/2 spot";
+      return false;
+    } else {
+      if (message) *message = "not a gs.spot/2 or gs.spotdoc/2 document";
       return false;
     }
   } else {
