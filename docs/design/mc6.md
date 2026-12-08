@@ -53,7 +53,10 @@ the board was the noise. With expected showdowns: 1.49e-4, the plan's "measured 
 
 Full equal ranges deal by a partial Fisher-Yates shuffle (2N + 5 cards); any other ranges by the reference
 rejection sampler (an alias table per seat, the whole deal again on a card conflict). Folded seats' cards are
-dealt and dead (true card removal, user decision 2026-12-07). `chance_child` is unused (no chance nodes until
+dealt and dead (true card removal, user decision 2026-12-07). Since the fix round (§10) ranges that cannot be
+dealt together are refused: `gs::ranges_dealable` (an exact search, `check_spot` error at `/seats`) and, at
+build, trial deals (none of 2^20 succeeding is refused as too rare); the sampler stops with an error after
+2^26 conflicts in a row instead of looping. `chance_child` is unused (no chance nodes until
 MC10).
 
 ## 3. The backend
@@ -66,7 +69,8 @@ MC10).
 * **Metrics:** `avg_pos_regret_mbb` (primary; 1000 / bb × mean over seats of `avg_pos_regret()`),
   `samples`, `pruned_pct` (0), `nashconv_mbb` exact for 2-3 seat push/fold with full ranges and no rake when
   the class tables are at hand (the heads-up table is generated on first use; three-way only if in the cache),
-  `ev_seat<s>` in mbb/hand (exact with the evaluator, else sampled, `metric_deals`).
+  `ev_seat<s>` in mbb/hand (exact with the evaluator, else sampled over `metric_deals` deals, default 65,536
+  since the fix round; their standard errors go to `summary/root.ev_se` and `provenance.ev_estimate`).
 * **Queries:** the stub's McTree (the C4 tokens, paths and seat state of the compiled tree; its source moved
   into `gpusolver_mccfr`) with the engine's average strategy; reach and range frequencies from the strategy;
   values and action values sampled per node (`value_deals` deals, deterministic per seed, cached per node until
@@ -96,7 +100,8 @@ Decided here: `check_spot` computes them. `spot::check` still refuses a preflop 
 parser and compiler diagnostics with their pointers, range checks at `/seats/<i>/range`, `leaf_model` other
 than equity refused (`/tree/leaf_model`), then the normalized spot of spot_v2.md §7 (every default explicit,
 notes dropped, raise sizes and `allow` canonical, compact ranges, a full range absent) and its key
-`3:<32 hex>`. A preflop start with a sizes tree keeps the `/start/street` error (now also naming the MCCFR
+`3:<32 hex>` (since the fix round each rule's `when` is written in one form, spot_v2.md §7, so equivalent
+spellings share a key). A preflop start with a sizes tree keeps the `/start/street` error (now also naming the MCCFR
 engines). The gs.sol/2 writer stores the same normalized spot and key, and `rules_fingerprint` =
 `sha256:` of its canonical `tree`.
 
@@ -146,11 +151,17 @@ Against MC5's references (`tests/data/pushfold_ref/3max_<model>_<config>.pfref`)
 V5's "ES at 1e7 ≤ 4e-4" holds in compat mode at every configuration (0.6-0.7 s each). In exact mode the dealt
 board is the noise again (§2.2 does not apply with a folded third hand): 10/10/10 reached 1.06e-3 at 3e7 and
 3.78e-4 at 1e8 (9 s). |value − v*| is not bounded by NashConv with three players (equilibrium values are not
-unique); the largest difference at 1e7 in compat mode is 2.8e-4 bb. V6's seat-reduction tests (seats forced
-to fold reproduce heads-up and 3-way) are MC5's evaluator tests (`pushfold_ref_sampled_reduction`); they
-were not repeated for ES.
+unique); the largest difference at 1e7 in compat mode is 2.8e-4 bb. Since the fix round the compat column at
+1e7 is a CTest gate per configuration (`gpusolver_mccfr_v5_es_compat_<config>`, ≤ 4e-4), skipped (77) where
+the three-way tables are not in the cache, as MC5's three-way checks are; with explicitly generated tables
+all five pass (§10.2). V6's seat-reduction tests for ES: §5.4.
 
 ### 5.3 V6: 4-10 seats
+
+(The 6-max rows at 2^28, 2^30 and 2^31 deals evaluate the same strategy with the same evaluator seed 77, so
+their deal sets are nested and the run was extended until it passed: an optional stop. The 2^31 bound is
+valid on its own, since each run's bound covers its own deals, but the three runs are not independent
+evidence.)
 
 Equal stacks of 10 bb, no ante, true game, dealt-board showdowns (the expectation of §2.2 is heads-up only),
 deterministic ES; NashConv from MC5's sampled evaluator (`evaluate_sampled`: phase A selects a response on
@@ -190,16 +201,63 @@ box (`mc6_validate es --seats N --stacks 10 --report 1e9 --sampled-deals 2^28..2
 itself when an MC15 measurement starts) and wait for it (§8 open question 3): it was busy with MC15
 measurements throughout this package (one attempt in a gap was stopped after 26 s by the next measurement).
 
+### 5.4 V6: reduction tests and invariants (fix round)
+
+`mc6_validate reduction`: an N-seat push/fold spot (10 bb, no ante) in which every seat but the reference's
+is forced to fold (`when.position` → `allow: [fold]`), trained by deterministic ES on the N-seat true game
+(dealt boards, true card removal: the folded hands are dealt and dead), its profile restricted to the live
+seats' decisions and evaluated exactly in the reference's game (MC5's class evaluator). Seed 1, Mac, 6
+threads; NashConv and |value − v*| in bb, range = the largest |range % − reference| over every action of every
+decision, in percentage points.
+
+| Reference | N (live) | Iterations | NashConv | \|value − v*\| | range (pp) | worst class |
+|---|---|---:|---:|---:|---:|---|
+| hu_10bb | 3 (SB, BB) | 1e7 | 1.60e-3 | 8.1e-4 | 0.68 | |
+| hu_10bb | 3 | 3e7 | 6.41e-4 | 3.8e-4 | 0.80 | SB T4s shove 0.03 vs 1.00 |
+| hu_10bb | 3 | 1e8 | 1.83e-4 | 1.03e-4 | 0.27 | |
+| hu_10bb | 3 | 3e8 | 4.10e-5 | 1.5e-5 | 0.24 | |
+| hu_10bb | 6 | 3e7 | 4.64e-4 | 2.2e-4 | 0.68 | |
+| hu_10bb | 6 | 1e8 | 9.69e-5 | 7.7e-5 | 0.078 | |
+| hu_10bb | 10 | 3e7 | 6.87e-4 | 2.1e-4 | 0.26 | |
+| 3max_true_game_10bb | 6 (SB, BB, BTN) | 3e7 | 9.77e-4 | 2.7e-4 | 0.41 | |
+| 3max_true_game_10bb | 6 | 1e8 | 2.47e-4 | 2.5e-4 | 0.73 | BB QJo call 0.28 vs 0.99 |
+| 3max_true_game_10bb | 6 (SB, BB, UTG) | 3e7 | 9.61e-4 | 5.7e-4 | 0.34 | |
+| 3max_true_game_10bb | 10 (SB, BB, CO) | 3e7 | 1.20e-3 | 8.8e-4 | 1.07 | |
+
+Every case: the N-seat sampled root values sum to 0 within 2.2e-16 bb and the folded seats' values are
+exactly 0. The reduction holds: the restricted profiles converge to the references at the rate of the
+dealt-board ES itself (NashConv 1e-3 → 2e-4 → 4e-5 from 1e7 to 3e8, like V5's exact mode), and the 3-way
+game is the same whichever non-blind seat stays live (BTN or UTG: 9.8e-4 and 9.6e-4 at 3e7).
+
+**The plan's bounds (1e-4 bb and 0.1 pp):** values reach 1e-4 bb at about 1e8 iterations (6 seats: 7.7e-5;
+3 seats: 1.03e-4) and 1.5e-5 at 3e8. The 0.1 pp range bound is met at 6 seats and 1e8 (0.078 pp, as the
+review measured) but not at 3 seats even at 3e8 (0.24 pp): the difference sits in one class that is almost
+indifferent at the equilibrium (T4s's shove is pure in the reference, but its value gap is tiny, so ES moves
+it only slowly). Range percentages of near-indifferent classes are ill-conditioned for a sampled solver; the
+0.1 pp criterion is calibrated for exact solvers (V1: 0.05 pp). §8 question 4.
+
+CTest gates (3e7 iterations, 2-9 s each on the Mac): `gpusolver_mccfr_v6_reduction_hu_{3,6,10}` (NashConv ≤
+1.5e-3, |value − v*| ≤ 1e-3, range ≤ 1.5 pp), `gpusolver_mccfr_v6_reduction_3way_{6_BTN,6_UTG,10_CO}`
+(NashConv ≤ 2.5e-3, |value − v*| ≤ 2e-3, range ≤ 2 pp; skipped without the three-way tables), with margins
+of at least 1.6x over the measured values (deterministic mode is bitwise reproducible across thread counts,
+not necessarily across compilers and CPUs, so the margins are statistical). **Invariants:**
+`gpusolver_mccfr_v6_invariants_{6,10}` (`mc6_validate invariants`): seat ids are free labels, so the same
+spot with permuted ids trains to the same store bit for bit (6 and 10 seats, 8 rounds), and the sampled root
+values sum to 0 (|sum| ≤ 1e-9 bb). A permutation of positions changes the game in push/fold (MC5 §12), so the
+positional form of the invariant is the live-seat permutation of the 3-way reduction above.
+
 ## 6. Tests
 
 | Test | What |
 |---|---|
 | `gpusolver_mccfr_tests` | the game (terminals = `settle_pots`, weighted ranges, expected showdowns against all boards), the engine (convergence, determinism across threads and a checkpoint, sampled values against the exact evaluator), check_spot keys, estimate, `nlhe_mccfr` jobs (metrics, autosave, Full / Standard / PreflopOnly saves, open, resume = uninterrupted), `pushfold_exact` = `solve()`, the 6-max v1 profile (flop roots, Hogwild), the heads-up engine refusing an `nlhe_preflop` file |
 | `gpusolver_mccfr_v2_*` | V2 (above) |
+| `gpusolver_mccfr_v5_es_compat_*` | V5 ES compat at 1e7 for MC5's five configurations (skip without three-way tables) |
+| `gpusolver_mccfr_v6_reduction_*`, `gpusolver_mccfr_v6_invariants_*` | V6 reductions and invariants (§5.4) |
 | `isolver_preflop` | CLI round trip: check, solve (a limit is required), info, `--continue`, `--save preflop-only`, chart (text, CSV, JSON), `pushfold_exact`, chart of a `.pfref` |
 | updated | `api_engines_registry`, `spot_engine_registry` (three engines), `api_mccfr_stub_facade` (the stub is not listed), `spot_check_pointers` (a preflop start with a sizes tree still errors at `/start/street`) |
 
-Platforms (after merging main with MC9, 1dfac8b): macOS (Metal build, schema venv) 76/76 pass; Linux (RTX 5070,
+Platforms after the review fix round: §10.2-10.3. Before it (after merging main with MC9, 1dfac8b): macOS (Metal build, schema venv) 76/76 pass; Linux (RTX 5070,
 CUDA 13, `linux-clang-cuda` preset, sm_120) 77/77 pass, schema validation skipped there (no jsonschema). On
 both, the full-table equity tests, the three-way reference checks and MC9's full abstraction builds are skipped
 by design (they need explicitly generated tables).
@@ -224,6 +282,11 @@ by design (they need explicitly generated tables).
 8. **V6 is certified at 6-max only** (every seat ≤ 0.54 mbb at 2^31 deals, §5.3). At 9 and 10 seats the
    strategies converge (plug-in NashConv 4.7 / 7.5 mbb in total after 1e9 iterations), but the per-seat bound
    needs far more evaluation deals than the shared Mac could run; pending the Linux box.
+9. **`summary/preflop` has no `action_ev`** (gsol_format.md §8.3 lists it): a sampled action-value pass per
+   decision node at save time costs too much (522 nodes on the 6-max tree); the browser samples node values
+   on demand. gsol_format.md now marks it as not written by MC6.
+10. **V6's 0.1 pp range bound** is not a CTest gate for ES (§5.4); the value bound is met at about 1e8
+   iterations, the range bound only where no class is near-indifferent.
 
 ## 8. Open questions for the user
 
@@ -237,15 +300,77 @@ by design (they need explicitly generated tables).
    §5.3). Run them on the Linux box when it is free for that long, or replace the per-cell Bonferroni bound
    by a tighter one (for example a bound on the phase-A response's gain with a held-out selection)?
 
+4. V6's "ranges within 0.1 pp" for a sampled solver (§5.4): ES meets the value bound (1e-4 bb) at about 1e8
+   iterations, but a near-indifferent class keeps the range percentage 0.2-0.3 pp off at 3 seats even at 3e8.
+   Keep 0.1 pp as an exact-solver criterion (V1) and gate ES on values and NashConv, as the fix round does, or
+   weight the range comparison by each class's value gap?
+5. Autosave default: nlhe_mccfr autosaves only with `checkpoint_file` (the help says so since the fix round).
+   Should `isolver solve` default it to `<output>.autosave` for long runs (it also writes once when the run
+   ends, an extra Full save of the store's size)?
+
 ## 9. Merge notes
 
-* `mc/mc6-backend` was based on `mc/mc5-exact-refs`; main (with M1a merged, e51c74e) is merged into it, so it
-  merges onto main directly.
+* `mc/mc6-backend` was based on `mc/mc5-exact-refs`; main with M1a (e51c74e) and later with MC15a (287d23f)
+  is merged into it (the only conflict, preflop_scope.md's status line, resolved by naming both), so it
+  merges onto main directly as of the fix round.
+* The M1a follow-up commit 3938fed (three-way and E2 tables only on explicit request; it also adds MC6's
+  `src/mccfr_engine/nlhe_game.hpp`) is only on this branch: it reaches main with MC6, not with M1a.
 * `SaveMode::kPreflopOnly` is a new last enumerator (UI switches with a default are unaffected).
   `SolveBackend` gains `checkpoint()`, `checkpoint_file()`, `checkpoint_every_s()` with defaults.
 * `engines()` returns three entries; `engines()[0]` is still `hu_postflop`, so `tests/fixtures/api/engines.json`
   (C7, written from `engines()[0]`) is unchanged.
 * `gs::solfile::read_info` stays the heads-up reader; `read_container` is the game-agnostic part.
 * MC7 (GUI preflop browser) can switch from the stub to `nlhe_mccfr` (same queries); `Capabilities` of loaded
-  preflop files report `preflop`, `multiway`, `resumable` (Full only).
+  preflop files report `preflop`, `multiway`, `resumable` (Full only). Outlines of trees with flop roots now
+  list each flop root as a chance node with `child_count` 0 (compose_outline, shared with the stub).
+* Fix round: preflop spot keys of spots whose rules spell `when` differently from the canonical form change
+  (spot_v2.md §7); gs.sol/2 files written by this branch before the fix round with such spots no longer open
+  ("the stored spot is not normalized"); no such files exist outside scratch directories.
+* `gs::ranges_dealable` (range.hpp) is new public core API.
 * MC8 / MC10: the leaf (`Terminal`, `nlhe_game.cpp`) and `PreflopOnly` are the places that change.
+
+## 10. Review fix round (2026-12-08)
+
+The adversarial review (HEAD a4637a2) reproduced every validation number of §5 and found four major
+problems, an incomplete V6 and eight minor issues. Each finding was checked against the code first; all were
+confirmed.
+
+### 10.1 Findings and what was done
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | `isolver chart` and `Solution::outline("-", -1)` fail on any solution with flop roots: a flop root is a chance node (52 dealt cards, mccfr.md §7) and the outline descended into its "postflop is not part of this solution" child | `compose_outline` lists a chance node whose dealt child answers kNotFound as a leaf (`child_count` 0), so the contract of §7 stays and the stub benefits too; `isolver chart` walks the decision nodes with `navigate()` (no capped full-depth outline). Tests: outline of the 6-max 100bb job and file (522 decisions, 49 flop-root leaves), CLI chart of the example |
+| 2 | Weighted ranges that cannot be dealt (three seats "AA") hang the round in the rejection loop; check calls them valid | `gs::ranges_dealable` (exact search with a budget): `check_spot` error at `/seats`; build refuses them, and also ranges with no success in 2^20 trial deals; the sampler throws after 2^26 conflicts in a row (§2.3). Tests at the game, API and CLI levels |
+| 3 | Continuing a Full save accepts another terminal model (and showdown rule) | Both compared with the file's provenance, kUnsupported (API and CLI tests) |
+| 4 | `6max_100bb.ispot` does not build (epoch 1,000,000 is not a multiple of 16,384); check calls it valid | Example at 1,048,576 (64 rounds); `estimate` parses the engine options (kInvalidArgument at `/engine/options`) and `isolver check` fails on them; the CLI test checks, solves one round of and charts every shipped preflop example |
+| 5 | V6 incomplete: 9-10 max not certified while the rows say done; reduction, permutation and zero-sum tests not done for ES | §5.4: `mc6_validate reduction` / `invariants` and nine CTest gates; the plan's MC6 and M1 rows say "V6 at 9-10 seats pending". The 0.1 pp range bound is not met by ES at 3 seats (§5.4, §8 question 4) |
+| 6 | The branch no longer merged cleanly (MC15a) | main merged (aacc5f9), the status-line conflict resolved; §9 updated |
+| 7 | V5 had no CTest gate | `gpusolver_mccfr_v5_es_compat_<config>` for the five configurations, skipped without the three-way tables (`--skip-missing`, which also turns generation off) |
+| 8 | Sampled `ev_seat<s>` too noisy at 16,384 deals and shown without uncertainty | Default 65,536 deals; standard errors in `summary/root.ev_se` and `provenance.ev_estimate`; `isolver info` prints EV ± SE with the deal count, `isolver solve` labels sampled EVs |
+| 9 | The M1a follow-up (3938fed) is only on this branch | Stated in §9 (it reaches main with MC6) |
+| 10 | Autosave is opt-in only | Documented in `isolver solve --help` and mccfr.md §6; a default path is §8 question 5 (it also costs a Full save at the end of every run) |
+| 11 | Spot keys depend on the spelling of `when` | Normalization writes the parsed predicate in one form (spot_v2.md §7); test with reordered, repeated positions and facing as a string |
+| 12 | Chart semantics: `range_pct` over 1,326 combos, first combo per class, seat id as position | `range_pct` = the node's range action frequency (as `summary/preflop`), grid = mean over the class's combos, position = canonical position (JSON also gives the seat id) |
+| nit | `--continue` searched the header text | Parses the header JSON |
+| nit | `summary/preflop` has no `action_ev` | Kept (cost); listed as deviation 9 and in gsol_format.md §8.3 |
+| nit | V6 6-max certification after nested deal sets with one seed | Stated in §5.3 |
+| nit | `mc6_validate` printed `stacks=0,0` with `--ref` | Prints the solved spot's stacks |
+
+Not changed: `buckets` / `abstraction` options are still accepted without effect until MC10 (the blueprint
+example solves as an equity-leaf tree), as §3 describes.
+
+### 10.2 Re-verification
+
+* **macOS** (Metal build with runtime shader compilation, since `xcrun -sdk macosx metal` finds no toolchain
+  on this Mac; schema tests with the jsonschema venv): full ctest 92/92 pass, 16 skipped by design (three-way
+  tables, full equity and abstraction builds, the new three-way gates). The three-way gates (5 V5, 3 V6)
+  pass with tables generated explicitly into a scratch directory (`gs_equity_tables generate --tables all`,
+  not committed, not the user's cache).
+* **Linux box:** §10.3.
+* **M1 validation, identical to §5:** V2 heads-up 10 bb at 1e7: NashConv 1.49e-4 bb, |Δv| 6.14e-5 (PASS);
+  V5 compat at 1e7: 2.60e-4, 2.83e-4, 1.07e-4, 2.94e-5, 6.25e-5 (10/10/10 + ante, 10/10/10, 5/5/5 + ante,
+  8/5/3 + ante, 3/5/8 + ante); V5 exact 8/5/3 + ante at 1e7: 7.22509e-4; V6 6-max at 1e8 with 2^26 deals: store
+  hash `aa2d0c1d172443ce`, gain bounds 8.34 / 16.1 / 1.49 / 2.15 / 2.44 / 3.45 mbb (bit for bit the review's).
+* **CLI round trips:** heads-up 30 rounds on 4 threads, Full save, `--continue` to 40 on 2 threads: the chart
+  CSV is byte-identical to 40 rounds on 3 threads; 6-max 100bb example for 20 s with an autosave every 5 s:
+  `chart` (604 charts) of the solution and of the autosave, `info` with EV ± SE.

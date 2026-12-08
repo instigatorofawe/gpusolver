@@ -394,13 +394,15 @@ node of that street in node-id order, per bucket `0 … B−1`, `k − 1` values
 (all its buckets). 6-max at B = 1,000: (83,040 − 31,892) × 1,000 values × 4 B ≈ 0.20 GB (k − 1 values per
 node and bucket).
 
-**`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`.
+**`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`,
+plus `"ev_se": [N values, mbb/hand]` when the EVs are sampled estimates (MC6 fix round: the standard errors of
+`ev` over `provenance.ev_estimate.deals` deals; absent where the EVs are exact).
 
 ### 8.3 Optional sections
 
 | Name | Content |
 |---|---|
-| `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates. The library index (C11) and the browser's lists read it without touching strategy payloads |
+| `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates (MC6 writes every member but `action_ev`: a sampled action-value pass per decision node costs too much at save time; readers treat it as optional, mc6.md §7). The library index (C11) and the browser's lists read it without touching strategy payloads |
 | `ev/preflop` | chunked: per preflop decision node and seat, 169 f32 EV estimates (Pio convention, nodeview.md §5) |
 | `state/regrets`, `state/averages` | Full only, chunked, zstd level 1, CRC-32: f32 regrets and f64 averages in store order (mccfr.md §5) |
 
