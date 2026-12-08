@@ -36,7 +36,7 @@ is a different fingerprint, so a blueprint never silently pairs with other table
 | `fingerprint` | `"sha256:<64 hex>"` = sha256 of the canonical JSON of `identity` (as stored) |
 | `identity` | `{schema, indexer, streets}`; `indexer` = `{name: "waugh2013", cards, streets: {flop: "[2,3]", turn: "[2,4]", river: "[2,5]"}}`; `streets.<street>` = `{buckets, classes, table_sha256}`, `table_sha256` = sha256 of the street's bucket table as u16 little-endian, in class-index order |
 | `features` | the feature definitions (mc9.md §2): `hand_strength`, per street `{kind, bins, runouts, scale, dim, metric, weights}`, `ochs` |
-| `clustering` | `preset`, `seed` (string), `seed_derivation`; per street and `ochs`: `{k, metric, seed, max_iters, init, init_sample, iterations, converged, inertia (string), empty, reseeds}` |
+| `clustering` | `preset`, `seed` (string), `seed_derivation`; per street: `{k, metric, seed, points, max_iters, init, init_sample, lloyd_sample (0 = Lloyd on all points), iterations, converged, inertia (string), empty, reseeds}`; `ochs`: `{k, metric, seed, iterations, converged, inertia}` |
 | `checks` | per street `{samples, what}` and `failures` (always 0 in a written file: the generator refuses to write otherwise) |
 | `streets` | per street `{centroid_dim, hs_denominator, nonempty_buckets}` |
 | `provenance` | optional: `{tool, git, created, machine, threads, peak_rss_bytes, timings}`; no host name |
