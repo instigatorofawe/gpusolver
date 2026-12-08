@@ -1,5 +1,7 @@
+#include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <thread>
 
 #include "app/compare_nodes.hpp"
 #include "app/node_lock.hpp"
@@ -233,6 +235,305 @@ TEST(app_targets_target_seat_and_tree_stop_on) {
   CHECK(tree.set_stop_on_index(0));
   CHECK_EQ(ws.go_targets().target_seat, -1);
   CHECK(tree.stop_on_suffix().find("exploitability") != std::string::npos);
+}
+
+TEST(app_node_lock_three_action_slider_with_zero) {
+  // M2: 3-action node where one action is set to 0% and a second slider is moved must stay normalized (<= 100%)
+  // and must not resurrect the zeroed action.
+  const auto nav = gs::app::test::load_nav("nav_root");
+  gs::api::NodeView node = nav.node;
+  // Synthesize a clean 3-action node from nav_root's ranges.
+  auto make_act = [](gs::api::ActionKind kind, std::string tok, std::string lbl, int64_t amt, double frac) {
+    gs::api::Action a;
+    a.kind = kind;
+    a.street_to = amt;
+    a.total_commit = amt;
+    a.pot_fraction = frac;
+    a.token = std::move(tok);
+    a.label = std::move(lbl);
+    return a;
+  };
+  node.header.actions.clear();
+  node.header.actions.push_back(make_act(gs::api::ActionKind::kCheck, "X", "Check", 0, 0.0));
+  node.header.actions.push_back(make_act(gs::api::ActionKind::kBet, "B18", "Bet 18", 18, 0.33));
+  node.header.actions.push_back(make_act(gs::api::ActionKind::kBet, "B40", "Bet 40", 40, 0.73));
+  node.strategy.assign(3 * size_t(kNumCombos), 0.0f);
+  node.action_ev.assign(3 * size_t(kNumCombos), 0.0f);
+  const int actor = node.header.actor;
+  for (int c = 0; c < kNumCombos; ++c) {
+    if (node.present[size_t(actor) * size_t(kNumCombos) + size_t(c)] &&
+        node.reach[size_t(actor) * size_t(kNumCombos) + size_t(c)] > 0.0f) {
+      node.strategy[0 * size_t(kNumCombos) + size_t(c)] = 0.4f;
+      node.strategy[1 * size_t(kNumCombos) + size_t(c)] = 0.3f;
+      node.strategy[2 * size_t(kNumCombos) + size_t(c)] = 0.3f;
+      node.action_ev[0 * size_t(kNumCombos) + size_t(c)] = 20.0f;
+      node.action_ev[1 * size_t(kNumCombos) + size_t(c)] = 20.0f;
+      node.action_ev[2 * size_t(kNumCombos) + size_t(c)] = 20.0f;
+    }
+  }
+
+  NodeLockModel m;
+  NumberFormat fmt;
+  ActionPalette pal;
+  CHECK(m.open(node, "", false, false, {}, pal, BandOrder::kEngine, fmt));
+  m.select_all();
+  // Drag action 1 to 0%.
+  CHECK(m.move_slider(1, 0.0));
+  auto r1 = m.slider_rows();
+  CHECK_EQ(r1.size(), size_t(3));
+  CHECK_NEAR(r1[1].pct, 0.0, 0.2);
+  CHECK_NEAR(r1[0].pct + r1[1].pct + r1[2].pct, 100.0, 0.5);
+  // Now drag action 0 to 40%: action 1 must stay at 0%, action 2 must get 60%, total must be 100%.
+  CHECK(m.move_slider(0, 40.0));
+  auto r2 = m.slider_rows();
+  CHECK_NEAR(r2[0].pct, 40.0, 1.0);
+  CHECK_NEAR(r2[1].pct, 0.0, 0.2);
+  CHECK_NEAR(r2[2].pct, 60.0, 1.0);
+  CHECK_NEAR(r2[0].pct + r2[1].pct + r2[2].pct, 100.0, 0.5);
+}
+
+TEST(app_node_lock_ev_mistakes_heat_legend_consistency) {
+  // M3: EV mistakes grid cell colors must match active_heat_legend() in both Light (RedGreen) and Dark (Standard).
+  const auto nav = gs::app::test::load_nav("nav_root");
+  gs::api::NodeView node = nav.node;
+  const int k = int(node.header.actions.size());
+  const int actor = node.header.actor;
+  CHECK(k >= 2);
+  // Make class 0 (AA) have 0 EV mistake (plays best action 100%), and another in-range class have a large mistake.
+  int cls_zero = -1, cls_big = -1;
+  node.action_ev.assign(size_t(k) * size_t(kNumCombos), 10.0f);
+  node.strategy.assign(size_t(k) * size_t(kNumCombos), 0.0f);
+  for (int c = 0; c < kNumCombos; ++c) {
+    if (!node.present[size_t(actor) * size_t(kNumCombos) + size_t(c)] ||
+        node.reach[size_t(actor) * size_t(kNumCombos) + size_t(c)] <= 0.0f)
+      continue;
+    const int cl = class_of_combo()[size_t(c)];
+    if (cls_zero < 0) cls_zero = cl;
+    else if (cls_big < 0 && cl != cls_zero) cls_big = cl;
+  }
+  CHECK(cls_zero >= 0 && cls_big >= 0);
+  for (int c = 0; c < kNumCombos; ++c) {
+    if (!node.present[size_t(actor) * size_t(kNumCombos) + size_t(c)] ||
+        node.reach[size_t(actor) * size_t(kNumCombos) + size_t(c)] <= 0.0f)
+      continue;
+    const int cl = class_of_combo()[size_t(c)];
+    node.action_ev[0 * size_t(kNumCombos) + size_t(c)] = 20.0f;
+    node.action_ev[1 * size_t(kNumCombos) + size_t(c)] = 10.0f;
+    if (cl == cls_big) {
+      node.strategy[0 * size_t(kNumCombos) + size_t(c)] = 0.0f;
+      node.strategy[1 * size_t(kNumCombos) + size_t(c)] = 1.0f;  // mistake = 10.0
+    } else {
+      node.strategy[0 * size_t(kNumCombos) + size_t(c)] = 1.0f;  // mistake = 0.0
+      node.strategy[1 * size_t(kNumCombos) + size_t(c)] = 0.0f;
+    }
+  }
+
+  for (auto heat_pal : {HeatScale::Palette::kRedGreen, HeatScale::Palette::kStandard}) {
+    ActionPalette pal;
+    pal.heat = heat_pal;
+    NumberFormat fmt;
+    NodeLockModel m;
+    CHECK(m.open(node, "", false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+    m.set_presentation(LockPresentation::kEvMistakes);
+    const GridModel g = m.build_grid();
+    const HeatLegend leg = m.active_heat_legend(fmt);
+    CHECK_EQ(leg.stops.size(), size_t(kLegendStops));
+    // 0-mistake cell background must equal the left (low) stop of the legend.
+    const Rgb& c0 = g.cells[size_t(cls_zero)].background;
+    const Rgb& low = leg.stops.front();
+    CHECK_NEAR(c0.r, low.r, 1e-4);
+    CHECK_NEAR(c0.g, low.g, 1e-4);
+    CHECK_NEAR(c0.b, low.b, 1e-4);
+    // Max-mistake cell background must equal the right (high) stop of the legend.
+    const Rgb& c1 = g.cells[size_t(cls_big)].background;
+    const Rgb& hi = leg.stops.back();
+    CHECK_NEAR(c1.r, hi.r, 1e-4);
+    CHECK_NEAR(c1.g, hi.g, 1e-4);
+    CHECK_NEAR(c1.b, hi.b, 1e-4);
+  }
+}
+
+TEST(app_compare_nodes_ev_scale_and_seat_heading) {
+  // M4: CompareMode::kEv diff_scale() must use actual EV range (not 0..1) and heading() must reflect set_seat().
+  const auto nav = gs::app::test::load_nav("nav_root");
+  gs::api::NodeView after = nav.node;
+  for (float& v : after.ev) v += 5.0f;
+  for (double& sv : after.seat_ev) sv += 5.0;
+
+  CompareNodesModel cmp;
+  ActionPalette pal;
+  pal.heat = HeatScale::Palette::kStandard;
+  NumberFormat fmt;
+  cmp.set_appearance(pal, BandOrder::kAggressiveFirst, fmt);
+  cmp.set_nodes(nav.node, after, "Before", "After");
+  cmp.set_mode(CompareMode::kEv);
+
+  const HeatScale sc = cmp.diff_scale();
+  CHECK(sc.kind == HeatScale::Kind::kDiverging);
+  CHECK(sc.upper > 5.0);  // Real EV scale in chips, NOT bogus [0.0, 1.0]
+
+  // Before and after grids share the same EV scale.
+  const GridModel bg = cmp.before_grid();
+  const GridModel ag = cmp.after_grid();
+  CHECK_EQ(bg.cells.size(), size_t(kNumClasses));
+  CHECK_EQ(ag.cells.size(), size_t(kNumClasses));
+
+  // Seat switching updates heading().
+  cmp.set_seat(0);
+  const std::string h0 = cmp.heading();
+  cmp.set_seat(1);
+  const std::string h1 = cmp.heading();
+  CHECK(h0 != h1);
+  CHECK(h1.find("IP") != std::string::npos || h1.find("BTN") != std::string::npos);
+}
+
+TEST(app_node_lock_isomorphic_sibling_and_revert_all) {
+  // m2 + m3 + M6: isomorphic sibling matching via resolved_path, build_current_node_locks_json, and revert_all().
+  const auto nav = gs::app::test::load_nav("nav_root");
+  gs::api::NodeView sibling = nav.node;
+  sibling.header.path = "X/B18/C/D8c";
+  sibling.resolved_path = "X/B18/C/D8c";
+
+  LockDoc doc;
+  doc.isomorphism = "apply_to_class";
+  LockEntry e;
+  e.path = "X/B18/C/D8d";
+  e.resolved_path = "X/B18/C/D8c";
+  e.lock = true;
+  for (const auto& a : sibling.header.actions) e.actions.push_back(a.token);
+  e.strategy = sibling.strategy;
+  e.combos.assign(kNumCombos, 1);
+  doc.locks.push_back(e);
+
+  // Sibling path matches via resolved_path under apply_to_class.
+  CHECK(lock_entry_matches_path(e, "X/B18/C/D8c", "X/B18/C/D8c", true));
+  CHECK(!lock_entry_matches_path(e, "X/B18/C/D8c", "X/B18/C/D8c", false));
+  const LineBoxLockState ls = line_box_lock_state(doc, "X/B18/C/D8c", "X/B18/C/D8c");
+  CHECK(ls.locked_here);
+  const NodeLockSummary sum = summarize_node_locks(doc, sibling);
+  CHECK(sum.any_locked && sum.all_locked);
+
+  // Opening NodeLockModel on the sibling loads the locked state and replaces the sibling entry on unlock.
+  NodeLockModel m;
+  ActionPalette pal;
+  NumberFormat fmt;
+  CHECK(m.open(sibling, doc, false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+  CHECK(m.locked_combos() > 0.0);
+  CHECK(m.existing_isomorphism() == "apply_to_class");
+
+  // Unlocking all on the sibling removes the X/B18/C/D8d entry cleanly.
+  m.unlock_all();
+  CHECK(m.build_locks_doc("apply_to_class").empty());
+
+  // M6: editing root when an existing apply_to_class turn lock is present keeps turn lock in build_locks_doc,
+  // while build_current_node_locks_json() contains only root's own entry.
+  NodeLockModel root_m;
+  CHECK(root_m.open(nav.node, doc, false, false, {}, pal, BandOrder::kAggressiveFirst, fmt));
+  CHECK(root_m.existing_isomorphism() == "apply_to_class");
+  root_m.select_all();
+  root_m.set_selection_to_action(0);
+  root_m.lock_selected();
+  const auto cur_only = parse_locks_json(root_m.build_current_node_locks_json("reject"));
+  CHECK(cur_only.has_value() && cur_only->locks.size() == size_t(1));
+  CHECK(cur_only->locks[0].path == "-");
+
+  // m3: revert_all() reverts locked AND unlocked hands even when criterion is kUnlocked, preserving selection.
+  root_m.set_criterion(LockSelectCriterion::kUnlocked);
+  root_m.clear_selection();
+  CHECK_NEAR(root_m.selected_combos(), 0.0, 1e-9);
+  root_m.revert_all();
+  root_m.unlock_all();
+  CHECK_EQ(root_m.unlocked_modified_combos(), 0);
+  CHECK_NEAR(root_m.selected_combos(), 0.0, 1e-9);  // selection was preserved
+}
+
+TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
+  // M5 + n1: Workspace::rebuild_without_isomorphism(), cancel_pending() clearing pending locks, and seat labels
+  // in JobModel::status_line() / stats().
+  auto spin = [](Workspace& w, ManualPoster& ui, auto&& pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      w.tick();
+      ui.drain();
+      if (pred()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  };
+
+  SpotDocument doc = default_spot_document();
+  Settings s;
+  ManualPoster ui;
+  WorkspaceEnv env;
+  env.engine_id = "hu_postflop_stub";
+  env.post_to_ui = ui.poster();
+  Workspace ws(env, s, doc);
+
+  // Build on stub backend.
+  CHECK(ws.perform("tree.build").ok());
+  CHECK(spin(ws, ui, [&] { return ws.job().state() == gs::api::JobState::kReady; }));
+
+  // Navigate to turn node X/B18/C/D8d and build a lock JSON for it.
+  ws.browser().go_to("X/B18/C/D8d");
+  CHECK(spin(ws, ui, [&] {
+    return ws.browser().snapshot() && ws.browser().snapshot()->node().header.path == "X/B18/C/D8d";
+  }));
+  if (!ws.browser().snapshot()) return;
+
+  NodeLockModel m;
+  CHECK(m.open(ws.browser().snapshot()->node(), ws.locks_doc(), false, false, {}, s.action_palette(),
+               s.appearance.band_order, ws.browser().number_format()));
+  m.select_all();
+  m.set_selection_to_action(0);
+  m.lock_selected();
+  const std::string turn_lock = m.build_locks_json("reject");
+
+  // Checking under "reject" produces a suit-isomorphism conflict on stub.
+  const auto chk = ws.check_locks(turn_lock);
+  CHECK(!chk.conflicts.empty() && chk.rebuild_offer);
+
+  // Rebuild without isomorphism auto-applies the turn lock once rebuild finishes.
+  const auto rb = ws.rebuild_without_isomorphism(turn_lock);
+  CHECK(rb.ok());
+  bool saw_locks = false;
+  CHECK(spin(ws, ui, [&] {
+    if (!ws.locks_doc().locks.empty()) saw_locks = true;
+    return ws.job().state() == gs::api::JobState::kReady && saw_locks;
+  }));
+  CHECK(!ws.locks_doc().locks.empty());
+  if (!ws.locks_doc().locks.empty()) CHECK(ws.locks_doc().locks[0].path == "X/B18/C/D8d");
+
+  // Run a short solve and verify JobModel::status_line() / stats() use seat labels cleanly (n1).
+  CHECK(ws.perform("solver.go").ok());
+  CHECK(spin(ws, ui, [&] { return ws.job().progress().iteration > 0; }));
+  ws.perform("solver.stop");
+  CHECK(spin(ws, ui, [&] { return ws.job().state() == gs::api::JobState::kStopped; }));
+  const std::string custom_line = ws.job().status_line({"Hero", "Villain"});
+  const auto custom_stats = ws.job().stats({"Hero", "Villain"});
+  CHECK(custom_line.find("Hero ") != std::string::npos);
+  CHECK(custom_stats.gains.find("Villain ") != std::string::npos);
+
+  // cancel_pending() clears pending_reapply_locks_json_ so a cancelled memory prompt doesn't auto-apply later.
+  ManualPoster ui2;
+  WorkspaceEnv env2 = env;
+  env2.post_to_ui = ui2.poster();
+  env2.preflight_estimate = [](const std::string&, const gs::api::EngineOptions&) {
+    gs::api::Estimate e;
+    e.bytes = 80ULL * 1024 * 1024 * 1024;
+    e.bytes_available = 100ULL * 1024 * 1024 * 1024;  // 80% > 70% warning -> triggers kBuildLargeMemory prompt
+    e.fits_ram = false;
+    return e;
+  };
+  Workspace ws2(env2, s, doc);
+  const auto pr = ws2.rebuild_without_isomorphism(turn_lock);
+  CHECK(pr.kind == Outcome::Kind::kPrompt);
+  CHECK(ws2.answer(Answer::kCancel).ok());
+  // Now trigger an unrelated build: locks must NOT auto-apply.
+  const auto pr2 = ws2.perform("tree.build");
+  CHECK(pr2.kind == Outcome::Kind::kPrompt);
+  CHECK(ws2.answer(Answer::kBuildAnyway).ok());
+  CHECK(spin(ws2, ui2, [&] { return ws2.job().state() == gs::api::JobState::kReady; }));
+  CHECK(ws2.locks_doc().empty());
 }
 
 }  // namespace

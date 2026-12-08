@@ -713,14 +713,15 @@ void E2E::build_steps() {
     }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
-  // U11: real-engine node lock -> re-solve with target_seat -> verify lock holds + Compare Nodes before/after.
+  // U11: node lock -> re-solve with target_seat -> verify lock holds + Compare Nodes before/after +
+  // real-engine board-symmetry conflict (apply_to_class disabled) & Rebuild Without Isomorphism.
   add("e2e-u11-lock-apply", [this] {
     if (spot_mode) return true;
     A->command("view.tab.browser");
     A->browser().go_to("-");
     return true;
   }, 20);
-  add("e2e-u11-lock-and-go", [this] {
+  add("e2e-u11-lock-trigger", [this] {
     if (spot_mode) return true;
     const auto* n = node(A);
     if (!n || n->header.path != "-") return false;
@@ -735,12 +736,18 @@ void E2E::build_steps() {
     w->invoke_action_set_full(0);  // lock root 100% to display action 0
     w->invoke_action(slint::SharedString("lock_selected"));
     nl->trigger_save();
-    const bool locked = !nl->is_open() && !A->workspace()->locks_doc().locks.empty();
+    return true;
+  }, 40);
+  add("e2e-u11-lock-and-go", [this] {
+    if (spot_mode) return true;
+    auto* nl = A->node_lock();
+    if (nl && nl->busy()) return false;
+    const bool locked = (!nl || !nl->is_open()) && !A->workspace()->locks_doc().locks.empty();
     // Set Stop on seat 1 gain (Targets::target_seat = 1) and run a short re-solve.
     A->window()->global<TreeState>().invoke_choice_set(slint::SharedString("calc.stop_on"), 2);
     A->command("solver.go");
     record("e2e-u11-node-lock", locked && A->workspace()->go_targets().target_seat == 1,
-           "real engine: locked root strategy via Node Locking, set target_seat=1, resumed Go");
+           app.options().engine_id + ": locked root strategy via Node Locking, set target_seat=1, resumed Go");
     return true;
   }, 40);
   add("e2e-u11-verify-compare", [this] {
@@ -759,9 +766,68 @@ void E2E::build_steps() {
     if (cmp) cmp->close();
     const bool still_locked = !A->workspace()->locks_doc().locks.empty();
     record("e2e-u11-compare", cmp_ok && still_locked,
-           "real engine: lock persists after re-solve, Compare Nodes opens with before/after seat & action deltas");
+           app.options().engine_id +
+               ": lock persists after re-solve, Compare Nodes opens with before/after seat & action deltas");
     return true;
   }, 80);
+  // Real-engine board-symmetry conflict (apply_to_class disabled) + Rebuild Without Isomorphism (m7).
+  add("e2e-u11-board-sym-trigger", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    if (A->browser().loading() || !A->browser().snapshot()) return false;
+    A->workspace()->clear_locks();
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-board-sym-conflict", false, "Node Locking failed to open for board-symmetry check");
+      return true;
+    }
+    auto* w = nl->window();
+    // On two-tone QsJh2h, clubs (0) and diamonds (1) are interchangeable. Locking only AcKs (not AdKs) breaks
+    // board symmetry -> check_locks reports an unresolvable conflict where apply_to_class is disabled.
+    const int ac = gs::app::make_card(12, 0);  // Ac
+    const int ks = gs::app::make_card(11, 3);  // Ks
+    const int acks = gs::app::combo_index(ac, ks);
+    w->invoke_action(slint::SharedString("clear_selection"));
+    w->invoke_tile_clicked(acks);
+    w->invoke_action_set_full(0);
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-rebuild", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open()) return true;
+    if (nl->busy()) return false;
+    const bool sym_conflict = nl->conflict_open() && !nl->conflict_can_apply_class() && nl->conflict_can_rebuild();
+    if (sym_conflict) {
+      nl->trigger_conflict_rebuild();
+    } else {
+      record("e2e-u11-board-sym-conflict", false,
+             "expected board-symmetry conflict with apply_to_class disabled (conflict_open=" +
+                 std::to_string(nl->conflict_open()) + ", can_apply_class=" +
+                 std::to_string(nl->conflict_can_apply_class()) + ", can_rebuild=" +
+                 std::to_string(nl->conflict_can_rebuild()) + ")");
+      nl->close();
+    }
+    return true;
+  }, 40);
+  add("e2e-u11-board-sym-verify", [this] {
+    if (spot_mode || app.options().engine_id != "hu_postflop") return true;
+    // If an unsaved-solve confirmation opened before rebuilding, discard & rebuild.
+    if (app.confirm_open() && !A->workspace()->reapply_offer()) {
+      app.answer_confirm(DialogChoice::kDestructive);
+      return false;
+    }
+    auto* ws = A->workspace();
+    if (!ws || ws->job().state() == JobState::kBuilding) return false;
+    if (ws->locks_doc().locks.empty() && waited < 20) return false;
+    const bool applied = !ws->locks_doc().locks.empty();
+    record("e2e-u11-board-sym-conflict", applied,
+           app.options().engine_id +
+               ": board-symmetry conflict disabled apply_to_class, Rebuild Without Isomorphism auto-reapplied lock");
+    return true;
+  }, 120);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)

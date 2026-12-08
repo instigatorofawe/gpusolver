@@ -32,6 +32,19 @@ struct U11 {
   fs::path ro_isol;
   size_t docs_before = 0;
   bool reapply_offered = false;
+  bool unl_ok = false;
+  bool mix_ok = false;
+  bool dt_ok = false;
+  bool cp_ok = false;
+  int unl_mod = 0;
+  bool locked_in_editor = false;
+  bool conflict_can_all_runouts = false;
+  bool conflict_all_on = false;
+  bool conflict_shown = false;
+  std::string conflict_mem_text;
+  bool sibling_marks_ok = false;
+  bool heading_stable_ok = false;
+  bool rebuild_no_iso_triggered = false;
 
   void set_dark(bool dark) {
     auto s = h.app->settings();
@@ -125,9 +138,14 @@ void add_u11_steps(const GateHooks& h) {
           st->h.record("u11-nodelock-presentations", false, "Node Locking window did not open");
           return true;
         }
-        if (st->h.waited() < 2) return false;
+        if (st->h.waited() < 2 || nl->fetching()) return false;
         auto* w = nl->window();
         const bool init_ok = !w->get_read_only() && w->get_can_edit() && w->get_can_save() && !w->get_can_all_runouts();
+        // Verify ActionSummary click filters grid (m6).
+        w->invoke_whole_action_clicked(0, false);
+        const bool af_set = w->get_whole_chip_selected() && w->get_whole_chip_selected()->row_count() == 1;
+        w->invoke_whole_filter_cleared();
+        const bool af_clr = !w->get_whole_chip_selected() || w->get_whole_chip_selected()->row_count() == 0;
         // Hover an offsuit class (AJo) so the click-to-select 3x4 combo tiles are visible in the screenshot.
         w->invoke_cell_hovered(gs::app::class_at(3, 0));
         st->shot_both(w->window(), "u11_nodelock");
@@ -153,9 +171,9 @@ void add_u11_steps(const GateHooks& h) {
         const bool hl_ok = w->get_hl_selected() && w->get_hl_locked() && w->get_hl_unlocked();
         w->invoke_highlights_changed(true, true, false);
 
-        st->h.record("u11-nodelock-presentations", init_ok && pres_ok && hl_ok,
-                     "NodeLockWindow opened live (all_runouts=false at root), cycled Adjusted/Original/Equity/EV/EV "
-                     "mistakes + highlights");
+        st->h.record("u11-nodelock-presentations", init_ok && pres_ok && hl_ok && af_set && af_clr,
+                     "NodeLockWindow opened live (all_runouts=false at root), ActionSummary filter, cycled "
+                     "Adjusted/Original/Equity/EV/EV mistakes + highlights");
         return true;
       },
       30);
@@ -241,38 +259,47 @@ void add_u11_steps(const GateHooks& h) {
         auto* w = nl->window();
         w->invoke_action(slint::SharedString("select_all"));
         w->invoke_mixing_threshold_changed(2.0f);
-        const bool mix_ok = std::abs(nl->model().mixing_threshold_pct() - 2.0) < 1e-3;
+        st->mix_ok = std::abs(nl->model().mixing_threshold_pct() - 2.0) < 1e-3;
         w->invoke_mixing_threshold_changed(1.0f);
 
         // Move slider 0 -> changes strategy without locking ("lock": false).
         w->invoke_slider_moved(0, 85.0f);
-        const int unl_mod = nl->model().unlocked_modified_combos();
+        st->unl_mod = nl->model().unlocked_modified_combos();
         const std::string status_str(w->get_status_summary());
-        const bool unl_ok = unl_mod > 0 && status_str.find("Changed (unlocked)") != std::string::npos;
+        st->unl_ok = st->unl_mod > 0 && status_str.find("Changed (unlocked)") != std::string::npos;
 
         // Don't touch toggle.
         w->invoke_dont_touch_toggled(0, true);
         const auto rows = nl->model().slider_rows();
-        const bool dt_ok = !rows.empty() && rows[0].dont_touch;
+        st->dt_ok = !rows.empty() && rows[0].dont_touch;
         w->invoke_dont_touch_toggled(0, false);
 
         // Copy / Paste round-trip.
         const std::string copied = nl->model().copy_strategy_json();
         const std::string paste_err = nl->model().paste_strategy(copied);
-        const bool cp_ok = !copied.empty() && paste_err.empty();
+        st->cp_ok = !copied.empty() && paste_err.empty();
 
-        // Save unlocked strategy edit ("lock": false) -> applied without persistent lock mark.
+        // Save unlocked strategy edit ("lock": false) asynchronously -> applied without persistent lock mark.
         nl->trigger_save();
-        const bool closed = !nl->is_open();
-        const bool no_persist = st->A->workspace()->locks_doc().locks.empty();
-
-        st->h.record("u11-nodelock-sliders-and-unlocked", mix_ok && unl_ok && dt_ok && cp_ok && closed && no_persist,
-                     "sliders via adjust_lock_strategy, Don't touch, mixing threshold, Copy/Paste, unlocked save "
-                     "(modified=" +
-                         std::to_string(unl_mod) + ", persistent locks=0)");
         return true;
       },
       20);
+
+  h.add(
+      "u11-nodelock-unlocked-verify",
+      [st] {
+        auto* nl = st->A->node_lock();
+        if (nl && nl->busy()) return false;
+        const bool closed = !nl || !nl->is_open();
+        const bool no_persist = st->A->workspace()->locks_doc().locks.empty();
+        st->h.record("u11-nodelock-sliders-and-unlocked",
+                     st->mix_ok && st->unl_ok && st->dt_ok && st->cp_ok && closed && no_persist,
+                     "sliders via adjust_lock_strategy, Don't touch, mixing threshold, Copy/Paste, async unlocked save "
+                     "(modified=" +
+                         std::to_string(st->unl_mod) + ", persistent locks=0)");
+        return true;
+      },
+      30);
 
   // 5. Cell context menu -> Lock Selected -> Save -> Browser locked marks (grid, Node Info, Line chips).
   h.add(
@@ -286,18 +313,14 @@ void add_u11_steps(const GateHooks& h) {
         A->views().cell_menu("cell.lock");
         auto* nl = A->node_lock();
         if (!nl || !nl->is_open() || !nl->window()) {
-          st->h.record("u11-nodelock-lock-and-browser-marks", false, "cell.lock did not open Node Locking");
+          st->h.record("u11-nodelock-lock-and-browser-marks-apply", false, "cell.lock did not open Node Locking");
           return true;
         }
         auto* w = nl->window();
         w->invoke_action_set_full(0);  // 100% action 0 for selected hands
         w->invoke_action(slint::SharedString("lock_selected"));
-        const bool locked_in_editor = nl->model().locked_combos() > 0.0;
+        st->locked_in_editor = nl->model().locked_combos() > 0.0;
         nl->trigger_save();
-        const bool saved = !nl->is_open() && !A->workspace()->locks_doc().locks.empty();
-
-        st->h.record("u11-nodelock-lock-and-browser-marks-apply", locked_in_editor && saved,
-                     "cell.lock -> Lock Selected -> Save and Close applied persistent lock");
         return true;
       },
       20);
@@ -306,7 +329,12 @@ void add_u11_steps(const GateHooks& h) {
       "u11-browser-marks-verify",
       [st] {
         Document* A = st->A;
+        auto* nl = A->node_lock();
+        if (nl && nl->busy()) return false;
         if (A->browser().loading() || !A->browser().snapshot()) return false;
+        const bool saved = (!nl || !nl->is_open()) && !A->workspace()->locks_doc().locks.empty();
+        st->h.record("u11-nodelock-lock-and-browser-marks-apply", st->locked_in_editor && saved,
+                     "cell.lock -> Lock Selected -> Save and Close applied persistent lock");
         const auto& vb = A->window()->global<ViewsBridge>();
         const bool node_locked = vb.get_node_locked();
         const std::string lock_note(vb.get_node_lock_note());
@@ -334,7 +362,7 @@ void add_u11_steps(const GateHooks& h) {
       20);
 
   h.add(
-      "u11-nodelock-conflict",
+      "u11-nodelock-conflict-trigger",
       [st] {
         Document* A = st->A;
         if (A->browser().loading() || !A->browser().snapshot() ||
@@ -347,31 +375,109 @@ void add_u11_steps(const GateHooks& h) {
           return true;
         }
         auto* w = nl->window();
-        const bool can_all_runouts = w->get_can_all_runouts();
+        st->conflict_can_all_runouts = w->get_can_all_runouts();
         w->invoke_all_runouts_changed(true);
-        const bool all_on = w->get_all_runouts();
+        st->conflict_all_on = w->get_all_runouts();
         w->invoke_all_runouts_changed(false);
 
         w->invoke_action(slint::SharedString("select_all"));
         w->invoke_action_set_full(0);
         w->invoke_action(slint::SharedString("lock_selected"));
         nl->trigger_save();
+        return true;
+      },
+      30);
 
-        const bool conflict_shown = nl->conflict_open() && nl->conflict_can_apply_class() && nl->conflict_can_rebuild();
-        const std::string mem_text(w->get_conflict_memory_text());
+  h.add(
+      "u11-nodelock-conflict-sheet",
+      [st] {
+        Document* A = st->A;
+        auto* nl = A->node_lock();
+        if (!nl || !nl->is_open() || !nl->window()) return true;
+        if (nl->busy()) return false;
+        auto* w = nl->window();
+        st->conflict_shown = nl->conflict_open() && nl->conflict_can_apply_class() && nl->conflict_can_rebuild();
+        st->conflict_mem_text = std::string(w->get_conflict_memory_text());
         st->shot_both(w->window(), "u11_nodelock_conflict");
-
-        // Resolve via Apply to Whole Class.
+        // Resolve via Apply to Whole Class (async).
         nl->trigger_conflict_apply_class();
-        const bool resolved = !nl->is_open() && !nl->conflict_open();
+        return true;
+      },
+      30);
+
+  h.add(
+      "u11-nodelock-conflict-verify",
+      [st] {
+        Document* A = st->A;
+        auto* nl = A->node_lock();
+        if (nl && nl->busy()) return false;
+        const bool resolved = (!nl || (!nl->is_open() && !nl->conflict_open()));
         // Verify root line box now has subtree_locked == true!
         const auto boxes = A->browser().line_boxes(&A->workspace()->locks_doc());
         const bool subtree_mark = !boxes.empty() && boxes[0].subtree_locked;
-
         st->h.record("u11-nodelock-conflict",
-                     can_all_runouts && all_on && conflict_shown && !mem_text.empty() && resolved && subtree_mark,
-                     "turn X/B18/C/D8d: all_runouts enabled, isomorphism conflict sheet (" + mem_text +
+                     st->conflict_can_all_runouts && st->conflict_all_on && st->conflict_shown &&
+                         !st->conflict_mem_text.empty() && resolved && subtree_mark,
+                     "turn X/B18/C/D8d: all_runouts enabled, isomorphism conflict sheet (" + st->conflict_mem_text +
                          ") -> Apply to Whole Class -> subtree padlock on ancestor");
+        // Navigate to isomorphic sibling X/B18/C/D8c to verify sibling lock marks (m2).
+        A->browser().go_to("X/B18/C/D8c");
+        return true;
+      },
+      30);
+
+  h.add(
+      "u11-sibling-and-second-node-trigger",
+      [st] {
+        Document* A = st->A;
+        if (A->browser().loading() || !A->browser().snapshot() ||
+            A->browser().snapshot()->node().header.path != "X/B18/C/D8c")
+          return false;
+        const auto& vb = A->window()->global<ViewsBridge>();
+        const auto boxes = A->browser().line_boxes(&A->workspace()->locks_doc());
+        const bool chip_locked = !boxes.empty() && boxes.back().locked;
+        st->sibling_marks_ok = vb.get_node_locked() && !A->views().locked_classes().empty() && chip_locked;
+
+        // Open Node Locking at root '-' while an apply_to_class turn lock exists (M6), and verify heading stays
+        // on '-' if Browser navigates away (M7).
+        A->browser().go_to("-");
+        return true;
+      },
+      30);
+
+  h.add(
+      "u11-second-node-open-and-save",
+      [st] {
+        Document* A = st->A;
+        if (A->browser().loading() || !A->browser().snapshot() ||
+            A->browser().snapshot()->node().header.path != "-")
+          return false;
+        A->command("analysis.node_locking");
+        auto* nl = A->node_lock();
+        if (!nl || !nl->is_open() || !nl->window()) return true;
+        const std::string heading_at_root(nl->window()->get_node_heading());
+        // Navigate Browser elsewhere while NodeLockWindow is open; interact with NodeLockWindow -> heading must stay.
+        A->browser().go_to("X");
+        nl->window()->invoke_mixing_threshold_changed(1.0f);
+        st->heading_stable_ok = std::string(nl->window()->get_node_heading()) == heading_at_root;
+        // Save root lock again: must NOT re-trigger suit-isomorphism conflict sheet for the prior turn lock (M6).
+        nl->trigger_save();
+        return true;
+      },
+      30);
+
+  h.add(
+      "u11-sibling-and-second-node-verify",
+      [st] {
+        Document* A = st->A;
+        auto* nl = A->node_lock();
+        if (nl && nl->busy()) return false;
+        const bool second_save_clean = (!nl || (!nl->is_open() && !nl->conflict_open()));
+        st->h.record("u11-sibling-and-second-node",
+                     st->sibling_marks_ok && st->heading_stable_ok && second_save_clean,
+                     "m2 sibling D8c lock marks=" + std::to_string(st->sibling_marks_ok) +
+                         ", M7 heading stable across browse=" + std::to_string(st->heading_stable_ok) +
+                         ", M6 second-node save without conflict re-prompt=" + std::to_string(second_save_clean));
         return true;
       },
       30);
@@ -394,7 +500,7 @@ void add_u11_steps(const GateHooks& h) {
           st->h.record("u11-compare-nodes", false, "Compare Nodes window did not open");
           return true;
         }
-        if (st->h.waited() < 2) return false;
+        if (st->h.waited() < 2 || cmp->busy()) return false;
         auto* w = cmp->window();
         const bool seats_ok = w->get_seat_labels() && w->get_seat_labels()->row_count() >= 2;
         const bool deltas_ok = w->get_seat_deltas() && w->get_seat_deltas()->row_count() >= 2;
@@ -418,16 +524,18 @@ void add_u11_steps(const GateHooks& h) {
 
         // Cycle EV, EV Diff, Strategy Diff.
         w->invoke_mode_changed(1);
-        const bool ev_heat = w->get_show_heat();
+        const bool ev_heat = w->get_show_heat() && std::string(w->get_heat_high()) != "1.00";
         w->invoke_mode_changed(2);
         const bool diff_heat = w->get_show_heat();
         st->shot_both(w->window(), "u11_compare_ev_diff");
         w->invoke_mode_changed(3);
         const bool sdiff_heat = w->get_show_heat();
 
-        // Seat switch.
+        // Seat switch updates both selected_seat and heading (M4).
+        const std::string heading0(w->get_heading());
         w->invoke_seat_changed(1);
-        const bool seat_sw = w->get_selected_seat() == 1;
+        const std::string heading1(w->get_heading());
+        const bool seat_sw = w->get_selected_seat() == 1 && heading1 != heading0;
 
         cmp->close();
         st->h.record("u11-compare-nodes",
@@ -435,7 +543,7 @@ void add_u11_steps(const GateHooks& h) {
                      "Compare Nodes opened: seats=" + std::to_string(seats_ok) + " deltas=" + std::to_string(deltas_ok) +
                          " combos(cls=" + std::to_string(live_cls) + ")=" + std::to_string(combos_ok) +
                          " heat=" + std::to_string(ev_heat && diff_heat && sdiff_heat) +
-                         " seat_sw=" + std::to_string(seat_sw));
+                         " seat_sw(heading='" + heading1 + "')=" + std::to_string(seat_sw));
         return true;
       },
       30);
@@ -481,9 +589,68 @@ void add_u11_steps(const GateHooks& h) {
                          " state=" + std::string(ws ? gs::app::state_name(ws->job().state()) : "null") +
                          " status='" + (ws ? ws->status_message() : "") + "' restored=" +
                          std::to_string(ws ? ws->locks_doc().locks.size() : 0));
+        // Stop any autostarted solve before testing Rebuild Without Isomorphism (m7).
+        if (ws && ws->job().is_solving()) A->command("solver.stop");
+        A->browser().go_to("X/B18/C/D8d");
         return true;
       },
       20);
+
+  // 8b. Rebuild Without Isomorphism from conflict sheet (m7).
+  h.add(
+      "u11-rebuild-no-iso-trigger",
+      [st] {
+        Document* A = st->A;
+        auto* ws = A->workspace();
+        if (!ws || ws->job().is_solving()) return false;
+        if (A->browser().loading() || !A->browser().snapshot() ||
+            A->browser().snapshot()->node().header.path != "X/B18/C/D8d")
+          return false;
+        ws->clear_locks();
+        A->command("analysis.node_locking");
+        auto* nl = A->node_lock();
+        if (!nl || !nl->is_open() || !nl->window()) return true;
+        auto* w = nl->window();
+        w->invoke_action(slint::SharedString("select_all"));
+        w->invoke_action_set_full(0);
+        w->invoke_action(slint::SharedString("lock_selected"));
+        nl->trigger_save();
+        return true;
+      },
+      40);
+
+  h.add(
+      "u11-rebuild-no-iso-accept",
+      [st] {
+        Document* A = st->A;
+        auto* nl = A->node_lock();
+        if (!nl || !nl->is_open()) return true;
+        if (nl->busy()) return false;
+        if (nl->conflict_open() && nl->conflict_can_rebuild()) {
+          st->rebuild_no_iso_triggered = true;
+          nl->trigger_conflict_rebuild();
+        }
+        return true;
+      },
+      30);
+
+  h.add(
+      "u11-rebuild-no-iso-verify",
+      [st] {
+        Document* A = st->A;
+        auto* ws = A->workspace();
+        if (st->h.app->confirm_open() && !ws->reapply_offer()) {
+          st->h.app->answer_confirm(DialogChoice::kDestructive);
+          return false;
+        }
+        if (!ws || ws->job().state() == gs::api::JobState::kBuilding) return false;
+        if (ws->locks_doc().locks.empty() && st->h.waited() < 15) return false;
+        const bool applied = !ws->locks_doc().locks.empty() && ws->locks_doc().locks[0].path == "X/B18/C/D8d";
+        st->h.record("u11-rebuild-without-iso", st->rebuild_no_iso_triggered && applied,
+                     "Conflict sheet -> Rebuild Without Isomorphism -> rebuilt & auto-reapplied X/B18/C/D8d lock");
+        return true;
+      },
+      40);
 
   // 9. Read-only mode on opened .isol file (reuse u4a_nav.isol created earlier in the gate run).
   h.add(
