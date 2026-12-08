@@ -107,3 +107,49 @@ All 12 light and dark screenshots were visually inspected (clean layout, readabl
 - One small 3-line race fix outside U8's direct files in `apps/isolver/gate_u5.cpp` (`u5-parking-trigger`): restored `registry().set_budget_bytes(st->orig_budget)` immediately after verifying both parking transitions (before `park1`'s async reload) so a delayed macOS `NSWindowDidBecomeKeyNotification` on `park2` cannot accidentally park document `A` and break `u5-one-job-trigger`.
 - Zero edits to `src/mccfr_engine`, `src/api`, `src/abs`, `tools/isolver` CLI, or preflop setup files.
 - Linux arm64 build and gate verification should be run by the reviewer in Docker.
+
+## 9. Fix round
+
+Addressed every blocker, major, minor, and nit from the adversarial review:
+
+- **B1 (Stub gate deterministic failures in `u8-double-grid` and `u8-large-splitters`)**:
+  - Kept `GridRegion`'s secondary `GridPane` (`g2`) mounted inside a zero-width/clipped `Rectangle` when Double Grid is off (no delayed `if`-repeater materialization) and bound `grid-reg.grid2-rect` directly into `ViewsBridge.geometry` in `LargeBrowser` and `SmallGridTab`, with `changed probe-epoch` refreshing `ViewsBridge.geometry` in all three browser views (`LargeBrowser`, `SmallGridTab`, `SmallExplorerTab`). Added a one-shot post-frame `BrowserViews::bump_probes()` triggered only on real layout/panel/double-grid/splitter transitions.
+  - Replaced manual `x`/`y` placement in `LargeBrowser`'s `mid-lower` with an anchored `VerticalLayout` (`x: 0px; y: 0px;`) containing the clipped Graph container, `HorizontalSplitter` (`kMidVSplitter`), and `ComboTiles`; gave `VerticalSplitter` and `HorizontalSplitter` explicit full-size `TouchArea`s.
+  - Separated `kMidVSplitter` drag into its own settled gate step (`u8-large-splitters-drag-midv`) re-probing fresh coordinates after column splitters settle.
+- **M1 (10 Hz unconditional `apply_layout()` storm in `Document::tick()`)**:
+  - Added `Document::layout_synced_` and a `force` parameter to `Document::sync_window_layout()`, calling `views_.apply_layout(next)` only on first sync, actual layout change, or explicit `force` (`show()` / `apply_settings()`).
+  - Updated `BrowserViews::apply_state()` to call `apply_panels()` on `false -> true` transitions of `p.node` / `p.dock` and call `bump_probes()` when panel visibility or `double_grid` changes, removing all reliance on idle polling.
+- **M2 (Double Grid hover hijacking `active_grid_` and leaking pin/selection across grids)**:
+  - Separated `context_grid_` from `active_grid_` in `BrowserViews`: `on_grid_context()` now updates only `context_grid_`, `context_cell_`, and `apply_menus()` without mutating `active_grid_` or `ViewsBridge.active-grid`.
+  - Updated `apply_menus()` and `cell_menu()` to target `context_grid_` (without leaking the other grid's pin or multi-selection); `cell.pin` / `cell.select` and `on_grid_clicked()` / `on_grid_activated()` / `on_grid_focus_moved()` clear `pinned`, `focused`, and `selection` cleanly via `switch_active_grid(target, true)` whenever switching grids.
+- **M3 (`View ▸ Layout` not syncing an open `SettingsWindow`)**:
+  - Updated `App::set_settings()` to call `fill_settings_window()` when `settings_win_` is open and neither `filling_settings_` nor `applying_settings_win_` is active (preserving in-progress text/validation errors when editing inside Settings while syncing external `View ▸ Layout` and `app.theme.*` changes live).
+- **M4 (50 px Double Grid width asymmetry clipping Grid 1 labels)**:
+  - Assigned explicit equal widths `pane-w = (root.width - Space.xs) / 2` to both `GridPane`s in `GridRegion` and `min-width: 0px; preferred-width: 0px;` to their heading `Caption`s. Verified in `u8-double-grid` (`348 vs 350` px, 2 px difference = active border inset) and screenshots.
+- **m1 (`graph-readout` showing `s->grid.seat` instead of active grid seat)**:
+  - Added `BrowserViews::apply_graph_readout()` using `active_seat()` and `double_grid_seat_mode()`, called from both `apply_graph()` and `switch_active_grid()`. Verified `"IP EV: 27.92"` in `u8-double-grid` and `u8_double_grid_ev_{light,dark}.png`.
+- **m2 (Small `Explorer` tab options checkbox, `2× Grid` toggle feedback, and hidden-panel flop equity queries)**:
+  - Added `show-options: false` to `OptionsAndSuits` on `SmallExplorerTab` so `"Update the tiles on click only"` no longer appears on the `Explorer` tab.
+  - Clicking `2× Grid` while on `SmallExplorerTab` now switches back to the `Grid` tab (`small-tab-clicked(0)`) before toggling `view.double_grid`.
+  - Added `BrowserViews::explorer_panels_visible()` to gate `gs::api::kEquity` requests in `update_extra_fields()` and early-return in `apply_explorer()` / `apply_graph()` when Small layout is on the `Grid` tab.
+- **m3 (`u8_settings_appearance_{light,dark}.png` capture and dark-theme dropdown)**:
+  - Captured both light and dark `Settings ▸ Appearance` screenshots directly inside `gate_u8.cpp` (`u8-layout-override-small-auto` and `u8-layout-settings-dark-and-finish`) using `app.theme.light` / `app.theme.dark`, verifying `SettingsWindow.theme-index == 1` (`"Dark"`) in the dark capture.
+- **m4 (`GridPane` active accent border occluded by `StrategyGrid`; stale `ViewsBridge.geometry` on `SmallExplorerTab`)**:
+  - Inset `ContextMenuArea` inside `GridPane` by `Stroke.hairline` on all four sides when `is-active` so the `Accent.base` outline renders cleanly around the active grid.
+  - Added `ViewsBridge.geometry` updates (on `init`, `changed geo`, and `changed probe-epoch`) to `SmallExplorerTab`, keeping `dock-sec` mounted in a conditional-width wrapper so `combo-rect` stays live and `grid` zeroes out when on `Explorer`.
+- **n1 (Stale docs, comments/default, dead code)**:
+  - Updated `docs/design/gui.md` §2.5 to describe U8's persistent draggable splitters; updated `apps/isolver/ui/settings_window.slint` header comment and initialized `layout-index: 0` (`Auto`); removed dead `BrowserModel::cycle_grid()`.
+  - Rejected deleting legacy `view.grid.*` entries from `gs::app::view_column()` in `src/app/views.cpp` because `tests/app/test_app_views.cpp` (`app_views_view_column`) explicitly exercises that compatibility helper; keeping it avoids unrelated churn outside U8's scope.
+- **n2 (Regression tests & gate coverage)**:
+  - Extended `tests/app/test_app_u8.cpp` (`app_u8_double_grid_browser_model_and_workspace`) to test an IP-to-act node (`"X"`) and verify action filtering applies strictly to seat 1.
+  - Extended `apps/isolver/gate_u8.cpp` to check equal Double Grid widths, `"IP EV"` graph readout, cross-grid pin/hover isolation, IP-to-act Double Grid (`"X"`), real pointer double-click reset on `kSplitter1`, `2× Grid` switching from Small `Explorer` to `Grid`, and bidirectional `View ▸ Layout` ↔ `SettingsWindow` live sync.
+
+### Final verification after fix round
+- `python3 -I tools/isolver/lint_tokens.py --run-self-tests --strict`: **PASS** (`55 .slint files; baseline totals: color=0, font=0, layout_px=115, color_scheme=0; escape hatches=0`).
+- `ctest --test-dir build/u8 -R "gpusolver_app|isolver" --output-on-failure`: **17/17 PASS**.
+- Full `ctest --test-dir build/u8 -j4 --output-on-failure`: **69/70 PASS** (7 skipped; only `gpusolver_tests` 417/442 fails its 25 sandboxed Metal GPU subtests with `No Metal device available`, identical to baseline).
+- `iSolver.app --smoke` (via launcher): **PASS** (`SMOKE PASS  document window, 1 grid update(s), state running`).
+- `iSolver.app --engine hu_postflop_stub --gate` (via launcher, **2 consecutive runs**): **PASS (`0 failure(s)` on both runs)** — `u8-double-grid`, `u8-large-splitters`, `u8-small-layout`, and `u8-layout-menu-and-settings` all PASS.
+- `iSolver.app --engine hu_postflop_stub --e2e` (via launcher): **PASS (`0 failure(s)`)**.
+- `iSolver.app --e2e` (real `hu_postflop` hybrid engine, via launcher): **PASS (`0 failure(s)`, 439 iterations, root EV sum 55.0000)**.
+- All 12 refreshed light/dark screenshots under `v02/u8/` visually verified.

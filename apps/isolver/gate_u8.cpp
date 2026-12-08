@@ -21,6 +21,16 @@ void click(slint::Window& w, float x, float y) {
   w.dispatch_pointer_exit_event();
 }
 
+void double_click(slint::Window& w, float x, float y) {
+  const slint::LogicalPosition p(slint::Point<float>{x, y});
+  w.dispatch_pointer_move_event(p);
+  w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_exit_event();
+}
+
 void drag(slint::Window& w, float x0, float y0, float x1, float y1) {
   const slint::LogicalPosition p0(slint::Point<float>{x0, y0});
   const slint::LogicalPosition pm(slint::Point<float>{(x0 + x1) * 0.5f, (y0 + y1) * 0.5f});
@@ -44,6 +54,8 @@ struct U8State {
   bool ok = false;
   std::string detail;
   float s1_before = 0, s2_before = 0, mv_before = 0;
+  float s1_after = 0, s2_after = 0, mv_after = 0;
+  bool splits_moved = false, splits_stored = false;
   float sg_before = 0, se_before = 0;
 };
 
@@ -97,15 +109,18 @@ void add_u8_steps(const GateHooks& h) {
     const auto& vb = doc->window()->global<ViewsBridge>();
     const auto geo = vb.get_geometry();
     const ViewsProbeRect g2 = views_probe(vb, views_slot::kGrid2);
+    if (!g2.valid()) return false;
     const bool on = vb.get_double_grid() && doc->menu_state("view.double_grid").checked.value_or(false);
     const bool side_by_side = geo.grid.width > 120 && g2.valid() && g2.w > 120 && g2.x >= geo.grid.x + geo.grid.width;
+    const bool equal_widths = std::abs(geo.grid.width - g2.w) <= 3.0f;
     const std::string h1(vb.get_heading());
     const std::string h2(vb.get_grid2_heading());
     const bool heads = h1.find("Strategy") != std::string::npos && h2.find("Range") != std::string::npos;
     const bool heats = !vb.get_show_heat() && vb.get_grid2_show_heat();
-    st->ok = st->ok && on && side_by_side && heads && heats;
+    st->ok = st->ok && on && side_by_side && equal_widths && heads && heats;
     st->detail += ", strat_on=" + std::to_string(on) + ", side_by_side=" + std::to_string(side_by_side) +
-                  ", h1='" + h1 + "', h2='" + h2 + "', heats=" + std::to_string(heats);
+                  ", equal_w=" + std::to_string(equal_widths) + " (" + std::to_string(int(geo.grid.width)) + " vs " +
+                  std::to_string(int(g2.w)) + "), h1='" + h1 + "', h2='" + h2 + "', heats=" + std::to_string(heats);
     shot(doc->window()->window(), "u8_double_grid_strategy_light.png");
     set_theme(true);
     return true;
@@ -135,12 +150,14 @@ void add_u8_steps(const GateHooks& h) {
     const auto& vb = doc->window()->global<ViewsBridge>();
     const std::string h1(vb.get_heading());
     const std::string h2(vb.get_grid2_heading());
+    const std::string readout(vb.get_graph_readout());
     const bool both_ev = h1.find("EV") != std::string::npos && h2.find("EV") != std::string::npos &&
                          vb.get_show_heat() && vb.get_grid2_show_heat();
     const bool hovered_g2 = vb.get_active_grid() == 1 && !std::string(vb.get_tiles_title()).empty();
-    st->ok = st->ok && both_ev && hovered_g2;
+    const bool readout_ip = readout.find("IP EV") != std::string::npos;
+    st->ok = st->ok && both_ev && hovered_g2 && readout_ip;
     st->detail += ", both_ev=" + std::to_string(both_ev) + ", active_grid=" + std::to_string(vb.get_active_grid()) +
-                  ", tiles='" + std::string(vb.get_tiles_title()) + "'";
+                  ", readout='" + readout + "', tiles='" + std::string(vb.get_tiles_title()) + "'";
     shot(doc->window()->window(), "u8_double_grid_ev_light.png");
     set_theme(true);
     return true;
@@ -150,35 +167,74 @@ void add_u8_steps(const GateHooks& h) {
     if (!doc || waited() < 2) return false;
     shot(doc->window()->window(), "u8_double_grid_ev_dark.png");
     set_theme(false);
+    // M2 regression: pin AA on Grid 0, hover KK on Grid 1 (must NOT hijack active_grid),
+    // then click AA on Grid 1 (must switch to Grid 1 and pin AA there rather than unpinning).
+    const auto& vb = doc->window()->global<ViewsBridge>();
+    const auto geo = vb.get_geometry();
+    const ViewsProbeRect g2 = views_probe(vb, views_slot::kGrid2);
+    if (geo.grid.width > 120 && g2.valid()) {
+      click(doc->window()->window(), geo.grid.x + geo.grid.width * 0.04f, geo.grid.y + geo.grid.height * 0.04f);
+      const bool pin_g0 = vb.get_active_grid() == 0 && vb.get_pinned_cell() == 0;
+      hover(doc->window()->window(), g2.x + g2.w * 0.11f, g2.y + g2.h * 0.11f);
+      const bool kept_g0 = vb.get_active_grid() == 0 && vb.get_pinned_cell() == 0;
+      click(doc->window()->window(), g2.x + g2.w * 0.04f, g2.y + g2.h * 0.04f);
+      const bool pin_g1 = vb.get_active_grid() == 1 && vb.get_grid2_pinned_cell() == 0 && vb.get_pinned_cell() == -1;
+      const bool pin_iso = pin_g0 && kept_g0 && pin_g1;
+      st->ok = st->ok && pin_iso;
+      st->detail += ", pin_iso=" + std::to_string(pin_iso);
+    }
+    doc->views().escape();
     doc->window()->window().dispatch_pointer_exit_event();
     doc->command("view.mode.strategy");
+    doc->browser().go_to("X");  // n2: verify IP-to-act node in Double Grid
+    return true;
+  }, 25);
+
+  add("u8-double-grid-ip-actor", [=] {
+    if (!doc || doc->browser().loading() || doc->browser().path() != "X") return false;
+    if (waited() < 3) return false;
+    const auto& vb = doc->window()->global<ViewsBridge>();
+    const std::string h1(vb.get_heading());
+    const std::string h2(vb.get_grid2_heading());
+    const bool ip_actor = h1.find("Range") != std::string::npos && h2.find("Strategy") != std::string::npos &&
+                          vb.get_show_heat() && !vb.get_grid2_show_heat();
+    st->ok = st->ok && ip_actor;
+    st->detail += ", ip_actor=" + std::to_string(ip_actor);
+    doc->browser().go_to("-");
     doc->command("view.double_grid");
     return true;
-  }, 20);
+  }, 30);
 
   add("u8-double-grid-off", [=] {
-    if (!doc || doc->browser().loading()) return false;
+    if (!doc || doc->browser().loading() || doc->browser().path() != "-") return false;
     if (waited() < 2) return false;
     const auto& vb = doc->window()->global<ViewsBridge>();
     const bool off = !vb.get_double_grid() && !doc->menu_state("view.double_grid").checked.value_or(true);
     record("u8-double-grid", st->ok && off,
            "View ▸ Double Grid (⌥⌘G): " + st->detail + ", off=" + std::to_string(off));
     return true;
-  }, 20);
+  }, 25);
 
-  // ---- 2. Persistent draggable splitters in Large layout.
-  add("u8-large-splitters-drag", [=] {
+  // ---- 2. Persistent draggable splitters in Large layout (drag cols, settle + drag mid_v, persist, double-click reset).
+  add("u8-large-splitters-drag-cols", [=] {
     if (!doc || waited() < 3) return false;
     const auto& vb = doc->window()->global<ViewsBridge>();
     const ViewsProbeRect sp1 = views_probe(vb, views_slot::kSplitter1);
     const ViewsProbeRect sp2 = views_probe(vb, views_slot::kSplitter2);
-    const ViewsProbeRect mv = views_probe(vb, views_slot::kMidVSplitter);
-    if (!sp1.valid() || !sp2.valid() || !mv.valid()) return false;
+    if (!sp1.valid() || !sp2.valid()) return false;
     st->s1_before = vb.get_large_split1();
     st->s2_before = vb.get_large_split2();
     st->mv_before = vb.get_large_mid_vsplit();
     drag(doc->window()->window(), sp1.cx(), sp1.cy(), sp1.cx() + 45.0f, sp1.cy());
     drag(doc->window()->window(), sp2.cx(), sp2.cy(), sp2.cx() - 35.0f, sp2.cy());
+    return true;
+  }, 25);
+
+  add("u8-large-splitters-drag-midv", [=] {
+    if (!doc || waited() < 3) return false;
+    const auto& vb = doc->window()->global<ViewsBridge>();
+    const ViewsProbeRect mv = views_probe(vb, views_slot::kMidVSplitter);
+    if (!mv.valid()) return false;
     drag(doc->window()->window(), mv.cx(), mv.cy(), mv.cx(), mv.cy() + 30.0f);
     return true;
   }, 25);
@@ -186,25 +242,35 @@ void add_u8_steps(const GateHooks& h) {
   add("u8-large-splitters-check", [=] {
     if (!doc || !app || waited() < 3) return false;
     const auto& vb = doc->window()->global<ViewsBridge>();
-    const float s1 = vb.get_large_split1();
-    const float s2 = vb.get_large_split2();
-    const float mv = vb.get_large_mid_vsplit();
+    st->s1_after = vb.get_large_split1();
+    st->s2_after = vb.get_large_split2();
+    st->mv_after = vb.get_large_mid_vsplit();
     const auto persisted = gs::app::load_browser_splits(app->model().ui_state());
-    const bool moved = s1 > st->s1_before + 0.01f && s2 < st->s2_before - 0.01f && mv > st->mv_before + 0.01f;
-    const bool stored = std::abs(persisted.large_split1 - s1) < 1e-3 &&
-                        std::abs(persisted.large_split2 - s2) < 1e-3 &&
-                        std::abs(persisted.large_mid_vsplit - mv) < 1e-3;
-    vb.invoke_splitter_reset("large.split1");
+    st->splits_moved = st->s1_after > st->s1_before + 0.01f && st->s2_after < st->s2_before - 0.01f &&
+                       st->mv_after > st->mv_before + 0.01f;
+    st->splits_stored = std::abs(persisted.large_split1 - st->s1_after) < 1e-3 &&
+                        std::abs(persisted.large_split2 - st->s2_after) < 1e-3 &&
+                        std::abs(persisted.large_mid_vsplit - st->mv_after) < 1e-3;
+    // n2: reset splitter 1 via real pointer double-click on its handle (re-probed after drag).
+    const ViewsProbeRect sp1 = views_probe(vb, views_slot::kSplitter1);
+    if (sp1.valid()) double_click(doc->window()->window(), sp1.cx(), sp1.cy());
     vb.invoke_splitter_reset("large.split2");
     vb.invoke_splitter_reset("large.mid_v");
+    return true;
+  }, 25);
+
+  add("u8-large-splitters-reset-check", [=] {
+    if (!doc || waited() < 2) return false;
+    const auto& vb = doc->window()->global<ViewsBridge>();
     const bool reset_ok = std::abs(vb.get_large_split1() - 0.47f) < 0.01f &&
                           std::abs(vb.get_large_split2() - 0.74f) < 0.01f &&
                           std::abs(vb.get_large_mid_vsplit() - 0.45f) < 0.01f;
-    record("u8-large-splitters", moved && stored && reset_ok,
-           "Large splitters drag + persist + reset: s1 " + std::to_string(st->s1_before) + "->" +
-               std::to_string(s1) + ", s2 " + std::to_string(st->s2_before) + "->" + std::to_string(s2) +
-               ", mid_v " + std::to_string(st->mv_before) + "->" + std::to_string(mv) +
-               ", stored=" + std::to_string(stored) + ", reset=" + std::to_string(reset_ok));
+    record("u8-large-splitters", st->splits_moved && st->splits_stored && reset_ok,
+           "Large splitters drag + persist + dblclick reset: s1 " + std::to_string(st->s1_before) + "->" +
+               std::to_string(st->s1_after) + ", s2 " + std::to_string(st->s2_before) + "->" +
+               std::to_string(st->s2_after) + ", mid_v " + std::to_string(st->mv_before) + "->" +
+               std::to_string(st->mv_after) + ", stored=" + std::to_string(st->splits_stored) +
+               ", reset=" + std::to_string(reset_ok));
     return true;
   }, 25);
 
@@ -330,7 +396,8 @@ void add_u8_steps(const GateHooks& h) {
     const ViewsProbeRect gr = views_probe(vb, views_slot::kGraph);
     const ViewsProbeRect ex = views_probe(vb, views_slot::kExplorer);
     const ViewsProbeRect sp = views_probe(vb, views_slot::kSmallExplorerSplitter);
-    const bool tab_ok = vb.get_small_tab() == 1 && gr.valid() && ex.valid() && sp.valid();
+    const auto geo = vb.get_geometry();
+    const bool tab_ok = vb.get_small_tab() == 1 && gr.valid() && ex.valid() && sp.valid() && geo.grid.width == 0;
     st->ok = st->ok && tab_ok;
     st->detail += ", explorer_tab=" + std::to_string(tab_ok);
     shot(doc->window()->window(), "u8_small_explorer_light.png");
@@ -356,24 +423,44 @@ void add_u8_steps(const GateHooks& h) {
     const auto persisted = gs::app::load_browser_splits(app->model().ui_state());
     const bool se_ok = se > st->se_before + 0.01f && std::abs(persisted.small_explorer_split - se) < 1e-3;
     vb.invoke_splitter_reset("small.explorer");
-    const ViewsProbeRect t0 = views_probe(vb, views_slot::kSmallTab0);
-    click(doc->window()->window(), t0.cx(), t0.cy());
-    record("u8-small-layout", st->ok && se_ok,
+    // m2: clicking 2× Grid while on Explorer tab switches back to Grid tab and enables Double Grid.
+    const ViewsProbeRect dbl = views_probe(vb, views_slot::kSmallDoubleToggle);
+    bool dbl_from_explorer = false;
+    if (dbl.valid()) {
+      click(doc->window()->window(), dbl.cx(), dbl.cy());
+      dbl_from_explorer = vb.get_small_tab() == 0 && vb.get_double_grid();
+      click(doc->window()->window(), dbl.cx(), dbl.cy());
+    } else {
+      const ViewsProbeRect t0 = views_probe(vb, views_slot::kSmallTab0);
+      click(doc->window()->window(), t0.cx(), t0.cy());
+    }
+    record("u8-small-layout", st->ok && se_ok && dbl_from_explorer,
            "Small layout (Auto < 1280x800, [Grid | Explorer], per-layout panels, splitters): " + st->detail +
-               ", explorer_split_ok=" + std::to_string(se_ok));
+               ", explorer_split_ok=" + std::to_string(se_ok) +
+               ", dbl_from_explorer=" + std::to_string(dbl_from_explorer));
     return true;
   }, 25);
 
-  // ---- 4. View ▸ Layout ▸ Auto / Large / Small overrides & Settings sync.
+  // ---- 4. View ▸ Layout ▸ Auto / Large / Small overrides, live SettingsWindow sync (M3), and Settings screenshots (m3).
+  add("u8-layout-open-settings", [=] {
+    if (!doc || !app || waited() < 3) return false;
+    app->app_command("app.theme.light", nullptr);
+    app->show_settings(0);  // Appearance tab
+    return true;
+  }, 20);
+
   add("u8-layout-override-large", [=] {
     if (!doc || !app || waited() < 3) return false;
     const auto& vb = doc->window()->global<ViewsBridge>();
-    // Still at 1060 x 720: force Large via View ▸ Layout ▸ Large.
+    auto* sw = app->settings_window();
+    if (!sw) return false;
+    // Still at 1060 x 720: force Large via View ▸ Layout ▸ Large and verify open Settings syncs immediately (M3).
     doc->command("view.layout.large");
     const bool forced_large = !vb.get_small_layout() &&
                               app->settings().appearance.browser_layout == gs::app::BrowserLayoutMode::kLarge &&
                               doc->menu_state("view.layout.large").checked.value_or(false) &&
-                              !doc->menu_state("view.layout.auto").checked.value_or(true);
+                              !doc->menu_state("view.layout.auto").checked.value_or(true) &&
+                              (*sw)->get_layout_index() == 1;
     st->ok = forced_large;
     st->detail = "forced_large=" + std::to_string(forced_large);
     doc->window()->window().set_size(slint::LogicalSize({1280.0f, 840.0f}));
@@ -385,25 +472,50 @@ void add_u8_steps(const GateHooks& h) {
     const auto f = doc->current_frame();
     if (f.width < 1270 || f.height < 830) return false;
     const auto& vb = doc->window()->global<ViewsBridge>();
+    auto* sw = app->settings_window();
+    if (!sw) return false;
+    // Force Small via View ▸ Layout ▸ Small -> Settings dropdown must sync to 2 (Small).
     doc->command("view.layout.small");
     const bool forced_small = vb.get_small_layout() &&
                               app->settings().appearance.browser_layout == gs::app::BrowserLayoutMode::kSmall &&
-                              doc->menu_state("view.layout.small").checked.value_or(false);
-    // Return to Auto at 1280 x 840 -> resolves back to Large.
-    doc->command("view.layout.auto");
+                              doc->menu_state("view.layout.small").checked.value_or(false) &&
+                              (*sw)->get_layout_index() == 2;
+    // Now drive layout live FROM SettingsWindow (Small -> Large -> Auto) to verify bidirectional sync (M3).
+    (*sw)->set_layout_index(1);
+    (*sw)->invoke_apply();
+    const bool sw_to_large = !vb.get_small_layout() &&
+                             app->settings().appearance.browser_layout == gs::app::BrowserLayoutMode::kLarge;
+    (*sw)->set_layout_index(0);
+    (*sw)->invoke_apply();
     const bool back_auto = !vb.get_small_layout() &&
                            app->settings().appearance.browser_layout == gs::app::BrowserLayoutMode::kAuto &&
-                           doc->menu_state("view.layout.auto").checked.value_or(false);
-    record("u8-layout-menu-and-settings", st->ok && forced_small && back_auto,
-           "View ▸ Layout overrides synced with Settings: " + st->detail +
-               ", forced_small=" + std::to_string(forced_small) + ", back_auto=" + std::to_string(back_auto));
-    set_theme(st->was_dark);
+                           doc->menu_state("view.layout.auto").checked.value_or(false) &&
+                           (*sw)->get_layout_index() == 0;
+    st->ok = st->ok && forced_small && sw_to_large && back_auto;
+    st->detail += ", forced_small=" + std::to_string(forced_small) +
+                  ", sw_to_large=" + std::to_string(sw_to_large) + ", back_auto=" + std::to_string(back_auto);
+    shot((*sw)->window(), "u8_settings_appearance_light.png");
+    app->app_command("app.theme.dark", nullptr);
+    return true;
+  }, 30);
+
+  add("u8-layout-settings-dark-and-finish", [=] {
+    if (!doc || !app || waited() < 3) return false;
+    auto* sw = app->settings_window();
+    if (!sw) return false;
+    const bool dark_theme_synced = (*sw)->get_theme_index() == 1;
+    shot((*sw)->window(), "u8_settings_appearance_dark.png");
+    (*sw)->hide();
+    app->app_command(st->was_dark ? "app.theme.dark" : "app.theme.light", nullptr);
+    record("u8-layout-menu-and-settings", st->ok && dark_theme_synced,
+           "View ▸ Layout <-> Settings live sync: " + st->detail +
+               ", dark_theme_synced=" + std::to_string(dark_theme_synced));
     if (st->orig_frame.width >= 960 && st->orig_frame.height >= 640) {
       doc->window()->window().set_size(
           slint::LogicalSize({float(st->orig_frame.width), float(st->orig_frame.height)}));
     }
     return true;
-  }, 30);
+  }, 25);
 }
 
 }  // namespace isolver

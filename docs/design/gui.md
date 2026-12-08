@@ -710,9 +710,11 @@ the action summary below and a combo detail and dock at the bottom.
 ```
 
 - **Arrangement** follows Pio's large layout [Pio S8][GK]: the node info box top left, the line beside it,
-  two framed regions top right (hidden until U10 flips `Feature::kRunouts`); under them the grid (x 0–47 %), a middle column (x 47–74 %) and a right
-  column. View ▸ Panels hides the graph slot, the combo tiles and the right column's tabs. Splitters are
-  not built (U1 left them for later; the proportions are fixed).
+  two framed regions top right (hidden until U10 flips `Feature::kRunouts`); under them the grid (default x 0–47 %,
+  or 0–56 % in Double Grid), a middle column (default x 47–74 %, or 56–78 % in Double Grid) and a right
+  column. View ▸ Panels hides the graph slot, the combo tiles and the right column's tabs. Persistent draggable
+  splitters separate the three columns and the middle column's graph and combo tiles (U8; double-click resets
+  a splitter to its default).
 - **Node info box** (top left). The decision ("OOP (BB) Decision", or the street being dealt at a chance
   node), the node id as text (the r:0 form `r:0:c:b18:c:8d` by default, canonical `X/B18/C/D8d` by setting; a
   click or ⌘L turns it into a field that accepts either form; a right click copies it in either form or as

@@ -180,6 +180,31 @@ TEST(app_u8_double_grid_browser_model_and_workspace) {
   CHECK(s->seat_grids[0].title.find("EV") != std::string::npos);
   CHECK(s->seat_grids[1].title.find("EV") != std::string::npos);
 
+  // Navigate to an IP-to-act node ("X") in Strategy mode: seat 0 shows Range, seat 1 shows Strategy,
+  // and an action filter applies strictly to seat 1 (acting seat).
+  CHECK(w->perform("view.mode.strategy").ok());
+  w->browser().go_to("X");
+  for (int i = 0; i < 100 && (w->browser().loading() || w->browser().path() != "X" ||
+                              !w->browser().snapshot() || w->browser().snapshot()->node().header.path != "X");
+       ++i) {
+    ui.drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  s = w->browser().snapshot();
+  CHECK(s && s->node().header.path == "X" && s->node().header.actor == 1);
+  CHECK(s->seat_grids.size() == 2);
+  CHECK(s->seat_grids[0].seat == 0 && !s->seat_grids[0].actor_shown && s->seat_grids[0].bands.empty());
+  CHECK(s->seat_grids[0].title.find("Range") != std::string::npos);
+  CHECK(s->seat_grids[1].seat == 1 && s->seat_grids[1].actor_shown && !s->seat_grids[1].bands.empty());
+  CHECK(s->seat_grids[1].title.find("Strategy") != std::string::npos);
+  if (!s->seat_grids[1].actions.empty()) {
+    const ActionFilter act_filter = {s->seat_grids[1].actions[0].action};
+    const FilterView fv_non_actor = filter_view(s->seat_grids[0], ActionFilter{});
+    const FilterView fv_actor = filter_view(s->seat_grids[1], act_filter);
+    CHECK(!fv_non_actor.active);
+    CHECK(fv_actor.active);
+  }
+
   // Toggle Double Grid OFF: returns to single grid.
   CHECK(w->perform("view.double_grid").ok());
   CHECK(!w->is_on("view.double_grid"));
