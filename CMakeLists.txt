@@ -206,6 +206,7 @@ target_link_libraries(gpusolver_core
   PRIVATE gpusolver_options)
 include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
 include(GsMccfrRules)  # MC3: gs.spot/2 rule compiler (gs_mccfr_rules, mccfr_rules)
+include(GsPushfold)  # MC5: exact push/fold references (gs_pushfold, pushfold_ref)
 
 # Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
 # link it themselves (bench/CMakeLists.txt); the solvers do not.

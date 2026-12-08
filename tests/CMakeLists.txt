@@ -159,3 +159,16 @@ foreach(_h IN LISTS _gs_equity_h)
   string(APPEND _gs_equity_allowed "|${_h}")
 endforeach()
 gs_core_header_check(gs_equity gs_equity "${_gs_equity_allowed}" "${_gs_equity_h}" "${_gs_equity_src}" "")
+
+# MC5: exact push/fold references (docs/design/mc5.md): gs_pushfold_tests, the .pfref checks,
+# gs_core_header_check_gs_pushfold (headers and sources include only the rule compiler's, gs_equity's,
+# gs_poker's and gs_platform's headers and their own: no heads-up engine, no gs_mccfr).
+add_subdirectory(pushfold)
+list(TRANSFORM GS_PUSHFOLD_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_pushfold_h)
+list(TRANSFORM GS_PUSHFOLD_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _gs_pushfold_src)
+list(TRANSFORM GS_MCCFR_RULES_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_rules_h_for_pf)
+set(_gs_pushfold_allowed "${_gs_equity_allowed}")
+foreach(_h IN LISTS _gs_rules_h_for_pf _gs_pushfold_h)
+  string(APPEND _gs_pushfold_allowed "|${_h}")
+endforeach()
+gs_core_header_check(gs_pushfold gs_pushfold "${_gs_pushfold_allowed}" "${_gs_pushfold_h}" "${_gs_pushfold_src}" "")
