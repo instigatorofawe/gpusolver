@@ -214,7 +214,6 @@ class LibraryModel {
   void notify();
 
   UiPoster post_;
-  QueryWorker worker_;
   std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
   std::filesystem::path root_;
   StoreRef store_;
@@ -244,6 +243,9 @@ class LibraryModel {
   std::string status_text_;
   std::string error_;
   std::vector<std::filesystem::path> pending_add_files_;
+  // Declared last so it is destroyed first: its destructor joins a running task (which calls post() and reads
+  // alive_ / post_) while every other member is still alive.
+  QueryWorker worker_;
 };
 
 }  // namespace gs::app
