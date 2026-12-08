@@ -176,6 +176,23 @@ fs::path temp_config_dir(const char* what) {
   return d;
 }
 
+// "file:///home/u/My%20Spot.ispot" -> "/home/u/My Spot.ispot" (desktop entries with %U).
+std::string file_url_path(const std::string& url) {
+  std::string p = url.substr(7);
+  if (p.rfind("localhost/", 0) == 0) p = p.substr(9);
+  std::string out;
+  for (size_t i = 0; i < p.size(); ++i) {
+    auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    if (p[i] == '%' && i + 2 < p.size() && hex(p[i + 1]) >= 0 && hex(p[i + 2]) >= 0) {
+      out += char(hex(p[i + 1]) * 16 + hex(p[i + 2]));
+      i += 2;
+    } else {
+      out += p[i];
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -286,6 +303,8 @@ int main(int argc, char** argv) {
       return 2;
     } else if (gs::app::is_deep_link(a)) {
       o.urls.push_back(a);
+    } else if (a.rfind("file://", 0) == 0) {
+      o.files.emplace_back(file_url_path(a));  // Linux launchers pass %U (file:// URLs) for local files
     } else
       o.files.emplace_back(a);
   }
