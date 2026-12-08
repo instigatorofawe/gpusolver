@@ -593,6 +593,8 @@ void add_u5_steps(const GateHooks& h) {
                  "One-solving-job prompt: Cancel kept first solve running; Accept stopped first before starting second");
     st->solve2->close_now();
     st->solve2 = nullptr;
+    // Restore A's original targets ("Long Cap") so later gate sections (U11/U15/MC7) do not inherit a 500k cap.
+    A->workspace()->document().undo();
     app->app_command("window.doc:" + std::to_string(A->serial()), nullptr);
     return true;
   }, 120);

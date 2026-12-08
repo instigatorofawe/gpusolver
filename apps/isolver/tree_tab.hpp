@@ -43,13 +43,14 @@ enum : int {
   kSeat0 = 50,     // + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}
   kBox0 = 100,     // + 2 box + {0 Add allin, 1 Don't 3-bet}; boxes row by row (IP's row first)
   kConfig0 = 200,  // + Trees list row
-  // U6 range editor controls:
-  kSheetPresets = 300, kSheetArithAdd = 301, kSheetArithSub = 302, kSheetArithMax = 303, kSheetArithMin = 304,
-  kSheetSwap = 305, kSheetFromTo = 306, kSheetTopPlus = 307, kSheetTopMinus = 308, kSheetTopToField = 309,
-  kSheetTopFromField = 310, kSheetMenuOrders = 311, kSheetMenuArith = 312, kSheetTilesPin = 313,
-  kSheetTilesLock = 314, kSheetOrdersList = 315, kSheetSuitsBox = 316, kSheetTilesBox = 317,
-  kSheetSuitsReset = 318,
-  kCount = 500,
+  // Slots 300..499 are reserved for MC7's PreflopTabController / SpotSelector (pf_slot in preflop_tab.hpp).
+  // U6 range editor controls (500..518, disjoint from pf_slot):
+  kSheetPresets = 500, kSheetArithAdd = 501, kSheetArithSub = 502, kSheetArithMax = 503, kSheetArithMin = 504,
+  kSheetSwap = 505, kSheetFromTo = 506, kSheetTopPlus = 507, kSheetTopMinus = 508, kSheetTopToField = 509,
+  kSheetTopFromField = 510, kSheetMenuOrders = 511, kSheetMenuArith = 512, kSheetTilesPin = 513,
+  kSheetTilesLock = 514, kSheetOrdersList = 515, kSheetSuitsBox = 516, kSheetTilesBox = 517,
+  kSheetSuitsReset = 518,
+  kCount = 550,
 };
 }  // namespace tree_slot
 
