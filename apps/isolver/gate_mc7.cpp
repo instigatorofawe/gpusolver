@@ -36,6 +36,14 @@ struct MC7 {
   bool build_by_command = false;
 
   bool gone() const { return !P || !alive(); }  // never opened, or closed (an auto-quit)
+  // A step that finds the window gone records a failure (mc7-open already did when none opened), so a window
+  // that vanishes cannot pass the gate with fewer PASS lines.
+  bool lost(const std::string& step) {
+    if (!gone()) return false;
+    h.record(step, false,
+             P ? "the preflop window closed before this step" : "no preflop window (see mc7-open)");
+    return true;
+  }
   bool alive() const {
     for (auto* d : h.app->documents())
       if (d == P) return true;
@@ -61,6 +69,11 @@ struct MC7 {
     const auto m = ts().get_fields();
     const auto r = m ? m->row_data(size_t(i)) : std::nullopt;
     return r ? std::string(r->text) : std::string("?");
+  }
+  bool field_error(int i) {
+    const auto m = ts().get_fields();
+    const auto r = m ? m->row_data(size_t(i)) : std::nullopt;
+    return !r || r->state == 3;
   }
   template <class T>
   static size_t rows(const std::shared_ptr<slint::Model<T>>& m) { return m ? m->row_count() : 0; }
@@ -108,7 +121,7 @@ void add_mc7_steps(const GateHooks& hooks) {
   });
   // The setup tab: the preflop controller in place of the HU tree tab, presets, fields, rules, the unit.
   add("mc7-setup", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-setup")) return true;
     if (u->h.waited() < 3) return false;
     u->start();
     auto& ws = u->ws();
@@ -136,7 +149,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-preset", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-preset")) return true;
     if (u->h.waited() < 2) return false;
     u->start();
     const auto& set = u->pf()->model().setup();
@@ -154,7 +167,7 @@ void add_mc7_steps(const GateHooks& hooks) {
   });
   // An invalid size blocks Build with its reason; fixing it unblocks. Max iterations for a short stub solve.
   add("mc7-invalid-size", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-invalid-size")) return true;
     if (u->h.waited() < 1) return false;
     u->start();
     const auto& set = u->pf()->model().setup();
@@ -166,6 +179,10 @@ void add_mc7_steps(const GateHooks& hooks) {
     u->h.shot(u->win(), "mc7_invalid_size.png");
     u->ts().invoke_field_edited(gs::app::PreflopTabModel::kOpen, "2.5bb");
     u->ts().invoke_field_done(gs::app::PreflopTabModel::kOpen);
+    // The committed text is what the field shows (a commit pushes it to the view): not the rejected draft.
+    u->need(u->field(gs::app::PreflopTabModel::kOpen) == "2.5bb" &&
+                !u->field_error(gs::app::PreflopTabModel::kOpen),
+            "the Open field shows 2.5bb (" + u->field(gs::app::PreflopTabModel::kOpen) + ")");
     u->ts().invoke_field_edited(gs::app::PreflopTabModel::kMaxIterations, "300");
     u->ts().invoke_field_done(gs::app::PreflopTabModel::kMaxIterations);
     u->need(u->P->window()->get_can_build() && u->ws().go_targets().max_iterations == 300, "fixed; 300 iterations");
@@ -173,7 +190,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-build-click", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-build-click")) return true;
     // The fixed field's message went away and the button row moved down: click once its probed rectangle
     // has been the same for two ticks (a probe reports when the window lays out again).
     u->render();
@@ -189,7 +206,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-build", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-build")) return true;
     const auto st = u->ws().job().state();
     // One more click at the freshly probed rectangle when the first ran nothing (a probe that reported the
     // layout before the fixed field's message went away; seen at load ~14 on the Mac).
@@ -216,17 +233,17 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 200);
   add("mc7-build-ready", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-build-ready")) return true;
     return u->ws().job().state() == gs::api::JobState::kReady;
   }, 200);
   add("mc7-go-click", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-go-click")) return true;
     if (u->h.waited() < 2) return false;
     u->click_slot(pf_slot::kGo);
     return true;
   });
   add("mc7-go", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-go")) return true;
     const auto st = u->ws().job().state();
     if (st != gs::api::JobState::kFinished) return false;
     u->start();
@@ -245,7 +262,7 @@ void add_mc7_steps(const GateHooks& hooks) {
   }, 600);
   // The spot selector: six chips in action order, UTG to act and shown, no legacy-format node ids.
   add("mc7-selector", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-selector")) return true;
     if (u->P->browser().loading() || !u->P->browser().snapshot() || u->h.waited() < 3) return false;
     u->start();
     const auto c = u->ps().get_chips();
@@ -264,7 +281,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 200);
   add("mc7-chip", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-chip")) return true;
     if (u->h.waited() < 2) return false;
     u->start();
     const auto& v = u->P->browser().view();
@@ -279,14 +296,14 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-spots-open", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-spots-open")) return true;
     if (u->h.waited() < 2) return false;
     u->need(u->P->browser().view().mode == gs::app::ViewMode::kStrategy, "the actor's chip shows the strategy");
     u->click_slot(pf_slot::kSpots);
     return true;
   });
   add("mc7-spots", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-spots")) return true;
     if (!u->pf()->spots_ready() || u->h.waited() < 2) return false;
     u->start();
     const auto& sp = u->pf()->spots();
@@ -310,7 +327,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 300);
   add("mc7-spot", [u] {
-    if (u->gone()) return true;
+    if (u->lost("mc7-spot")) return true;
     if (u->P->browser().loading() || !u->P->browser().snapshot() || u->h.waited() < 2) return false;
     u->start();
     const auto* s = u->P->browser().snapshot();
