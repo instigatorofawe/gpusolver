@@ -169,6 +169,8 @@ class HybridSolver final : public Solver {
   // iterate() before writing.
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  // As CpuSolver::advance_iterations (public chance sampling over several solvers; between iterate calls).
+  void advance_iterations(uint32_t t);
 
   // ---- Introspection (tests, benchmarks) ----
   // The arena, current: with a device that keeps shards in its own memory, arena() and evaluations on the CPU

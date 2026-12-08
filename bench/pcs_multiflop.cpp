@@ -23,7 +23,7 @@
 //         trains each once with public chance sampling (--turn-cards x --river-cards; 0 = all, which still
 //         runs the sampled path so that the catch-up discounts apply). --flop-time local (default): each
 //         flop's DCFR counts its own iterations (full width within a flop is then that flop's full-width
-//         solve); global: every flop runs on the game's iteration counter (Solver::set_iterations), a flop
+//         solve); global: every flop runs on the game's iteration counter (advance_iterations), a flop
 //         not drawn gets the missed discounts folded in when it is next drawn (mc15a.md §1.1)
 //   es    external-sampling MCCFR (MC4, Hogwild) on MultiFlopGame (the flop drawn by its weight, then
 //         HuPostflopGame's deal); --round, --epoch as in pcs_es_ab; checks export the average into one engine
@@ -434,9 +434,9 @@ int main(int argc, char** argv) {
             for (const int f : drawn) {
               Solver* s = solvers[size_t(f)].get();
               if (global) {
-                if (auto* c = dynamic_cast<CpuSolver*>(s)) c->set_iterations(uint32_t(iters + k));
+                if (auto* c = dynamic_cast<CpuSolver*>(s)) c->advance_iterations(uint32_t(iters + k));
 #if GPUSOLVER_HAS_GPU_DEVICE
-                if (auto* h = dynamic_cast<HybridSolver*>(s)) h->set_iterations(uint32_t(iters + k));
+                if (auto* h = dynamic_cast<HybridSolver*>(s)) h->advance_iterations(uint32_t(iters + k));
 #endif
               }
               s->iterate(1);

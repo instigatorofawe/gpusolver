@@ -68,6 +68,12 @@ class RiverOffload {
   // Node locking (E10): the engine has just rewritten p's locked rows in the arena after p's training traversal
   // (CpuEngine::iterate), before the next submit(). A device with its own memory rewrites its copies here.
   virtual void locks_written(int p) {}
+  // Public chance sampling (MC15b): between iterations (every part completed), the engine writes river rows of
+  // the device's boards in the arena (the settling after a zero DCFR factor, CpuEngine::
+  // pcs_settle_zero_factors). A device with its own memory copies its shards back in host_write_begin and
+  // forward again in host_write_end.
+  virtual void host_write_begin() {}
+  virtual void host_write_end() {}
 };
 
 // Which river boards the offload device takes, and the numbering of its items. Items are
@@ -127,9 +133,11 @@ class CpuEngine {
     mutable std::vector<double, VectorAlignedAllocator<double>> partial;
     // Public chance sampling (pcs.plan only; empty in every other plan): a task's [rb0, rb1) indexes
     // river_list, which holds the drawn river boards; turn_scale[turn board] (n / k of its rivers) multiplies
-    // the f64 sums before the chance nodes are finalized.
+    // the f64 sums before the chance nodes are finalized (after the reduction when a turn's rivers are split
+    // into segments); turn_pos[turn board] is the drawn turn's row of `partial` (empty: the turn board).
     std::vector<int32_t> river_list;
     std::vector<double> turn_scale;
+    std::vector<int32_t> turn_pos;
   };
   // Public chance sampling (CpuSolverOptions::sampling, MC15a): the draw of the current training iteration
   // and the per-instance training stamps for the catch-up discount.
@@ -140,6 +148,7 @@ class CpuEngine {
     std::array<std::vector<uint8_t>, kNumStreets> active;  // [street][board]: board drawn (flop / turn)
     std::array<std::vector<std::vector<Item>>, 2> top, bot;  // the drawn boards' upper items
     RiverPlan plan;                       // the drawn boards' river tasks
+    int segments = 1;                     // river segments per drawn turn (as cpu_plan)
     std::vector<uint32_t> batch_order;    // batches, larger first (as cpu_plan)
     // Decision instance (n, b) -> stamp[stamp_base[n] + b] = 1 + the last iteration that trained it (0 = never).
     std::vector<size_t> stamp_base;
@@ -311,6 +320,14 @@ class CpuEngine {
   // Hybrid: the drawn boards' tasks (CPU boards in segments, device boards in one offload task per turn),
   // reduce items, device items and parts (after pcs_draw drew the boards).
   void pcs_offload_plan();
+  // After an iteration whose alpha or beta factor is 0 (DCFR: iterations 0 and 1): applies the discounts owed
+  // by every instance trained before and not in this iteration, so no later strategy is read from regrets a
+  // zero factor should have cleared.
+  void pcs_settle_zero_factors();
+  // set_iterations(t): every trained instance counts as trained in iteration t - 1 (no catch-up owed).
+  void pcs_rewind();
+  // advance_iterations(t): iterations [iteration, t) pass without a draw on this engine (settling as iterate).
+  void pcs_advance(uint32_t t);
 
   // ---- Traversal ----
   template <Mode M>
@@ -327,8 +344,9 @@ class CpuEngine {
   void reduce_item(int p, const RiverPlan& plan, const Item& it);
   double* partial_at(const RiverPlan& plan, int turn, int slot, uint32_t root_index) {
     const size_t root_stride = size_t(1 + gmax) * ss;
+    const size_t row = plan.turn_pos.empty() ? size_t(turn) : size_t(plan.turn_pos[size_t(turn)]);
     return plan.partial.data() +
-           ((size_t(turn) * size_t(plan.nslots) + size_t(slot)) * size_t(n_roots) + root_index) * root_stride;
+           ((row * size_t(plan.nslots) + size_t(slot)) * size_t(n_roots) + root_index) * root_stride;
   }
   // out[i] = float(acc[0][i] + sum_g acc[1 + g][perm_g[i]]) over the groups of `perm_ids`.
   void finalize_chance(int p, const double* acc, const std::vector<uint8_t>& perm_ids, float* out) const;

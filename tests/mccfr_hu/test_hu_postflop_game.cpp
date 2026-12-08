@@ -126,11 +126,13 @@ TEST(hu_game_public_tree_is_the_instance_tree) {
 TEST(hu_game_exact_values_match_engine) {
   // The same profile (the engine's average after a few iterations) evaluated by the MCCFR core's exact
   // evaluator over the game's enumerated deals and by the engine: values and best responses agree (f32
-  // engine arithmetic: 2e-6 of the pot).
+  // engine arithmetic: 2e-6 of the pot). River, turn, raked turn and flop roots.
   check_exact_matches_engine("river", river_config(100, 300, "50%,100%", "3x"), "Ks7s2s5h9d", kTurnOop,
                              kTurnIp, 25);
   check_exact_matches_engine("turn", small_turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, 15);
   check_exact_matches_engine("turn, raked", small_turn_config(true), "Ks7s2s5h", kTurnOop, kTurnIp, 15);
+  // A flop root: the turn-then-river deal path and the nested chance children.
+  check_exact_matches_engine("flop", brute_flop_config(), "QsJh2d", "AA,KQs", "KK", 6);
 }
 
 TEST(hu_game_sampled_deals_follow_the_chance_model) {

@@ -56,7 +56,7 @@ add_executable(pcs_es_ab pcs_es_ab.cpp)
 target_link_libraries(pcs_es_ab PRIVATE gs_mccfr_hu gpusolver_gpu gpusolver_options)  # gfw / gpcs: the GPU device
 if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME pcs_es_ab_smoke_pcs
-    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/S1.pfsref --method pcs --river-cards 1
+    COMMAND pcs_es_ab --ref ${PROJECT_SOURCE_DIR}/tests/data/pfs_ref/R2.pfsref --method pcs --river-cards 4
             --threads 2 --max-iters 20 --seconds 5)
   if(GPUSOLVER_HAS_GPU_DEVICE)  # MC15b: PCS on the hybrid
     add_test(NAME pcs_es_ab_smoke_gpcs

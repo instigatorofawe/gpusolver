@@ -197,6 +197,22 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     if constexpr (kLockHooks)
       if (dev && dev_locked) dev->apply_locked_rows();
   }
+  // PCS settling (CpuEngine::pcs_settle_zero_factors; within iterate, so the shards stay stale for the host
+  // afterwards: training continues).
+  void host_write_begin() override {
+    if (!dev) return;
+    drain_parts();
+    ensure_host_current(kShardsAll);
+  }
+  void host_write_end() override {
+    if (!dev) return;
+    if constexpr (kHalfSyncs)
+      dev->sync_shards_to_device(kShardsAll);
+    else
+      dev->sync_shards_to_device();
+    host_stale.store(kShardsAll, std::memory_order_release);
+    forget_rows();
+  }
 
   // ---- Node locking (E10) ----
   static constexpr bool kLockHooks = requires(Device& d, std::span<const ByteRange> r, std::span<const float> v) {
@@ -933,6 +949,11 @@ Arena& HybridSolver<Device>::state_arena() {
 template <class Device>
 void HybridSolver<Device>::set_iterations(uint32_t t) {
   impl_->eng.iteration = t;  // iterate() derives the DCFR discounts (CPU and RiverParams) from it
+  impl_->eng.pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (as CpuSolver's)
+}
+template <class Device>
+void HybridSolver<Device>::advance_iterations(uint32_t t) {
+  impl_->eng.pcs_advance(t);  // a settling writes the device's boards between host_write_begin / _end
 }
 
 template <class Device>

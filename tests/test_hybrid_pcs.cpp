@@ -100,3 +100,36 @@ TEST(hybrid_host_pcs_full_width_unchanged_and_refusals) {
   }
   CHECK(threw);
 }
+
+TEST(hybrid_host_pcs_advance_iterations_is_cpu_bitwise) {
+  // advance_iterations (pcs_multiflop's global flop time): the skipped iterations draw nothing here, their
+  // discounts reach the instances through the catch-up of the next draw, and skipping iteration 1 (zero
+  // alpha) settles the instances trained in iteration 0, the device's boards on the host. Full offload, one
+  // river segment: bitwise CpuSolver's; and not set_iterations (which owes no catch-up).
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  CpuSolver cpu(tree, board, hands, pcs_cpu_opts(4, 4, 3, 5, 1));
+  CpuSolver rewound(tree, board, hands, pcs_cpu_opts(4, 4, 3, 5, 1));
+  HostHybrid<ResidentHostDevice> hyb(tree, board, hands, pcs_hyb_opts(1.0, 3, 4, 3, 5, 2, 1));
+  for (const uint32_t to : {5u, 9u, 40u}) {
+    cpu.iterate(1);
+    hyb.iterate(1);
+    rewound.iterate(1);
+    cpu.advance_iterations(to);
+    hyb.advance_iterations(to);
+    rewound.set_iterations(to);
+    cpu.advance_iterations(to - 1);  // backwards: no-op
+  }
+  cpu.iterate(3);
+  hyb.iterate(3);
+  rewound.iterate(3);
+  const double e = cpu.exploitability(), eh = hyb.exploitability(), er = rewound.exploitability();
+  const bool same =
+      std::memcmp(&e, &eh, sizeof e) == 0 && same_strategy_arrays(cpu, cpu.arena(), hyb.arena());
+  std::printf(
+      "    4x3, iterations 0, 5, 9, 40-42: expl %.6f, hybrid == cpu bitwise: %d; set_iterations: %.6f\n", e,
+      int(same), er);
+  CHECK(same);
+  CHECK(!same_strategy_arrays(cpu, cpu.arena(), rewound.arena()));
+}

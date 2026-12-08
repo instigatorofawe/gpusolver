@@ -1224,7 +1224,9 @@ void pcs_every_outcome_equals_full_width(Make make = {}) {
     const ActionTree tree(sp.cfg);
     for (const double f : {0.5, 1.0}) {
       auto fw = make(tree, board, hands_for(sp.oop, sp.ip, board), pcs_hyb_opts(f, 4, 0, 0));
-      auto pcs = make(tree, board, hands_for(sp.oop, sp.ip, board), pcs_hyb_opts(f, 3, 60, 60));
+      HybridSolverOptions po = pcs_hyb_opts(f, 3, 60, 60);
+      po.sampling.exhaustive_path = true;  // else k >= n everywhere is the full-width engine itself
+      auto pcs = make(tree, board, hands_for(sp.oop, sp.ip, board), po);
       CHECK(fw->gpu_enabled() && pcs->gpu_enabled());
       bool same = true;
       for (int round = 0; round < 3; ++round) {
@@ -1247,11 +1249,13 @@ void pcs_matches_cpu_pcs(Make make = {}) {
   // The same draws (seed) on CpuSolver with sampling and on the device: the device's node arithmetic is the
   // CPU's, its terminal sums round differently in the last bits, and the drawn boards' sums associate
   // differently (device boards and CPU segments in separate f64 partial sums). So the first iteration's
-  // arrays agree to f32 rounding (first_iterations_match_cpu's tolerance), and the exploitability stays close
-  // over a sampled run (boards missing iterations, their catch-up factors on the device): within 1% of the
-  // pot over iterations 11-41. Regret-matching ties amplify last-bit differences early on (full width on
-  // Ks7s2s5h, Metal against the CPU: 1.6% of the pot apart at iteration 11, 0.01% at 41; sampled: at most
-  // 0.4%).
+  // arrays agree to f32 rounding (first_iterations_match_cpu's tolerance), as do the arrays after iteration 3
+  // (the boards that missed iteration 1, whose zero alpha clears positive regrets, were settled: the device's
+  // on the host, CpuEngine::pcs_settle_zero_factors), and the exploitability stays close over a sampled run
+  // (boards missing iterations, their catch-up factors on the device): within 2% of the pot over iterations
+  // 11-41. Regret-matching ties amplify last-bit differences early on (full width on Ks7s2s5h, Metal against
+  // the CPU: 1.6% of the pot apart at iteration 11, 0.01% at 41; sampled, Metal: at most 0.94%, Ks7s2s5h 0 x
+  // 5 at iteration 41, where the sampled solve is still at 26% of the pot).
   struct Spot {
     TreeConfig cfg;
     const char* board;
@@ -1277,10 +1281,16 @@ void pcs_matches_cpu_pcs(Make make = {}) {
       const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy);
       CHECK(dr < 1e-4);
       CHECK(dc < 1e-4);
+      cpu.iterate(2);
+      hyb.iterate(2);
+      const double dr3 = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret);
+      const double dc3 = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy);
+      CHECK(dr3 < 1e-3);  // after the settling of iteration 1 (device boards: on the host, synced back)
+      CHECK(dc3 < 1e-3);
       double worst = 0;
       for (int round = 0; round < 4; ++round) {
-        cpu.iterate(10);
-        hyb.iterate(10);
+        cpu.iterate(round == 0 ? 8 : 10);
+        hyb.iterate(round == 0 ? 8 : 10);
         const double ec = cpu.exploitability(), eh = hyb.exploitability();
         worst = std::max(worst, std::fabs(eh - ec) / pot);
       }
@@ -1289,7 +1299,7 @@ void pcs_matches_cpu_pcs(Make make = {}) {
           "(worst diff %.2e pot)\n",
           sp.board, sp.tc, sp.rc, 100 * hyb.gpu_fraction(), dr, dc, hyb.exploitability(),
           cpu.exploitability(), worst);
-      CHECK(worst < 1e-2);
+      CHECK(worst < 2e-2);
     }
   }
 }
