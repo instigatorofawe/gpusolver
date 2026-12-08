@@ -12,8 +12,9 @@
 //         (0 = all), --seed S
 //   es    external-sampling MCCFR (MC4 core, gs_mccfr) on HuPostflopGame (gs_mccfr_hu): the same game, no
 //         abstraction; --seed S, --round T (iterations per round, default 16384), --epoch E (linear weighting
-//         by epoch discounting every E iterations, default T; 0 = vanilla), --deterministic
-//         (batch-synchronous mode; default Hogwild)
+//         by epoch discounting every E iterations, a multiple of T, default T). Every epoch sweeps the whole
+//         table (about 0.17 s for S3's 4.2 GiB on the box): size E so the sweeps stay a small share of the
+//         run (mc15a.md §3.4). --deterministic (batch-synchronous mode; default Hogwild)
 // Common:
 //   --ref FILE         spot from a .pfsref header (board, pot, stack, sizes, ranges)
 //   --threads N        pool participants (CpuSolver caps it at the spot's parallel width; RESULT threads= is
