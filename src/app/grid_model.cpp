@@ -101,15 +101,19 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   const bool value_mode = shows_heat_map(o.mode);
   HeatScale scale;
   if (value_mode) {
-    std::vector<double> vals;
-    for (const auto& a : agg) {
-      if (!a.in_range()) continue;
-      if (o.mode == ViewMode::kEv && a.ev) vals.push_back(*a.ev);
-      if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
-      if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
-      if (o.mode == ViewMode::kRange) vals.push_back(a.weight);
+    if (o.scale_override) {
+      scale = *o.scale_override;
+    } else {
+      std::vector<double> vals;
+      for (const auto& a : agg) {
+        if (!a.in_range()) continue;
+        if (o.mode == ViewMode::kEv && a.ev) vals.push_back(*a.ev);
+        if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
+        if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
+        if (o.mode == ViewMode::kRange) vals.push_back(a.weight);
+      }
+      scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
     }
-    scale = value_heat_scale(o.mode, vals, sum.ev.value_or(0), pot, o.palette.heat);
   }
 
   if (g.actor_shown && !value_mode)

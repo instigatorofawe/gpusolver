@@ -115,6 +115,35 @@ int deal_count(const std::string& path) {
   return n;
 }
 
+std::string prefix_path(std::string_view p, size_t n_steps) {
+  if (n_steps == 0 || p.empty() || p == "-") return "-";
+  size_t pos = 0, seen = 0;
+  while (pos < p.size()) {
+    const size_t slash = p.find('/', pos);
+    const size_t end = slash == std::string_view::npos ? p.size() : slash;
+    if (end > pos) {
+      ++seen;
+      if (seen == n_steps) return std::string(p.substr(0, end));
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return std::string(p);
+}
+
+size_t count_path_steps(std::string_view p) {
+  if (p.empty() || p == "-") return 0;
+  size_t pos = 0, n = 0;
+  while (pos < p.size()) {
+    const size_t slash = p.find('/', pos);
+    const size_t end = slash == std::string_view::npos ? p.size() : slash;
+    if (end > pos) ++n;
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return n;
+}
+
 std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& seats, const NumberFormat& f) {
   std::string out;
   for (size_t i = 0; i < h.stacks.size(); ++i) {
@@ -136,7 +165,9 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
     b.pio_id = h.pio_id.empty() ? pio_node_id(h.path) : h.pio_id;
     b.current = i + 1 == line.size();
     if (o.locks && !o.locks->empty()) {
-      const LineBoxLockState ls = line_box_lock_state(*o.locks, b.path);
+      const std::string box_res =
+          o.resolved_path.empty() ? std::string{} : prefix_path(o.resolved_path, count_path_steps(b.path));
+      const LineBoxLockState ls = line_box_lock_state(*o.locks, b.path, box_res);
       b.locked = ls.locked_here;
       b.subtree_locked = ls.subtree_locked;
     }

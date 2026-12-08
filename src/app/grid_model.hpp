@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,8 @@ struct GridOptions {
   NumberFormat format;
   // U7: the hand filter (Range Explorer picks, typed expression, suit rows); null or inactive = every hand.
   std::shared_ptr<const HandFilter> filter;
+  // U11: optional shared heat scale (e.g. Compare Nodes EV mode comparing two grids on one scale).
+  std::optional<HeatScale> scale_override;
 };
 
 struct GridModel {

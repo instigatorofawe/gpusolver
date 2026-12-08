@@ -44,6 +44,79 @@ bool step_matches(std::string_view box_step, std::string_view lock_step, bool al
   return false;
 }
 
+int parse_suit_char(char ch) {
+  switch (ch) {
+    case 'c':
+    case 'C':
+      return 0;
+    case 'd':
+    case 'D':
+      return 1;
+    case 'h':
+    case 'H':
+      return 2;
+    case 's':
+    case 'S':
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+// Infers a suit bijection mapping suits in `from_path` to suits in `to_path` from differing single-card deal
+// steps (e.g. "X/B18/C/D8d" -> "X/B18/C/D8c" produces d <-> c). Returns identity if paths are equal or no
+// differing deal steps exist.
+std::array<int, 4> suit_perm_between_paths(std::string_view from_path, std::string_view to_path) {
+  std::array<int, 4> perm = {-1, -1, -1, -1};
+  std::array<bool, 4> used = {false, false, false, false};
+  const auto a = split_steps(from_path);
+  const auto b = split_steps(to_path);
+  if (a.size() == b.size()) {
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (a[i] == b[i]) continue;
+      if (a[i].size() == 3 && b[i].size() == 3 && a[i][0] == 'D' && b[i][0] == 'D' && a[i][1] == b[i][1]) {
+        const int sa = parse_suit_char(a[i][2]);
+        const int sb = parse_suit_char(b[i][2]);
+        if (sa >= 0 && sb >= 0 && sa != sb && perm[size_t(sa)] < 0 && !used[size_t(sb)]) {
+          perm[size_t(sa)] = sb;
+          used[size_t(sb)] = true;
+          // Prefer a simple transposition when neither suit is otherwise constrained.
+          if (perm[size_t(sb)] < 0 && !used[size_t(sa)]) {
+            perm[size_t(sb)] = sa;
+            used[size_t(sa)] = true;
+          }
+        }
+      }
+    }
+  }
+  for (int s = 0; s < 4; ++s) {
+    if (perm[size_t(s)] >= 0) continue;
+    if (!used[size_t(s)]) {
+      perm[size_t(s)] = s;
+      used[size_t(s)] = true;
+    }
+  }
+  for (int s = 0; s < 4; ++s) {
+    if (perm[size_t(s)] >= 0) continue;
+    for (int t = 0; t < 4; ++t) {
+      if (!used[size_t(t)]) {
+        perm[size_t(s)] = t;
+        used[size_t(t)] = true;
+        break;
+      }
+    }
+  }
+  return perm;
+}
+
+int permute_combo_suits(int c, const std::array<int, 4>& perm) {
+  if (perm[0] == 0 && perm[1] == 1 && perm[2] == 2 && perm[3] == 3) return c;
+  const ComboCards cc = combo_table()[size_t(c)];
+  const int c1 = make_card(card_rank(cc.lo), perm[size_t(card_suit(cc.lo))]);
+  const int c2 = make_card(card_rank(cc.hi), perm[size_t(card_suit(cc.hi))]);
+  return combo_index(c1, c2);
+}
+
 double round_compact(double v) {
   if (!std::isfinite(v) || std::abs(v) < 1e-9) return 0.0;
   return v;
@@ -78,36 +151,52 @@ bool path_has_deal_step(std::string_view canonical_path) {
   return false;
 }
 
-bool lock_entry_matches_path(const LockEntry& e, std::string_view node_path) {
+bool lock_entry_matches_path(const LockEntry& e, std::string_view node_path,
+                             std::string_view node_resolved_path, bool apply_to_class) {
   if (!e.lock) return false;
   if (e.all_runouts) return canonical_template_path(e.path) == canonical_template_path(node_path);
   const auto a = split_steps(e.path);
   const auto b = split_steps(node_path);
-  return a == b;
+  if (a == b) return true;
+  if (apply_to_class && !node_resolved_path.empty()) {
+    const std::string_view e_res = !e.resolved_path.empty() ? std::string_view(e.resolved_path) : std::string_view(e.path);
+    if (split_steps(e_res) == split_steps(node_resolved_path)) return true;
+  }
+  return false;
 }
 
-LineBoxLockState line_box_lock_state(const LockDoc& doc, std::string_view box_path) {
+LineBoxLockState line_box_lock_state(const LockDoc& doc, std::string_view box_path,
+                                     std::string_view box_resolved_path) {
   LineBoxLockState st;
   const auto b_steps = split_steps(box_path);
-  for (const auto& e : doc.locks) {
-    if (!e.lock) continue;
-    const auto e_steps = split_steps(e.path);
-    if (e_steps.size() == b_steps.size()) {
+  const bool apply_class = doc.isomorphism == "apply_to_class";
+  const auto br_steps = (apply_class && !box_resolved_path.empty()) ? split_steps(box_resolved_path) : std::vector<std::string>{};
+  auto check_pair = [&](const std::vector<std::string>& box_s, const std::vector<std::string>& lock_s,
+                        bool all_runouts) {
+    if (lock_s.size() == box_s.size()) {
       bool eq = true;
-      for (size_t i = 0; i < b_steps.size(); ++i)
-        if (!step_matches(b_steps[i], e_steps[i], e.all_runouts)) {
+      for (size_t i = 0; i < box_s.size(); ++i)
+        if (!step_matches(box_s[i], lock_s[i], all_runouts)) {
           eq = false;
           break;
         }
       if (eq) st.locked_here = true;
-    } else if (e_steps.size() > b_steps.size()) {
+    } else if (lock_s.size() > box_s.size()) {
       bool prefix = true;
-      for (size_t i = 0; i < b_steps.size(); ++i)
-        if (!step_matches(b_steps[i], e_steps[i], e.all_runouts)) {
+      for (size_t i = 0; i < box_s.size(); ++i)
+        if (!step_matches(box_s[i], lock_s[i], all_runouts)) {
           prefix = false;
           break;
         }
       if (prefix) st.subtree_locked = true;
+    }
+  };
+  for (const auto& e : doc.locks) {
+    if (!e.lock) continue;
+    check_pair(b_steps, split_steps(e.path), e.all_runouts);
+    if (apply_class && !e.all_runouts && !br_steps.empty()) {
+      const std::string_view e_res = !e.resolved_path.empty() ? std::string_view(e.resolved_path) : std::string_view(e.path);
+      check_pair(br_steps, split_steps(e_res), false);
     }
   }
   return st;
@@ -212,19 +301,25 @@ NodeLockSummary summarize_node_locks(const LockDoc& doc, const gs::api::NodeView
                             ? node.present.data() + size_t(actor) * size_t(kCombos)
                             : nullptr;
 
+  const bool apply_class = doc.isomorphism == "apply_to_class";
   for (const auto& e : doc.locks) {
-    if (!lock_entry_matches_path(e, node.header.path)) continue;
+    if (!lock_entry_matches_path(e, node.header.path, node.resolved_path, apply_class)) continue;
     const int ek = int(e.strategy.size() / size_t(kCombos));
     if (ek != k) continue;
     if (e.all_runouts) s.all_runouts = true;
     const bool has_mask = e.combos.size() == size_t(kCombos);
-    for (int c = 0; c < kCombos; ++c) {
-      if (pres && !pres[c]) continue;
-      if (reach[c] <= 0.0f) continue;
-      if (has_mask && !e.combos[size_t(c)]) continue;
+    const bool exact_path = e.all_runouts || split_steps(e.path) == split_steps(node.header.path);
+    const std::array<int, 4> perm = exact_path ? std::array<int, 4>{0, 1, 2, 3}
+                                               : suit_perm_between_paths(e.path, node.header.path);
+    for (int ec = 0; ec < kCombos; ++ec) {
+      if (has_mask && !e.combos[size_t(ec)]) continue;
       double sum = 0;
-      for (int a = 0; a < k; ++a) sum += double(e.strategy[size_t(a) * size_t(kCombos) + size_t(c)]);
-      if (sum > 0.0) s.locked_mask[size_t(c)] = 1;
+      for (int a = 0; a < k; ++a) sum += double(e.strategy[size_t(a) * size_t(kCombos) + size_t(ec)]);
+      if (sum <= 0.0) continue;
+      const int nc = permute_combo_suits(ec, perm);
+      if (pres && !pres[nc]) continue;
+      if (reach[nc] <= 0.0f) continue;
+      s.locked_mask[size_t(nc)] = 1;
     }
   }
 
@@ -274,6 +369,13 @@ LockDoc remove_lock_entries(const LockDoc& doc, const std::vector<int32_t>& bad_
 bool NodeLockModel::open(const gs::api::NodeView& node, const std::string& existing_locks_json, bool read_only,
                          bool solving, const CustomGroups& custom_groups, const ActionPalette& palette,
                          BandOrder band_order, const NumberFormat& format, const std::vector<int>& preselect_classes) {
+  return open(node, parse_locks_json(existing_locks_json).value_or(LockDoc{}), read_only, solving, custom_groups,
+              palette, band_order, format, preselect_classes);
+}
+
+bool NodeLockModel::open(const gs::api::NodeView& node, const LockDoc& existing_doc, bool read_only,
+                         bool solving, const CustomGroups& custom_groups, const ActionPalette& palette,
+                         BandOrder band_order, const NumberFormat& format, const std::vector<int>& preselect_classes) {
   const int k = int(node.header.actions.size());
   if (node.header.kind != gs::api::NodeKind::kDecision || node.header.actor < 0 || k <= 0) {
     open_ = false;
@@ -310,13 +412,15 @@ bool NodeLockModel::open(const gs::api::NodeView& node, const std::string& exist
   target_freq_.assign(size_t(k), 0.0f);
   achieved_freq_.assign(size_t(k), 0.0f);
 
-  existing_doc_ = parse_locks_json(existing_locks_json).value_or(LockDoc{});
+  existing_doc_ = existing_doc;
   const NodeLockSummary sum = summarize_node_locks(existing_doc_, node_);
   locked_ = sum.locked_mask;
   all_runouts_ = sum.all_runouts && path_has_deal_step(node_.header.path);
 
-  // If the existing lock doc already has locked rows for this node, initialize `adjusted_` from them
-  // (normally `node_.strategy` already equals them, but this guarantees exactness even before a refresh).
+  // If the existing lock doc already has locked rows for this exact path, initialize `adjusted_` from them
+  // (normally `node_.strategy` already equals them; on an isomorphic sibling `node_.strategy` is already
+  // suit-permuted by the engine). Sync `original_` to `adjusted_` so unlocking without edits does not mark
+  // combos as unlocked-modified.
   for (const auto& e : existing_doc_.locks) {
     if (!lock_entry_matches_path(e, node_.header.path)) continue;
     if (int(e.strategy.size() / size_t(kCombos)) != k) continue;
@@ -328,9 +432,11 @@ bool NodeLockModel::open(const gs::api::NodeView& node, const std::string& exist
       for (int a = 0; a < k; ++a) s += double(e.strategy[size_t(a) * size_t(kCombos) + size_t(c)]);
       if (s <= 0) continue;
       for (int a = 0; a < k; ++a)
-        adjusted_[size_t(a) * size_t(kCombos) + size_t(c)] = float(e.strategy[size_t(a) * size_t(kCombos) + size_t(c)] / s);
+        adjusted_[size_t(a) * size_t(kCombos) + size_t(c)] =
+            float(e.strategy[size_t(a) * size_t(kCombos) + size_t(c)] / s);
     }
   }
+  original_ = adjusted_;
 
   selected_.assign(size_t(kCombos), 0);
   open_ = true;
@@ -625,7 +731,8 @@ bool NodeLockModel::move_slider(int display_index, double pct_0_to_100) {
   double other_sum = 0;
   for (int a = 0; a < k; ++a)
     if (a != eng && !dont_touch_[size_t(a)]) other_sum += double(target_freq_[size_t(a)]);
-  if (other_sum <= 1e-9) {
+  const bool use_target = other_sum > 1e-9;
+  if (!use_target) {
     for (int a = 0; a < k; ++a)
       if (a != eng && !dont_touch_[size_t(a)]) other_sum += base_freq[size_t(a)];
   }
@@ -637,14 +744,14 @@ bool NodeLockModel::move_slider(int display_index, double pct_0_to_100) {
     } else if (a == eng) {
       new_target[size_t(a)] = float(want);
     } else if (other_sum > 1e-9) {
-      const double ref = target_freq_[size_t(a)] > 1e-9f ? double(target_freq_[size_t(a)]) : base_freq[size_t(a)];
+      const double ref = use_target ? double(target_freq_[size_t(a)]) : base_freq[size_t(a)];
       new_target[size_t(a)] = float(rem * (ref / other_sum));
     } else {
       new_target[size_t(a)] = float(rem / double(movable_others));
     }
   }
 
-  // Call the engine's Pio 2.0 redistribution helper (E10).
+  // Call the engine's EV-aware strategy redistribution helper (E10).
   gs::api::LockAdjust req;
   req.strategy = slider_base_;
   req.action_ev = node_.action_ev;
@@ -696,6 +803,19 @@ void NodeLockModel::revert_selected() {
   const int k = num_actions();
   for (int c = 0; c < kCombos; ++c) {
     if (!selected_[size_t(c)] || !in_range(c)) continue;
+    for (int a = 0; a < k; ++a) {
+      const size_t i = size_t(a) * size_t(kCombos) + size_t(c);
+      adjusted_[i] = original_[i];
+    }
+  }
+  reset_slider_base();
+}
+
+void NodeLockModel::revert_all() {
+  if (!can_edit()) return;
+  const int k = num_actions();
+  for (int c = 0; c < kCombos; ++c) {
+    if (!in_range(c)) continue;
     for (int a = 0; a < k; ++a) {
       const size_t i = size_t(a) * size_t(kCombos) + size_t(c);
       adjusted_[i] = original_[i];
@@ -811,10 +931,11 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
   out.isomorphism = std::string(isomorphism_policy.empty() ? "reject" : isomorphism_policy);
   if (!open_) return out;
 
-  // Keep locks for OTHER nodes unchanged; replace any existing lock matching this node.
+  // Keep locks for OTHER nodes unchanged; replace any existing lock matching this node (or its isomorphic class).
+  const bool apply_class = existing_doc_.isomorphism == "apply_to_class";
   for (const auto& e : existing_doc_.locks) {
     if (!e.lock) continue;
-    if (lock_entry_matches_path(e, node_.header.path)) continue;
+    if (lock_entry_matches_path(e, node_.header.path, node_.resolved_path, apply_class)) continue;
     if (all_runouts_ && canonical_template_path(e.path) == canonical_template_path(node_.header.path)) continue;
     out.locks.push_back(e);
   }
@@ -865,6 +986,53 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
 
 std::string NodeLockModel::build_locks_json(std::string_view isomorphism_policy) const {
   return format_locks_json(build_locks_doc(isomorphism_policy));
+}
+
+std::string NodeLockModel::build_current_node_locks_json(std::string_view isomorphism_policy) const {
+  LockDoc out;
+  out.isomorphism = std::string(isomorphism_policy.empty() ? "reject" : isomorphism_policy);
+  if (!open_) return format_locks_json(out);
+
+  const int k = num_actions();
+  std::vector<std::string> tokens;
+  tokens.reserve(size_t(k));
+  for (const auto& a : node_.header.actions) tokens.push_back(a.token);
+
+  const std::string target_path = all_runouts_ ? canonical_template_path(node_.header.path) : node_.header.path;
+  std::vector<uint8_t> lock_combos(size_t(kCombos), 0);
+  std::vector<uint8_t> unlock_combos(size_t(kCombos), 0);
+  int n_locked = 0, n_unlocked_mod = 0;
+  for (int c = 0; c < kCombos; ++c) {
+    if (!in_range(c)) continue;
+    if (locked_[size_t(c)]) {
+      lock_combos[size_t(c)] = 1;
+      ++n_locked;
+    } else if (combo_modified(c)) {
+      unlock_combos[size_t(c)] = 1;
+      ++n_unlocked_mod;
+    }
+  }
+  if (n_locked > 0) {
+    LockEntry e;
+    e.path = target_path;
+    e.all_runouts = all_runouts_;
+    e.lock = true;
+    e.actions = tokens;
+    e.strategy = adjusted_;
+    e.combos = std::move(lock_combos);
+    out.locks.push_back(std::move(e));
+  }
+  if (n_unlocked_mod > 0) {
+    LockEntry e;
+    e.path = target_path;
+    e.all_runouts = all_runouts_;
+    e.lock = false;
+    e.actions = tokens;
+    e.strategy = adjusted_;
+    e.combos = std::move(unlock_combos);
+    out.locks.push_back(std::move(e));
+  }
+  return format_locks_json(out);
 }
 
 gs::api::NodeView NodeLockModel::adjusted_node_view() const {
@@ -923,9 +1091,10 @@ HeatScale NodeLockModel::active_heat_scale() const {
     for (int c = 0; c < kCombos; ++c)
       if (in_range(c)) hi = std::max(hi, double(m[size_t(c)]));
     if (hi < 1e-4) hi = std::max(1.0, double(node_.header.pot) * 0.05);
-    // Low mistake = good (high end of red-green / green), high mistake = bad (red). Use sequential 0..hi.
+    // Diverging scale mapped inverted in build_grid() and active_heat_legend(): 0 mistake -> t=1 (green),
+    // hi mistake -> t=0 (red in Light / purple in Dark).
     HeatScale sc;
-    sc.kind = HeatScale::Kind::kSequential;
+    sc.kind = HeatScale::Kind::kDiverging;
     sc.palette = palette_.heat;
     sc.lower = 0.0;
     sc.centre = hi * 0.5;
@@ -944,6 +1113,26 @@ HeatScale NodeLockModel::active_heat_scale() const {
   const double range_ev =
       size_t(actor) < node_.seat_ev.size() ? node_.seat_ev[size_t(actor)] : double(node_.header.pot) * 0.5;
   return value_heat_scale(vm, vals, range_ev, double(node_.header.pot), palette_.heat);
+}
+
+HeatLegend NodeLockModel::active_heat_legend(const NumberFormat& format) const {
+  if (!open_) return {};
+  const HeatScale sc = active_heat_scale();
+  const double pot = double(node_.header.pot);
+  if (presentation_ == LockPresentation::kEvMistakes) {
+    HeatLegend l;
+    l.stops.reserve(size_t(kLegendStops));
+    // Match build_grid()'s inverted mapping: 0.00 (left) -> t = 1 (green), hi (right) -> t = 0 (red / purple).
+    for (int i = 0; i < kLegendStops; ++i)
+      l.stops.push_back(sc.color_at(1.0 - double(i) / double(kLegendStops - 1)));
+    l.low = format.ev(sc.lower, pot);
+    l.mid = format.ev(sc.centre, pot);
+    l.high = format.ev(sc.upper, pot);
+    l.description = "EV mistakes (max action EV minus adjusted strategy EV)";
+    return l;
+  }
+  const ViewMode vm = presentation_ == LockPresentation::kEquity ? ViewMode::kEquity : ViewMode::kEv;
+  return heat_legend(sc, vm, format, pot);
 }
 
 GridModel NodeLockModel::build_grid() const {
@@ -1018,16 +1207,10 @@ GridModel NodeLockModel::build_grid() const {
       cell.fill = 1.0f;
       const double avg = cls_mistake[size_t(cl)] / cls_w[size_t(cl)];
       if (!node_.action_ev.empty()) {
-        // Higher mistake -> red (t = 0 on red-green); 0 mistake -> green (t = 1 on red-green).
+        // Higher mistake -> t = 0 (red / purple); 0 mistake -> t = 1 (green), matching active_heat_legend().
         const double t =
             sc.upper > sc.lower ? std::clamp(1.0 - (avg - sc.lower) / (sc.upper - sc.lower), 0.0, 1.0) : 1.0;
-        HeatScale div;
-        div.kind = HeatScale::Kind::kDiverging;
-        div.lower = 0.0;
-        div.upper = 1.0;
-        div.centre = 0.5;
-        div.palette = palette_.heat;
-        cell.background = div.color_at(t);
+        cell.background = sc.color_at(t);
         cell.text_color = cell.background.legible_text();
         cell.corner = format_.ev(avg, pot);
       } else {

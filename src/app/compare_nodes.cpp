@@ -100,6 +100,7 @@ GridModel CompareNodesModel::before_grid() const {
   opt.band_order = band_order_;
   opt.palette = palette_;
   opt.format = format_;
+  if (mode_ == CompareMode::kEv) opt.scale_override = diff_scale();
   return build_grid(before_, opt);
 }
 
@@ -111,6 +112,7 @@ GridModel CompareNodesModel::after_grid() const {
   opt.band_order = band_order_;
   opt.palette = palette_;
   opt.format = format_;
+  if (mode_ == CompareMode::kEv) opt.scale_override = diff_scale();
   return build_grid(after_, opt);
 }
 
@@ -119,6 +121,22 @@ HeatScale CompareNodesModel::diff_scale() const {
   sc.palette = palette_.heat;
   if (!valid_) return sc;
   const int s = resolved_seat();
+  if (mode_ == CompareMode::kEv) {
+    const auto b_cls = class_grid(before_, s);
+    const auto a_cls = class_grid(after_, s);
+    std::vector<double> vals;
+    vals.reserve(size_t(kNumClasses) * 2);
+    for (int cl = 0; cl < kNumClasses; ++cl) {
+      if (b_cls[size_t(cl)].combos > 0 && b_cls[size_t(cl)].ev) vals.push_back(*b_cls[size_t(cl)].ev);
+      if (a_cls[size_t(cl)].combos > 0 && a_cls[size_t(cl)].ev) vals.push_back(*a_cls[size_t(cl)].ev);
+    }
+    const double pot = double(before_.header.pot);
+    const double range_ev =
+        size_t(s) < before_.seat_ev.size()   ? before_.seat_ev[size_t(s)]
+        : size_t(s) < after_.seat_ev.size()  ? after_.seat_ev[size_t(s)]
+                                             : pot * 0.5;
+    return value_heat_scale(ViewMode::kEv, vals, range_ev, pot, palette_.heat);
+  }
   if (mode_ == CompareMode::kEvDiff) {
     const auto b_cls = class_grid(before_, s);
     const auto a_cls = class_grid(after_, s);

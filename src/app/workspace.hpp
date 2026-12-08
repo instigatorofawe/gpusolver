@@ -195,14 +195,20 @@ class Workspace {
   bool can_lock_nodes() const;  // live job with Capabilities::node_locking
   gs::api::LockResult check_locks(const std::string& json);
   gs::api::LockResult apply_locks(const std::string& json, const gs::api::NodeView* before_snapshot = nullptr);
+  // Applies the UI-thread workspace updates for a lock operation executed off-thread via JobModel::job_handle().
+  void on_locks_applied(const gs::api::LockResult& r, const std::string& applied_locks_json,
+                        const gs::api::NodeView* before_snapshot = nullptr, bool notify_job = true);
   gs::api::Status clear_locks();
+  void on_locks_cleared(const gs::api::Status& st, bool notify_job = true);
   // Turns isomorphism off in document options, remembers `pending_locks_json`, and triggers a rebuild.
   Outcome rebuild_without_isomorphism(const std::string& pending_locks_json);
 
   struct ReapplyOffer {
     int total_locks = 0;
     int valid_locks = 0;
+    bool use_apply_to_class = false;
     std::vector<std::string> vanished_paths;
+    std::vector<std::string> conflict_paths;
     std::vector<int32_t> bad_indices;
     std::string message;
   };
@@ -276,7 +282,8 @@ class Workspace {
   std::optional<gs::api::NodeView> compare_before_;
   std::optional<gs::api::NodeView> compare_after_;
   bool capture_after_next_ = false;
-  void sync_locks_from_source();
+  void sync_locks_from_source(const gs::api::LockResult* hint = nullptr);
+  void resolve_lock_entry_paths(LockDoc& doc, const gs::api::LockResult* hint = nullptr) const;
 };
 
 }  // namespace gs::app

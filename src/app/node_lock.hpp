@@ -3,7 +3,7 @@
 // Toolkit-free model for:
 //  * gs.locks/1 document parsing, formatting, merging, and Browser lock-mark queries (line chip padlock,
 //    subtree lock indicator, node info locked-combo summary, locked grid classes);
-//  * the Pio 2.0-style Node Locking window (NodeLockModel): presentation modes (adjusted / original strategy,
+//  * the slider-based Node Locking window (NodeLockModel): presentation modes (adjusted / original strategy,
 //    equity, EV, EV mistakes), highlight checkboxes (selected / locked / unlocked), selection block (locked /
 //    unlocked / all criterion, mini range grid, filter expression via FilterSet, Range Explorer mask import,
 //    clear, filtered combo count), combo tile click-to-select, per-action slider rows via
@@ -25,6 +25,7 @@
 #include "app/grid_model.hpp"
 #include "app/palette.hpp"
 #include "app/pk_combo.hpp"
+#include "app/pk_grid.hpp"
 #include "app/range_explorer.hpp"
 #include "gpusolver/api/types.hpp"
 
@@ -34,6 +35,7 @@ namespace gs::app {
 
 struct LockEntry {
   std::string path;                // canonical path (or with D* when all_runouts)
+  std::string resolved_path;       // transient (not serialized): solved instance path under suit isomorphism
   bool all_runouts = false;
   bool lock = true;                // false = E10b write strategy once without locking
   std::vector<std::string> actions;
@@ -57,14 +59,17 @@ std::string canonical_template_path(std::string_view canonical_path);
 // True when `canonical_path` contains at least one deal step ("D...").
 bool path_has_deal_step(std::string_view canonical_path);
 
-// Whether lock entry `e` (with e.lock == true) applies to the concrete node at `node_path`.
-bool lock_entry_matches_path(const LockEntry& e, std::string_view node_path);
+// Whether lock entry `e` (with e.lock == true) applies to the concrete node at `node_path` (or its
+// isomorphic `node_resolved_path` when `apply_to_class` is true).
+bool lock_entry_matches_path(const LockEntry& e, std::string_view node_path,
+                             std::string_view node_resolved_path = {}, bool apply_to_class = false);
 
 struct LineBoxLockState {
   bool locked_here = false;      // a persistent lock entry applies directly to this node
   bool subtree_locked = false;   // a persistent lock entry applies to a strict descendant of this node
 };
-LineBoxLockState line_box_lock_state(const LockDoc& doc, std::string_view box_path);
+LineBoxLockState line_box_lock_state(const LockDoc& doc, std::string_view box_path,
+                                     std::string_view box_resolved_path = {});
 
 struct NodeLockSummary {
   std::vector<uint8_t> locked_mask;  // 1326 flags (1 = combo locked at this node)
@@ -81,7 +86,7 @@ NodeLockSummary summarize_node_locks(const LockDoc& doc, const gs::api::NodeView
 // Filters out lock entries whose indices appear in `bad_indices`, returning a cleaned LockDoc.
 LockDoc remove_lock_entries(const LockDoc& doc, const std::vector<int32_t>& bad_indices);
 
-// ---- Node Locking window model (Pio 2.0 style) -------------------------------------------------------------
+// ---- Node Locking window model (slider-based) --------------------------------------------------------------
 
 enum class LockPresentation : uint8_t {
   kAdjusted = 0,    // adjusted strategy (local edit buffer)
@@ -118,6 +123,9 @@ class NodeLockModel {
   NodeLockModel() = default;
 
   // Opens the editor on a decision node. Returns false if `node` is not a decision node or lacks strategy/reach.
+  bool open(const gs::api::NodeView& node, const LockDoc& existing_doc, bool read_only, bool solving,
+            const CustomGroups& custom_groups, const ActionPalette& palette, BandOrder band_order,
+            const NumberFormat& format, const std::vector<int>& preselect_classes = {});
   bool open(const gs::api::NodeView& node, const std::string& existing_locks_json, bool read_only, bool solving,
             const CustomGroups& custom_groups, const ActionPalette& palette, BandOrder band_order,
             const NumberFormat& format, const std::vector<int>& preselect_classes = {});
@@ -188,6 +196,7 @@ class NodeLockModel {
   void lock_selected();
   void unlock_selected();
   void revert_selected();
+  void revert_all();
   void lock_all();
   void unlock_all();
 
@@ -198,18 +207,23 @@ class NodeLockModel {
 
   // ---- Copy / Paste strategy
   std::string copy_strategy_json() const;
-  // Accepts gs.locks/1 JSON or Pio set_strategy whitespace-separated floats (k x 1326). Returns "" on ok.
+  // Accepts gs.locks/1 JSON or whitespace-separated strategy floats (k x 1326). Returns "" on ok.
   std::string paste_strategy(std::string_view text);
 
   // ---- Build gs.locks/1 document for Job::check_locks / apply_locks
+  const std::string& existing_isomorphism() const { return existing_doc_.isomorphism; }
   LockDoc build_locks_doc(std::string_view isomorphism_policy = "reject") const;
   std::string build_locks_json(std::string_view isomorphism_policy = "reject") const;
+  // Builds a gs.locks/1 document containing only this node's entries (used to test whether this node alone
+  // introduces a new suit-isomorphism conflict when prior nodes already accepted apply_to_class).
+  std::string build_current_node_locks_json(std::string_view isomorphism_policy = "reject") const;
   // Synthetic NodeView with `adjusted_` as its strategy (for Compare Nodes preview & grid rendering).
   gs::api::NodeView adjusted_node_view() const;
 
   // ---- Derived render models
   GridModel build_grid() const;
   HeatScale active_heat_scale() const;
+  HeatLegend active_heat_legend(const NumberFormat& format) const;
   bool shows_heat() const;
   std::vector<int> selected_classes() const;
   std::vector<int> locked_classes() const;
@@ -248,7 +262,7 @@ class NodeLockModel {
   bool hl_selected_ = true, hl_locked_ = true, hl_unlocked_ = false;
   bool fill_by_weight_ = true, show_numbers_ = true;
   bool all_runouts_ = false;
-  double mixing_threshold_pct_ = 1.0;  // 1% of pot (Pio default)
+  double mixing_threshold_pct_ = 1.0;  // 1% of pot (default)
 
   std::vector<int> display_order_;     // display index -> engine action index
   std::vector<float> original_;        // k x 1326

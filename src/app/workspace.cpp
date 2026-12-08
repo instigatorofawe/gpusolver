@@ -685,6 +685,7 @@ void Workspace::cancel_pending() {
   after_save_ = Pending::kNone;
   pending_save_ = SaveKind::kNone;
   pending_solution_path_.clear();
+  pending_reapply_locks_json_.clear();
   if (loader_.phase() == SolutionLoader::Phase::kNeedsConfirmation) loader_.cancel();
 }
 
@@ -843,33 +844,76 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
       } else {
         set_status(lr.status, "Re-apply locks");
       }
-    } else if (!saved_locks_json_.empty()) {
-      const gs::api::LockResult chk = job_->check_locks(saved_locks_json_);
-      const auto parsed = parse_locks_json(saved_locks_json_);
-      if (parsed && !parsed->locks.empty()) {
-        ReapplyOffer offer;
-        offer.total_locks = int(parsed->locks.size());
-        for (const auto& e : chk.errors) {
-          if (e.lock >= 0 && size_t(e.lock) < parsed->locks.size()) {
-            offer.bad_indices.push_back(e.lock);
-            offer.vanished_paths.push_back(parsed->locks[size_t(e.lock)].path + ": " + e.status.message);
+    } else {
+      // If the build itself restored locks (e.g. build_from_file on a locked Full save), sync them immediately.
+      sync_locks_from_source();
+      if (!locks_doc_.empty()) {
+        t.locks_changed = true;
+      } else if (!saved_locks_json_.empty()) {
+        const gs::api::LockResult chk = job_->check_locks(saved_locks_json_);
+        const auto parsed = parse_locks_json(saved_locks_json_);
+        if (parsed && !parsed->locks.empty()) {
+          ReapplyOffer offer;
+          offer.total_locks = int(parsed->locks.size());
+          for (const auto& e : chk.errors) {
+            if (e.lock >= 0 && size_t(e.lock) < parsed->locks.size()) {
+              offer.bad_indices.push_back(e.lock);
+              offer.vanished_paths.push_back(parsed->locks[size_t(e.lock)].path + ": " + e.status.message);
+            }
           }
+          std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
+          offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
+                                  offer.bad_indices.end());
+
+          // Inspect suit-isomorphism conflicts on the remaining structurally valid locks.
+          const LockDoc remaining = remove_lock_entries(*parsed, offer.bad_indices);
+          if (!remaining.empty()) {
+            const gs::api::LockResult rem_chk =
+                offer.bad_indices.empty() ? chk : job_->check_locks(format_locks_json(remaining));
+            if (!rem_chk.conflicts.empty() && !rem_chk.status.ok()) {
+              LockDoc cls_doc = remaining;
+              cls_doc.isomorphism = "apply_to_class";
+              const gs::api::LockResult cls_chk = job_->check_locks(format_locks_json(cls_doc));
+              if (cls_chk.status.ok() && cls_chk.errors.empty()) {
+                offer.use_apply_to_class = true;
+                for (const auto& c : rem_chk.conflicts)
+                  offer.conflict_paths.push_back(c.path + " (" + c.reason + ")");
+              } else {
+                std::vector<int32_t> orig_indices;
+                for (size_t i = 0; i < parsed->locks.size(); ++i) {
+                  if (std::find(offer.bad_indices.begin(), offer.bad_indices.end(), int32_t(i)) ==
+                      offer.bad_indices.end())
+                    orig_indices.push_back(int32_t(i));
+                }
+                for (const auto& c : rem_chk.conflicts) {
+                  if (c.lock >= 0 && size_t(c.lock) < orig_indices.size())
+                    offer.bad_indices.push_back(orig_indices[size_t(c.lock)]);
+                  offer.vanished_paths.push_back(c.path + ": suit isomorphism conflict (" + c.reason + ")");
+                }
+                std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
+                offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
+                                        offer.bad_indices.end());
+              }
+            }
+          }
+
+          offer.valid_locks = std::max(0, offer.total_locks - int(offer.bad_indices.size()));
+          offer.message = "The rebuild dropped " + std::to_string(offer.total_locks) + " lock(s).";
+          if (!offer.vanished_paths.empty()) {
+            offer.message += " " + std::to_string(offer.vanished_paths.size()) + " no longer fit:";
+            for (const auto& vp : offer.vanished_paths) offer.message += "\n  • " + vp;
+          }
+          if (!offer.conflict_paths.empty()) {
+            offer.message += "\nSuit-isomorphism conflicts (will apply to whole class):";
+            for (const auto& cp : offer.conflict_paths) offer.message += "\n  • " + cp;
+          }
+          if (offer.valid_locks > 0)
+            offer.message += "\nRe-apply " + std::to_string(offer.valid_locks) + " compatible lock(s)?";
+          else
+            offer.message += "\nNone of the previous locks match the new tree.";
+          reapply_offer_ = std::move(offer);
+          t.reapply_offer = true;
         }
-        std::sort(offer.bad_indices.begin(), offer.bad_indices.end());
-        offer.bad_indices.erase(std::unique(offer.bad_indices.begin(), offer.bad_indices.end()),
-                                offer.bad_indices.end());
-        offer.valid_locks = std::max(0, offer.total_locks - int(offer.bad_indices.size()));
-        offer.message = "The rebuild dropped " + std::to_string(offer.total_locks) + " lock(s).";
-        if (!offer.vanished_paths.empty()) {
-          offer.message += " " + std::to_string(offer.vanished_paths.size()) + " no longer fit:";
-          for (const auto& vp : offer.vanished_paths) offer.message += "\n  • " + vp;
-        }
-        if (offer.valid_locks > 0)
-          offer.message += "\nRe-apply " + std::to_string(offer.valid_locks) + " compatible lock(s)?";
-        else
-          offer.message += "\nNone of the previous locks match the new tree.";
-        reapply_offer_ = std::move(offer);
-        t.reapply_offer = true;
       }
     }
     // Notice when hybrid was requested and the engine fell back to cpu (no GPU / buffer limit / failure).
@@ -1011,7 +1055,31 @@ std::string Workspace::favorite_title() const {
 // U11: Node locking, rebuild re-apply, and Compare Nodes
 // ---------------------------------------------------------------------------------------------------------
 
-void Workspace::sync_locks_from_source() {
+void Workspace::resolve_lock_entry_paths(LockDoc& doc, const gs::api::LockResult* hint) const {
+  if (doc.isomorphism != "apply_to_class" || doc.locks.empty()) return;
+  if (hint) {
+    for (const auto& c : hint->conflicts) {
+      if (c.solved_path.empty()) continue;
+      for (auto& e : doc.locks) {
+        if (e.lock && !e.all_runouts && e.path == c.path && e.resolved_path.empty()) e.resolved_path = c.solved_path;
+      }
+    }
+  }
+  const auto& src = browser_->source();
+  if (!src || (!browse_mode_ && job_->is_solving())) return;
+  for (auto& e : doc.locks) {
+    if (!e.lock || e.all_runouts || !path_has_deal_step(e.path) || !e.resolved_path.empty()) continue;
+    gs::api::NodeQuery q;
+    q.path = e.path;
+    q.fields = 0;
+    q.allow_stale_values = true;
+    q.with_line = false;
+    const gs::api::NodeView nv = src->node(q);
+    if (nv.status.ok() && !nv.resolved_path.empty()) e.resolved_path = nv.resolved_path;
+  }
+}
+
+void Workspace::sync_locks_from_source(const gs::api::LockResult* hint) {
   std::string raw;
   if (!browse_mode_) {
     raw = job_->get_locks();
@@ -1019,6 +1087,7 @@ void Workspace::sync_locks_from_source() {
     raw = src->locks_json();
   }
   locks_doc_ = parse_locks_json(raw).value_or(LockDoc{});
+  resolve_lock_entry_paths(locks_doc_, hint);
   if (!browse_mode_ && !locks_doc_.empty()) saved_locks_json_ = raw;
 }
 
@@ -1039,15 +1108,27 @@ gs::api::LockResult Workspace::check_locks(const std::string& json_doc) {
 }
 
 gs::api::LockResult Workspace::apply_locks(const std::string& json_doc, const gs::api::NodeView* before_snapshot) {
-  if (before_snapshot) {
+  const gs::api::LockResult r = job_->apply_locks(json_doc);
+  const std::string raw = r.applied ? job_->get_locks() : std::string{};
+  on_locks_applied(r, raw, before_snapshot, false);
+  return r;
+}
+
+void Workspace::on_locks_applied(const gs::api::LockResult& r, const std::string& applied_locks_json,
+                                 const gs::api::NodeView* before_snapshot, bool notify_job) {
+  if (before_snapshot && r.applied) {
     compare_before_ = *before_snapshot;
     compare_after_.reset();
     capture_after_next_ = true;
   }
-  const gs::api::LockResult r = job_->apply_locks(json_doc);
+  if (notify_job) job_->note_locks_applied(r);
   if (r.applied) {
-    sync_locks_from_source();
-    if (locks_doc_.empty()) saved_locks_json_.clear();
+    locks_doc_ = parse_locks_json(applied_locks_json).value_or(LockDoc{});
+    resolve_lock_entry_paths(locks_doc_, &r);
+    if (locks_doc_.empty())
+      saved_locks_json_.clear();
+    else if (!browse_mode_)
+      saved_locks_json_ = applied_locks_json;
     reapply_offer_.reset();
     // v02_e10_integration.md §6 item 12: values_iteration does not move on a lock change, so re-query now.
     browser_->refresh(false);
@@ -1064,11 +1145,16 @@ gs::api::LockResult Workspace::apply_locks(const std::string& json_doc, const gs
     capture_after_next_ = false;
     set_status(r.status, "Node Locking");
   }
-  return r;
 }
 
 Status Workspace::clear_locks() {
   const Status st = job_->clear_locks();
+  on_locks_cleared(st, false);
+  return st;
+}
+
+void Workspace::on_locks_cleared(const Status& st, bool notify_job) {
+  if (notify_job) job_->note_locks_cleared(st);
   if (st.ok()) {
     locks_doc_ = {};
     saved_locks_json_.clear();
@@ -1078,7 +1164,6 @@ Status Workspace::clear_locks() {
   } else {
     set_status(st, "Clear Locks");
   }
-  return st;
 }
 
 Outcome Workspace::rebuild_without_isomorphism(const std::string& pending_locks_json) {
@@ -1109,17 +1194,19 @@ gs::api::LockResult Workspace::accept_reapply_locks() {
   }
   const auto parsed = parse_locks_json(saved_locks_json_);
   const auto bad = reapply_offer_->bad_indices;
+  const bool apply_class = reapply_offer_->use_apply_to_class;
   reapply_offer_.reset();
   if (!parsed) {
     saved_locks_json_.clear();
     return r;
   }
-  const LockDoc cleaned = remove_lock_entries(*parsed, bad);
+  LockDoc cleaned = remove_lock_entries(*parsed, bad);
   if (cleaned.empty()) {
     saved_locks_json_.clear();
     status_ = "No compatible locks remained to re-apply";
     return r;
   }
+  if (apply_class) cleaned.isomorphism = "apply_to_class";
   return apply_locks(format_locks_json(cleaned));
 }
 

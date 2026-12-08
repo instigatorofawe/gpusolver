@@ -2,8 +2,40 @@
 
 #include <array>
 #include <cmath>
+#include <nlohmann/json.hpp>
 
 namespace gs::app {
+
+namespace {
+
+std::vector<std::string> extract_seat_labels(const std::string& spot_json) {
+  std::vector<std::string> out;
+  if (spot_json.empty()) return out;
+  const auto j = nlohmann::json::parse(spot_json, nullptr, false);
+  if (!j.is_object()) return out;
+  const auto it = j.find("seats");
+  if (it == j.end() || !it->is_array()) return out;
+  for (size_t i = 0; i < it->size(); ++i) {
+    const auto& s = (*it)[i];
+    std::string lbl;
+    if (s.is_object()) {
+      lbl = s.value("role", std::string());
+      if (lbl.empty()) lbl = s.value("id", std::string());
+    }
+    if (lbl.empty()) lbl = "Seat " + std::to_string(i);
+    out.push_back(std::move(lbl));
+  }
+  return out;
+}
+
+std::string seat_label_at(const std::vector<std::string>& override_labels,
+                          const std::vector<std::string>& stored_labels, size_t idx) {
+  if (idx < override_labels.size() && !override_labels[idx].empty()) return override_labels[idx];
+  if (idx < stored_labels.size() && !stored_labels[idx].empty()) return stored_labels[idx];
+  return "Seat " + std::to_string(idx);
+}
+
+}  // namespace
 
 using gs::api::Code;
 using gs::api::JobState;
@@ -80,6 +112,7 @@ Status JobModel::build(const std::string& spot_json, const gs::api::EngineOption
   }
   Status st = job_->build(spot_json, options);
   if (st.ok()) {
+    seat_labels_ = extract_seat_labels(spot_json);
     perf_ = options.perf;
     saved_ = false;
     ++solve_generation_;
@@ -193,7 +226,7 @@ std::optional<uint32_t> JobModel::metric_iteration(std::string_view id) const {
   return std::nullopt;
 }
 
-std::string JobModel::status_line() const {
+std::string JobModel::status_line(const std::vector<std::string>& seat_labels) const {
   const auto& p = progress_;
   switch (p.state) {
     case JobState::kEmpty:
@@ -215,9 +248,9 @@ std::string JobModel::status_line() const {
   const auto g1 = metric("gain_pct_seat1");
   if (g0 || g1) {
     s += " (";
-    if (g0) s += "OOP " + NumberFormat::fixed(*g0, 2) + "%";
+    if (g0) s += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "%";
     if (g0 && g1) s += " / ";
-    if (g1) s += "IP " + NumberFormat::fixed(*g1, 2) + "%";
+    if (g1) s += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "%";
     s += ")";
   }
   s += " | " + NumberFormat::seconds(p.elapsed_s);
@@ -288,7 +321,7 @@ bool JobModel::solver_below_ui() const {
   return gs::api::schedules_below(solver_thread_class(), gs::api::kUiThreadClass);
 }
 
-JobModel::Stats JobModel::stats() const {
+JobModel::Stats JobModel::stats(const std::vector<std::string>& seat_labels) const {
   const auto& p = progress_;
   Stats st;
   if (p.state == JobState::kEmpty) return st;
@@ -309,11 +342,17 @@ JobModel::Stats JobModel::stats() const {
   const auto g0 = metric("gain_pct_seat0");
   const auto g1 = metric("gain_pct_seat1");
   if (g0 || g1) {
-    if (g0) st.gains += "OOP " + NumberFormat::fixed(*g0, 2) + "% pot";
+    if (g0) st.gains += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "% pot";
     if (g0 && g1) st.gains += "  ·  ";
-    if (g1) st.gains += "IP " + NumberFormat::fixed(*g1, 2) + "% pot";
+    if (g1) st.gains += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "% pot";
   }
   return st;
+}
+
+JobRef JobModel::job_handle() const {
+  if (!job_) return nullptr;
+  gs_api_job_retain(job_);
+  return JobRef(job_, [](gs::api::Job* j) { gs_api_job_release(j); });
 }
 
 gs::api::LockResult JobModel::check_locks(const std::string& locks_json) {
@@ -336,6 +375,11 @@ gs::api::LockResult JobModel::apply_locks(const std::string& locks_json) {
     return r;
   }
   r = job_->apply_locks(locks_json);
+  note_locks_applied(r);
+  return r;
+}
+
+void JobModel::note_locks_applied(const gs::api::LockResult& r) {
   if (r.applied) {
     saved_ = false;
     ++solve_generation_;
@@ -343,13 +387,17 @@ gs::api::LockResult JobModel::apply_locks(const std::string& locks_json) {
   } else if (!r.status.ok()) {
     last_error_ = r.status;
   }
-  return r;
 }
 
 Status JobModel::clear_locks() {
   if (!job_) return {Code::kInvalidArgument, "build the tree first", ""};
   if (saving()) return {Code::kBusy, "a solution save is running", ""};
   Status st = job_->clear_locks();
+  note_locks_cleared(st);
+  return st;
+}
+
+void JobModel::note_locks_cleared(const Status& st) {
   if (st.ok()) {
     saved_ = false;
     ++solve_generation_;
@@ -357,7 +405,6 @@ Status JobModel::clear_locks() {
   } else {
     last_error_ = st;
   }
-  return st;
 }
 
 std::string JobModel::get_locks() {
