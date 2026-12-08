@@ -559,6 +559,7 @@ void TreeTabController::open_save(int seat) {
 }
 
 void set_tree_probes_enabled(bool on) { g_tree_probes = on; }
+bool tree_probes_enabled() { return g_tree_probes; }
 
 TreeProbeRect tree_probe_rect(const TreeState& g, int slot, bool field) {
   const auto m = field ? g.get_field_probes() : g.get_control_probes();

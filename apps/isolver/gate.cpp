@@ -25,6 +25,7 @@
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
 #include "gate_u7.hpp"  // U7
+#include "gate_mc7.hpp"  // MC7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -2069,6 +2070,7 @@ void Gate::build_steps() {
     return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
   };
   add_u7_steps(h);  // U7: the graph and the Range Explorer (gate_u7.cpp)
+  add_mc7_steps(h);  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp)
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)

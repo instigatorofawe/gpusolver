@@ -1,0 +1,138 @@
+// MC7: the preflop browser's spot selector (docs/design/mc7.md §3), a strip over the Browser's top row of a
+// preflop solution: one chip per seat in preflop action order (position, chips behind, its last action; the
+// seat to act is outlined in the accent, folded seats are dimmed), a click shows that seat in the grid (the
+// actor's strategy, another seat's range), then the pot and the node's state, and Spots ▾: the solution's
+// common decisions grouped (unopened, facing a limp, an open, a 3-bet, ...). Probe slots 390 (Spots ▾),
+// 400 + chip, 440 + spots row (TreeState.control-probes; apps/isolver/preflop_tab.hpp pf_slot).
+import { ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Space, Radius, Stroke, Size, Opacity, Body, Caption, Emphasis, Tone
+} from "../tokens/tokens.slint";
+import { TreeProbeSlot, LinkButton } from "../tree/tree_widgets.slint";
+import { PreflopState, PreflopSeatChip } from "preflop_state.slint";
+
+component SeatChipView inherits Rectangle {
+    in property <PreflopSeatChip> chip;
+    in property <int> index;
+    min-width: Size.control-h * 2 + Space.md;
+    min-height: Size.control-h + Space.md;
+    border-radius: Radius.control;
+    border-width: chip.state == 1 || chip.selected ? Stroke.thick : Stroke.hairline;
+    border-color: chip.selected ? Accent.selection : chip.state == 1 ? Accent.base : Border.control;
+    background: area.has-hover ? Surface.control : Surface.raised;
+    opacity: chip.state == 3 ? Opacity.dimmed : 1.0;
+    accessible-role: AccessibleRole.button;
+    accessible-label: chip.tip;
+    accessible-action-default => { PreflopState.seat-clicked(root.index); }
+    VerticalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        HorizontalLayout {
+            spacing: Space.xs;
+            Emphasis { text: chip.position; horizontal-stretch: 1; }
+            Caption { text: chip.stack; tone: Tone.muted; horizontal-alignment: right; }
+        }
+        Caption {
+            text: chip.state == 1 ? "to act" : chip.state == 4 && chip.action == "" ? "all-in" : chip.action == "" ? "–" : chip.action;
+            tone: chip.state == 1 ? Tone.link : Tone.primary;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { PreflopState.seat-clicked(root.index); }
+    }
+    Tooltip { text: @markdown("\{chip.tip}"); }
+    TreeProbeSlot { slot: 400 + root.index; }
+}
+
+export component SpotSelector inherits Rectangle {
+    background: Surface.base;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Preflop spot: " + PreflopState.summary;
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        padding-top: Space.xs;
+        padding-bottom: Space.xs;
+        spacing: Space.sm;
+        VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: "Spots ▾";
+                tip: "The solution's common preflop decisions: unopened, facing a limp, an open, a 3-bet, ...";
+                slot: 390;
+                clicked => { PreflopState.spots-toggled(); }
+            }
+        }
+        for c[i] in PreflopState.chips: SeatChipView { chip: c; index: i; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            padding-left: Space.sm;
+            Body { text: PreflopState.pot-text; }
+            Caption { text: PreflopState.state-text; tone: Tone.muted; overflow: elide; }
+        }
+        if PreflopState.badge-text != "": VerticalLayout {
+            alignment: center;
+            Caption {
+                text: PreflopState.badge-text;
+                tone: Tone.muted;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+    }
+}
+
+// The Spots ▾ list, placed by the Browser tab under the strip (modal within the tab: a click outside closes).
+export component SpotList inherits Rectangle {
+    TouchArea { clicked => { PreflopState.spots-toggled(); } }
+    Rectangle {
+        x: Space.md;
+        y: 0;
+        width: Size.control-h * 12;
+        height: Math.min(parent.height - Space.md, Size.row-h * 22);
+        background: Surface.raised;
+        border-width: Stroke.hairline;
+        border-color: Border.field;
+        border-radius: Radius.control;
+        drop-shadow-blur: Space.md;
+        drop-shadow-color: Surface.shadow;
+        TouchArea {}
+        VerticalLayout {
+            padding: Space.xs;
+            spacing: Space.xxs;
+            if PreflopState.spots-status != "": Caption { text: PreflopState.spots-status; tone: Tone.muted; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for s[i] in PreflopState.spots: Rectangle {
+                        min-height: Size.row-h;
+                        border-radius: Radius.control;
+                        background: s.header ? transparent : s.current ? Accent.base : row-area.has-hover ? Surface.control : transparent;
+                        accessible-role: AccessibleRole.list-item;
+                        accessible-label: s.title;
+                        accessible-action-default => { if (!s.header) { PreflopState.spot-chosen(i); } }
+                        HorizontalLayout {
+                            padding-left: s.header ? Space.xs : Space.md;
+                            if s.header: Caption { text: s.title; tone: Tone.muted; vertical-alignment: bottom; }
+                            if !s.header: Body { text: s.title; tone: s.current ? Tone.on-accent : Tone.primary; vertical-alignment: center; }
+                        }
+                        row-area := TouchArea {
+                            enabled: !s.header;
+                            mouse-cursor: pointer;
+                            clicked => { PreflopState.spot-chosen(i); }
+                        }
+                        if i < 60: TreeProbeSlot { slot: 440 + i; }
+                    }
+                }
+            }
+        }
+    }
+}
