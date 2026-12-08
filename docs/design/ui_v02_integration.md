@@ -140,3 +140,118 @@ Collected from `ui_browser_followup.md`, `ui_u5.md`, `ui_u6.md`, `ui_u7.md`, `ui
   - Drag-to-paint across combo tiles, interactive drag-to-reorder custom hand orders, multi-weight preset templates, and a subtle visual reminder badge when painting with a partial suit filter (`ui_u6.md`).
 - **Library & Full Saves (U5)**:
   - Keyboard navigation (`Up/Down/Enter/Delete`) in `LibraryWindow` and `FavoritesWindow`, inline search-syntax help popover / quick-filter chips, exposing `scan_errors` directly from `gs::api::Store`, subtle unpark reload indicator on large files, and manual desktop LaunchServices `open isolver://open?...` check on an installed `.app` bundle (`ui_u5.md`).
+
+---
+
+## 8. Claude review and fix round
+
+Four reviews were run on `77cafb0`:
+- A: UIHIDE + U5 + U8;
+- B: U11 + U6;
+- C: U9 + U10 + U15;
+- D: integration and runs on macOS and Linux arm64.
+
+Every finding was checked against the code before it was changed. All blockers (none were found) and majors are fixed, along with every cheap minor and nit. The rest are deferred to a package backlog or listed as a question for the user (§8.3). The fixes are focused commits from `5ca6d56` to `0368c50`, plus two docs commits. The package docs each gained a review-round section.
+
+### 8.1 Findings and what was done
+
+| Finding | Disposition |
+|---|---|
+| A-M1 / D-M3: Double Grid hid the actor on 3+ seat spots | Fixed (`853a42c`): the pair is the actor and one opponent; unit test |
+| A-M2: parking a Running/Stopped job lost it | Fixed (`3766d0f`): only Finished solves are parked |
+| A-M3: Continue Solving skipped the memory preflight | Fixed (`10cfcbd`): Build's preflight (warn with Open Anyway, refuse above 95%); unit test |
+| A-M4: Library worker joined after the members its tasks use | Fixed (`1534c91`): the worker is the last member |
+| A-m1: Spots Without Solution matched on `spot_key` | Fixed (`ef074d4`): exact spot comparison; unit test |
+| A-m2 / A-m5 / A-n1: link resolution on the UI thread, any `file=` path, duplicate function | Fixed (`3605ec8`): off-thread lookup; relative in-Library hints only (absolute only from Favorites); duplicate removed; unit tests and a gate step |
+| A-m3: a parked save was silently Standard | Fixed (`3766d0f`): the status says so |
+| A-m4: splitter drags in one window reverted another's | Fixed (`d0332c2`) |
+| A-m6: links did not open on Linux | Fixed (`358b056`): desktop entry `x-scheme-handler/isolver`, `%U`, README `xdg-mime` line; `file://` arguments accepted |
+| A-m7: folder counts, silent truncation, tag field overwritten | Fixed (`ef074d4`) |
+| A-n2: app commands routed before the availability check | Fixed (`06d0399`) |
+| A-n3: a full Library walk on every save/open/autosave | Deferred: `ui_u5.md` backlog (debounce) |
+| A-n4: one shared data selection instead of per-grid modes | Recorded as a gui.md §2.14 deviation; question 1 |
+| A-n5 / D-m4: Save sheet offered modes the engine cannot write | Fixed (`e78c80e`): `Capabilities::save_modes`; autosave falls back to Standard |
+| B-M1: Rebuild Without Isomorphism discarded the solve unasked | Fixed (`5ceb260`): Build's prompts; the edit is undone if the build does not start; unit tests |
+| B-M2 / B-M4: a "This card" save dropped all-runouts locks; dealt-card combos | Fixed (`6ddef4d`): all-runouts entries kept; blocked combos take the suit twin's strategy; Save refuses an unlock an all-runouts lock still holds; unit test |
+| B-M3: closing the window during an apply left the Workspace out of sync | Fixed (`d80d85e`) |
+| B-m1: opened during a solve, Save locked an outdated strategy | Fixed (`de292bd`): the window takes the current strategy on stop if unedited; otherwise a banner |
+| B-m2 / B-m5 / D-m5: parked-reload locks; wrong read-only banner; Node Locking on preflop | Fixed (`de292bd`) |
+| B-m3: Compare EV Diff all zeros | Fixed (`de292bd`): the actor's EVs are recomputed from the action EVs; unit test |
+| B-m4: range locks ignored by typing, paste, Load Range, Swap | Fixed (`4afa06b`); unit test |
+| B-m6: Compare Nodes kept a Before snapshot from an old tree | Fixed (`de292bd`) |
+| B-m7: Paste Strategy ignored action tokens | Fixed (`de292bd`) |
+| B-n1 / B-n2 / B-n3: slider text parse; Clear All confirm; Save without changes | Fixed (`de292bd`, `3ce1033`); unit test for `has_edits` |
+| B-n4: mixing threshold not remembered | Deferred: `ui_u11.md` backlog |
+| C-M1: runout reports stale after a lock change | Fixed (`344d765`): lock generation in the cache key |
+| C-M2 / D-M1: in-run value refresh lost after the job was replaced | Fixed (`5ca6d56`); unit test |
+| C-m3 / C-m7: tree edits discarded unasked; busy guard missed document changes | Fixed (`23a9dfb`) |
+| C-m4: Box #2 and the strip frozen during a solve with no marker | Fixed (`af4002f`): " · @ it N" |
+| C-m5: View ▸ Frequencies not remembered | Fixed (`7cd68a5`) |
+| C-m6: size-bucket edges specified as editable, not built | Built (`a97aa6e`): Settings ▸ Data presentation ▸ Size buckets; gate check |
+| C-n8: stale gui.md lines | Fixed (docs commit) |
+| C-n9: runout views rebuilt on every live snapshot | Deferred: `ui_u10.md` backlog |
+| D-M2: Linux gate parked gate windows and overran its time limit | Fixed (`bf92347`): the gate and e2e run with registry budget 0 outside the parking steps; the gate's default limit is 900 s; CI wraps it in `timeout 960`. See §8.2 for the Linux result |
+| D-m6: Linux `u7-row-hover` | Fixed in the gate (`e88b8a6`, replacing `d2ff1b3`): it scrolls the explorer list to a draw row and back |
+| D-m7: one unexplained `gpusolver_app_tests` failure in Linux full ctest | Reproduced and fixed (`0368c50`): two U15 tests had waits too short for a loaded VM; see §8.2 |
+| D-m8: template chooser and ⌃ vertical browsing tagged v0.3 without a decision | Question 2 |
+| D nits: dead `cycle_grid`, slot comment, test initializer | Fixed (`fd57fc2`) |
+| D nits: this doc (commit hash, ctest count, Linux row, constant name) | Fixed (docs commit) |
+| D nits: Library raw ISO date; Favorites "keyed by SolutionID"; range-editor padlock over AKs | Fixed (`501a3fe`) |
+| D nit: node-lock selection highlight differs between themes | Not changed: it is the shared `GridColors.multi-select` token as `ux_tokens.md` specifies (yellow fill in light, teal outline in dark). Question 3 |
+| D nit: merge commits keep "# Conflicts:" comment blocks | Not changed: they are not trailers, and removing them would rewrite the merge history |
+
+Known limitation (documented in `ui_u5.md`): a Finished solve that was saved Full and later parked reloads browse-only, so it cannot Continue; Build solves again.
+
+### 8.2 Verification
+
+Run on the branch tip of the fix round. macOS: `build/v02int`, `-j4`, `CARGO_BUILD_JOBS=4`. Linux arm64: Docker image `gpusolver-gui:24.04` (7 GB VM), clean Release build with clang, GUI runs under `xvfb-run`.
+
+| Check | macOS | Linux arm64 (Docker) |
+|---|---|---|
+| Build | OK (incremental); no new warnings | OK in 545 s; no new warnings (the `small_panels` warning is gone) |
+| Full ctest `-j4` | **99/99** (17 skipped) | **93/93** |
+| `gpusolver_app_tests` | 250/250 | 250/250 three times in a row standalone, and inside full ctest |
+| `isolver_shell_tests` | 11/11 | in ctest |
+| Token lint `--strict` | OK (60 files, layout_px 115) | OK |
+| `--smoke` | PASS | PASS |
+| Stub gate | **237 PASS / 0 FAIL** (232 s, `--auto-quit 900`) | **235 PASS / 0 FAIL** (221 s, default time limit as in CI). The step sets differ only by platform: macOS-only native menu, Apple-event and menu-order steps; Linux-only context-menu, log-pane and perf-popup steps |
+| e2e stub | 26 / 0 | 26 / 0 |
+| e2e real engine | 27 / 0 (Metal hybrid) | 27 / 0 |
+
+D-M2 is confirmed fixed: with the registry budget at 0, no gate window is parked, the Linux gate finishes inside the default limit, and `vertical-browsing`, `save-sheet`, `u5-*`, `u10-*`, `u11-*` and `u15-*` all pass.
+
+The two later Linux-only failures were also fixed:
+- **D-m6 (`u7-row-hover`):** the first rerun showed that under the filter only the picked row and the draw rows keep hands, and with Linux fonts the draw rows sit below the field. The gate now scrolls the list to a draw row (`e88b8a6`).
+- **D-m7, the flaky app test, reproduced once** under full ctest `-j4` in the VM:
+  - `app_u15_node_cache_and_prefetch`: the 0.5 s prefetch wait ran out.
+  - `app_u15_lock_requery_and_manual_refresh_no_double_query`: the 2 s solve wait ran out, so the job was still solving and the lock apply was refused.
+
+  The waits now end on their condition, with longer limits (`0368c50`). The next full ctest passed.
+
+Screenshots and logs are in the session scratchpad under `v02rev/fix/` (`mac/gate2/`, `mac/e2es/`, `mac/e2er/`, `linux/results2/`) and are never committed.
+
+### 8.3 Questions for the user
+
+Collected from the eight package docs (`ui_hide_unbuilt.md`, `ui_u5.md`, `ui_u6.md`, `ui_u8.md`, `ui_u9.md`, `ui_u10.md`, `ui_u11.md`, `ui_u15.md`), §6, and this round. Duplicates are merged. None blocks the merge.
+
+1. **Double Grid** shows one shared data selection for both grids. On 3+ seat spots the pair is the actor and one opponent. The layout plan listed per-grid view modes. *Recommendation:* keep the shared selection for v0.2 and leave per-grid modes in the U8 backlog.
+2. **⇧⌘N template chooser and the ⌃ vertical-browsing option** are hidden and tagged v0.3, but gui.md lists them as not built in S2. *Recommendation:* build the ⌃ option as a small v0.2 follow-up (the setting exists; it only adds key aliases) and move the template chooser to v0.3.
+3. **Node Locking selection highlight:** the shared multi-select token is a yellow fill in light and a teal outline in dark. In light, the fill tints the strategy colours being edited (Bet reads orange, not salmon). *Recommendation:* use the outline in both themes inside Node Locking, and keep the Browser as it is.
+4. **Parking and Full saves:** parked solves are cached Standard, so a reloaded parked solve cannot Continue. *Recommendation:* park as Full when the engine supports it and disk allows, as a follow-up.
+5. **Compare Nodes scope:** it compares before/after locking and Node Locking's Original vs Adjusted. *Recommendation:* keep this for v0.2; comparing two arbitrary nodes or two saved solutions goes to v0.3.
+6. **Combos tab Eq / EQR in Strategy view** stay blank until an equity view is visited. *Recommendation:* request equity once per node when the Combos tab is opened.
+7. **U15 placements:** the `Swap` label in Compare EV, the `Sizes` strip above the action boxes, and the Opacity cell fill. *Recommendation:* keep them and judge in the hands-on pass.
+8. **Linux links** start a new process each time. *Recommendation:* accept for v0.2; forwarding to a running instance goes in the backlog.
+9. **Preflop hand orders** scan `Library/PreflopOrders/` recursively. *Recommendation:* keep recursive, as `Library/Ranges/` does.
+10. **About window credit line** is still waiting for the user's wording. *Recommendation:* a plain credit with no product names.
+
+Not questions, kept for the record: PLO will need larger hand-space tiles and four-card filter grammar; 115 raw `layout_px` literals remain under the ratchet.
+
+### 8.4 Merge readiness
+
+Ready to merge into `main`:
+- no open blockers or majors;
+- macOS and Linux arm64 are green on every check above;
+- the remaining items are backlog or the user questions in §8.3.
+
+The merge itself is the user's call; this round did not push or merge.

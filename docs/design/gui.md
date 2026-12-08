@@ -1131,7 +1131,7 @@ bet has the same colour at every node, in every solution and in both suite apps 
 - Raises use the same ramp keyed by raise-to as a fraction of the pot after calling. Users can override any
   bucket or exact size (Pio 3.8 [Pio S10]).
 - **Size buckets for grouping and suite reports** (separate from colour shades): small < 40%, medium 40–80%,
-  large 80–125%, overbet > 125%, all-in; editable (Settings ▸ Data presentation ▸ Size buckets). GTO Wizard names buckets but not edges [R-ui §4.4].
+  large 80–125%, overbet > 125%, all-in; editable (Settings ▸ Data presentation ▸ Size buckets). One reference names buckets but not edges [R-ui §4.4].
 - **Value heat maps**: sequential (dark blue → teal → yellow) for Range; diverging (purple ← grey → green)
   for EV (centred 0), Equity (50%), EQR (1.0) and Compare EV (0). Scale per node by default, fixed by option.
 - **States**: not in range = empty; board-blocked = diagonal hatch; hover = 2 pt white outline; pinned = 2 pt
@@ -1225,7 +1225,7 @@ docs/design/gui_presentation.md §7. Summary:
 | # | Item | Blocks | W0 result |
 |---|---|---|---|
 | 1 | Strategy cell: band order and orientation | U2, U4b, C6 | **Settled**: vertical full-height stripes, aggressive first (largest bet → check/call → fold); per-action numbers printed in the cell |
-| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 | **Settled**: Pio's default is a full cell (no weight encoding; not-in-range dark grey); options "square size ∝ weight", "bars width ∝ weight". Opacity is not the reference's default; we ship it as an extra Cell Fill option (§2.12, U15) |
+| 2 | In-range weight: fill height vs opacity; partial weights | U2 (v0.1 default), U15, C6 | **Settled**: the reference's default is a full cell (no weight encoding; not-in-range dark grey); options "square size ∝ weight", "bars width ∝ weight". Opacity is not the reference's default; we ship it as an extra Cell Fill option (§2.12, U15) |
 | 3 | Browser view-button set, order, default view after Stop | U4b | **Set settled** (Range, Equity, EV per player; Strategy + EV; Strategy); default after Stop open (ours: Strategy) |
 | 4 | Default action colours and the size-to-shade mapping | C6 (relative semantics) | **Settled**: green check/call, blue fold, salmon → dark red bets, shading relative within the node; EV heat red → yellow → green |
 | 5 | Tree view box contents (pot, stack, frequencies?) and re-branch behaviour | U4a | **Boxes settled** (action columns, taken action highlighted, size + % pot labels; node info with committed / pot / stacks; no frequencies in boxes); re-branch open |
