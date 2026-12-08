@@ -1427,24 +1427,21 @@ class PreflopBackend final : public session::SolveBackend {
     api::Action x;
     x.seat = actor == 0 ? root.oop : root.ip;
     x.total_commit = root.c_pre + c.commit[actor];
-    x.token = to_string(c.action);
+    x.token = to_string(c.action);  // pio_token stays empty: no Pio ids in a preflop-rooted tree (mccfr.md §7)
     switch (c.action.kind) {
       case gs::ActionKind::kFold:
         x.kind = ActionKind::kFold;
         x.street_to = sc_actor;
-        x.pio_token = "f";
         x.label = "Fold";
         break;
       case gs::ActionKind::kCheck:
         x.kind = ActionKind::kCheck;
         x.street_to = sc_actor;
-        x.pio_token = "c";
         x.label = "Check";
         break;
       case gs::ActionKind::kCall:
         x.kind = ActionKind::kCall;
         x.street_to = sc_opp;
-        x.pio_token = "c";
         x.label = "Call";
         break;
       default: {
@@ -1452,7 +1449,6 @@ class PreflopBackend final : public session::SolveBackend {
                  : c.action.kind == gs::ActionKind::kRaise ? ActionKind::kRaise
                                                            : ActionKind::kAllIn;
         x.street_to = c.action.amount;
-        x.pio_token = "b" + std::to_string(c.commit[actor]);
         if (to_call > 0) x.pot_fraction = double(x.street_to) / double(pot + to_call);
         else x.pot_fraction = pot > 0 ? double(x.street_to - sc_actor) / double(pot) : 0;
         x.label = (x.kind == ActionKind::kBet     ? "Bet "
