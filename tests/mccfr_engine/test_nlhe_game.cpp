@@ -132,6 +132,56 @@ TEST(nlhe_game_weighted_ranges) {
   CHECK(kk > 1600 && kk < 1830);
 }
 
+// One hand per seat from one deck: gs::ranges_dealable decides it exactly (with the budget) and the game
+// refuses ranges that cannot be dealt, or almost never, instead of spinning in the rejection sampler.
+TEST(nlhe_game_undealable_ranges) {
+  using gs::Dealable;
+  using W = std::array<float, gs::kNumCombos>;
+  auto ranges = [](std::initializer_list<const char*> r) {
+    std::vector<W> v;
+    for (const char* x : r) v.push_back(gs::Range::parse(x).weights());
+    return v;
+  };
+  CHECK(gs::ranges_dealable(std::vector<W>(10, gs::Range::full().weights())) == Dealable::kYes);
+  CHECK(gs::ranges_dealable(ranges({"AA", "AA", "AA"})) == Dealable::kNo);
+  CHECK(gs::ranges_dealable(ranges({"AA", "AA", "KK"})) == Dealable::kYes);
+  CHECK(gs::ranges_dealable(ranges({"AsAh", "AsKs"})) == Dealable::kNo);
+  // Ten seats with the same five pairs: exactly two hands per rank fit (yes); with four pairs, eight (no).
+  // The equal-range ordering decides both far inside the budget.
+  CHECK(gs::ranges_dealable(std::vector<W>(10, gs::Range::parse("AA,KK,QQ,JJ,TT").weights())) ==
+        Dealable::kYes);
+  CHECK(gs::ranges_dealable(std::vector<W>(10, gs::Range::parse("AA,KK,QQ,JJ").weights())) == Dealable::kNo);
+  CHECK(gs::ranges_dealable(std::vector<W>(10, gs::Range::parse("AA,KK,QQ,JJ").weights()), 100) ==
+        Dealable::kUnknown);
+
+  const rules::PreflopTree tree = compile_json(mixed_spot(3, 0));
+  GameSettings gs;
+  gs.weights = ranges({"AA", "AA", "AA"});
+  bool threw = false;
+  try {
+    PreflopGame g(tree, gs);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  // A deal exists (KsKh for the third seat), but at weight 1e-7 against six AA combos about 3e-8 of the
+  // tries succeed: refused as too rare to sample.
+  gs.weights = ranges({"AA", "AA", "AA,KsKh:0.0000001"});
+  threw = false;
+  try {
+    PreflopGame g(tree, gs);
+  } catch (const std::invalid_argument& e) {
+    threw = std::string(e.what()).find("almost never") != std::string::npos;
+  }
+  CHECK(threw);
+  gs.weights = ranges({"AA", "AA", "AA,KsKh"});  // 1 in 42 tries: fine
+  PreflopGame ok(tree, gs);
+  RngStream rng(5, 0, 0, RngPurpose::kTraversal);
+  Deal d{};
+  ok.deal(rng, d);
+  CHECK(gs::hand_class_name(d.cls[2]) == "KK");
+}
+
 // Heads-up push/fold 10 bb, deterministic ES: NashConv (exact class evaluator) falls with training, the values
 // approach the exact reference, and the tables are the same bits at 1 and 3 threads and across a checkpoint.
 TEST(nlhe_engine_hu_pushfold_converges_and_is_deterministic) {

@@ -3,18 +3,19 @@
 // nlhe_preflop saves (Full, Standard, PreflopOnly) that open again with the same strategies, a Full save
 // that continues bit for bit like an uninterrupted run (N + checkpoint + N = 2N), autosave, and
 // pushfold_exact equal to MC5's solve().
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <thread>
 
-#include <nlohmann/json.hpp>
-
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
+#include "gpusolver/api/types.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "test_framework.hpp"
@@ -131,6 +132,21 @@ TEST(mc6_check_spot_preflop_key) {
   json range = json::parse(a);
   range["seats"][1]["range"] = "AA,ZZ";
   CHECK(check_spot(range.dump()).status.location == "/seats/1/range");
+  // Equivalent `when` spellings key alike: positions in any order and repeated, facing as one value or a
+  // list.
+  json w1 = json::parse(gs::pushfold::pushfold_spot_json(
+      gs::pushfold::pushfold_spot(6, std::array<double, 6>{10, 10, 10, 10, 10, 10}, 0.0)));
+  w1["tree"]["preflop"] =
+      json::parse(R"([{"when":{"position":["UTG","HJ","CO","BTN"],"facing":["unopened"]},)"
+                  R"("allow":["fold"]},{"allow":["fold","allin"]}])");
+  json w2 = w1;
+  w2["tree"]["preflop"][0]["when"] =
+      json::parse(R"({"facing":"unopened","position":["BTN","CO","HJ","UTG","CO"]})");
+  const SpotCheck k1 = check_spot(w1.dump()), k2 = check_spot(w2.dump());
+  CHECK(k1.status.ok() && k2.status.ok());
+  CHECK(k1.spot_key == k2.spot_key);
+  CHECK(k1.normalized_json == k2.normalized_json);
+  CHECK(check_spot(k1.normalized_json).normalized_json == k1.normalized_json);  // idempotent
   // The shipped examples check.
   for (const char* ex : {"6max_100bb.ispot", "pushfold_6max_10bb.ispot", "hu_100bb_blueprint.ispot"}) {
     const SpotCheck c = check_spot(slurp(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas/examples/v2" / ex));
@@ -148,6 +164,11 @@ TEST(mc6_estimate_preflop) {
   CHECK(!e.warnings.empty());  // flop roots are equity leaves
   const Estimate p = estimate(hu_pushfold(10), {"pushfold_exact", 0, Performance::kBalanced, ""});
   CHECK(p.status.ok() && p.bytes > 0 && p.warnings.empty());
+  // Engine options the build would refuse are refused here too (isolver check reports them).
+  const Estimate bad = estimate(
+      spot, {"nlhe_mccfr", 0, Performance::kBalanced, R"({"discount":{"epoch_iterations":1000000}})"});
+  CHECK(bad.status.code == Code::kInvalidArgument && bad.status.location == "/engine/options");
+  CHECK(bad.status.message.find("multiple of") != std::string::npos);
 }
 
 // nlhe_mccfr on heads-up push/fold: metrics (nashconv_mbb exact with the committed heads-up table), queries,
@@ -317,9 +338,82 @@ TEST(mc6_nlhe_mccfr_6max_profile) {
     const auto ls = o->navigate(q);
     CHECK(ls.status.ok() && ls.node.strategy.size() == r.node.strategy.size());
   }
+  // The full outline of a solution with flop roots: every flop root is a chance node without children (no
+  // postflop in this solution), on the live job and on the saved file; past it, kNotFound.
+  for (Solution* sol : {s.p, o.p}) {
+    if (!sol) continue;
+    const TreeOutline out = sol->outline("-", -1);
+    CHECK(out.status.ok());
+    if (!out.status.ok())
+      std::printf("  outline: %s at %s\n", out.status.message.c_str(), out.status.location.c_str());
+    int64_t decisions = 0, flops = 0;
+    std::string flop_path;
+    for (const OutlineNode& n : out.nodes) {
+      decisions += n.kind == NodeKind::kDecision;
+      if (n.kind == NodeKind::kChance) {
+        ++flops;
+        CHECK_EQ(n.child_count, 0);
+        flop_path = n.path;
+      }
+    }
+    CHECK_EQ(decisions, int64_t(522));
+    CHECK_EQ(flops, int64_t(49));
+    CHECK_EQ(out.total_nodes, int64_t(out.nodes.size()));
+    NodeQuery past;
+    past.path = flop_path + "/D2c3d4h";
+    CHECK(sol->navigate(past).status.code == Code::kNotFound);
+  }
   // The heads-up engine refuses this file with a message naming the engine that opens it.
   JobRef hu(job_create("hu_postflop", st));
   CHECK(hu->build_from_file(f.string(), {}).ok());
   const Progress ph = wait_for(*hu.p, JobState::kFailed);
   CHECK(ph.state == JobState::kFailed);
+}
+
+// Continuing a Full save keeps the game (gsol_format.md §8.5): another terminal model or showdown rule is
+// refused (kUnsupported), the trainer's options too; the same options continue.
+TEST(mc6_nlhe_mccfr_resume_refuses_another_game) {
+  setenv("GPUSOLVER_EQUITY_DIR", kTables.c_str(), 1);
+  const std::string spot = hu_pushfold(10);
+  const fs::path full = scratch("hu_game_full.gsol");
+  Status st;
+  JobRef a(job_create("nlhe_mccfr", st));
+  const Progress p = run(*a.p, spot, "nlhe_mccfr", kDet + R"(,"tables_dir":")" + kTables.string() + "\"}", 2);
+  CHECK(p.state == JobState::kFinished);
+  CHECK(a->save(full.string(), SaveMode::kFull).status.ok());
+  auto attempt = [&](const std::string& opts) {
+    JobRef b(job_create("nlhe_mccfr", st));
+    if (!b->build_from_file(full.string(), {"nlhe_mccfr", 2, Performance::kBalanced, opts}).ok())
+      return Progress{};
+    return wait_for(*b.p, JobState::kReady);
+  };
+  const Progress model = attempt(R"({"terminal_model":"independent_classes"})");
+  CHECK(model.state == JobState::kFailed);
+  CHECK(model.error.code == Code::kUnsupported);
+  CHECK(model.error.message.find("terminal_model") != std::string::npos);
+  const Progress seed = attempt(R"({"seed":4})");
+  CHECK(seed.state == JobState::kFailed);
+  const Progress same = attempt("");
+  CHECK(same.state == JobState::kReady);
+  CHECK_EQ(same.iteration, 2u);
+}
+
+// Ranges that cannot be dealt together (true card removal: one deck for every seat) are refused by
+// check_spot and by the engine's build, never left to spin in the rejection sampler.
+TEST(mc6_undealable_ranges_refused) {
+  json s = json::parse(gs::pushfold::pushfold_spot_json(
+      gs::pushfold::pushfold_spot(3, std::array<double, 3>{10, 10, 10}, 0.0)));
+  for (auto& seat : s["seats"]) seat["range"] = "AA";
+  const SpotCheck c = check_spot(s.dump());
+  CHECK(!c.status.ok() || !c.diagnostics.empty());
+  bool found = false;
+  for (const Diagnostic& d : c.diagnostics) found = found || (d.severity == 2 && d.pointer == "/seats");
+  CHECK(found);
+  Status st;
+  JobRef j(job_create("nlhe_mccfr", st));
+  CHECK(!j->build(s.dump(), {"nlhe_mccfr", 1, Performance::kBalanced, kDet + "}"}).ok() ||
+        wait_for(*j.p, JobState::kReady, 20).state == JobState::kFailed);
+  // Two seats AA and a third that can be dealt: fine.
+  s["seats"][2]["range"] = "KK";
+  CHECK(check_spot(s.dump()).status.ok());
 }
