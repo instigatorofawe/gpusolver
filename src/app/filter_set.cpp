@@ -1,0 +1,737 @@
+#include "app/filter_set.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <functional>
+
+#include "app/hand_math.hpp"
+#include "gpusolver/api/poker.hpp"
+
+namespace gs::app {
+
+namespace {
+
+using gs::api::CategoryDefs;
+
+const CategoryDefs& defs() {
+  static const CategoryDefs d = gs::api::category_defs();
+  return d;
+}
+
+std::string trim(std::string_view s) {
+  size_t a = 0, b = s.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  return std::string(s.substr(a, b - a));
+}
+
+std::string pct_text(double v) {
+  if (std::abs(v - std::round(v)) < 1e-9) return std::to_string(int64_t(std::llround(v)));
+  std::string s = std::to_string(v);
+  while (!s.empty() && s.back() == '0') s.pop_back();
+  if (!s.empty() && s.back() == '.') s.pop_back();
+  return s;
+}
+
+std::optional<double> parse_number(std::string_view s) {
+  if (s.empty()) return std::nullopt;
+  double v = 0;
+  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (r.ec != std::errc() || r.ptr != s.data() + s.size()) return std::nullopt;
+  return v;
+}
+
+// "75-", "50-75", "-25" -> {lo, hi} (open ends are nullopt).
+std::optional<std::pair<std::optional<double>, std::optional<double>>> parse_bounds(std::string_view s) {
+  const size_t dash = s.find('-', 1);
+  const size_t at = s.starts_with("-") ? 0 : dash;
+  if (at == std::string_view::npos) return std::nullopt;
+  const std::string_view a = s.substr(0, at), b = s.substr(at + 1);
+  std::optional<double> lo, hi;
+  if (!a.empty()) {
+    lo = parse_number(a);
+    if (!lo) return std::nullopt;
+  }
+  if (!b.empty()) {
+    hi = parse_number(b);
+    if (!hi) return std::nullopt;
+  }
+  if (!lo && !hi) return std::nullopt;
+  return std::make_pair(lo, hi);
+}
+
+int made_id(std::string_view key) {
+  for (const auto& d : defs().made)
+    if (d.key == key) return d.id;
+  return -1;
+}
+int flag_bit(std::string_view key) {
+  for (const auto& d : defs().draw_flags)
+    if (d.key == key) return d.id;
+  return -1;
+}
+int draw_row_id(std::string_view key) {
+  for (const auto& d : draw_rows())
+    if (d.key == key) return int(d.row);
+  return -1;
+}
+
+}  // namespace
+
+// ---- Draw rows ------------------------------------------------------------------------------------------------
+
+const std::vector<DrawRowDef>& draw_rows() {
+  static const std::vector<DrawRowDef> rows = {
+      {DrawRow::kComboDraw, "combo_draw", "Combo draw"},
+      {DrawRow::kNutFlushDraw, "nut_flush_draw", "Nut flush draw"},
+      {DrawRow::kFlushDraw, "flush_draw", "Flush draw"},
+      {DrawRow::k8Out, "8out_straight_draw", "Open-ended"},
+      {DrawRow::k4Out, "4out_straight_draw", "Gutshot"},
+      {DrawRow::kBdfd2, "bdfd_2card", "Backdoor flush (2 cards)"},
+      {DrawRow::kBdfd1, "bdfd_1card", "Backdoor flush (1 card)"},
+      {DrawRow::kBackdoorStraight, "backdoor_straight", "Backdoor straight"},
+      {DrawRow::kOvercards, "overcards", "Overcards"},
+      {DrawRow::kNoDraw, "no_draw", "No draw"},
+  };
+  return rows;
+}
+
+DrawRow draw_row_of(uint16_t flags, int combo) {
+  using gs::api::DrawClass;
+  switch (DrawClass(gs::api::draw_class_of(flags))) {
+    case DrawClass::kComboDraw:
+      return DrawRow::kComboDraw;
+    case DrawClass::kNutFlushDraw:
+      return DrawRow::kNutFlushDraw;
+    case DrawClass::kFlushDraw:
+      return DrawRow::kFlushDraw;
+    case DrawClass::k8OutStraight:
+      return DrawRow::k8Out;
+    case DrawClass::k4OutStraight:
+      return DrawRow::k4Out;
+    case DrawClass::kBackdoor: {
+      if (!(flags & gs::api::kDrawBackdoorFlush)) return DrawRow::kBackdoorStraight;
+      // A backdoor flush draw needs three more of a suit with the board: both hole cards of it (2 cards)
+      // with one on the board, or one hole card with two on the board (1 card).
+      const ComboCards cc = combo_table()[size_t(combo)];
+      return card_suit(cc.lo) == card_suit(cc.hi) ? DrawRow::kBdfd2 : DrawRow::kBdfd1;
+    }
+    case DrawClass::kOvercards:
+      return DrawRow::kOvercards;
+    case DrawClass::kNoDraw:
+      break;
+  }
+  return DrawRow::kNoDraw;
+}
+
+// ---- State ------------------------------------------------------------------------------------------------------
+
+bool FilterSet::empty() const {
+  if (!picks.empty() || !trim(typed).empty()) return false;
+  for (const uint8_t s : suits)
+    if (s != 0 && s != 0xF) return false;
+  return true;
+}
+
+std::string_view row_group(std::string_view row_id) {
+  const size_t c = row_id.find(':');
+  return c == std::string_view::npos ? std::string_view{} : row_id.substr(0, c);
+}
+
+std::string row_term(std::string_view id) {
+  const std::string_view g = row_group(id);
+  const std::string_view v = g.empty() ? std::string_view{} : id.substr(g.size() + 1);
+  if (v.empty()) return "";
+  if (g == "made") return made_id(v) >= 0 ? std::string(v) : "";
+  if (g == "draw") return draw_row_id(v) >= 0 ? std::string(v) : "";
+  if (g == "custom") return "\"" + std::string(v) + "\"";
+  if (g == "eq" || g == "ev") {
+    const auto b = parse_bounds(v);
+    if (!b) return "";
+    const std::string n(g);
+    if (b->first && b->second) return n + " >= " + pct_text(*b->first) + " && " + n + " < " + pct_text(*b->second);
+    if (b->first) return n + " >= " + pct_text(*b->first);
+    return n + " < " + pct_text(*b->second);
+  }
+  return "";
+}
+
+std::string picks_expression(const std::vector<RowPick>& picks) {
+  static constexpr std::string_view kGroups[] = {"made", "draw", "eq", "ev", "custom"};
+  // The explorer's order inside a group: made strongest first, draw rows as listed, buckets high to low,
+  // custom groups in click order.
+  auto key = [](const RowPick& p) -> double {
+    const std::string_view g = row_group(p.row), v = std::string_view(p.row).substr(g.size() + 1);
+    if (g == "made") return -double(made_id(v));
+    if (g == "draw") {
+      const auto& rows = draw_rows();
+      for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].key == v) return double(i);
+      return 1e9;
+    }
+    if (g == "eq" || g == "ev") {
+      const auto b = parse_bounds(v);
+      return b && b->first ? -*b->first : 1e9;
+    }
+    return 0;
+  };
+  std::string out;
+  for (const std::string_view g : kGroups) {
+    std::vector<RowPick> in;
+    for (const auto& p : picks)
+      if (row_group(p.row) == g && !row_term(p.row).empty()) in.push_back(p);
+    std::stable_sort(in.begin(), in.end(), [&](const RowPick& a, const RowPick& b) { return key(a) < key(b); });
+    std::string pos, neg;
+    int npos = 0;
+    for (const auto& p : in) {
+      const std::string t = row_term(p.row);
+      const bool compound = t.find(' ') != std::string::npos;
+      if (p.negated) {
+        neg += (neg.empty() ? "" : " && ") + std::string("!") + (compound ? "(" + t + ")" : t);
+      } else {
+        pos += (pos.empty() ? "" : " || ") + (t.find("&&") != std::string::npos ? "(" + t + ")" : t);
+        ++npos;
+      }
+    }
+    if (npos == 1 && pos.starts_with("(")) pos = pos.substr(1, pos.size() - 2);  // "(eq >= 50 && eq < 75)"
+    for (const std::string& c : {pos, neg})
+      if (!c.empty()) out += (out.empty() ? "" : " && ") + ("(" + c + ")");
+  }
+  return out;
+}
+
+std::string filter_expression(const FilterSet& f) { return f.picks.empty() ? trim(f.typed) : picks_expression(f.picks); }
+
+FilterSet toggled_pick(const FilterSet& f, std::string_view row_id, bool negated) {
+  FilterSet out = f;
+  out.typed.clear();
+  const auto it = std::find_if(out.picks.begin(), out.picks.end(), [&](const RowPick& p) { return p.row == row_id; });
+  if (it == out.picks.end()) {
+    out.picks.push_back({std::string(row_id), negated});
+  } else if (it->negated == negated) {
+    out.picks.erase(it);
+  } else {
+    it->negated = negated;
+  }
+  return out;
+}
+
+FilterSet toggled_suit(const FilterSet& f, int row, int suit, bool additive, int rows) {
+  FilterSet out = f;
+  if (row < 0 || row >= rows || suit < 0 || suit > 3) return out;
+  out.suits.resize(size_t(std::max<int>(rows, int(out.suits.size()))), 0);
+  uint8_t& m = out.suits[size_t(row)];
+  const uint8_t bit = uint8_t(1u << suit);
+  if (!additive) {
+    m = m == bit ? 0 : bit;
+  } else {
+    m = m == 0 ? bit : uint8_t(m ^ bit);
+    if (m == 0xF) m = 0;
+  }
+  while (!out.suits.empty() && out.suits.back() == 0) out.suits.pop_back();
+  return out;
+}
+
+FilterSet with_typed(const FilterSet& f, std::string text) {
+  FilterSet out = f;
+  out.picks.clear();
+  out.typed = std::move(text);
+  return out;
+}
+
+// ---- Parser -------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct Token {
+  enum class T : uint8_t { kEnd, kLParen, kRParen, kNot, kAnd, kOr, kCmp, kWord, kQuoted, kBad };
+  T t = T::kEnd;
+  std::string text;
+  int pos = 0;
+};
+
+bool word_char(char c) {
+  return !std::isspace(static_cast<unsigned char>(c)) && c != '(' && c != ')' && c != '!' && c != '&' &&
+         c != '|' && c != '<' && c != '>' && c != '=' && c != '"';
+}
+
+std::vector<Token> tokenize(std::string_view s) {
+  std::vector<Token> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    const char c = s[i];
+    if (std::isspace(static_cast<unsigned char>(c))) {
+      ++i;
+      continue;
+    }
+    Token t;
+    t.pos = int(i);
+    if (c == '(') {
+      t.t = Token::T::kLParen, ++i;
+    } else if (c == ')') {
+      t.t = Token::T::kRParen, ++i;
+    } else if (c == '!' && !(i + 1 < s.size() && s[i + 1] == '=')) {
+      t.t = Token::T::kNot, ++i;
+    } else if (c == '&') {
+      t.t = Token::T::kAnd;
+      i += i + 1 < s.size() && s[i + 1] == '&' ? 2 : 1;
+    } else if (c == '|') {
+      t.t = Token::T::kOr;
+      i += i + 1 < s.size() && s[i + 1] == '|' ? 2 : 1;
+    } else if (c == '<' || c == '>' || c == '=') {
+      t.t = Token::T::kCmp;
+      t.text = std::string(1, c);
+      ++i;
+      if (i < s.size() && s[i] == '=') t.text += '=', ++i;
+    } else if (c == '"') {
+      const size_t end = s.find('"', i + 1);
+      if (end == std::string_view::npos) {
+        t.t = Token::T::kBad;
+        t.text = "missing closing quote";
+        i = s.size();
+      } else {
+        t.t = Token::T::kQuoted;
+        t.text = std::string(s.substr(i + 1, end - i - 1));
+        i = end + 1;
+      }
+    } else if (word_char(c)) {
+      size_t j = i;
+      while (j < s.size() && word_char(s[j])) ++j;
+      t.t = Token::T::kWord;
+      t.text = std::string(s.substr(i, j - i));
+      i = j;
+    } else {
+      t.t = Token::T::kBad;
+      t.text = std::string("unexpected '") + c + "'";
+      ++i;
+    }
+    out.push_back(std::move(t));
+  }
+  Token e;
+  e.pos = int(s.size());
+  out.push_back(e);
+  return out;
+}
+
+FilterNode term_node(FilterTerm t) {
+  FilterNode n;
+  n.op = FilterNode::Op::kTerm;
+  n.term = std::move(t);
+  return n;
+}
+
+// Upper case only: a lower-case letter is the start of a name ("t" while typing "top_pair").
+int rank_of_char(char c) {
+  static constexpr std::string_view kRanks = "23456789TJQKA";
+  const size_t p = kRanks.find(c);
+  return p == std::string_view::npos ? -1 : int(p);
+}
+
+struct Parser {
+  Parser(const CustomGroups& c, std::vector<std::string>& st, std::vector<Token> t)
+      : custom(c), stack(st), toks(std::move(t)) {}
+  const CustomGroups& custom;
+  std::vector<std::string>& stack;  // custom groups being expanded (cycle check)
+  std::vector<Token> toks;
+  size_t at = 0;
+  std::string error;
+  int error_pos = -1;
+  uint32_t fields = 0;
+
+  const Token& peek() const { return toks[at]; }
+  bool fail(const std::string& msg, int pos) {
+    if (error.empty()) error = msg, error_pos = pos;
+    return false;
+  }
+
+  std::optional<FilterNode> expr() {
+    auto left = conj();
+    if (!left) return std::nullopt;
+    if (peek().t != Token::T::kOr) return left;
+    FilterNode n;
+    n.op = FilterNode::Op::kOr;
+    n.kids.push_back(std::move(*left));
+    while (peek().t == Token::T::kOr) {
+      ++at;
+      auto r = conj();
+      if (!r) return std::nullopt;
+      n.kids.push_back(std::move(*r));
+    }
+    return n;
+  }
+  std::optional<FilterNode> conj() {
+    auto left = unary();
+    if (!left) return std::nullopt;
+    if (peek().t != Token::T::kAnd) return left;
+    FilterNode n;
+    n.op = FilterNode::Op::kAnd;
+    n.kids.push_back(std::move(*left));
+    while (peek().t == Token::T::kAnd) {
+      ++at;
+      auto r = unary();
+      if (!r) return std::nullopt;
+      n.kids.push_back(std::move(*r));
+    }
+    return n;
+  }
+  std::optional<FilterNode> unary() {
+    const Token& t = peek();
+    if (t.t == Token::T::kNot) {
+      ++at;
+      auto k = unary();
+      if (!k) return std::nullopt;
+      FilterNode n;
+      n.op = FilterNode::Op::kNot;
+      n.kids.push_back(std::move(*k));
+      return n;
+    }
+    if (t.t == Token::T::kLParen) {
+      ++at;
+      auto e = expr();
+      if (!e) return std::nullopt;
+      if (peek().t != Token::T::kRParen) {
+        fail("expected ')'", peek().pos);
+        return std::nullopt;
+      }
+      ++at;
+      return e;
+    }
+    return term();
+  }
+  std::optional<FilterNode> group(const CustomGroup& g, int pos) {
+    if (std::find(stack.begin(), stack.end(), g.name) != stack.end()) {
+      fail("custom group \"" + g.name + "\" refers to itself", pos);
+      return std::nullopt;
+    }
+    stack.push_back(g.name);
+    Parser sub(custom, stack, tokenize(g.expression));
+    std::optional<FilterNode> e;
+    if (sub.peek().t == Token::T::kEnd) {
+      sub.fail("is empty", 0);
+    } else {
+      e = sub.expr();
+      if (e && sub.peek().t != Token::T::kEnd) e.reset(), sub.fail("unexpected '" + sub.peek().text + "'", sub.peek().pos);
+    }
+    stack.pop_back();
+    if (!e) {
+      fail("custom group \"" + g.name + "\": " + sub.error, pos);
+      return std::nullopt;
+    }
+    fields |= sub.fields;
+    return e;
+  }
+  const CustomGroup* find_group(std::string_view name) const {
+    for (const auto& g : custom)
+      if (g.name == name) return &g;
+    return nullptr;
+  }
+  std::optional<FilterNode> term() {
+    const Token t = peek();
+    using K = FilterTerm::Kind;
+    if (t.t == Token::T::kQuoted) {
+      ++at;
+      if (const CustomGroup* g = find_group(t.text)) return group(*g, t.pos);
+      fail("no custom group named \"" + t.text + "\"", t.pos);
+      return std::nullopt;
+    }
+    if (t.t == Token::T::kBad) {
+      fail(t.text, t.pos);
+      return std::nullopt;
+    }
+    if (t.t != Token::T::kWord) {
+      fail(t.t == Token::T::kEnd ? "expected a term" : "unexpected '" + (t.text.empty() ? std::string(t.t == Token::T::kRParen ? ")" : t.t == Token::T::kAnd ? "&&" : "||") : t.text) + "'",
+           t.pos);
+      return std::nullopt;
+    }
+    ++at;
+    const std::string& w = t.text;
+    // eq / ev comparisons ("eq > 75", "ev <= 25").
+    if ((w == "eq" || w == "ev") && peek().t == Token::T::kCmp) {
+      const Token op = peek();
+      ++at;
+      const Token num = peek();
+      const auto v = num.t == Token::T::kWord ? parse_number(num.text) : std::nullopt;
+      if (!v) {
+        fail("expected a number after '" + w + " " + op.text + "'", num.pos);
+        return std::nullopt;
+      }
+      ++at;
+      FilterTerm ft;
+      ft.kind = w == "eq" ? K::kEquity : K::kEv;
+      fields |= w == "eq" ? uint32_t(gs::api::kEquity) : uint32_t(gs::api::kValues);
+      if (op.text == ">") ft.lo = *v, ft.lo_incl = false;
+      else if (op.text == ">=") ft.lo = *v, ft.lo_incl = true;
+      else if (op.text == "<") ft.hi = *v, ft.hi_incl = false;
+      else if (op.text == "<=") ft.hi = *v, ft.hi_incl = true;
+      else {
+        fail("use <, <=, > or >= after '" + w + "'", op.pos);
+        return std::nullopt;
+      }
+      return term_node(ft);
+    }
+    // Prefixed keys.
+    auto prefixed = [&](std::string_view p) { return w.size() > p.size() && std::string_view(w).starts_with(p); };
+    FilterTerm ft;
+    if (prefixed("made:")) {
+      const int id = made_id(std::string_view(w).substr(5));
+      if (id < 0) return fail("unknown made category '" + w.substr(5) + "'", t.pos + 5), std::nullopt;
+      ft.kind = K::kMade, ft.id = id;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (prefixed("draw:")) {
+      const std::string_view k = std::string_view(w).substr(5);
+      if (k == "backdoor_draw") {
+        ft.kind = K::kBackdoorAny;
+      } else {
+        const int id = draw_row_id(k);
+        if (id < 0) return fail("unknown draw '" + std::string(k) + "'", t.pos + 5), std::nullopt;
+        ft.kind = K::kDraw, ft.id = id;
+      }
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (prefixed("flag:")) {
+      const int bit = flag_bit(std::string_view(w).substr(5));
+      if (bit < 0) return fail("unknown draw flag '" + w.substr(5) + "'", t.pos + 5), std::nullopt;
+      ft.kind = K::kFlag, ft.id = bit;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    // Bare keys: made -> draw row -> draw flag -> custom group.
+    if (const int id = made_id(w); id >= 0) {
+      ft.kind = K::kMade, ft.id = id;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (const int id = draw_row_id(w); id >= 0) {
+      ft.kind = K::kDraw, ft.id = id;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (w == "backdoor_draw") {
+      ft.kind = K::kBackdoorAny;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (const int bit = flag_bit(w); bit >= 0) {
+      ft.kind = K::kFlag, ft.id = bit;
+      fields |= gs::api::kCategories;
+      return term_node(ft);
+    }
+    if (const CustomGroup* g = find_group(w)) return group(*g, t.pos);
+    // A rank: every hand holding it ("A").
+    if (w.size() == 1 && rank_of_char(w[0]) >= 0) {
+      const int r = rank_of_char(w[0]);
+      auto m = std::make_shared<std::vector<uint8_t>>(size_t(kNumCombos), 0);
+      for (int c = 0; c < kNumCombos; ++c) {
+        const ComboCards cc = combo_table()[size_t(c)];
+        (*m)[size_t(c)] = card_rank(cc.lo) == r || card_rank(cc.hi) == r;
+      }
+      ft.kind = K::kCombos, ft.combos = std::move(m);
+      return term_node(ft);
+    }
+    // Range text ("AKs", "QQ+", "AhKh", "A5s-A2s").
+    const gs::api::RangeParse rp = gs::api::parse_range(w);
+    if (rp.status.ok() && rp.weights.size() == size_t(kNumCombos) && rp.combos > 0) {
+      auto m = std::make_shared<std::vector<uint8_t>>(size_t(kNumCombos), 0);
+      for (int c = 0; c < kNumCombos; ++c) (*m)[size_t(c)] = rp.weights[size_t(c)] > 0;
+      ft.kind = K::kCombos, ft.combos = std::move(m);
+      return term_node(ft);
+    }
+    fail("unknown name '" + w + "'", t.pos);
+    return std::nullopt;
+  }
+};
+
+bool in_range(const FilterTerm& t, double x) {
+  if (t.lo > -1e299 && (t.lo_incl ? x < t.lo : x <= t.lo)) return false;
+  if (t.hi < 1e299 && (t.hi_incl ? x > t.hi : x >= t.hi)) return false;
+  return true;
+}
+
+}  // namespace
+
+FilterParse parse_filter(std::string_view text, const CustomGroups& custom) {
+  FilterParse out;
+  std::vector<std::string> stack;
+  Parser p(custom, stack, tokenize(text));
+  if (p.peek().t == Token::T::kEnd) return out;  // empty: no clause
+  auto e = p.expr();
+  if (e && p.peek().t != Token::T::kEnd) {
+    const Token& t = p.peek();
+    p.fail(t.t == Token::T::kRParen ? "unmatched ')'" : "expected '&&' or '||'", t.pos);
+    e.reset();
+  }
+  if (!e) {
+    out.error = p.error.empty() ? "cannot read the expression" : p.error;
+    out.error_pos = p.error_pos;
+    return out;
+  }
+  out.expr = std::move(e);
+  out.fields = p.fields;
+  return out;
+}
+
+// ---- Evaluation ---------------------------------------------------------------------------------------------------
+
+ComboFacts::ComboFacts(const gs::api::NodeView& n, int seat) {
+  if (n.made_category.size() == size_t(kNumCombos)) made_ = n.made_category.data();
+  if (n.draw_flags.size() == size_t(kNumCombos)) flags_ = n.draw_flags.data();
+  eq_ = hand_row(n.equity, seat);
+  ev_ = hand_row(n.ev, seat);
+  pot_ = double(n.header.pot);
+  draw_.assign(size_t(kNumCombos), DrawRow::kNoDraw);
+  if (made_)
+    for (int c = 0; c < kNumCombos; ++c) draw_[size_t(c)] = draw_row_of(flags(c), c);
+}
+
+bool eval_filter(const FilterNode& e, const ComboFacts& f, int c) {
+  using O = FilterNode::Op;
+  using K = FilterTerm::Kind;
+  switch (e.op) {
+    case O::kAnd:
+      for (const auto& k : e.kids)
+        if (!eval_filter(k, f, c)) return false;
+      return true;
+    case O::kOr:
+      for (const auto& k : e.kids)
+        if (eval_filter(k, f, c)) return true;
+      return false;
+    case O::kNot:
+      return !e.kids.empty() && !eval_filter(e.kids.front(), f, c);
+    case O::kTerm:
+      break;
+  }
+  const FilterTerm& t = e.term;
+  const bool cat = f.has_categories() && f.made(c) != gs::api::kNoCategory;
+  switch (t.kind) {
+    case K::kMade:
+      return cat && f.made(c) == t.id;
+    case K::kDraw:
+      return cat && int(f.draw(c)) == t.id;
+    case K::kBackdoorAny: {
+      const DrawRow d = f.draw(c);
+      return cat && (d == DrawRow::kBdfd1 || d == DrawRow::kBdfd2 || d == DrawRow::kBackdoorStraight);
+    }
+    case K::kFlag:
+      return cat && (f.flags(c) >> t.id & 1);
+    case K::kEquity:
+      return f.has_equity() && in_range(t, f.equity_pct(c));
+    case K::kEv:
+      return f.has_ev() && in_range(t, f.ev_pct(c));
+    case K::kCombos:
+      return t.combos && (*t.combos)[size_t(c)] != 0;
+    case K::kTrue:
+      return true;
+  }
+  return false;
+}
+
+bool suits_pass(const std::vector<uint8_t>& suits, int c) {
+  auto ok = [&](size_t row, int card) { return row >= suits.size() || suits[row] == 0 || (suits[row] >> card_suit(card) & 1); };
+  const ComboCards cc = combo_table()[size_t(c)];
+  // High card first; a pair (equal ranks) passes when either assignment fits.
+  const int hi = card_rank(cc.hi) >= card_rank(cc.lo) ? cc.hi : cc.lo, lo = hi == cc.hi ? cc.lo : cc.hi;
+  if (ok(0, hi) && ok(1, lo)) return true;
+  return card_rank(hi) == card_rank(lo) && ok(0, lo) && ok(1, hi);
+}
+
+HandFilter HandFilter::compile(const FilterSet& f, const CustomGroups& custom) {
+  HandFilter h;
+  for (const uint8_t s : f.suits) h.suits_active_ |= s != 0 && s != 0xF;
+  if (h.suits_active_) h.suits_ = f.suits;
+  h.expression_ = filter_expression(f);
+  FilterParse p = parse_filter(h.expression_, custom);
+  if (!p.ok()) {
+    h.error_ = p.error;
+    h.error_pos_ = p.error_pos;
+  } else if (p.expr) {
+    h.expr_ = std::move(p.expr);
+    h.fields_ = p.fields;
+  }
+  return h;
+}
+
+bool HandFilter::passes(const ComboFacts& f, int c) const {
+  if (suits_active_ && !suits_pass(suits_, c)) return false;
+  return !expr_ || eval_filter(*expr_, f, c);
+}
+
+std::vector<uint8_t> HandFilter::mask(const gs::api::NodeView& n, int seat) const {
+  std::vector<uint8_t> m(size_t(kNumCombos), 1);
+  if (!active()) return m;
+  const ComboFacts f(n, seat);
+  for (int c = 0; c < kNumCombos; ++c) m[size_t(c)] = passes(f, c) ? 1 : 0;
+  return m;
+}
+
+// ---- Customize… text ------------------------------------------------------------------------------------------------
+
+CustomParse parse_custom_groups(std::string_view text) {
+  CustomParse out;
+  std::vector<std::pair<int, CustomGroup>> lines;
+  int no = 0;
+  size_t start = 0;
+  while (start <= text.size()) {
+    const size_t nl = text.find('\n', start);
+    const std::string_view line = text.substr(start, nl == std::string_view::npos ? std::string_view::npos : nl - start);
+    ++no;
+    const std::string l = trim(line);
+    if (!l.empty()) {
+      const size_t semi = l.find(';');
+      CustomGroup g;
+      if (semi == std::string::npos) {
+        g.name = l, g.expression = l;
+      } else {
+        g.name = trim(std::string_view(l).substr(0, semi));
+        g.expression = trim(std::string_view(l).substr(semi + 1));
+      }
+      if (g.name.empty()) g.name = g.expression;
+      if (g.name.find('"') != std::string::npos)
+        out.errors.push_back("line " + std::to_string(no) + ": a name cannot contain '\"'");
+      else if (g.expression.empty())
+        out.errors.push_back("line " + std::to_string(no) + ": no expression after ';'");
+      else
+        lines.emplace_back(no, std::move(g));
+    }
+    if (nl == std::string_view::npos) break;
+    start = nl + 1;
+  }
+  for (const auto& [n, g] : lines) out.groups.push_back(g);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    for (size_t j = 0; j < i; ++j)
+      if (lines[j].second.name == lines[i].second.name)
+        out.errors.push_back("line " + std::to_string(lines[i].first) + ": the name \"" + lines[i].second.name +
+                             "\" is used twice");
+    // Parse the line as a reference to itself, so a cycle through other groups is found too.
+    const FilterParse p = parse_filter("\"" + lines[i].second.name + "\"", out.groups);
+    if (!p.ok()) {
+      std::string e = p.error;
+      const std::string prefix = "custom group \"" + lines[i].second.name + "\": ";
+      if (e.starts_with(prefix)) e = e.substr(prefix.size());
+      out.errors.push_back("line " + std::to_string(lines[i].first) + ": " + e);
+    }
+  }
+  return out;
+}
+
+std::string custom_groups_text(const CustomGroups& groups) {
+  std::string out;
+  for (const auto& g : groups)
+    out += (g.name == g.expression ? g.expression : g.name + "; " + g.expression) + "\n";
+  return out;
+}
+
+std::string filter_syntax_help() {
+  return "Names: made hands (top_pair, two_pair, set …), draws (flush_draw, bdfd_2card, no_draw …), draw flags "
+         "(flag:backdoor_flush_draw), custom groups (\"TRASH\").\n"
+         "Values: eq > 75 (equity %), ev < 25 (EV in % of the pot); < <= > >=.\n"
+         "Hands: A (any hand with an ace), AKs, QQ+, AhKh, A5s-A2s.\n"
+         "Combine: a || b (either), a && b (both), !a (not), parentheses.\n"
+         "Example: (top_pair || overpair) && !(flush_draw)";
+}
+
+}  // namespace gs::app

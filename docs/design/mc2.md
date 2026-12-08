@@ -220,6 +220,10 @@ orbits 0.94 s, settlement 0.81 s, at load 5.3 from other packages); the guard te
 
 ## 7. Open questions for the user
 
+The user gave the two rake structures on 2026-12-07 (preflop_scope.md §9.1 #3): 5 % capped at 4bb (50NL) and
+5 % capped at 0.6bb (500NL), one cap each. Items 1-3 keep the conventions below as working assumptions until
+the user says otherwise.
+
 1. **Multiway rake attribution.** Each pot pays the rake in proportion to its size, shared equally by its
    winners (heads-up this is the HU engine's rule). Sites differ (some take it from the main pot first). Keep
    proportional until the reference structures arrive (spot_v2.md §4 cap tiers)?

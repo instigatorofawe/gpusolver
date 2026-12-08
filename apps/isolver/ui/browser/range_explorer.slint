@@ -1,0 +1,391 @@
+// U7: the Range Explorer, the right column's first tab (docs/design/ui_u7.md §1.2). The node's ranges in groups
+// of rows (made hands strongest first, draws, equity and EV buckets, the user's groups); with two seats each
+// row is two-sided (the first seat's bar grows to the left, the second's to the right, the row's name between
+// the amounts), with another seat count a list (one line per seat). The acting seat's bar is split into the
+// action colours, the others are grey. A click selects a row (green outline), a right click excludes it (red);
+// rows OR within a group and AND across groups; hovering a row previews it in the action boxes and the graph.
+// Under the list: the filtered totals, the expression field (applies while it parses; an error keeps the last
+// good filter and marks the field), Copy, Customize… and the syntax help. Everything is display-ready
+// (gs::app::range_explorer, filter_set.hpp) through ViewsBridge; clicks go back as commands. On the design
+// tokens (ChartColors, ux_tokens.md §2.1-2.2).
+import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, ChartColors, Status, Radius, Size, Space, Stroke, Type, Caption, Body, Tone
+} from "../tokens/tokens.slint";
+import { ExplorerCellData } from "../types.slint";
+import { ViewsBridge, ViewsProbe } from "views_state.slint";
+import { SectionCaption, SmallButton } from "browser_widgets.slint";
+import { ShowBox } from "../components/range_graph.slint";
+
+// One seat's bar in a row: grey, or the acting seat's action colours; `leftward` grows from the right edge.
+component ExplorerBar inherits Rectangle {
+    in property <ExplorerCellData> cell;
+    in property <bool> leftward;
+    private property <length> w: self.width * Math.clamp(cell.bar, 0, 1);
+    private property <length> x0: leftward ? self.width - w : 0;
+    if !cell.blank && !cell.split && w > 0: Rectangle {
+        x: x0;
+        width: w;
+        height: parent.height;
+        background: ChartColors.bar;
+    }
+    if !cell.blank && cell.split: Rectangle {
+        x: x0;
+        width: w;
+        height: parent.height;
+        for seg in cell.segments: Rectangle {
+            x: leftward ? parent.width * (1 - seg.x1) : parent.width * seg.x0;
+            width: parent.width * (seg.x1 - seg.x0);
+            height: parent.height;
+            background: seg.color;
+        }
+    }
+}
+
+export component RangeExplorerPanel inherits Rectangle {
+    callback return-focus();
+    function run(id: string) {
+        ViewsBridge.command(id);
+        root.return-focus();
+    }
+    // The row under the pointer (the hover preview), "" none.
+    in-out property <string> hovered-row;
+    out property <bool> field-focused: field.has-focus;
+    // The filter syntax help under the field ("?").
+    in-out property <bool> help-open;
+
+    private property <bool> two-sided: ViewsBridge.explorer-seats.length == 2;
+    private property <length> amount-w: Size.control-h * 1.75;
+    private property <length> label-w: Size.control-h * 6.5;  // "Backdoor flush (1 card)" in DejaVu Sans (Linux)
+    private property <length> bar-h: Size.row-h - 2 * Space.xxs;
+
+    background: Surface.raised;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Range Explorer";
+    ViewsProbe { slot: 165; }
+
+    VerticalLayout {
+        padding: Space.xs;
+        spacing: Space.xxs;
+        // Header: Clear, full bars, combos or percent; the seats' column heads.
+        HorizontalLayout {
+            spacing: Space.xs;
+            SmallButton {
+                text: "Clear";
+                enabled: ViewsBridge.explorer-filtered;
+                tip: "Clear the hand filter (Esc)";
+                slot: 166;
+                clicked => { root.run("explorer.clear"); }
+            }
+            ShowBox {
+                text: "Full bars";
+                checked: ViewsBridge.explorer-full-bars;
+                toggled => { root.run("explorer.full_bars"); }
+            }
+            ShowBox {
+                text: "c / %";
+                checked: ViewsBridge.explorer-percent;
+                toggled => { root.run("explorer.percent"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.two-sided: HorizontalLayout {
+            Caption {
+                horizontal-stretch: 1;
+                text: ViewsBridge.explorer-seats[0];
+                tone: Tone.primary;
+                font-weight: Type.semibold;
+            }
+            Caption {
+                horizontal-stretch: 1;
+                text: ViewsBridge.explorer-seats[1];
+                tone: Tone.primary;
+                font-weight: Type.semibold;
+                horizontal-alignment: right;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Space.none;
+                    padding-right: Space.lg;  // the ScrollView's bar (thumb and edge) draws over the content
+                    for r[i] in ViewsBridge.explorer-rows: VerticalLayout {
+                        spacing: Space.none;
+                        if r.group-title != "": SectionCaption {
+                            text: r.group-title;
+                            height: Size.row-h;
+                        }
+                        row := Rectangle {
+                            height: root.two-sided ? Size.row-h : Size.row-h * (1 + r.cells.length);
+                            border-radius: Radius.chip;
+                            border-width: r.pick != 0 ? Stroke.thick : Space.none;
+                            border-color: r.pick == 1 ? ChartColors.pick-in : r.pick == 2 ? ChartColors.pick-out : transparent;
+                            background: area.has-hover ? Surface.base : transparent;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: r.label + (r.pick == 1 ? ", selected" : r.pick == 2 ? ", excluded" : "");
+                            accessible-action-default => { root.run("explorer.row:" + r.id); }
+                            if root.two-sided: HorizontalLayout {
+                                padding-left: Space.xxs;
+                                padding-right: Space.xxs;
+                                spacing: Space.xxs;
+                                ExplorerBar {
+                                    horizontal-stretch: 1;
+                                    height: root.bar-h;
+                                    y: (parent.height - self.height) / 2;
+                                    cell: r.cells[0];
+                                    leftward: true;
+                                }
+                                Caption {
+                                    width: root.amount-w;
+                                    text: r.cells[0].text;
+                                    tone: Tone.primary;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                Caption {
+                                    width: root.label-w;
+                                    text: r.label;
+                                    tone: Tone.primary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Caption {
+                                    width: root.amount-w;
+                                    text: r.cells[1].text;
+                                    tone: Tone.primary;
+                                    vertical-alignment: center;
+                                }
+                                ExplorerBar {
+                                    horizontal-stretch: 1;
+                                    height: root.bar-h;
+                                    y: (parent.height - self.height) / 2;
+                                    cell: r.cells[1];
+                                }
+                            }
+                            if !root.two-sided: VerticalLayout {
+                                padding-left: Space.xxs;
+                                padding-right: Space.xxs;
+                                Body { text: r.label; height: Size.row-h; vertical-alignment: center; overflow: elide; }
+                                for c[k] in r.cells: HorizontalLayout {
+                                    height: Size.row-h;
+                                    spacing: Space.xxs;
+                                    Caption {
+                                        width: root.amount-w;
+                                        text: k < ViewsBridge.explorer-seats.length ? ViewsBridge.explorer-seats[k] : "";
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Caption {
+                                        width: root.amount-w;
+                                        text: c.text;
+                                        tone: Tone.primary;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    ExplorerBar {
+                                        horizontal-stretch: 1;
+                                        height: root.bar-h;
+                                        y: (parent.height - self.height) / 2;
+                                        cell: c;
+                                        }
+                                }
+                            }
+                            area := TouchArea {
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        root.hovered-row = r.id;
+                                        ViewsBridge.explorer-row-hovered(r.id);
+                                    } else if (root.hovered-row == r.id) {
+                                        root.hovered-row = "";
+                                        ViewsBridge.explorer-row-hovered("");
+                                    }
+                                }
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.up && self.has-hover &&
+                                        (e.button == PointerEventButton.left || e.button == PointerEventButton.right)) {
+                                        ViewsBridge.explorer-row-clicked(r.id, e.button == PointerEventButton.right);
+                                        root.return-focus();
+                                    }
+                                }
+                            }
+                            if r.tip != "": Tooltip { text: @markdown("\{r.tip}"); }
+                            // The first rows' rectangles for the gate (views_slot::kExplorerRow0 + i).
+                            if i < 24: ViewsProbe { slot: 170 + i; }
+                        }
+                    }
+                }
+            }
+            if ViewsBridge.explorer-rows.length == 0: Caption {
+                width: parent.width;
+                text: ViewsBridge.explorer-empty-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        Caption {
+            text: ViewsBridge.explorer-footer;
+            tone: Tone.primary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        // The filter expression, Copy, Customize…, the syntax help.
+        HorizontalLayout {
+            spacing: Space.xxs;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: Size.control-h;
+                background: Surface.sunken;
+                border-width: ViewsBridge.filter-error != "" ? Stroke.thick : Stroke.hairline;
+                border-color: ViewsBridge.filter-error != "" ? Status.danger : Border.field;
+                border-radius: Radius.control;
+                field := LineEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    font-size: Type.body;
+                    placeholder-text: "Filter: top_pair && flush_draw, eq > 75, AK";
+                    init => { self.text = ViewsBridge.filter-text; }
+                    edited(t) => { ViewsBridge.filter-edited(t); }
+                    accepted(t) => { ViewsBridge.filter-edited(t); root.return-focus(); }
+                }
+                if ViewsBridge.filter-error != "": Tooltip { text: @markdown("\{ViewsBridge.filter-error}"); }
+                ViewsProbe { slot: 167; }
+            }
+            SmallButton {
+                text: "Copy";
+                tip: "Copy the filtered range of the grid's seat as range text";
+                slot: 168;
+                clicked => { root.run("explorer.copy"); }
+            }
+            SmallButton {
+                text: "Customize…";
+                tip: "Edit your own groups (Name; expression)";
+                slot: 169;
+                clicked => { root.run("explorer.customize"); }
+            }
+            SmallButton {
+                text: "?";
+                tip: root.help-open ? "" : "Filter syntax (click to show or hide)";
+                slot: 196;
+                clicked => { root.help-open = !root.help-open; }
+            }
+        }
+        if ViewsBridge.filter-error != "": Caption {
+            text: ViewsBridge.filter-error;
+            tone: Tone.danger;
+            overflow: elide;
+        }
+        if root.help-open: Rectangle {
+            background: Surface.sunken;
+            border-radius: Radius.control;
+            accessible-role: AccessibleRole.text;
+            accessible-label: ViewsBridge.filter-help;
+            VerticalLayout {
+                padding: Space.xs;
+                Caption {
+                    text: ViewsBridge.filter-help;
+                    tone: Tone.primary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    // A click or a navigation replaced the filter: show its expression unless the user is typing.
+    private property <int> epoch: ViewsBridge.filter-epoch;
+    changed epoch => {
+        if (!field.has-focus) { field.text = ViewsBridge.filter-text; }
+    }
+}
+
+// Customize…: the custom groups as text, one "Name; expression" per line. Errors block OK.
+export component ExplorerCustomizeSheet inherits Rectangle {
+    callback return-focus();
+    background: Surface.scrim;
+    TouchArea {}  // modal: clicks do not reach the views below
+    card := Rectangle {
+        width: Math.min(parent.width - 2 * Space.xxxl, Size.control-h * 24);
+        height: Math.min(parent.height - 2 * Space.xxxl, Size.control-h * 18);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Surface.raised;
+        border-radius: Radius.panel;
+        border-width: Stroke.hairline;
+        border-color: Border.subtle;
+        drop-shadow-blur: Space.md;
+        drop-shadow-color: Surface.shadow;
+        FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    ViewsBridge.customize-cancelled();
+                    root.return-focus();
+                    return accept;
+                }
+                reject
+            }
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                SectionCaption { text: "Custom groups"; }
+                Caption {
+                    text: "One group per line: Name; expression (for example TRASH; (nothing) && (no_draw)). A group may use the groups above it by name in quotes.";
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.sunken;
+                    border-width: ViewsBridge.customize-errors != "" ? Stroke.thick : Stroke.hairline;
+                    border-color: ViewsBridge.customize-errors != "" ? Status.danger : Border.field;
+                    border-radius: Radius.control;
+                    editor := TextEdit {
+                        width: parent.width;
+                        height: parent.height;
+                        font-size: Type.body;
+                        init => {
+                            self.text = ViewsBridge.customize-text;
+                            self.focus();
+                        }
+                        edited(t) => { ViewsBridge.customize-edited(t); }
+                    }
+                }
+                if ViewsBridge.customize-errors != "": Caption {
+                    text: ViewsBridge.customize-errors;
+                    tone: Tone.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SmallButton {
+                        text: "?";
+                        tip: ViewsBridge.filter-help;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SmallButton {
+                        text: "Cancel";
+                        slot: 194;
+                        clicked => {
+                            ViewsBridge.customize-cancelled();
+                            root.return-focus();
+                        }
+                    }
+                    SmallButton {
+                        text: "OK";
+                        enabled: ViewsBridge.customize-errors == "";
+                        slot: 195;
+                        clicked => {
+                            ViewsBridge.customize-accepted(editor.text);
+                            root.return-focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -24,6 +24,7 @@
 #include "file_dialog.hpp"
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
+#include "gate_u7.hpp"  // U7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -346,7 +347,10 @@ struct Gate {
   }
   bool tab_clicks_ok = false;
   std::string tab_clicks_detail;
-  Document* J = nullptr;  // bare_spot.json (gs.spot/1): File ▸ Save goes through Save As
+  Document* J = nullptr;  // bare_spot.json (gs.spot/2): File ▸ Save goes through Save As
+  Document* L = nullptr;  // MC0b: old_solution.isol (gs.sol/1), its open fails in the window
+  bool legacy_spot_refused = false;
+  std::string legacy_spot_msg;
   int template_index = 0;  // Tree ▸ Templates: one whose tree differs from C's
 
   void record(const std::string& feature, bool pass, const std::string& detail) {
@@ -2039,6 +2043,32 @@ void Gate::build_steps() {
                (cleared ? "cleared" : "NOT cleared"));
     return true;
   });
+  GateHooks h;
+  h.app = &app;
+  h.doc = A;
+  h.docs = docs;
+  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
+  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
+  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
+  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
+  h.saw = [this](const std::string& e) { return saw(e); };
+  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
+  h.clear_events = [this] { events.clear(); };
+  h.waited = [this] { return waited; };
+  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
+  h.answer_dialog = [this](fs::path p) {
+    if (scripted) scripted->answers.push_back(std::move(p));
+  };
+  auto snaps = std::make_shared<std::map<int, Pixels>>();
+  h.grab = [snaps](const slint::Window& w, int slot) {
+    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
+  };
+  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
+    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
+    const float sc = w.scale_factor();
+    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
+  };
+  add_u7_steps(h);  // U7: the graph and the Range Explorer (gate_u7.cpp)
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)
@@ -2409,7 +2439,7 @@ void Gate::build_steps() {
            "stays");
     info("open-files", "macOS: Apple Event 'open documents' handler (Finder, Dock-icon drop, open -a) and "
                        "CFBundleDocumentTypes; in-window file drops: not supported by Slint's winit backend");
-    // A bare gs.spot/1 .json: File ▸ Save must not rewrite it as gs.spotdoc/1 (it goes through Save As).
+    // A bare gs.spot/2 .json: File ▸ Save must not rewrite it as gs.spotdoc/2 (it goes through Save As).
     const auto src = gs::app::load_spot_document(docs / "S3_QsJh2h.ispot");
     gs::app::write_file_atomic(docs / "bare_spot.json",
                                nlohmann::json::parse(src ? src->spot_json : "{}").dump(2) + "\n");
@@ -2438,14 +2468,46 @@ void Gate::build_steps() {
     }
     const bool asked = !scripted->requests.empty() && scripted->requests.back().kind == DialogKind::kSave &&
                        scripted->requests.back().file_name == "bare_spot.ispot";
-    record("json-save", asked && schema == "gs.spot/1" && J->file() == saved,
-           "File ▸ Save on a gs.spot/1 .json -> save dialog with 'bare_spot.ispot'; the .json keeps schema '" +
+    record("json-save", asked && schema == "gs.spot/2" && J->file() == saved,
+           "File ▸ Save on a gs.spot/2 .json -> save dialog with 'bare_spot.ispot'; the .json keeps schema '" +
                schema + "', the window now edits " + J->file().filename().string());
+    // MC0b: gs.spot/1 documents and gs.sol/1 solutions no longer open; the app says why (an older version).
+    // The .ispot is refused at once; the .isol opens a window whose probe fails (step legacy-open).
+    {
+      gs::app::write_file_atomic(docs / "old_spot.ispot",
+                                 R"({"schema":"gs.spotdoc/1","spot":{"schema":"gs.spot/1","players":[]}})" "\n");
+      std::string old_sol("GSSOL\0", 6);
+      const char version1[4] = {1, 0, 0, 0}, header_len[8] = {2, 0, 0, 0, 0, 0, 0, 0};
+      old_sol.append(version1, 4).append(header_len, 8).append("{}");
+      gs::app::write_file_atomic(docs / "old_solution.isol", old_sol);
+      events.clear();
+      legacy_spot_refused = app.open_path(docs / "old_spot.ispot") == nullptr;
+      for (const auto& e : events)
+        if (e.starts_with("open-failed:") && e.find("older version") != std::string::npos) legacy_spot_msg = e.substr(12);
+      L = app.open_path(docs / "old_solution.isol");
+    }
     J->command("file.close");
     // File ▸ Save Solution... through the app core's asynchronous save (JobModel::save_solution).
     scripted->answers.push_back(docs / "gate_solution");
     A->command("file.save_solution");
     accept_save_sheet(*A);  // S2 U4a: the Save Solution sheet comes first
+    return true;
+  });
+  add("legacy-open", [this] {
+    using Phase = gs::app::SolutionLoader::Phase;
+    const bool spot_ok = legacy_spot_refused && !legacy_spot_msg.empty();
+    std::string sol_msg = "no window";
+    bool sol_ok = false;
+    if (L && alive(L) && L->workspace()) {
+      const auto& ld = L->workspace()->loader();
+      if (ld.phase() != Phase::kFailed) return false;  // the probe runs on a helper thread
+      sol_msg = ld.error().message;
+      sol_ok = ld.error().code == gs::api::Code::kFormat && sol_msg.find("older version") != std::string::npos;
+      shot(win(L), "mc0b_legacy_isol.png");
+      L->command("file.close");
+    }
+    record("legacy-open", spot_ok && sol_ok,
+           "gs.spotdoc/1 .ispot refused: '" + legacy_spot_msg + "'; gs.sol/1 .isol: '" + sol_msg + "'");
     return true;
   });
   add(
@@ -2514,31 +2576,6 @@ void Gate::build_steps() {
                            [this](const slint::Window& w, const std::string& n) { return shot(w, n); },
                            [this] { return waited; }, &events});
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
-  GateHooks h;
-  h.app = &app;
-  h.doc = A;
-  h.docs = docs;
-  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
-  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
-  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
-  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
-  h.saw = [this](const std::string& e) { return saw(e); };
-  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
-  h.clear_events = [this] { events.clear(); };
-  h.waited = [this] { return waited; };
-  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
-  h.answer_dialog = [this](fs::path p) {
-    if (scripted) scripted->answers.push_back(std::move(p));
-  };
-  auto snaps = std::make_shared<std::map<int, Pixels>>();
-  h.grab = [snaps](const slint::Window& w, int slot) {
-    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
-  };
-  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
-    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
-    const float sc = w.scale_factor();
-    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
-  };
   add_u4a_steps(h);
   // ---- end U4a
 }

@@ -20,7 +20,7 @@
         "location": { "type": "string", "description": "the offending query member or search token" }
       }
     },
-    "solution_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "description": "UUIDv7, lowercase (gs.sol/1 header)" },
+    "solution_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "description": "UUIDv7, lowercase (gs.sol/2 header)" },
     "spot_key": { "type": "string", "pattern": "^[0-9]+:[0-9a-f]+$" },
     "tag": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^,\\s][^,]*[^,\\s]$|^[^,\\s]$", "description": "trimmed, no commas; compared case-insensitively" },
     "query": {
@@ -121,8 +121,8 @@
         "tags": { "type": "array", "items": { "$ref": "#/$defs/tag" } },
         "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/file" }, "description": "existing files first, then by path" },
         "missing": { "type": "boolean", "description": "every file is missing" },
-        "spot": { "type": "object", "description": "the normalized gs.spot/1 (include: spot)" },
-        "provenance": { "type": "object", "description": "the gs.sol/1 provenance (include: provenance)" },
+        "spot": { "type": "object", "description": "the normalized gs.spot/2 (include: spot)" },
+        "provenance": { "type": "object", "description": "the gs.sol/2 provenance (include: provenance)" },
         "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" }, "description": "include: nodes" }
       }
     },

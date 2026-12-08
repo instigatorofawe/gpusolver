@@ -62,8 +62,22 @@ std::vector<double> matchups(const float* r, CardMask board) {
   return out;
 }
 
+std::vector<double> matchup_weights(const gs::api::NodeView& n, int seat) { return value_weights(n, seat); }
+
+std::vector<double> action_weights(const gs::api::NodeView& n, int seat, const std::vector<int>& actions) {
+  if (actions.empty() || !is_actor(n, seat)) return {};
+  const int na = int(n.header.actions.size());
+  std::vector<double> w(size_t(kNumCombos), 0);
+  for (const int a : actions)
+    if (a >= 0 && a < na)
+      for (int c = 0; c < kNumCombos; ++c) w[size_t(c)] += n.strategy[size_t(a) * kNumCombos + size_t(c)];
+  for (double& x : w) x = std::clamp(x, 0.0, 1.0);
+  return w;
+}
+
 std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
-                                       const std::vector<float>* initial) {
+                                       const std::vector<float>* initial, const std::vector<uint8_t>* mask) {
+  const bool masked = mask && mask->size() == size_t(kNumCombos);
   const CardMask board = board_mask(n.header.board);
   const float* reach = hand_row(n.reach, seat);
   const bool actor = is_actor(n, seat);
@@ -94,6 +108,10 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
       if (!reach || !present_at(n, seat, c)) continue;
       const double r = reach[c];
       if (r <= 0) continue;
+      if (masked && !(*mask)[size_t(c)]) {
+        ++a.filtered_combos;
+        continue;
+      }
       ++a.present_combos;
       a.combos += r;
       const double wc = w.empty() ? r : w[size_t(c)];
@@ -128,7 +146,9 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
   return out;
 }
 
-RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vector<uint8_t>* mask) {
+RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vector<uint8_t>* mask,
+                           const std::vector<double>* weights) {
+  if (weights && weights->size() != size_t(kNumCombos)) weights = nullptr;
   RangeSummary s;
   const float* reach = hand_row(n.reach, seat);
   if (!reach) return s;
@@ -144,9 +164,11 @@ RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vect
   for (int c = 0; c < kNumCombos; ++c) {
     if (!present_at(n, seat, c)) continue;
     if (mask && (mask->size() != size_t(kNumCombos) || !(*mask)[size_t(c)])) continue;
-    const double r = reach[c];
+    const double k = weights ? (*weights)[size_t(c)] : 1.0;
+    if (k <= 0) continue;
+    const double r = reach[c] * k;
     s.combos += r;
-    const double wc = w.empty() ? r : w[size_t(c)];
+    const double wc = (w.empty() ? double(reach[c]) : w[size_t(c)]) * k;
     w_sum += wc;
     if (ev_row) ev += wc * ev_row[c];
     if (eq_row) eq += wc * eq_row[c];
@@ -174,7 +196,8 @@ RangeSummary range_summary(const gs::api::NodeView& n, int seat, const std::vect
   return s;
 }
 
-ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls) {
+ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls, const std::vector<uint8_t>* mask) {
+  if (mask && mask->size() != size_t(kNumCombos)) mask = nullptr;
   ClassDetail d;
   d.cls = cls;
   d.seat = seat;
@@ -205,6 +228,11 @@ ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls) {
       d.rows.push_back(std::move(row));
       continue;
     }
+    if (mask && !(*mask)[size_t(row.combo)]) {
+      row.filtered = true;
+      d.rows.push_back(std::move(row));
+      continue;
+    }
     row.state = ComboRow::State::kPresent;
     row.reach = r;
     for (int x = 0; x < na; ++x) {
@@ -219,7 +247,7 @@ ClassDetail class_detail(const gs::api::NodeView& n, int seat, int cls) {
       row.eqr = *row.equity > 0 && pot > 0 ? *row.ev / (*row.equity * pot) : 0;
     d.rows.push_back(std::move(row));
   }
-  d.aggregate = class_grid(n, seat)[size_t(cls)];
+  d.aggregate = class_grid(n, seat, nullptr, mask)[size_t(cls)];
   return d;
 }
 

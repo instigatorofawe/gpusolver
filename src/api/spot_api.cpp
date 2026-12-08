@@ -29,7 +29,8 @@ SpotCheck check_spot(const std::string& spot_json) noexcept {
   SpotCheck c;
   try {
     spot::CheckResult r = spot::check(spot_json);
-    if (const Diagnostic* e = r.first_error()) c.status = {Code::kInvalidArgument, e->message, e->pointer};
+    if (const Diagnostic* e = r.first_error())
+      c.status = {r.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
     c.diagnostics = std::move(r.diagnostics);
     c.normalized_json = std::move(r.normalized_json);
     c.spot_key = std::move(r.spot_key);

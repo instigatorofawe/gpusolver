@@ -79,7 +79,7 @@ double spot_big_blind(const std::string& spot_json, double fallback) {
   const auto doc = nlohmann::json::parse(spot_json, nullptr, /*allow_exceptions=*/false);
   if (!doc.is_object()) return fallback;
   const nlohmann::json* spot = &doc;
-  if (const auto it = doc.find("spot"); it != doc.end() && it->is_object()) spot = &*it;  // gs.spotdoc/1
+  if (const auto it = doc.find("spot"); it != doc.end() && it->is_object()) spot = &*it;  // gs.spotdoc/2
   const auto game = spot->find("game");
   if (game == spot->end() || !game->is_object()) return fallback;
   const auto bb = game->find("bb");

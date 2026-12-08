@@ -51,18 +51,15 @@ std::string builtin_spot_json(const BuiltinSetup& s, const std::string& board) {
   sizes["donk"] = {{"turn", ""}, {"river", ""}};
   const auto num = [](double v) { return v == double(int64_t(v)) ? json(int64_t(v)) : json(v); };
   json j = {
-      {"schema", "gs.spot/1"},
-      {"game", {{"variant", "nlhe"}, {"bb", num(s.big_blind)}, {"ante", 0}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
-      {"players", json::array({{{"id", s.oop_id}, {"role", "OOP"}, {"stack", num(s.stack)}},
-                               {{"id", s.ip_id}, {"role", "IP"}, {"stack", num(s.stack)}}})},
+      {"schema", "gs.spot/2"},
+      {"game", {{"variant", "nlhe"}, {"bb", num(s.big_blind)}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
+      // Seats in postflop action order: OOP first (spot_v2.md §3).
+      {"seats", json::array({{{"id", s.oop_id}, {"stack", num(s.stack)}, {"committed", num(s.pot / 2)}, {"range", s.oop_range}},
+                             {{"id", s.ip_id}, {"stack", num(s.stack)}, {"committed", num(s.pot / 2)}, {"range", s.ip_range}}})},
       {"start",
        {{"street", cards >= 3 && cards <= 5 ? kStreet[cards - 3] : "flop"},
         {"board", board},
-        {"pot", num(s.pot)},
-        {"in_hand", json::array({s.oop_id, s.ip_id})},
-        {"to_act", s.oop_id},
-        {"committed", {{s.oop_id, num(s.pot / 2)}, {s.ip_id, num(s.pot / 2)}}}}},
-      {"ranges", {{s.oop_id, s.oop_range}, {s.ip_id, s.ip_range}}},
+        {"pot", num(s.pot)}}},
       {"tree",
        {{"kind", "sizes"},
         {"syntax", "pio"},

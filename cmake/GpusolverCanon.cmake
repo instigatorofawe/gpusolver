@@ -1,5 +1,5 @@
 # E14: Waugh-style board/hand canonicalizer, 1,755-flop multiplicity weights, board texture tags,
-# spot_key v2, and the gs::api/canon.hpp facade slice.
+# and the gs::api/canon.hpp facade slice (spot_key_v3 forwards to src/spot/spot_key.cpp, MC0b).
 #
 # Included from the top-level CMakeLists.txt after GpusolverAPI.
 
@@ -16,7 +16,6 @@ target_link_libraries(gpusolver_canon
 
 if(GPUSOLVER_BUILD_API)
   add_library(gpusolver_canon_api STATIC
-    ${PROJECT_SOURCE_DIR}/src/spot/spot_key_v2.cpp
     ${PROJECT_SOURCE_DIR}/src/canon/canon_api.cpp)
   target_include_directories(gpusolver_canon_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
   target_link_libraries(gpusolver_canon_api

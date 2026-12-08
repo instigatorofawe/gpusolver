@@ -1,6 +1,9 @@
 # E14: Waugh Canonicalizer, Board Textures, 1,755-Flop Weights, and `spot_key` v2
 
-Status: implemented on branch `v04/e14` (2026-12-06). Scope: `docs/design/gui.md` §4 row E14, D36, §5.1 (`SpotKey`, `FilterSet::texture`), `ReportTable` (1,755-flop aggregate reports), and review finding 8.
+Status: implemented on branch `v04/e14` (2026-12-06). **MC0b update:** `spot_key` v2 became spot key
+**version 3** of gs.spot/2 (`src/spot/spot_key.{hpp,cpp}`, `gs::spot::spot_key` / `spot_key_of`,
+`gs::api::spot_key_v3`; spot_v2.md §7); `spot_key_v2.{hpp,cpp}`, `spot_key_v2()` and key version 1 are gone, so
+the v1 / v2 names below are history. Scope: `docs/design/gui.md` §4 row E14, D36, §5.1 (`SpotKey`, `FilterSet::texture`), `ReportTable` (1,755-flop aggregate reports), and review finding 8.
 
 ## 1. Files and Libraries
 
@@ -9,7 +12,7 @@ Status: implemented on branch `v04/e14` (2026-12-06). Scope: `docs/design/gui.md
 | Waugh multi-round canonicalizer | `src/canon/canonicalizer.{hpp,cpp}` (moved by MC2 to `include/gpusolver/hand_indexer.hpp`, `src/core/hand_indexer.cpp`; the old header forwards, mc2.md §3) | `gpusolver_canon` (since MC2: `gs_poker`) |
 | 1,755-flop multiplicity weights | `src/canon/flop_weights.{hpp,cpp}` | `gpusolver_canon` |
 | Board texture tagger | `src/canon/textures.{hpp,cpp}` | `gpusolver_canon` |
-| `spot_key` v2 (pure function) | `src/spot/spot_key_v2.{hpp,cpp}` | `gpusolver_canon_api` (linked `PUBLIC` into `gpusolver_api`) |
+| `spot_key` v2 (pure function; version 3 since MC0b) | `src/spot/spot_key.{hpp,cpp}` (was `spot_key_v2.{hpp,cpp}`) | `gpusolver_canon_api` (linked `PUBLIC` into `gpusolver_api`) |
 | Public `gs::api` noexcept facade | `include/gpusolver/api/canon.hpp`, `src/canon/canon_api.cpp` | `gpusolver_canon_api` / `gpusolver_api` |
 | Build integration & header check | `cmake/GpusolverCanon.cmake` (included from `CMakeLists.txt`) | `gpusolver_api_header_check_canon` |
 | Core & exhaustive brute-force tests | `tests/test_canon.cpp` (`canon_*`) | `gpusolver_tests` |
@@ -188,7 +191,8 @@ Thresholds: `score <= 0` -> `kDry` (`"dry"`), `score in {1, 2}` -> `kMedium` (`"
 
 ## 5. `spot_key` v2
 
-Implemented in `src/spot/spot_key_v2.{hpp,cpp}` and exposed via `gs::api::spot_key_v2`.
+Implemented in `src/spot/spot_key_v2.{hpp,cpp}` and exposed via `gs::api::spot_key_v2` (history: since MC0b
+`src/spot/spot_key.{hpp,cpp}` and `gs::api::spot_key_v3`, version 3 over gs.spot/2, no seat reordering).
 
 1. Validate and normalize the input `gs.spot/1` or `gs.spotdoc/1` via `gs::spot::check()` (identical to v1; the `spotdoc` envelope and `engine` options are stripped and excluded).
 2. Drop all combos blocked by `hu.board` from both seats' ranges before canonicalization and tie-breaking (e.g., `AA` vs `AhAd,AhAc,AdAc` on `AsKd2c` produce identical live ranges and the same v2 key, and dead combos cannot bias stabilizer tie-breaking).
@@ -213,7 +217,7 @@ All functions live in `namespace gs::api`, are stateless, thread-safe, `noexcept
 - `int32_t flop_weight(int32_t flop_index) noexcept`
 - `BoardTexture board_texture(const I32Vec& board) noexcept` *(order-free, suit-invariant board-set texture)*
 - `BoardTransitions board_transitions(const I32Vec& ordered_board) noexcept` *(street-ordered transitions; never pass a canonical board)*
-- `SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept`
+- `SpotKeyV2 spot_key_v2(const std::string& spot_json) noexcept` (since MC0b: `SpotKeyV3 spot_key_v3(...)`)
 
 ---
 
@@ -272,7 +276,8 @@ Release test runtimes for the 14 E14 tests (`./build/macos/tests/gpusolver_tests
 
 1. **SQLite `Store` rescan integration (`src/store/`, C11 / E7b)**:
    - Because `Store` is being built in parallel, rescan integration is intentionally left out of E14.
-   - Integration path: during `Store::rescan()`, for each indexed `.isol` / `.ispot` spot JSON, call `gs::api::spot_key_v2(spot_json)` (or `gs::spot::spot_key_v2(spot_json)`), store `spot_key = res.spot_key` with `spot_key_v = 2`, and optionally cache `board_index`, `canonical_board`, and order-free board-set `board_texture(res.canonical_board).tags` (identical to `board_texture(original_board).tags`). If street-transition tags (`turn-*`, `river-*`) are also indexed, compute `board_transitions(original_ordered_board).tags` from the **original street-ordered board**, never from `res.canonical_board`. Nothing stored outside `index.sqlite` changes because favorites and deep links hold `SolutionID`s (D36).
+   - Integration path (history; since MC0b the Store stores the header's version 3 key or `gs::spot::spot_key`, and
+     rows are keyed by the exact spot, gs.index.v1.sql): during `Store::rescan()`, for each indexed `.isol` / `.ispot` spot JSON, call `gs::api::spot_key_v2(spot_json)` (or `gs::spot::spot_key_v2(spot_json)`), store `spot_key = res.spot_key` with `spot_key_v = 2`, and optionally cache `board_index`, `canonical_board`, and order-free board-set `board_texture(res.canonical_board).tags` (identical to `board_texture(original_board).tags`). If street-transition tags (`turn-*`, `river-*`) are also indexed, compute `board_transitions(original_ordered_board).tags` from the **original street-ordered board**, never from `res.canonical_board`. Nothing stored outside `index.sqlite` changes because favorites and deep links hold `SolutionID`s (D36).
 2. **GUI / `src/app/` integration**:
    - `ReportTable` / 1,755-flop aggregate reports: consume `gs::api::flop_weights().weights` (checking `.status.ok()`) or `flop_weight(idx)` and `board_index(flop)` to weight per-flop frequencies/EVs across the 1,755 canonical flops.
    - `FilterSet::texture`: filter report rows and Library queries using `gs::api::board_texture(board).tags` (order-free board-set tags) and, for street-ordered runout views, `gs::api::board_transitions(ordered_board).tags`.

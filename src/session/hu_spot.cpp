@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "session/json_lite.hpp"
+#include "session/solve_backend.hpp"
 #include "spot/spot.hpp"
 
 namespace gs::session {
@@ -22,9 +23,11 @@ std::string trim(const std::string& s) {
 }  // namespace
 
 // The real spot adapter (E4, src/spot): check_spot's rules, the full Pio size grammar and global options,
-// rake and the chip unit. Errors carry their JSON pointer ("/players: ..."); warnings are logged at Build.
+// rake and the chip unit. Errors carry their JSON pointer ("/seats: ..."); warnings are logged at Build.
 HuSpot compile_hu_spot(const std::string& text) {
   const spot::CheckResult r = spot::check(text);
+  if (const api::Diagnostic* e = r.first_error(); e && r.legacy)  // gs.spot/1: a file-format error
+    throw BuildError(api::Code::kFormat, e->pointer + ": " + e->message);
   if (const api::Diagnostic* e = r.first_error())
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
   const spot::HuSpot& s = *r.hu;
@@ -38,6 +41,7 @@ HuSpot compile_hu_spot(const std::string& text) {
     h.start_committed[size_t(p)] = s.start_committed[size_t(p)] / s.chip_unit;  // engine chips
   }
   h.spot_json = r.normalized_json;
+  h.spot_key = r.spot_key;
   for (const api::Diagnostic& d : r.diagnostics)
     if (d.severity == 1) h.warnings.push_back(d.pointer + ": " + d.message);
   return h;

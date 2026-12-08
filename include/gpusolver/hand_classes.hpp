@@ -3,7 +3,7 @@
 //
 // Grid order (gui.md §2.6, poker.hpp class_of_combo / class_names): row and column 0 = ace ... 12 = deuce;
 // pairs on the diagonal, suited hands above it (row = higher rank), offsuit below (row = lower rank):
-//   class_index = row * 13 + col,  "AA" = 0, "AKs" = 1, "AKo" = 13, "32o" = 168.
+//   class_index = row * 13 + col,  "AA" = 0, "AKs" = 1, "AKo" = 13, "22" = 168.
 #pragma once
 
 #include <array>

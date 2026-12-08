@@ -24,13 +24,13 @@ constexpr std::array<std::string_view, 3> kPerf = {"background", "balanced", "ma
 Status fail(Code c, std::string msg, std::string loc = {}) { return {c, std::move(msg), std::move(loc)}; }
 
 // The minimal S3 spot of default_spot_document() when no template is at hand (gui.md §2.2 New Spot).
-constexpr const char* kFallbackSpot = R"({"schema":"gs.spot/1",
- "game":{"variant":"nlhe","bb":10,"ante":0,"rake":{"pct":0,"cap":null},"chip_unit":1},
- "players":[{"id":"BB","role":"OOP","stack":975},{"id":"BTN","role":"IP","stack":975}],
- "start":{"street":"flop","board":"QsJh2h","pot":55,"in_hand":["BB","BTN"],"to_act":"BB",
-          "committed":{"BB":27.5,"BTN":27.5}},
- "ranges":{"BB":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",
-           "BTN":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"},
+constexpr const char* kFallbackSpot = R"({"schema":"gs.spot/2",
+ "game":{"variant":"nlhe","bb":10,"rake":{"pct":0,"cap":null},"chip_unit":1},
+ "seats":[{"id":"BB","stack":975,"committed":27.5,
+           "range":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s"},
+          {"id":"BTN","stack":975,"committed":27.5,
+           "range":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"}],
+ "start":{"street":"flop","board":"QsJh2h","pot":55},
  "tree":{"kind":"sizes","syntax":"pio","sizes":{
    "flop":[{"seat":"BB","bet":"33","raise":""},{"seat":"BTN","bet":"33","raise":""}],
    "turn":[{"seat":"BB","bet":"75","raise":"3x"},{"seat":"BTN","bet":"75","raise":"3x"}],
@@ -92,13 +92,18 @@ std::optional<SpotDocument> SpotDocument::parse(const std::string& text, Status*
   if (j.is_discarded() || !j.is_object()) return set(fail(Code::kParseError, "not a JSON object"));
   SpotDocument d;
   const std::string schema = j.value("schema", "");
-  if (schema == "gs.spot/1") {  // a bare spot (File ▸ Open of a .json spot)
+  if (schema == "gs.spot/2") {  // a bare spot (File ▸ Open of a .json spot)
     d.spot_json = j.dump();
     if (error) *error = {};
     return d;
   }
-  if (schema != "gs.spotdoc/1")
-    return set(fail(Code::kFormat, "not a gs.spotdoc/1 document (schema \"" + schema + "\")", "/schema"));
+  // gs.spot/1 and gs.spotdoc/1 were deleted without a converter (preflop_scope.md §9.1 #8): say so plainly.
+  std::string inner;
+  if (const auto sp = j.find("spot"); sp != j.end() && sp->is_object()) inner = sp->value("schema", "");
+  if (schema == "gs.spot/1" || schema == "gs.spotdoc/1" || inner == "gs.spot/1")
+    return set(fail(Code::kFormat, std::string(kLegacySpotFileMessage), "/schema"));
+  if (schema != "gs.spotdoc/2")
+    return set(fail(Code::kFormat, "not a gs.spotdoc/2 document (schema \"" + schema + "\")", "/schema"));
   const auto spot = j.find("spot");
   if (spot == j.end() || !spot->is_object()) return set(fail(Code::kFormat, "missing spot", "/spot"));
   d.spot_json = spot->dump();
@@ -135,7 +140,7 @@ std::optional<SpotDocument> SpotDocument::parse(const std::string& text, Status*
       d.view = u->value("view", "");
     }
   } catch (const json::exception& e) {
-    return set(fail(Code::kFormat, std::string("bad gs.spotdoc/1 field: ") + e.what()));
+    return set(fail(Code::kFormat, std::string("bad gs.spotdoc/2 field: ") + e.what()));
   }
   if (error) *error = {};
   return d;
@@ -143,7 +148,7 @@ std::optional<SpotDocument> SpotDocument::parse(const std::string& text, Status*
 
 std::string SpotDocument::to_json() const {
   json j = json::object();
-  j["schema"] = "gs.spotdoc/1";
+  j["schema"] = "gs.spotdoc/2";
   if (!name.empty()) j["name"] = name;
   j["spot"] = json::parse(spot_json.empty() ? "{}" : spot_json, nullptr, false);
   if (j["spot"].is_discarded()) j["spot"] = json::object();

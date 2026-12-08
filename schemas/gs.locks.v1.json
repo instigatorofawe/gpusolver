@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://isolver.local/schemas/gs.locks.v1.json",
   "title": "gs.locks/1: a node-lock document (E10, E10b)",
-  "description": "docs/design/gui_contracts.md section 4.13. The argument of Job::check_locks / apply_locks, the answer of get_locks() and the gs.sol/1 `locks` section (which keep lock:true entries only, normalized: compact, keys sorted, floats %.9g). Additive changes only: new optional members.",
+  "description": "docs/design/gui_contracts.md section 4.13. The argument of Job::check_locks / apply_locks, the answer of get_locks() and the gs.sol `locks` section (which keep lock:true entries only, normalized: compact, keys sorted, floats %.9g). Additive changes only: new optional members.",
   "type": "object",
   "required": ["schema", "locks"],
   "additionalProperties": false,

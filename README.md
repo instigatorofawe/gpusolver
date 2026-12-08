@@ -159,8 +159,9 @@ CMake options:
 ## Command line
 
 `isolver` (built with the library, `build/<preset>/isolver`) solves a spot and saves a `.isol` solution that the
-GUI opens. It drives the same `gs::api` facade as the GUI. Spots are gs.spot/1 JSON (`schemas/`) or `.ispot`
-documents.
+GUI opens. It drives the same `gs::api` facade as the GUI. Spots are gs.spot/2 JSON (`schemas/`,
+docs/design/spot_v2.md) or `.ispot` documents (gs.spotdoc/2). Spots and solutions made before MC0b (gs.spot/1,
+gs.sol/1) no longer open: create the spot again and re-solve.
 
 ```sh
 isolver check spot.json                     # validate; tree size and memory estimate (--json for scripts)
@@ -170,7 +171,7 @@ isolver solve spot.json -o full.isol --save full          # Full save (includes 
 isolver solve --continue full.isol -o out.isol            # continue a Full save (same --backend options as a spot)
 isolver info out.isol                       # spot, settings, exploitability, EVs, browse_bytes, resumable
 isolver info out.isol --open --browse-only  # open without regret region (less accounted memory)
-isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/1
+isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/2
 isolver pio export spot.json -o config.txt  # and back
 ```
 
@@ -182,7 +183,7 @@ error. `isolver <command> --help` lists the options; docs/design/multiplatform.m
 iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). Waves S1, S2 and S3a
 are done, S3b / S3c are measured on macOS, and the UX-2a design tokens are in:
 
-* S1: one window per document (a spot `.ispot` / gs.spot/1 `.json`, or a solution `.isol` in browse mode),
+* S1: one window per document (a spot `.ispot` / gs.spot/2 `.json`, or a solution `.isol` in browse mode),
   the full menu bar from one command catalog (later items disabled, never hidden), Build / Go / Stop with the
   live grid, saving and reopening solutions, a close guard for unsaved solves, Settings, Keyboard Shortcuts,
   About (with the Slint attribution), file dialogs, window and session restore, and the browser components.
@@ -298,8 +299,8 @@ src/hybrid/             portable hybrid orchestration HybridSolver<Device> and t
 src/metal/              Metal host code (Objective-C++), MetalDevice, and shaders/
 src/cuda/               CUDA kernels, their launch API and CudaDevice (GPUSOLVER_ENABLE_CUDA)
 src/api/, src/session/  the facade and the HU engine behind it (HuBackend, jobs, queries)
-src/spot/, src/nav/     spot schema (gs.spot/1), estimates, spot_key v2; node navigation, outline
-src/gsol/, src/store/   .isol solution files (gs.sol/1); SQLite library index (Store, C11)
+src/spot/, src/nav/     spot schema (gs.spot/2), estimates, spot key v3; node navigation, outline
+src/gsol/, src/store/   .isol solution files (gs.sol/2); SQLite library index (Store, C11)
 src/app/                GUI app core (C3'): toolkit-free models over gs::api
 apps/isolver/           Slint GUI (GPUSOLVER_BUILD_GUI): shell, ui/*.slint, components, gate
 packaging/              THIRD_PARTY_NOTICES.txt, macOS notarize.sh, Linux .desktop and README.txt

@@ -89,7 +89,7 @@ TEST(app_settings_round_trip) {
   classic.appearance.four_colour_deck = false;
   CHECK(Settings::from_json(classic.to_json()) == classic);
   CHECK(migrate_settings_json(R"({"schema":"isolver.settings/3","appearance":{"palette":"classic"}})")
-            .find("isolver.settings/4") != std::string::npos);
+            .find("isolver.settings/5") != std::string::npos);
 }
 
 // The default theme's flip to Light (L2 + L4 integration): files of every schema keep an explicit choice and
@@ -159,9 +159,9 @@ TEST(app_settings_schema_versions) {
   CHECK_EQ(settings_schema_version("isolver.settings/2"), 2);
   CHECK_EQ(settings_schema_version("isolver.settings/x"), 0);
   CHECK_EQ(settings_schema_version("other/1"), 0);
-  // v1 -> v4: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
+  // v1 -> v5: memory_warning given as a percentage becomes a fraction; new keys take their defaults.
   const std::string v1 = R"({"schema":"isolver.settings/1","solver":{"memory_warning":80,"max_iterations":5}})";
-  CHECK(migrate_settings_json(v1).find("isolver.settings/4") != std::string::npos);
+  CHECK(migrate_settings_json(v1).find("isolver.settings/5") != std::string::npos);
   Settings::LoadInfo info;
   std::string err;
   const Settings s = Settings::from_json(v1, &err, &info);
@@ -242,4 +242,26 @@ TEST(app_settings_store_listeners_and_newer_files) {
   CHECK(text.find("\"future\"") != std::string::npos);
   CHECK(text.find("isolver.settings/7") != std::string::npos);
   CHECK(text.find("33") != std::string::npos);
+}
+
+// U7 (schema 5): the Range Explorer and graph settings round-trip; a v4 file takes their defaults; malformed
+// edges keep the defaults.
+TEST(app_settings_v5_explorer) {
+  Settings s;
+  s.data.explorer.show_ev = false;
+  s.data.explorer.eq_edges = {33, 66};
+  s.data.explorer.custom = {{"TRASH", "(nothing) && (no_draw)"}};
+  s.data.explorer.full_bars = true;
+  s.data.explorer.percent = true;
+  s.data.graph.hidden_seats = {0};
+  s.data.graph.ev = true;
+  CHECK(Settings::from_json(s.to_json()) == s);
+  const std::string v4 = R"({"schema":"isolver.settings/4","data":{"units":"chips"}})";
+  const auto m = Settings::from_json(migrate_settings_json(v4));
+  CHECK(m.data.explorer == ExplorerSettings{});
+  CHECK(m.data.graph == GraphSettings{});
+  const auto bad = Settings::from_json(
+      R"({"schema":"isolver.settings/5","data":{"explorer":{"eq_edges":[10,"x"],"ev_edges":[50,10]}}})");
+  CHECK(bad.data.explorer.eq_edges == std::vector<double>({25, 50, 75}));
+  CHECK(bad.data.explorer.ev_edges == std::vector<double>({10, 50}));
 }

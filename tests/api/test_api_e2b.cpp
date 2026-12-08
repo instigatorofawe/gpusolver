@@ -33,31 +33,28 @@ namespace {
 
 // S1 (river, pfs-ref S1: SRP ranges on QsJh2h8d3c, 33% / 75% pot bets, 3x raises).
 const char* kS1Spot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":900},{"id":"BTN","role":"IP","stack":900}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"river","board":"QsJh2h8d3c","pot":200},)"
-    R"("ranges":{"BB":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",)"
-    R"("BTN":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"},)"
+    R"("seats":[{"id":"BB","stack":900,"range":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s"},)"
+    R"({"id":"BTN","stack":900,"range":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"33,75","raise":"3x"},)"
     R"({"seat":"BTN","bet":"33,75","raise":"3x"}]}}})";
 
 // S2 (turn, QsJh2h8d, pot 120, stacks 940; 75% / 3x on turn, 75% on river).
 const char* kS2Spot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":940},{"id":"BTN","role":"IP","stack":940}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"QsJh2h8d","pot":120},)"
-    R"("ranges":{"BB":"99-22,AJs-A2s,KJs-K9s,QJs-Q9s,J9s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo,KJo,QJo",)"
-    R"("BTN":"AA-22,AKs-A2s,KQs-KTs,QJs-QTs,JTs,T9s,98s,87s,76s,65s,AKo-ATo,KQo,KJo,QJo"},)"
+    R"("seats":[{"id":"BB","stack":940,"range":"99-22,AJs-A2s,KJs-K9s,QJs-Q9s,J9s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo,KJo,QJo"},)"
+    R"({"id":"BTN","stack":940,"range":"AA-22,AKs-A2s,KQs-KTs,QJs-QTs,JTs,T9s,98s,87s,76s,65s,AKo-ATo,KQo,KJo,QJo"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"turn":[{"seat":"BB","bet":"75","raise":"3x"},)"
     R"({"seat":"BTN","bet":"75","raise":"3x"}],"river":[{"seat":"BB","bet":"75","raise":""},)"
     R"({"seat":"BTN","bet":"75","raise":""}]}}})";
 
 // Small two-tone flop spot with clubs/diamonds isomorphism (8c <-> 8d).
 const char* kIsoFlopSpot =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":80},{"id":"BTN","role":"IP","stack":80}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"flop","board":"QsJh2h","pot":40},)"
-    R"("ranges":{"BB":"AA,KK,KQs,JTs,T9s,A5s","BTN":"QQ,JJ,AKs,98s,KJs,AK"},)"
+    R"("seats":[{"id":"BB","stack":80,"range":"AA,KK,KQs,JTs,T9s,A5s"},{"id":"BTN","stack":80,"range":"QQ,JJ,AKs,98s,KJs,AK"}],)"
     R"("tree":{"kind":"sizes","sizes":{"flop":[{"seat":"BB","bet":"50","raise":""},{"seat":"BTN","bet":"50","raise":""}],)"
     R"("turn":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}],)"
     R"("river":[{"seat":"BB","bet":"a","raise":""},{"seat":"BTN","bet":"a","raise":""}]}}})";
@@ -512,10 +509,9 @@ TEST(api_e2b_eqr_fields_and_consistency) {
   // eqr must be cleanly 0 (NaN/Inf-free) while seat_eqr stays exact.
   {
     const char* kZeroEqRiver =
-        R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-        R"("players":[{"id":"BB","role":"OOP","stack":100},{"id":"BTN","role":"IP","stack":100}],)"
+        R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
         R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
-        R"("ranges":{"BB":"5c4c,AcAs","BTN":"KcKs,AdAh"},)"
+        R"("seats":[{"id":"BB","stack":100,"range":"5c4c,AcAs"},{"id":"BTN","stack":100,"range":"KcKs,AdAh"}],)"
         R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"75","raise":""},)"
         R"({"seat":"BTN","bet":"75","raise":""}]}}})";
     auto z = build_hu(kZeroEqRiver, 20, true);

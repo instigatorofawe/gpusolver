@@ -5,15 +5,18 @@
 -- deleting index.sqlite loses nothing. Hence the schema evolves by version, never by migration: a reader
 -- that finds another `PRAGMA user_version` (or meta.schema) deletes the file and rescans.
 --
--- Conventions: SolutionID = the gs.sol/1 header's solution_id (UUIDv7, lowercase); spot_key = "<v>:<hex>"
--- (schemas/README.md §4); paths are absolute with '/' separators; times are RFC 3339 UTC text, file mtimes
--- integer nanoseconds; JSON columns hold canonical JSON (schemas/README.md §3). Seats are rows or arrays,
--- never "OOP"/"IP" columns. Favorites are NOT here: they live in <root>/favorites.json (app core) and hold
--- SolutionIDs (D36), resolved through solutions/files.
+-- Conventions: SolutionID = the gs.sol/2 header's solution_id (UUIDv7, lowercase); spot_key = "<v>:<hex>"
+-- (schemas/README.md §4); spot_id = the 64 lowercase hex digits of SHA-256 over the canonical normalized
+-- spot (exact identity: suit-isomorphic spots share a spot_key but not a spot_id); paths are absolute with
+-- '/' separators; times are RFC 3339 UTC text, file mtimes integer nanoseconds; JSON columns hold canonical
+-- JSON (schemas/README.md §3). Seats are rows or arrays, never "OOP"/"IP" columns. Favorites are NOT here:
+-- they live in <root>/favorites.json (app core) and hold SolutionIDs (D36), resolved through solutions/files.
 --
 -- Opened with: PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000.
 
-PRAGMA user_version = 1;
+-- user_version 2 (MC0b fix round): spots keyed by spot_id, spot_key a grouping column. Version 1 keyed spots
+-- by spot_key, which merged suit-isomorphic spots once the key became suit-canonical (spot key version 3).
+PRAGMA user_version = 2;
 
 -- Key-value facts about this index: schema ('gs.index/1'), spot_key_v (the spot key version the rows use),
 -- library_root, built_at, writer (engine version that built it).
@@ -22,30 +25,33 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 ) WITHOUT ROWID;
 
--- One row per distinct spot (normalized gs.spot/1). Several solutions may share a spot (D21: grouped in the
--- Library). spot_key and spot_key_v are plain columns: a new key version (E14) is a rescan, nothing outside
--- the index stores a key (D36).
+-- One row per distinct spot (normalized gs.spot/2, exact: spot_id). Several solutions may share a spot (D21:
+-- grouped in the Library). spot_key groups suit-isomorphic spots (spot key version 3 is suit-canonical, E14),
+-- so several rows may share it; board and spot_json are always the row's own. spot_key and spot_key_v are
+-- plain columns: a new key version is a rescan, nothing outside the index stores a key (D36).
 CREATE TABLE spots (
-  spot_key    TEXT PRIMARY KEY NOT NULL,  -- "<v>:<hex>"
-  spot_key_v  INTEGER NOT NULL,           -- the <v> part: 1 = hash of the normalized spot (E4)
+  spot_id     TEXT PRIMARY KEY NOT NULL,  -- SHA-256 hex of spot_json
+  spot_key    TEXT NOT NULL,              -- "<v>:<hex>"; shared by suit-isomorphic spots
+  spot_key_v  INTEGER NOT NULL,           -- the <v> part: 3 = gs.spot/2 key (spot_v2.md §7; MC0b)
   variant     TEXT NOT NULL,              -- game.variant: "nlhe"
   street      TEXT NOT NULL,              -- start.street: "flop" | "turn" | "river"
-  board       TEXT NOT NULL,              -- start.board as normalized ("QsJh2h")
+  board       TEXT NOT NULL,              -- start.board as normalized ("QsJh2h"), this spot's own suits
   board_ranks TEXT NOT NULL,              -- ranks only, high to low ("QJ2"), for "board:" searches
   pot         REAL NOT NULL,              -- start.pot, chips
   eff_stack   REAL NOT NULL,              -- smallest stack of the seats in hand, chips
   bb          REAL NOT NULL,              -- game.bb
   seat_ids    TEXT NOT NULL,              -- seat ids in table order, comma-separated ("BB,BTN")
   rake_pct    REAL NOT NULL DEFAULT 0,
-  spot_json   TEXT NOT NULL               -- the normalized gs.spot/1, canonical
+  spot_json   TEXT NOT NULL               -- the normalized gs.spot/2, canonical
 ) WITHOUT ROWID;
+CREATE INDEX spots_by_key ON spots (spot_key);
 CREATE INDEX spots_by_board ON spots (board_ranks);
 
 -- One row per SolutionID. Job::save draws a fresh SolutionID for every save, and a copied file keeps it, so
 -- one solution may have several files (table files).
 CREATE TABLE solutions (
   solution_id         TEXT PRIMARY KEY NOT NULL,
-  spot_key            TEXT NOT NULL REFERENCES spots (spot_key),
+  spot_id             TEXT NOT NULL REFERENCES spots (spot_id),
   parent_id           TEXT,                     -- provenance.parent_solution_id when present (a re-save or
                                                 -- continuation of another solution); not a foreign key
   save_mode           TEXT NOT NULL,            -- "standard" | "full" | "no_rivers" | "no_turns"
@@ -63,9 +69,9 @@ CREATE TABLE solutions (
   tree_fingerprint    TEXT NOT NULL,            -- header tree.fingerprint
   tree_nodes          INTEGER NOT NULL,
   title               TEXT NOT NULL,            -- generated: "BB vs BTN · QsJh2h · 100bb" (gui_contracts.md §4.6)
-  header_json         TEXT NOT NULL             -- the gs.sol/1 header without `spot` (provenance, layout, sections)
+  header_json         TEXT NOT NULL             -- the gs.sol/2 header without `spot` (provenance, layout, sections)
 ) WITHOUT ROWID;
-CREATE INDEX solutions_by_spot ON solutions (spot_key);
+CREATE INDEX solutions_by_spot ON solutions (spot_id);
 CREATE INDEX solutions_by_created ON solutions (created);
 
 -- Files holding a solution. A file outside the library root is kept (it was saved or opened there) and
@@ -85,7 +91,7 @@ CREATE INDEX files_by_solution ON files (solution_id);
 -- Root values per seat (summary/root): one row per seat index.
 CREATE TABLE solution_seats (
   solution_id TEXT NOT NULL REFERENCES solutions (solution_id) ON DELETE CASCADE,
-  seat        INTEGER NOT NULL,           -- 0-based seat index (players order)
+  seat        INTEGER NOT NULL,           -- 0-based seat index (seats order)
   seat_id     TEXT NOT NULL,              -- "BB"
   role        TEXT NOT NULL DEFAULT '',   -- display label from the spot ("OOP"), may be empty
   ev          REAL,                       -- chips, pot share (gsol_format.md §4.5)
@@ -95,7 +101,7 @@ CREATE TABLE solution_seats (
 ) WITHOUT ROWID;
 
 -- Node summaries for reports and the Library inspector (summary/root, summary/nodes, summary/turns of
--- gs.sol/1; every file has at least its root row). Per-action and per-seat values are canonical JSON arrays
+-- gs.sol/2; every file has at least its root row). Per-action and per-seat values are canonical JSON arrays
 -- in the node's action / seat order (NodeView semantics, nodeview.md).
 CREATE TABLE nodes (
   solution_id TEXT NOT NULL REFERENCES solutions (solution_id) ON DELETE CASCADE,

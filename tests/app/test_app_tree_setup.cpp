@@ -1,4 +1,4 @@
-// C3' S2 U3: the Tab 1 setup model without a window: field <-> gs.spot/1 mapping and validation (SpotSetup),
+// C3' S2 U3: the Tab 1 setup model without a window: field <-> gs.spot/2 mapping and validation (SpotSetup),
 // board text, check_spot pointers to fields, the estimate presentation, built-in templates and the range
 // editor sheet (painting, text sync, invert, its own undo).
 #include <cmath>
@@ -119,19 +119,20 @@ TEST(app_tree_setup_validates_and_applies) {
   CHECK_EQ(c.error_pos, 3);
   const auto r = s.apply("range.oop", "AA,KK", false, &c);
   CHECK(r && c.ok());
-  CHECK(j_of(*r)["ranges"]["BB"] == "AA,KK");
+  CHECK(j_of(*r)["seats"][0]["range"] == "AA,KK");
   // Board: normalized, and the street follows the card count.
   const auto b = s.apply("board", "qs jh 2h 7c");
   CHECK(b && j_of(*b)["start"]["board"] == "QsJh2h7c" && j_of(*b)["start"]["street"] == "turn");
   CHECK(!s.apply("board", "QsJh"));
   // Pot: equal halves of committed follow.
   const auto p = s.apply("pot", "60");
-  CHECK(p && j_of(*p)["start"]["pot"] == 60 && j_of(*p)["start"]["committed"]["BB"] == 30);
+  CHECK(p && j_of(*p)["start"]["pot"] == 60 && j_of(*p)["seats"][0]["committed"] == 30 &&
+        j_of(*p)["seats"][1]["committed"] == 30);
   CHECK(!s.apply("pot", "0"));
   CHECK(!s.apply("pot", "abc"));
   // Stacks by seat.
   const auto st = s.apply("stack.ip", "500");
-  CHECK(st && j_of(*st)["players"][1]["stack"] == 500 && j_of(*st)["players"][0]["stack"] == 975);
+  CHECK(st && j_of(*st)["seats"][1]["stack"] == 500 && j_of(*st)["seats"][0]["stack"] == 975);
   // Sizes: Pio syntax checked by the engine; Same sizes writes both seats.
   CHECK(!s.apply("size.flop.oop.bet", "33, zz", false, &c));
   CHECK(c.state == FieldState::kError && c.error_pos >= 0);
@@ -194,11 +195,12 @@ TEST(app_tree_setup_flags_choices_actions) {
 
 TEST(app_tree_setup_pointers) {
   const SpotSetup s = default_setup();
-  CHECK(s.field_for_pointer("/ranges/BB") == "range.oop");
-  CHECK(s.field_for_pointer("/ranges/BTN") == "range.ip");
+  CHECK(s.field_for_pointer("/seats/0/range") == "range.oop");
+  CHECK(s.field_for_pointer("/seats/1/range") == "range.ip");
   CHECK(s.field_for_pointer("/start/board") == "board");
   CHECK(s.field_for_pointer("/start/pot") == "pot");
-  CHECK(s.field_for_pointer("/players/1/stack") == "stack.ip");
+  CHECK(s.field_for_pointer("/seats/1/stack") == "stack.ip");
+  CHECK(s.field_for_pointer("/seats/0/committed") == "pot");
   CHECK(s.field_for_pointer("/tree/sizes/turn/1/raise") == "size.turn.ip.raise");
   CHECK(s.field_for_pointer("/tree/sizes/flop/0/bet") == "size.flop.oop.bet");
   CHECK(s.field_for_pointer("/tree/sizes/donk/river") == "size.river.donk");
@@ -218,11 +220,12 @@ TEST(app_tree_setup_pointers) {
 TEST(app_tree_setup_rejects_bad_spots) {
   std::string err;
   CHECK(!SpotSetup::parse("[]", &err) && !err.empty());
-  CHECK(!SpotSetup::parse(R"({"players":[{"id":"A"}]})", &err));
-  // Roles decide OOP even when IP is listed first.
-  const auto s = SpotSetup::parse(R"({"players":[{"id":"BTN","role":"IP","stack":100},{"id":"BB","role":"OOP","stack":90}],
-    "ranges":{"BB":"AA","BTN":"KK"}})");
-  CHECK(s && s->seat_id(0) == "BB" && s->range(0) == "AA" && s->value("stack.oop") == "90");
+  CHECK(!SpotSetup::parse(R"({"seats":[{"id":"A"}]})", &err));
+  // gs.spot/1 members are not read.
+  CHECK(!SpotSetup::parse(R"({"players":[{"id":"BB","role":"OOP","stack":90},{"id":"BTN","role":"IP","stack":100}]})"));
+  // The first seat is OOP, whatever its id (spot_v2.md §3).
+  const auto s = SpotSetup::parse(R"({"seats":[{"id":"BTN","stack":100,"range":"KK"},{"id":"BB","stack":90,"range":"AA"}]})");
+  CHECK(s && s->seat_id(0) == "BTN" && s->range(0) == "KK" && s->value("stack.oop") == "100");
 }
 
 TEST(app_tree_estimate_view) {
@@ -349,7 +352,7 @@ TEST(app_tree_templates) {
   const json j = j_of(*r);
   CHECK(j["start"]["board"] == "Td9d4c7h" && j["start"]["street"] == "turn");
   CHECK(j["game"]["rake"]["pct"] == 5);
-  CHECK(j["players"][0]["id"] == "SB");
+  CHECK(j["seats"][0]["id"] == "SB");
   std::string err;
   CHECK(!apply_setup_template(cur.dump(), SetupTemplate{"builtin:nope", "x", {}, true}, &err) && !err.empty());
   CHECK(!apply_setup_template(cur.dump(), SetupTemplate{"file:x", "x", "/nonexistent/x.ispot", false}, &err));

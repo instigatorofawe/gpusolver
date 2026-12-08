@@ -1,5 +1,5 @@
-// spot_key v2 implementation (E14).
-#include "spot/spot_key_v2.hpp"
+// spot_key version 3 (spot_v2.md §7; the canonicalization is E14's).
+#include "spot/spot_key.hpp"
 
 #include <algorithm>
 
@@ -51,21 +51,10 @@ Range permute_range(const Range& range, const std::array<uint8_t, 4>& perm) {
   return dst;
 }
 
-SpotKeyV2Result spot_key_v2(const std::string& spot_json) {
-  SpotKeyV2Result out;
-  const CheckResult chk = check(spot_json);
-  if (const api::Diagnostic* err = chk.first_error()) {
-    out.status = {api::Code::kInvalidArgument, err->message, err->pointer};
-    return out;
-  }
-  if (!chk.hu) {
-    out.status = {api::Code::kInternal, "spot check succeeded without compiled HU spot", ""};
-    return out;
-  }
-
-  const HuSpot& hu = *chk.hu;
+SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json) {
+  SpotKeyResult out;
   // Drop combos blocked by the board before canonicalization & stabilizer tie-breaking so that
-  // dead combos never affect the canonical range or spot_key v2.
+  // dead combos never affect the canonical range or the key.
   const CardMask board_mask = mask_of(hu.board);
   const Range live_r0 = strip_dead_combos(hu.ranges[0], board_mask);
   const Range live_r1 = strip_dead_combos(hu.ranges[1], board_mask);
@@ -75,7 +64,7 @@ SpotKeyV2Result spot_key_v2(const std::string& spot_json) {
   const canon::CanonicalResult cb = canon::canonicalize_board(hu.board, /*ordered_streets=*/false);
   const auto stab = canon::board_stabilizer(cb.canonical, /*ordered_streets=*/false);
 
-  // Minimize (OOP live range, IP live range) lexicographically over the canonical board's suit
+  // Minimize (seat 0 live range, seat 1 live range) lexicographically over the canonical board's suit
   // stabilizer so that suit-specific range tokens on symmetric boards get a unique canonical form.
   std::array<uint8_t, 4> best_perm = cb.suit_perm;
   Range best_r0 = permute_range(live_r0, best_perm);
@@ -92,36 +81,35 @@ SpotKeyV2Result spot_key_v2(const std::string& spot_json) {
     }
   }
 
-  json j = json::parse(chk.normalized_json);
-  // Canonicalize seat-ordered arrays by role: OOP (hu.seat_id[0]) first, IP (hu.seat_id[1]) second.
-  if (j.contains("players") && j["players"].is_array() && j["players"].size() == 2 &&
-      j["players"][0].value("id", "") == hu.seat_id[1]) {
-    std::swap(j["players"][0], j["players"][1]);
-  }
-  j["start"]["in_hand"] = json::array({hu.seat_id[0], hu.seat_id[1]});
-  if (j.contains("tree") && j["tree"].contains("sizes") && j["tree"]["sizes"].is_object()) {
-    for (const char* st_name : {"flop", "turn", "river"}) {
-      auto it = j["tree"]["sizes"].find(st_name);
-      if (it != j["tree"]["sizes"].end() && it->is_array() && it->size() == 2 &&
-          (*it)[0].value("seat", "") == hu.seat_id[1]) {
-        std::swap((*it)[0], (*it)[1]);
-      }
-    }
-  }
-
+  json j = json::parse(normalized_json);
   std::string bstr;
   bstr.reserve(cb.canonical.size() * 2);
   for (Card c : cb.canonical) bstr += card_string(c);
   j["start"]["board"] = bstr;
-  j["ranges"][hu.seat_id[0]] = best_r0.to_string();
-  j["ranges"][hu.seat_id[1]] = best_r1.to_string();
+  j["seats"][0]["range"] = best_r0.to_string();
+  j["seats"][1]["range"] = best_r1.to_string();
 
   out.canonical_json = canonical(j);
-  out.spot_key = std::to_string(kSpotKeyV2Version) + ":" + sha256_hex(out.canonical_json).substr(0, 32);
+  out.spot_key = std::to_string(kSpotKeyVersion) + ":" + sha256_hex(out.canonical_json).substr(0, 32);
   out.canonical_board = cb.canonical;
   out.suit_perm = best_perm;
   out.board_index = cb.index;
   return out;
+}
+
+SpotKeyResult spot_key(const std::string& spot_json) {
+  const CheckResult chk = check(spot_json);
+  if (const api::Diagnostic* err = chk.first_error()) {
+    SpotKeyResult out;
+    out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};
+    return out;
+  }
+  if (!chk.hu) {
+    SpotKeyResult out;
+    out.status = {api::Code::kInternal, "spot check succeeded without compiled HU spot", ""};
+    return out;
+  }
+  return spot_key_of(*chk.hu, chk.normalized_json);
 }
 
 }  // namespace gs::spot

@@ -721,10 +721,10 @@ fs::path prepare_perf(const std::string& dir, const PerfOptions& opts) {
   if (!in) throw std::runtime_error("perf: cannot read " + src.string());
   nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
   if (!j.is_object()) throw std::runtime_error("perf: " + src.string() + " is not JSON");
-  if (j.value("schema", std::string()) == "gs.spot/1")
-    j = {{"schema", "gs.spotdoc/1"}, {"name", src.stem().string()}, {"spot", j}};
-  if (j.value("schema", std::string()) != "gs.spotdoc/1" || !j.contains("spot"))
-    throw std::runtime_error("perf: " + src.string() + " is neither gs.spotdoc/1 nor gs.spot/1");
+  if (j.value("schema", std::string()) == "gs.spot/2")
+    j = {{"schema", "gs.spotdoc/2"}, {"name", src.stem().string()}, {"spot", j}};
+  if (j.value("schema", std::string()) != "gs.spotdoc/2" || !j.contains("spot"))
+    throw std::runtime_error("perf: " + src.string() + " is neither gs.spotdoc/2 nor gs.spot/2");
   // No accuracy stop and no limits: the scenario stops the solve itself.
   j["targets"] = {{"target_metric", 0}, {"max_iterations", 0}, {"max_seconds", 0}};
   j["solutions"] = nlohmann::json::array();

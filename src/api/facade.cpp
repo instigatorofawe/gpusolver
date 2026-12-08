@@ -111,7 +111,7 @@ Status Job::build(const std::string& spot_json, const EngineOptions& o) noexcept
 // Continuing a Full save (E7b, E7c; gui_contracts.md §4.5): a Build whose engine options name the file
 // ("_resume_file", read by the HU backend); the file's spot is the build's spot. The command only enqueues the
 // Build (C8 table codes); the header is read on the worker (BuildRequest::prepare), so every refusal reaches
-// Progress::error with its code, like any failed build: kIo (cannot read), kFormat (not a gs.sol/1 file, no
+// Progress::error with its code, like any failed build: kIo (cannot read), kFormat (not a gs.sol/2 file, no
 // spot), kUnsupported (not a Full save), kInvalidArgument (engine options).
 Status Job::build_from_file(const std::string& file, const EngineOptions& o) noexcept {
   return guarded([&]() -> Status {

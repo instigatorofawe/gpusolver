@@ -1,6 +1,7 @@
 #include "app/view_state.hpp"
 
 #include <array>
+#include <cctype>
 #include <charconv>
 
 namespace gs::app {
@@ -9,6 +10,31 @@ namespace {
 constexpr std::array<std::string_view, 7> kModes = {"strategy", "strategy_ev", "ev",        "equity",
                                                     "eqr",      "range",       "compare_ev"};
 constexpr std::array<std::string_view, 3> kUnits = {"chips", "pct", "bb"};
+
+std::string encode_value(std::string_view v) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string o;
+  for (const unsigned char c : v) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == ':')
+      o += char(c);
+    else
+      o += '%', o += kHex[c >> 4], o += kHex[c & 15];
+  }
+  return o;
+}
+std::string decode_value(std::string_view v) {
+  auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+  std::string o;
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (v[i] == '%' && i + 2 < v.size() && hex(v[i + 1]) >= 0 && hex(v[i + 2]) >= 0) {
+      o += char(hex(v[i + 1]) * 16 + hex(v[i + 2]));
+      i += 2;
+    } else {
+      o += v[i] == '+' ? ' ' : v[i];
+    }
+  }
+  return o;
+}
 }  // namespace
 
 std::string_view mode_name(ViewMode m) { return kModes[size_t(m)]; }
@@ -30,6 +56,19 @@ std::string ViewState::encode() const {
                                                 : std::to_string(grid.seat);
   s += "&units=";
   s += kUnits[size_t(units)];
+  if (!filter.picks.empty()) {
+    std::string p;
+    for (const auto& x : filter.picks)
+      p += (p.empty() ? "" : ",") + encode_value(std::string(x.negated ? "!" : "") + x.row);
+    s += "&picks=" + p;
+  } else if (!filter.typed.empty()) {
+    s += "&expr=" + encode_value(filter.typed);
+  }
+  if (!filter.suits.empty()) {
+    std::string p;
+    for (const uint8_t m : filter.suits) p += (p.empty() ? "" : ",") + std::to_string(int(m));
+    s += "&suits=" + p;
+  }
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -59,6 +98,33 @@ ViewState ViewState::decode(std::string_view q) {
         v.grid = {};
     } else if (key == "units") {
       v.units = val == "pct" ? Units::kPotPercent : val == "bb" ? Units::kBigBlinds : Units::kChips;
+    } else if (key == "picks") {
+      // Each id is encoded on its own (a custom group's name may hold ','); an id the explorer no longer has
+      // drops out of the expression (row_term).
+      const std::string_view all = val;
+      size_t a = 0;
+      while (a <= all.size()) {
+        const size_t c = all.find(',', a);
+        std::string id = decode_value(all.substr(a, c == std::string_view::npos ? std::string_view::npos : c - a));
+        RowPick p;
+        if (id.starts_with("!")) p.negated = true, id.erase(0, 1);
+        if (!row_group(id).empty()) p.row = std::move(id), v.filter.picks.push_back(std::move(p));
+        if (c == std::string_view::npos) break;
+        a = c + 1;
+      }
+    } else if (key == "expr") {
+      v.filter.typed = decode_value(val);
+    } else if (key == "suits") {
+      std::string_view rest = val;
+      while (!rest.empty()) {
+        const size_t c = rest.find(',');
+        const std::string_view item = rest.substr(0, c);
+        int m = 0;
+        const auto r = std::from_chars(item.data(), item.data() + item.size(), m);
+        v.filter.suits.push_back(r.ec == std::errc() && m >= 0 && m <= 15 ? uint8_t(m) : 0);
+        rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
+      }
+      while (!v.filter.suits.empty() && v.filter.suits.back() == 0) v.filter.suits.pop_back();
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

@@ -4,8 +4,9 @@
 // Everything here is display-ready (src/app/views.hpp, grid_model.hpp, pk_*.hpp); nothing interprets poker
 // data. Seat rows, data rows and board cards are lists from the model: nothing assumes two seats or a
 // street count (ui_layout_plan.md §1.3).
-import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry } from "../types.slint";
+import { GridCellData, GridBandData, ActionChipData, ComboRowData, MenuEntry, ExplorerRowData } from "../types.slint";
 import { ComboTileData } from "../components/combo_detail.slint";
+import { GraphSeriesData, GraphLegendData, GraphTickData, GraphSeatData } from "../components/range_graph.slint";
 import { Accent } from "../tokens/tokens.slint";
 
 // A button or option of the views (gs::app::ViewOption): a data button, an options checkbox.
@@ -148,8 +149,36 @@ export global ViewsBridge {
     in property <bool> show-combo: true;
     in property <bool> show-dock: true;
     in property <[DockTabData]> dock-tabs;
-    in property <int> dock-tab: 1;
-    in property <string> range-explorer-text;
+    in property <int> dock-tab: 0;
+    // ---- U7: the graph (middle column) and the Range Explorer (right column, first tab).
+    in property <[GraphSeriesData]> graph-series;
+    in property <[GraphLegendData]> graph-legend;
+    in property <[GraphTickData]> graph-x-ticks;
+    in property <[GraphTickData]> graph-y-ticks;
+    in property <[GraphSeatData]> graph-seats;
+    in property <float> graph-view-width: 160;
+    in property <float> graph-pad-x;
+    in property <float> graph-pad-y;
+    in property <bool> graph-equity: true;
+    in property <bool> graph-ev;
+    in property <string> graph-note;
+    in property <string> graph-description;
+    in property <string> graph-readout;            // G5: "OOP Equity: 50.14" in the value views
+    in property <[ExplorerRowData]> explorer-rows;
+    in property <[string]> explorer-seats;         // the column heads ("OOP", "IP")
+    in property <string> explorer-footer;          // "OOP: 34.1c (12.0%)  Filtered  IP: 20.0c (8.1%)"
+    in property <string> explorer-empty-text;
+    in property <bool> explorer-full-bars;
+    in property <bool> explorer-percent;
+    in property <bool> explorer-filtered;          // a hand filter is active (Clear enabled)
+    in property <string> filter-text;              // the expression field (the filter's expression)
+    in property <int> filter-epoch;                // bumped when filter-text must replace the field's text
+    in property <string> filter-error;             // "" = parses
+    in property <string> filter-help;              // the ? tooltip (gs::app::filter_syntax_help)
+    in property <[int]> suit-on;                   // per suit row x 4 suits (card_suit order): 1 = allowed
+    in property <bool> customize-open;
+    in property <string> customize-text;
+    in property <string> customize-errors;
     // ---- Written by BrowserViews; the gate's handles (probes-on: --gate, --e2e, --perf).
     in-out property <ViewsGeometry> geometry;
     in property <bool> probes-on;
@@ -174,6 +203,14 @@ export global ViewsBridge {
     callback combo-copy-requested();
     callback dock-tab-clicked(int);
     callback board-card-clicked(int /* index into node-board-cards; -1: the Board button with no deal above */);
+    // U7
+    callback graph-resized(length /* plot width */, length /* height */);
+    callback explorer-row-clicked(string /* row id */, bool /* right click: exclude */);
+    callback explorer-row-hovered(string /* row id, "" = none */);
+    callback filter-edited(string);
+    callback customize-accepted(string);
+    callback customize-edited(string);
+    callback customize-cancelled();
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

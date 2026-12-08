@@ -1,6 +1,7 @@
 // E7b: gs::api::Store over the SQLite library index (contract C11, gui_contracts.md §4.6): scan / rescan from
 // folders (corrupt files tolerated and remembered), the index as a cache (deleted or corrupt -> rebuilt, tags
-// back from tags.json), the search grammar, tags, files outside the root, remove.
+// back from tags.json), the search grammar, tags, files outside the root, remove. MC0b: suit-isomorphic spots
+// keep their own rows, files of an older version are scan issues, an index of another version is rebuilt.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,8 @@
 #include <sstream>
 #include <string>
 #include <thread>
+
+#include <sqlite3.h>
 
 #include "../test_framework.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -51,17 +54,15 @@ struct Ref {
 using StoreRef = Ref<api::Store, gs_api_store_release>;
 
 const char* kRiver =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":200},{"id":"BTN","role":"IP","stack":200}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
-    R"("ranges":{"BB":"QQ,JJ,AQs,KQs,T9s,76s,A2s","BTN":"AA,KK,AJs,QJs,A5s,T8s"},)"
+    R"("seats":[{"id":"BB","stack":200,"range":"QQ,JJ,AQs,KQs,T9s,76s,A2s"},{"id":"BTN","stack":200,"range":"AA,KK,AJs,QJs,A5s,T8s"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"50","raise":""},)"
     R"({"seat":"BTN","bet":"50","raise":""}]}}})";
 const char* kTurn =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"SB","role":"OOP","stack":150},{"id":"BB","role":"IP","stack":150}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"Ks7d2c5h","pot":60},)"
-    R"("ranges":{"SB":"AA,KK,AK,KQs,77,22,A5s","BB":"QQ,JJ,KJs,K7s,76s,54s,A2s"},)"
+    R"("seats":[{"id":"SB","stack":150,"range":"AA,KK,AK,KQs,77,22,A5s"},{"id":"BB","stack":150,"range":"QQ,JJ,KJs,K7s,76s,54s,A2s"}],)"
     R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"SB","bet":"50","raise":""},{"seat":"BB","bet":"50","raise":""}],)"
     R"("river":[{"seat":"SB","bet":"75","raise":""},{"seat":"BB","bet":"75","raise":""}]}}})";
 
@@ -314,6 +315,108 @@ TEST(api_store_scan_list_tags_rebuild) {
     CHECK_EQ(total(*s.p, ""), size_t(0));
     CHECK(s->remove(id_b, false).code == api::Code::kNotFound);
     CHECK(sj::parse(read(root / "tags.json"))["tags"].find(id_b) != nullptr);
+  }
+  fs::remove_all(root);
+}
+
+// MC0b: spot key version 3 is suit-canonical, so two suit-isomorphic spots share a key; each solution keeps
+// its own board and spot (spots rows are keyed by the exact spot). gs.sol/1 and gs.spot/1 files are scan
+// issues that say "older version", and an index of another version (user_version, meta.spot_key_v) is
+// rebuilt once.
+TEST(api_store_isomorphic_spots_and_old_files) {
+  const fs::path root = fs::temp_directory_path() / ("gpusolver_mc0b_library" + unique_suffix());
+  fs::remove_all(root);
+  fs::create_directories(root / "Solutions");
+  fs::create_directories(root / "Trees");
+  // kRiver with spades and hearts swapped (the ranges have no suit-specific tokens).
+  std::string iso = kRiver;
+  const size_t at = iso.find("QsJh2h8d3c");
+  CHECK(at != std::string::npos);
+  iso.replace(at, 10, "QhJs2s8d3c");
+  const std::string a = (root / "Solutions" / "A.isol").string();
+  const std::string b = (root / "Solutions" / "B.isol").string();
+  const std::string id_a = solve(kRiver, a, api::SaveMode::kStandard, 5);
+  const std::string id_b = solve(iso, b, api::SaveMode::kStandard, 5);
+  {
+    std::string old = read(a);  // a gs.sol/1 file: the version word after "GSSOL\0"
+    old[6] = 1;
+    std::ofstream(root / "Solutions" / "old.isol", std::ios::binary) << old;
+  }
+  std::ofstream(root / "Trees" / "old.ispot") << R"({"schema":"gs.spot/1","players":[]})";
+  std::ofstream(root / "Trees" / "old doc.ispot") << R"({"schema":"gs.spotdoc/1","spot":{}})";
+  std::ofstream(root / "Trees" / "new.ispot") << kRiver;
+
+  api::Status st;
+  std::string key;
+  {
+    StoreRef s(api::store_open(root.string(), st));
+    CHECK(st.ok() && bool(s));
+    if (!s) return;
+    const api::StoreScan sc = s->scan("");
+    CHECK(sc.status.ok());
+    CHECK_EQ(sc.added, 3);  // A, B, new.ispot
+    CHECK_EQ(sc.failed, 3);
+    int old_files = 0;
+    for (const api::ScanIssue& i : sc.issues) {
+      CHECK(i.status.code == api::Code::kFormat);
+      CHECK(i.status.message.find("older version") != std::string::npos);
+      if (i.status.message.find("older version") == std::string::npos)
+        std::fprintf(stderr, "    %s: %s\n", i.file.c_str(), i.status.message.c_str());
+      old_files += i.file.find("old") != std::string::npos ? 1 : 0;
+    }
+    CHECK_EQ(old_files, 3);
+
+    const sj::Value ga = sj::parse(s->get_json(id_a)), gb = sj::parse(s->get_json(id_b));
+    CHECK(ga["status"]["code"].as_string() == "ok" && gb["status"]["code"].as_string() == "ok");
+    if (ga["status"]["code"].as_string() != "ok" || gb["status"]["code"].as_string() != "ok") return;
+    const sj::Value& ra = ga["records"].as_array().at(0);
+    const sj::Value& rb = gb["records"].as_array().at(0);
+    key = ra["spot_key"].as_string();
+    CHECK(key == rb["spot_key"].as_string());  // one group
+    CHECK(ra["board"].as_string() == "QsJh2h8d3c" && rb["board"].as_string() == "QhJs2s8d3c");
+    CHECK(ra["title"].as_string().find("QsJh2h8d3c") != std::string::npos);
+    CHECK(rb["title"].as_string().find("QhJs2s8d3c") != std::string::npos);
+    CHECK(ra["spot"]["start"]["board"].as_string() == "QsJh2h8d3c");
+    CHECK(rb["spot"]["start"]["board"].as_string() == "QhJs2s8d3c");
+    CHECK_EQ(total(*s.p, "board:QsJh2h8d3c"), size_t(1));
+    CHECK_EQ(total(*s.p, "board:QhJs2s8d3c"), size_t(1));
+    CHECK_EQ(total(*s.p, "board:QJ832"), size_t(2));
+    CHECK_EQ(total(*s.p, "spot:" + key), size_t(2));
+    // Removing one keeps the other's spot row.
+    CHECK(s->remove(id_a, false).ok());
+    const sj::Value gb2 = sj::parse(s->get_json(id_b));
+    CHECK(gb2["status"]["code"].as_string() == "ok");
+    if (gb2["status"]["code"].as_string() == "ok")
+      CHECK(gb2["records"].as_array().at(0)["board"].as_string() == "QhJs2s8d3c");
+    CHECK_EQ(total(*s.p, ""), size_t(1));
+  }
+  // An index whose rows use another spot key version, or of another index version, is rebuilt on open.
+  const std::string index = (root / ".index" / "index.sqlite").string();
+  for (const char* sql : {"UPDATE meta SET value = '1' WHERE key = 'spot_key_v'", "PRAGMA user_version = 1"}) {
+    {
+      sqlite3* db = nullptr;
+      CHECK(sqlite3_open(index.c_str(), &db) == SQLITE_OK);
+      CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+      sqlite3_close(db);
+    }
+    StoreRef s(api::store_open(root.string(), st));
+    CHECK(st.ok() && bool(s));
+    if (!s) return;
+    CHECK_EQ(total(*s.p, ""), size_t(0));  // rebuilt: empty until the scan
+    const api::StoreScan sc = s->scan("");
+    CHECK_EQ(sc.added, 3);  // A, B (forgotten above, found again), new.ispot
+    CHECK_EQ(sc.failed, 3);
+    CHECK_EQ(total(*s.p, "spot:" + key), size_t(2));
+  }
+  {
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(index.c_str(), &db) == SQLITE_OK);
+    sqlite3_stmt* q = nullptr;
+    CHECK(sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'spot_key_v'", -1, &q, nullptr) == SQLITE_OK);
+    CHECK(sqlite3_step(q) == SQLITE_ROW &&
+          std::string(reinterpret_cast<const char*>(sqlite3_column_text(q, 0))) == "3");
+    sqlite3_finalize(q);
+    sqlite3_close(db);
   }
   fs::remove_all(root);
 }

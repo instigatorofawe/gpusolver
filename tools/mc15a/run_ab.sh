@@ -4,7 +4,7 @@
 #   tools/mc15a/run_ab.sh BUILD_DIR REF_DIR OUT_DIR [S1|S2|S3|S2scal ...]
 #
 # REF_DIR holds S1.pfsref, S2.pfsref, S3.pfsref (S2 is generated, bench/data/pfs_ref). S2scal: 5,000
-# iterations of S2 at 1 and 16 threads (thread scaling, mc15a.md §10). Before each run the script waits until
+# iterations of S2 at 1 and 16 threads (thread scaling, mc15a.md §9). Before each run the script waits until
 # the box has been quiet for three checks a minute apart (polling every 3 minutes while busy): no compiler,
 # test runner or solver binary, and no other process above 50% of a core over a one-second sample (any user,
 # any binary). It records the load average and the busiest processes in the run's log, samples the other
@@ -120,7 +120,7 @@ for s in $spots; do
       run S3 pcs_8x8 --method pcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600
       run S3 pcs_16x16 --method pcs --turn-cards 16 --river-cards 16 --seed 1 --seconds 600
       run S3 pcs_8x8_lin --method pcs --turn-cards 8 --river-cards 8 --seed 1 --seconds 600 --dcfr 1,1,1,0
-      # Fix round (mc15a.md §10): sampling the top chance level only (turns), every river below.
+      # Fix round (mc15a.md §9): sampling the top chance level only (turns), every river below.
       run S3 pcs_16x48 --method pcs --turn-cards 16 --seed 1 --seconds 600
       run S3 es --method es --seed 1 --seconds 900
       run S3 es_e24 --method es --seed 1 --seconds 900 --epoch 16777216

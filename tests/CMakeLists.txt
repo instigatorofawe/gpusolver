@@ -151,3 +151,31 @@ add_test(NAME gs_core_link_check COMMAND gs_core_link_check)
 # MCCFR core (docs/design/mc4.md): gs_mccfr_tests, gs_core_header_check_gs_mccfr.
 add_subdirectory(mccfr)
 add_subdirectory(mccfr_hu)  # MC15a: the HU postflop game adapter (gs_mccfr_hu)
+
+# MC2t: exact equity tables (docs/design/mc2t.md): gs_equity_tests, gs_equity_hu_regenerate,
+# gs_core_header_check_gs_equity (headers and sources include only gs_platform / gs_poker headers and their own).
+add_subdirectory(equity)
+list(TRANSFORM GS_EQUITY_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_equity_h)
+list(TRANSFORM GS_EQUITY_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _gs_equity_src)
+set(_gs_equity_allowed "${_gs_poker_allowed}")
+foreach(_h IN LISTS _gs_equity_h)
+  string(APPEND _gs_equity_allowed "|${_h}")
+endforeach()
+gs_core_header_check(gs_equity gs_equity "${_gs_equity_allowed}" "${_gs_equity_h}" "${_gs_equity_src}" "")
+
+# MC5: exact push/fold references (docs/design/mc5.md): gs_pushfold_tests, the .pfref checks,
+# gs_core_header_check_gs_pushfold (headers and sources include only the rule compiler's, gs_equity's,
+# gs_poker's and gs_platform's headers and their own: no heads-up engine, no gs_mccfr).
+add_subdirectory(pushfold)
+list(TRANSFORM GS_PUSHFOLD_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_pushfold_h)
+list(TRANSFORM GS_PUSHFOLD_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _gs_pushfold_src)
+list(TRANSFORM GS_MCCFR_RULES_HEADERS REPLACE "^include/" "" OUTPUT_VARIABLE _gs_rules_h_for_pf)
+set(_gs_pushfold_allowed "${_gs_equity_allowed}")
+foreach(_h IN LISTS _gs_rules_h_for_pf _gs_pushfold_h)
+  string(APPEND _gs_pushfold_allowed "|${_h}")
+endforeach()
+gs_core_header_check(gs_pushfold gs_pushfold "${_gs_pushfold_allowed}" "${_gs_pushfold_h}" "${_gs_pushfold_src}" "")
+
+# MC9: the postflop card abstraction (docs/design/mc9.md): gs_abs_tests, gs_core_header_check_gs_abs, the
+# golden subset checks.
+add_subdirectory(abs)
