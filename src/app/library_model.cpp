@@ -213,8 +213,10 @@ ScanExtras collect_scan_extras(gs::api::Store* store, const fs::path& root) {
             if (!p.empty()) indexed_paths.insert(p);
             if (f.contains("relative") && f["relative"].is_string()) {
               const std::string rel = f["relative"].get<std::string>();
-              const size_t slash = rel.rfind('/');
-              if (slash != std::string::npos) rec_folders.insert(rel.substr(0, slash));
+              // Every enclosing folder: selecting a folder lists its subfolders' files too (the Store's
+              // folder filter is a prefix), so its count includes them.
+              for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1))
+                rec_folders.insert(rel.substr(0, slash));
             }
           }
         }
@@ -240,6 +242,22 @@ ScanExtras collect_scan_extras(gs::api::Store* store, const fs::path& root) {
       }
     }
   }
+
+  // The exact (normalized) spots solved under one spot_key, queried only for keys an unsolved .ispot shares.
+  std::map<std::string, std::set<std::string>> solved_by_key;
+  auto solved_spots_of_key = [&](const std::string& key) -> const std::set<std::string>& {
+    auto it = solved_by_key.find(key);
+    if (it != solved_by_key.end()) return it->second;
+    std::set<std::string>& spots = solved_by_key[key];
+    const json q = {{"schema", "gs.store.query/1"}, {"spot_key", key}, {"include", {"spot"}}, {"limit", 10000}};
+    const json resp = json::parse(store->list_json(q.dump()), nullptr, false);
+    if (resp.is_object() && resp.contains("records") && resp["records"].is_array())
+      for (const auto& r : resp["records"])
+        if (r.is_object() && r.contains("spot") && r["spot"].is_object())
+          if (const auto c = gs::api::check_spot(r["spot"].dump()); !c.normalized_json.empty())
+            spots.insert(c.normalized_json);
+    return spots;
+  };
 
   // 3. Walk library root to discover:
   //    (a) .isol files NOT indexed by Store -> probe to flag old-version ("Made by an older version") vs corrupt;
@@ -294,7 +312,11 @@ ScanExtras collect_scan_extras(gs::api::Store* store, const fs::path& root) {
           out.issues.push_back(std::move(item));
         } else {
           const gs::api::SpotCheck chk = gs::api::check_spot(doc->spot_json);
-          if (!chk.spot_key.empty() && solved_spot_keys.count(chk.spot_key)) continue;
+          // spot_key groups suit-isomorphic spots (MC0b): QhJs2s8d3c shares a key with QsJh2h8d3c but is
+          // another spot. A spot counts as solved only when a solution of its key has exactly this spot.
+          if (!chk.spot_key.empty() && solved_spot_keys.count(chk.spot_key) &&
+              solved_spots_of_key(chk.spot_key).count(chk.normalized_json))
+            continue;
           LibrarySpotDoc sd;
           sd.path = p;
           sd.relative = relative_str(norm, root_norm);
@@ -640,6 +662,7 @@ void LibraryModel::query() {
         for (const auto& r : j["records"])
           if (r.is_object()) records_.push_back(parse_record(r));
       }
+      listed_total_ = std::max(j.value("total", int(records_.size())), int(records_.size()));
       rebuild_rows();
       notify();
     });

@@ -200,6 +200,8 @@ class LibraryModel {
   const std::vector<LibraryRow>& rows() const { return rows_; }
   const std::optional<LibraryDetail>& detail() const { return detail_; }
   const std::string& search_error() const { return search_error_; }
+  // The list stops at a limit (2000 rows): how many records the query matched in all.
+  int listed_total() const { return listed_total_; }
   const std::string& status_text() const { return status_text_; }
   const std::string& last_error() const { return error_; }
 
@@ -232,6 +234,7 @@ class LibraryModel {
   bool loading_ = false;
   int total_solutions_ = 0;
   int full_count_ = 0;
+  int listed_total_ = 0;
   std::vector<LibraryRecord> records_;
   std::vector<LibrarySpotDoc> unsolved_spots_;
   std::vector<LibraryIssueItem> issues_;

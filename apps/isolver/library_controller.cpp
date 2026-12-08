@@ -197,7 +197,11 @@ void LibraryController::apply() {
   w.set_search_error(ss(model_.search_error()));
   w.set_group_by_spot(model_.group_by_spot());
   w.set_root_path_text(ss("Library: " + model_.root().string()));
-  w.set_status_text(ss(transient_status_.empty() ? model_.status_text() : transient_status_));
+  std::string status = transient_status_.empty() ? model_.status_text() : transient_status_;
+  if (const int shown = int(model_.records().size()); model_.listed_total() > shown)
+    status += std::string(status.empty() ? "" : " · ") + "Showing the first " + std::to_string(shown) + " of " +
+              std::to_string(model_.listed_total()) + "; search to narrow the list";
+  w.set_status_text(ss(status));
   apply_sidebar();
   apply_rows();
   apply_inspector();
@@ -422,7 +426,14 @@ void LibraryController::apply_inspector() {
     }
   }
 
-  w.set_inspector_tags(ss(gs::app::format_tags_input(rec.tags)));
+  // The Tags field is two-way bound: refresh it only when the selection or the stored tags change, so a
+  // background rescan does not wipe what the user is typing.
+  const std::string tags = gs::app::format_tags_input(rec.tags);
+  if (tags_shown_for_ != rec.solution_id || tags_shown_ != tags) {
+    w.set_inspector_tags(ss(tags));
+    tags_shown_for_ = rec.solution_id;
+    tags_shown_ = tags;
+  }
 }
 
 void LibraryController::select_row(int row_index) {

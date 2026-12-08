@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "app/app_model.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "app/deep_link.hpp"
 #include "app/file_io.hpp"
 #include "app/library_model.hpp"
@@ -354,6 +355,21 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   SpotDocument unsolved = default_spot_document();
   unsolved.name = "UnsolvedFlop";
   CHECK(save_spot_document(unsolved, lib_root / "Trees" / "UnsolvedFlop.ispot").ok());
+  // Review fix: the solved river spot itself is not listed; the same spot with hearts and spades swapped shares
+  // its spot_key (MC0b) but is another spot, so it is.
+  SpotDocument same = small_river_spot();
+  same.name = "SameRiver";
+  CHECK(save_spot_document(same, lib_root / "Trees" / "SameRiver.ispot").ok());
+  SpotDocument swapped = small_river_spot();
+  swapped.name = "SwappedRiver";
+  {
+    std::string sj = swapped.spot_json;
+    const std::string from = "QsJh2h8d3c", to = "QhJs2s8d3c";
+    sj.replace(sj.find(from), from.size(), to);
+    swapped.spot_json = sj;
+  }
+  CHECK(api::check_spot(swapped.spot_json).spot_key == api::check_spot(same.spot_json).spot_key);
+  CHECK(save_spot_document(swapped, lib_root / "Trees" / "SwappedRiver.ispot").ok());
 
   // Legacy gs.sol/1 and gs.spotdoc/1 files (MC0b open question -> listed as "Made by an older version"),
   // plus a non-legacy corrupt .isol to verify Older Version badge/list alignment (m5).
@@ -368,8 +384,15 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   CHECK_EQ(lib.total_solutions(), 2);
   CHECK_EQ(lib.full_solutions_count(), 1);
   CHECK_EQ(lib.legacy_count(), 2);
-  CHECK_EQ(lib.unsolved_spots().size(), size_t(1));
-  CHECK(lib.unsolved_spots()[0].title == "UnsolvedFlop");
+  // Review fix: a folder's count includes its subfolders, as selecting it lists them (prefix match).
+  for (const auto& f : lib.folders()) {
+    if (f.folder == "Solutions") CHECK_EQ(f.count, 2);
+    if (f.folder == "Solutions/SRP") CHECK_EQ(f.count, 1);
+  }
+  CHECK_EQ(lib.folders().size(), size_t(2));
+  CHECK_EQ(lib.unsolved_spots().size(), size_t(2));
+  CHECK(lib.unsolved_spots().size() == 2 && lib.unsolved_spots()[0].title == "SwappedRiver" &&
+        lib.unsolved_spots()[1].title == "UnsolvedFlop");
 
   // In All view: both valid solutions AND both old-version files are listed!
   int sol_rows = 0, legacy_rows = 0;
@@ -435,10 +458,10 @@ TEST(app_u5_library_model_store_and_legacy_files) {
   CHECK_EQ(lib.rows().size(), size_t(2));
   for (const auto& r : lib.rows()) CHECK(r.badge == "Made by an older version");
 
-  // Unsolved spots section lists UnsolvedFlop.
+  // Unsolved spots section lists UnsolvedFlop and SwappedRiver (not SameRiver).
   lib.set_section(LibrarySection::kUnsolvedSpots);
-  CHECK_EQ(lib.rows().size(), size_t(1));
-  CHECK(lib.rows()[0].title == "UnsolvedFlop");
+  CHECK_EQ(lib.rows().size(), size_t(2));
+  for (const auto& r : lib.rows()) CHECK(r.title == "UnsolvedFlop" || r.title == "SwappedRiver");
 
   // Second rescan STILL finds the unchanged legacy files (not hidden by Store's scan_errors cache!).
   lib.rescan();

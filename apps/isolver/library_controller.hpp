@@ -66,6 +66,7 @@ class LibraryController {
   std::filesystem::path selected_path_;
   gs::app::LibraryRow::Kind selected_kind_ = gs::app::LibraryRow::Kind::kSolution;
   std::string transient_status_;
+  std::string tags_shown_for_, tags_shown_;  // the Tags field's last value from the model (and its solution)
   slint::Timer search_debounce_;
   std::string pending_search_;
 };
