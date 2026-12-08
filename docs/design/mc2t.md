@@ -14,7 +14,7 @@ exact references of MC5). Branch `mc/mc2t-equity-tables`, on `main` at 4450fc5 (
 | HU combo equity | the same sweep: all 812,175 disjoint combo pairs over the 134,459 canonical river boards, then a symmetrization over the 24 suit permutations (§3.1); 3.5 MB, generated on demand | cache (§5) |
 | 3-way class shares + counts | new board-major generator (§3.2): per board and per live combo, class counts below / at its rank with an inclusion-exclusion over shared cards; exact integer sums; shares in colex order, 818,805 slots | cache (§5) |
 | E2[i,j\|k] | the same pass (heads-up points of i against j with a third hand of class k dead); 14,196 x 169 f64 | cache (§5) |
-| Law of total expectation | exact in integers (sum_k 2 n(i,j,k) C(46,5) E2 = C(43,2) x HU half-points(i,j)) and in f64: max deviation 0 (§4) | `check_threeway_tables` |
+| Law of total expectation | exact in integers (sum_k 2 n(i,j,k) C(46,5) E2 = C(43,2) x HU half-points(i,j)) and in f64: max deviation 1.1e-15 (§4) | `check_threeway_tables` |
 | Cross-check vs portfolio | heads-up: all 14,196 pairs within 7.647e-6 of the u16 table, deal counts identical; three-way: stored shares within 7.658e-6, remainder within 1.528e-5, all 818,805 deal counts identical (§4) | `gs_equity_tables portfolio` |
 | Generator vs OMPEval brute force | exact integer win / tie counts equal on **all** 14,365 heads-up class pairs, 20,308 three-way slots, 2,104 E2 entries (§4) | `gs_equity_tables ompeval` |
 | Tool, tests | `gs_equity_tables` (generate / check / portfolio / ompeval / golden subset); CTest `gs_equity_tests`, `gs_equity_hu_regenerate`, `gs_core_header_check_gs_equity` | `tools/equity_tables/`, `tests/equity/` |
@@ -126,11 +126,15 @@ its solvers read; the portfolio generators were not re-run (the three-way one ta
 | 3-way stored shares (first two) vs portfolio u16, 818,480 possible slots | 7.7e-6 | max 7.658e-6 (KK 64s 84o); 0 above |
 | 3-way remainder (third share vs 1 - q0 - q1) | 1.6e-5 | max 1.528e-5 (J4s J4s 54s); 0 above |
 | 3-way deal counts vs portfolio u16, 818,805 | equal | 0 differ; sum over seatings 1,832,266,800 |
-| E2 law of total expectation, 14,196 pairs | 1e-12 | exact in integers; f64 max deviation (printed by `check`) 0 to 1e-16 scale, below 1e-12 |
+| E2 law of total expectation, 14,196 pairs | 1e-12 | exact in integers; f64 max deviation 1.110e-15 |
 | HU vs OMPEval brute force (exact integer counts) | equal | all 14,365 class pairs (diagonal included) equal |
 | 3-way vs OMPEval brute force | equal | 20,308 slots (8 fixed edge cases + 300 + 20,000 random; 10 impossible) equal |
 | E2 vs OMPEval brute force (third combo as dead cards, summed over the class) | equal | 2,104 entries equal |
 | Kernel vs combo-triple brute force on single boards (CTest) | equal | 8 boards (royal flush, quads, full house, straight on board, four to a straight flush, dry, 2 random) x 400 class triples |
+
+The E2 table reproduces the scout measurements of preflop_scope.md §4.1 to the digit: A5o vs KQo with K7o
+dead +3.66 pp (0.6174 vs 0.5808 heads-up), 22 vs AKo with A9o dead +3.54 pp (0.5619 vs 0.5265). The largest
+effect of a dead third class anywhere is AA vs KK with KK dead, +15.73 pp (the remaining kings are gone).
 
 The OMPEval comparison is exact, not a tolerance: `winsByPlayerMask` gives integer counts per winner set, so
 12 x share = sum over winner sets containing the seat of 12 / |set| x count, compared with the generator's
