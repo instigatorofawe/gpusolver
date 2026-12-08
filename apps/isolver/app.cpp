@@ -934,7 +934,10 @@ void App::apply_settings_window() {
 
 void App::apply_theme_to_windows() {
   const auto& s = settings();
-  for (const auto& d : docs_) push_theme_and_data_colors(*d->window(), s);
+  for (const auto& d : docs_) {
+    push_theme_and_data_colors(*d->window(), s);
+    d->apply_theme();
+  }
   if (settings_win_) push_theme_and_data_colors(**settings_win_, s);
   if (about_) push_theme_and_data_colors(**about_, s);
   if (shortcuts_) push_theme_and_data_colors(**shortcuts_, s);

@@ -726,10 +726,10 @@ void NodeLockController::show_conflicts(const gs::api::LockResult& r) {
   }
   pk::sync(*conflict_rows_, rows);
 
-  // Check whether apply_to_class is allowed (board-symmetry conflicts refuse apply_to_class).
+  // Check whether apply_to_class is allowed (E10: apply_to_class returns status.ok() while still reporting
+  // informational conflicts; board-symmetry conflicts fail with !status.ok()).
   const auto cls_check = ws_->check_locks(model_.build_locks_json("apply_to_class"));
-  conflict_can_apply_class_ =
-      cls_check.status.ok() && cls_check.errors.empty() && cls_check.conflicts.empty();
+  conflict_can_apply_class_ = cls_check.status.ok() && cls_check.errors.empty();
   conflict_can_rebuild_ = r.rebuild_offer;
 
   std::string mem_text;

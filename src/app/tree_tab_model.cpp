@@ -20,7 +20,7 @@ namespace {
 bool same_targets(const std::optional<gs::api::Targets>& a, const std::optional<gs::api::Targets>& b) {
   if (a.has_value() != b.has_value()) return false;
   return !a || (a->target_metric == b->target_metric && a->max_iterations == b->max_iterations &&
-                a->max_seconds == b->max_seconds);
+                a->max_seconds == b->max_seconds && a->target_seat == b->target_seat);
 }
 
 FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldCheck>>& diags, std::string_view id) {

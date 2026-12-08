@@ -353,6 +353,10 @@ void Document::apply_settings() {
   apply_browser_now();
   refresh_menus();
   if (tree_) tree_->apply_settings();
+  apply_theme();
+}
+
+void Document::apply_theme() {
   if (node_lock_) node_lock_->apply_settings();
   if (compare_nodes_) compare_nodes_->apply_settings();
 }
@@ -849,7 +853,8 @@ void Document::tick() {
     apply_spot_summary();
     update_title();
   }
-  if (autostart_ && !went_ && state == JobState::kReady) command("solver.go");
+  if (autostart_ && !went_ && !asking_ && !ws_->reapply_offer() && state == JobState::kReady)
+    command("solver.go");
   if (!ws_ || closing_) return;
   if (state == JobState::kRunning && !running_seen_) {
     running_seen_ = true;

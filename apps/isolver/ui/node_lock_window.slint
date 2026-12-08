@@ -554,6 +554,7 @@ export component NodeLockWindow inherits Window {
 
                 // 1. Selection block
                 Rectangle {
+                    vertical-stretch: 0;
                     background: Surface.raised;
                     border-radius: Radius.panel;
                     border-width: Stroke.hairline;
@@ -599,7 +600,7 @@ export component NodeLockWindow inherits Window {
                                     height: parent.height;
                                     editable: true;
                                     weights: root.mini-weights;
-                                    labels: root.mini-labels;
+                                    labels: [];
                                     blocked: root.mini-blocked;
                                     weight-texts: [];
                                     descriptions: [];
@@ -743,6 +744,7 @@ export component NodeLockWindow inherits Window {
 
                 // 2. Per-action sliders
                 Rectangle {
+                    vertical-stretch: 0;
                     background: Surface.raised;
                     border-radius: Radius.panel;
                     border-width: Stroke.hairline;
@@ -769,6 +771,7 @@ export component NodeLockWindow inherits Window {
 
                 // 3. Selection preview, EV cost, scope, Lock / Unlock / Revert
                 Rectangle {
+                    vertical-stretch: 0;
                     background: Surface.raised;
                     border-radius: Radius.panel;
                     border-width: Stroke.hairline;
@@ -897,11 +900,19 @@ export component NodeLockWindow inherits Window {
                                     spacing: Space.xxs;
                                     HorizontalLayout {
                                         spacing: Space.xxs;
-                                        for c in tile.cards: Caption {
-                                            text: c.text;
-                                            color: tile.state == 2 ? GridColors.blocked-ink : c.color;
-                                            font-weight: Type.semibold;
-                                            vertical-alignment: center;
+                                        for c in tile.cards: Rectangle {
+                                            border-radius: Radius.chip;
+                                            background: tile.state == 2 ? transparent : CardColors.face;
+                                            HorizontalLayout {
+                                                padding-left: Space.xxs;
+                                                padding-right: Space.xxs;
+                                                Caption {
+                                                    text: c.text;
+                                                    color: tile.state == 2 ? GridColors.blocked-ink : c.color;
+                                                    font-weight: Type.semibold;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
                                         }
                                         Rectangle { horizontal-stretch: 1; }
                                         if tile.locked: PadlockIcon {}
@@ -1039,76 +1050,87 @@ export component NodeLockWindow inherits Window {
 
     // ---- Isomorphism conflict sheet (E10 check_locks conflicts)
     if root.conflict-open: Rectangle {
+        x: Space.none;
+        y: Space.none;
         width: parent.width;
         height: parent.height;
         background: Surface.scrim;
         TouchArea {}
-        Rectangle {
-            width: Math.min(parent.width - Space.xxl * 2, Size.control-h * 26);
-            background: Surface.raised;
-            border-radius: Radius.panel;
-            border-width: Stroke.hairline;
-            border-color: Border.field;
-            drop-shadow-blur: Space.lg;
-            drop-shadow-color: Surface.shadow;
-            VerticalLayout {
-                padding: Space.lg;
-                spacing: Space.sm;
-                PanelHeader { text: "Suit Isomorphism Conflict"; }
-                Body {
-                    text: "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
-                    wrap: word-wrap;
-                }
+        VerticalLayout {
+            x: Space.none;
+            y: Space.none;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
                 Rectangle {
-                    min-height: Size.control-h * 4;
-                    max-height: Size.control-h * 8;
-                    background: Surface.sunken;
-                    border-radius: Radius.control;
+                    width: Math.min(root.width - Space.xxl * 2, Size.control-h * 26);
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
                     border-width: Stroke.hairline;
-                    border-color: Border.subtle;
-                    ScrollView {
-                        width: parent.width;
-                        height: parent.height;
-                        VerticalLayout {
-                            padding: Space.sm;
-                            spacing: Space.xs;
-                            for c in root.conflict-rows: VerticalLayout {
-                                spacing: Space.xxs;
-                                Emphasis { text: c.path + (c.runouts != "" ? "  (" + c.runouts + ")" : ""); }
-                                Caption { text: c.reason; wrap: word-wrap; }
+                    border-color: Border.field;
+                    drop-shadow-blur: Space.lg;
+                    drop-shadow-color: Surface.shadow;
+                    VerticalLayout {
+                        padding: Space.lg;
+                        spacing: Space.sm;
+                        PanelHeader { text: "Suit Isomorphism Conflict"; }
+                        Body {
+                            text: "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: Size.control-h * 5;
+                            background: Surface.sunken;
+                            border-radius: Radius.control;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                VerticalLayout {
+                                    padding: Space.sm;
+                                    spacing: Space.xs;
+                                    for c in root.conflict-rows: VerticalLayout {
+                                        spacing: Space.xxs;
+                                        Emphasis { text: c.path + (c.runouts != "" ? "  (" + c.runouts + ")" : ""); }
+                                        Caption { text: c.reason; wrap: word-wrap; }
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                if root.conflict-note != "": Caption {
-                    text: root.conflict-note;
-                    color: Status.warning;
-                    wrap: word-wrap;
-                }
-                if root.conflict-memory-text != "": Body {
-                    text: root.conflict-memory-text;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: Space.sm;
-                    alignment: end;
-                    LockChipButton {
-                        text: "Cancel";
-                        clicked => { root.conflict-cancel(); }
-                    }
-                    LockChipButton {
-                        text: "Apply to Whole Class";
-                        enabled: root.conflict-can-apply-class;
-                        tip: root.conflict-can-apply-class
-                            ? "Lock the entire suit-isomorphism class with suit permutation"
-                            : "Not available for board-symmetry conflicts";
-                        clicked => { root.conflict-apply-class(); }
-                    }
-                    LockChipButton {
-                        text: root.conflict-rebuild-label;
-                        primary: true;
-                        enabled: root.conflict-can-rebuild;
-                        clicked => { root.conflict-rebuild(); }
+                        if root.conflict-note != "": Caption {
+                            text: root.conflict-note;
+                            color: Status.warning;
+                            wrap: word-wrap;
+                        }
+                        if root.conflict-memory-text != "": Body {
+                            text: root.conflict-memory-text;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            alignment: end;
+                            LockChipButton {
+                                text: "Cancel";
+                                clicked => { root.conflict-cancel(); }
+                            }
+                            LockChipButton {
+                                text: "Apply to Whole Class";
+                                enabled: root.conflict-can-apply-class;
+                                tip: root.conflict-can-apply-class
+                                    ? "Lock the entire suit-isomorphism class with suit permutation"
+                                    : "Not available for board-symmetry conflicts";
+                                clicked => { root.conflict-apply-class(); }
+                            }
+                            LockChipButton {
+                                text: root.conflict-rebuild-label;
+                                primary: true;
+                                enabled: root.conflict-can-rebuild;
+                                clicked => { root.conflict-rebuild(); }
+                            }
+                        }
                     }
                 }
             }
@@ -1117,27 +1139,39 @@ export component NodeLockWindow inherits Window {
 
     // ---- Validation error modal (LockResult::errors)
     if root.error-open: Rectangle {
+        x: Space.none;
+        y: Space.none;
         width: parent.width;
         height: parent.height;
         background: Surface.scrim;
         TouchArea {}
-        Rectangle {
-            width: Math.min(parent.width - Space.xxl * 2, Size.control-h * 22);
-            background: Surface.raised;
-            border-radius: Radius.panel;
-            border-width: Stroke.hairline;
-            border-color: Status.danger;
-            VerticalLayout {
-                padding: Space.lg;
-                spacing: Space.sm;
-                PanelHeader { text: "Cannot Apply Locks"; color: Status.danger; }
-                for e in root.error-lines: Body { text: e; wrap: word-wrap; }
-                HorizontalLayout {
-                    alignment: end;
-                    LockChipButton {
-                        text: "OK";
-                        primary: true;
-                        clicked => { root.error-dismiss(); }
+        VerticalLayout {
+            x: Space.none;
+            y: Space.none;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Math.min(root.width - Space.xxl * 2, Size.control-h * 22);
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Status.danger;
+                    VerticalLayout {
+                        padding: Space.lg;
+                        spacing: Space.sm;
+                        PanelHeader { text: "Cannot Apply Locks"; color: Status.danger; }
+                        for e in root.error-lines: Body { text: e; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: end;
+                            LockChipButton {
+                                text: "OK";
+                                primary: true;
+                                clicked => { root.error-dismiss(); }
+                            }
+                        }
                     }
                 }
             }

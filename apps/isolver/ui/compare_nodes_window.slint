@@ -324,8 +324,8 @@ export component CompareNodesWindow inherits Window {
                     Caption { width: Size.control-h * 2 + Space.sm; text: "Combo"; font-weight: Type.semibold; }
                     Caption { horizontal-stretch: 2; text: root.before-label + " strategy"; font-weight: Type.semibold; }
                     Caption { horizontal-stretch: 2; text: root.after-label + " strategy"; font-weight: Type.semibold; }
-                    Caption { width: Size.control-h * 3; text: root.before-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
-                    Caption { width: Size.control-h * 3; text: root.after-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
+                    Caption { width: Size.control-h * 4; text: root.before-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
+                    Caption { width: Size.control-h * 4; text: root.after-label + " EV"; font-weight: Type.semibold; horizontal-alignment: right; }
                     Caption { width: Size.control-h * 3; text: "ΔEV"; font-weight: Type.semibold; horizontal-alignment: right; }
                 }
                 Rectangle { height: Stroke.hairline; background: Border.subtle; }
@@ -358,13 +358,13 @@ export component CompareNodesWindow inherits Window {
                                 overflow: elide;
                             }
                             Caption {
-                                width: Size.control-h * 3;
+                                width: Size.control-h * 4;
                                 text: r.before-ev;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }
                             Caption {
-                                width: Size.control-h * 3;
+                                width: Size.control-h * 4;
                                 text: r.after-ev;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;

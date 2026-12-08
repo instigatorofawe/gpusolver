@@ -88,6 +88,7 @@ class Document {
 
   // ---- Settings changed (AppModel pushed them to the Workspace): redraw what depends on them.
   void apply_settings();
+  void apply_theme();  // U11: propagate ThemeState / DataColors to auxiliary windows (Node Locking, Compare Nodes)
   // Linux Settings ▸ Theme's radio items from the setting (also after a click that changed nothing: Slint
   // toggles a clicked checkable item itself).
   void apply_theme_menu();

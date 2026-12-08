@@ -16,8 +16,10 @@
 #include "app/file_io.hpp"
 #include "app/line_view.hpp"
 #include "app/views.hpp"
+#include "compare_nodes_controller.hpp"
 #include "document.hpp"
 #include "file_dialog.hpp"
+#include "node_lock_controller.hpp"
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 #include "tree_tab.hpp"
@@ -700,8 +702,66 @@ void E2E::build_steps() {
           "e2e-node-link-reopened", !saved_link.empty() && link == saved_link,
           "the reopened .isol (browse mode) at the root: Copy Link to Node -> the same link '" + link + "'");
     }
+    // U11: read-only Node Locking on reopened .isol.
+    {
+      D->command("analysis.node_locking");
+      auto* nl = D->node_lock();
+      const bool ro = nl && nl->is_open() && nl->window() && nl->window()->get_read_only() &&
+                      !nl->window()->get_can_save();
+      if (nl) nl->close();
+      record("e2e-u11-readonly", ro, "reopened .isol: Node Locking opens in read-only mode with Save disabled");
+    }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
+  // U11: real-engine node lock -> re-solve with target_seat -> verify lock holds + Compare Nodes before/after.
+  add("e2e-u11-lock-apply", [this] {
+    if (spot_mode) return true;
+    A->command("view.tab.browser");
+    A->browser().go_to("-");
+    return true;
+  }, 20);
+  add("e2e-u11-lock-and-go", [this] {
+    if (spot_mode) return true;
+    const auto* n = node(A);
+    if (!n || n->header.path != "-") return false;
+    A->command("analysis.node_locking");
+    auto* nl = A->node_lock();
+    if (!nl || !nl->is_open() || !nl->window()) {
+      record("e2e-u11-node-lock", false, "Node Locking failed to open on live solve");
+      return true;
+    }
+    auto* w = nl->window();
+    w->invoke_action(slint::SharedString("select_all"));
+    w->invoke_action_set_full(0);  // lock root 100% to display action 0
+    w->invoke_action(slint::SharedString("lock_selected"));
+    nl->trigger_save();
+    const bool locked = !nl->is_open() && !A->workspace()->locks_doc().locks.empty();
+    // Set Stop on seat 1 gain (Targets::target_seat = 1) and run a short re-solve.
+    A->window()->global<TreeState>().invoke_choice_set(slint::SharedString("calc.stop_on"), 2);
+    A->command("solver.go");
+    record("e2e-u11-node-lock", locked && A->workspace()->go_targets().target_seat == 1,
+           "real engine: locked root strategy via Node Locking, set target_seat=1, resumed Go");
+    return true;
+  }, 40);
+  add("e2e-u11-verify-compare", [this] {
+    if (spot_mode) return true;
+    const auto st = A->job().state();
+    if (st == JobState::kRunning && waited < 10) return false;
+    if (st == JobState::kRunning) {
+      A->command("solver.stop");
+      return false;
+    }
+    if (st == JobState::kStopping) return false;
+    A->command("analysis.compare_nodes");
+    auto* cmp = A->compare_nodes();
+    const bool cmp_ok = cmp && cmp->is_open() && cmp->model().valid() &&
+                        !cmp->model().seat_deltas().empty() && !cmp->model().action_deltas().empty();
+    if (cmp) cmp->close();
+    const bool still_locked = !A->workspace()->locks_doc().locks.empty();
+    record("e2e-u11-compare", cmp_ok && still_locked,
+           "real engine: lock persists after re-solve, Compare Nodes opens with before/after seat & action deltas");
+    return true;
+  }, 80);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)

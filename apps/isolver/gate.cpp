@@ -25,7 +25,8 @@
 #include "file_dialog.hpp"
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
-#include "gate_u7.hpp"  // U7
+#include "gate_u7.hpp"   // U7
+#include "gate_u11.hpp"  // U11
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -757,7 +758,6 @@ void Gate::build_steps() {
     A->command("view.data:compare");
     A->command("view.data:blockers:0");
     A->command("view.grid_player");
-    A->views().cell_menu("cell.lock");
     const std::string status_after(A->window()->get_status_message());
     if (status_after != status_before) bad += " status:'" + status_after + "'";
     auto has_version_text = [](std::string s) {
@@ -769,7 +769,7 @@ void Gate::build_steps() {
     const std::string help_status(A->window()->get_status_message());
     if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
-    for (const char* title : {"Favorites", "EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
+    for (const char* title : {"Favorites", "EQR", "Compare", "Tree Editor...",
                               "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Library", "Console",
                               "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
                               "New from Template..."})
@@ -1361,10 +1361,11 @@ void Gate::build_steps() {
     const auto& v = vb();
     const auto first = v.get_menu_copy()->row_data(0);
     const auto later_menu = v.get_menu_later();
-    const bool no_lock = later_menu->row_count() == 1 &&
-                         std::string(later_menu->row_data(0)->id) == "cell.range_explorer";
+    const bool has_lock = later_menu->row_count() == 2 &&
+                          std::string(later_menu->row_data(0)->id) == "cell.range_explorer" &&
+                          std::string(later_menu->row_data(1)->id) == "cell.lock";
     u4b_ok = A->views().context_cell() == gs::app::class_at(0, 3) && first &&
-             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled && no_lock;
+             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled && has_lock;
     events.clear();
 #ifndef __APPLE__
     const auto gr = v.get_geometry().grid;
@@ -2648,6 +2649,8 @@ void Gate::build_steps() {
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
   add_u4a_steps(h);
   // ---- end U4a
+  // ---- U11: Node Locking, Compare Nodes, Browser lock marks, Tree stop-on-gain (gate_u11.cpp).
+  add_u11_steps(h);
 }
 
 }  // namespace
