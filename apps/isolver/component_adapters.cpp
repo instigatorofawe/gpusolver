@@ -316,7 +316,7 @@ bool same_line_boxes(const std::vector<gs::app::LineBox>& a, const std::vector<g
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].kind != b[i].kind || a[i].title != b[i].title || a[i].card_index != b[i].card_index ||
-        a[i].isomorphic() != b[i].isomorphic() || a[i].description != b[i].description ||
+        a[i].card != b[i].card || a[i].isomorphic() != b[i].isomorphic() || a[i].description != b[i].description ||
         a[i].current != b[i].current || a[i].items.size() != b[i].items.size())
       return false;
     for (size_t j = 0; j < a[i].items.size(); ++j) {
@@ -355,9 +355,9 @@ void LineFeed::apply(const std::vector<gs::app::LineBox>& bx, bool four_color) {
       entries->push_back(x);
     }
     d.entries = entries;
-    d.card = str(gs::app::card_face(b.card_index));
+    d.card = str(b.card_index >= 0 ? gs::app::card_face(b.card_index) : b.card);
     d.card_color = b.card_index >= 0 ? color(gs::app::suit_color(gs::app::card_suit(b.card_index), four_color))
-                                     : slint::Color{};
+                                     : color(gs::app::Rgb{0.07, 0.07, 0.07});
     d.isomorphic = b.isomorphic();
     d.description = str(b.description);
     d.current = b.current;

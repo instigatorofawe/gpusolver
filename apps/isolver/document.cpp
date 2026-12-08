@@ -20,7 +20,8 @@
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "platform.hpp"
-#include "tree_tab.hpp"  // S2 U3
+#include "tree_editor_controller.hpp"  // U9
+#include "tree_tab.hpp"                // S2 U3
 
 namespace isolver {
 
@@ -110,6 +111,16 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       [this] { refresh_menus(); }, [this] { drop_hover(); }});
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
+  tree_editor_ = std::make_unique<TreeEditorController>(
+      app_, ws,
+      [this] {
+        if (!ws_ || closing_) return;
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+        if (tree_) tree_->refresh();
+      },
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); });
   if (app_.options().measure_s > 0) {
     std::string err;
     if (!probe_.attach(window_->window(), &err))
@@ -338,6 +349,7 @@ void Document::apply_settings() {
   apply_browser_now();
   refresh_menus();
   if (tree_) tree_->apply_settings();
+  if (tree_editor_) tree_editor_->apply_settings();
 }
 
 // ---- Commands --------------------------------------------------------------------------------------------
@@ -387,6 +399,8 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = !text_focused_ && w.can(id);
   } else if (id == "tree.paste_config") {
     m.enabled = !text_focused_ && w.can(id) && !solving();
+  } else if (id == "tree.editor") {
+    m.enabled = !w.browse_mode();
   } else if (id == "view.fullscreen") {
     m.title = fullscreen_ ? "Exit Full Screen" : "Enter Full Screen";
   } else if (id == "file.recent.clear") {
@@ -561,6 +575,8 @@ bool Document::shell_command(std::string_view id) {
       copy_text(r.text, "tree configuration (" + std::to_string(r.diagnostics.size()) + " notes)");
   } else if (id == "tree.paste_config") {
     paste_config();
+  } else if (id == "tree.editor") {
+    if (tree_editor_) tree_editor_->show();
   } else if (id.starts_with("tree.template:")) {
     apply_tree_template(size_t(std::atoi(std::string(id.substr(14)).c_str())));
   } else if (id == "nav.choose_card") {  // ---- S2 U4a
@@ -794,6 +810,7 @@ void Document::close_confirmed() {
   views_.detach();
   if (w) w->browser().on_changed = nullptr;
   if (tree_) tree_->detach();
+  if (tree_editor_) tree_editor_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event

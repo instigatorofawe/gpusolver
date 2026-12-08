@@ -864,6 +864,14 @@ void App::push_theme_to_window(LibraryWindow& w, const gs::app::Settings& s) {
   push_theme_and_data_colors(w, s);
 }
 
+void App::attach_tree_editor_menus(TreeEditorWindow& w, std::function<void()> close) {
+  attach_app_menus(w, std::move(close));
+}
+
+void App::push_theme_to_window(TreeEditorWindow& w, const gs::app::Settings& s) {
+  push_theme_and_data_colors(w, s);
+}
+
 slint::ComponentHandle<LibraryWindow>* App::library_window() {
   return library_ ? library_->window() : nullptr;
 }

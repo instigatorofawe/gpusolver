@@ -33,6 +33,7 @@ namespace isolver {
 
 class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
+class TreeEditorController;     // U9: tree_editor_controller.hpp
 class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
 
@@ -107,6 +108,7 @@ class Document {
   void start_autostart();  // Build, then Go when Ready (--measure / gate / CLI flags)
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed
+  TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.
   struct TabGeometry {
     float x = 0, y = 0, width = 0, height = 0;
@@ -206,6 +208,7 @@ class Document {
   std::vector<TabGeometry> tab_geometry_;
   std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
+  std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window
   // ---- S2 U4a: browser navigation (history, card picker, typing, busy rule) and the solution-file panels.
   std::unique_ptr<NavController> nav_;
   std::unique_ptr<SolutionFilesController> files_;

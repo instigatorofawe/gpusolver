@@ -125,6 +125,8 @@ class App {
   slint::ComponentHandle<LibraryWindow>* library_window();
   void attach_library_menus(LibraryWindow& w, std::function<void()> close);
   void push_theme_to_window(LibraryWindow& w, const gs::app::Settings& s);
+  void attach_tree_editor_menus(TreeEditorWindow& w, std::function<void()> close);
+  void push_theme_to_window(TreeEditorWindow& w, const gs::app::Settings& s);
   void hide_app_windows();
 
   // A three-button question; `done` gets the answer on the event loop (closing the dialog = Cancel).

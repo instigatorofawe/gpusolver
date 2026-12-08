@@ -1,0 +1,601 @@
+// U9: Tree Editor window (Preview Tree / Tree ▸ Tree Editor… ⌥⌘E; gui.md §2.11, §6.3 U9; ui_layout_plan.md
+// §3.3, §4). Reuses the Browser's LineView chip component in template-tree preview mode (sizes with % pot,
+// chance D* placeholders, selected path highlighted yellow, horizontal scroll), displays E8b bet-size
+// provenance for the selected action, and edits tree.edits (add_size, remove_action, replace_sizes, raise_cap).
+// Strictly on design tokens (0 raw px, 0 raw colours, light & dark themes).
+import { Button, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Type, Space, Size, Radius, Stroke, Opacity, ThemeSync,
+    Body, Caption, Emphasis, PanelHeader, Tone, ButtonVariant, PkButton, PkTab
+} from "tokens/tokens.slint";
+import { LineView, LineBoxData } from "components/line_view.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+
+export struct TreeEditRowData {
+    edit-index: int,      // 0-based index into tree.edits
+    kind: int,            // 0 add, 1 remove, 2 replace, 3 cap
+    badge: string,        // "Add", "Remove", "Replace", "Cap"
+    summary: string,      // "Add size 75 at Root"
+    detail: string,       // scope / seat / streets / note
+    at: string,           // template path for jump-to-node
+}
+
+export struct TreeProvenanceRowData {
+    label: string,        // "Flop OOP bet", "Edit #1 (add size)"
+    expr: string,         // "33", "2.8x", "e", ""
+    detail: string,       // "merged from 52 (merging 10%)", "clamped to min", ""
+}
+
+component EditBadge inherits Rectangle {
+    in property <string> label;
+    in property <int> kind: 0;  // 0 add, 1 remove, 2 replace, 3 cap
+    height: Size.icon + Space.xxs;
+    width: Math.max(Size.control-h * 2 + Space.sm, badge-txt.preferred-width + Space.md);
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: kind == 0 ? Accent.selection : kind == 1 ? Status.danger : kind == 2 ? Accent.base : Status.warning;
+    background: kind == 3 ? Status.warning-surface : Surface.control;
+    badge-txt := Caption {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        color: kind == 0 ? Accent.selection : kind == 1 ? Status.danger : kind == 2 ? Accent.base : Ink.primary;
+        font-weight: Type.semibold;
+    }
+}
+
+export component TreeEditorWindow inherits AppWindowBase {
+    title: "Tree Editor";
+    preferred-width: Space.xxxl * 30;
+    preferred-height: Space.xxxl * 21;
+    min-width: Space.xxxl * 24;
+    min-height: Space.xxxl * 16;
+    background: Surface.base;
+
+    // Header & status
+    in property <string> spot-title;
+    in property <string> current-path-text: "Root";
+    in property <string> node-summary-text;
+    in property <string> stats-summary-text;
+    in property <string> extra-lines-text: "No extra lines";
+    in property <bool> busy: false;
+    in property <bool> read-only: false;
+    in property <bool> dirty: false;
+    in property <string> error-text;
+    in property <string> status-text;
+
+    // Chip line view
+    in property <[LineBoxData]> line-boxes;
+
+    // Selected action & E8b size provenance
+    in property <bool> has-selected-action: false;
+    in property <string> selected-action-headline: "Select a bet, raise, or all-in chip above to inspect its size sources or remove it.";
+    in property <string> provenance-summary;
+    in property <[TreeProvenanceRowData]> provenance-rows;
+    in property <bool> can-remove-selected: false;
+    in property <string> remove-button-text: "Remove Line";
+
+    // Node edit controls
+    in property <bool> can-add-size: false;
+    in property <bool> can-replace-sizes: false;
+    in property <bool> can-raise-cap: false;
+    in property <string> add-size-placeholder: "e.g. 50, 120c, e, a";
+    in-out property <string> add-size-text;
+    in-out property <string> replace-bet-text;
+    in-out property <string> replace-raise-text;
+    in-out property <int> replace-scope-index: 0;  // 0 subtree, 1 node
+    in property <[string]> seat-filter-options: ["Both seats"];
+    in-out property <int> replace-seat-index: 0;
+    in-out property <string> raise-cap-text;
+
+    // Edit list & filter tabs
+    in-out property <int> edit-filter: 0;  // 0 all, 1 added, 2 removed, 3 other
+    in property <int> total-edit-count: 0;
+    in property <int> added-edit-count: 0;
+    in property <int> removed-edit-count: 0;
+    in property <int> other-edit-count: 0;
+    in property <[TreeEditRowData]> edit-rows;
+
+    // Geometry probes for the gate (LineView origin, pitch, chip-top, chip-height).
+    out property <length> line-origin-x: line-strip.origin-x;
+    out property <length> line-y: line-strip.absolute-position.y;
+    out property <length> line-pitch: line-strip.pitch;
+    out property <length> line-chip-top: line-strip.chip-top;
+    out property <length> line-chip-height: line-strip.chip-height;
+    out property <length> line-box-width: line-strip.box-width;
+
+    // Callbacks
+    callback action-clicked(int /* box */, int /* engine action */);
+    callback chance-clicked(int /* box */);
+    callback box-clicked(int /* box */);
+    callback refresh-requested();
+    callback add-size-requested(string);
+    callback remove-selected-requested();
+    callback replace-sizes-requested(string /* bet */, string /* raise */, int /* scope */, int /* seat */);
+    callback raise-cap-requested(string /* cap */);
+    callback filter-changed(int);
+    callback edit-row-clicked(int /* edit-index */);
+    callback delete-edit-requested(int /* edit-index */);
+    callback clear-all-requested();
+    callback revert-requested();
+    callback apply-requested();
+    callback cancel-requested();
+
+    public function focus-window() { root-keys.focus(); }
+
+    ThemeSync {}
+
+    root-keys := FocusScope {
+        focus-on-click: false;
+        KeyBinding { keys: @keys(Escape); activated => { root.cancel-requested(); } }
+
+        VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
+
+        // ---- Top bar: title, current node summary, stats summary, Refresh
+        HorizontalLayout {
+            spacing: Space.md;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Space.xxs;
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    PanelHeader {
+                        text: spot-title != "" ? "Tree Preview — " + spot-title : "Tree Preview";
+                        vertical-alignment: center;
+                    }
+                    if busy: Caption {
+                        text: "Updating…";
+                        tone: Tone.link;
+                        vertical-alignment: center;
+                    }
+                    if read-only: Caption {
+                        text: "(read-only)";
+                        tone: Tone.muted;
+                        vertical-alignment: center;
+                    }
+                }
+                Caption {
+                    text: node-summary-text;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: Space.xxs;
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    alignment: end;
+                    Caption {
+                        text: stats-summary-text;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                    Button {
+                        text: "Refresh";
+                        enabled: !busy;
+                        clicked => { root.refresh-requested(); }
+                    }
+                }
+            }
+        }
+
+        // ---- Chip line view (reuses Browser's LineView in template-tree preview mode)
+        Rectangle {
+            height: Size.control-h * 7 + Size.row-h;
+            background: Surface.raised;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            border-radius: Radius.panel;
+            clip: true;
+
+            VerticalLayout {
+                padding: Space.xs;
+                spacing: Space.xxs;
+                HorizontalLayout {
+                    padding-left: Space.xs;
+                    padding-right: Space.xs;
+                    spacing: Space.md;
+                    Emphasis {
+                        text: "Line: " + current-path-text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Caption {
+                        text: "Click a chip to navigate, inspect its size sources, or remove it";
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                line-strip := LineView {
+                    vertical-stretch: 1;
+                    boxes: root.line-boxes;
+                    action-clicked(b, a) => { root.action-clicked(b, a); }
+                    chance-clicked(b) => { root.chance-clicked(b); }
+                    box-clicked(b) => { root.box-clicked(b); }
+                }
+            }
+        }
+
+        // ---- Selected action & E8b bet-size provenance bar
+        Rectangle {
+            background: Surface.raised;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            border-radius: Radius.panel;
+
+            HorizontalLayout {
+                padding: Space.md;
+                spacing: Space.md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.xs;
+                    Emphasis {
+                        text: selected-action-headline;
+                        wrap: word-wrap;
+                    }
+                    if provenance-summary != "": Body {
+                        text: provenance-summary;
+                        wrap: word-wrap;
+                    }
+                    if provenance-rows.length > 0: HorizontalLayout {
+                        spacing: Space.xs;
+                        alignment: start;
+                        for pr in provenance-rows: Rectangle {
+                            height: Size.row-h;
+                            width: pr-row.preferred-width + Space.md;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.control;
+                            background: Surface.control;
+                            pr-row := HorizontalLayout {
+                                x: Space.xs;
+                                spacing: Space.xs;
+                                alignment: center;
+                                if pr.expr != "": Emphasis {
+                                    text: pr.expr;
+                                    vertical-alignment: center;
+                                }
+                                Caption {
+                                    text: pr.detail != "" ? pr.label + " · " + pr.detail : pr.label;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PkButton {
+                        text: remove-button-text;
+                        variant: ButtonVariant.danger;
+                        enabled: can-remove-selected;
+                        clicked => { root.remove-selected-requested(); }
+                    }
+                }
+            }
+        }
+
+        // ---- Main two-column area: Left = Node edits, Right = Edit list (tree.edits)
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Space.md;
+
+            // Left column: Add size, Replace sizes, Raise cap at current node
+            Rectangle {
+                horizontal-stretch: 48;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+
+                ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding: Space.md;
+                        spacing: Space.md;
+                        alignment: start;
+
+                        Emphasis { text: "Edit actions at " + current-path-text; }
+
+                        // 1. Add size (add_size)
+                        VerticalLayout {
+                            spacing: Space.xs;
+                            Body { text: "Add bet / raise size at this node"; }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.add-size-text;
+                                    placeholder-text: root.add-size-placeholder;
+                                    enabled: root.can-add-size;
+                                    accepted => {
+                                        if (root.can-add-size && root.add-size-text != "") {
+                                            root.add-size-requested(root.add-size-text);
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: "Add Size";
+                                    primary: true;
+                                    enabled: root.can-add-size && root.add-size-text != "";
+                                    clicked => { root.add-size-requested(root.add-size-text); }
+                                }
+                            }
+                            Caption {
+                                text: "Single size expression: % pot (50), chips (120c), raise multiple (3x), geometric (e), or all-in (a).";
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle { height: Stroke.hairline; background: Border.subtle; }
+
+                        // 2. Replace sizes (replace_sizes)
+                        VerticalLayout {
+                            spacing: Space.xs;
+                            Body { text: "Replace sizes at or below this node"; }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Caption { text: "Bet:"; vertical-alignment: center; width: Size.control-h * 2; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.replace-bet-text;
+                                    placeholder-text: "e.g. 33, 75 or none";
+                                    enabled: root.can-replace-sizes;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Caption { text: "Raise:"; vertical-alignment: center; width: Size.control-h * 2; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.replace-raise-text;
+                                    placeholder-text: "e.g. 3x, a or none";
+                                    enabled: root.can-replace-sizes;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                ComboBox {
+                                    model: ["Subtree", "This node only"];
+                                    current-index <=> root.replace-scope-index;
+                                    enabled: root.can-replace-sizes;
+                                }
+                                ComboBox {
+                                    model: root.seat-filter-options;
+                                    current-index <=> root.replace-seat-index;
+                                    enabled: root.can-replace-sizes && root.replace-scope-index == 0;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button {
+                                    text: "Replace Sizes";
+                                    enabled: root.can-replace-sizes && (root.replace-bet-text != "" || root.replace-raise-text != "");
+                                    clicked => {
+                                        root.replace-sizes-requested(root.replace-bet-text, root.replace-raise-text,
+                                                                     root.replace-scope-index, root.replace-seat-index);
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: Stroke.hairline; background: Border.subtle; }
+
+                        // 3. Raise cap below node (raise_cap)
+                        VerticalLayout {
+                            spacing: Space.xs;
+                            Body { text: "Raise cap below this node (this street)"; }
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                LineEdit {
+                                    width: Size.control-h * 4;
+                                    text <=> root.raise-cap-text;
+                                    placeholder-text: "0..1000";
+                                    enabled: root.can-raise-cap;
+                                    accepted => {
+                                        if (root.can-raise-cap && root.raise-cap-text != "") {
+                                            root.raise-cap-requested(root.raise-cap-text);
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: "Set Cap";
+                                    enabled: root.can-raise-cap && root.raise-cap-text != "";
+                                    clicked => { root.raise-cap-requested(root.raise-cap-text); }
+                                }
+                                Caption {
+                                    text: "0 in NL turns opening bets all-in";
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if error-text != "": Rectangle {
+                            background: Surface.control;
+                            border-width: Stroke.hairline;
+                            border-color: Status.danger;
+                            border-radius: Radius.control;
+                            VerticalLayout {
+                                padding: Space.sm;
+                                Caption {
+                                    text: root.error-text;
+                                    tone: Tone.danger;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right column: Ordered tree.edits list with Added / Removed filters
+            Rectangle {
+                horizontal-stretch: 52;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+
+                VerticalLayout {
+                    padding: Space.md;
+                    spacing: Space.sm;
+
+                    HorizontalLayout {
+                        spacing: Space.xs;
+                        Emphasis {
+                            text: "Tree edits (" + total-edit-count + ")";
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        PkTab {
+                            text: "All (" + total-edit-count + ")";
+                            active: edit-filter == 0;
+                            clicked => { root.edit-filter = 0; root.filter-changed(0); }
+                        }
+                        PkTab {
+                            text: "Added (" + added-edit-count + ")";
+                            active: edit-filter == 1;
+                            clicked => { root.edit-filter = 1; root.filter-changed(1); }
+                        }
+                        PkTab {
+                            text: "Removed (" + removed-edit-count + ")";
+                            active: edit-filter == 2;
+                            clicked => { root.edit-filter = 2; root.filter-changed(2); }
+                        }
+                        if other-edit-count > 0: PkTab {
+                            text: "Other (" + other-edit-count + ")";
+                            active: edit-filter == 3;
+                            clicked => { root.edit-filter = 3; root.filter-changed(3); }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Surface.sunken;
+                        border-width: Stroke.hairline;
+                        border-color: Border.subtle;
+                        border-radius: Radius.control;
+                        clip: true;
+
+                        if edit-rows.length == 0: VerticalLayout {
+                            alignment: center;
+                            padding: Space.lg;
+                            Body {
+                                text: total-edit-count == 0
+                                    ? "No tree edits yet. Add a size on the left or click a bet/raise chip above to remove it."
+                                    : "No edits in this category.";
+                                tone: Tone.muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if edit-rows.length > 0: ScrollView {
+                            width: parent.width;
+                            height: parent.height;
+                            VerticalLayout {
+                                padding: Space.xs;
+                                spacing: Space.xxs;
+                                alignment: start;
+                                for row in edit-rows: Rectangle {
+                                    border-radius: Radius.chip;
+                                    border-width: Stroke.hairline;
+                                    border-color: row-ta.has-hover ? Border.control : transparent;
+                                    background: row-ta.has-hover ? Surface.control : transparent;
+
+                                    row-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.edit-row-clicked(row.edit-index); }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: Space.sm;
+                                        padding-right: Space.xs;
+                                        padding-top: Space.xs;
+                                        padding-bottom: Space.xs;
+                                        spacing: Space.sm;
+
+                                        Caption {
+                                            text: "#" + (row.edit-index + 1);
+                                            vertical-alignment: center;
+                                            width: Size.control-h;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            EditBadge { label: row.badge; kind: row.kind; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Space.xxs;
+                                            Body {
+                                                text: row.summary;
+                                                overflow: elide;
+                                            }
+                                            if row.detail != "": Caption {
+                                                text: row.detail;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            PkButton {
+                                                text: "×";
+                                                variant: ButtonVariant.secondary;
+                                                enabled: !root.read-only && !root.busy;
+                                                clicked => { root.delete-edit-requested(row.edit-index); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Caption {
+                        text: "Edits are applied in order and saved in tree.edits. Click a row to jump to its node.";
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // ---- Bottom action bar
+        HorizontalLayout {
+            spacing: Space.sm;
+            Caption {
+                text: status-text != "" ? status-text : extra-lines-text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Button {
+                text: "Clear All";
+                enabled: !read-only && !busy && total-edit-count > 0;
+                clicked => { root.clear-all-requested(); }
+            }
+            Button {
+                text: "Revert";
+                enabled: !read-only && !busy && dirty;
+                clicked => { root.revert-requested(); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel-requested(); }
+            }
+            Button {
+                text: "Apply";
+                primary: true;
+                enabled: !read-only && !busy && dirty;
+                clicked => { root.apply-requested(); }
+            }
+        }
+        }
+    }
+}
