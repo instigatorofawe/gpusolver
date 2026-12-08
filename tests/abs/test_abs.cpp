@@ -162,7 +162,7 @@ TEST(abs_kmeans_fixed_point_properties) {
     CHECK(r.converged);
     CHECK_EQ(r.empty, 0u);
     // Every point sits at its nearest centre, ties to the lowest id.
-    unsigned __int128 inertia = 0;
+    u128 inertia = 0;
     for (uint64_t i = 0; i < d.w.size(); ++i) {
       uint64_t best = ~0ull;
       uint32_t arg = 0;
@@ -174,7 +174,7 @@ TEST(abs_kmeans_fixed_point_properties) {
         }
       }
       CHECK_EQ(uint32_t(r.assignment[i]), arg);
-      inertia += (unsigned __int128)d.w[i] * best;
+      inertia += u128(d.w[i]) * best;
     }
     CHECK(inertia == r.inertia);
     // Every centre is the rounded weighted mean of its points (converged: the last update used this

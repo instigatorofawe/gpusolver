@@ -44,6 +44,11 @@ class ThreadPool;
 
 namespace gs::cardabs {
 
+// Exact 128-bit sums (inertia, k-means++ weights). A GCC / Clang extension: __extension__ keeps it legal
+// under -Wpedantic (GCC rejects plain __int128 there). MSVC has no such type: the Windows port needs a
+// two-word replacement here.
+__extension__ typedef unsigned __int128 u128;
+
 enum class Metric : uint8_t { kEmdL1 = 0, kL2 = 1 };
 const char* metric_name(Metric m);  // "emd_l1" | "l2"
 
@@ -77,7 +82,7 @@ struct KMeansResult {
   bool converged = false;            // the last assignment pass changed nothing
   uint32_t empty = 0;                // centres without points at the end
   uint32_t reseeds = 0;              // empty clusters reseeded during the run
-  unsigned __int128 inertia = 0;     // sum w * d (kEmdL1) or w * d^2 (kL2), exact
+  u128 inertia = 0;                  // sum w * d (kEmdL1) or w * d^2 (kL2), exact
   std::vector<KMeansIter> trace;     // one entry per assignment pass
   double init_seconds = 0, lloyd_seconds = 0;
 };
@@ -95,6 +100,6 @@ uint64_t metric_value(Metric m, const uint16_t* a, const uint16_t* b, uint32_t d
 // Counter-based random numbers: splitmix64 over (seed, stream, counter).
 uint64_t counter_random(uint64_t seed, uint64_t stream, uint64_t counter);
 
-std::string u128_string(unsigned __int128 v);
+std::string u128_string(u128 v);
 
 }  // namespace gs::cardabs

@@ -14,7 +14,6 @@ namespace gs::cardabs {
 
 namespace {
 
-using u128 = unsigned __int128;
 using Clock = std::chrono::steady_clock;
 
 double seconds_since(Clock::time_point t0) {
@@ -486,7 +485,7 @@ uint64_t metric_value(Metric m, const uint16_t* a, const uint16_t* b, uint32_t d
   return s;
 }
 
-std::string u128_string(unsigned __int128 v) {
+std::string u128_string(u128 v) {
   if (v == 0) return "0";
   std::string s;
   while (v) {
