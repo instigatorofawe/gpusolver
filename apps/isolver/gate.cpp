@@ -25,6 +25,7 @@
 #include "file_dialog.hpp"
 #include "gate_tree.hpp"  // S2 U3
 #include "gate_nav.hpp"  // S2 U4a
+#include "gate_u5.hpp"  // U5
 #include "gate_u7.hpp"  // U7
 #include "platform.hpp"
 #include "shell_catalog.hpp"
@@ -769,8 +770,8 @@ void Gate::build_steps() {
     const std::string help_status(A->window()->get_status_message());
     if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
-    for (const char* title : {"Favorites", "EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
-                              "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Library", "Console",
+    for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
+                              "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Console",
                               "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
                               "New from Template..."})
       if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
@@ -1153,22 +1154,26 @@ void Gate::build_steps() {
     const bool layout_hidden = !w.get_show_layout_setting();
     const bool vertical_hidden = !w.get_show_vertical_browsing_setting();
     const auto names = w.get_save_mode_names();
-    const bool modes = names->row_count() == 1 && std::string(*names->row_data(0)) == "Standard";
+    const bool modes = names->row_count() == 2 && std::string(*names->row_data(0)) == "Standard" &&
+                       std::string(*names->row_data(1)) == "Full";
     w.set_heat_index(1);
     w.set_deck_index(before.appearance.four_colour_deck ? 0 : 1);
+    w.set_save_mode_index(1);
     w.invoke_apply();
     const auto saved = gs::app::load_settings(app.model().paths().settings_file);
     const bool heat = app.settings().appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen &&
                       saved.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen;
     const bool deck = app.settings().appearance.four_colour_deck != before.appearance.four_colour_deck &&
                       saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
-    record("l4-settings-controls", layout_hidden && vertical_hidden && modes && heat && deck,
+    const bool save_mode = app.settings().files.default_save_mode == gs::api::SaveMode::kFull &&
+                           saved.files.default_save_mode == gs::api::SaveMode::kFull;
+    record("l4-settings-controls", layout_hidden && vertical_hidden && modes && heat && deck && save_mode,
            std::string("Appearance: browser layout ") + (layout_hidden ? "hidden" : "SHOWN") +
                "; Shortcuts: vertical browsing " + (vertical_hidden ? "hidden" : "SHOWN") +
                "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
                (deck ? "the other deck, stored" : "NOT stored") + "; Files: " +
-               std::to_string(names->row_count()) + " available save mode (" +
-               (modes ? "Standard only; default-save row hidden" : "WRONG modes") + ")");
+               std::to_string(names->row_count()) + " available save modes (" +
+               (modes && save_mode ? "Standard, Full; default Full stored" : "WRONG modes") + ")");
     app.set_settings(before);
     w.hide();
     return true;
@@ -2648,6 +2653,8 @@ void Gate::build_steps() {
   // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
   add_u4a_steps(h);
   // ---- end U4a
+  // ---- U5: Save Full, Continue Solving, Library, Favorites, deep links, parking (gate_u5.cpp).
+  add_u5_steps(h);
 }
 
 }  // namespace

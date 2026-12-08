@@ -154,7 +154,8 @@ struct E2E {
   bool go_pending = false;  // Go clicked; the job has not been seen leaving Finished yet
   uint32_t go_iteration = 0;
   std::chrono::steady_clock::time_point build_clicked, go_clicked;
-  double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0;
+  double build_wall_s = 0, save_wall_s = 0, reopen_wall_s = 0, full_save_wall_s = 0;
+  uint32_t continued_from_iteration = 0, continued_to_iteration = 0;
   std::string saved_link;  // L2: Copy Link to Node after the save (the live window), then in the reopened one
   std::chrono::steady_clock::time_point save_clicked, open_clicked;
   std::vector<std::string> events, lines;
@@ -172,7 +173,8 @@ struct E2E {
   };
   std::vector<Step> steps;
   Document* A = nullptr;  // the spot
-  Document* D = nullptr;  // the saved .isol in browse mode
+  Document* D = nullptr;  // the saved Standard .isol in browse mode
+  Document* F = nullptr;  // U5: the saved Full .isol, reopened and continued
   ScriptedDialogs* scripted = nullptr;
   size_t docs_before = 0;
   // Collected along the way.
@@ -702,6 +704,105 @@ void E2E::build_steps() {
     }
     return true;
   }, spot_mode ? kSpotFileTicks : 300);
+  // ---- U5: Save Full -> reopen -> Continue Solving -> Go (both stub e2e and real engine e2e) -----------
+  add("e2e-save-full-sheet", [this] {
+    if (D && alive(D)) {
+      D->close_now();
+      D = nullptr;
+    }
+    A->window()->show();
+    A->window()->invoke_focus_browser();
+    events.clear();
+    shortcut(A, "file.save_solution");
+    return true;
+  });
+  add("e2e-save-full-click", [this] {
+    auto& g = A->window()->global<BrowserNav>();
+    if (!g.get_save_open() || waited < 2) return false;
+    auto& w = *A->window();
+    // Pick Full mode (second radio row).
+    const float mx = w.get_save_sheet_modes_x();
+    const float my = w.get_save_sheet_modes_y() + w.get_save_sheet_modes_height() * 0.75f;
+    click(win(A), mx, my);
+    return true;
+  });
+  add("e2e-save-full-accept", [this] {
+    auto& g = A->window()->global<BrowserNav>();
+    if (!g.get_save_open() || g.get_save_mode() != 1 || waited < 1) return false;
+    scripted->answers.push_back(docs / (stem + "_full"));
+    auto& w = *A->window();
+    click(win(A), w.get_save_sheet_save_x(), w.get_save_sheet_save_y());
+    save_clicked = std::chrono::steady_clock::now();
+    return true;
+  });
+  add("e2e-saved-full", [this] {
+    const fs::path f = docs / (stem + "_full.isol");
+    std::error_code ec;
+    if (A->saving_solution() || !fs::exists(f, ec)) return false;
+    full_save_wall_s = since(save_clicked);
+    const auto probe = gs::api::probe_solution(f.string());
+    record("e2e-save-full", probe.status.ok() && probe.save_mode == "full" && probe.resumable,
+           "⌥⌘S -> Save Solution sheet (Full) -> Save… -> " + f.filename().string() + " (" +
+               std::to_string(fs::file_size(f, ec)) + " bytes, " + fmt(full_save_wall_s, 2) +
+               " s, save_mode=" + probe.save_mode + ")");
+    docs_before = app.documents().size();
+    scripted->answers.push_back(f);
+    A->window()->invoke_focus_browser();
+    shortcut(A, "file.open");
+    return true;
+  }, spot_mode ? kSpotFileTicks : 300);
+  add("e2e-reopen-full", [this] {
+    const auto all = app.documents();
+    if (all.size() <= docs_before) return false;
+    F = all.back();
+    auto* ws = F->workspace();
+    if (!ws || ws->loader().busy() || !F->has_source()) return false;
+    const auto* n = node(F);
+    if (!n || n->seat_ev.size() != 2 || waited < 2) return false;
+    auto& g = F->window()->global<BrowserNav>();
+    const double d = root_ev.size() == 2
+                         ? std::max(std::abs(n->seat_ev[0] - root_ev[0]), std::abs(n->seat_ev[1] - root_ev[1]))
+                         : 1e9;
+    record("e2e-reopen-full",
+           F->browse_mode() && ws->can_continue_solution() && g.get_browse_resumable() && d < 1e-3,
+           "reopened Full .isol (browse-only, resumable=" + std::to_string(g.get_browse_resumable()) +
+               ", root EV max diff " + fmt(d, 6) + ")");
+    shot(F, "e2e_reopened_full.png");
+    auto& w = *F->window();
+    click(win(F), w.get_browse_continue_x(), w.get_browse_continue_y());
+    return true;
+  }, spot_mode ? kSpotFileTicks : 300);
+  add("e2e-continue-ready", [this] {
+    if (!F || !alive(F) || !F->workspace()) return true;
+    if (F->browse_mode() || F->job().state() != gs::api::JobState::kReady) return false;
+    continued_from_iteration = F->job().progress().iteration;
+    F->workspace()->document().update("Continue Cap", [&](gs::app::SpotDocument& d) {
+      gs::api::Targets t;
+      t.target_metric = 0;
+      t.max_iterations = continued_from_iteration + 12;
+      d.targets = t;
+    });
+    F->command("solver.go");
+    return true;
+  }, spot_mode ? kSpotFileTicks : 400);
+  add("e2e-continue-done", [this] {
+    if (!F || !alive(F) || !F->workspace()) return true;
+    if (F->job().state() != gs::api::JobState::kFinished && F->job().state() != gs::api::JobState::kStopped)
+      return false;
+    const auto* n = node(F);
+    if (!n || n->seat_ev.size() != 2) return false;
+    continued_to_iteration = F->job().progress().iteration;
+    const bool finite_ev = std::isfinite(n->seat_ev[0]) && std::isfinite(n->seat_ev[1]);
+    record("e2e-continue-solving",
+           continued_from_iteration == iterations && continued_to_iteration > continued_from_iteration && finite_ev,
+           "Continue Solving from Full save: restored at it " + std::to_string(continued_from_iteration) +
+               " -> finished at it " + std::to_string(continued_to_iteration) + " (" + F->job().progress().backend +
+               "), root EV OOP " + fmt(n->seat_ev[0]) + ", IP " + fmt(n->seat_ev[1]));
+    shot(F, "e2e_continued.png");
+    F->close_now();
+    F = nullptr;
+    return true;
+  }, spot_mode ? kSpotFileTicks : 400);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)
@@ -714,11 +815,15 @@ void E2E::build_steps() {
                             {"stop_reason", t.stop_reason}});
     nlohmann::json r = {{"spot", (docs / (stem + ".ispot")).string()},
                         {"isol", (docs / (stem + ".isol")).string()},
+                        {"isol_full", (docs / (stem + "_full.isol")).string()},
                         {"engine", app.options().engine_id},
                         {"targets", per_target},
                         {"build_wall_s", build_wall_s},
                         {"save_wall_s", save_wall_s},
+                        {"full_save_wall_s", full_save_wall_s},
                         {"reopen_wall_s", reopen_wall_s},
+                        {"continued_from_iteration", continued_from_iteration},
+                        {"continued_to_iteration", continued_to_iteration},
                         {"estimate", estimate_rows},
                         {"backend", backend},
                         {"iterations", iterations},
@@ -732,6 +837,7 @@ void E2E::build_steps() {
     std::ofstream(fs::path(dir) / "e2e_result.json") << r.dump(2) << "\n";
     info("e2e-result", "e2e_result.json written");
     if (D && alive(D)) D->close_now();
+    if (F && alive(F)) F->close_now();
     return true;
   });
 }
