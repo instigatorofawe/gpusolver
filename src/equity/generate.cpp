@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -308,9 +309,17 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
   alignas(64) std::array<float, kClasses> G, E, N;
   std::array<int32_t, kClasses> L, Q, Nc;
   std::array<int16_t, kClasses> enz;  // classes with E != 0
+  // Per class: the overlap corrections of all its combos, by rank of the shared card. int16 is exact: a slot
+  // holds at most 3 partners (g <= 6, e <= 3), so an entry is at most 12 combos x 4 cards x (3 x 6 x 6 + 3 x
+  // 3) = 5,616 (ms) or 12 x 4 x 6 x 3 = 864 (mh).
+  alignas(64) static thread_local int16_t ms[13][26][26], mh[13][26][26];
+  std::array<uint32_t, 13> used;  // bit s of used[rho]: slot s has combos
   for (int a = 0; a < kClasses; ++a) {
     float* S = &s12f_[size_t(a) * kS12Slab];
     float* H = &h2f_[size_t(a) * kH2Slab];
+    std::memset(ms, 0, sizeof ms);
+    std::memset(mh, 0, sizeof mh);
+    used.fill(0);
     for (int16_t i : lk.class_combos[size_t(a)]) {
       const uint16_t r = rank[i];
       if (r == kDeadRank) continue;
@@ -373,48 +382,49 @@ void ThreewayAccumulator::add_board(std::span<const Card> board, double w) {
 
       // Overlap correction: pairs (beta, gamma) sharing a card x (x not in i, both disjoint from i). The
       // combos holding x fall into 26 slots (partner rank x 2 + suited), and a slot's class depends on x's
-      // rank only, so the four cards of one rank accumulate into a small local matrix that is scattered into
-      // the slabs once per rank.
+      // rank only, so every x of one rank, for every combo i of the class, accumulates into one small local
+      // matrix per rank, scattered into the class slabs once per class and board (below).
       for (int rho = 0; rho < 13; ++rho) {
-        alignas(64) int32_t ms[26][26] = {}, mh[26][26] = {};
-        uint32_t used = 0;  // bit s: slot s has combos
         for (int suit = 0; suit < 4; ++suit) {
           const int x = int(make_card(rho, suit));
           if (x == u || x == v || ((br.board_mask >> x) & 1)) continue;  // in i or on the board
-          alignas(64) int32_t gx[26] = {}, ex[26] = {}, nx[26] = {};
+          alignas(64) int16_t gx[26] = {}, ex[26] = {}, nx[26] = {};
           for (int ky = 0; ky < br.num_live_cards; ++ky) {
             const int y = br.live_cards[size_t(ky)];
             if (y == x || y == u || y == v) continue;
             const uint16_t rb = rank[lk.combo[size_t(x)][size_t(y)]];
             const int sl = lk.slot[size_t(x)][size_t(y)];
-            gx[sl] += rb < r ? 2 : rb == r ? 1 : 0;
-            ex[sl] += rb == r ? 1 : 0;
+            gx[sl] = int16_t(gx[sl] + (rb < r ? 2 : rb == r ? 1 : 0));
+            ex[sl] = int16_t(ex[sl] + (rb == r ? 1 : 0));
             ++nx[sl];
-            used |= 1u << sl;
+            used[rho] |= 1u << sl;
           }
           for (int p = 0; p < 26; ++p) {
-            const int32_t g3 = 3 * gx[p], e1 = ex[p], g1 = gx[p];
+            const int16_t g3 = int16_t(3 * gx[p]), e1 = ex[p], g1 = gx[p];
             for (int q = 0; q < 26; ++q) {
-              ms[p][q] += g3 * gx[q] + e1 * ex[q];
-              mh[p][q] += g1 * nx[q];
+              ms[rho][p][q] = int16_t(ms[rho][p][q] + g3 * gx[q] + e1 * ex[q]);
+              mh[rho][p][q] = int16_t(mh[rho][p][q] + g1 * nx[q]);
             }
           }
         }
-        if (!used) continue;
-        std::array<int8_t, 26> slots;
-        int ns = 0;
-        for (uint32_t m = used; m; m &= m - 1) slots[size_t(ns++)] = int8_t(__builtin_ctz(m));
-        const auto& sc = lk.slot_class[size_t(make_card(rho, 0))];
-        for (int p = 0; p < ns; ++p) {
-          const int sp = slots[size_t(p)];
-          const int b = sc[size_t(sp)];
-          float* hrow = H + size_t(b) * kClasses;
-          for (int q = 0; q < ns; ++q) {
-            const int sq = slots[size_t(q)];
-            const int c = sc[size_t(sq)];
-            if (b >= a) hrow[c] -= wf * float(mh[sp][sq]);
-            if (b <= c) S[pair_index(b, c)] -= wf * float(ms[sp][sq]);
-          }
+      }
+    }
+    // Scatter the class's overlap corrections.
+    for (int rho = 0; rho < 13; ++rho) {
+      if (!used[rho]) continue;
+      std::array<int8_t, 26> slots;
+      int ns = 0;
+      for (uint32_t m = used[rho]; m; m &= m - 1) slots[size_t(ns++)] = int8_t(__builtin_ctz(m));
+      const auto& sc = lk.slot_class[size_t(make_card(rho, 0))];
+      for (int p = 0; p < ns; ++p) {
+        const int sp = slots[size_t(p)];
+        const int b = sc[size_t(sp)];
+        float* hrow = H + size_t(b) * kClasses;
+        for (int q = 0; q < ns; ++q) {
+          const int sq = slots[size_t(q)];
+          const int c = sc[size_t(sq)];
+          if (b >= a) hrow[c] -= wf * float(mh[rho][sp][sq]);
+          if (b <= c) S[pair_index(b, c)] -= wf * float(ms[rho][sp][sq]);
         }
       }
     }
