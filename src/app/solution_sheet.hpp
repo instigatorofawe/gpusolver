@@ -39,8 +39,12 @@ struct SaveSolutionSheet {
 // L4 / U5: the save modes in sheet order (Standard, Full, No rivers (small), No turns (very small)) with their
 // availability in this build. `supported_mask` restricts modes (e.g. a loaded Standard solution cannot save Full).
 // Settings ▸ Files lists the same names.
+// `node_locking`: the Full description mentions locking only when the engine can lock; `unavailable_full`: why
+// Full is greyed out when `supported_mask` leaves it out.
 std::vector<SaveSolutionSheet::Mode> save_solution_modes(
-    uint32_t supported_mask = ~0u, gs::api::SaveMode default_mode = gs::api::SaveMode::kStandard);
+    uint32_t supported_mask = ~0u, gs::api::SaveMode default_mode = gs::api::SaveMode::kStandard,
+    bool node_locking = true,
+    const std::string& unavailable_full = "Not available for this opened Standard solution (no regrets stored).");
 // `folder`: where the file dialog will start (the library's Solutions folder).
 SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem::path& folder);
 

@@ -159,6 +159,8 @@ class Workspace {
   // The capabilities of the shown solution (live or opened); nullopt before there is one. The UI enables and
   // hides by capability, never by engine id (gui_contracts.md §4.14).
   std::optional<gs::api::Capabilities> capabilities() const;
+  // `wanted` if the live solution can save it, else Standard (autosave and Close ▸ Save with a Full default).
+  gs::api::SaveMode supported_save_mode(gs::api::SaveMode wanted) const;
 
   // ---- Window state.
   Tab tab() const { return browser_->view().tab; }

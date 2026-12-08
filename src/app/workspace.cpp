@@ -792,6 +792,14 @@ std::optional<gs::api::Capabilities> Workspace::capabilities() const {
   return std::nullopt;
 }
 
+gs::api::SaveMode Workspace::supported_save_mode(gs::api::SaveMode wanted) const {
+  // The default save mode (Settings ▸ Files) may be one this engine cannot write (pushfold_exact has no Full):
+  // fall back to Standard rather than fail the save.
+  const auto caps = capabilities();
+  if (!caps || (caps->save_modes & (1u << uint32_t(wanted))) != 0) return wanted;
+  return gs::api::SaveMode::kStandard;
+}
+
 gs::api::EngineOptions Workspace::engine_options() const {
   if (preflop()) {
     // MC7: the preflop engines take their own options (mccfr.md §6): the document's block only, never the HU
@@ -1177,7 +1185,7 @@ Outcome Workspace::save_to(const std::filesystem::path& file) {
     // Stop and Save: the save starts once the solve has stopped (tick()).
     if (job_->state() == JobState::kStopping || job_->state() == JobState::kRunning) return done();
     pending_solution_path_.clear();
-    Status st = job_->save_solution(file, pending_save_mode_);
+    Status st = job_->save_solution(file, supported_save_mode(pending_save_mode_));
     set_status(st, "Save Solution");
     if (!st.ok()) after_save_ = Pending::kNone;
     return done(st);  // finishes in tick(); then continue_pending()
@@ -1528,7 +1536,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   if (!pending_solution_path_.empty() && has_solve(state) && !job_->saving()) {
     const auto file = pending_solution_path_;
     pending_solution_path_.clear();
-    Status st = job_->save_solution(file, pending_save_mode_);
+    Status st = job_->save_solution(file, supported_save_mode(pending_save_mode_));
     set_status(st, "Save Solution");
     if (!st.ok()) after_save_ = Pending::kNone;
   }
@@ -1553,7 +1561,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     if (settings_.files.autosave_solution && !job_->solution_saved() && !env_.library_root.empty() &&
         !job_->saving()) {
       ensure_library(env_.library_root);
-      Status st = job_->save_solution(proposed_solution(), settings_.files.default_save_mode);
+      Status st = job_->save_solution(proposed_solution(), supported_save_mode(settings_.files.default_save_mode));
       t.solution_autosaved = st.ok();
       set_status(st, "Autosave");
     }

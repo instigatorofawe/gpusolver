@@ -57,7 +57,8 @@ void spot_rows(const json& spot, std::vector<SheetRow>& rows) {
 
 }  // namespace
 
-std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask, gs::api::SaveMode default_mode) {
+std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask, gs::api::SaveMode default_mode,
+                                                          bool node_locking, const std::string& unavailable_full) {
   using M = gs::api::SaveMode;
   auto can = [&](M m) { return (supported_mask & (1u << uint32_t(m))) != 0; };
   // Modes available in this build (features.hpp): unbuilt save modes are hidden until their package enables them.
@@ -69,10 +70,10 @@ std::vector<SaveSolutionSheet::Mode> save_solution_modes(uint32_t supported_mask
   if (feature_available(Feature::kSaveFull)) {
     const bool full_ok = can(M::kFull);
     out.push_back({"Full",
-                   full_ok ? (feature_available(Feature::kNodeLocking)
+                   full_ok ? (node_locking && feature_available(Feature::kNodeLocking)
                                   ? "All strategies and regrets, so the solve can continue exactly and nodes can be locked."
                                   : "All strategies and regrets, so the solve can continue exactly.")
-                           : "Not available for this opened Standard solution (no regrets stored).",
+                           : unavailable_full,
                    full_ok, false, M::kFull});
   }
   if (feature_available(Feature::kSmallSaves)) {
@@ -104,7 +105,8 @@ SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem:
     const OpenSolutionInfo info = open_solution_info(w.loader());
     s.rows = info.rows;
     if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
-    s.modes = save_solution_modes(w.loader().save_modes(), w.default_save_mode());
+    const auto caps = w.capabilities();
+    s.modes = save_solution_modes(w.loader().save_modes(), w.default_save_mode(), caps && caps->node_locking);
     s.note = w.browse_mode()
                  ? "Saves a new solution file with lineage back to this file. The file name is asked next."
                  : "The file name is asked next.";
@@ -126,7 +128,17 @@ SaveSolutionSheet save_solution_sheet(const Workspace& w, const std::filesystem:
   if (!st.backend.empty()) s.rows.push_back({"Backend", st.backend});
   if (job.is_solving()) s.rows.push_back({"Note", "The solve stops before it is saved"});
   if (!folder.empty()) s.rows.push_back({"Folder", folder.string()});
-  s.modes = save_solution_modes(~0u, w.default_save_mode());
+  if (w.parked()) {
+    // A parked solve lives in its Standard park cache until the window is focused again.
+    s.modes = save_solution_modes(1u << uint32_t(gs::api::SaveMode::kStandard), w.default_save_mode(), false,
+                                  "Not available while the window is parked (only strategies are kept).");
+  } else {
+    // The engine's own save modes (the preflop engines have no Full save for every spot); before there is a
+    // solution, every mode (the save waits for one).
+    const auto caps = w.capabilities();
+    s.modes = save_solution_modes(caps ? caps->save_modes : ~0u, w.default_save_mode(), caps && caps->node_locking,
+                                  "Not available for this engine.");
+  }
   s.note = "The file name is asked next.";
   s.can_save = w.can("file.save_solution") && !job.saving() && !w.awaiting_save();
   return s;
