@@ -999,10 +999,10 @@ mc4.md §7 (the details are there):
    profile; `schemas/examples/v2/6max_100bb.ispot`, golden `v1_6_100bb`). **Rake: the reference is
    rake-free**; low- and high-rake online structures come later, copied from reference solutions the user
    will supply (the structures are user input; gs.spot/2 reserves `rake.cap_tiers` for them).
-   **Rake structures (user, 2026-12-07):** low stakes (25NL): 5 %, cap 8bb; high stakes (500NL): 5 %, cap
-   0.6bb. Conventions assumed until the user says otherwise (mc2.md §7): no flop, no drop; one cap whatever
+   **Rake structures (user, 2026-12-07):** low stakes (50NL): 5 %, cap 4bb (chosen over 25NL's 5 % / 8bb);
+   high stakes (500NL): 5 %, cap 0.6bb. Conventions assumed until the user says otherwise (mc2.md §7): no flop, no drop; one cap whatever
    the number of players (no tiers); rake not rounded; multiway rake spread over the pots by size. Three
-   configurations for the 100bb runs: rake-free (reference), `{pct: 0.05, cap: 8}` and `{pct: 0.05, cap: 0.6}`
+   configurations for the 100bb runs: rake-free (reference), `{pct: 0.05, cap: 4}` and `{pct: 0.05, cap: 0.6}`
    (in bb).
 4. **Preflop size variants** per level (flop roots, memory and time grow about linearly: 49 → 225 roots
    with 2 sizes). **Open** (the goldens pin both: `v1_6_100bb` and `v1_2sizes_6_100bb`).

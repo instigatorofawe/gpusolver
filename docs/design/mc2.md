@@ -220,7 +220,7 @@ orbits 0.94 s, settlement 0.81 s, at load 5.3 from other packages); the guard te
 
 ## 7. Open questions for the user
 
-The user gave the two rake structures on 2026-12-07 (preflop_scope.md §9.1 #3): 5 % capped at 8bb (25NL) and
+The user gave the two rake structures on 2026-12-07 (preflop_scope.md §9.1 #3): 5 % capped at 4bb (50NL) and
 5 % capped at 0.6bb (500NL), one cap each. Items 1-3 keep the conventions below as working assumptions until
 the user says otherwise.
 
