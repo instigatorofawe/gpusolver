@@ -323,8 +323,15 @@ and loaded solutions); the JobCore worker save hook followed by `solution_open`;
 
 ## 8. gs.sol/2: blueprints and preflop solutions (MC0 addendum, contract; MC6 implements)
 
-Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), the MCCFR games are
-not (MC6).** gs.sol/2 is the file of the MCCFR engines
+Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0b), `nlhe_preflop` by MC6
+(writer and reader in `src/mccfr_engine/preflop_solution.*`; `nlhe_blueprint` comes with MC10).** MC6
+implementation notes: `strategy/preflop` uses chunk record kind 5 (f32 strategy values) and
+`state/averages` record kind 6 (f64), `state/regrets` kind 3 as `state/<street>`; the `state` header object
+also carries every trainer option a restore checks (`traversals_per_iteration`, `epoch_iterations`,
+`discount_until`, `pass_every`, `average_policy`); provenance adds `engine_version`, `showdown` and
+`options` (the engine options as given, which `build_from_file` starts from). `preflop_only` writes the same
+sections as `standard` until flop roots have postflop subtrees (MC10). `summary/preflop` is written;
+`ev/preflop` is not yet (node values are sampled on demand). gs.sol/2 is the file of the MCCFR engines
 (docs/design/mccfr.md): N seats, a preflop-rooted gs.spot/2, preflop strategies per class and, for
 blueprints, abstracted postflop strategies per bucket. Heads-up postflop solutions move to it too and
 gs.sol/1 goes away with gs.spot/1 (user decision 2026-12-07, §8.6 option B, done in MC0b). The `nlhe_mccfr_stub`
@@ -344,7 +351,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 | `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
 | `save_mode` | `full`, `standard`, `preflop_only` |
 | `rules_fingerprint` | `"sha256:<hex>"` of the canonical JSON of the normalized `spot.tree` (the bet abstraction) |
-| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4); a reader needs it only to expand bucket strategies to combos |
+| `abstraction` | blueprints: `{"id", "fingerprint": "sha256:<hex>", "file_hint"}` of the gs.abs/1 file (preflop_scope.md §5.4; format: gsabs_format.md, MC9); a reader needs it only to expand bucket strategies to combos (`gs::cardabs::Abstraction::bucket`, `board_buckets`) |
 | `provenance` | §3's plus `sampler` (`es`), `mode` (`hogwild` / `deterministic`), `seed`, `threads`, `batch`, `traversals_per_iteration`, `terminal_model`, the equity-table hashes, and `metrics` in explicit units (`avg_pos_regret_mbb`, `samples`, `ev_seat<s>` in mbb/hand; never `exploitability_pct`) |
 | `tree` | `{"fingerprint": "fnv1a64:<hex>" over the tree/v2 bytes, "nodes", "section": "tree/v2"}` |
 | `layout` | `{"classes": 169, "quant": "f32" or "u16", "buckets": {"flop": B, "turn": B, "river": B}}` |
@@ -387,13 +394,15 @@ node of that street in node-id order, per bucket `0 … B−1`, `k − 1` values
 (all its buckets). 6-max at B = 1,000: (83,040 − 31,892) × 1,000 values × 4 B ≈ 0.20 GB (k − 1 values per
 node and bucket).
 
-**`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`.
+**`summary/root`** (json): `{"ev": [N values, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}`,
+plus `"ev_se": [N values, mbb/hand]` when the EVs are sampled estimates (MC6 fix round: the standard errors of
+`ev` over `provenance.ev_estimate.deals` deals; absent where the EVs are exact).
 
 ### 8.3 Optional sections
 
 | Name | Content |
 |---|---|
-| `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates. The library index (C11) and the browser's lists read it without touching strategy payloads |
+| `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates (MC6 writes every member but `action_ev`: a sampled action-value pass per decision node costs too much at save time; readers treat it as optional, mc6.md §7). The library index (C11) and the browser's lists read it without touching strategy payloads |
 | `ev/preflop` | chunked: per preflop decision node and seat, 169 f32 EV estimates (Pio convention, nodeview.md §5) |
 | `state/regrets`, `state/averages` | Full only, chunked, zstd level 1, CRC-32: f32 regrets and f64 averages in store order (mccfr.md §5) |
 

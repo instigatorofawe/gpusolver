@@ -1,0 +1,46 @@
+// The preflop engines behind gs::api (MC6; docs/design/mc6.md §3, mccfr.md §1, §6-8): session::SolveBackend
+// implementations of
+//
+//  * nlhe_mccfr      ES-MCCFR (MC4's trainer) on the NLHE preflop game (nlhe_game.hpp) for 2-10 seats and any
+//                    rules tree; flop roots are equity leaves until MC8/MC10; Full saves resume.
+//  * pushfold_exact  MC5's full-width class CFR (DCFR) for 2-3 seats on trees without flop roots, with exact
+//                    NashConv; a reference engine (Standard and PreflopOnly saves, not resumable).
+//
+// and the loaded form of their gs.sol/2 files (game "nlhe_preflop", preflop_solution.hpp), plus the registry
+// facts: EngineInfo, estimate(). Queries (C1 addendum, mccfr.md §7) are served over the stub's node form of the
+// compiled tree (McTree) with the engine's average strategy; values are sampled estimates (values_estimated).
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "gpusolver/api/types.hpp"
+#include "session/solve_backend.hpp"
+
+namespace gs::mccfr_engine {
+
+inline constexpr const char* kNlheMccfrId = "nlhe_mccfr";
+inline constexpr const char* kPushfoldExactId = "pushfold_exact";
+
+api::EngineInfo nlhe_mccfr_info();
+api::EngineInfo pushfold_exact_info();
+
+std::unique_ptr<session::SolveBackend> make_mccfr_backend();
+std::unique_ptr<session::SolveBackend> make_pushfold_backend();
+
+// A gs.sol/2 file of game "nlhe_preflop", opened for browsing (and Save As). Never throws: nullptr with `out`
+// kIo / kFormat / kOutOfMemory.
+std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out);
+// A push/fold reference (.pfref, gs.pfref/1: MC5's exact charts) opened like a pushfold_exact solution: its
+// spot, strategy and values (summary/root), browsable and savable as gs.sol/2. Never throws (kFormat / kIo).
+std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& path, api::Status& out);
+// True when the file starts with the gs.pfref/1 magic line.
+bool is_pfref_file(const std::string& path);
+// Bytes open_preflop_solution allocates (the profile, the tree), from the header. Throws like the reader.
+uint64_t preflop_open_bytes(const std::string& path);
+
+// estimate() of a preflop-rooted spot for one of the two engines: decision nodes, exact table bytes
+// (StoreLayout for nlhe_mccfr; the full-width solver's vectors for pushfold_exact), RAM check.
+api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& options);
+
+}  // namespace gs::mccfr_engine

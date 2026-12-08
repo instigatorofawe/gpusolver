@@ -100,8 +100,16 @@ typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
   uint32_t keep;          /* gamma != 0: cum = cum * gamma + sigma, else cum = sigma */
   float root_scale;       /* 1 / 44 */
   uint32_t mode;          /* GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (gs::hybrid::kRiver*) */
-  uint32_t pad1, pad2;
+  uint32_t active;        /* training, 1: [item_begin, item_end) index GsRiverArgs::active (public chance
+                             sampling, MC15b): entry i runs item active[i].item with that entry's alpha / beta /
+                             gamma (keep = gamma != 0); its output row stays out[item * out_stride] */
+  uint32_t pad2;
 } GsRiverParams;
+
+typedef struct GsActiveItem { /* = gs::hybrid::ActiveItem (16 bytes) */
+  uint32_t item;
+  float alpha, beta, gamma;
+} GsActiveItem;
 
 typedef struct GsSubtreeProg { /* per river subtree root, per traverser (48 bytes) */
   uint32_t dec_begin, dec_end; /* decision ops, id order */
@@ -156,6 +164,7 @@ typedef struct GsRiverArgs {
   const GsTravLookup* lookups;
   const int16_t* same_hand;
   const uint16_t* board_index;
+  const GsActiveItem* active; /* the active list (GsRiverParams::active); may be null otherwise */
 } GsRiverArgs;
 
 #ifdef __cplusplus
@@ -170,6 +179,7 @@ static_assert(sizeof(GsSubtreeProg) == 48, "GsSubtreeProg");
 static_assert(sizeof(GsDecOp) == 56, "GsDecOp");
 static_assert(sizeof(GsTermGroup) == 64, "GsTermGroup");
 static_assert(sizeof(GsRiverItem) == 16, "GsRiverItem");
+static_assert(sizeof(GsActiveItem) == 16, "GsActiveItem");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(GsTravLookup) == 16, "GsTravLookup");
 _Static_assert(sizeof(GsRiverParams) == 64, "GsRiverParams");

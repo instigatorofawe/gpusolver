@@ -31,6 +31,34 @@
 
 namespace gs {
 
+// Public chance sampling (PCS; Johanson, Bard, Lanctot, Gibson & Bowling 2012, "Efficient Nash Equilibrium
+// Approximation through Monte Carlo Counterfactual Regret Minimization", AAMAS; docs/design/mc15a.md).
+// Each training iteration draws the public chance outcomes once, for both players' traversals: `turn_cards`
+// turn boards (flop roots) out of all of them, and below each drawn turn board `river_cards` river boards
+// (flop and turn roots), uniformly without replacement, from a stream keyed by (seed, iteration). The
+// traversals then run the engine's full per-hand vector update on the drawn boards only. A chance node sums
+// its drawn children times n / k (n outcomes, k drawn): an unbiased estimate of its full-width value, so the
+// regrets of every node above it get unbiased updates, and the drawn instances get their exact update for
+// that board. Instances not drawn are not touched; when an instance is trained again, the DCFR discounts of
+// the iterations it missed are applied first (one product per instance, folded into that iteration's
+// factors), so its regrets carry the same per-iteration weights as in a full-width run whose regret updates
+// on the missed iterations were zero; its cumulative strategy gains the current strategy on the drawn
+// iterations only (stochastically weighted averaging; full width adds it every iteration). The river work
+// of the drawn turns is split into segments as in the full-width plan (to as many river tasks as the drawn
+// boards allow, up to the full-width plan's target). Evaluation (best responses, values) is always full
+// width. When nothing is sampled (both counts 0, or k >= n at every chance node of the spot, e.g. turn_cards
+// alone on a turn root) the solver is the full-width engine, bit for bit. Requires use_isomorphism = false. A
+// river root has no chance node: sampling changes nothing.
+struct ChanceSampling {
+  int turn_cards = 0;   // turn boards per iteration (flop roots); 0 = all
+  int river_cards = 0;  // river boards per drawn turn board (flop and turn roots); 0 = all
+  uint64_t seed = 1;
+  // Tests only: run the sampling path even when it draws every outcome (it then reproduces the full-width
+  // iterates bit for bit).
+  bool exhaustive_path = false;
+  bool enabled() const { return turn_cards > 0 || river_cards > 0; }
+};
+
 struct CpuSolverOptions {
   bool use_isomorphism = false;  // suit isomorphism at chance nodes (M1 / isomorphic_outcomes)
   DcfrParams dcfr;
@@ -58,6 +86,8 @@ struct CpuSolverOptions {
   // current / root values and average_cfv work as usual; iterate() and current_strategy() throw
   // std::logic_error (they need regrets).
   bool browse_only = false;
+  // Public chance sampling of training iterations (MC15a); default off (full width).
+  ChanceSampling sampling;
 };
 
 class CpuSolver final : public Solver {
@@ -104,6 +134,12 @@ class CpuSolver final : public Solver {
   // traversal before they are read). Not for a browse-only solver (throws std::logic_error).
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  // Public chance sampling over several solvers that share one iteration counter (bench/pcs_multiflop's global
+  // flop time, MC15b): moves the counter forward to t (no-op if t <= iterations so far) as if the iterations
+  // in between had run without drawing any of this solver's boards, so the catch-up discounts of the next
+  // draw include them (unlike set_iterations, which counts the state as trained through t - 1). Full width:
+  // the counter only.
+  void advance_iterations(uint32_t t);
   bool browse_only() const;
 
   // ---- Introspection (tests, benchmarks) ----

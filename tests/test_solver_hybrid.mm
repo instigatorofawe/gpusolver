@@ -98,6 +98,16 @@ TEST(solver_hybrid_iterate_reuses_resources) {
 TEST(solver_hybrid_lock_rows_reach_the_next_command_buffer) { locked_solve_matches_cpu<HybridSolver>(); }
 TEST(solver_hybrid_unlocked_rows_apply_and_evolve) { unlocked_rows_apply_and_evolve<HybridSolver>(); }
 
+// MC15b: public chance sampling on Metal (the active list in a shared buffer, per-item DCFR factors).
+TEST(solver_hybrid_pcs_every_outcome_equals_full_width) {
+  pcs_every_outcome_equals_full_width<HybridSolver>();
+}
+TEST(solver_hybrid_pcs_matches_cpu_pcs) { pcs_matches_cpu_pcs<HybridSolver>(); }
+TEST(solver_hybrid_pcs_deterministic) { pcs_deterministic<HybridSolver>(); }
+TEST(solver_hybrid_pcs_converges) { pcs_converges<HybridSolver>(); }
+TEST(solver_hybrid_pcs_set_iterations_one) { pcs_set_iterations_one<HybridSolver>(); }
+TEST(solver_hybrid_pcs_catch_up_matches_cpu_pcs) { pcs_catch_up_matches_cpu<HybridSolver>(); }
+
 TEST(solver_hybrid_matches_pfs_S1_river) { matches_pfs<HybridSolver>("S1", 4000, false); }
 
 TEST(solver_hybrid_matches_pfs_S2_turn) { matches_pfs<HybridSolver>("S2", 1000, true); }

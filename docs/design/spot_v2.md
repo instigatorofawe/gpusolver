@@ -310,7 +310,10 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   `open_limps: false`,
   `postflop: []`, `leaf_model {kind: equity}` for rules trees; the sizes defaults of spot_adapter.md §4),
   writes ranges in the engine's compact form (a full range stays absent), sorts flop cards, writes preflop
-  sizes in canonical text (`2.5bb`, `3x`, `250c`, shortest numbers) and drops rule `note`s (display only).
+  sizes in canonical text (`2.5bb`, `3x`, `250c`, shortest numbers), writes each preflop rule's `when` in one
+  form (MC6 fix round: `facing` always a list in the order unopened, limp, raise, allin; `position` in table
+  order SB, BB, UTG, …, BTN and `seat` ids sorted, both without repeats; unset predicates absent) and drops
+  rule `note`s (display only).
   Rule order is kept (first match wins). Normalization never changes the tree.
 - **Spot key version 3** (`spot_key_v` = 3 in gs.index/1): `"3:<first 32 hex digits of SHA-256>"` of the
   canonical JSON of the normalized gs.spot/2. Versions 1 (hash of the normalized gs.spot/1) and 2 (E14's
@@ -321,8 +324,8 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   so suit-isomorphic HU spots share a key as they do today; seats are already in a canonical order (§3). A
   **preflop-rooted** spot has no board: the key hashes the normalized spot as is (ranges, usually absent,
   are not suit-canonicalized; two suit-permuted copies of a non-symmetric preflop range get two keys, which
-  is harmless; MC0b computes version 3 for postflop-rooted spots only, as the MCCFR engines are not wired to
-  `check_spot` yet). Keys are an index column (D36), so the library index rebuilds once (MC0b: a `meta`
+  is harmless; MC0b computed version 3 for postflop-rooted spots only; since MC6 `check_spot` routes a
+  preflop-rooted spot to `spot::check_preflop`, which normalizes and keys it, mc6.md §4). Keys are an index column (D36), so the library index rebuilds once (MC0b: a `meta`
   `spot_key_v` other than 3 rebuilds it).
 
 ## 8. Diagnostics (check_spot) the schema cannot express

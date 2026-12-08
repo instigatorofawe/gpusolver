@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -69,5 +70,14 @@ PrivateHands private_hands(const Range& range, CardMask board);
 // combo index -> position in `hands`, or -1 when absent.
 using HandIndexMap = std::array<int16_t, kNumCombos>;
 HandIndexMap hand_index_map(const std::vector<Hole>& hands);
+
+// Whether one hand per range can be dealt from one deck (no two hands share a card): true card removal
+// between N seats (the MCCFR preflop engines deal every seat, mccfr.md §2.2). An exact backtracking search
+// over the combos with weight > 0, the smallest range first, stopped after `budget` combos tried (kUnknown).
+// Full or wide ranges answer kYes at once; ranges that cannot be dealt together ("AA" for three seats) kNo.
+enum class Dealable : uint8_t { kYes, kNo, kUnknown };
+inline constexpr uint64_t kDealableBudget = uint64_t(1) << 20;
+Dealable ranges_dealable(std::span<const std::array<float, kNumCombos>> weights,
+                         uint64_t budget = kDealableBudget);
 
 }  // namespace gs

@@ -1182,4 +1182,279 @@ void concurrent_strategy_reads(Make make = {}) {
   std::printf("    %d threads x %zu instances, 2 rounds: answers bitwise\n", kThreads, n);
 }
 
+// ---------------------------------------------------------------------------
+// Public chance sampling on the device (MC15b, docs/design/mc15b.md)
+// ---------------------------------------------------------------------------
+
+inline HybridSolverOptions pcs_hyb_opts(double fraction, int threads, int turn_cards, int river_cards,
+                                        uint64_t seed = 7, int parts = 0, int segments = 0) {
+  HybridSolverOptions o = hyb_opts(false, fraction, threads, 0, 0, 0, parts);
+  o.river_segments = segments;
+  o.sampling.turn_cards = turn_cards;
+  o.sampling.river_cards = river_cards;
+  o.sampling.seed = seed;
+  return o;
+}
+inline CpuSolverOptions pcs_cpu_opts(int threads, int turn_cards, int river_cards, uint64_t seed = 7,
+                                     int segments = 0) {
+  CpuSolverOptions o = cpu_opts(false, threads);
+  o.river_segments = segments;
+  o.sampling.turn_cards = turn_cards;
+  o.sampling.river_cards = river_cards;
+  o.sampling.seed = seed;
+  return o;
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_every_outcome_equals_full_width(Make make = {}) {
+  // On one device, PCS with every outcome drawn (k >= n) is the full-width hybrid bit for bit: the same CPU
+  // tasks, partial slots and device items (the active list is every item, in item order, in the static parts'
+  // ranges or a split of them), the catch-up factors equal to the iteration's, n / k = 1. Partial and full
+  // offload, a turn and a flop spot.
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+  };
+  const Spot spots[] = {{turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp},
+                        {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    for (const double f : {0.5, 1.0}) {
+      auto fw = make(tree, board, hands_for(sp.oop, sp.ip, board), pcs_hyb_opts(f, 4, 0, 0));
+      HybridSolverOptions po = pcs_hyb_opts(f, 3, 60, 60);
+      po.sampling.exhaustive_path = true;  // else k >= n everywhere is the full-width engine itself
+      auto pcs = make(tree, board, hands_for(sp.oop, sp.ip, board), po);
+      CHECK(fw->gpu_enabled() && pcs->gpu_enabled());
+      bool same = true;
+      for (int round = 0; round < 3; ++round) {
+        fw->iterate(5);
+        pcs->iterate(5);
+        same = same && same_strategy_arrays(*fw, fw->arena(), pcs->arena());
+      }
+      const double a = fw->exploitability(), b = pcs->exploitability();
+      same = same && std::memcmp(&a, &b, sizeof a) == 0;
+      std::printf(
+          "    %s gpu %.0f%%: 15 iterations, PCS with every outcome == full width bitwise: %d (expl %.6f)\n",
+          sp.board, 100 * fw->gpu_fraction(), int(same), a);
+      CHECK(same);
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_matches_cpu_pcs(Make make = {}) {
+  // The same draws (seed) on CpuSolver with sampling and on the device: the device's node arithmetic is the
+  // CPU's, its terminal sums round differently in the last bits, and the drawn boards' sums associate
+  // differently (device boards and CPU segments in separate f64 partial sums). So the first iteration's
+  // arrays agree to f32 rounding (first_iterations_match_cpu's tolerance), as do the arrays after iteration 3
+  // (the boards that missed iteration 1, whose zero alpha clears positive regrets, were settled: the device's
+  // on the host, CpuEngine::pcs_settle_zero_factors), and the exploitability stays close over a sampled run
+  // (boards missing iterations, their catch-up factors on the device): within 2% of the pot over iterations
+  // 11-41. Regret-matching ties amplify last-bit differences early on (full width on Ks7s2s5h, Metal against
+  // the CPU: 1.6% of the pot apart at iteration 11, 0.01% at 41; sampled, Metal: at most 0.94%, Ks7s2s5h 0 x
+  // 5 at iteration 41, where the sampled solve is still at 26% of the pot).
+  struct Spot {
+    TreeConfig cfg;
+    const char* board;
+    const char* oop;
+    const char* ip;
+    int tc, rc;
+  };
+  const Spot spots[] = {{turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, 0, 5},
+                        {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp, 6, 4},
+                        {turn_config(), "QsJh2h8d", kWideOop, kWideIp, 0, 3}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const double pot = sp.cfg.starting_pot;
+    for (const double f : {0.5, 1.0}) {
+      CpuSolver cpu(tree, board, hands_for(sp.oop, sp.ip, board), pcs_cpu_opts(4, sp.tc, sp.rc, 11));
+      auto hp = make(tree, board, hands_for(sp.oop, sp.ip, board), pcs_hyb_opts(f, 4, sp.tc, sp.rc, 11));
+      H& hyb = *hp;
+      CHECK(hyb.gpu_enabled());
+      cpu.iterate(1);
+      hyb.iterate(1);
+      const double dr = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret);
+      const double dc = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy);
+      CHECK(dr < 1e-4);
+      CHECK(dc < 1e-4);
+      cpu.iterate(2);
+      hyb.iterate(2);
+      const double dr3 = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kRegret);
+      const double dc3 = max_rel_diff(hyb.arena(), cpu.arena(), cpu, ArrayKind::kCumStrategy);
+      CHECK(dr3 < 1e-3);  // after the settling of iteration 1 (device boards: on the host, synced back)
+      CHECK(dc3 < 1e-3);
+      double worst = 0;
+      for (int round = 0; round < 4; ++round) {
+        cpu.iterate(round == 0 ? 8 : 10);
+        hyb.iterate(round == 0 ? 8 : 10);
+        const double ec = cpu.exploitability(), eh = hyb.exploitability();
+        worst = std::max(worst, std::fabs(eh - ec) / pot);
+      }
+      std::printf(
+          "    %s %dx%d gpu %.0f%%: it 1 max rel diff regrets %.2e, cum %.2e; it 11-41 expl %.6f vs %.6f "
+          "(worst diff %.2e pot)\n",
+          sp.board, sp.tc, sp.rc, 100 * hyb.gpu_fraction(), dr, dc, hyb.exploitability(),
+          cpu.exploitability(), worst);
+      CHECK(worst < 2e-2);
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_deterministic(Make make = {}) {
+  // A sampled solve depends on (seed, iteration) only: not on the CPU thread count, the parts, or the
+  // device's launch shape; another seed draws other boards.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  auto hands = [&] { return hands_for(kBruteFlopOop, kBruteFlopIp, board); };
+  auto a = make(tree, board, hands(), pcs_hyb_opts(0.6, 1, 5, 3, 5, 1));
+  auto b = make(tree, board, hands(), pcs_hyb_opts(0.6, 6, 5, 3, 5, 5));
+  HybridSolverOptions o = pcs_hyb_opts(0.6, 3, 5, 3, 5, 3);
+  o.gpu_threads = 128;
+  o.gpu_threadgroups = 7;
+  auto c = make(tree, board, hands(), o);
+  auto d = make(tree, board, hands(), pcs_hyb_opts(0.6, 3, 5, 3, 6, 3));
+  for (auto* h : {a.get(), b.get(), c.get(), d.get()}) h->iterate(12);
+  CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+  CHECK(same_strategy_arrays(*a, a->arena(), c->arena()));
+  CHECK(!same_strategy_arrays(*a, a->arena(), d->arena()));
+  const double ea = a->exploitability(), eb = b->exploitability(), ec = c->exploitability();
+  CHECK(ea == eb && ea == ec);
+  std::printf(
+      "    12 iterations 5x3: threads / parts / launch shape change no bit (expl %.6f; seed 6: %.6f)\n", ea,
+      d->exploitability());
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_converges(Make make = {}) {
+  // A sampled solve on the device converges as CpuSolver's with the same draws does (400 iterations of 8 x 8
+  // boards on a flop spot: exploitability down by more than 5x, and within 5% of the CPU's).
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  auto h = make(tree, board, hands, pcs_hyb_opts(0.5, 4, 8, 8, 3));
+  CpuSolver cpu(tree, board, hands, pcs_cpu_opts(4, 8, 8, 3));
+  const double pot = brute_flop_config().starting_pot;
+  h->iterate(1);
+  const double e1 = h->exploitability();
+  h->iterate(399);
+  cpu.iterate(400);
+  const double e400 = h->exploitability(), ec = cpu.exploitability();
+  std::printf("    8x8, 400 iterations: expl %.4f%% -> %.4f%% pot (cpu %.4f%%)\n", 100 * e1 / pot,
+              100 * e400 / pot, 100 * ec / pot);
+  CHECK(e400 < 0.2 * e1);
+  CHECK_NEAR(e400, ec, 0.05 * ec);
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_set_iterations_one(Make make = {}) {
+  // set_iterations(1) after one iteration only marks every instance as trained in iteration 0 (the rows it
+  // did not draw are still zero), so iterating on from there is the solve that never stopped, bit for bit,
+  // through iteration 1's settling (alpha(1) = 0). The rewind keeps each instance on exactly one stamp: a
+  // device board's on its board stamp, a CPU board's on its instance stamps (MC15b review: the CPU boards
+  // were discounted by the device boards' pass, the device boards twice on a zero-copy device). Partial and
+  // full offload.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  auto hands = [&] { return hands_for(kBruteFlopOop, kBruteFlopIp, board); };
+  for (const double f : {0.5, 1.0}) {
+    auto a = make(tree, board, hands(), pcs_hyb_opts(f, 3, 4, 3, 5, 2, 1));
+    auto b = make(tree, board, hands(), pcs_hyb_opts(f, 3, 4, 3, 5, 2, 1));
+    a->iterate(1);
+    a->set_iterations(1);
+    a->iterate(40);
+    b->iterate(41);
+    const double ea = a->exploitability(), eb = b->exploitability();
+    const bool same =
+        std::memcmp(&ea, &eb, sizeof ea) == 0 && same_strategy_arrays(*a, a->arena(), b->arena());
+    std::printf("    4x3 gpu %.0f%%: iterate 1, set_iterations(1), iterate 40 == iterate 41 bitwise: %d\n",
+                100 * a->gpu_fraction(), int(same));
+    CHECK(same);
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void pcs_catch_up_matches_cpu(Make make = {}) {
+  // The device's per-board catch-up factors (folded on the CPU from the board stamp, applied per item by the
+  // kernel) against CpuSolver's per-instance ones on the same draws: device boards that were trained, missed
+  // at least two iterations after iteration 1's settling (nonzero factors, products of 2 or more) and are
+  // drawn again. Before every iteration the hybrid gets the CPU's regrets and cumulative strategies
+  // (state_arena; the stamps are the same, the draws being the same), so each iteration starts from equal
+  // arrays and regret-matching ties cannot amplify last-bit differences (over 7 unsynced iterations they flip
+  // whole strategies of single hands on Metal); right after the redraw, the redrawn boards' rows (regrets and
+  // cumulative strategies of every river decision node) must agree to 1e-4 relative to the row's largest
+  // value, where a missing or wrong catch-up is off by 10-60%. A turn spot with 24 of 48 rivers per draw, so
+  // such boards exist; which boards trained in which iteration is read off the CPU's rows (a row changes
+  // exactly in the iterations whose stamp it takes: drawn, or settled after iteration 1).
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = [&] { return hands_for(kTurnOop, kTurnIp, board); };
+  const int kIters = 8;
+  for (const double f : {0.5, 1.0}) {
+    CpuSolver cpu(tree, board, hands(), pcs_cpu_opts(4, 0, 24, 13));
+    auto hp = make(tree, board, hands(), pcs_hyb_opts(f, 4, 0, 24, 13));
+    H& hyb = *hp;
+    CHECK(hyb.gpu_enabled());
+    const TreeLayout& L = cpu.layout();
+    const int nr = L.num_boards(Street::kRiver);
+    const int on_device = int(std::lround(hyb.gpu_fraction() * nr));  // a turn root: rivers 0 .. nr - 1
+    std::vector<uint32_t> river_nodes;
+    for (uint32_t n = 0; n < uint32_t(tree.size()); ++n)
+      if (tree.node(n).kind == NodeKind::kDecision && tree.node(n).street == Street::kRiver)
+        river_nodes.push_back(n);
+    const uint32_t watch = river_nodes.at(0);
+    const size_t row = L.node_bytes(ArrayKind::kRegret, watch);
+    std::vector<int> last(size_t(nr), -1);  // per board: the last iteration that changed its row
+    std::vector<std::byte> before(row * size_t(nr));
+    const std::vector<NodeRef> inst = cpu.decision_instances();
+    int caught = 0;
+    double worst = 0;
+    for (int it = 0; it < kIters; ++it) {
+      Arena& dst = hyb.state_arena();
+      for (const NodeRef r : inst)
+        for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+          std::memcpy(dst.at<std::byte>(L.offset(k, r.node, r.board)),
+                      cpu.arena().at<std::byte>(L.offset(k, r.node, r.board)), L.node_bytes(k, r.node));
+      for (int b = 0; b < nr; ++b)
+        std::memcpy(&before[row * size_t(b)],
+                    cpu.arena().at<std::byte>(L.offset(ArrayKind::kRegret, watch, b)), row);
+      cpu.iterate(1);
+      hyb.iterate(1);
+      for (int b = 0; b < nr; ++b) {
+        if (std::memcmp(&before[row * size_t(b)],
+                        cpu.arena().at<std::byte>(L.offset(ArrayKind::kRegret, watch, b)), row) == 0)
+          continue;
+        const bool catch_up = b < on_device && last[size_t(b)] >= 1 && it - last[size_t(b)] >= 3;
+        last[size_t(b)] = it;
+        if (!catch_up) continue;
+        ++caught;
+        for (const uint32_t n : river_nodes)
+          for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy}) {
+            const TreeNode& N = tree.node(n);
+            const float* x = hyb.arena().template at<float>(L.offset(k, n, b));
+            const float* y = cpu.arena().template at<float>(L.offset(k, n, b));
+            const size_t st = size_t(L.strategy_stride(N.player));
+            double diff = 0, scale = 0;
+            for (int a = 0; a < N.num_children; ++a)
+              for (int i = 0; i < cpu.num_hands(N.player); ++i) {
+                const double u = x[size_t(a) * st + size_t(i)], v = y[size_t(a) * st + size_t(i)];
+                diff = std::max(diff, std::fabs(u - v));
+                scale = std::max(scale, std::fabs(v));
+              }
+            worst = std::max(worst, scale > 0 ? diff / scale : diff);
+          }
+      }
+    }
+    std::printf(
+        "    Ks7s2s5h 0x24 gpu %.0f%%: %d redraws of device boards after >= 2 missed iterations "
+        "(iterations 0-%d); their rows' max rel diff to the CPU %.2e\n",
+        100 * hyb.gpu_fraction(), caught, kIters - 1, worst);
+    CHECK(caught > 0);
+    CHECK(worst < 1e-4);
+  }
+}
 }  // namespace gs::test::hybrid_suite

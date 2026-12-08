@@ -78,6 +78,7 @@ void print_note(const std::string& message);   // "isolver: <message>" on stderr
 // Commands (cmd_*.cpp). argv[first] is the first argument after the command name.
 int cmd_solve(int argc, char** argv, int first);
 int cmd_check(int argc, char** argv, int first);
+int cmd_chart(int argc, char** argv, int first);
 int cmd_info(int argc, char** argv, int first);
 int cmd_pio(int argc, char** argv, int first);
 

@@ -85,6 +85,7 @@ cudaError_t river_blocks_per_sm(int lanes, bool raked, int threads, uint32_t con
 // lanes in {1, 2, 4}; `raked` selects the raked-showdown variant (docs/design/rake.md); threads a multiple of
 // 32 in [64, 1024]; blocks >= 1. params.mode selects training or an evaluation mode (GS_CUDA_RIVER_*; an
 // evaluation launch reads the cumulative strategies only and writes nothing but the workspace and out).
+// params.active (training only, args.active set): the range indexes the active list (public chance sampling).
 cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, const GsRiverParams& params,
                                const GsRiverArgs& args, cudaStream_t stream);
 
