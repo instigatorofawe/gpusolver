@@ -24,9 +24,11 @@
 namespace isolver {
 
 class Document;
+class LibraryController;
 
 struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
+  std::vector<std::string> urls;             // U5: isolver:// deep links on the command line
   std::string engine_id = "hu_postflop";
   std::optional<std::string> backend;  // overrides the document's engine options
   int32_t threads = 0;
@@ -76,6 +78,13 @@ class App {
   Document* new_spot();                                 // the default document (first template, untitled)
   Document* new_from_template(size_t index);
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
+  Document* open_url(std::string_view url);           // U5: isolver://open or isolver://solve
+  Document* open_favorite(size_t index);              // U5: Favorites ▸ <item>
+  Document* continue_solution_path(const std::filesystem::path& file);  // U5: Library Continue…
+  Document* open_spot_document(gs::app::SpotDocument doc);              // U5: Library Re-solve…
+  void add_node_favorite(Document& from);             // U5: ⌘D
+  void add_spot_favorite(Document& from);             // U5: Favorites ▸ Add Current Spot
+  void enforce_registry_budget(Document* active);     // U5: SolverRegistry parking
   void open_with_dialog(Document* parent);
   std::vector<Document*> documents() const;
   Document* frontmost() const;  // the last activated document window
@@ -103,10 +112,17 @@ class App {
   void show_about();
   void show_shortcuts();
   void show_numbers();
+  void show_favorites();
+  void show_library();
+  LibraryController* library() { return library_.get(); }
   slint::ComponentHandle<SettingsWindow>* settings_window() { return settings_win_ ? &*settings_win_ : nullptr; }
   slint::ComponentHandle<AboutWindow>* about_window() { return about_ ? &*about_ : nullptr; }
   slint::ComponentHandle<ShortcutsWindow>* shortcuts_window() { return shortcuts_ ? &*shortcuts_ : nullptr; }
   slint::ComponentHandle<NumbersWindow>* numbers_window() { return numbers_ ? &*numbers_ : nullptr; }
+  slint::ComponentHandle<FavoritesWindow>* favorites_window() { return favorites_win_ ? &*favorites_win_ : nullptr; }
+  slint::ComponentHandle<LibraryWindow>* library_window();
+  void attach_library_menus(LibraryWindow& w, std::function<void()> close);
+  void push_theme_to_window(LibraryWindow& w, const gs::app::Settings& s);
   void hide_app_windows();
 
   // A three-button question; `done` gets the answer on the event loop (closing the dialog = Cancel).
@@ -152,6 +168,9 @@ class App {
   void apply_theme_to_windows();
   void apply_settings_window();
   void fill_settings_window();
+  void fill_favorites_window();
+  Document* apply_route_result(const std::string& label, gs::app::Workspace* ws, bool created,
+                               const gs::api::Status& st);
   void quit_next(std::vector<int> serials);
   Document* add_document(gs::app::Workspace* ws);
   Document* find_document(const gs::app::Workspace* ws) const;
@@ -177,6 +196,8 @@ class App {
   std::optional<slint::ComponentHandle<AboutWindow>> about_;
   std::optional<slint::ComponentHandle<ShortcutsWindow>> shortcuts_;
   std::optional<slint::ComponentHandle<NumbersWindow>> numbers_;
+  std::optional<slint::ComponentHandle<FavoritesWindow>> favorites_win_;
+  std::unique_ptr<LibraryController> library_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
   std::function<void(DialogChoice)> confirm_done_;
   std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;

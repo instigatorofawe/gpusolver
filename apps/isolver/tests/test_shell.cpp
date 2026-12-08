@@ -181,16 +181,20 @@ TEST(shell_catalog_core_wins) {
   const auto console = find_shell_command("analysis.console");
   CHECK(console && !console->from_core && !console->available() &&
         console->menu_title().find("v0.") == std::string::npos);
+  // U5 features are now built and available.
+  for (const char* id : {"fav.add_node", "fav.add_spot", "fav.manage", "window.library"}) {
+    const auto shown = find_shell_command(id);
+    CHECK(shown && shown->available() && shown->menu_title().find("v0.") == std::string::npos);
+  }
   for (const char* id : {"analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.grid_player",
-                         "fav.add_node", "window.library", "tree.editor", "edit.copy_node_table",
-                         "file.new_from_template"}) {
+                         "tree.editor", "edit.copy_node_table", "file.new_from_template"}) {
     const auto hidden = find_shell_command(id);
     CHECK(hidden && !hidden->available() && hidden->menu_title().find("v0.") == std::string::npos);
   }
-  // Every Feature-gated shell command is hidden by default and becomes available when its switch flips on.
+  // Every unbuilt Feature-gated shell command is hidden by default and becomes available when its switch flips on.
   int gated_count = 0;
   for (const auto& c : all_commands()) {
-    if (c.feature == gs::app::Feature::kAlways) continue;
+    if (c.feature == gs::app::Feature::kAlways || gs::app::feature_available(c.feature)) continue;
     ++gated_count;
     CHECK(!c.available());
     CHECK(c.menu_title().find("v0.") == std::string::npos);
@@ -198,7 +202,7 @@ TEST(shell_catalog_core_wins) {
     const auto revealed = find_shell_command(c.id);
     CHECK(revealed && revealed->available());
   }
-  CHECK(gated_count >= 25);
+  CHECK(gated_count >= 21);
   {
     gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto nl = find_shell_command("analysis.node_locking");
@@ -220,14 +224,17 @@ TEST(shell_catalog_text_editing_keys) {
 TEST(shell_cheat_sheet) {
   const auto all = cheat_rows("", -1, true, gs::app::Platform::kMac);
   CHECK(all.size() >= 35);  // built commands with keys, plus the system items
-  // Hidden features are absent from the cheat sheet and no row carries a version suffix.
+  // Hidden features are absent from the cheat sheet and no row carries a version suffix; U5 shortcuts are present.
+  bool found_add_fav = false, found_library = false;
   for (const auto& r : all) {
     CHECK(r.title.find("v0.") == std::string::npos);
     CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Node Locking..." && r.title != "Tree Editor..." &&
-          r.title != "Runouts (Hotness)" && r.title != "Add Current Node" && r.title != "Library" &&
-          r.title != "Console" && r.title != "Job Queue" && r.title != "Cycle Grid Player" &&
-          r.title != "New from Template...");
+          r.title != "Runouts (Hotness)" && r.title != "Console" && r.title != "Job Queue" &&
+          r.title != "Cycle Grid Player" && r.title != "New from Template...");
+    found_add_fav |= (r.title == "Add Current Node" && r.keys == "⌘D");
+    found_library |= (r.title == "Library" && r.keys == "⌥⌘L");
   }
+  CHECK(found_add_fav && found_library);
   {
     gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);

@@ -10,6 +10,7 @@
 
 namespace {
 std::function<void(std::vector<std::filesystem::path>)>* g_on_open = nullptr;
+std::function<void(std::string)>* g_on_url = nullptr;
 std::vector<std::function<void()>>* g_on_launched = nullptr;
 std::function<void()>* g_on_quit = nullptr;
 bool g_launched = false;
@@ -21,8 +22,10 @@ bool g_launched = false;
 // kAEQuitApplication goes to the same object (handleQuit:) while a quit handler is set.
 @interface ISolverOpenHandler : NSObject
 - (void)handleOpen:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply;
+- (void)handleGetURL:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply;
 - (void)handleQuit:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply;
 - (void)install;
+- (void)installURL;
 - (void)installQuit;
 @end
 
@@ -32,7 +35,23 @@ bool g_launched = false;
                                                      andSelector:@selector(handleOpen:withReply:)
                                                    forEventClass:kCoreEventClass
                                                       andEventID:kAEOpenDocuments];
+  [self installURL];
   [self installQuit];
+}
+- (void)installURL {
+  if (!g_on_url) return;
+  [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self
+                                                     andSelector:@selector(handleGetURL:withReply:)
+                                                   forEventClass:kInternetEventClass
+                                                      andEventID:kAEGetURL];
+}
+- (void)handleGetURL:(NSAppleEventDescriptor*)event withReply:(NSAppleEventDescriptor*)reply {
+  NSString* s = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+  if (!s || !g_on_url) return;
+  std::string url(s.UTF8String ?: "");
+  if (url.empty()) return;
+  auto cb = *g_on_url;
+  slint::invoke_from_event_loop([cb, url = std::move(url)] { cb(url); });
 }
 - (void)installQuit {
   if (!g_on_quit) return;
@@ -122,6 +141,15 @@ void install_open_files_handler(std::function<void(std::vector<std::filesystem::
                                                object:nil];
   }
   [g_handler install];
+}
+
+void install_open_url_handler(std::function<void(std::string)> on_url) {
+  delete g_on_url;
+  g_on_url = on_url ? new std::function<void(std::string)>(std::move(on_url)) : nullptr;
+  if (g_on_url) {
+    if (!g_handler) install_open_files_handler([](std::vector<std::filesystem::path>) {});
+    [g_handler installURL];
+  }
 }
 
 void install_quit_handler(std::function<void()> on_quit) {

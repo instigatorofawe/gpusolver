@@ -17,6 +17,7 @@
 #include "adapters.hpp"
 #include "app.hpp"
 #include "app/cards.hpp"
+#include "app/deep_link.hpp"
 #include "app/grid_model.hpp"
 #include "app/hand_math.hpp"
 #include "app/job_model.hpp"
@@ -280,6 +281,8 @@ int main(int argc, char** argv) {
       }
       std::fprintf(stderr, "isolver-gui: unknown option %s\n%s", a.c_str(), kUsage);
       return 2;
+    } else if (gs::app::is_deep_link(a)) {
+      o.urls.push_back(a);
     } else
       o.files.emplace_back(a);
   }

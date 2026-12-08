@@ -1,0 +1,562 @@
+// U5: Library window over gs::api::Store (Window ▸ Library, ⌥⌘L; gui.md §2.11, §6.3, MC0b).
+// Three-pane browser: sidebar (views, folders, tags), centre list (solutions, grouped by spot_key,
+// unsolved .ispot files, and legacy files explicitly badged "Made by an older version"), and right
+// inspector (provenance, root EV/equity/MES per seat, convergence sparkline, tags editor, actions).
+// Strictly on design tokens (0 raw px, 0 raw colours, light & dark themes).
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Type, Space, Size, Radius, Stroke, ThemeSync,
+    Body, Caption, Emphasis, PanelHeader, Title, Tone
+} from "tokens/tokens.slint";
+import { InfoRow, SparkData } from "types.slint";
+import { Sparkline } from "components/sparkline.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+
+export struct LibrarySidebarItem {
+    key: string,
+    label: string,
+    count: int,
+    active: bool,
+}
+
+export struct LibraryRowData {
+    is-group-header: bool,
+    title: string,
+    subtitle: string,
+    badge: string,
+    badge-kind: int,    // 0 = standard/spot, 1 = Full, 2 = warning (Made by an older version / Missing)
+    metrics: string,
+    tags: string,
+    selected: bool,
+}
+
+export struct LibrarySeatRowData {
+    seat: string,
+    ev: string,
+    equity: string,
+    mes: string,
+}
+
+component BadgePill inherits Rectangle {
+    in property <string> label;
+    in property <int> kind: 0;
+    visible: label != "";
+    height: Size.icon + Space.xxs;
+    width: pill-text.preferred-width + Space.md;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: kind == 1 ? Accent.base : (kind == 2 ? Status.warning : Border.subtle);
+    background: kind == 2 ? Status.warning-surface : Surface.control;
+    pill-text := Caption {
+        x: Space.xs;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        tone: kind == 1 ? Tone.link : Tone.primary;
+    }
+}
+
+component SidebarButton inherits Rectangle {
+    in property <LibrarySidebarItem> item;
+    callback activated(string);
+    height: Size.row-h + Space.xxs;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: item.active ? Accent.base : transparent;
+    background: item.active ? Surface.control : (ta.has-hover ? Surface.base : transparent);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(root.item.key); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        spacing: Space.xs;
+        Body {
+            text: item.label;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            font-weight: item.active ? Type.semibold : Type.regular;
+        }
+        Caption {
+            text: item.count >= 0 ? "\{item.count}" : "";
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component LibraryWindow inherits AppWindowBase {
+    title: "Library";
+    preferred-width: Space.xxxl * 34;
+    preferred-height: Space.xxxl * 22;
+    min-width: Space.xxxl * 25;
+    min-height: Space.xxxl * 16;
+    background: Surface.base;
+
+    // Top bar
+    in-out property <string> search-text;
+    in property <string> search-error;
+    in-out property <int> sort-index: 0;
+    in-out property <bool> group-by-spot: false;
+    in property <bool> scanning: false;
+
+    // Sidebar
+    in property <[LibrarySidebarItem]> sidebar-views;
+    in property <[LibrarySidebarItem]> sidebar-folders;
+    in property <[LibrarySidebarItem]> sidebar-tags;
+
+    // Centre list
+    in property <[LibraryRowData]> rows;
+    in property <string> empty-text: "No solutions in the Library yet.";
+
+    // Inspector
+    in property <bool> inspector-has-selection: false;
+    in property <bool> inspector-is-legacy: false;
+    in property <bool> inspector-is-spot: false;
+    in property <bool> inspector-missing: false;
+    in property <bool> inspector-resumable: false;
+    in property <bool> inspector-can-resolve: false;
+    in property <string> inspector-title;
+    in property <string> inspector-subtitle;
+    in property <string> inspector-badge;
+    in property <int> inspector-badge-kind: 0;
+    in property <string> inspector-warning;
+    in property <[InfoRow]> inspector-rows;
+    in property <[LibrarySeatRowData]> inspector-seats;
+    in property <bool> inspector-has-spark: false;
+    in property <SparkData> inspector-spark;
+    in-out property <string> inspector-tags;
+
+    // Footer
+    in property <string> root-path-text;
+    in property <string> status-text;
+
+    // Callbacks
+    callback search-changed(string);
+    callback sort-changed(int);
+    callback group-toggled(bool);
+    callback rescan();
+    callback sidebar-selected(string);
+    callback select-row(int);
+    callback open-row(int);
+    callback open-selected();
+    callback continue-selected();
+    callback resolve-selected();
+    callback copy-link-selected();
+    callback reveal-selected();
+    callback delete-selected();
+    callback save-tags(string);
+
+    public function copy-to-clipboard(t: string) {
+        clip.text = t;
+        clip.select-all();
+        clip.copy();
+        clip.clear-selection();
+    }
+
+    ThemeSync {}
+
+    clip := TextInput {
+        width: Space.none;
+        height: Space.none;
+        visible: false;
+    }
+
+    VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
+
+        // ---- Top toolbar: search, sort, group, rescan
+        HorizontalLayout {
+            spacing: Space.sm;
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.search-text;
+                placeholder-text: "Search (board:QsJh2h tag:cbet mode:full explo<0.5)";
+                edited => { root.search-changed(self.text); }
+                accepted => { root.search-changed(self.text); }
+            }
+            ComboBox {
+                model: ["Newest", "Title", "Exploitability", "Board", "Size"];
+                current-index <=> root.sort-index;
+                selected => { root.sort-changed(self.current-index); }
+            }
+            CheckBox {
+                text: "Group by spot";
+                checked <=> root.group-by-spot;
+                toggled => { root.group-toggled(self.checked); }
+            }
+            Button {
+                text: root.scanning ? "Scanning…" : "Rescan";
+                enabled: !root.scanning;
+                clicked => { root.rescan(); }
+            }
+        }
+
+        if search-error != "": Caption {
+            text: search-error;
+            tone: Tone.danger;
+            wrap: word-wrap;
+        }
+
+        // ---- Three-pane main body
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Space.sm;
+
+            // Left sidebar
+            Rectangle {
+                width: Space.xxxl * 6 + Space.lg;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+
+                ScrollView {
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xxs;
+                        alignment: start;
+
+                        PanelHeader { text: "Library"; }
+                        for v in sidebar-views: SidebarButton {
+                            item: v;
+                            activated(k) => { root.sidebar-selected(k); }
+                        }
+
+                        if sidebar-folders.length > 0: Rectangle { height: Space.sm; }
+                        if sidebar-folders.length > 0: PanelHeader { text: "Folders"; }
+                        for f in sidebar-folders: SidebarButton {
+                            item: f;
+                            activated(k) => { root.sidebar-selected(k); }
+                        }
+
+                        if sidebar-tags.length > 0: Rectangle { height: Space.sm; }
+                        if sidebar-tags.length > 0: PanelHeader { text: "Tags"; }
+                        for t in sidebar-tags: SidebarButton {
+                            item: t;
+                            activated(k) => { root.sidebar-selected(k); }
+                        }
+                    }
+                }
+            }
+
+            // Centre list
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Surface.sunken;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+
+                if rows.length == 0: VerticalLayout {
+                    alignment: center;
+                    padding: Space.xl;
+                    Body {
+                        text: root.empty-text;
+                        tone: Tone.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if rows.length > 0: ScrollView {
+                    VerticalLayout {
+                        padding: Space.xs;
+                        spacing: Space.xxs;
+                        alignment: start;
+
+                        for r[i] in rows: Rectangle {
+                            border-radius: r.is-group-header ? Radius.none : Radius.chip;
+                            border-width: r.is-group-header ? Space.none : Stroke.hairline;
+                            border-color: r.selected ? Accent.base : (row-ta.has-hover ? Border.subtle : transparent);
+                            background: r.is-group-header ? Surface.base : (r.selected ? Surface.control : (row-ta.has-hover ? Surface.raised : transparent));
+
+                            row-ta := TouchArea {
+                                enabled: !r.is-group-header;
+                                mouse-cursor: r.is-group-header ? default : pointer;
+                                clicked => { root.select-row(i); }
+                                double-clicked => { root.open-row(i); }
+                            }
+
+                            if r.is-group-header: HorizontalLayout {
+                                padding-left: Space.sm;
+                                padding-right: Space.sm;
+                                padding-top: Space.xs;
+                                padding-bottom: Space.xs;
+                                spacing: Space.sm;
+                                Emphasis { text: r.title; overflow: elide; }
+                                Caption {
+                                    text: r.subtitle;
+                                    horizontal-stretch: 1;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if !r.is-group-header: VerticalLayout {
+                                padding-left: Space.md;
+                                padding-right: Space.md;
+                                padding-top: Space.xs;
+                                padding-bottom: Space.xs;
+                                spacing: Space.xxs;
+
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    Body {
+                                        text: r.title;
+                                        font-weight: Type.semibold;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    BadgePill {
+                                        label: r.badge;
+                                        kind: r.badge-kind;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.md;
+                                    Caption {
+                                        text: r.subtitle;
+                                        overflow: elide;
+                                    }
+                                    Caption {
+                                        text: r.metrics;
+                                        horizontal-stretch: 1;
+                                        horizontal-alignment: right;
+                                        overflow: elide;
+                                    }
+                                }
+                                if r.tags != "": Caption {
+                                    text: r.tags;
+                                    tone: Tone.link;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right inspector
+            Rectangle {
+                width: Space.xxxl * 11;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                border-radius: Radius.panel;
+                clip: true;
+
+                if !inspector-has-selection: VerticalLayout {
+                    alignment: center;
+                    padding: Space.xl;
+                    Body {
+                        text: "Select a solution, spot, or older-version file to inspect its details and actions.";
+                        tone: Tone.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if inspector-has-selection: ScrollView {
+                    VerticalLayout {
+                        padding: Space.md;
+                        spacing: Space.md;
+                        alignment: start;
+
+                        VerticalLayout {
+                            spacing: Space.xs;
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Title {
+                                    text: root.inspector-title;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                BadgePill {
+                                    label: root.inspector-badge;
+                                    kind: root.inspector-badge-kind;
+                                }
+                            }
+                            if root.inspector-subtitle != "": Caption {
+                                text: root.inspector-subtitle;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.inspector-warning != "": Rectangle {
+                            background: Status.warning-surface;
+                            border-width: Stroke.hairline;
+                            border-color: Status.warning;
+                            border-radius: Radius.chip;
+                            VerticalLayout {
+                                padding: Space.sm;
+                                Body {
+                                    text: root.inspector-warning;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if root.inspector-rows.length > 0: VerticalLayout {
+                            spacing: Space.xxs;
+                            for row in root.inspector-rows: HorizontalLayout {
+                                spacing: Space.sm;
+                                Caption {
+                                    width: Space.xxxl * 2 + Space.md;
+                                    text: row.label;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                Body {
+                                    horizontal-stretch: 1;
+                                    text: row.value;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if root.inspector-seats.length > 0: VerticalLayout {
+                            spacing: Space.xxs;
+                            Emphasis { text: "Root values"; }
+                            for s in root.inspector-seats: HorizontalLayout {
+                                spacing: Space.sm;
+                                Body { width: Space.xxxl + Space.md; text: s.seat; font-weight: Type.semibold; }
+                                Caption { horizontal-stretch: 1; text: "EV " + s.ev; }
+                                Caption { horizontal-stretch: 1; text: "Eq " + s.equity; }
+                                Caption { horizontal-stretch: 1; text: "MES " + s.mes; }
+                            }
+                        }
+
+                        if root.inspector-has-spark: VerticalLayout {
+                            spacing: Space.xxs;
+                            Emphasis { text: "Convergence"; }
+                            Rectangle {
+                                height: Space.xxxl * 2;
+                                background: Surface.sunken;
+                                border-width: Stroke.hairline;
+                                border-color: Border.subtle;
+                                border-radius: Radius.chip;
+                                Sparkline {
+                                    x: Space.xs;
+                                    y: Space.xs;
+                                    width: parent.width - Space.xs * 2;
+                                    height: parent.height - Space.xs * 2;
+                                    commands: root.inspector-spark.commands;
+                                    view-width: root.inspector-spark.view-width;
+                                    last-x: root.inspector-spark.last-x;
+                                    last-y: root.inspector-spark.last-y;
+                                    target-y: root.inspector-spark.target-y;
+                                    description: root.inspector-spark.description;
+                                }
+                            }
+                        }
+
+                        if !root.inspector-is-legacy && !root.inspector-is-spot: VerticalLayout {
+                            spacing: Space.xs;
+                            Emphasis { text: "Tags"; }
+                            HorizontalLayout {
+                                spacing: Space.xs;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.inspector-tags;
+                                    placeholder-text: "comma-separated tags";
+                                    accepted => { root.save-tags(root.inspector-tags); }
+                                }
+                                Button {
+                                    text: "Save";
+                                    clicked => { root.save-tags(root.inspector-tags); }
+                                }
+                            }
+                        }
+
+                        // Actions
+                        if !root.inspector-is-legacy && !root.inspector-is-spot: VerticalLayout {
+                            spacing: Space.xs;
+                            HorizontalLayout {
+                                spacing: Space.xs;
+                                Button {
+                                    text: "Open";
+                                    primary: true;
+                                    enabled: !root.inspector-missing;
+                                    clicked => { root.open-selected(); }
+                                }
+                                Button {
+                                    text: "Continue…";
+                                    enabled: root.inspector-resumable && !root.inspector-missing;
+                                    clicked => { root.continue-selected(); }
+                                }
+                                Button {
+                                    text: "Re-solve…";
+                                    enabled: root.inspector-can-resolve;
+                                    clicked => { root.resolve-selected(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.xs;
+                                Button {
+                                    text: "Copy Link";
+                                    clicked => { root.copy-link-selected(); }
+                                }
+                                Button {
+                                    text: "Reveal";
+                                    enabled: !root.inspector-missing;
+                                    clicked => { root.reveal-selected(); }
+                                }
+                                Button {
+                                    text: "Delete…";
+                                    clicked => { root.delete-selected(); }
+                                }
+                            }
+                        }
+
+                        if root.inspector-is-spot: HorizontalLayout {
+                            spacing: Space.xs;
+                            Button {
+                                text: "Open";
+                                primary: true;
+                                clicked => { root.open-selected(); }
+                            }
+                            Button {
+                                text: "Reveal";
+                                clicked => { root.reveal-selected(); }
+                            }
+                        }
+
+                        if root.inspector-is-legacy: HorizontalLayout {
+                            spacing: Space.xs;
+                            Button {
+                                text: "Reveal";
+                                clicked => { root.reveal-selected(); }
+                            }
+                            Button {
+                                text: "Delete…";
+                                clicked => { root.delete-selected(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Footer status bar
+        HorizontalLayout {
+            spacing: Space.md;
+            Caption {
+                text: root.root-path-text;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Caption {
+                text: root.status-text;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+    }
+}

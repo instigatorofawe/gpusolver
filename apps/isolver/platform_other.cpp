@@ -10,6 +10,8 @@ namespace isolver {
 
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)>) {}
 
+void install_open_url_handler(std::function<void(std::string)>) {}
+
 void install_quit_handler(std::function<void()>) {}
 
 int dispatch_quit_apple_event() { return -1; }

@@ -42,6 +42,13 @@
       <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>isol</string></array></dict>
     </dict>
   </array>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.gpusolver.isolver.url</string>
+      <key>CFBundleURLSchemes</key><array><string>isolver</string></array>
+    </dict>
+  </array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

@@ -10,6 +10,7 @@
 #include "adapters.hpp"
 #include "app.hpp"
 #include "app/commands.hpp"
+#include "app/deep_link.hpp"
 #include "app/format.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_line.hpp"
@@ -212,9 +213,14 @@ void Document::bind_window() {
 
   w.on_command([this](slint::SharedString id) { command(std::string_view(id)); });
   w.on_node_entered([this](slint::SharedString text) {
-    emit("node-entered:" + std::string(text));
+    const std::string s(text);
+    emit("node-entered:" + s);
+    if (gs::app::is_deep_link(s)) {
+      app_.open_url(s);
+      return;
+    }
     if (!ws_) return;
-    if (!ws_->browser().go_to_input(std::string(text))) set_status("Node: " + ws_->browser().error().message);
+    if (!ws_->browser().go_to_input(s)) set_status("Node: " + ws_->browser().error().message);
   });
   // The grid, the action filter and the combo detail: BrowserViews::bind (S2 U4b).
   // Line view (item 4).
@@ -345,7 +351,13 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "edit.redo") {
     m.title = w.document().undo_stack().redo_title();
   } else if (id == "file.save_solution") {
-    m.enabled = w.can(id) && !w.job().saving() && !w.awaiting_save();
+    m.enabled = w.can(id) && !w.saving_solution();
+  } else if (id == "fav.add_node") {
+    m.enabled = !w.solution_id().empty() && src;
+  } else if (id == "fav.add_spot") {
+    m.enabled = !w.solution_id().empty();
+  } else if (id == "fav.manage" || id == "window.library") {
+    m.enabled = true;
   } else if (id == "file.revert") {
     m.enabled = !w.browse_mode() && !w.document().untitled() && w.document().edited();
   } else if (id == "file.edit_as_new" || id == "nav.go_to_node" || id == "nav.clear" ||
@@ -387,6 +399,7 @@ void Document::refresh_menus() {
 void Document::set_dynamic_menus(const std::vector<DynamicItem>& templates,
                                  const std::vector<DynamicItem>& recent,
                                  const std::vector<DynamicItem>& ranges,
+                                 const std::vector<DynamicItem>& favorites,
                                  const std::vector<DynamicItem>& windows) {
   menus_.set_dynamic("sub:templates", templates);
   std::vector<DynamicItem> tree_templates;
@@ -400,6 +413,7 @@ void Document::set_dynamic_menus(const std::vector<DynamicItem>& templates,
   menus_.set_dynamic("sub:tree_templates", tree_templates);
   menus_.set_dynamic("sub:recent", recent);
   menus_.set_dynamic("sub:load_range", ranges);
+  menus_.set_dynamic("fav:list", favorites);
   std::vector<DynamicItem> win = windows;
   for (auto& d : win) d.checked = d.id == "window.doc:" + std::to_string(serial_);
   menus_.set_dynamic("window:list", win);
@@ -540,6 +554,29 @@ bool Document::shell_command(std::string_view id) {
     apply_view();
   } else if (id == "file.save_solution" && files_ && files_->show_save_sheet()) {
     // the sheet's Save… performs it (SolutionFilesController::accept)
+  } else if (id == "fav.add_node") {
+    app_.add_node_favorite(*this);
+  } else if (id == "fav.add_spot") {
+    app_.add_spot_favorite(*this);
+  } else if (id == "solver.go") {
+    if (gs::app::Workspace* other = app_.model().registry().running_other_than(ws_)) {
+      ConfirmSpec c;
+      c.title = "Another Solve Is Running";
+      c.message = "“" + other->document().display_name() + "” is currently solving.";
+      c.detail = "Only one window solves at a time. Stop the other solve and start this one?";
+      c.accept = "Stop Other and Go";
+      c.destructive = "";
+      c.cancel = "Cancel";
+      std::weak_ptr<bool> alive = alive_;
+      app_.confirm(c, [this, alive, other](DialogChoice ch) {
+        if (alive.expired() || !ws_ || closing_ || ch != DialogChoice::kAccept) return;
+        if (app_.model().registry().running_other_than(ws_) == other) other->job().stop();
+        handle(ws_->perform("solver.go"));
+        refresh_job_view();
+      });
+      return true;
+    }
+    return false;
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree");
   } else {
@@ -761,17 +798,21 @@ void Document::tick() {
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
     window_->set_has_source(true);
     views_.apply_state();
+    app_.enforce_registry_budget(this);
   }
   if (t.loader_changed) {
     if (files_) files_->apply_browse();  // S2 U4a
     const auto phase = ws_->loader().phase();
     window_->set_has_source(ws_->browser().source() != nullptr);
     views_.apply_state();
-    if (phase == gs::app::SolutionLoader::Phase::kFailed)
+    if (phase == gs::app::SolutionLoader::Phase::kFailed) {
       window_->set_browser_placeholder(ss(ws_->status_message()));
-    else if (phase == gs::app::SolutionLoader::Phase::kOpen)
+    } else if (phase == gs::app::SolutionLoader::Phase::kOpen && ws_->browse_mode()) {
       set_status("Opened " + ws_->solution_file().filename().string() +
-                 " (read-only; Edit Spot as New to change it)");
+                 (ws_->can_continue_solution() ? " (read-only; Full — Continue Solving or Edit Spot as New)"
+                                               : " (read-only; Edit Spot as New to change it)"));
+    }
+    if (phase == gs::app::SolutionLoader::Phase::kOpen) app_.enforce_registry_budget(this);
     applied_ = nullptr;
   }
   if (t.next) {
@@ -780,8 +821,8 @@ void Document::tick() {
     show_prompt(*t.prompt);
   }
   if (!ws_ || closing_) return;
-  const bool job_menus_changed =
-      t.job.state_changed || t.job.saved || t.job.save_failed || t.loader_changed || t.job.rebuilt;
+  const bool job_menus_changed = t.job.state_changed || t.job.saved || t.job.save_failed || t.loader_changed ||
+                                 t.loader_saved || t.loader_save_failed || t.job.rebuilt;
   const bool job_ui_changed = job_menus_changed || t.job.progressed || t.job.new_log_lines;
   // Coalesce passive UI progress updates (readout, stats, sparkline, log lines, live grid) into this
   // 100 ms poll tick (≤ 10 Hz, gui.md D5) so all visible updates land in one redraw. State transitions,
@@ -794,7 +835,7 @@ void Document::tick() {
       apply_browser_now();
     }
   }
-  if (t.job.saved || t.job.save_failed || t.loader_changed || t.autosaved) {
+  if (t.job.saved || t.job.save_failed || t.loader_changed || t.loader_saved || t.loader_save_failed || t.autosaved) {
     apply_spot_summary();
     update_title();
   }
@@ -911,6 +952,13 @@ void Document::refresh_job_view(bool update_menus) {
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
   w.set_stale(job.stale());
+  if (ws.parked()) {
+    w.set_connection_text(ss("Parked (focus to reload)"));
+    w.set_readout_text(ss("Parked to save memory"));
+    w.set_busy(false);
+    if (update_menus) refresh_menus();
+    return;
+  }
   if (ws.browse_mode()) {
     using P = gs::app::SolutionLoader::Phase;
     const P ph = ws.loader().phase();
@@ -1173,6 +1221,30 @@ void Document::revert() {
   }
   ws_->document().reset(std::move(*d), f);
   set_status("Reverted to the saved " + f.filename().string());
+}
+
+void Document::continue_solving() {
+  if (!ws_) return;
+  emit("continue-solving");
+  handle(ws_->continue_solution());
+  if (!ws_ || closing_) return;
+  if (files_) files_->apply_browse();
+  window_->set_has_source(ws_->browser().source() != nullptr);
+  views_.apply_state();
+  apply_view();
+  apply_spot_summary();
+  refresh_job_view();
+  update_title();
+  sync_status();
+}
+
+void Document::refresh_parked_view() {
+  if (!ws_ || closing_) return;
+  if (files_) files_->apply_browse();
+  window_->set_has_source(ws_->browser().source() != nullptr);
+  views_.apply_state();
+  refresh_job_view();
+  sync_status();
 }
 
 // ---- Measurement (--measure; the S0 frame probe) --------------------------------------------------------

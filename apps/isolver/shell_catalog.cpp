@@ -139,10 +139,10 @@ constexpr std::array kLayout = {
     MenuSlot{"edit.select_all", M::kEdit, "s1"},
     MenuSlot{"edit.copy_node_table", M::kEdit, "s2"},
     MenuSlot{"edit.clear_filter", M::kEdit, "s2"},
-    // Favorites
+    // Favorites (s1 is the dynamic favorites list, "fav:list")
     MenuSlot{"fav.add_node", M::kFavorites, "s0"},
     MenuSlot{"fav.add_spot", M::kFavorites, "s0"},
-    MenuSlot{"fav.manage", M::kFavorites, "s1"},
+    MenuSlot{"fav.manage", M::kFavorites, "s2"},
     // View
     MenuSlot{"view.tab.browser", M::kView, "s0"},
     MenuSlot{"view.tab.tree", M::kView, "s0"},
@@ -252,7 +252,7 @@ constexpr std::array kSubmenus = {
 
 // Sections per menu in the .slint shape (s0 .. s<N-1>).
 // App, File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help.
-constexpr std::array<int, size_t(M::kCount)> kSections = {1, 5, 3, 2, 8, 5, 2, 2, 2, 3, 1};
+constexpr std::array<int, size_t(M::kCount)> kSections = {1, 5, 3, 3, 8, 5, 2, 2, 2, 3, 1};
 
 // System items the platform provides (cheat sheet and duplicate audit).
 struct SystemItem {

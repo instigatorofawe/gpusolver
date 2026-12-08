@@ -19,6 +19,10 @@ namespace isolver {
 // line).
 void install_open_files_handler(std::function<void(std::vector<std::filesystem::path>)> on_open);
 
+// isolver:// deep links delivered by the OS (macOS: kInternetEventClass / kAEGetURL; gui.md D36, U5).
+// No-op elsewhere (URLs arrive as command-line arguments).
+void install_open_url_handler(std::function<void(std::string)> on_url);
+
 // The OS asks the app to quit outside its own menus: on macOS the kAEQuitApplication Apple Event (the
 // Dock's Quit, logout / restart / shutdown, `osascript -e 'quit app'`). Without this handler AppKit answers
 // with [NSApp terminate:], which winit lets end the process at once, skipping the close guard (D25) and the

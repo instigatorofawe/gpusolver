@@ -72,7 +72,8 @@ class Document {
   MenuState menu_state(std::string_view id) const;
   void refresh_menus();
   void set_dynamic_menus(const std::vector<DynamicItem>& templates, const std::vector<DynamicItem>& recent,
-                         const std::vector<DynamicItem>& ranges, const std::vector<DynamicItem>& windows);
+                         const std::vector<DynamicItem>& ranges, const std::vector<DynamicItem>& favorites,
+                         const std::vector<DynamicItem>& windows);
   MenuAdapter& menus() { return menus_; }
 
   // ---- Closing (D25). request_close runs the Workspace's close guard (its prompts and save dialogs);
@@ -92,7 +93,9 @@ class Document {
 
   bool has_unsaved_solve() const { return ws_ && ws_->job().has_unsaved_solve(); }
   bool solving() const;  // Building, Running or Stopping
-  bool saving_solution() const { return ws_ && (ws_->job().saving() || ws_->awaiting_save()); }
+  bool saving_solution() const { return ws_ && ws_->saving_solution(); }
+  void continue_solving();  // U5: BrowseBanner "Continue Solving" button
+  void refresh_parked_view();  // U5: SolverRegistry parked/unparked this window
 
   // ---- Instrumentation (gate, --measure).
   std::function<void()> on_first_grid;

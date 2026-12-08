@@ -28,6 +28,7 @@ MenuAdapter::MenuAdapter() {
       sections_[m].push_back(std::make_shared<slint::VectorModel<MenuEntry>>());
   for (const auto& sub : submenus())
     subs_.emplace_back(std::string(sub.slot), std::make_shared<slint::VectorModel<MenuEntry>>());
+  subs_.emplace_back("fav:list", sections_[size_t(ShellMenu::kFavorites)][1]);
   subs_.emplace_back("window:list", sections_[size_t(ShellMenu::kWindow)][1]);
 
   for (const auto& slot : menu_layout()) {

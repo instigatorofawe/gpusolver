@@ -1,0 +1,185 @@
+// U5: Manage Favorites window (Favorites ▸ Manage Favorites…; gui.md §2.12, D36).
+// Lists SolutionID-based node and spot favorites; supports Open, Rename, Copy Link, Delete.
+// Strictly on design tokens (0 raw px, 0 raw colours, light & dark themes).
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Space, Size, Radius, Stroke, ThemeSync, Body, Caption, Title, Tone
+} from "tokens/tokens.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+
+export struct FavoriteRowData {
+    title: string,
+    detail: string,
+    file-hint: string,
+}
+
+export component FavoritesWindow inherits AppWindowBase {
+    title: "Favorites";
+    preferred-width: Space.xxxl * 20;
+    preferred-height: Space.xxxl * 14;
+    min-width: Space.xxxl * 15;
+    min-height: Space.xxxl * 10;
+    background: Surface.base;
+
+    in property <[FavoriteRowData]> items;
+    in-out property <int> selected: -1;
+    in-out property <string> rename-text;
+    in property <string> status-text;
+
+    callback select-item(int);
+    callback open-item(int);
+    callback rename-item(int, string);
+    callback copy-link-item(int);
+    callback delete-item(int);
+    callback close-window();
+
+    public function copy-to-clipboard(t: string) {
+        clip.text = t;
+        clip.select-all();
+        clip.copy();
+        clip.clear-selection();
+    }
+
+    ThemeSync {}
+
+    clip := TextInput {
+        width: Space.none;
+        height: Space.none;
+        visible: false;
+    }
+
+    VerticalLayout {
+        padding: Space.lg;
+        spacing: Space.md;
+
+        VerticalLayout {
+            spacing: Space.xxs;
+            Title { text: "Favorites"; }
+            Caption {
+                text: "Bookmarks are keyed by SolutionID and stay valid if you move the Library folder.";
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: Surface.sunken;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            border-radius: Radius.panel;
+            clip: true;
+
+            if items.length == 0: VerticalLayout {
+                alignment: center;
+                padding: Space.xl;
+                Body {
+                    text: "No favorites yet. Press ⌘D in the Browser to bookmark the current node, or choose Favorites ▸ Add Current Spot.";
+                    tone: Tone.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if items.length > 0: ScrollView {
+                VerticalLayout {
+                    padding: Space.xs;
+                    spacing: Space.xxs;
+                    alignment: start;
+                    for item[i] in items: Rectangle {
+                        private property <bool> is-selected: i == root.selected;
+                        border-radius: Radius.chip;
+                        border-width: Stroke.hairline;
+                        border-color: is-selected ? Accent.base : (row-ta.has-hover ? Border.subtle : transparent);
+                        background: is-selected ? Surface.control : (row-ta.has-hover ? Surface.raised : transparent);
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-item(i); }
+                            double-clicked => { root.open-item(i); }
+                        }
+
+                        VerticalLayout {
+                            padding-left: Space.md;
+                            padding-right: Space.md;
+                            padding-top: Space.xs;
+                            padding-bottom: Space.xs;
+                            spacing: Space.xxs;
+                            Body {
+                                text: item.title;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                spacing: Space.md;
+                                Caption {
+                                    text: item.detail;
+                                    overflow: elide;
+                                }
+                                Caption {
+                                    text: item.file-hint;
+                                    horizontal-stretch: 1;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Space.sm;
+            Body {
+                text: "Title";
+                vertical-alignment: center;
+                tone: selected >= 0 && selected < items.length ? Tone.primary : Tone.muted;
+            }
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.rename-text;
+                enabled: selected >= 0 && selected < items.length;
+                placeholder-text: "Select a favorite to rename";
+                accepted => {
+                    if (root.selected >= 0 && root.selected < root.items.length) {
+                        root.rename-item(root.selected, root.rename-text);
+                    }
+                }
+            }
+            Button {
+                text: "Rename";
+                enabled: selected >= 0 && selected < items.length && rename-text != "";
+                clicked => { root.rename-item(root.selected, root.rename-text); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Space.sm;
+            Button {
+                text: "Open";
+                primary: true;
+                enabled: selected >= 0 && selected < items.length;
+                clicked => { root.open-item(root.selected); }
+            }
+            Button {
+                text: "Copy Link";
+                enabled: selected >= 0 && selected < items.length;
+                clicked => { root.copy-link-item(root.selected); }
+            }
+            Button {
+                text: "Delete";
+                enabled: selected >= 0 && selected < items.length;
+                clicked => { root.delete-item(root.selected); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Close";
+                clicked => { root.close-window(); }
+            }
+        }
+
+        if status-text != "": Caption {
+            text: status-text;
+            wrap: word-wrap;
+        }
+    }
+}
