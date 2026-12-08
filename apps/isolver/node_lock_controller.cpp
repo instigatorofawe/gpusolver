@@ -1,6 +1,7 @@
 #include "node_lock_controller.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 
@@ -326,6 +327,7 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
   }
 
   browser_filter_mask_ = browser_filter_mask;
+  strategy_outdated_ = false;
   action_filter_.clear();
   hovered_class_ = preselect_classes.empty() ? -1 : preselect_classes.front();
   pinned_class_ = hovered_class_;
@@ -399,8 +401,51 @@ void NodeLockController::apply_settings() {
 void NodeLockController::sync_solving(bool solving) {
   if (!model_.is_open()) return;
   if (model_.solving() == solving) return;
+  const bool stopped_now = model_.solving() && !solving;
   model_.set_solving(solving);
+  // Opened while solving: the window shows the strategy of that moment, and saving would lock it over the
+  // current one. Without edits, take the stopped solve's strategy now; with edits, say so.
+  if (stopped_now) {
+    if (model_.has_edits())
+      strategy_outdated_ = true;
+    else
+      rebase_on_current_strategy();
+  }
   push_header_and_status();
+}
+
+void NodeLockController::rebase_on_current_strategy() {
+  if (!ws_ || !model_.is_open()) return;
+  const auto src = ws_->browser().source();
+  if (!src) return;
+  fetching_ = true;
+  const std::string path = model_.node().header.path;
+  const uint64_t gen = op_gen_;
+  const std::weak_ptr<bool> alive = alive_;
+  worker_.submit([this, alive, src, path, gen] {
+    gs::api::NodeQuery q;
+    q.path = path;
+    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kActionValues |
+               gs::api::kEquity | gs::api::kCategories;
+    q.allow_stale_values = true;
+    q.with_line = false;
+    gs::api::NavResult nav = src->navigate(q);
+    slint::invoke_from_event_loop([this, alive, gen, nav = std::move(nav)] {
+      if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
+      fetching_ = false;
+      if (!nav.status.ok() || !nav.node.status.ok() || nav.node.strategy.empty()) return;
+      if (model_.has_edits()) {  // edited while the answer was on its way
+        strategy_outdated_ = true;
+        push_header_and_status();
+        return;
+      }
+      const auto& settings = app_.settings();
+      model_.open(nav.node, ws_->locks_doc(), !ws_->can_lock_nodes(), is_job_solving(*ws_),
+                  settings.data.explorer.custom, settings.action_palette(), settings.appearance.band_order,
+                  ws_->browser().number_format());
+      push_all();
+    });
+  });
 }
 
 void NodeLockController::push_theme() {
@@ -446,11 +491,15 @@ void NodeLockController::push_header_and_status() {
   std::string banner;
   std::string save_tip = "Check and apply locks to the live solve";
   if (model_.read_only()) {
-    banner = "Read-only: opened solution files cannot be locked. Use Edit Spot as New or a live solve.";
-    save_tip = "Node locking is unavailable on read-only solution files";
+    banner = ws_ ? ws_->lock_read_only_reason() : std::string();
+    if (banner.empty()) banner = "Read-only";
+    save_tip = "Locks cannot be applied here";
   } else if (model_.solving()) {
     banner = "Solving in progress: stop the solve to apply locks.";
     save_tip = "Stop the solve to apply locks";
+  } else if (strategy_outdated_) {
+    banner = "The solve moved on after this window opened: Save locks the strategy shown here. Reopen Node "
+             "Locking to start from the current strategy.";
   } else if (busy_) {
     banner = "Checking and applying locks…";
     save_tip = "Lock operation in progress";
@@ -657,18 +706,28 @@ void NodeLockController::commit_slider_text(int display_index, const std::string
     const std::string cur = NumberFormat::fixed(rows[size_t(display_index)].pct, 1) + "%";
     if (text == cur) return;
   }
-  std::string clean;
-  for (char c : text)
-    if ((c >= '0' && c <= '9') || c == '.' || c == '-') clean.push_back(c);
-  if (clean.empty()) {
+  // Strict: a plain decimal number with an optional trailing %, surrounding spaces allowed. Anything else
+  // ("1e2", "12,5", "abc") is rejected and the field shows the current value again.
+  size_t b = 0, e = text.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(text[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(text[e - 1]))) --e;
+  if (e > b && text[e - 1] == '%') --e;
+  while (e > b && std::isspace(static_cast<unsigned char>(text[e - 1]))) --e;
+  const std::string num = text.substr(b, e - b);
+  bool ok = !num.empty();
+  int dots = 0, digits = 0;
+  for (char c : num) {
+    if (c == '.') ++dots;
+    else if (std::isdigit(static_cast<unsigned char>(c))) ++digits;
+    else ok = false;
+  }
+  if (!ok || dots > 1 || digits == 0) {
+    if (host_.status) host_.status("Enter a percentage between 0 and 100");
     push_sliders_and_preview();
     return;
   }
-  char* end = nullptr;
-  const double v = std::strtod(clean.c_str(), &end);
-  if (end != clean.c_str() && std::isfinite(v)) {
-    model_.move_slider(display_index, std::clamp(v, 0.0, 100.0));
-  }
+  const double v = std::strtod(num.c_str(), nullptr);
+  if (std::isfinite(v)) model_.move_slider(display_index, std::clamp(v, 0.0, 100.0));
   push_grid_and_summary();
   push_sliders_and_preview();
   push_tiles();
@@ -698,42 +757,16 @@ void NodeLockController::handle_action(const std::string& id) {
     push_all();
   } else if (id == "clear_tree_locks") {
     if (!model_.can_save() || busy_) return;
-    const auto job = ws_->job().job_handle();
-    if (!job) {
-      show_errors({"Build the tree first"});
-      return;
-    }
-    busy_ = true;
-    ++in_flight_;
-    push_header_and_status();
-    const uint64_t gen = ++op_gen_;
-    const uint64_t build_gen = ws_->job().build_generation();
-    const std::weak_ptr<bool> alive = alive_;
-    worker_.submit([this, alive, job, gen, build_gen] {
-      const gs::api::Status st = job->clear_locks();
-      slint::invoke_from_event_loop([this, alive, gen, build_gen, st] {
-        if (alive.expired()) return;
-        --in_flight_;
-        if (!ws_) return;
-        // The engine's locks changed whatever happened to the window meanwhile (Cancel, close, reopen): the
-        // Workspace always hears about it; only the window's own follow-up needs the window to be current.
-        const bool current = model_.is_open() && gen == op_gen_;
-        if (current) busy_ = false;
-        if (ws_->job().build_generation() != build_gen) {
-          if (current) push_header_and_status();
-          return;
-        }
-        ws_->on_locks_cleared(st);
-        if (st.ok() && host_.locks_applied) host_.locks_applied();
-        if (!current) return;
-        if (!st.ok()) {
-          show_errors({st.message});
-          push_header_and_status();
-          return;
-        }
-        if (host_.status) host_.status("Cleared all node locks in the tree");
-        close();
-      });
+    // Destructive and not undoable: ask first.
+    ConfirmSpec spec;
+    spec.message = "Clear all node locks in this tree?";
+    spec.detail = "Every locked node is released, on every runout. This cannot be undone.";
+    spec.accept = "";
+    spec.destructive = "Clear All Locks";
+    std::weak_ptr<bool> alive = alive_;
+    app_.confirm(spec, [this, alive](DialogChoice c) {
+      if (alive.expired() || c != DialogChoice::kDestructive) return;
+      clear_tree_locks();
     });
   } else if (id == "select_all") {
     model_.select_all();
@@ -1004,6 +1037,47 @@ void NodeLockController::trigger_conflict_cancel() {
   conflict_open_ = false;
   if (window_) (*window_)->set_conflict_open(false);
   if (host_.emit) host_.emit("nodelock-conflict-cancel");
+}
+
+void NodeLockController::clear_tree_locks() {
+  if (!ws_ || !model_.is_open() || !model_.can_save() || busy_) return;
+  const auto job = ws_->job().job_handle();
+  if (!job) {
+    show_errors({"Build the tree first"});
+    return;
+  }
+  busy_ = true;
+  ++in_flight_;
+  push_header_and_status();
+  const uint64_t gen = ++op_gen_;
+  const uint64_t build_gen = ws_->job().build_generation();
+  const std::weak_ptr<bool> alive = alive_;
+  worker_.submit([this, alive, job, gen, build_gen] {
+    const gs::api::Status st = job->clear_locks();
+    slint::invoke_from_event_loop([this, alive, gen, build_gen, st] {
+      if (alive.expired()) return;
+      --in_flight_;
+      if (!ws_) return;
+      // The engine's locks changed whatever happened to the window meanwhile (Cancel, close, reopen): the
+      // Workspace always hears about it; only the window's own follow-up needs the window to be current.
+      const bool current = model_.is_open() && gen == op_gen_;
+      if (current) busy_ = false;
+      if (ws_->job().build_generation() != build_gen) {
+        if (current) push_header_and_status();
+        return;
+      }
+      ws_->on_locks_cleared(st);
+      if (st.ok() && host_.locks_applied) host_.locks_applied();
+      if (!current) return;
+      if (!st.ok()) {
+        show_errors({st.message});
+        push_header_and_status();
+        return;
+      }
+      if (host_.status) host_.status("Cleared all node locks in the tree");
+      close();
+    });
+  });
 }
 
 }  // namespace isolver

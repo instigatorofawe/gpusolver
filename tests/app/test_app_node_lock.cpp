@@ -629,4 +629,33 @@ TEST(app_node_lock_all_runouts_survive_this_card_and_cover_dealt_card) {
   CHECK_EQ(dropped, 0);
 }
 
+
+TEST(app_node_lock_adjusted_view_moves_actor_ev) {
+  // Review fix (U11): Compare's "Original vs Adjusted" EV modes saw the original EVs (EV Diff all 0.00).
+  auto nav = gs::app::test::load_nav("nav_X_B18_C_D8d");
+  gs::api::NodeView node = nav.node;
+  const int k = int(node.header.actions.size());
+  const int actor = node.header.actor;
+  CHECK(k >= 2 && actor >= 0);
+  node.action_ev.assign(size_t(k) * size_t(kNumCombos), 0.0f);
+  for (int a = 0; a < k; ++a)
+    for (int c = 0; c < kNumCombos; ++c) node.action_ev[size_t(a) * size_t(kNumCombos) + size_t(c)] = float(a);
+  node.ev.assign(node.seats.size() * size_t(kNumCombos), 0.0f);
+  node.seat_ev.assign(node.seats.size(), 0.0);
+  NodeLockModel m;
+  CHECK(m.open(node, LockDoc{}, false, false, {}, ActionPalette{}, BandOrder::kAggressiveFirst, NumberFormat{}));
+  m.select_all();
+  m.set_selection_to_action(1);
+  const gs::api::NodeView v = m.adjusted_node_view();
+  int checked = 0;
+  for (int c = 0; c < kNumCombos; ++c) {
+    const size_t i = size_t(actor) * size_t(kNumCombos) + size_t(c);
+    if (node.reach[i] <= 0.0f || (!node.present.empty() && !node.present[i])) continue;
+    CHECK(std::abs(v.ev[i] - 1.0f) < 1e-5f);
+    ++checked;
+  }
+  CHECK(checked > 0);
+  CHECK(std::abs(v.seat_ev[size_t(actor)] - 1.0) < 1e-6);
+}
+
 }  // namespace

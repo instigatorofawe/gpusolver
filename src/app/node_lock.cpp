@@ -437,6 +437,8 @@ bool NodeLockModel::open(const gs::api::NodeView& node, const LockDoc& existing_
     }
   }
   original_ = adjusted_;
+  initial_locked_ = locked_;
+  initial_all_runouts_ = all_runouts_;
 
   selected_.assign(size_t(kCombos), 0);
   open_ = true;
@@ -478,6 +480,14 @@ bool NodeLockModel::combo_modified(int c) const {
     const size_t i = size_t(a) * size_t(kCombos) + size_t(c);
     if (std::abs(adjusted_[i] - original_[i]) > 1e-4f) return true;
   }
+  return false;
+}
+
+bool NodeLockModel::has_edits() const {
+  if (!open_) return false;
+  if (locked_ != initial_locked_ || all_runouts_ != initial_all_runouts_) return true;
+  for (int c = 0; c < kCombos; ++c)
+    if (combo_modified(c)) return true;
   return false;
 }
 
@@ -878,6 +888,20 @@ std::string NodeLockModel::paste_strategy(std::string_view text) {
     const int ek = int(e.strategy.size() / size_t(kCombos));
     if (ek != k)
       return "Action count mismatch: pasted " + std::to_string(ek) + ", node has " + std::to_string(k);
+    // `actions` guards against a strategy written for another tree (gui_contracts.md §4.13): X/B33 pasted on
+    // X/B75 has as many actions but other sizes.
+    if (!e.actions.empty()) {
+      std::vector<std::string> tokens;
+      for (const auto& a : node_.header.actions) tokens.push_back(a.token);
+      if (e.actions != tokens) {
+        auto join = [](const std::vector<std::string>& v) {
+          std::string out;
+          for (const auto& t : v) out += (out.empty() ? "" : " ") + t;
+          return out;
+        };
+        return "Actions do not match: pasted " + join(e.actions) + ", node has " + join(tokens);
+      }
+    }
     const bool has_mask = e.combos.size() == size_t(kCombos);
     for (int c = 0; c < kCombos; ++c) {
       if (!in_range(c)) continue;
@@ -1137,6 +1161,26 @@ gs::api::NodeView NodeLockModel::adjusted_node_view() const {
       v.action_combos[size_t(a)] += w * double(adjusted_[size_t(a) * size_t(kCombos) + size_t(c)]);
   }
   for (int a = 0; a < k; ++a) v.action_freq[size_t(a)] = tot > 0 ? v.action_combos[size_t(a)] / tot : 0.0;
+  // The actor's EVs under the adjusted strategy (Compare's EV / EV Diff modes): each combo's EV is its
+  // per-action EVs weighted by the new frequencies; the range EV moves by the reach-weighted change. The
+  // opponents' EVs are left as they are (they need a new value pass).
+  const size_t base = size_t(actor) * size_t(kCombos);
+  if (node_.action_ev.size() >= size_t(k) * size_t(kCombos) && v.ev.size() >= base + size_t(kCombos)) {
+    double wsum = 0, dsum = 0;
+    for (int c = 0; c < kCombos; ++c) {
+      if (!in_range(c)) continue;
+      double ev = 0;
+      for (int a = 0; a < k; ++a) {
+        const size_t i = size_t(a) * size_t(kCombos) + size_t(c);
+        ev += double(adjusted_[i]) * double(node_.action_ev[i]);
+      }
+      const double w = double(reach[c]);
+      dsum += w * (ev - double(v.ev[base + size_t(c)]));
+      wsum += w;
+      v.ev[base + size_t(c)] = float(ev);
+    }
+    if (wsum > 0 && size_t(actor) < v.seat_ev.size()) v.seat_ev[size_t(actor)] += dsum / wsum;
+  }
   return v;
 }
 

@@ -266,6 +266,8 @@ class Workspace {
   // caches keyed by progress (runout reports) add it to their key (v02_e10_integration.md §6 item 12).
   uint64_t locks_generation() const { return locks_generation_; }
   std::string locks_json() const;
+  // Why Node Locking opens read-only here ("" when it can lock).
+  std::string lock_read_only_reason() const;
   bool can_lock_nodes() const;  // live job with Capabilities::node_locking
   gs::api::LockResult check_locks(const std::string& json);
   gs::api::LockResult apply_locks(const std::string& json, const gs::api::NodeView* before_snapshot = nullptr);

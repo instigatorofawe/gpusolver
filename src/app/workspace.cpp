@@ -1402,6 +1402,10 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
     locks_doc_ = {};
     reapply_offer_.reset();
+    // Compare Nodes' Before snapshot belongs to the old tree (its path may not exist in the new one).
+    compare_before_.reset();
+    compare_after_.reset();
+    capture_after_next_ = false;
     if (!pending_reapply_locks_json_.empty()) {
       const std::string doc_to_apply = std::move(pending_reapply_locks_json_);
       pending_reapply_locks_json_.clear();
@@ -1664,6 +1668,9 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
           const std::string view = document_.doc().view;
           document_.reset(std::move(d));
           document_.set_ui_state(last, view);
+          compare_before_.reset();
+          compare_after_.reset();
+          capture_after_next_ = false;
           attach_source(loader_.solution(), last);
           sync_locks_from_source();
           t.locks_changed = true;
@@ -1739,25 +1746,35 @@ void Workspace::resolve_lock_entry_paths(LockDoc& doc, const gs::api::LockResult
 }
 
 void Workspace::sync_locks_from_source(const gs::api::LockResult* hint) {
+  // A reloaded parked solve has a fresh, empty job: its locks are in the reloaded cache file.
+  const bool from_file = browse_mode_ || parked_reloaded_;
   std::string raw;
-  if (!browse_mode_) {
+  if (!from_file) {
     raw = job_->get_locks();
   } else if (const auto& src = browser_->source()) {
     raw = src->locks_json();
   }
   locks_doc_ = parse_locks_json(raw).value_or(LockDoc{});
   resolve_lock_entry_paths(locks_doc_, hint);
-  if (!browse_mode_ && !locks_doc_.empty()) saved_locks_json_ = raw;
+  if (!from_file && !locks_doc_.empty()) saved_locks_json_ = raw;
 }
 
 std::string Workspace::locks_json() const {
-  if (!browse_mode_) return job_->get_locks();
+  if (!browse_mode_ && !parked_reloaded_) return job_->get_locks();
   if (const auto& src = browser_->source()) return src->locks_json();
   return {};
 }
 
+std::string Workspace::lock_read_only_reason() const {
+  if (browse_mode_) return "Read-only: opened solution files cannot be locked. Use Edit Spot as New or a live solve.";
+  if (parked_reloaded_ || parked_) return "Read-only: this solve was reloaded to save memory. Build to solve again to lock.";
+  const auto& src = browser_->source();
+  if (src && !src->capabilities().node_locking) return "Read-only: this engine does not support node locking.";
+  return {};
+}
+
 bool Workspace::can_lock_nodes() const {
-  if (browse_mode_) return false;
+  if (browse_mode_ || parked_reloaded_ || parked_) return false;
   const auto& src = browser_->source();
   return src && src->capabilities().node_locking;
 }

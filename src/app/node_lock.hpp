@@ -142,6 +142,8 @@ class NodeLockModel {
   void set_solving(bool s) { solving_ = s; }
   bool can_edit() const { return open_ && !read_only_; }
   bool can_save() const { return open_ && !read_only_ && !solving_; }
+  // Any lock, unlock, strategy or all-runouts change since open().
+  bool has_edits() const;
   bool can_all_runouts() const { return open_ && path_has_deal_step(node_.header.path); }
   bool all_runouts() const { return all_runouts_; }
   void set_all_runouts(bool on);
@@ -267,6 +269,8 @@ class NodeLockModel {
   // or the suit twin of a combo holding a card dealt on this path). Returns how many it added.
   int extend_all_runouts_rows(std::vector<float>& rows, std::vector<uint8_t>& mask) const;
   bool all_runouts_ = false;
+  bool initial_all_runouts_ = false;
+  std::vector<uint8_t> initial_locked_;  // locked_ at open(): has_edits()
   double mixing_threshold_pct_ = 1.0;  // 1% of pot (default)
 
   std::vector<int> display_order_;     // display index -> engine action index

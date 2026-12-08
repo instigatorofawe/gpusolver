@@ -52,6 +52,8 @@ class NodeLockController {
   void trigger_save();
   void trigger_conflict_apply_class();
   void trigger_conflict_rebuild();
+  void rebase_on_current_strategy();  // after a solve stops: the node's current strategy, no edits lost
+  void clear_tree_locks();  // after its confirmation
   void trigger_conflict_cancel();
   bool conflict_open() const { return conflict_open_; }
   bool conflict_can_apply_class() const { return conflict_can_apply_class_; }
@@ -110,6 +112,7 @@ class NodeLockController {
   bool conflict_can_rebuild_ = false;
   bool error_open_ = false;
   bool busy_ = false;
+  bool strategy_outdated_ = false;  // opened while solving, edited, then the solve stopped
   int in_flight_ = 0;  // lock applies / clears still running on the worker (survive Cancel, close, reopen)
   bool fetching_ = false;
   uint64_t op_gen_ = 0;
