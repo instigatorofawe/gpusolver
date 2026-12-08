@@ -162,8 +162,8 @@ triples matched to the last integer.
   table (slot, deals, three shares at 17 digits), E2 and the combo table (seed 20261207, `golden-write`).
   CTest checks it against OMPEval on a few entries of each kind and, when the cache holds verified full tables,
   against them in full (and runs both table checks).
-* On the box the full tables are in `~/gpusolver/mc2t/tables/` (with the logs in `~/gpusolver/mc2t/logs/`).
-  Nothing larger than 140 KB is committed.
+* The full tables of this run stay on the box, in the package's work directory there (`mc2t/tables/`, logs in
+  `mc2t/logs/`). Nothing larger than 140 KB is committed.
 
 ## 6. Tests
 
