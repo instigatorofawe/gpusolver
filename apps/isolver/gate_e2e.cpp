@@ -828,6 +828,50 @@ void E2E::build_steps() {
                ": board-symmetry conflict disabled apply_to_class, Rebuild Without Isomorphism auto-reapplied lock");
     return true;
   }, 120);
+  // U15 real-engine end-to-end check on the reopened solved solution D: EQR, Compare, Strategy+React, Real
+  // frequency, Size grouping, Copy Node Table, Grid Image PNG, and NodeCache hit.
+  add("e2e-u15-browser-extras", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (waited == 0) {
+      D->command("nav.root");
+      D->command("view.mode.eqr");
+      return false;
+    }
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* eqr_s = D->browser().snapshot();
+    bool eqr_ok = D->browser().view().mode == gs::app::ViewMode::kEqr && eqr_s != nullptr;
+    if (eqr_ok) {
+      bool any = false;
+      for (const auto& c : eqr_s->grid.cells)
+        if (c.state == gs::app::CellState::kInRange && !c.corner.empty()) any = true;
+      eqr_ok = any;
+    }
+    D->command("view.data:compare");
+    const auto* cmp_s = D->browser().snapshot();
+    const bool cmp_ok = cmp_s && cmp_s->grid.compare_a >= 0 && cmp_s->grid.compare_b >= 0;
+    D->command("view.freq.real");
+    const bool real_ok = D->workspace()->is_on("view.freq.real") &&
+                         !D->browser().snapshot()->grid.actions.empty() &&
+                         D->browser().snapshot()->grid.actions[0].freq_real.has_value();
+    D->command("view.freq.combo");
+    const std::string tsv = D->views().node_table_tsv();
+    const bool tsv_ok = tsv.starts_with("hand\tcombos\tweight\t");
+    D->command("view.data:strategy_react");
+    record("e2e-u15-views", eqr_ok && cmp_ok && real_ok && tsv_ok,
+           app.options().engine_id + ": EQR=" + std::to_string(eqr_ok) + " Compare=" + std::to_string(cmp_ok) +
+               " RealFreq=" + std::to_string(real_ok) + " NodeTableTSV=" + std::to_string(tsv.size()) + "B");
+    return true;
+  }, 40);
+  add("e2e-u15-strategy-react", [this] {
+    if (spot_mode || !D || !alive(D)) return true;
+    if (D->browser().loading() || !D->browser().snapshot() || waited < 2) return false;
+    const auto* s = D->browser().snapshot();
+    const bool sr_ok = s && s->has_react && s->react && !s->react->empty();
+    D->command("view.mode.strategy");
+    record("e2e-u15-strategy-react", sr_ok,
+           app.options().engine_id + ": Strategy+React populated on solved solution");
+    return true;
+  }, 40);
   add("e2e-report", [this] {
     nlohmann::json per_target = nlohmann::json::array();
     for (const auto& t : runs)

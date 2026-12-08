@@ -107,6 +107,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_errors.cpp  # S3a error paths
     tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7
     tests/app/test_app_node_lock.cpp  # U11
+    tests/app/test_app_u15.cpp  # U15
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -222,6 +223,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
   apps/isolver/gate_u7.cpp  # U7
   apps/isolver/node_lock_controller.cpp apps/isolver/compare_nodes_controller.cpp apps/isolver/gate_u11.cpp  # U11
+  apps/isolver/gate_u15.cpp  # U15
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

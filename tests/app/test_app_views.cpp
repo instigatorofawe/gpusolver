@@ -45,20 +45,20 @@ TEST(app_views_view_column) {
   in.seats = {{0, "BB", "OOP"}, {1, "BTN", "IP"}};
   in.platform = Platform::kMac;
   const ViewColumn c = view_column(in);
-  // Unbuilt view modes (EQR, Compare), Both grid player and Frequencies are hidden until their feature switches
-  // flip on (features.hpp).
-  CHECK_EQ(c.modes.size(), size_t(5));
+  // U15 shipped EQR, Compare and Frequencies; Both grid player remains hidden until U8.
+  CHECK_EQ(c.modes.size(), size_t(7));
   const std::vector<std::string> ids = {"view.mode.strategy", "view.mode.strategy_ev", "view.mode.ev",
-                                        "view.mode.equity", "view.mode.range"};
+                                        "view.mode.equity",   "view.mode.eqr",         "view.mode.range",
+                                        "view.mode.compare_ev"};
   for (size_t i = 0; i < ids.size(); ++i) CHECK(c.modes[i].id == ids[i]);
   int checked = 0;
   for (const auto& m : c.modes) checked += m.checked;
   CHECK_EQ(checked, 1);
   CHECK(find(c.modes, "view.mode.ev")->checked);
   CHECK(find(c.modes, "view.mode.ev")->shortcut == "⌥⌘3");
+  CHECK(find(c.modes, "view.mode.eqr")->shortcut == "⌥⌘5");
   CHECK(find(c.modes, "view.mode.range")->shortcut == "⌥⌘6");
-  CHECK(find(c.modes, "view.mode.eqr") == nullptr);
-  CHECK(find(c.modes, "view.mode.compare_ev") == nullptr);
+  CHECK(find(c.modes, "view.mode.compare_ev")->shortcut == "⌥⌘7");
   CHECK(find(c.modes, "view.mode.ev")->tip.find("(⌥⌘3)") != std::string::npos);
   // Grid player: Actor / OOP / IP with the seat ids; Both is hidden until U8.
   CHECK_EQ(c.players.size(), size_t(3));
@@ -68,22 +68,23 @@ TEST(app_views_view_column) {
   // Units (D14): ⌃⌘U in the menu, Space in the browser.
   CHECK(find(c.units, "view.units.pct")->checked && !find(c.units, "view.units.chips")->checked);
   CHECK(c.units_cycle == "⌃⌘U, Space");
-  CHECK(c.freqs.empty());
+  CHECK_EQ(c.freqs.size(), size_t(2));
+  CHECK(c.freqs[0].checked && !c.freqs[1].checked);
   CHECK(!c.folded.checked && c.folded.id == "view.folded_hands");
-  // Flipping the switches reveals EQR, Compare, Both and Frequencies.
+  // Flipping U8's kDoubleGrid reveals Both; hiding U15 switches hides EQR / Compare / Frequencies.
   {
-    ScopedFeatureOverride eqr(Feature::kEqrView, true);
-    ScopedFeatureOverride cmp(Feature::kCompareView, true);
+    ScopedFeatureOverride eqr(Feature::kEqrView, false);
+    ScopedFeatureOverride cmp(Feature::kCompareView, false);
     ScopedFeatureOverride dbl(Feature::kDoubleGrid, true);
-    ScopedFeatureOverride freq(Feature::kRealFrequency, true);
-    const ViewColumn full = view_column(in);
-    CHECK_EQ(full.modes.size(), size_t(7));
-    CHECK(find(full.modes, "view.mode.eqr")->enabled && find(full.modes, "view.mode.eqr")->shortcut == "⌥⌘5");
-    CHECK(find(full.modes, "view.mode.compare_ev")->enabled);
-    CHECK_EQ(full.players.size(), size_t(4));
-    CHECK(full.players[3].id == "view.grid.both" && full.players[3].enabled);
-    CHECK(full.player_cycle == "⌥⌘G");
-    CHECK_EQ(full.freqs.size(), size_t(2));
+    ScopedFeatureOverride freq(Feature::kRealFrequency, false);
+    const ViewColumn ov = view_column(in);
+    CHECK_EQ(ov.modes.size(), size_t(5));
+    CHECK(find(ov.modes, "view.mode.eqr") == nullptr);
+    CHECK(find(ov.modes, "view.mode.compare_ev") == nullptr);
+    CHECK_EQ(ov.players.size(), size_t(4));
+    CHECK(ov.players[3].id == "view.grid.both" && ov.players[3].enabled);
+    CHECK(ov.player_cycle == "⌥⌘G");
+    CHECK(ov.freqs.empty());
   }
   // Elsewhere the glyphs are Ctrl / Alt text; the actor default.
   in.platform = Platform::kOther;
@@ -383,11 +384,13 @@ TEST(app_views_data_buttons) {
   ViewState v;
   v.mode = ViewMode::kStrategy;
   DataButtons d = data_buttons(v, seats, 1);
-  // Only built views are shown (S+R, Compare, Blockers are hidden until their switches flip on).
-  CHECK_EQ(d.strategy.size(), size_t(2));
+  // U15 shipped S+R and Compare; Blockers remains hidden until v0.3.
+  CHECK_EQ(d.strategy.size(), size_t(4));
   CHECK(d.strategy[0].id == "view.data:strategy" && d.strategy[0].checked && d.strategy[0].enabled);
   CHECK(d.strategy[0].shortcut == "⌥⌘1" && d.strategy[1].shortcut == "⌥⌘2");
   CHECK(d.strategy[1].title == "Strategy+EV" && !d.strategy[1].checked);
+  CHECK(d.strategy[2].id == "view.data:strategy_react" && d.strategy[2].title == "S+R" && d.strategy[2].enabled);
+  CHECK(d.strategy[3].id == "view.data:compare" && d.strategy[3].title == "Compare" && d.strategy[3].enabled);
   CHECK_EQ(d.seats.size(), size_t(3));
   CHECK(d.seats[0].label == "OOP (SB)" && d.seats[2].label == "IP (BTN)" && d.seats[1].seat == 1);
   for (const auto& r : d.seats) {
@@ -398,13 +401,8 @@ TEST(app_views_data_buttons) {
   }
   CHECK(d.seats[2].buttons[2].id == "view.data:ev:2");
   {
-    ScopedFeatureOverride sr(Feature::kStrategyReact, true);
-    ScopedFeatureOverride cmp(Feature::kCompareView, true);
     ScopedFeatureOverride blk(Feature::kBlockersView, true);
     const DataButtons full = data_buttons(v, seats, 1);
-    CHECK_EQ(full.strategy.size(), size_t(4));
-    CHECK(full.strategy[2].title == "S+R" && full.strategy[2].enabled);
-    CHECK(full.strategy[3].title == "Compare" && full.strategy[3].enabled);
     for (const auto& r : full.seats) {
       CHECK_EQ(r.buttons.size(), size_t(4));
       CHECK(r.buttons[3].title == "Blockers" && r.buttons[3].enabled &&
@@ -444,29 +442,35 @@ TEST(app_views_data_buttons) {
   CHECK(st && st->mode == ViewMode::kStrategyEv && st->grid.kind == GridSelection::Kind::kActor);
   const auto rg = data_button_view(v, "view.data:range:0", 3);
   CHECK(rg && rg->mode == ViewMode::kRange && rg->grid.seat == 0);
-  for (const char* bad : {"view.data:ev:3", "view.data:ev:", "view.data:ev:x", "view.data:eqr:0", "view.data:strategy_react",
-                          "view.data:compare", "view.mode.ev", "view.data:ev:-1", "view.data:blockers:0"})
+  const auto sr = data_button_view(v, "view.data:strategy_react", 3);
+  CHECK(sr && sr->mode == ViewMode::kStrategyReact && sr->grid.kind == GridSelection::Kind::kActor);
+  const auto cmp = data_button_view(v, "view.data:compare", 3);
+  CHECK(cmp && cmp->mode == ViewMode::kCompareEv && cmp->grid.kind == GridSelection::Kind::kActor);
+  for (const char* bad : {"view.data:ev:3", "view.data:ev:", "view.data:ev:x", "view.data:eqr:0", "view.mode.ev",
+                          "view.data:ev:-1", "view.data:blockers:0"})
     CHECK(!data_button_view(v, bad, 3));
 }
 
 TEST(app_views_options) {
-  // Options: refresh on click (refresh-on-hover inverted); weight modes stay hidden until U15 flips kWeightModes.
+  // Options: refresh on click + U15 weight modes (Square size by weight, Normalize squares, Bar width by weight).
   Settings s;
   s.data.refresh_on_hover = true;
   std::vector<ViewOption> o = view_options(s);
-  CHECK_EQ(o.size(), size_t(1));
+  CHECK_EQ(o.size(), size_t(4));
   CHECK(o[0].id == "browser.option:refresh_on_click" && o[0].enabled && !o[0].checked);
   CHECK(o[0].title == "Update the tiles on click only" && !o[0].tip.empty());
+  CHECK(o[1].title == "Square size by weight" && o[2].title == "Normalize squares" &&
+        o[3].title == "Bar width by weight");
+  for (size_t i = 1; i < o.size(); ++i)
+    CHECK(o[i].enabled && !o[i].checked && o[i].tip.find("v0.2") == std::string::npos);
   s.data.refresh_on_hover = false;
-  CHECK(view_options(s)[0].checked);
+  s.appearance.cell_fill = CellFill::kSquareSize;
+  s.appearance.normalize_weights = true;
+  const auto on = view_options(s);
+  CHECK(on[0].checked && on[1].checked && on[2].checked && !on[3].checked);
   {
-    ScopedFeatureOverride ov(Feature::kWeightModes, true);
-    const auto full = view_options(s);
-    CHECK_EQ(full.size(), size_t(4));
-    CHECK(full[1].title == "Square size by weight" && full[2].title == "Normalize squares" &&
-          full[3].title == "Bar width by weight");
-    for (size_t i = 1; i < full.size(); ++i)
-      CHECK(full[i].enabled && full[i].tip.find("v0.2") == std::string::npos);
+    ScopedFeatureOverride ov(Feature::kWeightModes, false);
+    CHECK_EQ(view_options(s).size(), size_t(1));
   }
 }
 

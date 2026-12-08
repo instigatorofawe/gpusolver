@@ -41,15 +41,20 @@ TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
   CHECK(feature_available(Feature::kNodeLocking));  // U11 shipped
   for (const Feature f : {Feature::kRangePresets, Feature::kRangeArithmetic, Feature::kRangeSuits,
-                          Feature::kRangeHandOrders, Feature::kRangeSwap}) {
-    CHECK(feature_available(f));  // U6 shipped
+                          Feature::kRangeHandOrders, Feature::kRangeSwap, Feature::kEqrView, Feature::kCompareView,
+                          Feature::kStrategyReact, Feature::kRealFrequency, Feature::kWeightModes,
+                          Feature::kGridImageExport, Feature::kCopyNodeTable}) {
+    CHECK(feature_available(f));  // U6 and U15 shipped
   }
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
     const bool shipped = sp.feature == Feature::kAlways || sp.feature == Feature::kNodeLocking ||
                          sp.feature == Feature::kRangePresets || sp.feature == Feature::kRangeArithmetic ||
                          sp.feature == Feature::kRangeSuits || sp.feature == Feature::kRangeHandOrders ||
-                         sp.feature == Feature::kRangeSwap;
+                         sp.feature == Feature::kRangeSwap || sp.feature == Feature::kEqrView ||
+                         sp.feature == Feature::kCompareView || sp.feature == Feature::kStrategyReact ||
+                         sp.feature == Feature::kRealFrequency || sp.feature == Feature::kWeightModes ||
+                         sp.feature == Feature::kGridImageExport || sp.feature == Feature::kCopyNodeTable;
     if (!shipped) CHECK(!feature_available(sp.feature));
   }
   {

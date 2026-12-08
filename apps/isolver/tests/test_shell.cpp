@@ -181,14 +181,15 @@ TEST(shell_catalog_core_wins) {
   const auto console = find_shell_command("analysis.console");
   CHECK(console && !console->from_core && !console->available() &&
         console->menu_title().find("v0.") == std::string::npos);
-  for (const char* id : {"view.mode.eqr", "view.grid_player",
-                         "fav.add_node", "window.library", "tree.editor", "edit.copy_node_table",
+  for (const char* id : {"view.grid_player", "fav.add_node", "window.library", "tree.editor",
                          "file.new_from_template"}) {
     const auto hidden = find_shell_command(id);
     CHECK(hidden && !hidden->available() && hidden->menu_title().find("v0.") == std::string::npos);
   }
-  // U11: Node Locking & Compare Nodes are now available.
-  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes"}) {
+  // U11 & U15: Node Locking, Compare Nodes, EQR, Compare, Frequencies, Opacity, Copy Node Table, Grid Image are live.
+  for (const char* id : {"analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.mode.compare_ev",
+                         "view.freq.combo", "view.freq.real", "view.cell.opacity", "edit.copy_node_table",
+                         "file.export.image"}) {
     const auto live = find_shell_command(id);
     CHECK(live && live->available() && live->menu_title().find("v0.") == std::string::npos);
   }
@@ -198,7 +199,12 @@ TEST(shell_catalog_core_wins) {
     if (c.feature == gs::app::Feature::kAlways) continue;
     ++gated_count;
     CHECK(c.menu_title().find("v0.") == std::string::npos);
-    if (c.feature == gs::app::Feature::kNodeLocking) {
+    const bool shipped = c.feature == gs::app::Feature::kNodeLocking || c.feature == gs::app::Feature::kEqrView ||
+                         c.feature == gs::app::Feature::kCompareView || c.feature == gs::app::Feature::kStrategyReact ||
+                         c.feature == gs::app::Feature::kRealFrequency || c.feature == gs::app::Feature::kWeightModes ||
+                         c.feature == gs::app::Feature::kGridImageExport ||
+                         c.feature == gs::app::Feature::kCopyNodeTable;
+    if (shipped) {
       CHECK(c.available());
       continue;
     }
@@ -231,10 +237,18 @@ TEST(shell_cheat_sheet) {
   // Hidden features are absent from the cheat sheet and no row carries a version suffix.
   for (const auto& r : all) {
     CHECK(r.title.find("v0.") == std::string::npos);
-    CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Tree Editor..." &&
-          r.title != "Runouts (Hotness)" && r.title != "Add Current Node" && r.title != "Library" &&
-          r.title != "Console" && r.title != "Job Queue" && r.title != "Cycle Grid Player" &&
-          r.title != "New from Template...");
+    CHECK(r.title != "Tree Editor..." && r.title != "Runouts (Hotness)" && r.title != "Add Current Node" &&
+          r.title != "Library" && r.title != "Console" && r.title != "Job Queue" &&
+          r.title != "Cycle Grid Player" && r.title != "New from Template...");
+  }
+  {
+    const auto eqr = cheat_rows("EQR", -1, true, gs::app::Platform::kMac);
+    CHECK_EQ(eqr.size(), size_t(1));
+    CHECK(eqr[0].keys == "⌥⌘5");
+    const auto cmp = cheat_rows("Compare", -1, true, gs::app::Platform::kMac);
+    bool has_cmp = false;
+    for (const auto& r : cmp) has_cmp |= (r.title == "Compare" && r.keys == "⌥⌘7");
+    CHECK(has_cmp);
   }
   {
     const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
