@@ -38,6 +38,8 @@ class MetalDevice {
   void allocate_shards(Arena& arena, const hybrid::ShardMap& shards);
   void upload_tables(const hybrid::RiverTables& tables);
   double submit(int part, int p, const hybrid::RiverParams& prm, std::span<const hybrid::ByteRange> reach);
+  // Public chance sampling (gpu_device.hpp, active list): written into a shared buffer the kernel reads.
+  void set_active_items(std::span<const hybrid::ActiveItem> list);
   void settle();
   bool poll(int part) const;
   const float* out_rows() const { return out_; }

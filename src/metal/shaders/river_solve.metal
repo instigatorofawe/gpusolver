@@ -45,7 +45,14 @@ struct RiverParams {
   float alpha, beta, gamma;
   uint keep;           // gamma != 0: cum = cum * gamma + sigma, else cum = sigma
   float root_scale;    // 1 / 44
-  uint pad0, pad1, pad2;
+  uint pad0;           // the evaluation mode on devices that have one (Metal runs training only)
+  uint active;         // 1: [item_begin, item_end) index the active list (public chance sampling, MC15b)
+  uint pad2;
+};
+
+struct ActiveItem {  // must match gs::hybrid::ActiveItem: an item and its board's DCFR factors this iteration
+  uint item;
+  float alpha, beta, gamma;
 };
 
 struct SubtreeProg {  // per river subtree root, per traverser
@@ -142,6 +149,7 @@ kernel void river_train(device char* arena [[buffer(0)]],
                         device const TravLookup* lookups [[buffer(12)]],
                         device const short* same_hand [[buffer(13)]],
                         device const ushort* board_index [[buffer(14)]],
+                        device const ActiveItem* active [[buffer(15)]],
                         threadgroup typename LaneT<L>::T* P [[threadgroup(0)]],  // concat_stride + 1 entries
                         uint tg [[threadgroup_position_in_grid]],
                         uint tid [[thread_index_in_threadgroup]],
@@ -164,7 +172,19 @@ kernel void river_train(device char* arena [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
     const uint it = item_sh;
     if (it >= prm.item_end) break;
-    const uint4 I = items[it];
+    // Sampled traversals (prm.active): entry it of the active list names the item and its DCFR factors.
+    uint id = it;
+    float alpha = prm.alpha, beta = prm.beta, gamma = prm.gamma;
+    bool keep = prm.keep != 0u;
+    if (prm.active != 0u) {
+      const ActiveItem e = active[it];
+      id = e.item;
+      alpha = e.alpha;
+      beta = e.beta;
+      gamma = e.gamma;
+      keep = gamma != 0.0f;
+    }
+    const uint4 I = items[id];
     const uint rb = I.x, turn = I.y;
     const SubtreeProg pg = progs[I.z];
 
@@ -332,8 +352,8 @@ kernel void river_train(device char* arena [[buffer(0)]],
           const float s = z ? op.u : pos(r) / D;
           const float c = W[child_rows[op.child + a].y * ss + i];
           const float cv = C[a * op.st + i];
-          C[a * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
-          R[a * op.st + i] = (r * (signbit(r) ? prm.beta : prm.alpha) + c) - o;
+          C[a * op.st + i] = keep ? cv * gamma + s : s;
+          R[a * op.st + i] = (r * (signbit(r) ? beta : alpha) + c) - o;
         }
       }
     }
@@ -341,7 +361,7 @@ kernel void river_train(device char* arena [[buffer(0)]],
     // 5. Root cfv out.
     {
       device const float* src = W + pg.out_row * ss;
-      device float* dst = out + ulong(it) * prm.out_stride;
+      device float* dst = out + ulong(id) * prm.out_stride;
       for (uint i = tid; i < nt; i += T) dst[i] = src[i];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);  // item_sh is reused
@@ -353,7 +373,8 @@ kernel void river_train(device char* arena [[buffer(0)]],
       device char*, device const SubtreeProg*, device const DecOp*, device const uint2*, device const TermGroup*, \
       device const uint4*, device float*, device float*, device atomic_uint*, constant RiverParams&,         \
       device const ushort*, device const ushort*, device const TravLookup*, device const short*,             \
-      device const ushort*, threadgroup typename LaneT<L>::T*, uint, uint, uint, uint, uint, uint);
+      device const ushort*, device const ActiveItem*, threadgroup typename LaneT<L>::T*, uint, uint, uint, uint, \
+      uint, uint);
 #define GS_INSTANTIATE_RIVER(L)                       \
   GS_INSTANTIATE_RIVER_(L, false, "river_train_l" #L) \
   GS_INSTANTIATE_RIVER_(L, true, "river_train_rk_l" #L)

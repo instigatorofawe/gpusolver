@@ -9,12 +9,14 @@
 //   a
 //                   pinned staging buffer and copied with one cudaMemcpyAsync (after the part's start event);
 //   kernel          river_train over the part's items (persistent blocks, its own workspace and counter);
+//                   sampled traversals (public chance sampling, MC15b): over the part's active-list entries,
+//                   copied with the reach rows (16 bytes per item), and only the drawn turns' reach rows;
 //   device -> host  the kernel writes the part's root cfv rows straight into pinned, mapped host memory
 //                   (out_rows(); zero-copy over PCIe while it runs, no copy at the end of the part), and the
 //                   part's completion event follows the kernel, so poll(part) covers the writes.
 // One stream per part. Evaluation traversals (best response, values) run the same way with an evaluation
-// kernel (RiverParams::mode) on the resident shards, so they move nothing but reach and output rows. The shards
-// come back to the arena only before the host reads it (sync_shards_to_host: saving, evaluations with
+// kernel (RiverParams::mode) on the resident shards, so they move nothing but reach and output rows. The
+// shards come back to the arena only before the host reads it (sync_shards_to_host: saving, evaluations with
 // gpu_evaluation off; per half, so an evaluation moves only the cumulative strategies; a strategy read moves
 // only the row it reads, sync_rows_to_host) and go forward after it wrote it (sync_shards_to_device:
 // set_average_strategy), through 64 MiB of pinned staging in 4 parallel lanes.
@@ -74,6 +76,9 @@ class CudaDevice {
   void allocate_shards(Arena& arena, const hybrid::ShardMap& shards);
   void upload_tables(const hybrid::RiverTables& tables);
   double submit(int part, int p, const hybrid::RiverParams& prm, std::span<const hybrid::ByteRange> reach);
+  // Public chance sampling (gpu_device.hpp, active list): written into pinned staging; each sampled part
+  // copies its entries to the device with its reach rows (only the drawn turns' rows are gathered).
+  void set_active_items(std::span<const hybrid::ActiveItem> list);
   void settle() {}
   bool poll(int part) const;
   const float* out_rows() const { return out_; }

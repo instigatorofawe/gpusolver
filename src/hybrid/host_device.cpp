@@ -76,6 +76,7 @@ struct BasicHostDevice<Resident>::Impl {
   std::array<const RiverTerminalIndex*, 2> ix{};
   std::vector<uint16_t> board_index;
   std::vector<RiverItem> items;
+  std::vector<ActiveItem> active;  // the active list (sampled training traversals)
   size_t table_bytes = 0;
 
   std::byte* host = nullptr;  // the arena
@@ -146,11 +147,27 @@ struct BasicHostDevice<Resident>::Impl {
       const bool ok = !dead && !should_fail();
       const double start = seconds_now();
       if (ok) {
-        for (uint32_t it = j.prm.item_begin; it < j.prm.item_end; ++it) run_item(j.p, j.prm, it);
-        if constexpr (Resident) {  // "device to host" copy of the part's rows
-          const size_t row = size_t(out_stride) * sizeof(float);
-          std::memcpy(out_host.p + j.prm.item_begin * row, out_dev.p + j.prm.item_begin * row,
-                      size_t(j.prm.item_end - j.prm.item_begin) * row);
+        if (j.prm.active) {  // a sampled traversal: the active list's items with their factors
+          for (uint32_t i = j.prm.item_begin; i < j.prm.item_end; ++i) {
+            const ActiveItem& e = active[i];
+            RiverParams q = j.prm;
+            q.alpha = e.alpha;
+            q.beta = e.beta;
+            q.gamma = e.gamma;
+            q.keep = e.gamma != 0.f;
+            run_item(j.p, q, e.item);
+            if constexpr (Resident) {  // "device to host" copy of the item's row
+              const size_t row = size_t(out_stride) * sizeof(float);
+              std::memcpy(out_host.p + e.item * row, out_dev.p + e.item * row, row);
+            }
+          }
+        } else {
+          for (uint32_t it = j.prm.item_begin; it < j.prm.item_end; ++it) run_item(j.p, j.prm, it);
+          if constexpr (Resident) {  // "device to host" copy of the part's rows
+            const size_t row = size_t(out_stride) * sizeof(float);
+            std::memcpy(out_host.p + j.prm.item_begin * row, out_dev.p + j.prm.item_begin * row,
+                        size_t(j.prm.item_end - j.prm.item_begin) * row);
+          }
         }
       } else {
         dead = true;
@@ -376,6 +393,8 @@ void BasicHostDevice<Resident>::upload_tables(const RiverTables& T) {
     m.table_bytes += m.progs[size_t(p)].size() * sizeof(SubtreeProg) + m.decs[size_t(p)].size() * sizeof(DecOp) +
                      m.child_rows[size_t(p)].size() * sizeof(uint32_t) + m.terms[size_t(p)].size() * sizeof(TermGroup);
   m.table_bytes += m.board_index.size() * sizeof(uint16_t) + m.items.size() * sizeof(RiverItem);
+  m.active.reserve(T.max_active);
+  m.table_bytes += T.max_active * sizeof(ActiveItem);
   m.out_stride = T.out_stride;
   m.ws_floats = T.ws_floats;
   m.parts = T.parts;
@@ -417,7 +436,8 @@ double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm
     // "Host to device", before the part is queued: the part's reach rows that `reach` covers (others stay NaN).
     uint32_t t0 = 0, t1 = 0;
     size_t uncovered = 0;
-    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.reach_scratch, t0, t1, uncovered);
+    m.lay.reach_rows(p, prm.item_begin, prm.item_end, prm.n_opp, reach, m.reach_scratch, t0, t1, uncovered,
+                     prm.active ? m.active.data() : nullptr);
     for (const ReachRow& r : m.reach_scratch)
       std::memcpy(m.dev_reach[size_t(p)].p + r.dev_off, m.host + r.arena_off, r.bytes);
   }
@@ -429,6 +449,15 @@ double BasicHostDevice<Resident>::submit(int part, int p, const RiverParams& prm
   }
   m.cv.notify_one();
   return commit;
+}
+
+template <bool Resident>
+void BasicHostDevice<Resident>::set_active_items(std::span<const ActiveItem> list) {
+  Impl& m = *impl_;
+  if (list.size() > m.active.capacity())
+    throw std::logic_error("HybridSolver (host): the active list exceeds RiverTables::max_active");
+  std::lock_guard<std::mutex> lock(m.mu);  // the worker reads it after a later submit (under the same mutex)
+  m.active.assign(list.begin(), list.end());
 }
 
 template <bool Resident>

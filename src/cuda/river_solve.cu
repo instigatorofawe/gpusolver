@@ -77,7 +77,20 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
     __syncthreads();
     const uint32_t it = item_sh;
     if (it >= prm.item_end) break;
-    const GsRiverItem I = a.items[it];
+    // Sampled training traversals (prm.active): entry it of the active list names the item and its DCFR
+    // factors.
+    uint32_t id = it;
+    float alpha = prm.alpha, beta = prm.beta, gamma = prm.gamma;
+    bool keep = prm.keep != 0u;
+    if (kTrain && prm.active) {
+      const GsActiveItem e = a.active[it];
+      id = e.item;
+      alpha = e.alpha;
+      beta = e.beta;
+      gamma = e.gamma;
+      keep = gamma != 0.0f;
+    }
+    const GsRiverItem I = a.items[id];
     const GsSubtreeProg pg = a.progs[I.root];
 
     // 1. Root reach.
@@ -273,8 +286,8 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
           const float s = z ? op.u : pos(r) / D;
           const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
           const float cv = C[size_t(k) * op.st + i];
-          C[size_t(k) * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
-          R[size_t(k) * op.st + i] = (r * (sign_bit(r) ? prm.beta : prm.alpha) + c) - o;
+          C[size_t(k) * op.st + i] = keep ? cv * gamma + s : s;
+          R[size_t(k) * op.st + i] = (r * (sign_bit(r) ? beta : alpha) + c) - o;
         }
       }
     }
@@ -282,7 +295,7 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
     // 5. Root cfv out.
     {
       const float* src = W + size_t(pg.out_row) * ss;
-      float* dst = a.out + size_t(it) * prm.out_stride;
+      float* dst = a.out + size_t(id) * prm.out_stride;
       for (uint32_t i = tid; i < nt; i += T) dst[i] = src[i];
     }
     __syncthreads();  // item_sh is reused
@@ -412,6 +425,7 @@ cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, c
       prm.concat_stride > 0xFFFFu)
     return cudaErrorInvalidValue;
   if (prm.mode > GS_CUDA_RIVER_BEST_RESPONSE) return cudaErrorInvalidValue;
+  if (prm.active && (prm.mode != GS_CUDA_RIVER_TRAIN || !a.active)) return cudaErrorInvalidValue;
   if (const cudaError_t e = cudaMemsetAsync(a.counter, 0, sizeof(uint32_t), stream)) return e;
   if (prm.item_end <= prm.item_begin) return cudaSuccess;
   switch (prm.mode) {

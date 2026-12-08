@@ -151,6 +151,21 @@ class CpuEngine {
     std::array<std::vector<uint32_t>, 3> zeros;
     std::vector<int32_t> scratch;         // draw buffer
     std::vector<std::pair<int32_t, int32_t>> spans;  // [drawn turn] -> range of plan.river_list
+    // With a river offload (the hybrid, MC15b; docs/design/mc15b.md): plan holds, per drawn turn, CPU tasks
+    // over its drawn CPU boards in partial slots 1.., and an offload task over its drawn device boards in
+    // slot 0 (off_plan's layout); reduce_items finalize the chance nodes (times turn_scale). The device
+    // trains the drawn device boards' items, listed here with their boards' catch-up factors.
+    struct OffItem {
+      uint32_t item;      // OffloadPlan item (river board, root)
+      DiscountFactors d;  // the board's DCFR factors this iteration, missed iterations folded in
+    };
+    std::vector<OffItem> off_items;  // drawn turns ascending, their drawn device boards ascending, roots
+    // [device part + 1]: off_items ranges over whole turns (trailing parts: empty).
+    std::vector<size_t> off_part_begin;
+    std::vector<int> off_part_of_turn;  // [turn board]: the part holding the drawn turn's device items, or -1
+    // Device boards: every river decision instance of a board is trained exactly when the board is drawn
+    // (both traversals of that iteration), so one stamp per board gives each of them pcs_factors()'s factors.
+    std::vector<uint32_t> board_stamp;  // [river board]: 1 + the last iteration that trained it (0 = never)
   };
   // Per pool participant: river rows (max_rows + zero row + junk row), fold staging, f64 chance sums.
   struct Workspace {
@@ -290,7 +305,12 @@ class CpuEngine {
   // Discount factors of the current iteration for training decision instance (n, b), with the discounts of
   // the iterations it missed folded in; marks the instance trained in this iteration.
   DiscountFactors pcs_factors(uint32_t n, int b);
+  // The same for a training stamp `st` (1 + the last iteration that trained it; updated to this iteration).
+  DiscountFactors pcs_catch_up(uint32_t& st);
   void pcs_extend_tables(uint32_t upto);
+  // Hybrid: the drawn boards' tasks (CPU boards in segments, device boards in one offload task per turn),
+  // reduce items, device items and parts (after pcs_draw drew the boards).
+  void pcs_offload_plan();
 
   // ---- Traversal ----
   template <Mode M>

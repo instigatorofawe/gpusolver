@@ -92,22 +92,26 @@ struct ResidentLayout {
     return {size_t(t0) * n_roots * row_bytes, size_t(t1 + 1) * n_roots * row_bytes};
   }
 
-  // The rows part [item_begin, item_end) of traverser p reads (n_opp floats of each root's parent reach row, at
-  // every turn board of the part's items), in device order, and the turn range [t0, t1] they span. Rows that
-  // `reach` (the orchestration's sorted, merged ranges for this submit) does not cover are left out and counted
-  // in *uncovered. Allocates nothing if `out` has the capacity (max_reach_rows()).
-  void reach_rows(int p, uint32_t item_begin, uint32_t item_end, uint32_t n_opp, std::span<const ByteRange> reach,
-                  std::vector<ReachRow>& out, uint32_t& t0, uint32_t& t1, size_t& uncovered) const {
+  // The rows part [item_begin, item_end) of traverser p reads (n_opp floats of each root's parent reach row,
+  // at every turn board of the part's items), in device order, and the turn range [t0, t1] they span. Rows
+  // that `reach` (the orchestration's sorted, merged ranges for this submit) does not cover are left out and
+  // counted in *uncovered. Allocates nothing if `out` has the capacity (max_reach_rows()). With `active` (a
+  // sampled traversal, RiverParams::active), [item_begin, item_end) index that list and its entries name the
+  // items (in turn order too).
+  void reach_rows(int p, uint32_t item_begin, uint32_t item_end, uint32_t n_opp,
+                  std::span<const ByteRange> reach, std::vector<ReachRow>& out, uint32_t& t0, uint32_t& t1,
+                  size_t& uncovered, const ActiveItem* active = nullptr) const {
     out.clear();
     uncovered = 0;
     t0 = t1 = 0;
     if (item_end <= item_begin) return;
-    t0 = items[item_begin].turn;
-    t1 = items[item_end - 1].turn;
+    auto turn_of = [&](uint32_t i) { return items[active ? active[i].item : i].turn; };
+    t0 = turn_of(item_begin);
+    t1 = turn_of(item_end - 1);
     const size_t bytes = size_t(n_opp) * sizeof(float);
     uint32_t last = UINT32_MAX;
     for (uint32_t i = item_begin; i < item_end; ++i) {
-      const uint32_t t = items[i].turn;
+      const uint32_t t = turn_of(i);
       if (t == last) continue;  // items are in turn order
       last = t;
       for (uint32_t r = 0; r < n_roots; ++r) {

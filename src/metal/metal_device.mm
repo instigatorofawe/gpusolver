@@ -41,6 +41,8 @@ struct MetalDevice::Impl {
   std::array<id<MTLBuffer>, 2> progs{}, decs{}, childs{}, terms{};
   std::array<id<MTLBuffer>, 2> t_order{}, t_seg{}, t_lookups{}, t_same{};
   id<MTLBuffer> board_index = nil, items = nil, out = nil, ws = nil, counters = nil;
+  id<MTLBuffer> active = nil;  // the active list (public chance sampling; 16 bytes when unused)
+  size_t max_active = 0;
   id<MTLSharedEvent> event = nil;
   std::vector<MTLCommandBufferHandler> handlers;  // one per part, created once
   size_t bytes = 0;
@@ -136,6 +138,8 @@ void MetalDevice::upload_tables(const hybrid::RiverTables& T) {
   }
   m.board_index = m.upload(T.board_index);
   m.items = m.upload(T.items);
+  m.max_active = T.max_active;
+  m.active = m.zeroed(T.max_active * sizeof(hybrid::ActiveItem));
   m.out = m.zeroed(T.items.size() * T.out_stride * sizeof(float));
   out_ = static_cast<const float*>(m.out.contents);
   m.threads = T.threads;
@@ -186,6 +190,7 @@ double MetalDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::sp
     [enc setBuffer:m.t_lookups[size_t(p)] offset:0 atIndex:12];
     [enc setBuffer:m.t_same[size_t(p)] offset:0 atIndex:13];
     [enc setBuffer:m.board_index offset:0 atIndex:14];
+    [enc setBuffer:m.active offset:0 atIndex:15];
     [enc setThreadgroupMemoryLength:m.tg_mem[size_t(p)] atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(NSUInteger(m.n_tg), 1, 1)
         threadsPerThreadgroup:MTLSizeMake(NSUInteger(m.threads), 1, 1)];
@@ -199,6 +204,13 @@ double MetalDevice::submit(int k, int p, const hybrid::RiverParams& prm, std::sp
     m.last_cb = cb;
     return commit;
   }
+}
+
+void MetalDevice::set_active_items(std::span<const hybrid::ActiveItem> list) {
+  // Every command buffer of the previous traversal has completed (gpu_device.hpp), so nothing reads it now.
+  Impl& m = *impl_;
+  if (list.size() > m.max_active) throw std::logic_error("HybridSolver: the active list exceeds max_active");
+  if (!list.empty()) std::memcpy(m.active.contents, list.data(), list.size() * sizeof(hybrid::ActiveItem));
 }
 
 void MetalDevice::settle() {

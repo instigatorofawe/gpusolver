@@ -708,7 +708,10 @@ void CpuEngine::pcs_extend_tables(uint32_t upto) {
 }
 
 DiscountFactors CpuEngine::pcs_factors(uint32_t n, int b) {
-  uint32_t& st = pcs.stamp[pcs.stamp_base[n] + size_t(b)];
+  return pcs_catch_up(pcs.stamp[pcs.stamp_base[n] + size_t(b)]);
+}
+
+DiscountFactors CpuEngine::pcs_catch_up(uint32_t& st) {
   const uint32_t last = st;  // 1 + the iteration that last trained (n, b); 0 = never (all rows still zero)
   st = iteration + 1;
   if (last == 0 || last == iteration) return df;  // never trained, or trained in the previous iteration
@@ -761,9 +764,13 @@ void CpuEngine::pcs_draw() {
     span.push_back({at, int32_t(plan.river_list.size())});
     plan.turn_scale[size_t(t)] = double(n) / double(k);
   }
-  for (const uint32_t g : pcs.batch_order)
-    for (size_t j = 0; j < pcs.turns.size(); ++j)
-      plan.tasks.push_back({g, pcs.turns[j], span[j].first, span[j].second, -1});
+  if (offload) {
+    pcs_offload_plan();
+  } else {
+    for (const uint32_t g : pcs.batch_order)
+      for (size_t j = 0; j < pcs.turns.size(); ++j)
+        plan.tasks.push_back({g, pcs.turns[j], span[j].first, span[j].second, -1});
+  }
 
   // Upper items on the drawn boards (flop and root-street boards are always in).
   auto keep = [&](const Item& it) {
@@ -783,9 +790,73 @@ void CpuEngine::pcs_draw() {
   }
 }
 
+void CpuEngine::pcs_offload_plan() {
+  // As off_plan, restricted to the drawn boards: per drawn turn t, its drawn river boards (river_list[a, b),
+  // ascending) split at gpu_end[t] into device boards [a, m) and CPU boards [m, b). The CPU boards run in
+  // min(segments, b - m) segments (partial slots 1..), the device boards' sums in one offload task (slot 0);
+  // reduce_item adds the slots in order and scales by n / k. With every board drawn this is off_plan's
+  // schedule exactly (same tasks, slots and board ranges), so the iterates are the full-width hybrid's.
+  RiverPlan& plan = pcs.plan;
+  const OffloadPlan& op = oplan;
+  const std::vector<int32_t>& list = plan.river_list;
+  auto split = [&](size_t j) {
+    const auto [a, b] = pcs.spans[j];
+    const int32_t g1 = int32_t(op.gpu_end[size_t(pcs.turns[j])]);
+    return int32_t(std::lower_bound(list.begin() + a, list.begin() + b, g1) - list.begin());
+  };
+  for (auto& sl : plan.turn_slots) sl.clear();
+  std::fill(pcs.off_part_of_turn.begin(), pcs.off_part_of_turn.end(), -1);
+  plan.reduce_items.clear();
+  pcs.off_items.clear();
+  for (const uint32_t g : pcs.batch_order)
+    for (size_t j = 0; j < pcs.turns.size(); ++j) {
+      const int32_t m = split(j), len = pcs.spans[j].second - m, S = std::min(segments, int(len));
+      for (int s = 0; s < S; ++s)
+        plan.tasks.push_back({g, pcs.turns[j], m + int32_t(int64_t(len) * s / S),
+                              m + int32_t(int64_t(len) * (s + 1) / S), 1 + s});
+    }
+  int turns_with_device = 0;
+  for (size_t j = 0; j < pcs.turns.size(); ++j) {
+    const int32_t t = pcs.turns[j], a = pcs.spans[j].first, m = split(j), len = pcs.spans[j].second - m;
+    auto& sl = plan.turn_slots[size_t(t)];
+    if (m > a) {
+      plan.tasks.push_back({kOffloadBatch, t, a, m, 0});
+      sl.push_back(0);
+      ++turns_with_device;
+      // The device items of the drawn device boards, with each board's catch-up factors (both traversals).
+      const int c0 = turn_rivers(t).first;
+      for (int32_t k = a; k < m; ++k) {
+        const int rb = list[size_t(k)];
+        const DiscountFactors d = pcs_catch_up(pcs.board_stamp[size_t(rb)]);
+        const size_t base = op.item_base[size_t(t)] + size_t(rb - c0) * size_t(n_roots);
+        for (int r = 0; r < n_roots; ++r) pcs.off_items.push_back({uint32_t(base + size_t(r)), d});
+      }
+    }
+    for (int s = 0; s < std::min(segments, int(len)); ++s) sl.push_back(uint8_t(1 + s));
+  }
+  for (int r = 0; r < n_roots; ++r)
+    for (const int32_t t : pcs.turns) plan.reduce_items.push_back({uint32_t(r), t});
+  // Device parts: contiguous ranges of whole turns with about equal item counts (as enable_offload), padded
+  // with empty parts to the device's part count.
+  const int parts = int(op.part_begin.size()) - 1;
+  const int P = std::clamp(parts, 1, std::max(turns_with_device, 1));
+  const size_t total = pcs.off_items.size();
+  auto& pb = pcs.off_part_begin;
+  pb.assign(1, 0);
+  size_t end = 0;
+  for (size_t j = 0; j < pcs.turns.size(); ++j) {
+    const int32_t a = pcs.spans[j].first, m = split(j);
+    if (m == a) continue;
+    const int k = int(pb.size()) - 1;
+    pcs.off_part_of_turn[size_t(pcs.turns[j])] = k;
+    end += size_t(m - a) * size_t(n_roots);
+    if (k + 1 < P && end >= total * size_t(k + 1) / size_t(P)) pb.push_back(end);
+  }
+  while (int(pb.size()) < parts + 1) pb.push_back(total);
+}
+
 void CpuEngine::enable_offload(RiverOffload* off, double fraction, int parts) {
   if (river_root || !off || !(fraction > 0)) return;
-  if (pcs.on) throw std::invalid_argument("chance sampling does not run with a river offload (CPU only)");
   fraction = std::min(fraction, 1.0);
   const int nt = layout.num_boards(Street::kTurn);
   OffloadPlan& op = oplan;
@@ -856,6 +927,19 @@ void CpuEngine::enable_offload(RiverOffload* off, double fraction, int parts) {
   for (int r = 0; r < n_roots; ++r)
     for (int t = 0; t < nt; ++t) plan.reduce_items.push_back({uint32_t(r), t});
   alloc_partial(plan);
+  if (pcs.on) {  // public chance sampling on the hybrid (pcs_offload_plan): off_plan's layout over the draws
+    RiverPlan& pp = pcs.plan;
+    pp.nslots = plan.nslots;
+    pp.turn_slots.assign(size_t(nt), {});
+    for (auto& sl : pp.turn_slots) sl.reserve(size_t(plan.nslots));
+    pp.tasks.reserve(plan.tasks.size());
+    pp.reduce_items.reserve(plan.reduce_items.size());
+    pp.partial.assign(plan.partial.size(), 0.0);
+    pcs.off_items.reserve(op.n_items);
+    pcs.off_part_begin.reserve(op.part_begin.size());
+    pcs.off_part_of_turn.assign(size_t(nt), -1);
+    pcs.board_stamp.assign(size_t(layout.num_boards(Street::kRiver)), 0);
+  }
   wstats.assign(size_t(pool->num_threads()), {});
   offload = off;
 }
@@ -1082,7 +1166,9 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
     GS_PT_LAP(pt, phase::kAcc);
   }
   GS_PT_BEGIN(ptf);
-  if (!plan.turn_scale.empty() && plan.turn_scale[size_t(t)] != 1.0)  // PCS: n / k of the turn's rivers
+  // PCS: n / k of the turn's rivers (when this task finalizes; the hybrid's partial sums are scaled by
+  // reduce_item).
+  if (task.slot < 0 && !plan.turn_scale.empty() && plan.turn_scale[size_t(t)] != 1.0)
     for (size_t j = 0; j < B.roots.size(); ++j) MapD(ws.acc + j * root_stride, nt) *= plan.turn_scale[size_t(t)];
   for (size_t j = 0; j < B.roots.size(); ++j) {
     const double* acc = ws.acc + j * root_stride;
@@ -1099,17 +1185,21 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
 void CpuEngine::offload_task(int p, const RiverPlan& plan, const Task& task) {
   // The offloaded boards [rb0, rb1) of turn board t, every root: f64 sums in board order (as river_task),
   // into partial slot 0.
+  // PCS (pcs.plan): [rb0, rb1) indexes river_list (the drawn device boards) and the part is the draw's.
   const int t = task.turn;
   const int nt = nh[p];
-  offload->wait_part(oplan.part_of_turn[size_t(t)]);
+  const int32_t* list = plan.river_list.empty() ? nullptr : plan.river_list.data();
+  offload->wait_part(list ? pcs.off_part_of_turn[size_t(t)] : oplan.part_of_turn[size_t(t)]);
   const size_t groups = 1 + grp_perm[1][size_t(t)].size();
   const auto& cg = child_grps[1];
   const size_t base = oplan.item_base[size_t(t)];
+  const int c0 = turn_rivers(t).first;
   for (int r = 0; r < n_roots; ++r) {
     double* acc = partial_at(plan, t, task.slot, uint32_t(r));
     for (size_t g = 0; g < groups; ++g) MapD(acc + g * ss, nt).setZero();
-    for (int rb = task.rb0; rb < task.rb1; ++rb) {
-      const float* row = offload->item_row(base + size_t(rb - task.rb0) * size_t(n_roots) + size_t(r));
+    for (int k = task.rb0; k < task.rb1; ++k) {
+      const int rb = list ? list[k] : k;
+      const float* row = offload->item_row(base + size_t(rb - c0) * size_t(n_roots) + size_t(r));
       const auto v = Eigen::Map<const ArrF>(row, nt).cast<double>();
       MapD(acc, nt) += v;
       for (uint8_t g : cg[size_t(rb)]) MapD(acc + (1 + g) * ss, nt) += v;
@@ -1137,6 +1227,9 @@ void CpuEngine::reduce_item(int p, const RiverPlan& plan, const Item& it) {
     first = partial_at(plan, t, sl[0], r);
     for (size_t k = 1; k < sl.size(); ++k) add(first, partial_at(plan, t, sl[k], r));
   }
+  if (!plan.turn_scale.empty() &&
+      plan.turn_scale[size_t(t)] != 1.0)  // PCS on the hybrid: n / k (no isomorphism)
+    MapD(first, nt) *= plan.turn_scale[size_t(t)];
   finalize_chance(p, first, perm_ids, scr(uint32_t(all_root_parent[r]), t, 1));
 }
 
@@ -1294,13 +1387,15 @@ void CpuEngine::average_cfv(int p, const Solver::CfvSink& sink) {
 }
 
 size_t CpuEngine::memory_bytes() const {
-  size_t b = arena.size() + (cpu_plan.partial.size() + off_plan.partial.size()) * sizeof(double) +
+  size_t b = arena.size() +
+             (cpu_plan.partial.size() + off_plan.partial.size() + pcs.plan.partial.size()) * sizeof(double) +
              size_t(pool->num_threads()) * ws_bytes;
   for (const RiverTerminalIndex& ix : rix)
     b += ix.concat_order().size() * 2 + ix.segments().size() * 2 + ix.lookups().size() * sizeof(TravLookup);
   // PCS (0 at full width): stamps, and the discount tables (24 bytes per iteration run so far).
   b += pcs.stamp.size() * sizeof(uint32_t) + pcs.stamp_base.size() * sizeof(size_t);
   for (const auto& v : pcs.log_prefix) b += v.capacity() * sizeof(double);
+  b += pcs.board_stamp.size() * sizeof(uint32_t) + pcs.off_items.capacity() * sizeof(Pcs::OffItem);  // hybrid
   return b;
 }
 

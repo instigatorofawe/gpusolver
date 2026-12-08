@@ -65,6 +65,7 @@ inline CpuSolverOptions engine_options(const HybridSolverOptions& o) {
   c.qos = o.qos;
   c.batch_rows = o.batch_rows;
   c.river_segments = o.river_segments;
+  c.sampling = o.sampling;
   return c;
 }
 
@@ -124,6 +125,22 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   unsigned device_stale = 0;
 
   uint64_t traversal_seq = 0;  // GPU traversals submitted
+
+  // Public chance sampling (HybridSolverOptions::sampling; docs/design/mc15b.md): a sampled training
+  // traversal hands the device the drawn device boards' items (the engine's pcs.off_items) as its active
+  // list, in the draw's parts (pcs.off_part_begin), with the reach rows of the drawn turns only. Parts the
+  // draw leaves empty are submitted too (the device's per-part bookkeeping) but no offload task waits for
+  // them: drain_parts() waits for them before the next submit and before iterate() returns.
+  static constexpr bool kActiveItems =
+      requires(Device& d, std::span<const ActiveItem> l) { d.set_active_items(l); };
+  std::vector<ActiveItem> active;
+  std::array<std::vector<std::vector<ByteRange>>, 2> pcs_reach;  // [traverser][part], rebuilt per traversal
+  bool parts_unwaited = false;
+  void drain_parts() {
+    if (!parts_unwaited) return;
+    for (int k = 0; k < parts; ++k) wait_part(k);
+    parts_unwaited = false;
+  }
   // Evaluation traversals on the device (eng.offload_eval mirrors it): a device with kEvaluationModes and
   // HybridSolverOptions::gpu_evaluation / set_gpu_evaluation.
   static constexpr bool kDeviceEval = requires { requires bool(Device::kEvaluationModes); };
@@ -156,6 +173,8 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
     if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
+    if (eng.pcs.on && !kActiveItems)
+      throw std::invalid_argument("HybridSolver: this device cannot run chance sampling (no active list)");
     eng.enable_offload(this, f, max_parts());
     if (eng.offload) setup_gpu();
     set_device_eval(opts.gpu_evaluation);
@@ -367,6 +386,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       forget_rows();
     }
     eng.iterate(n);
+    if (dev) drain_parts();  // every GPU part of the iterations has completed
   }
   void set_device_eval(bool on) {
     device_eval = kDeviceEval && on && dev.has_value();
@@ -464,7 +484,9 @@ size_t HybridSolver<Device>::Impl::resident_bytes(const RiverTables& T, int64_t 
   // bound for CudaDevice, whose output rows are mapped host memory: about 4% of a board's bytes on S3). Fixed:
   // programs, terminal tables, the board index, per-part workspaces and counters, and the reach rows
   // (per traverser, every turn board x root, one output row's width each).
-  size_t per_board = size_t(eng.n_roots) * (sizeof(RiverItem) + size_t(out_stride) * sizeof(float));
+  size_t per_board =
+      size_t(eng.n_roots) * (sizeof(RiverItem) + size_t(out_stride) * sizeof(float) +
+                             (eng.pcs.on ? sizeof(ActiveItem) : 0));  // + the active list (MC15b)
   for (uint32_t n = 0; n < uint32_t(eng.tree->size()); ++n) {
     const TreeNode& N = eng.tree->node(n);
     if (N.kind == NodeKind::kDecision && N.street == Street::kRiver) per_board += 2 * eng.strat_bs[n];
@@ -600,6 +622,14 @@ void HybridSolver<Device>::Impl::setup_gpu() {
   T.parts = parts;
   T.out_stride = out_stride;
   T.ws_floats = ws_floats;
+  if (eng.pcs.on) {  // public chance sampling: the device's active list holds up to every item
+    T.max_active = T.items.size();
+    active.reserve(T.items.size());
+    for (auto& per_part : pcs_reach) {
+      per_part.assign(size_t(parts), {});
+      for (auto& v : per_part) v.reserve(size_t(nt) * size_t(eng.n_roots));
+    }
+  }
   log.init(parts);
   dev->upload_tables(T);
   out = dev->out_rows();
@@ -615,6 +645,7 @@ template <class Device>
 void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
   using gs::detail::Mode;
   if (log.failed()) throw std::runtime_error("HybridSolver: a GPU command buffer failed; the solver is unusable");
+  drain_parts();  // a sampled traversal's empty parts (no offload task waited for them)
   const int64_t t0 = impl::now_ns();
   // The timing slots of traversal traversal_seq - kRing are reused below.
   constexpr uint64_t kRing = CompletionLog::kRing;
@@ -636,10 +667,34 @@ void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
   prm.keep = eng.df.gamma != 0.f;
   prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
   prm.mode = mode == Mode::kTrain ? kRiverTrain : mode == Mode::kAverage ? kRiverAverage : kRiverBestResponse;
+  // Public chance sampling: the draw's active list, parts and reach rows (only the drawn turns' rows).
+  const bool sampled = mode == Mode::kTrain && eng.pcs_now;
+  const std::vector<size_t>& begin = sampled ? eng.pcs.off_part_begin : op.part_begin;
+  if (sampled) {
+    if constexpr (kActiveItems) {
+      active.clear();
+      for (const auto& e : eng.pcs.off_items) active.push_back({e.item, e.d.alpha, e.d.beta, e.d.gamma});
+      dev->set_active_items(std::span<const ActiveItem>(active));
+    }
+    prm.active = 1;
+    auto& per_part = pcs_reach[size_t(p)];
+    for (auto& v : per_part) v.clear();
+    const size_t bytes = size_t(eng.nh[size_t(1 - p)]) * sizeof(float);
+    for (const int32_t t : eng.pcs.turns) {
+      const int k = eng.pcs.off_part_of_turn[size_t(t)];
+      if (k < 0) continue;
+      for (int r = 0; r < eng.n_roots; ++r) {
+        const uint32_t po = eng.owner[size_t(p)][uint32_t(eng.all_root_parent[size_t(r)])];
+        per_part[size_t(k)].push_back({eng.scr_off[po] + size_t(t) * eng.scr_bs[po], bytes});
+      }
+    }
+    for (auto& v : per_part) impl::coalesce(v);
+  }
   for (int k = 0; k < parts; ++k) {
-    prm.item_begin = uint32_t(op.part_begin[size_t(k)]);
-    prm.item_end = uint32_t(op.part_begin[size_t(k) + 1]);
-    const auto& reach = reach_rows[size_t(p)][size_t(k)];
+    prm.item_begin = uint32_t(begin[size_t(k)]);
+    prm.item_end = uint32_t(begin[size_t(k) + 1]);
+    if (sampled && prm.item_begin == prm.item_end) parts_unwaited = true;
+    const auto& reach = (sampled ? pcs_reach : reach_rows)[size_t(p)][size_t(k)];
     log.timing(k, ord).commit = double(dev->submit(k, p, prm, std::span<const ByteRange>(reach)));
   }
   if (mode == Mode::kTrain) submit_ns += impl::now_ns() - t0;

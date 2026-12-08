@@ -74,6 +74,13 @@ TEST(cuda_hybrid_refused_locks_change_nothing) {
                                            [&] { return ledger.in_use(); });
   CHECK_EQ(ledger.fail_after.load(), -1);
 }
+// MC15b: public chance sampling on CUDA (active-list entries and the drawn turns' reach rows per part).
+TEST(cuda_hybrid_pcs_every_outcome_equals_full_width) {
+  pcs_every_outcome_equals_full_width<CudaHybrid>(MakeCuda{});
+}
+TEST(cuda_hybrid_pcs_matches_cpu_pcs) { pcs_matches_cpu_pcs<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_pcs_deterministic) { pcs_deterministic<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_pcs_converges) { pcs_converges<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_matches_pfs_S1_river) { matches_pfs<CudaHybrid>("S1", 4000, false, MakeCuda{}); }
 TEST(cuda_hybrid_matches_pfs_S2_turn) { matches_pfs<CudaHybrid>("S2", 1000, true, MakeCuda{}); }
 TEST(cuda_hybrid_rake_first_iteration_matches_cpu) { rake_first_iteration_matches_cpu<CudaHybrid>(MakeCuda{}); }

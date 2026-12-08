@@ -17,6 +17,7 @@ set(TEST_SOURCES
   test_tree_layout.cpp
   test_pio_tree.cpp
   test_hybrid_host.cpp
+  test_hybrid_pcs.cpp
   test_canon.cpp
   test_node_lock.cpp
   test_poker_core.cpp)

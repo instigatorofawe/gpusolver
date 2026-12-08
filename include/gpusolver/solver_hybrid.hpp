@@ -38,6 +38,7 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver.hpp"
+#include "gpusolver/solver_cpu.hpp"  // ChanceSampling
 #include "gpusolver/thread_pool.hpp"
 #include "gpusolver/tree_layout.hpp"
 
@@ -76,6 +77,11 @@ struct HybridSolverOptions {
   // CPU after syncing the shards' cumulative strategies back. Changes values only in the last bits
   // (set_gpu_evaluation switches it between calls).
   bool gpu_evaluation = true;
+  // Public chance sampling of training iterations (CpuSolverOptions::sampling; docs/design/mc15a.md,
+  // mc15b.md): each iteration trains the drawn turn / river boards only, the device's share of them on the
+  // device (its resident shards stay as at full width; only the drawn boards' items run). Requires
+  // use_isomorphism = false. Default off: the full-width hybrid, unchanged.
+  ChanceSampling sampling;
 };
 // Default share of the river boards on the GPU: Metal (unified memory; CPU and GPU share the SoC, m6.md §5),
 // and CUDA (a discrete GPU several times faster than the CPU on river subtrees; mp_p4b_tuning.md).
