@@ -46,9 +46,9 @@ component EditBadge inherits Rectangle {
 
 export component TreeEditorWindow inherits AppWindowBase {
     title: "Tree Editor";
-    preferred-width: Space.xxxl * 30;
+    preferred-width: Space.xxxl * 32;
     preferred-height: Space.xxxl * 21;
-    min-width: Space.xxxl * 24;
+    min-width: Space.xxxl * 26;
     min-height: Space.xxxl * 16;
     background: Surface.base;
 
@@ -245,16 +245,16 @@ export component TreeEditorWindow inherits AppWindowBase {
                         spacing: Space.xs;
                         alignment: start;
                         for pr in provenance-rows: Rectangle {
-                            height: Size.row-h;
-                            width: pr-row.preferred-width + Space.md;
                             border-radius: Radius.chip;
                             border-width: Stroke.hairline;
                             border-color: Border.control;
                             background: Surface.control;
-                            pr-row := HorizontalLayout {
-                                x: Space.xs;
+                            HorizontalLayout {
+                                padding-left: Space.sm;
+                                padding-right: Space.sm;
+                                padding-top: Space.xxs;
+                                padding-bottom: Space.xxs;
                                 spacing: Space.xs;
-                                alignment: center;
                                 if pr.expr != "": Emphasis {
                                     text: pr.expr;
                                     vertical-alignment: center;
@@ -286,17 +286,20 @@ export component TreeEditorWindow inherits AppWindowBase {
 
             // Left column: Add size, Replace sizes, Raise cap at current node
             Rectangle {
-                horizontal-stretch: 48;
+                min-width: Space.xxxl * 13;
+                preferred-width: Space.xxxl * 14;
+                horizontal-stretch: 1;
                 background: Surface.raised;
                 border-width: Stroke.hairline;
                 border-color: Border.subtle;
                 border-radius: Radius.panel;
                 clip: true;
 
-                ScrollView {
+                left-scroll := ScrollView {
                     width: parent.width;
                     height: parent.height;
                     VerticalLayout {
+                        width: left-scroll.visible-width;
                         padding: Space.md;
                         spacing: Space.md;
                         alignment: start;
@@ -362,16 +365,17 @@ export component TreeEditorWindow inherits AppWindowBase {
                             HorizontalLayout {
                                 spacing: Space.sm;
                                 ComboBox {
+                                    horizontal-stretch: 1;
                                     model: ["Subtree", "This node only"];
                                     current-index <=> root.replace-scope-index;
                                     enabled: root.can-replace-sizes;
                                 }
                                 ComboBox {
+                                    horizontal-stretch: 1;
                                     model: root.seat-filter-options;
                                     current-index <=> root.replace-seat-index;
                                     enabled: root.can-replace-sizes && root.replace-scope-index == 0;
                                 }
-                                Rectangle { horizontal-stretch: 1; }
                                 Button {
                                     text: "Replace Sizes";
                                     enabled: root.can-replace-sizes && (root.replace-bet-text != "" || root.replace-raise-text != "");
@@ -436,7 +440,8 @@ export component TreeEditorWindow inherits AppWindowBase {
 
             // Right column: Ordered tree.edits list with Added / Removed filters
             Rectangle {
-                horizontal-stretch: 52;
+                min-width: Space.xxxl * 12;
+                horizontal-stretch: 1;
                 background: Surface.raised;
                 border-width: Stroke.hairline;
                 border-color: Border.subtle;
@@ -497,10 +502,11 @@ export component TreeEditorWindow inherits AppWindowBase {
                             }
                         }
 
-                        if edit-rows.length > 0: ScrollView {
+                        if edit-rows.length > 0: edits-scroll := ScrollView {
                             width: parent.width;
                             height: parent.height;
                             VerticalLayout {
+                                width: edits-scroll.visible-width;
                                 padding: Space.xs;
                                 spacing: Space.xxs;
                                 alignment: start;
