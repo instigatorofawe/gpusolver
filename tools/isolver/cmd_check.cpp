@@ -13,7 +13,7 @@ namespace isolver {
 namespace {
 
 const char* const kHelp =
-    "usage: isolver check SPOT [--json] [--backend cpu|hybrid] [--no-isomorphism]\n"
+    "usage: isolver check SPOT [--json] [--engine ID] [--backend cpu|hybrid] [--no-isomorphism]\n"
     "\n"
     "Validates a gs.spot/2 file (or an .ispot document holding one; '-' reads stdin) and estimates the\n"
     "memory a solve needs. Diagnostics name the spot field as a JSON pointer. An .ispot's engine options\n"
@@ -21,6 +21,8 @@ const char* const kHelp =
     "\n"
     "Options:\n"
     "  --json               machine-readable report on stdout\n"
+    "  --engine ID          engine the estimate assumes (default: from the spot, as solve picks it:\n"
+    "                       nlhe_mccfr for a preflop-rooted spot, else hu_postflop)\n"
     "  --backend B          backend the estimate assumes: hybrid (default) or cpu\n"
     "  --no-isomorphism     estimate without suit isomorphism\n"
     "  -h, --help           show this help\n"
@@ -54,7 +56,7 @@ ojson status_json(const gs::api::Status& s) {
 
 int cmd_check(int argc, char** argv, int first) {
   const Args a = parse_args("check", argc, argv, first,
-                            {{"json", false}, {"backend", true}, {"no-isomorphism", false}});
+                            {{"json", false}, {"engine", true}, {"backend", true}, {"no-isomorphism", false}});
   if (a.help) {
     std::fputs(kHelp, stdout);
     return kExitOk;
@@ -70,6 +72,10 @@ int cmd_check(int argc, char** argv, int first) {
   const std::string text = read_input(file);
   const gs::api::DiagnosticVec doc_errors = apply_spotdoc_defaults(text, s);
   if (backend) s.backend = *backend;
+  if (const auto e = a.get("engine")) {
+    s.engine_id = *e;
+    s.engine_given = true;
+  }
   if (a.flag("no-isomorphism")) s.isomorphism = false;
   gs::api::SpotCheck c = gs::api::check_spot(text);
   c.diagnostics.insert(c.diagnostics.end(), doc_errors.begin(), doc_errors.end());
@@ -77,6 +83,8 @@ int cmd_check(int argc, char** argv, int first) {
   for (const auto& d : c.diagnostics) errors += d.severity >= 2;
   const bool valid = c.status.ok() && errors == 0;
   gs::api::Estimate est;
+  if (valid && !s.engine_given) s.engine_id = default_engine_for(c.normalized_json);  // as solve picks it
+  const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
   if (valid) est = gs::api::estimate(text, engine_options(s));
 
   if (as_json) {
@@ -89,8 +97,11 @@ int cmd_check(int argc, char** argv, int first) {
     if (valid) {
       ojson e;
       e["status"] = status_json(est.status);
-      e["backend"] = s.backend;
-      e["isomorphism"] = s.isomorphism;
+      e["engine"] = s.engine_id;
+      if (!preflop) {
+        e["backend"] = s.backend;
+        e["isomorphism"] = s.isomorphism;
+      }
       e["bytes"] = est.bytes;
       e["bytes_available"] = est.bytes_available;
       e["fits_ram"] = est.fits_ram;
@@ -125,9 +136,13 @@ int cmd_check(int argc, char** argv, int first) {
   for (const auto& st : est.streets)
     std::printf("  %-5s %8lld decision nodes  %8lld boards\n", street_name(st.street).c_str(),
                 static_cast<long long>(st.decisions), static_cast<long long>(st.boards));
-  std::printf("memory: %s (%s, %s available; %s backend, isomorphism %s)\n", fmt_bytes(est.bytes).c_str(),
-              est.fits_ram ? "fits" : "does NOT fit", fmt_bytes(est.bytes_available).c_str(), s.backend.c_str(),
-              s.isomorphism ? "on" : "off");
+  if (preflop)
+    std::printf("memory: %s (%s, %s available; engine %s)\n", fmt_bytes(est.bytes).c_str(),
+                est.fits_ram ? "fits" : "does NOT fit", fmt_bytes(est.bytes_available).c_str(), s.engine_id.c_str());
+  else
+    std::printf("memory: %s (%s, %s available; %s backend, isomorphism %s)\n", fmt_bytes(est.bytes).c_str(),
+                est.fits_ram ? "fits" : "does NOT fit", fmt_bytes(est.bytes_available).c_str(), s.backend.c_str(),
+                s.isomorphism ? "on" : "off");
   for (const auto& w : est.warnings) std::printf("warning: %s\n", w.c_str());
   return kExitOk;
 }

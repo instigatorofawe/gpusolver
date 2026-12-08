@@ -376,6 +376,7 @@ elseif(CASE STREQUAL "preflop")
   file(WRITE "${W}/hu10.json" [=[{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50,"ante":{"mode":"none"}},"seats":[{"id":"BB","stack":1000},{"id":"SB","stack":1000}],"start":{"street":"preflop"},"tree":{"kind":"rules","preflop":[{"allow":["fold","allin"]}]}}]=])
   set(EJ "{\"traversals_per_iteration\":4096,\"batch\":256,\"tables_dir\":\"${TABLES}\"}")
   run(0 check hu10.json)
+  expect_contains("${OUT}" "engine nlhe_mccfr" "check picks the preflop engine")
   run(2 solve hu10.json -o a.isol --engine-json "${EJ}")  # nlhe_mccfr needs a limit
   run(0 solve hu10.json -o a.isol --engine-json "${EJ}" --max-iters 8 --save full)
   expect_contains("${ERR}" "nlhe_mccfr" "solve log")
