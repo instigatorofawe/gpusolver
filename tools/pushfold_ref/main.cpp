@@ -179,8 +179,13 @@ ClassTables portfolio_tables(const fs::path& g, int seats) {
           const double q0 = double(qe[2 * size_t(slot)]) / kQ, q1 = double(qe[2 * size_t(slot) + 1]) / kQ;
           const std::array<int, 3> c{lo, mid, hi};
           const std::array<double, 3> sh{q0, q1, 1.0 - q0 - q1};
-          static constexpr int kPerm[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
-                                              {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+          // The portfolio's own expansion (threeway/src/constants.rs, equities()), in its write order: the
+          // high seat's cells first, then mid, then low, the last write winning when classes repeat. Equal
+          // classes then get the quantized share of the lower position (mid == hi: both q1; lo == mid: both
+          // q0), not the remainder, so the shares of such cells need not sum to 1: its game is zero-sum
+          // only to the quantization (values within about 1e-8 bb).
+          static constexpr int kPerm[6][3] = {{2, 0, 1}, {2, 1, 0}, {1, 0, 2},
+                                              {1, 2, 0}, {0, 1, 2}, {0, 2, 1}};
           for (const auto& p : kPerm) {
             const size_t idx =
                 (size_t(c[size_t(p[0])]) * K + size_t(c[size_t(p[1])])) * K + size_t(c[size_t(p[2])]);
@@ -496,7 +501,9 @@ int cmd_check(const Args& a) {
     }
     if (std::fabs(ev.nash_conv_bb - r.nash_conv_bb) > nc_tol) ok = false;
     if (ev.nash_conv_bb > max_nc) ok = false;
-    if (vdiff > 1e-7 || std::fabs(zero) > 1e-9) ok = false;
+    // Zero-sum to rounding; a portfolio file on the portfolio's tables only to their quantization (above).
+    const bool portfolio_game = a.has("portfolio-tables");
+    if (vdiff > 1e-7 || std::fabs(zero) > (portfolio_game ? 1e-7 : 1e-9)) ok = false;
     // Structure: rows sum to 1, range % consistent, AA never folds where it acts first.
     double rowdev = 0, rdev = 0;
     for (const auto& d : r.decisions) {

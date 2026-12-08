@@ -4,9 +4,10 @@
 Usage: compare_refs.py [--gap-tol X] A1.pfref B1.pfref [A2.pfref B2.pfref ...]
 
 Columns: the names, NashConv of A and B (bb/hand), max |value diff| over the seats (bb/hand), max |range %
-diff| over every action of every decision (pp of 1,326 combos) and where, max |probability diff| over all
-classes and over the classes whose action-value gap in B (best minus second-best action value, bb per dealt
-hand of the class; B must carry `ev` rows) exceeds --gap-tol (default 1e-3 bb), and where. Equilibria are not
+diff| over every action of every decision (pp of 1,326 combos) and where (at_range), max |probability diff|
+over all classes (at_p) and over the classes whose action-value gap in B (best minus second-best action value,
+bb per dealt hand of the class; B must carry `ev` rows) exceeds --gap-tol (default 1e-3 bb), and where
+(at_p_gap). Equilibria are not
 unique and near-indifferent classes may mix freely (preflop_scope.md §6), so only the gated column is a
 strategy difference in the usual sense.
 """
@@ -58,8 +59,8 @@ def main(argv):
     if len(argv) % 2 or not argv:
         print(__doc__)
         return 2
-    print("a,b,nash_conv_a,nash_conv_b,max_value_diff_bb,max_range_diff_pp,at,max_p_diff,at,"
-          f"max_p_diff_gap_gt_{gap_tol:g},at")
+    print("a,b,nash_conv_a,nash_conv_b,max_value_diff_bb,max_range_diff_pp,at_range,max_p_diff,at_p,"
+          f"max_p_diff_gap_gt_{gap_tol:g},at_p_gap")
     for fa, fb in zip(argv[0::2], argv[1::2]):
         a, b = parse(fa), parse(fb)
         dv, r, p, g = compare(a, b, gap_tol)
