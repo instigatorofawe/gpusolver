@@ -143,25 +143,27 @@ The whole `gs_abs_tests` takes about 3 s.
 
 ### 6.2 Generation, bring-up preset (B = 200 per street), Mac
 
-One run per configuration. M4 Pro (12 cores), macOS 26, Release (`macos` preset). The Mac was heavily loaded
-by other packages' work (a `pcs_es_ab` measurement at 700-840 % CPU, builds, test runs): load average 21-24
-during run A, 21 → 10 during run B, so the wall times are indicative only.
+One run per configuration (the thread count is the configuration). M4 Pro (12 cores), macOS 26, Release
+(`macos` preset). The Mac was loaded by other packages' work (during runs A and B a `pcs_es_ab` measurement at
+700-840 % CPU, builds, test runs; during run C a 600 % validation run), so the wall times are indicative only.
+Run C ran after the header-metadata fix (§10) and replaced the cached file.
 
-| | Run A: 4 threads | Run B: 2 threads, `--no-provenance` |
-|---|---:|---:|
-| River hand strength (pass A) | 17.5 s | |
-| River OCHS features (pass B) | 12.5 s | |
-| Turn features | 22.5 s | |
-| Flop features | 2.4 s | |
-| Brute-force checks | 0.7 s | |
-| River k-means (init 4.5 s; 100 updates on 4.2M; final assignment of 123M 32.7 s) | 83.7 s | |
-| Turn k-means (init 4.1 s; final assignment 4.1 s) | 54.0 s | |
-| Flop k-means (init 4.4 s; all points) | 21.1 s | |
-| Total (write 1.4 s more) | 216 s | 195 s |
-| Peak RSS | 3.29 GB | 3.37 GB |
-| Fingerprint | `sha256:1a81b40e…945f` | identical |
-| Table sha256, flop / turn / river | `775a17bd…` / `6a1cd128…` / `75d9c971…` | identical |
-| File | 49,162,389 bytes (tables 277 MB raw) | |
+| | Run A: 4 threads | Run B: 2 threads, `--no-provenance` | Run C: 3 threads |
+|---|---:|---:|---:|
+| Load average (start / end) | 24 / 22 | 21 / 10 | 12 / 11 |
+| River hand strength (pass A) | 17.5 s | | 4.7 s |
+| River OCHS features (pass B) | 12.5 s | | 5.0 s |
+| Turn features | 22.5 s | | 9.9 s |
+| Flop features | 2.4 s | | 1.1 s |
+| Brute-force checks | 0.7 s | | 0.4 s |
+| River k-means (A: init 4.5 s, final assignment of all 123M 32.7 s; C: 1.6 s, 15.0 s) | 83.7 s | | 36.1 s |
+| Turn k-means (A: init 4.1 s, final assignment 4.1 s; C: 2.0 s, 1.5 s) | 54.0 s | | 22.2 s |
+| Flop k-means (A: init 4.4 s; C: 1.4 s; all points) | 21.1 s | | 8.1 s |
+| Total (write about 1.4 s more) | 216 s | 195 s | 88 s |
+| Peak RSS | 3.29 GB | 3.37 GB | 3.29 GB |
+| Fingerprint | `sha256:1a81b40e…945f` | identical | identical |
+| Table sha256, flop / turn / river | `775a17bd…` / `6a1cd128…` / `75d9c971…` | identical | identical |
+| File | 49,162,389 bytes (tables 277 MB raw) | | 49,162,389 |
 
 Further: no street converged within 100 updates (the last passes still moved 0.03-0.3 % of the sample);
 every bucket of every street is non-empty (flop: 1,010-20,953 classes per bucket, turn 5,508-251,836, river
@@ -184,9 +186,9 @@ L2 and 2.1 ns for the 48-D L1 (the scope's 1.55 ns for 48-D L1 was measured unlo
 ### 6.4 Pending: full default generation (B = 1,000) on the box
 
 The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked, so the full
-default preset was not generated there. Estimate: features as above (about 55 s on 4 loaded Mac threads, less on
-16 box threads), k-means about 5× the bring-up's (k-means++ and every distance pass scale with k): about 13 min
-on the loaded Mac with 4 threads, an estimated 3-6 min on the box with 16 threads; peak memory unchanged (about
+default preset was not generated there. Estimate: features as above (about 21 s in run C), k-means about 5× the bring-up's
+(k-means++ and every distance pass scale with k): about 6 min on the Mac with 3 threads at run C's load, an
+estimated 2-4 min on the box with 16 threads; peak memory unchanged (about
 3.4 GB); file about 60-70 MB. Commands, when the box is free:
 
 ```
@@ -241,3 +243,10 @@ gsabs golden <default file> --out tests/fixtures/abs/default.golden
 * **For MC10:** link `gs_abs`; options `buckets` must equal `abs.num_buckets(...)`; write `abs.fingerprint()`
   into the gs.sol/2 header `abstraction.fingerprint`; deal → `street_buckets(hole, board5)` per seat that
   reaches the flop. For MC11b (T0) and the browser: `board_buckets`.
+
+## 10. Fix after the first runs
+
+The header's `clustering.<street>.lloyd_sample` was written as 0 in runs A and B (it was computed from the
+assignment vector after that had been moved into the table). Metadata only: the tables and the fingerprint
+are unaffected (run C, after the fix, has the same fingerprint). The header now also records `points` per
+street. Run C's file (correct header) replaced the cached one.
