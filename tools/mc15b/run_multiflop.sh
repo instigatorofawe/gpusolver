@@ -10,7 +10,9 @@
 # every 2^23 iterations (mc15a.md §3.4: the default epoch of one round measures the sweep, not ES). --gpu adds
 # the hybrid (gfw, gpcs16) with the device memory split evenly over the K flops (11,000 MiB / K each). Training
 # time 4K + 10 seconds (full width needs about 2.2 K seconds to reach 0.1% pot on 8 cores of the development Mac).
-# Logs: OUT_DIR/K<k>_<label>.log, each starting with the load and busiest processes.
+# Before each run the script waits until no compiler, test runner or other gpusolver binary runs and, on
+# Linux, until no other process uses the GPU (polling every 3 minutes, as run_gpu_ab.sh does).
+# Logs: OUT_DIR/K<k>_<label>.log, each starting with the load, the busiest processes and (Linux) nvidia-smi.
 set -euo pipefail
 gpu=0
 if [[ ${1:-} == --gpu ]]; then gpu=1; shift; fi
@@ -22,15 +24,27 @@ src=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
 common=(--ranges "$src/tests/data/pfs_ref/R2.pfsref" --pot 55 --stack 975 --threads "$threads" --seed 1)
 
+busy() {  # compilers, test runners, other packages' solver / benchmark binaries; Linux: other GPU processes
+  ps -eo args | grep -E '(^|/)(clang\+\+|clang|cc1plus|nvcc|ninja|ctest|solve|solve_ref|mccfr_bench|pcs_es_ab|pcs_multiflop|gpusolver_tests|gpusolver_cuda_tests|gs_[a-z_]+_tests)( |$)' |
+    grep -v grep | head -1
+  if [[ $(uname) == Linux ]]; then nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader | head -1; fi
+}
+
 run() {  # k label args...
   local k=$1 label=$2
   shift 2
   local log=$out/K${k}_${label}.log
   if [[ -s $log ]] && grep -q '^RESULT' "$log"; then echo "skip $log"; return; fi
+  while [[ -n $(busy) ]]; do echo "waiting: $(busy | head -1 | cut -c1-80)"; sleep 180; done
   {
     echo "# $(date '+%Y-%m-%dT%H:%M:%S') $(uptime)"
-    if [[ $(uname) == Linux ]]; then top -b -n1 -w 160 | sed -n '7,11p'; else ps -Ao pcpu,comm -r | sed -n '2,6p'; fi |
-      sed 's/^/# /'
+    if [[ $(uname) == Linux ]]; then
+      top -b -n1 -w 160 | sed -n '7,11p'
+      nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader |
+        sed 's/^/gpu /'
+    else
+      ps -Ao pcpu,comm -r | sed -n '2,6p'
+    fi | sed 's/^/# /'
   } > "$log"
   "$bin" --flops "$k" --label "$label" "${common[@]}" --seconds $((4 * k + 10)) "$@" >> "$log" 2>&1
   echo "# end $(date '+%Y-%m-%dT%H:%M:%S') $(uptime)" >> "$log"
