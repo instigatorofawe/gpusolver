@@ -465,8 +465,10 @@ TEST(app_u15_node_cache_and_prefetch) {
   b.set_prefetch_enabled(true);
   b.set_source(job->solution());
   CHECK(settle(b, ui));
-  // Wait briefly for background prefetch of root's children.
-  for (int i = 0; i < 100 && b.prefetched_count() == 0; ++i)
+  // Wait for the background prefetch of every root child (generous: a loaded machine, e.g. ctest -j4 in a VM,
+  // took longer than the old 0.5 s and the child taken below was not cached yet).
+  const size_t children = b.snapshot() ? b.snapshot()->node().header.actions.size() : 1;
+  for (int i = 0; i < 1000 && b.prefetched_count() < children; ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   CHECK(b.prefetched_count() >= 1);
   const uint64_t hits_before = b.cache_hits();
@@ -718,7 +720,9 @@ TEST(app_u15_lock_requery_and_manual_refresh_no_double_query) {
   Workspace ws(env, st, *spot);
   ws.set_tab(Tab::kBrowser);
   CHECK(ws.perform("tree.build").ok());
-  for (int i = 0; i < 200; ++i) {
+  // Generous waits (they end as soon as the state is reached): under ctest -j4 in a small VM the old 1 s / 2 s
+  // limits ran out, the job was still solving, and the lock apply below was refused.
+  for (int i = 0; i < 2000; ++i) {
     ws.tick();
     ui.drain();
     if (ws.job().state() == api::JobState::kReady) break;
@@ -729,7 +733,7 @@ TEST(app_u15_lock_requery_and_manual_refresh_no_double_query) {
   tgt.max_iterations = 5;
   tgt.target_metric = 0;
   CHECK(ws.job().go(tgt).ok());
-  for (int i = 0; i < 400; ++i) {
+  for (int i = 0; i < 4000; ++i) {
     ws.tick();
     ui.drain();
     if (ws.job().state() == api::JobState::kFinished || ws.job().state() == api::JobState::kStopped) break;
