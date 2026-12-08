@@ -845,6 +845,13 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     for (int i : {kSheetRanges, kSheetSaveCurrent, kSheetFromClip, kSheetAll, kSheetMenuSelect, kSheetTiles,
                   kSheetWeightPlus, kSheetMenuView})
       probes = probes && on_screen(i);
+    const bool hidden_ok = !tree().get_tree_editor_available() && !on_screen(C(ts::kPreview)) &&
+                           !on_screen(C(ts::kExtraEdit)) && tree().get_sheet_menus()->row_count() == 4 &&
+                           !tree().get_sheet_has_presets() && !tree().get_sheet_has_arithmetic() &&
+                           !tree().get_sheet_has_suits() && !tree().get_sheet_has_hand_orders() &&
+                           !tree().get_sheet_has_swap();
+    record("uihide-tree-and-range", hidden_ok,
+           "Tree tab Preview Tree / Extra lines Edit hidden; Range editor shows 4 built menus (U6 controls hidden)");
     st->ok = probes && probe(kSheetMenuItem) < 0;
     st->detail = probes ? "frame controls on screen" : "a frame control is OFF screen";
     at(kSheetAll);

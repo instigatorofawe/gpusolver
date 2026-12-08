@@ -14,6 +14,7 @@
 #include "app.hpp"
 #include "app/cards.hpp"
 #include "app/commands.hpp"
+#include "app/features.hpp"
 #include "app/file_io.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
@@ -601,15 +602,19 @@ void Gate::build_steps() {
     for (const auto& [id, en] : items) {
       enabled += en;
       const auto c = find_shell_command(id);
-      if (c && en && (c->later() || !c->owner.empty())) {
+      if (c && !c->available()) {
         ++bad;
-        bad_ids += " " + id;
+        bad_ids += " hidden:" + id;
+      }
+      if (A->menus().title(id).find("v0.") != std::string::npos) {
+        ++bad;
+        bad_ids += " version:" + id;
       }
     }
-    record("menu-items", bad == 0 && enabled >= 30 && items.size() >= 100,
-           std::to_string(items.size()) + " catalog items in 10 menus (+ the app menu), " + std::to_string(enabled) +
-               " enabled; v0.2/v0.3 and later-package items disabled, never hidden" +
-               (bad ? "; ENABLED BY MISTAKE:" + bad_ids : ""));
+    record("menu-items", bad == 0 && enabled >= 30 && items.size() >= 60,
+           std::to_string(items.size()) + " visible catalog items, " + std::to_string(enabled) +
+               " enabled; unbuilt features hidden (no v0.2/v0.3 items)" +
+               (bad ? "; WRONG:" + bad_ids : ""));
     const auto dups = merged_duplicate_shortcuts();
     const auto unplaced = unplaced_core_commands();
     std::string d;
@@ -686,12 +691,14 @@ void Gate::build_steps() {
                "layout) offered to [NSApp.mainMenu performKeyEquivalent:], AppKit's path for a real key press; not "
                "posted through the HID system" + bad);
     info("native-menu", "menu bar: " + titles);
-    {  // L1 (gui.md §2.12 "Menu order"): the familiar menu order, with macOS's Edit and Window.
+    {  // L1 (gui.md §2.12 "Menu order"): the familiar menu order, with macOS's Edit and Window (Favorites hidden until U5).
       std::string order;
       const auto all = native_menu_titles();
       for (size_t i = 1; i < all.size(); ++i) order += (order.empty() ? "" : ", ") + all[i];
-      record("menu-order", order == "File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help",
-             "native menu bar after the app menu: " + order);
+      const std::string want = gs::app::feature_available(gs::app::Feature::kFavorites)
+                                   ? "File, Edit, Favorites, View, Navigate, Tree, Solver, Analysis, Window, Help"
+                                   : "File, Edit, View, Navigate, Tree, Solver, Analysis, Window, Help";
+      record("menu-order", order == want, "native menu bar after the app menu: " + order);
     }
     // Clicks on the native items (the mouse path): every enabled item with a unique title.
     events.clear();
@@ -729,6 +736,36 @@ void Gate::build_steps() {
     return true;
   });
 #endif
+  // UIHIDE: hidden items are absent from menus and their shortcuts / commands are inert (no version status line).
+  add("uihide-hidden-inert", [this] {
+    A->window()->invoke_focus_browser();
+    const std::string status_before(A->window()->get_status_message());
+    std::string bad;
+    int checked = 0;
+    for (const auto& c : all_commands()) {
+      if (c.available()) continue;
+      ++checked;
+      if (!A->menus().title(c.id).empty()) bad += " in-menu:" + c.id;
+      events.clear();
+      if (!c.shortcut.empty() && !c.bare_key) chord(win(A), c.shortcut);
+      if (saw("command:" + c.id)) bad += " key-fired:" + c.id;
+    }
+    A->command("view.mode.eqr");
+    A->command("browser.option:later:0");
+    A->views().cell_menu("cell.lock");
+    const std::string status_after(A->window()->get_status_message());
+    if (status_after != status_before) bad += " status:'" + status_after + "'";
+#ifdef __APPLE__
+    for (const char* title : {"Favorites", "EQR", "Compare", "Node Locking...", "Compare Nodes...", "Tree Editor...",
+                              "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Library", "Console",
+                              "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player"})
+      if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
+#endif
+    record("uihide-hidden-inert", bad.empty() && checked >= 20,
+           std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged)" +
+               (bad.empty() ? "" : "; WRONG:" + bad));
+    return true;
+  });
   add("text-focus", [this] {
     A->window()->set_node_path("");
     A->window()->invoke_focus_node_field();
@@ -1092,19 +1129,16 @@ void Gate::build_steps() {
     app.show_settings(0);
     return true;
   });
-  // The new Settings controls (Appearance: EV, equity and range maps, Cards; Files: the save modes) reach the
-  // stored settings; the browser layout row is the U8 placeholder (Large, disabled).
+  // Settings controls (Appearance: EV, equity and range maps, Cards; unbuilt Browser layout & Default save mode hidden).
   add("l4-settings-controls", [this] {
     auto* s = app.settings_window();
     if (!s) return false;
     if (waited < 2) return false;
     const gs::app::Settings before = app.settings();
     auto& w = **s;
-    const bool layout = w.get_layout_index() == 1;
+    const bool layout_hidden = !w.get_show_layout_setting();
     const auto names = w.get_save_mode_names();
-    const bool modes = names->row_count() == 4 && std::string(*names->row_data(1)) == "Full" &&
-                       std::string(*names->row_data(2)) == "No rivers (small)" &&
-                       std::string(*names->row_data(3)) == "No turns (very small)";
+    const bool modes = names->row_count() == 1 && std::string(*names->row_data(0)) == "Standard";
     w.set_heat_index(1);
     w.set_deck_index(before.appearance.four_colour_deck ? 0 : 1);
     w.invoke_apply();
@@ -1113,12 +1147,12 @@ void Gate::build_steps() {
                       saved.appearance.heat_palette == gs::app::HeatScale::Palette::kRedGreen;
     const bool deck = app.settings().appearance.four_colour_deck != before.appearance.four_colour_deck &&
                       saved.appearance.four_colour_deck != before.appearance.four_colour_deck;
-    record("l4-settings-controls", layout && modes && heat && deck,
-           std::string("Appearance: browser layout ") + (layout ? "Large (U8 placeholder)" : "NOT Large") +
+    record("l4-settings-controls", layout_hidden && modes && heat && deck,
+           std::string("Appearance: browser layout ") + (layout_hidden ? "hidden" : "SHOWN") +
                "; EV, equity and range maps -> Red–green " + (heat ? "stored" : "NOT stored") + "; Cards -> " +
-               (deck ? "the other deck, stored" : "NOT stored") + "; Files: default save mode lists " +
-               std::to_string(names->row_count()) + " modes (" +
-               (modes ? "Standard, Full, No rivers (small), No turns (very small)" : "WRONG names") + ")");
+               (deck ? "the other deck, stored" : "NOT stored") + "; Files: " +
+               std::to_string(names->row_count()) + " available save mode (" +
+               (modes ? "Standard only; default-save row hidden" : "WRONG modes") + ")");
     app.set_settings(before);
     w.hide();
     return true;
@@ -1310,8 +1344,11 @@ void Gate::build_steps() {
     if (waited < 1) return false;
     const auto& v = vb();
     const auto first = v.get_menu_copy()->row_data(0);
+    const auto later_menu = v.get_menu_later();
+    const bool no_lock = later_menu->row_count() == 1 &&
+                         std::string(later_menu->row_data(0)->id) == "cell.range_explorer";
     u4b_ok = A->views().context_cell() == gs::app::class_at(0, 3) && first &&
-             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled;
+             std::string(first->title) == "Copy Range of AJs (range text)" && first->enabled && no_lock;
     events.clear();
 #ifndef __APPLE__
     const auto gr = v.get_geometry().grid;
@@ -1429,28 +1466,33 @@ void Gate::build_steps() {
     need(proportions.empty(), proportions.c_str());
     need(info_box.valid() && info_box.x < 0.05f * W && info_box.y + info_box.h <= g.grid.y, "node info top left");
     need(line.valid() && line.x > info_box.x + info_box.w - 1 && line.y < g.grid.y, "line right of the node info");
-    need(f1.valid() && f2.valid() && f1.x > line.x + line.w - 1 && f2.x > f1.x, "two frames right of the line");
+    if (gs::app::feature_available(gs::app::Feature::kRunouts))
+      need(f1.valid() && f2.valid() && f1.x > line.x + line.w - 1 && f2.x > f1.x, "two frames right of the line");
+    else
+      need(!f1.valid() && !f2.valid(), "unbuilt U10 runout frames hidden");
     need(board.valid() && id.valid() && refresh.valid(), "Board, node id, Refresh");
     need(strat.valid() && strat.x > g.grid.x + g.grid.width && strat.x < 0.75f * W, "data buttons in the middle column");
     need(graph.valid() && graph.x > g.grid.x + g.grid.width && graph.x < 0.75f * W, "graph slot in the middle column");
     need(g.summary.x > 0.72f * W && g.combo.x > 0.72f * W, "action boxes and Combos in the right column");
     need(g.tiles.x > g.grid.x + g.grid.width && g.tiles.x < 0.75f * W && g.tiles.height > 100, "combo tiles in the middle");
-    // Data buttons: the strategy views, then Range / Equity / EV per seat of the node (no fixed seat count).
+    // Data buttons: built strategy views only (S+R, Compare hidden), then Range / Eq / EV per seat (Blockers hidden).
     const auto ds = v.get_data_strategy();
-    need(ds->row_count() == 4 && ds->row_data(0)->enabled && ds->row_data(1)->enabled && !ds->row_data(2)->enabled &&
-             !ds->row_data(3)->enabled && std::string(ds->row_data(2)->title) == "S+R",
-         "Strategy, Strategy+EV on; S+R, Compare later");
+    need(ds->row_count() == 2 && ds->row_data(0)->enabled && ds->row_data(1)->enabled &&
+             std::string(ds->row_data(0)->title) == "Strategy" &&
+             std::string(ds->row_data(1)->title) == "Strategy+EV",
+         "Strategy, Strategy+EV on; S+R, Compare hidden");
     bool rows = v.get_data_seats()->row_count() == s->node().seats.size();
     for (size_t r = 0; rows && r < v.get_data_seats()->row_count(); ++r) {
       const auto b = v.get_data_seats()->row_data(r)->buttons;
-      rows = b->row_count() == views_slot::kSeatButtons && std::string(b->row_data(1)->title) == "Eq" &&
-             std::string(b->row_data(3)->title) == "Blockers" && !b->row_data(3)->enabled;
-      for (int k = 0; rows && k < views_slot::kSeatButtons; ++k)
+      rows = b->row_count() == 3 && std::string(b->row_data(0)->title) == "Range" &&
+             std::string(b->row_data(1)->title) == "Eq" && std::string(b->row_data(2)->title) == "EV" &&
+             !probe(views_slot::kSeat0 + views_slot::kSeatButtons * int(r) + 3).valid();
+      for (int k = 0; rows && k < 3; ++k)
         rows = probe(views_slot::kSeat0 + views_slot::kSeatButtons * int(r) + k).valid();
     }
-    need(rows, "a Range / Eq / EV / Blockers (disabled) row per seat");
+    need(rows, "a Range / Eq / EV row per seat (Blockers hidden)");
     const auto op = v.get_options();
-    need(op->row_count() == 4 && op->row_data(0)->enabled && !op->row_data(1)->enabled, "options");
+    need(op->row_count() == 1 && op->row_data(0)->enabled, "only built option shown");
     need(v.get_suit_rows()->row_count() == 2 && probe(views_slot::kSuit0).valid(), "suit rows");
     // Node info texts.
     need(std::string(v.get_node_heading()).find("Decision") != std::string::npos, "heading '... Decision'");
@@ -2023,23 +2065,22 @@ void Gate::build_steps() {
     bool cleared = true;
     for (size_t i = 0; i < st->row_count(); ++i) cleared = cleared && *st->row_data(i) != 1;
     const auto top = v.get_data_strategy();
-    const bool sr = top->row_count() >= 3 && std::string(top->row_data(2)->title) == "S+R" &&
-                    std::string(top->row_data(2)->tip).find("Strategy+React") != std::string::npos;
+    const bool top_ok = top->row_count() == 2 && std::string(top->row_data(0)->title) == "Strategy" &&
+                        std::string(top->row_data(1)->title) == "Strategy+EV";
     bool seats = v.get_data_seats()->row_count() > 0;
     std::string labels;
     for (size_t r = 0; seats && r < v.get_data_seats()->row_count(); ++r) {
       const auto b = v.get_data_seats()->row_data(r)->buttons;
-      seats = b->row_count() == views_slot::kSeatButtons && std::string(b->row_data(1)->title) == "Eq" &&
+      seats = b->row_count() == 3 && std::string(b->row_data(0)->title) == "Range" &&
+              std::string(b->row_data(1)->title) == "Eq" &&
               std::string(b->row_data(1)->tip).starts_with("Equity of ") &&
-              std::string(b->row_data(3)->title) == "Blockers" && !b->row_data(3)->enabled &&
-              std::string(b->row_data(3)->tip).find("later version") != std::string::npos;
+              std::string(b->row_data(2)->title) == "EV";
       if (r == 0)
         for (size_t k = 0; k < b->row_count(); ++k) labels += (k ? " " : "") + std::string(b->row_data(k)->title);
     }
-    record("fu-data-buttons", sr && seats && cleared,
-           "strategy row '" + std::string(top->row_count() >= 3 ? top->row_data(2)->title : "") + "' (tooltip " +
-               (sr ? "names Strategy+React" : "WRONG") + "), seat rows '" + labels +
-               "' (Eq tooltip 'Equity of …', Blockers disabled, 'later version'); box selection " +
+    record("fu-data-buttons", top_ok && seats && cleared,
+           "strategy row has Strategy / Strategy+EV (S+R, Compare hidden), seat rows '" + labels +
+               "' (Eq tooltip 'Equity of …', Blockers hidden); box selection " +
                (cleared ? "cleared" : "NOT cleared"));
     return true;
   });
