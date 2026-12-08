@@ -179,9 +179,9 @@ solution, off the UI thread.
 6. **Capabilities.** The browser decides on `caps.preflop` / `caps.multiway`, the spot's shape and the seat
    count. It never decides on the engine id, except for text and the default engine choice.
 
-7. **Branch base.** The branch starts from main `2ea4e24`. A trial merge into main `7d8d915` (MC5, MC9 merged)
-   has no conflicts; the only file both sides changed is `docs/design/preflop_scope.md`, and main changed
-   nothing under `src/app`, `src/api` or `apps/isolver`.
+7. **Branch base.** The branch starts from main `2ea4e24`. A trial merge into main `287d23f` (MC2t, MC5, MC9,
+   MC15a merged) has no conflicts. The status line of `preflop_scope.md` is left to main (other packages edit
+   it); MC7 marks only its §8 row done. Main changed nothing under `src/app`, `src/api` or `apps/isolver`.
 
 ## 9. Open questions for the user
 
