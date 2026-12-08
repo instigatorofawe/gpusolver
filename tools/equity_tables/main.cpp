@@ -2,7 +2,7 @@
 //
 //   gs_equity_tables generate  [--dir D] [--threads N] [--tables hu|threeway|all] [--board-limit K]
 //   gs_equity_tables check     [--dir D] [--hu-class F]
-//   gs_equity_tables portfolio --generated P [--dir D]     P = <portfolio>/pushfold/shared/src/generated
+//   gs_equity_tables portfolio [--generated P] [--dir D]   P = <portfolio>/pushfold/shared/src/generated
 //   gs_equity_tables ompeval   [--dir D] [--hu all|N] [--threeway N] [--e2 N] [--seed S] [--threads N]
 //   gs_equity_tables golden-write --out F [--dir D] [--count N] [--seed S]
 //   gs_equity_tables golden-check --golden F [--dir D]
@@ -12,6 +12,10 @@
 // consistency checks; `portfolio` compares class-level data with the portfolio lookups' generated Rust
 // tables; `ompeval` recomputes entries by brute force with OMPEval's EquityCalculator (exact integer
 // comparison of win / tie counts); the golden subset is the committed sample tests/data/equity/golden.txt.
+//
+// `portfolio` without --generated takes $GPUSOLVER_PORTFOLIO_DIR/pushfold/shared/src/generated and exits 77
+// (CTest: skipped) when that is unset. Any command with `--only-if-env NAME` exits 77 unless $NAME is set
+// and not empty (the opt-in full-table tests, mc2t.md §6).
 #include <omp/CardRange.h>
 #include <omp/EquityCalculator.h>
 
@@ -125,7 +129,10 @@ int cmd_generate(const Args& a) {
                 "), %.2f s (board loop %.2f s), %d threads\n",
                 t.stats.boards, t.stats.board_weight, t.stats.seconds, t.stats.board_seconds,
                 t.stats.threads);
-    rc |= report("heads-up checks", t.stats.failures);
+    if (report("heads-up checks", t.stats.failures)) {
+      std::printf("heads-up tables not written\n");
+      return 1;
+    }
     write_table(dir / table_file_name(TableKind::kHuClass), t.cls);
     write_table(dir / table_file_name(TableKind::kHuCombo), t.combo);
     if (!print_file(dir / table_file_name(TableKind::kHuClass), TableKind::kHuClass)) rc = 1;
@@ -143,7 +150,10 @@ int cmd_generate(const Args& a) {
                   limit, t.stats.board_seconds * 134459.0 / double(limit));
       return rc;
     }
-    rc |= report("three-way generator self-checks", t.stats.failures);
+    if (report("three-way generator self-checks", t.stats.failures)) {
+      std::printf("three-way tables not written\n");
+      return 1;
+    }
     write_table(dir / table_file_name(TableKind::kThreeway), t.shares);
     write_table(dir / table_file_name(TableKind::kDeadClass), t.dead);
     if (!print_file(dir / table_file_name(TableKind::kThreeway), TableKind::kThreeway)) rc = 1;
@@ -206,9 +216,37 @@ std::vector<uint64_t> read_rust_array(const fs::path& p) {
   return v;
 }
 
+// The portfolio clone's checked-out commit, if `root` is a git checkout with a detached HEAD or a branch ref
+// file (empty otherwise, e.g. for a `git archive` copy).
+std::string portfolio_commit(const fs::path& root) {
+  auto first_line = [](const fs::path& p) {
+    std::ifstream in(p);
+    std::string line;
+    std::getline(in, line);
+    return line;
+  };
+  const std::string head = first_line(root / ".git" / "HEAD");
+  if (head.rfind("ref: ", 0) == 0) return first_line(root / ".git" / head.substr(5));
+  return head;
+}
+
 int cmd_portfolio(const Args& a) {
-  const fs::path g = a.get("generated");
-  if (g.empty()) throw std::runtime_error("--generated <portfolio>/pushfold/shared/src/generated");
+  fs::path g = a.get("generated");
+  if (g.empty()) {
+    const char* e = std::getenv("GPUSOLVER_PORTFOLIO_DIR");
+    if (!e || !*e) {
+      std::printf("portfolio comparison skipped: neither --generated nor GPUSOLVER_PORTFOLIO_DIR given\n");
+      return 77;
+    }
+    const fs::path root(e);
+    const std::string commit = portfolio_commit(root);
+    std::printf("portfolio clone %s, commit %s%s\n", root.string().c_str(),
+                commit.empty() ? "unknown (no .git)" : commit.c_str(),
+                commit.empty() || commit.rfind("e5e558b", 0) == 0
+                    ? ""
+                    : " (NOT the pinned e5e558b: the tolerances of mc2t.md §4 are for that commit)");
+    g = root / "pushfold" / "shared" / "src" / "generated";
+  }
   int rc = 0;
   constexpr double kQ = 65535.0;
   // Heads-up: u16 equity, strict upper triangle, seat i; u8 deal counts, upper triangle with the diagonal.
@@ -557,6 +595,13 @@ int cmd_golden_check(const Args& a) {
 int main(int argc, char** argv) {
   try {
     const Args a = parse(argc, argv);
+    if (a.opt.count("only-if-env")) {
+      const char* e = std::getenv(a.get("only-if-env").c_str());
+      if (!e || !*e) {
+        std::printf("skipped: %s is not set\n", a.get("only-if-env").c_str());
+        return 77;
+      }
+    }
     if (a.cmd == "generate") return cmd_generate(a);
     if (a.cmd == "check") return cmd_check(a);
     if (a.cmd == "portfolio") return cmd_portfolio(a);
