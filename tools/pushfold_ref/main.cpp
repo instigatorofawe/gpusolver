@@ -369,13 +369,19 @@ std::vector<double> parse_depths(const std::string& s) {
   return v;
 }
 
+// 13 x 13, percent of the action per class: row and column ranks A..2, pairs on the diagonal, suited above
+// (row rank first), offsuit below (column rank first); "." for 0 %.
 std::string grid_text(std::span<const double> row, size_t k, size_t a) {
-  std::string out;
+  static constexpr const char* kRanks = "AKQJT98765432";
+  std::string out = "   ";
+  for (int c = 0; c < 13; ++c) (out += "   ") += kRanks[c];
+  out += "\n";
   for (int r = 0; r < 13; ++r) {
+    (out += "  ") += kRanks[r];
     for (int c = 0; c < 13; ++c) {
       const int cls = r * 13 + c;
       const double p = row[size_t(cls) * k + a];
-      out += fmtd(" %3.0f", 100.0 * p);
+      out += 100.0 * p < 0.5 ? std::string("   .") : fmtd(" %3.0f", 100.0 * p);
     }
     out += "\n";
   }
@@ -436,7 +442,7 @@ int cmd_chart(const Args& a) {
         csv << "\n";
         summary << ',' << fmtd("%.4f", pct);
         grids << pos << " at " << tree.path(dec[d]) << ": " << tok << " " << fmtd("%.2f", pct)
-              << "% of hands (rows AA..22: pairs on the diagonal, suited above, offsuit below)\n"
+              << "% of hands (pairs on the diagonal, suited above, offsuit below)\n"
               << grid_text(row, k, a2) << "\n";
       }
     }
@@ -600,7 +606,10 @@ int cmd_sampled(const Args& a) {
       const int who = tree.node(parent).actor;
       const rules::Edge& e = tree.edge_into(x);
       if (orig[size_t(who)] < 0) {
-        if (e.kind != rules::ActKind::kFold) reachable = false;
+        if (e.kind != rules::ActKind::kFold) {
+          reachable = false;  // an extra seat entered the pot: not in the original game
+          break;
+        }
         continue;
       }
       const auto be = base.edges(b);

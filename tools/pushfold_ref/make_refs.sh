@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Usage: make_refs.sh <pushfold_ref binary> [--portfolio <clone>] [--charts <dir>] [--threads N] [--no-fixtures]
+# Usage: make_refs.sh <pushfold_ref binary> [--portfolio <clone>] [--charts <dir> [--chart-pfrefs <dir>]]
+#                     [--threads N] [--no-fixtures]
 # Regenerates the exact push/fold references (docs/design/mc5.md §4):
 #   * tests/data/pushfold_ref/{hu,3max}_*.pfref: our exact solver (V1 heads-up configs; V5 three-handed configs in
 #     both terminal models), from the gs_equity tables ($GPUSOLVER_EQUITY_DIR or the per-user cache, verified by
 #     sha256; three-way tables must be there: `gs_equity_tables generate` makes them);
 #   * with --portfolio <clone>: tests/data/pushfold_ref/portfolio_*.pfref, the portfolio's CFR+ solvers run in a
 #     scratch clone pinned at e5e558b (portfolio_run.sh) and evaluated on the portfolio's own tables;
-#   * with --charts <dir>: the M1a charts (heads-up and 3-handed, 5-25 bb, no ante; CSV, text grids, summaries).
+#   * with --charts <dir>: the M1a charts (heads-up and 3-handed, 5-25 bb, no ante; CSV, text grids, summaries);
+#     --chart-pfrefs <dir> also keeps one .pfref per depth there (about 3 MB in all; not committed).
 # Then check_pfref.py on the fixtures.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 bin=${1:?usage: make_refs.sh <pushfold_ref> [--portfolio <clone>] [--charts <dir>] [--threads N]}
 shift
-portfolio="" charts="" threads=0 fixtures=1
+portfolio="" charts="" chart_pfrefs="" threads=0 fixtures=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --portfolio) portfolio=$2; shift 2 ;;
     --charts) charts=$2; shift 2 ;;
+    --chart-pfrefs) chart_pfrefs=$2; shift 2 ;;
     --threads) threads=$2; shift 2 ;;
     --no-fixtures) fixtures=0; shift ;;
     *) echo "make_refs: unknown option $1" >&2; exit 2 ;;
@@ -67,10 +70,12 @@ fi
 
 if [ -n "$charts" ]; then
   # M1a: equal stacks 5-25 bb in 1 bb steps, blinds 0.5/1, no ante (the user's game), rake-free.
-  "$bin" chart --seats 2 --depths 5:25:1 --iterations 10000 "${T[@]}" --out-dir "$charts"
+  P=()
+  [ -n "$chart_pfrefs" ] && P=(--pfref-dir "$chart_pfrefs") && mkdir -p "$chart_pfrefs"
+  "$bin" chart --seats 2 --depths 5:25:1 --iterations 10000 "${T[@]}" --out-dir "$charts" ${P[@]+"${P[@]}"}
   for m in true_game independent_classes; do
     "$bin" chart --seats 3 --depths 5:25:1 --model $m --iterations 10000 --check-every 500 --target 1e-7 "${T[@]}" \
-      --out-dir "$charts"
+      --out-dir "$charts" ${P[@]+"${P[@]}"}
   done
 fi
 
