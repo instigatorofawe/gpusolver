@@ -32,7 +32,10 @@ struct MC7 {
   bool ok = true;
   std::string why;
   int spot_row = -1;  // the Spots row clicked (headers included)
+  float last_y = -2;  // the Build button's probed top at the previous tick
+  bool build_by_command = false;
 
+  bool gone() const { return !P || !alive(); }  // never opened, or closed (an auto-quit)
   bool alive() const {
     for (auto* d : h.app->documents())
       if (d == P) return true;
@@ -44,7 +47,11 @@ struct MC7 {
   PreflopTabController* pf() { return P->preflop_tab(); }
   gs::app::Workspace& ws() { return *P->workspace(); }
   TreeProbeRect probe(int slot) { return tree_probe_rect(ts(), slot); }
+  // Probes report while the window renders; a window the system does not redraw on its own (covered, or
+  // between frames under load) gets one rendered snapshot first.
+  void render() { h.grab(win(), 990); }
   bool click_slot(int slot) {
+    render();
     const TreeProbeRect r = probe(slot);
     if (r.x < 0) return false;
     click(win(), r.cx(), r.cy());
@@ -101,7 +108,8 @@ void add_mc7_steps(const GateHooks& hooks) {
   });
   // The setup tab: the preflop controller in place of the HU tree tab, presets, fields, rules, the unit.
   add("mc7-setup", [u] {
-    if (!u->P || u->h.waited() < 3) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 3) return false;
     u->start();
     auto& ws = u->ws();
     u->need(u->pf() && !u->P->tree_tab(), "the preflop tab controller, no HU tree tab");
@@ -128,7 +136,8 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-preset", [u] {
-    if (!u->P || u->h.waited() < 2) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 2) return false;
     u->start();
     const auto& set = u->pf()->model().setup();
     u->need(u->h.saw("pf-preset:pf_2_10bb"), "the click reached the preset");
@@ -145,7 +154,8 @@ void add_mc7_steps(const GateHooks& hooks) {
   });
   // An invalid size blocks Build with its reason; fixing it unblocks. Max iterations for a short stub solve.
   add("mc7-invalid-size", [u] {
-    if (!u->P || u->h.waited() < 1) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 1) return false;
     u->start();
     const auto& set = u->pf()->model().setup();
     u->need(set.seats == 6 && u->ps().get_preset_selected() == 0, "Undo restored the 6-max preset");
@@ -163,35 +173,70 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-build-click", [u] {
-    if (!u->P || u->h.waited() < 2) return !u->P;
-    u->h.clear_events();
+    if (u->gone()) return true;
+    // The fixed field's message went away and the button row moved down: click once its probed rectangle
+    // has been the same for two ticks (a probe reports when the window lays out again).
+    u->render();
     const TreeProbeRect r = u->probe(pf_slot::kBuild);
+    const bool settled = r.x >= 0 && r.y == u->last_y && u->h.waited() >= 3;
+    u->last_y = r.y;
+    if (!settled && u->h.waited() < 30) return false;
+    u->h.clear_events();
     u->h.info("mc7-build-click", "Build at " + std::to_string(int(r.cx())) + "," + std::to_string(int(r.cy())) +
                                      ", can-build " + (u->P->window()->get_can_build() ? "yes" : "no"));
+    u->h.shot(u->win(), "mc7_before_build.png");
     u->click_slot(pf_slot::kBuild);
     return true;
   });
   add("mc7-build", [u] {
-    if (!u->P) return true;
-    if (u->ws().job().state() != gs::api::JobState::kReady) return false;
-    u->h.record("mc7-build", u->h.saw("command:tree.build") && u->ws().job().engine_id() == "nlhe_mccfr_stub",
-                "Build tree by pointer -> Ready on " + u->ws().job().engine_id());
+    if (u->gone()) return true;
+    const auto st = u->ws().job().state();
+    // One more click at the freshly probed rectangle when the first ran nothing (a probe that reported the
+    // layout before the fixed field's message went away; seen at load ~14 on the Mac).
+    if (st == gs::api::JobState::kEmpty && !u->h.saw("command:tree.build") && u->h.waited() == 5) {
+      u->h.info("mc7-build-reclick", "Build at " + std::to_string(int(u->probe(pf_slot::kBuild).cy())));
+      u->click_slot(pf_slot::kBuild);
+    }
+    if (st == gs::api::JobState::kEmpty && !u->h.saw("command:tree.build") && u->h.waited() >= 15) {
+      // The click did not reach the button: say what the window showed, then build through the command so the
+      // browser steps still run.
+      u->h.record("mc7-build", false,
+                  "the click on Build tree ran no command (can-build " +
+                      std::string(u->P->window()->get_can_build() ? "yes" : "no") + ", blocked '" +
+                      std::string(u->ts().get_blocked_text()) + "', status '" +
+                      std::string(u->P->window()->get_status_message()) + "')");
+      u->P->command("tree.build");
+      u->build_by_command = true;
+      return true;
+    }
+    if (st != gs::api::JobState::kReady) return false;
+    if (!u->build_by_command)
+      u->h.record("mc7-build", u->h.saw("command:tree.build") && u->ws().job().engine_id() == "nlhe_mccfr_stub",
+                  "Build tree by pointer -> Ready on " + u->ws().job().engine_id());
     return true;
   }, 200);
+  add("mc7-build-ready", [u] {
+    if (u->gone()) return true;
+    return u->ws().job().state() == gs::api::JobState::kReady;
+  }, 200);
   add("mc7-go-click", [u] {
-    if (!u->P || u->h.waited() < 2) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 2) return false;
     u->click_slot(pf_slot::kGo);
     return true;
   });
   add("mc7-go", [u] {
-    if (!u->P) return true;
+    if (u->gone()) return true;
     const auto st = u->ws().job().state();
     if (st != gs::api::JobState::kFinished) return false;
     u->start();
     const auto s = u->ws().job().stats();
     u->need(s.primary.find("mbb/hand") != std::string::npos, "the metric in mbb/hand");
     u->need(std::string(u->P->window()->get_readout_text()).find("mbb/hand") != std::string::npos, "the readout in mbb/hand");
-    u->need(std::string(u->ps().get_metric_text()).starts_with("Average positive regret"), "the big metric line");
+    u->need(std::string(u->ps().get_metric_text()).ends_with(" mbb/hand") &&
+                std::string(u->ps().get_metric_detail()).starts_with("average positive regret"),
+            "the big metric line ('" + std::string(u->ps().get_metric_text()) + "', '" +
+                std::string(u->ps().get_metric_detail()) + "')");
     u->h.record("mc7-go", u->ok, u->verdict("Go -> finished: " + s.primary_label + " " + s.primary + ", readout '" +
                                             std::string(u->P->window()->get_readout_text()) + "'"));
     u->h.shot(u->win(), "mc7_solved_setup.png");
@@ -200,7 +245,7 @@ void add_mc7_steps(const GateHooks& hooks) {
   }, 600);
   // The spot selector: six chips in action order, UTG to act and shown, no Pio ids.
   add("mc7-selector", [u] {
-    if (!u->P) return true;
+    if (u->gone()) return true;
     if (u->P->browser().loading() || !u->P->browser().snapshot() || u->h.waited() < 3) return false;
     u->start();
     const auto c = u->ps().get_chips();
@@ -219,7 +264,8 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 200);
   add("mc7-chip", [u] {
-    if (!u->P || u->h.waited() < 2) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 2) return false;
     u->start();
     const auto& v = u->P->browser().view();
     u->need(u->h.saw("pf-seat:BTN") && u->h.saw("command:view.data:range:5"), "the chip ran view.data:range:5");
@@ -233,13 +279,14 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   });
   add("mc7-spots-open", [u] {
-    if (!u->P || u->h.waited() < 2) return !u->P;
+    if (u->gone()) return true;
+    if (u->h.waited() < 2) return false;
     u->need(u->P->browser().view().mode == gs::app::ViewMode::kStrategy, "the actor's chip shows the strategy");
     u->click_slot(pf_slot::kSpots);
     return true;
   });
   add("mc7-spots", [u] {
-    if (!u->P) return true;
+    if (u->gone()) return true;
     if (!u->pf()->spots_ready() || u->h.waited() < 2) return false;
     u->start();
     const auto& sp = u->pf()->spots();
@@ -251,6 +298,9 @@ void add_mc7_steps(const GateHooks& hooks) {
       ++row;
     }
     u->spot_row = found;
+    // The rows report their rectangles when the list lays out: wait for the one to click.
+    u->render();
+    if (found >= 0 && found < 60 && u->probe(pf_slot::kSpot0 + found).x < 0 && u->h.waited() < 30) return false;
     u->need(u->ps().get_spots_open() && !sp.empty() && found >= 0, "the list with BTN vs CO open");
     u->need(found >= 0 && found < 60 && u->probe(pf_slot::kSpot0 + found).x >= 0, "its row on screen");
     u->h.record("mc7-spots", u->ok, u->verdict(std::to_string(sp.size()) + " spots; BTN vs CO open at row " +
@@ -260,7 +310,7 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 300);
   add("mc7-spot", [u] {
-    if (!u->P) return true;
+    if (u->gone()) return true;
     if (u->P->browser().loading() || !u->P->browser().snapshot() || u->h.waited() < 2) return false;
     u->start();
     const auto* s = u->P->browser().snapshot();
@@ -284,8 +334,12 @@ void add_mc7_steps(const GateHooks& hooks) {
     if (u->alive()) return false;
     u->h.record("mc7-close", true, "the preflop window closed");
     u->P = nullptr;
+    // The first document is the key window again, as the later steps expect (the closed window and its
+    // confirmation question had been key).
+    if (u->h.doc) u->h.doc->window()->show();
     return true;
   }, 120);
+  add("mc7-settle", [u] { return u->h.waited() >= 3; });
 }
 
 }  // namespace isolver

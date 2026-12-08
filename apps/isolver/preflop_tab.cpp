@@ -1,6 +1,7 @@
 #include "preflop_tab.hpp"
 
 #include <algorithm>
+#include <cctype>
 
 #include "app.hpp"
 #include "app/format.hpp"
@@ -285,10 +286,13 @@ void PreflopTabController::push_job() {
   const auto s = job.stats();
   const auto& pr = job.progress();
   auto& p = window_.global<PreflopState>();
-  p.set_metric_text(ss(s.primary.empty() ? "" : s.primary_label + " " + s.primary));
+  // The big line is the value in its unit ("115 mbb/hand"); what it measures goes in the caption beside it.
+  p.set_metric_text(ss(s.primary));
   std::string detail;
   if (!s.primary.empty()) {
-    detail = "it " + std::to_string(pr.iteration) + " · " + NumberFormat::seconds(pr.elapsed_s);
+    std::string what = s.primary_label;
+    if (!what.empty()) what[0] = char(std::tolower(static_cast<unsigned char>(what[0])));
+    detail = what + " · it " + std::to_string(pr.iteration) + " · " + NumberFormat::seconds(pr.elapsed_s);
     if (!s.samples.empty()) detail += " · " + s.samples;
   }
   p.set_metric_detail(ss(detail));
