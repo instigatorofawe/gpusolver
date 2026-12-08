@@ -28,6 +28,14 @@
 //   es    external-sampling MCCFR (MC4, Hogwild) on MultiFlopGame (the flop drawn by its weight, then
 //         HuPostflopGame's deal); --round, --epoch as in pcs_es_ab; checks export the average into one engine
 //         instance per flop, built for the check (outside the training time)
+//   --paged  (pcs with every outcome below the flop, local flop time: "flops sampled, full width below")
+//         keeps no engine instance between draws: each drawn flop's engine is built, loaded with that flop's
+//         saved training state (state_arena + set_iterations: the solve continues bit for bit), trained once,
+//         its state saved back (arena(): a resident device copies its shards back), and destroyed. So one flop
+//         is resident at a time (on the hybrid: its whole default device share), the other K - 1 flops' state
+//         sits in host memory (one arena copy each). The training time includes building, loading, saving and
+//         destroying; RESULT reports each part (paged_*_s). Checks build each flop trained since the last
+//         check, load it and take its best response (outside the training time).
 // Common: --backend cpu|hybrid (fw / pcs: CpuSolver or the build's HybridSolver per flop; --gpu-fraction,
 // --gpu-budget MIB per flop), --threads N, --seconds S (training time; best responses excluded), --max-iters,
 // --check-factor F (checks at iteration counts F apart; default 1.25), --label, --dcfr A,B,G,R, --dry (build,
@@ -44,6 +52,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -201,7 +210,7 @@ struct Args {
   int flops = 1, pot = 0, stack = 0, threads = 0, flop_cards = 1, turn_cards = 0, river_cards = 0;
   uint64_t seed = 1, round = 16384, epoch = 0, max_iters = UINT64_MAX;
   double seconds = 60, check_factor = 1.25, bb = 10, gpu_fraction = -1, gpu_budget_mib = 0;
-  bool dry = false;
+  bool dry = false, paged = false;
   DcfrParams dcfr;
 };
 
@@ -265,6 +274,8 @@ int main(int argc, char** argv) {
       a.gpu_budget_mib = std::atof(val().c_str());
     else if (k == "--dry")
       a.dry = true;
+    else if (k == "--paged")
+      a.paged = true;
     else if (k == "--dcfr") {
       double al, be, ga;
       int r;
@@ -282,6 +293,8 @@ int main(int argc, char** argv) {
   if (a.flop_time != "local" && a.flop_time != "global") usage("--flop-time local|global");
   if (a.method == "pcs" && a.flop_time == "global" && a.turn_cards == 0 && a.river_cards == 0)
     usage("--flop-time global needs a sampled level below the flop (--turn-cards or --river-cards)");
+  if (a.paged && (a.method != "pcs" || a.turn_cards != 0 || a.river_cards != 0 || a.flop_time != "local"))
+    usage("--paged: --method pcs with every outcome below the flop (no --turn-cards / --river-cards), local time");
   if (!(a.check_factor > 1)) usage("--check-factor must be > 1");
   if (a.epoch == 0) a.epoch = a.round;
   if (a.ranges.empty()) a.ranges = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/data/pfs_ref/S3.pfsref";
@@ -340,10 +353,29 @@ int main(int argc, char** argv) {
     std::vector<double> weight(static_cast<size_t>(K));
     size_t train_bytes = 0, gpu_bytes = 0;
     double gpu_share = 0;
+    // --paged: per flop its saved arena (empty until first trained), its iterations, its last exploitability
+    // (chips) and whether it trained since that was taken.
+    std::vector<std::unique_ptr<std::byte[]>> saved(a.paged ? size_t(K) : 0);
+    std::vector<uint32_t> flop_t(size_t(K), 0);
+    std::vector<double> flop_expl(size_t(K), 0);
+    std::vector<uint8_t> dirty(size_t(K), 0);
+    std::vector<size_t> arena_size(size_t(K), 0);
     for (int f = 0; f < K; ++f) {
       std::unique_ptr<Solver> s = make(f);
       weight[size_t(f)] = double(all[size_t(f)].multiplicity) * s->num_combinations();
-      if (a.method == "es") {
+      if (a.paged) {
+        // One flop resident at a time: the state of every flop is its arena copy (memory_bytes() less the
+        // engine's tables and workspaces, which the next build recreates).
+        arena_size[size_t(f)] = s->arena_bytes();
+        train_bytes += arena_size[size_t(f)];
+        flop_expl[size_t(f)] = s->exploitability();
+#if GPUSOLVER_HAS_GPU_DEVICE
+        if (auto* h = dynamic_cast<HybridSolver*>(s.get())) {
+          gpu_bytes = std::max(gpu_bytes, h->gpu_buffer_bytes());
+          gpu_share += h->gpu_fraction() / K;
+        }
+#endif
+      } else if (a.method == "es") {
         games.push_back(std::make_unique<mccfr::HuPostflopGame>(*s));
       } else {
         train_bytes += s->memory_bytes();
@@ -369,8 +401,10 @@ int main(int argc, char** argv) {
 
     std::printf("csv,label,method,spot,threads,seed,iter,flop_iters,train_s,expl_pct,expl_mbb\n");
     double train = 0, br_time = 0, last_pct = 0;
+    double pg_build = 0, pg_load = 0, pg_iter = 0, pg_save = 0, pg_free = 0;  // --paged: the parts of training
     uint64_t iters = 0, flop_iters = 0;
     int threads_eff = solvers.empty() ? 0 : solvers[0]->num_threads();
+    if (a.paged) threads_eff = a.threads > 0 ? a.threads : default_thread_count();
     const std::string spot = "K" + std::to_string(K);
     auto check = [&](double expl_chips) {
       last_pct = 100.0 * expl_chips / pot;
@@ -389,9 +423,46 @@ int main(int argc, char** argv) {
                   train_bytes, double(train_bytes) / double(1u << 30),
                   double(train_bytes) / K / double(1 << 20), gpu_bytes, gpu_share, build_s);
       if (a.dry) return 0;
+      // --paged: a freshly built engine for flop f takes the flop's saved state (if it was trained).
+      auto restore = [&](int f, Solver* s) {
+        if (!saved[size_t(f)]) return;
+        Arena* ar = nullptr;
+        if (auto* c = dynamic_cast<CpuSolver*>(s)) ar = &c->state_arena();
+#if GPUSOLVER_HAS_GPU_DEVICE
+        if (auto* h = dynamic_cast<HybridSolver*>(s)) ar = &h->state_arena();  // sent before the next traversal
+#endif
+        if (!ar || ar->size() != arena_size[size_t(f)]) throw std::logic_error("--paged: arena size changed");
+        std::memcpy(ar->data(), saved[size_t(f)].get(), arena_size[size_t(f)]);
+        if (auto* c = dynamic_cast<CpuSolver*>(s)) c->set_iterations(flop_t[size_t(f)]);
+#if GPUSOLVER_HAS_GPU_DEVICE
+        if (auto* h = dynamic_cast<HybridSolver*>(s)) h->set_iterations(flop_t[size_t(f)]);
+#endif
+      };
+      auto save = [&](int f, Solver* s) {
+        const Arena* ar = nullptr;
+        if (auto* c = dynamic_cast<CpuSolver*>(s)) ar = &c->arena();
+#if GPUSOLVER_HAS_GPU_DEVICE
+        if (auto* h = dynamic_cast<HybridSolver*>(s)) ar = &h->arena();  // a resident device syncs back
+#endif
+        if (!ar || ar->size() != arena_size[size_t(f)]) throw std::logic_error("--paged: arena size changed");
+        if (!saved[size_t(f)]) saved[size_t(f)].reset(new std::byte[arena_size[size_t(f)]]);
+        std::memcpy(saved[size_t(f)].get(), ar->data(), arena_size[size_t(f)]);
+      };
       auto expl = [&] {
         double e = 0;
-        for (int f = 0; f < K; ++f) e += weight[size_t(f)] * solvers[size_t(f)]->exploitability();
+        for (int f = 0; f < K; ++f) {
+          if (a.paged) {
+            if (dirty[size_t(f)]) {
+              std::unique_ptr<Solver> s = make(f);
+              restore(f, s.get());
+              flop_expl[size_t(f)] = s->exploitability();
+            }
+            dirty[size_t(f)] = 0;
+            e += weight[size_t(f)] * flop_expl[size_t(f)];
+          } else {
+            e += weight[size_t(f)] * solvers[size_t(f)]->exploitability();
+          }
+        }
         return e;
       };
       // PCS draws: the flops of game iteration t, in proportion to their weights, without replacement (a
@@ -435,6 +506,29 @@ int main(int argc, char** argv) {
             flop_iters += uint64_t(K);
           } else {
             draw(iters + k);
+            if (a.paged) {
+              for (const int f : drawn) {
+                double t = now();
+                std::unique_ptr<Solver> s = make(f);
+                pg_build += now() - t;
+                t = now();
+                restore(f, s.get());
+                pg_load += now() - t;
+                t = now();
+                s->iterate(1);
+                pg_iter += now() - t;
+                t = now();
+                save(f, s.get());
+                pg_save += now() - t;
+                t = now();
+                s.reset();
+                pg_free += now() - t;
+                ++flop_t[size_t(f)];
+                dirty[size_t(f)] = 1;
+              }
+              flop_iters += drawn.size();
+              continue;
+            }
             for (const int f : drawn) {
               Solver* s = solvers[size_t(f)].get();
               if (global) {
@@ -522,12 +616,13 @@ int main(int argc, char** argv) {
         "RESULT spot=%s method=%s backend=%s label=%s flops=%d threads=%d seed=%llu flop_cards=%d "
         "turn_cards=%d "
         "river_cards=%d flop_time=%s iters=%llu flop_iters=%llu train_s=%.3f br_s=%.3f build_s=%.3f "
-        "final_pct=%.6g final_mbb=%.6g train_bytes=%zu gpu_bytes=%zu gpu_share=%.4f peak_rss_bytes=%llu\n",
+        "final_pct=%.6g final_mbb=%.6g train_bytes=%zu gpu_bytes=%zu gpu_share=%.4f peak_rss_bytes=%llu paged=%d "
+        "paged_build_s=%.3f paged_load_s=%.3f paged_iterate_s=%.3f paged_save_s=%.3f paged_free_s=%.3f\n",
         spot.c_str(), a.method.c_str(), a.backend.c_str(), a.label.c_str(), K, threads_eff,
         (unsigned long long)a.seed, a.flop_cards, a.turn_cards, a.river_cards, a.flop_time.c_str(),
         (unsigned long long)iters, (unsigned long long)flop_iters, train, br_time, build_s, last_pct,
         10.0 * last_pct * pot / a.bb, train_bytes, gpu_bytes, gpu_share,
-        (unsigned long long)platform::peak_rss_bytes());
+        (unsigned long long)platform::peak_rss_bytes(), int(a.paged), pg_build, pg_load, pg_iter, pg_save, pg_free);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pcs_multiflop: %s\n", e.what());
     return 1;
