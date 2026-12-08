@@ -213,7 +213,8 @@ bool data_button_on(const ViewState& view, std::string_view id, int actor, size_
   return to && to->mode == view.mode && to->grid.resolve(actor) == view.grid.resolve(actor);
 }
 
-std::vector<ViewOption> view_options(const Settings& st) {
+std::vector<ViewOption> view_options(const Settings& st, std::optional<CellFill> cell_fill,
+                                     std::optional<bool> normalize_weights) {
   std::vector<ViewOption> opts(1);
   opts[0].id = "browser.option:refresh_on_click";
   opts[0].title = "Update the tiles on click only";
@@ -226,8 +227,9 @@ std::vector<ViewOption> view_options(const Settings& st) {
         {"Square size by weight", "Draw each hand's square in proportion to its weight"},
         {"Normalize squares", "Scale the squares to the largest weight"},
         {"Bar width by weight", "Draw each hand's bar in proportion to its weight"}};
-    const bool checked[3] = {st.appearance.cell_fill == CellFill::kSquareSize, st.appearance.normalize_weights,
-                             st.appearance.cell_fill == CellFill::kBarWidth};
+    const CellFill fill = cell_fill.value_or(st.appearance.cell_fill);
+    const bool norm = normalize_weights.value_or(st.appearance.normalize_weights);
+    const bool checked[3] = {fill == CellFill::kSquareSize, norm, fill == CellFill::kBarWidth};
     for (size_t i = 0; i < std::size(kWeights); ++i) {
       ViewOption o;
       o.id = "browser.option:weight:" + std::to_string(i);

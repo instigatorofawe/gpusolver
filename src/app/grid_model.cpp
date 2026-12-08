@@ -51,7 +51,7 @@ void apply_cell_fill(GridCell& c, CellFill fill_mode, double weight, bool allow_
       c.fill_y = 1.0f - c.fill_h;
       break;
     case CellFill::kOpacity:
-      c.fill_alpha = float(w);
+      c.fill_alpha = 0.15f + 0.85f * float(w);
       break;
     case CellFill::kSquareSize: {
       const float s = float(std::sqrt(w));
@@ -123,8 +123,15 @@ HeatScale value_heat_scale(ViewMode mode, const std::vector<double>& values, dou
   using K = HeatScale::Kind;
   using P = HeatScale::Palette;
   if (mode == ViewMode::kRange) return {K::kSequential, 0, 1, 0, palette == P::kRedGreen ? P::kYellowRange : P::kStandard};
-  if (mode == ViewMode::kCompareEv)
-    return HeatScale::fitting(values, K::kDiverging, 0.0, palette == P::kRedGreen ? P::kRedGreen : P::kStandard);
+  if (mode == ViewMode::kCompareEv) {
+    HeatScale sc =
+        HeatScale::fitting(values, K::kDiverging, 0.0, palette == P::kRedGreen ? P::kRedGreen : P::kStandard);
+    const double floor_r = pot > 0 ? 0.01 * pot : 1.0;
+    const double r = std::max(sc.upper, floor_r);
+    sc.lower = -r;
+    sc.upper = r;
+    return sc;
+  }
   if (palette == P::kRedGreen) {
     switch (mode) {
       case ViewMode::kEv:

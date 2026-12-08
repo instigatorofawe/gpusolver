@@ -36,6 +36,11 @@ class NodeCache {
   // no stats bump; used by prefetch to skip already-warm entries).
   bool contains(uint64_t gen, const std::string& path, uint32_t required_fields) const;
 
+  // Returns the cached field bitmask for `path` under the current generation, or 0 if not cached.
+  // Used on a cache miss so re-queries monotonically accumulate fields instead of oscillating between
+  // incomparable field sets (e.g. kEquity vs kActionValues).
+  uint32_t cached_fields(const std::string& path) const;
+
   // Store `entry` under `gen`. Ignored if `gen` is older than the current generation.
   void put(uint64_t gen, const std::string& path, CachedNode entry);
 

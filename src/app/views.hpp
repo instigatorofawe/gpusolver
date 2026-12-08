@@ -151,7 +151,8 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line);
 // "Update the tiles on click only" (refresh_on_click: Settings::data.refresh_on_hover inverted, wired), then
 // Square size by weight, Normalize squares and Bar width by weight ("browser.option:weight:<n>", hidden
 // until Feature::kWeightModes flips on in U15).
-std::vector<ViewOption> view_options(const Settings& settings);
+std::vector<ViewOption> view_options(const Settings& settings, std::optional<CellFill> cell_fill = std::nullopt,
+                                     std::optional<bool> normalize_weights = std::nullopt);
 
 // L2 options: the suit filter's rows, one per hole card of a hand ("1st card", "2nd card"; PLO passes 4).
 // The game's hand size comes from the caller (hold'em: kHoldemHandCards).

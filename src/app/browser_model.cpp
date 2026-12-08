@@ -201,7 +201,10 @@ void BrowserModel::schedule_prefetch(const gs::api::NavResult& nav, uint64_t epo
     if (const auto r = vertical_path(cur, rb, mv, false)) targets.push_back(r->path);
   }
   if (targets.empty()) return;
-  const uint32_t fields = query_fields();
+  uint32_t fields = query_fields();
+  // Flop kEquity takes ~100 ms/node on hu_postflop and cannot be preempted mid-computation, so strip it from
+  // background flop prefetch to avoid stalling interactive clicks on the single QueryWorker.
+  if (nav.node.header.street == gs::api::Street::kFlop) fields &= ~gs::api::kEquity;
   const uint64_t gen = cache_->generation();
   worker_->submit([src = source_, sh = shared_, cache = cache_, targets = std::move(targets), fields, gen, epoch] {
     for (const std::string& p : targets) {
@@ -277,7 +280,9 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
   ++sent_;
   gs::api::NodeQuery q;
   q.path = path;
-  q.fields = fields;
+  // Monotonically accumulate already-cached fields on a cache miss so incomparable field sets
+  // (e.g. kEquity vs kActionValues) converge to their union rather than thrashing the cache.
+  q.fields = fields | (!with_values && !bypass_cache ? cache_->cached_fields(path) : 0u);
   latest_pending_ = true;
   latest_fields_ = q.fields;
   latest_react_ = need_react;
@@ -322,10 +327,14 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
               cq.allow_stale_values = true;
               cq.with_line = false;
               auto cn = std::make_shared<gs::api::NodeView>(src->node(cq));
+              if (cn->status.code == Code::kCancelled || q.epoch < sh->watermark.load()) {
+                cancelled = true;
+                break;
+              }
               children.push_back(cn->status.ok() ? std::move(cn) : nullptr);
             }
           }
-          if (cancelled) {
+          if (cancelled || q.epoch < sh->watermark.load()) {
             status = {Code::kCancelled, "superseded", ""};
           } else {
             snap->has_react = true;
@@ -338,12 +347,14 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
         }
         if (status.ok()) {
           snap->grid = build_grid(nav->node, opts);
-          CachedNode entry;
-          entry.nav = nav;
-          entry.fields = q.fields;
-          entry.has_react = snap->has_react;
-          entry.react_children = snap->react_children;
-          cache->put(cache_gen, q.path, std::move(entry));
+          if (q.epoch >= sh->watermark.load()) {
+            CachedNode entry;
+            entry.nav = nav;
+            entry.fields = q.fields;
+            entry.has_react = snap->has_react;
+            entry.react_children = snap->react_children;
+            cache->put(cache_gen, q.path, std::move(entry));
+          }
         }
       }
       snap->nav = std::move(nav);

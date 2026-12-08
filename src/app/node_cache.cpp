@@ -32,6 +32,13 @@ bool NodeCache::contains(uint64_t gen, const std::string& path, uint32_t require
   return e.nav && (required_fields & ~e.fields) == 0;
 }
 
+uint32_t NodeCache::cached_fields(const std::string& path) const {
+  std::lock_guard lk(mu_);
+  const auto it = index_.find(path);
+  if (it == index_.end() || !it->second->entry.nav) return 0;
+  return it->second->entry.fields;
+}
+
 void NodeCache::put(uint64_t gen, const std::string& path, CachedNode entry) {
   if (!entry.nav) return;
   std::lock_guard lk(mu_);
@@ -44,8 +51,11 @@ void NodeCache::put(uint64_t gen, const std::string& path, CachedNode entry) {
       entry.has_react = true;
       entry.react_children = std::move(cur.react_children);
     }
-    // Keep the richer field set if the new entry is strictly poorer.
-    if ((cur.fields & ~entry.fields) == 0 || entry.fields >= cur.fields) {
+    // Keep the existing entry only when the new entry is a strict subset of its fields;
+    // otherwise replace `cur` so newly fetched fields (e.g. kActionValues vs kEquity) are never dropped.
+    const bool new_has_extra = (entry.fields & ~cur.fields) != 0;
+    const bool new_is_superset = (cur.fields & ~entry.fields) == 0;
+    if (new_is_superset || new_has_extra) {
       cur = std::move(entry);
     } else if (entry.has_react && !cur.has_react) {
       cur.has_react = true;

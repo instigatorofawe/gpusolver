@@ -139,15 +139,31 @@ std::vector<std::string> cell_descriptions(const GridModel& g) {
   std::vector<std::string> out;
   if (g.cells.empty()) return out;
   out.resize(g.cells.size());
-  std::vector<std::string> parts(g.cells.size());
+  // Aggregate area per (cell, action) so Strategy+React vertical sub-bands report each hero action once.
+  std::vector<std::vector<std::pair<int32_t, double>>> shares(g.cells.size());
   for (const GridBand& b : g.bands) {
     if (b.cell < 0 || size_t(b.cell) >= g.cells.size()) continue;
-    std::string name = "action " + std::to_string(b.action + 1);
-    for (const ActionChip& c : g.actions)
-      if (c.action == b.action) name = c.label;
-    std::string& p = parts[size_t(b.cell)];
-    if (!p.empty()) p += ", ";
-    p += name + " " + NumberFormat::percent(double(b.x1 - b.x0));
+    const double area = double(b.x1 - b.x0) * double(b.y1 - b.y0);
+    auto& list = shares[size_t(b.cell)];
+    bool found = false;
+    for (auto& [act, total] : list) {
+      if (act == b.action) {
+        total += area;
+        found = true;
+        break;
+      }
+    }
+    if (!found) list.emplace_back(b.action, area);
+  }
+  std::vector<std::string> parts(g.cells.size());
+  for (size_t k = 0; k < g.cells.size(); ++k) {
+    for (const auto& [action, area] : shares[k]) {
+      std::string name = "action " + std::to_string(action + 1);
+      for (const ActionChip& c : g.actions)
+        if (c.action == action) name = c.label;
+      if (!parts[k].empty()) parts[k] += ", ";
+      parts[k] += name + " " + NumberFormat::percent(area);
+    }
   }
   for (size_t k = 0; k < g.cells.size(); ++k) {
     const GridCell& c = g.cells[k];

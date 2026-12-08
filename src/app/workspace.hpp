@@ -131,7 +131,7 @@ class Workspace {
     bool operator==(const Panels&) const = default;
   };
   const Panels& panels() const { return panels_; }
-  void set_panels(const Panels& p) { panels_ = p; }
+  void set_panels(const Panels& p);
   static std::string encode_panels(const Panels& p);  // "node,combo,dock,log" (the ones shown)
   static Panels decode_panels(std::string_view s);    // "" = the defaults
   int zoom() const { return zoom_; }  // -3 .. +3 steps (gui.md §2.13 "Zoom"); 0 = 100 %

@@ -42,7 +42,11 @@ ReactData compute_strategy_react(const gs::api::NodeView& node,
 
     br.has_react = true;
     br.opponent = opp;
-    br.combo_mass = matchups(opp_reach, board);
+    std::vector<float> present_opp(size_t(kNumCombos), 0.0f);
+    for (int d = 0; d < kNumCombos; ++d) {
+      if (present_at(child, opp, d) && !(combo_mask(d) & board)) present_opp[size_t(d)] = opp_reach[d];
+    }
+    br.combo_mass = matchups(present_opp.data(), board);
     br.reactions.reserve(r_order.size());
     br.combo_prob.resize(r_order.size(), std::vector<float>(size_t(kNumCombos), 0.0f));
 
@@ -61,7 +65,7 @@ ReactData compute_strategy_react(const gs::api::NodeView& node,
 
       const float* r_strat = child.strategy.data() + size_t(ra) * size_t(kNumCombos);
       for (int d = 0; d < kNumCombos; ++d) {
-        weighted_opp[size_t(d)] = present_at(child, opp, d) ? opp_reach[d] * r_strat[d] : 0.0f;
+        weighted_opp[size_t(d)] = present_opp[size_t(d)] * r_strat[d];
       }
       const std::vector<double> r_mass = matchups(weighted_opp.data(), board);
       for (int c = 0; c < kNumCombos; ++c) {

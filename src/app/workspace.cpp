@@ -194,6 +194,11 @@ void Workspace::set_tab(Tab t) {
   }
 }
 
+void Workspace::set_panels(const Panels& p) {
+  panels_ = p;
+  sync_value_refresh();
+}
+
 void Workspace::sync_value_refresh() {
   const ViewMode m = browser_->view().mode;
   const bool value_visible = m == ViewMode::kEv || m == ViewMode::kStrategyEv || m == ViewMode::kEqr ||
@@ -1026,10 +1031,18 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
   const auto& prog = job_->progress();
   if (!browse_mode_ && live && browser_needed && browser_->source() && !browser_->loading() &&
       (prog.iteration != shown_iteration_ || prog.values_iteration != shown_values_iteration_)) {
-    shown_iteration_ = prog.iteration;
-    shown_values_iteration_ = prog.values_iteration;
-    browser_->invalidate_cache();
-    browser_->refresh();
+    // If a manual Refresh (nav.refresh) already fetched fresh values at the current iteration while stopped,
+    // sync shown_values_iteration_ instead of invalidating the freshly populated cache and re-querying.
+    const auto* snap = browser_->snapshot();
+    if (prog.iteration == shown_iteration_ && snap && !snap->node().values_stale &&
+        snap->node().iteration == prog.iteration && snap->node().values_iteration >= prog.values_iteration) {
+      shown_values_iteration_ = prog.values_iteration;
+    } else {
+      shown_iteration_ = prog.iteration;
+      shown_values_iteration_ = prog.values_iteration;
+      browser_->invalidate_cache();
+      browser_->refresh();
+    }
   }
 
   // Stop and Save: save once stopped.
