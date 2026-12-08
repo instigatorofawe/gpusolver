@@ -106,22 +106,33 @@ std::optional<fs::path> first_existing_from_store_json(const std::string& list_j
   return std::nullopt;
 }
 
-std::optional<fs::path> resolve_with_params(const std::string& solution_id, const std::string& file_hint,
-                                            const fs::path& root, gs::api::Store* store, bool allow_rescan) {
-  if (solution_id.empty()) return std::nullopt;
+// A link's file hint names a file in the library: relative, without "..". Anything else (absolute paths,
+// network paths, traversal) is ignored, so a link from a web page cannot make the app read files outside it.
+bool safe_link_hint(const fs::path& h) {
+  if (h.empty() || h.is_absolute() || h.has_root_name() || h.has_root_directory()) return false;
+  for (const auto& part : h)
+    if (part == "..") return false;
+  return true;
+}
 
-  // 1. Verify file hint (exact path, or relative to library root / Solutions folder).
+std::optional<fs::path> resolve_with_params(const std::string& solution_id, const std::string& file_hint,
+                                            const fs::path& root, gs::api::Store* store, bool allow_rescan,
+                                            bool trusted_hint) {
+  if (solution_id.empty()) return std::nullopt;
+  // Not on the UI thread: probing a hint and the Store both wait on disk (and the Store's lock while a library
+  // scan runs). The caller resolves on a worker instead (RouteResult::needs_rescan).
+  if (!allow_rescan) return std::nullopt;
+
+  // 1. Verify file hint: a favorite's own path (trusted), or a link's path relative to the library root /
+  // Solutions folder.
   if (!file_hint.empty()) {
     const fs::path h(file_hint);
     std::vector<fs::path> candidates;
-    if (h.is_absolute()) {
+    if (trusted_hint && h.is_absolute()) {
       candidates.push_back(h);
-    } else {
-      if (!root.empty()) {
-        candidates.push_back(library_folder(root, LibraryFolder::kSolutions) / h);
-        candidates.push_back(root / h);
-      }
-      candidates.push_back(h);
+    } else if (!root.empty() && (trusted_hint || safe_link_hint(h))) {
+      candidates.push_back(library_folder(root, LibraryFolder::kSolutions) / h);
+      candidates.push_back(root / h);
     }
     for (const auto& c : candidates)
       if (probe_matches_id(c, solution_id)) return c;
@@ -394,15 +405,15 @@ std::string format_solve_link(const std::string& spot_json) {
 
 std::optional<fs::path> DeepLinkRouter::resolve_solution_file(const std::string& solution_id,
                                                               const std::string& file_hint,
-                                                              bool allow_rescan) const {
-  return resolve_with_params(solution_id, file_hint, model_.library_root(), store_, allow_rescan);
+                                                              bool allow_rescan, bool trusted_hint) const {
+  return resolve_with_params(solution_id, file_hint, model_.library_root(), store_, allow_rescan, trusted_hint);
 }
 
 std::optional<fs::path> DeepLinkRouter::resolve_solution_file_off_thread(const std::string& solution_id,
                                                                          const std::string& file_hint,
                                                                          const fs::path& library_root,
-                                                                         StoreRef store) {
-  return resolve_with_params(solution_id, file_hint, library_root, store.get(), true);
+                                                                         StoreRef store, bool trusted_hint) {
+  return resolve_with_params(solution_id, file_hint, library_root, store.get(), true, trusted_hint);
 }
 
 RouteResult DeepLinkRouter::route_url(std::string_view url, bool allow_rescan) {
@@ -453,7 +464,7 @@ RouteResult DeepLinkRouter::route_link(const DeepLink& link, bool allow_rescan) 
   }
 
   // 2. Resolve file by SolutionID (hint -> Store [-> rescan if allowed]).
-  const auto file = resolve_solution_file(link.solution_id, link.file_hint, allow_rescan);
+  const auto file = resolve_solution_file(link.solution_id, link.file_hint, allow_rescan, link.trusted_hint);
   if (!file) {
     if (!allow_rescan) {
       r.needs_rescan = true;
@@ -474,56 +485,10 @@ RouteResult DeepLinkRouter::route_favorite(const Favorite& fav, bool allow_resca
   d.kind = DeepLink::Kind::kOpen;
   d.solution_id = fav.solution_id;
   d.file_hint = fav.file;
+  d.trusted_hint = true;  // the app's own record, not a link
   d.path = fav.path.empty() ? "-" : fav.path;
   if (!fav.view.empty()) d.view = decode_link_view(fav.view);
   return route_link(d, allow_rescan);
-}
-
-std::optional<fs::path> resolve_with_params(const std::string& solution_id, const std::string& file_hint,
-                                            const fs::path& root, gs::api::Store* store, bool allow_rescan) {
-  if (solution_id.empty()) return std::nullopt;
-
-  // 1. Verify file hint (exact path, or relative to library root / Solutions folder).
-  if (!file_hint.empty()) {
-    const fs::path h(file_hint);
-    std::vector<fs::path> candidates;
-    if (h.is_absolute()) {
-      candidates.push_back(h);
-    } else {
-      if (!root.empty()) {
-        candidates.push_back(library_folder(root, LibraryFolder::kSolutions) / h);
-        candidates.push_back(root / h);
-      }
-      candidates.push_back(h);
-    }
-    for (const auto& c : candidates)
-      if (probe_matches_id(c, solution_id)) return c;
-  }
-
-  // 2. Query the Store index by SolutionID (D36).
-  auto lookup_store = [&](gs::api::Store* st) -> std::optional<fs::path> {
-    if (!st) return std::nullopt;
-    if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
-      if (probe_matches_id(*p, solution_id)) return p;
-    if (!allow_rescan) return std::nullopt;
-    // The Library folder may have been moved since the last scan: rescan once and retry.
-    st->rescan();
-    if (auto p = first_existing_from_store_json(st->get_json(solution_id)))
-      if (probe_matches_id(*p, solution_id)) return p;
-    return std::nullopt;
-  };
-  if (store) {
-    if (auto p = lookup_store(store)) return p;
-  } else if (allow_rescan && !root.empty()) {
-    // Fallback when no long-lived Store was attached: open the library's Store on demand.
-    Status st;
-    if (gs::api::Store* tmp = gs::api::store_open(root.string(), st)) {
-      auto p = lookup_store(tmp);
-      gs_api_store_release(tmp);
-      if (p) return p;
-    }
-  }
-  return std::nullopt;
 }
 
 }  // namespace gs::app

@@ -290,6 +290,19 @@ TEST(app_u5_deep_links_and_favorites_survive_moved_library) {
   const auto off_resolved = DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, orig_file.string(),
                                                                              lib3, nullptr);
   CHECK(off_resolved.has_value() && off_resolved->filename() == "fav_test.isol");
+  // Review fix: a link's file hint must be relative to the library (no absolute paths, no ".."); a favorite's
+  // own path may be anywhere.
+  const fs::path outside = tmp / "outside" / "elsewhere.isol";
+  fs::create_directories(outside.parent_path());
+  fs::copy_file(*off_resolved, outside);
+  CHECK(!DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, outside.string(), {}, nullptr));
+  const auto via_dotdot =
+      DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, "../outside/elsewhere.isol", lib3, nullptr);
+  CHECK(via_dotdot.has_value() && via_dotdot->filename() == "fav_test.isol");  // the Store's file, not the hint
+  CHECK(DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, outside.string(), {}, nullptr,
+                                                         /*trusted_hint=*/true) == outside);
+  CHECK(DeepLinkRouter::resolve_solution_file_off_thread(fav.solution_id, "Solutions/fav_test.isol", lib3, nullptr)
+            .has_value());
 
   // Routing isolver://solve opens a new Spot window on Tab::kTree.
   const RouteResult rs = router.route_url(solve_url);

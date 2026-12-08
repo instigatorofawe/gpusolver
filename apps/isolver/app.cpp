@@ -477,7 +477,7 @@ Document* App::route_link_nonblocking(const std::string& label, const gs::app::D
   std::thread([this, alive, label, link, root, store = std::move(store)]() mutable {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     auto resolved = gs::app::DeepLinkRouter::resolve_solution_file_off_thread(link.solution_id, link.file_hint, root,
-                                                                              std::move(store));
+                                                                              std::move(store), link.trusted_hint);
     slint::invoke_from_event_loop([this, alive, label, link, resolved = std::move(resolved)]() mutable {
       if (alive.expired() || quitting_) return;
       if (!resolved) {
@@ -511,6 +511,7 @@ Document* App::open_favorite(size_t index) {
   d.kind = gs::app::DeepLink::Kind::kOpen;
   d.solution_id = fav.solution_id;
   d.file_hint = fav.file;
+  d.trusted_hint = true;  // the app's own record
   d.path = fav.path.empty() ? "-" : fav.path;
   if (!fav.view.empty()) d.view = gs::app::decode_link_view(fav.view);
   return route_link_nonblocking("Favorite", d);

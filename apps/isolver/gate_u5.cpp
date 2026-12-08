@@ -119,6 +119,7 @@ void add_u5_steps(const GateHooks& h) {
     Document* park2 = nullptr;
     Document* solve2 = nullptr;
     Document* link_doc = nullptr;
+    std::string link_target_id;
     Document* solve_link_doc = nullptr;
     size_t docs_before = 0;
     uint32_t saved_it = 0;
@@ -451,8 +452,9 @@ void add_u5_steps(const GateHooks& h) {
     if (!lib || !lib->model().idle() || lib->model().scanning() || st->h.waited() < 2) return false;
     // Open an isolver://open link for the CLOSED real Library solution with a stale file hint ->
     // DeepLinkRouter must resolve it by SolutionID through Store after the library folder moved!
-    const std::string target_id = !st->real_lib_sol_id.empty() ? st->real_lib_sol_id : st->full_sol_id;
-    const std::string link = gs::app::format_open_link(target_id, "renamed_elsewhere.isol", "-");
+    st->link_target_id = !st->real_lib_sol_id.empty() ? st->real_lib_sol_id : st->full_sol_id;
+    const std::string link = gs::app::format_open_link(st->link_target_id, "renamed_elsewhere.isol", "-");
+    // A link not open in a window resolves on a worker (never on the UI thread): the window follows.
     st->link_doc = app->open_url(link);
     // Also test isolver://solve pasted into the node field -> opens a new Spot window!
     const std::string solve_url = gs::app::format_solve_link(A->workspace()->document().doc().spot_json);
@@ -460,6 +462,16 @@ void add_u5_steps(const GateHooks& h) {
     A->window()->invoke_node_entered(slint::SharedString(solve_url));
     const auto after_docs = app->documents();
     if (after_docs.size() > before) st->solve_link_doc = after_docs.back();
+    return true;
+  });
+
+  add("u5-links-resolved", [app, A, st] {
+    if (!st->link_doc) {
+      for (Document* d : app->documents())
+        if (d != A && d != st->solve_link_doc && d->workspace() && d->workspace()->solution_id() == st->link_target_id)
+          st->link_doc = d;
+      if (!st->link_doc && st->h.waited() < 70) return false;  // ~10 s
+    }
     const bool moved_ok = st->ok && st->link_doc != nullptr && st->link_doc != A &&
                           st->solve_link_doc != nullptr &&
                           app->model().favorites().items()[0].title == "Gate Favorite Root";
