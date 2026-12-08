@@ -151,8 +151,27 @@ void add_u9_steps(const GateHooks& h) {
     if (e && e->visible()) {
       if (waited() < 5) return false;
     }
-    // Open via TreeTab's Preview Tree button command path.
-    st->doc->window()->invoke_command("tree.editor");
+    // Scroll Tab 1's parameters column so the Preview Tree button (tree_slot::kPreview) is in view, then click it.
+    const auto& ts = st->doc->window()->global<TreeState>();
+    const auto ed = tree_probe_rect(ts, tree_slot::kEditor);
+    const auto prev = tree_probe_rect(ts, tree_slot::kPreview);
+    if (ed.h > 0 && prev.y > 0 && prev.y + prev.h + 16 > ed.y + ed.h) {
+      const float dy = (ed.y + ed.h) - (prev.y + prev.h + 24);
+      const slint::LogicalPosition p(slint::Point<float>{ed.cx(), ed.y + ed.h * 0.5f});
+      st->doc->window()->window().dispatch_pointer_move_event(p);
+      st->doc->window()->window().dispatch_pointer_scroll_event(p, 0, dy);
+      st->doc->window()->window().dispatch_pointer_exit_event();
+    }
+    return true;
+  }, 15);
+
+  add("u9-click-preview-button", [=] {
+    if (!alive()) return true;
+    if (waited() < 2) return false;
+    const auto& ts = st->doc->window()->global<TreeState>();
+    const auto prev = tree_probe_rect(ts, tree_slot::kPreview);
+    const bool prev_ok = prev.w > 0 && prev.h > 0;
+    if (prev_ok) click(st->doc->window()->window(), prev.cx(), prev.cy());
     return true;
   }, 15);
 
@@ -162,7 +181,7 @@ void add_u9_steps(const GateHooks& h) {
     auto* e = editor();
     auto* w = ewin();
     if (!e || !w || !e->visible() || e->model().busy() || !e->model().stats().valid || waited() < 2) return false;
-    // Click the first bet chip in column 0 of LineView.
+    // Click the first bet chip in column 0 of LineView (asserting real pointer hit without silent fallback).
     const float cx = w->get_line_origin_x() + w->get_line_box_width() * 0.5f;
     const auto b0 = w->get_line_boxes()->row_data(0);
     const int k = std::max(1, int(b0->entries->row_count()));
@@ -177,22 +196,16 @@ void add_u9_steps(const GateHooks& h) {
     auto* e = editor();
     auto* w = ewin();
     if (!e || !w) return true;
-    // Fallback if pointer click missed due to row compression: select via action callback.
-    if (e->model().current_path() == "-") {
-      const auto b0 = w->get_line_boxes()->row_data(0);
-      if (b0 && b0->entries && st->first_bet_row >= 0) {
-        const auto ent = b0->entries->row_data(size_t(st->first_bet_row));
-        if (ent) w->invoke_action_clicked(0, ent->action);
-      }
-    }
+    const bool pointer_hit = e->model().current_path() != "-";
     const auto& sel = e->model().selected_action();
     st->first_bet_token = sel.token;
     const std::string prov(w->get_provenance_summary());
-    const bool prov_ok = sel.has_action && sel.removable && sel.provenance_known &&
+    const bool prov_ok = pointer_hit && sel.has_action && sel.removable && sel.provenance_known &&
                          prov.find("Added by: ") == 0 && w->get_provenance_rows()->row_count() >= 1 &&
                          w->get_can_remove_selected() && w->get_line_boxes()->row_count() == 2;
     record("u9-provenance", prov_ok,
-           "selected '" + sel.label + "' (" + sel.token + ") -> E8b provenance: '" + prov + "', rows=" +
+           "Preview Tree button reopened editor; LineView pointer click selected '" + sel.label + "' (" + sel.token +
+               ") -> E8b provenance: '" + prov + "', rows=" +
                std::to_string(w->get_provenance_rows()->row_count()));
     set_theme(false);
     return true;
@@ -332,8 +345,8 @@ void add_u9_steps(const GateHooks& h) {
     if (waited() < 2) return false;
     shot(ewin()->window(), "u9_tree_editor_edited_dark.png");
     set_theme(false);
-    // Test replace_sizes + raise_cap, then delete them back to 1 added, 1 removed.
-    ewin()->invoke_replace_sizes_requested("40, 80", "", 1, 0);
+    // Test replace_sizes with seat filter (seat 1 = BB/OOP, subtree) + raise_cap, then check dependency error banner.
+    ewin()->invoke_replace_sizes_requested("40, 80", "", 0, 1);
     return true;
   });
 
@@ -342,7 +355,16 @@ void add_u9_steps(const GateHooks& h) {
     auto* e = editor();
     auto* w = ewin();
     if (!e || !w || e->model().busy()) return false;
-    st->ok = std::string(w->get_error_text()).empty() && w->get_other_edit_count() == 1;
+    const auto rows = w->get_edit_rows();
+    bool has_seat_detail = false;
+    if (rows && rows->row_count() >= 3) {
+      const auto r = rows->row_data(2);
+      if (r && std::string(r->detail).find("seat ") != std::string::npos) has_seat_detail = true;
+    }
+    // Also verify invalid raise cap goes through model and populates error_text.
+    w->invoke_raise_cap_requested("abc");
+    const bool bad_cap_in_model = !e->model().error_text().empty() && !w->get_can_apply();
+    st->ok = has_seat_detail && bad_cap_in_model && w->get_other_edit_count() == 1;
     w->invoke_raise_cap_requested("1");
     return true;
   }, 40);
@@ -376,8 +398,151 @@ void add_u9_steps(const GateHooks& h) {
     record("u9-advanced-ops",
            st->ok && std::string(w->get_error_text()).empty() && w->get_total_edit_count() == 2 &&
                w->get_other_edit_count() == 0,
-           "replace_sizes (node) + raise_cap 1 added (4 edits), then deleted back to 1 added, 1 removed");
-    // Apply edits to the document!
+           "replace_sizes (subtree, seat filter) + invalid cap rejected + raise_cap 1 added, then deleted back");
+    // Now test edit-row jump + dependency-blocked deletion error banner visibility (M1) + Refresh/Revert/Clear.
+    const auto b0 = w->get_line_boxes()->row_data(0);
+    int b55 = -1;
+    if (b0 && b0->entries) {
+      for (size_t j = 0; j < b0->entries->row_count(); ++j)
+        if (std::string(b0->entries->row_data(j)->label).find("Bet 55") == 0) b55 = b0->entries->row_data(j)->action;
+    }
+    if (b55 >= 0) w->invoke_action_clicked(0, b55);
+    w->invoke_add_size_requested("a");  // edit #2 depends on edit #0 (B55)
+    return true;
+  }, 40);
+
+  add("u9-dep-error-trigger", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    // Jump to edit #0 (Root) then jump back to edit #2 (B55) via edit-row click.
+    w->invoke_edit_row_clicked(0);
+    const bool jumped_root = e->model().current_path() == "-";
+    w->invoke_edit_row_clicked(2);
+    const bool jumped_b55 = e->model().current_path() == "B55";
+    st->ok = jumped_root && jumped_b55 && w->get_total_edit_count() == 3;
+    // Try deleting edit #0 while edit #2 depends on it -> must show error banner visibly above bottom bar.
+    w->invoke_delete_edit_requested(0);
+    return true;
+  }, 40);
+
+  add("u9-dep-error-check", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    if (waited() < 2) return false;
+    const std::string err(w->get_error_text());
+    const float by = w->get_error_banner_y();
+    const float bh = w->get_error_banner_height();
+    const float wh = w->get_window_height();
+    const bool banner_in_view = bh > 0 && by >= 0 && (by + bh) <= wh;
+    const bool err_ok = err.find("Cannot remove edit #1") != std::string::npos && !w->get_can_apply() && banner_in_view;
+    st->ok = st->ok && err_ok;
+    st->detail = "jump OK; dep-error banner y=" + std::to_string(int(by)) + " h=" + std::to_string(int(bh)) +
+                 " win_h=" + std::to_string(int(wh)) + " can_apply=" + std::to_string(w->get_can_apply());
+    set_theme(false);
+    shot(w->window(), "u9_tree_editor_error_banner_light.png");
+    set_theme(true);
+    return true;
+  }, 40);
+
+  add("u9-dep-error-shot-dark", [=] {
+    if (!alive() || !ewin()) return true;
+    if (waited() < 2) return false;
+    shot(ewin()->window(), "u9_tree_editor_error_banner_dark.png");
+    set_theme(false);
+    // Test Refresh, Clear All, and Revert, then restore the 2 edits cleanly.
+    ewin()->invoke_delete_edit_requested(2);
+    return true;
+  });
+
+  add("u9-refresh-and-clear", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    st->ok = st->ok && std::string(w->get_error_text()).empty() && w->get_total_edit_count() == 2;
+    w->invoke_refresh_requested();
+    return true;
+  }, 40);
+
+  add("u9-clear-all-step", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    st->ok = st->ok && std::string(w->get_error_text()).empty() && w->get_total_edit_count() == 2;
+    w->invoke_clear_all_requested();
+    return true;
+  }, 40);
+
+  add("u9-clear-all-verify", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    st->ok = st->ok && w->get_total_edit_count() == 0 && !w->get_dirty();
+    // Add one edit and test Revert back to clean.
+    w->invoke_box_clicked(0);
+    w->invoke_add_size_requested("100");
+    return true;
+  }, 40);
+
+  add("u9-revert-step", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    st->ok = st->ok && w->get_total_edit_count() == 1 && w->get_dirty();
+    w->invoke_revert_requested();
+    return true;
+  }, 40);
+
+  add("u9-revert-verify", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    const bool reverted = w->get_total_edit_count() == 0 && !w->get_dirty();
+    record("u9-error-banner-and-controls", st->ok && reverted,
+           st->detail + "; Refresh, Clear All, and Revert verified");
+    // Re-add the 2 edits (add 100 + remove original bet) for Apply & Tab 1 summary verification.
+    w->invoke_box_clicked(0);
+    w->invoke_add_size_requested("100");
+    return true;
+  }, 40);
+
+  add("u9-reapply-remove", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
+    const auto b0 = w->get_line_boxes()->row_data(0);
+    int orig_act = -1;
+    if (b0 && b0->entries) {
+      for (size_t j = 0; j < b0->entries->row_count(); ++j) {
+        const auto ent = b0->entries->row_data(j);
+        const std::string lbl(ent->label);
+        if (lbl.find("Bet ") == 0 && lbl.find("Bet 55") != 0) {
+          orig_act = ent->action;
+          break;
+        }
+      }
+    }
+    if (orig_act >= 0) {
+      w->invoke_action_clicked(0, orig_act);
+      w->invoke_remove_selected_requested();
+    }
+    return true;
+  }, 40);
+
+  add("u9-invoke-apply", [=] {
+    if (!alive()) return true;
+    auto* e = editor();
+    auto* w = ewin();
+    if (!e || !w || e->model().busy()) return false;
     w->invoke_apply_requested();
     return true;
   }, 40);

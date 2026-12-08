@@ -331,3 +331,306 @@ TEST(app_tree_editor_replace_cap_refresh_and_tab_sync) {
   CHECK(tab.extra_lines_text() == "No extra lines");
   CHECK(!tab.has_extra_lines());
 }
+
+TEST(app_tree_editor_destroy_while_busy) {
+  ManualPoster poster;
+  Settings settings;
+  gs::api::EngineOptions opts;
+  opts.engine_id = "hu_postflop";
+  opts.engine_json = R"({"backend":"cpu","isomorphism":true})";
+
+  // Destroy immediately after open() while worker thread is running describe_tree/estimate.
+  {
+    TreeEditorModel m(poster.poster(), settings);
+    m.open(small_flop_spot_json(), opts);
+  }
+  poster.drain();
+
+  // Destroy immediately after add_size() while worker thread is busy.
+  {
+    TreeEditorModel m(poster.poster(), settings);
+    m.open(small_flop_spot_json(), opts);
+    wait_idle(m, poster);
+    CHECK(m.add_size("100"));
+  }
+  poster.drain();
+  CHECK(true);
+}
+
+TEST(app_tree_editor_concurrent_base_and_failed_refresh) {
+  ManualPoster poster;
+  Settings settings;
+  TreeEditorModel m(poster.poster(), settings);
+  gs::api::EngineOptions opts;
+  opts.engine_id = "hu_postflop";
+  opts.engine_json = R"({"backend":"cpu","isomorphism":true})";
+
+  const std::string orig_spot = small_flop_spot_json();
+  m.open(orig_spot, opts);
+  wait_idle(m, poster);
+  CHECK(!m.can_apply());  // clean
+
+  // Stage two edits: add 100% (B40) and remove original B20.
+  CHECK(m.add_size("100"));
+  wait_idle(m, poster);
+  const int b20 = find_action_by_prefix(m.line_boxes()[0], "Bet 20");
+  CHECK(b20 >= 0);
+  CHECK(m.take_action(0, b20));
+  CHECK(m.remove_selected_action());
+  wait_idle(m, poster);
+  CHECK(m.can_apply());
+  CHECK(m.base_spot_matches(orig_spot));
+
+  // Concurrent Tab 1 edit removes the 50% flop OOP bet (replacing with 33%), invalidating draft `remove_action B20`.
+  json conflict = json::parse(orig_spot);
+  conflict["tree"]["sizes"]["flop"][0]["bet"] = "33";
+  const std::string conflict_spot = conflict.dump();
+  CHECK(!m.base_spot_matches(conflict_spot));
+
+  bool cb_called = false;
+  bool cb_ok = true;
+  m.refresh_base(conflict_spot, opts, [&](bool ok) {
+    cb_called = true;
+    cb_ok = ok;
+  });
+  wait_idle(m, poster);
+  CHECK(cb_called);
+  CHECK(!cb_ok);
+  CHECK(!m.error_text().empty());
+  CHECK(!m.can_apply());
+  // Failed refresh must NOT corrupt base_spot_json_ to the conflicting spot.
+  CHECK(m.base_spot_matches(orig_spot));
+  CHECK(!m.base_spot_matches(conflict_spot));
+
+  // Drop the conflicting remove_action edit, keep add_size("100"), then rebase onto a compatible Tab 1 edit.
+  CHECK(m.delete_edit(1));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK(m.can_apply());
+
+  json compatible = json::parse(orig_spot);
+  compatible["start"]["pot"] = 60;
+  compatible["seats"][0]["range"] = "AA,KK,QQ,JJ,AKs,AQs";
+  const std::string compatible_spot = compatible.dump();
+  CHECK(!m.base_spot_matches(compatible_spot));
+
+  cb_called = false;
+  cb_ok = false;
+  m.refresh_base(compatible_spot, opts, [&](bool ok) {
+    cb_called = true;
+    cb_ok = ok;
+  });
+  wait_idle(m, poster);
+  CHECK(cb_called);
+  CHECK(cb_ok);
+  CHECK(m.error_text().empty());
+  CHECK(m.can_apply());
+  CHECK(m.base_spot_matches(compatible_spot));
+
+  // Verify base_stats_ updated to match the pot-60 base tree (not stuck on the old pot-40 base).
+  const auto expected_base = gs::api::describe_tree(compatible_spot, "-", 0);
+  CHECK(expected_base.status.ok());
+  CHECK_EQ(m.base_stats().decision_nodes, expected_base.decision_nodes);
+  CHECK_EQ(m.base_stats().total_nodes, expected_base.total_nodes);
+
+  // Committed spot_json preserves BOTH the Tab 1 edits and the draft tree.edits.
+  const json committed = json::parse(m.spot_json());
+  CHECK_EQ(committed["start"]["pot"].get<int>(), 60);
+  CHECK(committed["seats"][0]["range"].get<std::string>() == "AA,KK,QQ,JJ,AKs,AQs");
+  CHECK_EQ(committed["tree"]["edits"].size(), size_t(1));
+  CHECK(committed["tree"]["edits"][0]["op"] == "add_size");
+}
+
+TEST(app_tree_editor_truncated_lazy_subtree_fetch) {
+  ManualPoster poster;
+  Settings settings;
+  TreeEditorModel m(poster.poster(), settings);
+  m.set_initial_outline_depth_for_test(1);
+  gs::api::EngineOptions opts;
+  opts.engine_id = "hu_postflop";
+  opts.engine_json = R"({"backend":"cpu","isomorphism":true})";
+
+  m.open(small_flop_spot_json(), opts);
+  wait_idle(m, poster);
+  CHECK(m.outline_truncated());
+  CHECK(m.error_text().empty());
+
+  // Step 1: Root -> Check (already at depth 1, synchronous).
+  const int x0 = find_action_by_prefix(m.line_boxes()[0], "Check");
+  CHECK(x0 >= 0);
+  CHECK(m.take_action(0, x0));
+  CHECK(m.current_path() == "X");
+
+  // Step 2: Check -> Check (depth 2 is truncated -> triggers lazy subtree fetch and auto-steps across TURN D*).
+  const int x1 = find_action_by_prefix(m.line_boxes()[1], "Check");
+  CHECK(x1 >= 0);
+  CHECK(m.take_action(1, x1));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK(m.current_path() == "X/X/D*");
+  CHECK_EQ(m.line_boxes().size(), size_t(4));
+  CHECK(m.line_boxes()[2].kind == LineBox::Kind::kChance);
+  CHECK(m.line_boxes()[2].card == "D*");
+
+  // Direct navigate_to across an uncached branch fetches the ancestor chain + subtree.
+  CHECK(m.navigate_to("B20/C/D*"));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK(m.current_path() == "B20/C/D*");
+  CHECK_EQ(m.line_boxes().size(), size_t(4));
+  CHECK(m.selected_action().has_action);
+  CHECK(m.selected_action().token == "C");
+
+  // Editing at a lazily-fetched node preserves current_path after describe_tree refreshes.
+  CHECK(m.add_size("100"));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK(m.current_path() == "B20/C/D*");
+  CHECK_EQ(m.edit_entries().size(), size_t(1));
+  CHECK(m.edit_entries()[0].at == "B20/C/D*");
+}
+
+TEST(app_tree_editor_capabilities_stats_and_parsing) {
+  ManualPoster poster;
+  Settings settings;
+
+  // m1: Capabilities.tree_editing via Workspace::supports_tree_editing().
+  {
+    SpotDocument doc;
+    doc.spot_json = small_flop_spot_json();
+    WorkspaceEnv env;
+    env.engine_id = "hu_postflop";
+    env.post_to_ui = poster.poster();
+    Workspace ws(env, settings, doc);
+    CHECK(ws.supports_tree_editing());
+  }
+  {
+    SpotDocument doc;
+    doc.spot_json = small_flop_spot_json();
+    WorkspaceEnv env;
+    env.engine_id = "hu_postflop_stub";
+    env.post_to_ui = poster.poster();
+    Workspace ws(env, settings, doc);
+    CHECK(ws.supports_tree_editing());
+  }
+  {
+    SpotDocument doc;
+    doc.spot_json = small_flop_spot_json();
+    WorkspaceEnv env;
+    env.engine_id = "nlhe_mccfr_stub";
+    env.force_engine_id = true;
+    env.post_to_ui = poster.poster();
+    Workspace ws(env, settings, doc);
+    CHECK(!ws.supports_tree_editing());
+  }
+
+  // m2: Header stats places per-street decision breakdown right after Decisions: (before Nodes:),
+  // and normalizes hu_postflop_stub via estimate_engine_id().
+  TreeEditorModel m(poster.poster(), settings);
+  gs::api::EngineOptions stub_opts;
+  stub_opts.engine_id = "hu_postflop_stub";
+  stub_opts.engine_json = R"({"backend":"cpu","isomorphism":true})";
+  m.open(small_flop_spot_json(), stub_opts);
+  wait_idle(m, poster);
+  CHECK(m.stats().valid);
+  CHECK(m.stats().est_bytes > 0);
+  const std::string summary = m.stats_summary_text();
+  const size_t pos_dec = summary.find("Decisions:");
+  const size_t pos_flop = summary.find("(Flop ");
+  const size_t pos_nodes = summary.find("Nodes:");
+  CHECK(pos_dec != std::string::npos);
+  CHECK(pos_flop != std::string::npos);
+  CHECK(pos_nodes != std::string::npos);
+  CHECK(pos_dec < pos_flop && pos_flop < pos_nodes);
+
+  // m5: Non-integer raise cap error lives in TreeEditorModel; "None"/"NONE" are case-insensitive; seat_id filter works.
+  CHECK(!m.set_raise_cap_text("abc"));
+  CHECK(!m.error_text().empty());
+  CHECK(m.edit_entries().empty());
+  CHECK(m.set_raise_cap_text(" 1 "));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK_EQ(m.edit_entries().size(), size_t(1));
+
+  CHECK(m.replace_sizes("None", "NONE", false, "BB"));
+  wait_idle(m, poster);
+  CHECK(m.error_text().empty());
+  CHECK_EQ(m.edit_entries().size(), size_t(2));
+  CHECK(m.edit_entries()[1].detail.find("seat BB") != std::string::npos);
+  const json e1 = json::parse(m.edit_entries()[1].raw_json);
+  CHECK(e1["bet"] == "");
+  CHECK(e1["raise"] == "");
+  CHECK(e1["seat"] == "BB");
+}
+
+TEST(app_tree_editor_end_to_end_build_with_edits) {
+  ManualPoster poster;
+  Settings settings;
+  TreeEditorModel m(poster.poster(), settings);
+  gs::api::EngineOptions opts;
+  opts.engine_id = "hu_postflop";
+  opts.engine_json = R"({"backend":"cpu","isomorphism":true})";
+
+  // Use a small river spot so real Job::build completes in milliseconds.
+  json s = {
+      {"schema", "gs.spot/2"},
+      {"game", {{"variant", "nlhe"}, {"bb", 2}, {"chip_unit", 1}, {"rake", {{"pct", 0}, {"cap", nullptr}}}}},
+      {"seats",
+       {{{"id", "BB"}, {"stack", 100}, {"range", "AA,KK,QQ"}},
+        {{"id", "BTN"}, {"stack", 100}, {"range", "AA,KK,JJ"}}}},
+      {"start", {{"street", "river"}, {"board", "QsJh2h7c3d"}, {"pot", 40}}},
+      {"tree",
+       {{"kind", "sizes"},
+        {"syntax", "pio"},
+        {"sizes",
+         {{"flop", {{{"seat", "BB"}, {"bet", "50"}, {"raise", "3x"}}, {{"seat", "BTN"}, {"bet", "50"}, {"raise", "3x"}}}},
+          {"turn", {{{"seat", "BB"}, {"bet", "50"}, {"raise", "3x"}}, {{"seat", "BTN"}, {"bet", "50"}, {"raise", "3x"}}}},
+          {"river", {{{"seat", "BB"}, {"bet", "50"}, {"raise", "3x"}}, {{"seat", "BTN"}, {"bet", "50"}, {"raise", "3x"}}}}}},
+        {"add_allin_spr", 0},
+        {"force_allin_spr", 0},
+        {"merging", 0.1},
+        {"raise_cap", {2, 2, 2}},
+        {"cap_mode", "nl"},
+        {"edits", json::array()}}},
+  };
+  m.open(s.dump(), opts);
+  wait_idle(m, poster);
+  CHECK(m.add_size("100"));
+  wait_idle(m, poster);
+  const int b20 = find_action_by_prefix(m.line_boxes()[0], "Bet 20");
+  CHECK(b20 >= 0);
+  CHECK(m.take_action(0, b20));
+  CHECK(m.remove_selected_action());
+  wait_idle(m, poster);
+  CHECK(m.can_apply());
+
+  // Build the edited spot with the real hu_postflop engine and verify the built ActionTree reflects both edits.
+  gs::api::Status st;
+  gs::api::Job* job = gs::api::job_create("hu_postflop", st);
+  CHECK(job != nullptr);
+  CHECK(st.ok());
+  CHECK(job->build(m.spot_json(), opts).ok());
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto p = job->progress(0);
+    if (p.state == gs::api::JobState::kReady || p.state == gs::api::JobState::kFailed) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(job->progress(0).state == gs::api::JobState::kReady);
+  gs::api::Solution* sol = job->solution();
+  CHECK(sol != nullptr);
+  gs::api::NodeQuery q;
+  q.path = "-";
+  const gs::api::NodeView root = sol->node(q);
+  CHECK(root.status.ok());
+  bool has_b40 = false, has_b20 = false;
+  for (const auto& a : root.header.actions) {
+    if (a.token == "B40") has_b40 = true;
+    if (a.token == "B20") has_b20 = true;
+  }
+  CHECK(has_b40);
+  CHECK(!has_b20);
+  gs_api_solution_release(sol);
+  job->close();
+  gs_api_job_release(job);
+}
