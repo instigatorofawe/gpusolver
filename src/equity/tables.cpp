@@ -1,6 +1,8 @@
 // Equity tables: deal counts, accessors, files, sha256, cache (docs/design/mc2t.md).
 #include "gpusolver/equity/tables.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -268,7 +270,9 @@ void write_file(const std::filesystem::path& path, TableKind kind, std::initiali
   if (payload != payload_of(kind))
     throw std::logic_error("equity table: wrong payload size for " + path.string());
   if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-  const std::filesystem::path tmp = path.string() + ".tmp";
+  // A private temporary name (two processes may fill the same cache at once), renamed into place when
+  // complete.
+  const std::filesystem::path tmp = path.string() + ".tmp." + std::to_string(::getpid());
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("cannot write " + tmp.string());
