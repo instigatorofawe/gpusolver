@@ -97,8 +97,12 @@ jobs:
           key: build-test-${{ matrix.name }}
           max-size: 500M
 
+      # Portable CPU baseline, never -march=native: ccache keys on the command line, so a native object cached on
+      # one runner's CPU could be restored on a runner without its instructions (SIGILL). Same flags as the gui job.
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
+        run: >
+          cmake --preset ${{ matrix.preset }} -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
+          -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -150,7 +154,7 @@ jobs:
       - name: Configure
         env:
           CMAKE_CUDA_COMPILER_LAUNCHER: ccache
-        run: cmake --preset linux-clang-cuda -G Ninja
+        run: cmake --preset linux-clang-cuda -G Ninja -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
 
       - name: Build
         run: cmake --build --preset linux-clang-cuda
