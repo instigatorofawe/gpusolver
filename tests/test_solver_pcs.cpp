@@ -84,14 +84,15 @@ TEST(solver_pcs_every_outcome_drawn_equals_full_width) {
       }
       const auto a = ref.best_response_values(), b = pcs.best_response_values();
       CHECK(a[0] == b[0] && a[1] == b[1]);
-      std::printf("    %s turn_cards %d river_cards %d: 21 iterations identical, exploitability %.6f\n", sp.name, tc,
-                  rc, pcs.exploitability());
+      std::printf("    %s turn_cards %d river_cards %d: 21 iterations identical, exploitability %.6f\n",
+                  sp.name, tc, rc, pcs.exploitability());
     }
   }
 }
 
 TEST(solver_pcs_full_width_default_unchanged) {
-  // sampling left at its default: the solver is the full-width engine (same bits as river_segments = 0 before).
+  // sampling left at its default: the solver is the full-width engine (same bits as river_segments = 0
+  // before).
   const auto board = cards("QsJh2d");
   const ActionTree tree(brute_flop_config());
   const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
@@ -160,8 +161,8 @@ TEST(solver_pcs_first_iteration_unbiased) {
       bad += z > 5;
       ++entries;
     }
-  std::printf("    %d root regrets, %d seeds: largest |mean - full width| = %.2f standard errors\n", entries, seeds,
-              worst);
+  std::printf("    %d root regrets, %d seeds: largest |mean - full width| = %.2f standard errors\n", entries,
+              seeds, worst);
   CHECK_EQ(bad, 0);
 }
 
@@ -180,7 +181,8 @@ TEST(solver_pcs_converges_on_small_spots) {
   };
   const Case cases[] = {
       {"turn, 4 of 48 rivers", pcs_turn_config(), "Ks7s2s5h", kOop, kIp, 0, 4, 200, 2400, 0.06, 0.6},
-      {"flop, 7 x 8 boards", brute_flop_config(), "QsJh2d", kBruteFlopOop, kBruteFlopIp, 7, 8, 100, 12600, 0.1, 0.5},
+      {"flop, 7 x 8 boards", brute_flop_config(), "QsJh2d", kBruteFlopOop, kBruteFlopIp, 7, 8, 100, 12600,
+       0.1, 0.5},
   };
   for (const Case& c : cases) {
     const auto board = cards(c.board);
@@ -192,8 +194,8 @@ TEST(solver_pcs_converges_on_small_spots) {
     pcs.iterate(c.pcs_iters);
     const double ef = full.exploitability_pct(), ep = pcs.exploitability_pct();
     const auto vf = full.root_values().game_value, vp = pcs.root_values().game_value;
-    std::printf("    %s: full width %d it %.4f%% pot | PCS %d it %.4f%% pot, root value %.4f vs %.4f\n", c.name,
-                c.full_iters, ef, c.pcs_iters, ep, vp[0], vf[0]);
+    std::printf("    %s: full width %d it %.4f%% pot | PCS %d it %.4f%% pot, root value %.4f vs %.4f\n",
+                c.name, c.full_iters, ef, c.pcs_iters, ep, vp[0], vf[0]);
     CHECK(ef < c.full_max);
     CHECK(ep < c.pcs_max);
     CHECK_NEAR(vp[0], vf[0], 0.01 * tree.config().starting_pot);

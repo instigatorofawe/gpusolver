@@ -107,7 +107,8 @@ void HuPostflopGame::deal(RngStream& rng, Deal& d) const {
     for (int p = 0; p < 2; ++p) {
       const auto& c = cum_[p];
       const double u = rng.uniform() * c.back();
-      d.hand[p] = uint16_t(std::min<size_t>(size_t(std::upper_bound(c.begin(), c.end(), u) - c.begin()), c.size() - 1));
+      d.hand[p] = uint16_t(
+          std::min<size_t>(size_t(std::upper_bound(c.begin(), c.end(), u) - c.begin()), c.size() - 1));
     }
     if (!(hands_[0][d.hand[0]].mask() & hands_[1][d.hand[1]].mask())) break;
   }

@@ -37,13 +37,14 @@ namespace gs::mccfr {
 class HuPostflopGame {
  public:
   struct Deal {
-    std::array<uint16_t, 2> hand{};  // index into hands(p)
+    std::array<uint16_t, 2> hand{};        // index into hands(p)
     Card turn = kNoCard, river = kNoCard;  // cards dealt below the root street (kNoCard: not dealt there)
-    int8_t result = 2;                     // showdown: +1 player 0 wins, -1 player 1 wins, 0 tie; 2 = not yet ranked
+    int8_t result = 2;  // showdown: +1 player 0 wins, -1 player 1 wins, 0 tie; 2 = not yet ranked
   };
 
   // Instantiates `solver`'s tree on its layout's boards with its hands and initial weights (copied; the
-  // solver is not referenced afterwards). Throws std::invalid_argument for a layout with isomorphic chance outcomes.
+  // solver is not referenced afterwards). Throws std::invalid_argument for a layout with isomorphic chance
+  // outcomes.
   explicit HuPostflopGame(const Solver& solver);
 
   int num_players() const { return 2; }
@@ -52,7 +53,8 @@ class HuPostflopGame {
   uint32_t infoset_class(uint32_t node, Deal& d) const { return d.hand[tree_.nodes[node].actor]; }
   uint32_t chance_child(uint32_t node, Deal& d) const {
     const PublicNode& n = tree_.nodes[node];
-    return chance_index_[size_t(n.aux) * kNumCards + (n.reserved ? d.river : d.turn)];  // reserved: deals the river
+    return chance_index_[size_t(n.aux) * kNumCards +
+                         (n.reserved ? d.river : d.turn)];  // reserved: deals the river
   }
   double utility(uint32_t node, int player, Deal& d) const;
 
@@ -90,8 +92,8 @@ class HuPostflopGame {
   uint64_t infoset_actions_ = 0;
 };
 
-// Writes `trainer`'s average strategy into `solver` (Solver::set_average_strategy at every decision instance),
-// so the engine's exact best response measures it. `game` must have been built from `solver`.
+// Writes `trainer`'s average strategy into `solver` (Solver::set_average_strategy at every decision
+// instance), so the engine's exact best response measures it. `game` must have been built from `solver`.
 template <class Trainer>
 void export_average_strategy(const HuPostflopGame& game, const Trainer& trainer, Solver& solver) {
   std::vector<float> buf;

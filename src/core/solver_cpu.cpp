@@ -762,7 +762,8 @@ void CpuEngine::pcs_draw() {
     plan.turn_scale[size_t(t)] = double(n) / double(k);
   }
   for (const uint32_t g : pcs.batch_order)
-    for (size_t j = 0; j < pcs.turns.size(); ++j) plan.tasks.push_back({g, pcs.turns[j], span[j].first, span[j].second, -1});
+    for (size_t j = 0; j < pcs.turns.size(); ++j)
+      plan.tasks.push_back({g, pcs.turns[j], span[j].first, span[j].second, -1});
 
   // Upper items on the drawn boards (flop and root-street boards are always in).
   auto keep = [&](const Item& it) {

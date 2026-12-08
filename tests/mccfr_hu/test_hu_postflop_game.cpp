@@ -56,8 +56,8 @@ struct SolverPolicy {
   }
 };
 
-void check_exact_matches_engine(const char* name, const TreeConfig& cfg, const char* board_text, const char* oop,
-                                const char* ip, int iters) {
+void check_exact_matches_engine(const char* name, const TreeConfig& cfg, const char* board_text,
+                                const char* oop, const char* ip, int iters) {
   const auto board = cards(board_text);
   const ActionTree tree(cfg);
   CpuSolver s(tree, board, hands_for(oop, ip, board), cpu());
@@ -68,8 +68,9 @@ void check_exact_matches_engine(const char* name, const TreeConfig& cfg, const c
   const auto cur = s.current_values();
   const auto br = s.best_response_values();
   const double pot = cfg.starting_pot;
-  std::printf("    %s: values %.6f / %.6f (engine %.6f / %.6f), best responses %.6f / %.6f (engine %.6f / %.6f)\n",
-              name, r.value[0], r.value[1], cur[0], cur[1], r.best_response[0], r.best_response[1], br[0], br[1]);
+  std::printf(
+      "    %s: values %.6f / %.6f (engine %.6f / %.6f), best responses %.6f / %.6f (engine %.6f / %.6f)\n",
+      name, r.value[0], r.value[1], cur[0], cur[1], r.best_response[0], r.best_response[1], br[0], br[1]);
   for (int p = 0; p < 2; ++p) {
     CHECK_NEAR(r.value[size_t(p)], cur[p], 2e-6 * pot);
     CHECK_NEAR(r.best_response[size_t(p)], br[p], 2e-6 * pot);
@@ -118,15 +119,16 @@ TEST(hu_game_public_tree_is_the_instance_tree) {
   const MemoryEstimate& m = s.layout().memory();
   CHECK_EQ(terminals, m.instances[int(NodeKind::kFold)] + m.instances[int(NodeKind::kShowdown)]);
   CHECK_EQ(chance, m.instances[int(NodeKind::kChance)]);
-  std::printf("    flop spot: %zu public nodes, %zu decision instances, %llu infoset-actions\n", game.tree().size(),
-              inst.size(), (unsigned long long)ia);
+  std::printf("    flop spot: %zu public nodes, %zu decision instances, %llu infoset-actions\n",
+              game.tree().size(), inst.size(), (unsigned long long)ia);
 }
 
 TEST(hu_game_exact_values_match_engine) {
   // The same profile (the engine's average after a few iterations) evaluated by the MCCFR core's exact
   // evaluator over the game's enumerated deals and by the engine: values and best responses agree (f32
   // engine arithmetic: 2e-6 of the pot).
-  check_exact_matches_engine("river", river_config(100, 300, "50%,100%", "3x"), "Ks7s2s5h9d", kTurnOop, kTurnIp, 25);
+  check_exact_matches_engine("river", river_config(100, 300, "50%,100%", "3x"), "Ks7s2s5h9d", kTurnOop,
+                             kTurnIp, 25);
   check_exact_matches_engine("turn", small_turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp, 15);
   check_exact_matches_engine("turn, raked", small_turn_config(true), "Ks7s2s5h", kTurnOop, kTurnIp, 15);
 }
@@ -146,7 +148,8 @@ TEST(hu_game_sampled_deals_follow_the_chance_model) {
     mccfr::HuPostflopGame::Deal d;
     game.deal(rng, d);
     const CardMask m0 = game.hands(0)[d.hand[0]].mask(), m1 = game.hands(1)[d.hand[1]].mask();
-    bad += (m0 & m1) != 0 || d.turn != kNoCard || d.river == kNoCard || ((m0 | m1 | mask_of(board)) >> d.river & 1);
+    bad += (m0 & m1) != 0 || d.turn != kNoCard || d.river == kNoCard ||
+           ((m0 | m1 | mask_of(board)) >> d.river & 1);
     h0[d.hand[0]] += 1;
     rivers[d.river] += 1;
   }
@@ -192,8 +195,8 @@ TEST(hu_game_es_trains_and_engine_measures_it) {
     tr.run_rounds(r == 0 ? 1 : 15);
     mccfr::export_average_strategy(game, tr, s);
     const double e = s.exploitability_pct();
-    const mccfr::ExactResult x =
-        mccfr::evaluate_exact(game, [&](uint32_t n, uint32_t c, double* out) { tr.average_strategy(n, c, out); });
+    const mccfr::ExactResult x = mccfr::evaluate_exact(
+        game, [&](uint32_t n, uint32_t c, double* out) { tr.average_strategy(n, c, out); });
     std::printf("    %llu iterations: engine exploitability %.4f%% pot, core NashConv / 2 = %.4f%% pot\n",
                 (unsigned long long)tr.iteration(), e, 100 * x.nash_conv / 2 / cfg.starting_pot);
     // The exported profile is the f32 rounding of the core's f64 average.

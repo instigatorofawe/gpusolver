@@ -12,12 +12,14 @@
 //         (0 = all), --seed S
 //   es    external-sampling MCCFR (MC4 core, gs_mccfr) on HuPostflopGame (gs_mccfr_hu): the same game, no
 //         abstraction; --seed S, --round T (iterations per round, default 16384), --epoch E (linear weighting
-//         by epoch discounting every E iterations, default T; 0 = vanilla), --deterministic (batch-synchronous
-//         mode; default Hogwild)
+//         by epoch discounting every E iterations, default T; 0 = vanilla), --deterministic
+//         (batch-synchronous mode; default Hogwild)
 // Common:
 //   --ref FILE         spot from a .pfsref header (board, pot, stack, sizes, ranges)
-//   --threads N        pool participants (CpuSolver caps it at the spot's parallel width; RESULT threads= is the
-//                      effective count). ES: worker threads. Exploitability is computed by a CpuSolver with N.
+//   --threads N        pool participants (CpuSolver caps it at the spot's parallel width; RESULT threads= is
+//   the
+//                      effective count). ES: worker threads. Exploitability is computed by a CpuSolver with
+//                      N.
 //   --seconds S        training-time budget (best responses excluded); --max-iters N; --target PCT (stop once
 //                      the exploitability is at or below PCT % pot)
 //   --dcfr A,B,G,R     fw / pcs: DCFR alpha, beta, gamma, reset at powers of 4 (0/1). Default 1.5,0,3,1 (pfs)
@@ -55,7 +57,9 @@ namespace {
 
 using namespace gs;
 
-double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+double now() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 [[noreturn]] void usage(const char* msg) {
   std::fprintf(stderr, "pcs_es_ab: %s (see the comment at the top of bench/pcs_es_ab.cpp)\n", msg);
@@ -80,15 +84,19 @@ double vector_touches(const CpuSolver& s, int kt, int kr) {
   const Street s0 = t.config().initial_street;
   std::array<double, kNumStreets> per{};  // sum of actor hand counts over decision templates, per street
   for (uint32_t n = 0; n < t.size(); ++n)
-    if (t.node(n).kind == NodeKind::kDecision) per[street_index(t.node(n).street)] += s.num_hands(t.node(n).player);
+    if (t.node(n).kind == NodeKind::kDecision)
+      per[street_index(t.node(n).street)] += s.num_hands(t.node(n).player);
   const double nt = s0 == Street::kFlop ? L.num_boards(Street::kTurn) : 1;
   const double nr = s0 == Street::kRiver ? 1 : 48;  // rivers per turn board without isomorphism
   const double dt = s0 == Street::kFlop ? (kt > 0 ? std::min<double>(kt, nt) : nt) : 1;
   const double dr = s0 == Street::kRiver ? 1 : (kr > 0 ? std::min<double>(kr, nr) : nr);
   double x = 0;
-  if (s0 == Street::kFlop) x += per[0] + dt * per[1] + dt * dr * per[2];
-  else if (s0 == Street::kTurn) x += per[1] + dr * per[2];
-  else x += per[2];
+  if (s0 == Street::kFlop)
+    x += per[0] + dt * per[1] + dt * dr * per[2];
+  else if (s0 == Street::kTurn)
+    x += per[1] + dr * per[2];
+  else
+    x += per[2];
   return 2 * x;
 }
 
@@ -102,28 +110,45 @@ int main(int argc, char** argv) {
       if (i + 1 >= argc) usage(("missing value for " + k).c_str());
       return argv[++i];
     };
-    if (k == "--ref") a.ref = val();
-    else if (k == "--method") a.method = val();
-    else if (k == "--label") a.label = val();
-    else if (k == "--threads") a.threads = std::atoi(val().c_str());
-    else if (k == "--turn-cards") a.turn_cards = std::atoi(val().c_str());
-    else if (k == "--river-cards") a.river_cards = std::atoi(val().c_str());
-    else if (k == "--batch-rows") a.batch_rows = std::atoi(val().c_str());
-    else if (k == "--seed") a.seed = std::strtoull(val().c_str(), nullptr, 10);
-    else if (k == "--round") a.round = std::strtoull(val().c_str(), nullptr, 10);
-    else if (k == "--epoch") a.epoch = std::strtoull(val().c_str(), nullptr, 10);
-    else if (k == "--max-iters") a.max_iters = std::strtoull(val().c_str(), nullptr, 10);
-    else if (k == "--deterministic") a.deterministic = true;
-    else if (k == "--seconds") a.seconds = std::atof(val().c_str());
-    else if (k == "--target") a.target = std::atof(val().c_str());
-    else if (k == "--check-factor") a.check_factor = std::atof(val().c_str());
-    else if (k == "--bb") a.bb = std::atof(val().c_str());
+    if (k == "--ref")
+      a.ref = val();
+    else if (k == "--method")
+      a.method = val();
+    else if (k == "--label")
+      a.label = val();
+    else if (k == "--threads")
+      a.threads = std::atoi(val().c_str());
+    else if (k == "--turn-cards")
+      a.turn_cards = std::atoi(val().c_str());
+    else if (k == "--river-cards")
+      a.river_cards = std::atoi(val().c_str());
+    else if (k == "--batch-rows")
+      a.batch_rows = std::atoi(val().c_str());
+    else if (k == "--seed")
+      a.seed = std::strtoull(val().c_str(), nullptr, 10);
+    else if (k == "--round")
+      a.round = std::strtoull(val().c_str(), nullptr, 10);
+    else if (k == "--epoch")
+      a.epoch = std::strtoull(val().c_str(), nullptr, 10);
+    else if (k == "--max-iters")
+      a.max_iters = std::strtoull(val().c_str(), nullptr, 10);
+    else if (k == "--deterministic")
+      a.deterministic = true;
+    else if (k == "--seconds")
+      a.seconds = std::atof(val().c_str());
+    else if (k == "--target")
+      a.target = std::atof(val().c_str());
+    else if (k == "--check-factor")
+      a.check_factor = std::atof(val().c_str());
+    else if (k == "--bb")
+      a.bb = std::atof(val().c_str());
     else if (k == "--dcfr") {
       double al, be, ga;
       int r;
       if (std::sscanf(val().c_str(), "%lf,%lf,%lf,%d", &al, &be, &ga, &r) != 4) usage("bad --dcfr");
       a.dcfr = {al, be, ga, r != 0};
-    } else usage(("unknown option " + k).c_str());
+    } else
+      usage(("unknown option " + k).c_str());
   }
   if (a.ref.empty()) usage("--ref is required");
   if (a.method != "fw" && a.method != "pcs" && a.method != "es") usage("--method fw|pcs|es");
@@ -150,9 +175,9 @@ int main(int argc, char** argv) {
       if (!o.sampling.enabled()) usage("pcs needs --turn-cards or --river-cards");
     }
     CpuSolver solver(tree, ref.board, hands, o);
-    std::printf("spot %s board %s pot %d stack %d hands %d/%d method %s threads(engine) %d\n", ref.spot.c_str(),
-                ref.board_text.c_str(), cfg.starting_pot, cfg.effective_stack, solver.num_hands(0),
-                solver.num_hands(1), a.method.c_str(), solver.num_threads());
+    std::printf("spot %s board %s pot %d stack %d hands %d/%d method %s threads(engine) %d\n",
+                ref.spot.c_str(), ref.board_text.c_str(), cfg.starting_pot, cfg.effective_stack,
+                solver.num_hands(0), solver.num_hands(1), a.method.c_str(), solver.num_threads());
     std::printf("csv,label,method,spot,threads,seed,iter,touches,train_s,expl_pct,expl_mbb\n");
     double train = 0, br_time = 0, touches = 0, last_pct = 0;
     uint64_t iters = 0;
@@ -168,14 +193,15 @@ int main(int argc, char** argv) {
       std::fflush(stdout);
     };
     auto done = [&] {
-      return train >= a.seconds || iters >= a.max_iters || (a.target > 0 && checks > 0 && last_pct <= a.target);
+      return train >= a.seconds || iters >= a.max_iters ||
+             (a.target > 0 && checks > 0 && last_pct <= a.target);
     };
     double build_s = 0;
 
     if (a.method != "es") {
       build_s = now() - t_build;
-      const double per_iter = vector_touches(solver, a.method == "pcs" ? a.turn_cards : 0,
-                                             a.method == "pcs" ? a.river_cards : 0);
+      const double per_iter =
+          vector_touches(solver, a.method == "pcs" ? a.turn_cards : 0, a.method == "pcs" ? a.river_cards : 0);
       double next = 1;
       while (!done()) {
         const uint64_t want = std::max<uint64_t>(iters + 1, uint64_t(std::llround(next)));
@@ -209,7 +235,8 @@ int main(int argc, char** argv) {
       train_bytes = tr.store().layout().bytes + game.tree().nodes.size() * sizeof(mccfr::PublicNode) +
                     game.tree().children.size() * sizeof(uint32_t);
       std::printf("es: %zu public nodes, %zu decision nodes, %llu infoset-actions, tables %.3f GiB\n",
-                  game.tree().size(), game.decision_nodes().size(), (unsigned long long)game.infoset_actions(),
+                  game.tree().size(), game.decision_nodes().size(),
+                  (unsigned long long)game.infoset_actions(),
                   double(tr.store().layout().bytes) / double(1u << 30));
       double next = 1;  // rounds
       uint64_t rounds = 0;
@@ -231,13 +258,14 @@ int main(int argc, char** argv) {
       }
     }
     std::printf(
-        "RESULT spot=%s method=%s label=%s threads=%d seed=%llu turn_cards=%d river_cards=%d dcfr=%g,%g,%g,%d "
+        "RESULT spot=%s method=%s label=%s threads=%d seed=%llu turn_cards=%d river_cards=%d "
+        "dcfr=%g,%g,%g,%d "
         "iters=%llu touches=%.6g train_s=%.3f br_s=%.3f build_s=%.3f final_pct=%.6g final_mbb=%.6g "
         "train_bytes=%zu peak_rss_bytes=%llu\n",
-        ref.spot.c_str(), a.method.c_str(), a.label.c_str(), threads_eff, (unsigned long long)a.seed, a.turn_cards,
-        a.river_cards, a.dcfr.alpha, a.dcfr.beta, a.dcfr.gamma, int(a.dcfr.reset_at_powers_of_4),
-        (unsigned long long)iters, touches, train, br_time, build_s, last_pct, 10.0 * last_pct * pot / a.bb,
-        train_bytes, (unsigned long long)platform::peak_rss_bytes());
+        ref.spot.c_str(), a.method.c_str(), a.label.c_str(), threads_eff, (unsigned long long)a.seed,
+        a.turn_cards, a.river_cards, a.dcfr.alpha, a.dcfr.beta, a.dcfr.gamma,
+        int(a.dcfr.reset_at_powers_of_4), (unsigned long long)iters, touches, train, br_time, build_s,
+        last_pct, 10.0 * last_pct * pot / a.bb, train_bytes, (unsigned long long)platform::peak_rss_bytes());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pcs_es_ab: %s\n", e.what());
     return 1;
