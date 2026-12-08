@@ -146,11 +146,35 @@ Against MC5's references (`tests/data/pushfold_ref/3max_<model>_<config>.pfref`)
 V5's "ES at 1e7 ≤ 4e-4" holds in compat mode at every configuration (0.6-0.7 s each). In exact mode the dealt
 board is the noise again (§2.2 does not apply with a folded third hand): 10/10/10 reached 1.06e-3 at 3e7 and
 3.78e-4 at 1e8 (9 s). |value − v*| is not bounded by NashConv with three players (equilibrium values are not
-unique); the largest difference at 1e7 in compat mode is 2.8e-4 bb.
+unique); the largest difference at 1e7 in compat mode is 2.8e-4 bb. V6's seat-reduction tests (seats forced
+to fold reproduce heads-up and 3-way) are MC5's evaluator tests (`pushfold_ref_sampled_reduction`); they
+were not repeated for ES.
 
 ### 5.3 V6: 4-10 seats
 
-PENDING_V6
+Equal stacks of 10 bb, no ante, true game, dealt-board showdowns (the expectation of §2.2 is heads-up only),
+deterministic ES; NashConv from MC5's sampled evaluator (`evaluate_sampled`: phase A selects a response on
+N deals, phase B evaluates it on N fresh deals). Columns: the phase-B NashConv (a lower estimate) ± its
+standard error, the plug-in NashConv (biased upward), and the per-seat 95% upper confidence bounds on the
+best-response gain (Bonferroni over every cell, MC5 §3), seat order SB, BB, UTG, …, BTN.
+
+| Seats | Iterations | Train | Deals | NashConv (B) | Plug-in | gain UCB per seat (mbb) | Eval |
+|---|---:|---:|---:|---:|---:|---|---:|
+| 6 | 1e7 | 3.1 s | 2^24 | 16.2 ± 0.5 mbb | 23.4 mbb | 38, 66, 5.8, 7.5, 11, 17 | 26 s |
+| 6 | 1e8 | 25 s | 2^26 | 0.90 ± 0.13 mbb | 2.36 mbb | 8.3, 16, 1.5, 2.2, 2.4, 3.5 | 91 s |
+| 6 | 1e9 | 229 s | 2^28 | −0.12 ± 0.06 mbb | 0.43 mbb | **2.1, 4.3**, 0.27, 0.57, 0.85, 0.84 | 372 s |
+| 9 | 1e8 | 53 s | 2^26 | 3.1 ± 0.2 mbb | 11.1 mbb | 37, 61, 2.0, 1.9, 2.5, 4.1, 6.7, 12, 20 | 1,184 s |
+V6_ROWS
+
+Reading: at 1e9 iterations the 6-max strategy is within about 0.4 mbb of NashConv in total (the plug-in
+estimate; phase B finds no profitable deviation at all), and the bound certifies gain ≤ 1 mbb for UTG to
+BTN. For the blinds it does not: SB and BB have the most decisions per class (the BB answers five possible
+shoves), and each adds its own z × SE to a deliberately loose bound (MC5 §3); at 2^28 deals the bound's
+noise alone is of that order. V6's "gain_s ≤ 1 mbb per seat (95% CI)" is therefore **met for 4 of 6 seats
+at 6-max and not certified for the blinds**; certifying them needs more evaluation deals (2^30: about 25 min
+for 6 seats here) or a tighter bound (open question 3). The 9- and 10-max runs were cut to 2^26 evaluation
+deals because a 9-seat evaluation costs 13x a 6-seat one per deal (20 min at 2^26 on the shared Mac; the
+Linux box was busy with MC15 measurements throughout).
 
 ## 6. Tests
 
@@ -186,10 +210,14 @@ PENDING_V6
 2. `Targets::max_iterations` counts rounds for `nlhe_mccfr` (mccfr.md §4), so `schemas/examples/v2/pushfold_6max_10bb.ispot`'s
    `max_iterations: 10000000` means 1.6e11 MCCFR iterations. Change the example to rounds (for example 610 ≈
    1e7 iterations), or should documents count MCCFR iterations?
+3. V6 for the blinds: evaluate with 2^30 deals on the Linux box (once free), or replace the per-cell
+   Bonferroni bound by a tighter one (for example a bound on the phase-A response's gain with a held-out
+   selection), so that 1 mbb per seat is certifiable at 6-10 seats?
 
 ## 9. Merge notes
 
-* `mc/mc6-backend` is based on `mc/mc5-exact-refs`; merge after it.
+* `mc/mc6-backend` was based on `mc/mc5-exact-refs`; main (with M1a merged, e51c74e) is merged into it, so it
+  merges onto main directly.
 * `SaveMode::kPreflopOnly` is a new last enumerator (UI switches with a default are unaffected).
   `SolveBackend` gains `checkpoint()`, `checkpoint_file()`, `checkpoint_every_s()` with defaults.
 * `engines()` returns three entries; `engines()[0]` is still `hu_postflop`, so `tests/fixtures/api/engines.json`

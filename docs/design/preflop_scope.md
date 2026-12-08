@@ -6,7 +6,7 @@ docs/design/spot_v2.md, the addenda listed in docs/design/mc0.md; the user's dec
 core, MC3, the rule compiler, and MC4, the MCCFR core and the ES microbenchmark, are done: mc2.md, mc3.md,
 mc4.md, and §3.8 holds MC4's measurements; notes for MC6 from their merge are collected in §8; MC2t, the
 exact equity tables, is done: mc2t.md; MC5, the exact push/fold references, and with it M1a, is done:
-mc5.md). It merges
+mc5.md; MC6, the MCCFR preflop backend, is done: mc6.md, with M1's validation in mc6.md §5). It merges
 five scout reports (algorithm, game definition and terminal values, postflop abstraction, validation,
 architecture), then one adversarial review (arithmetic redone, citations and codebase references checked, work packages re-sized). Where the
 scouts disagreed, the choice and the reason are stated in place, marked **Resolved:**. Every size in it
@@ -897,7 +897,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC3 | Rule compiler → N-seat preflop public tree (ids, actors, commits, C4 tokens, terminal kinds, diagnostics, goldens) (done; mc3.md: library `gs_mccfr_rules`, rule 4b limited to limps and checks with open limps off (user decision 2026-12-07: the hybrid), push/fold goldens for 2-10 seats, the stub's tree from the compiler) | 1.0 | MC0, MC1 | lane |
 | MC4 | MCCFR core: ES over a `Game` interface, dense Arena store, epoch discounting, SWA + the preflop average pass (§3.5), Philox, Hogwild + deterministic mode, checkpoint state; Kuhn/Leduc; **ES visits/s microbenchmark** (pruning moved to MC10: it is postflop-only and gated by V7). Done (mc4.md): library `gs_mccfr`, measured rates in §3.8 | 1.25 | MC1 | lane |
 | MC5 | Exact references: `pushfold_exact` (2-3 seats, compat + exact), N-seat NashConv evaluator (exact 2/3-way, MC 4+), `tools/pushfold_ref` + `.pfref` fixtures | 0.75 | MC2t, MC3 | done (mc5.md) |
-| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) | 1.25 | MC0, MC0b, MC3, MC4 | |
+| MC6 | Backend, registry table, gs.sol/2, autosave/resume, CLI (`--engine-json`, `chart`) (done; mc6.md: library `gpusolver_mccfr`, engines `nlhe_mccfr` and `pushfold_exact` behind gs::api, gs.sol/2 `nlhe_preflop`, `check_spot` keys preflop spots, `isolver solve` / `chart`, exact heads-up showdowns in expectation, V2 in CTest) | 1.25 | MC0, MC0b, MC3, MC4 | done |
 | MC7 | GUI preflop browser (SpotSelector, seat selector, capability column, presets, app-core N-seat fixes), on the stub first | 1.25 | MC0, MC0b; after S2 | lane |
 | MC8 | EQR leaf model; relaxed-cap (3-way) preflop ablation with EQR leaves | 0.75 | MC6 | |
 | MC9 | Abstraction pipeline + `gs.abs/1` | 1.5 | MC2 | after MC2 |
@@ -919,7 +919,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 |---|---|---|---|
 | M0 foundations | MC0, MC1, MC2, MC4 microbench | bench/solve unchanged; measured ES visits/s replaces §3.8 estimates | ≈ 2 critical path |
 | M1a exact push/fold charts | MC2t, MC3 (push/fold), MC5; charts as text/CSV from `tools/pushfold_ref` (the `isolver chart` command and the `pushfold_exact` engine registration come with MC6) | V0, V1, V5 compat | ≈ 2.5 serial. **Status (2026-12-07): delivered on branch `mc/mc5-exact-refs`, pending the MC2t and MC5 merges.** Charts for heads-up and 3-handed (true card removal and the chart convention), 5-25 bb, no ante, are in `docs/charts/pushfold/`, with NashConv ≤ 1e-7 bb at every depth (after the MC5 fix round). V1 is reproduced exactly. V5 compat is within 0.044 pp of the portfolio. True card removal against the chart convention differs by up to 2.7 pp (mc5.md §6-7) |
-| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3.25 critical path plus any wait for U7: MC0 → MC0b (with the gs.sol fold) → MC6 is 3.25 and MC0b cannot start before U7 merges; MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0 |
+| M1 MCCFR push/fold 2-10 seats | MC4, MC6 (MC7 lands when S2 has merged; it does not gate M1) | V2, V5 ES, V6 | ≈ 3.25 critical path plus any wait for U7: MC0 → MC0b (with the gs.sol fold) → MC6 is 3.25 and MC0b cannot start before U7 merges; MC0 → MC3 → MC6, MC1 → MC4 → MC6 and MC1 → MC2 → MC2t → MC5 are each 3.0. **Status (2026-12-07): delivered on branch `mc/mc6-backend` (mc6.md §5).** V2 holds (heads-up 10 bb at 1e7: NashConv 1.5e-4 bb, \|value − v*\| 6e-5; 5-20 bb and ante alike; deterministic hashes equal at 1/4/12 threads and across a checkpoint). V5 ES holds in compat mode (≤ 2.8e-4 at 1e7 on every configuration); exact mode converges more slowly (0.7-3.4e-3 at 1e7, 3.8e-4 at 1e8 on 10/10/10). V6: V6_STATUS |
 | M2 100bb preflop, EQR leaves | MC8 (+ MC7 for browsing) | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
 | **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b, MC12a | V3, V4, V7 | +5.5 (sum) |
 | M4 6-max blueprint | MC12b, MC17 | V8 | +1.0 |
