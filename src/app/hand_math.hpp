@@ -40,16 +40,23 @@ struct ClassAggregate {
 
 // 169 aggregates (grid order) for `seat`. `initial_weights` (1326, e.g. the root reach) makes `weight`
 // relative to the starting range. `mask` (U7: 1326 bytes, non-zero = keep; the hand filter) aggregates only the
-// combos that pass; the others count in `filtered_combos`.
+// combos that pass; the others count in `filtered_combos`. `real_freq` (U15: View ▸ Frequencies ▸ Real) weights
+// the strategy mix by reach x matchups (card removal) instead of reach alone.
 std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
                                        const std::vector<float>* initial_weights = nullptr,
-                                       const std::vector<uint8_t>* mask = nullptr);
+                                       const std::vector<uint8_t>* mask = nullptr,
+                                       bool real_freq = false);
+
+// U15 Compare view: per-class matchup-weighted EV(action_a) - EV(action_b) across all present passing combos
+// in each class (not conditioned on which action the combo currently plays).
+std::vector<std::optional<double>> class_compare_ev(const gs::api::NodeView& n, int seat, int action_a, int action_b,
+                                                    const std::vector<uint8_t>* mask = nullptr);
 
 // Range-level numbers of one seat at a node (C5 §4-5); equal to the engine's NodeView aggregates.
 struct RangeSummary {
   double combos = 0;
   std::optional<double> ev, equity, eqr;
-  std::vector<double> action_freq, action_combos, action_ev;  // actor only (engine order)
+  std::vector<double> action_freq, action_freq_real, action_combos, action_ev;  // actor only (engine order)
 };
 // `mask` (1326 bytes, non-zero = keep) restricts the summary (U7: the hand filter); nullptr = all. `weights`
 // (1326, U7: an action selection's per-combo frequency) scale each combo's reach; nullptr = 1.

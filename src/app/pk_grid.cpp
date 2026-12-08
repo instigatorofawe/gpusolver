@@ -102,16 +102,28 @@ FilterView filter_view(const GridModel& g, const ActionFilter& filter, double mi
   v.chip_state.assign(g.actions.size(), 0);
   if (!g.cells.empty()) v.cell_dimmed.assign(g.cells.size(), 0);
   if (!v.active) return v;
-  for (size_t i = 0; i < g.actions.size(); ++i) v.chip_state[i] = in_filter(g.actions[i].action) ? 1 : 2;
+  auto chip_matches = [&](const ActionChip& c) {
+    if (c.group_actions.empty()) return in_filter(c.action);
+    for (const int a : c.group_actions)
+      if (in_filter(a)) return true;
+    return false;
+  };
+  for (size_t i = 0; i < g.actions.size(); ++i) v.chip_state[i] = chip_matches(g.actions[i]) ? 1 : 2;
   if (g.cells.empty()) return v;
+  auto band_matches = [&](int action) {
+    if (in_filter(action)) return true;
+    for (const auto& c : g.actions)
+      if (c.action == action && chip_matches(c)) return true;
+    return false;
+  };
   std::vector<double> share(g.cells.size(), 0.0);
   std::vector<uint8_t> has_bands(g.cells.size(), 0);
   for (size_t i = 0; i < g.bands.size(); ++i) {
     const GridBand& b = g.bands[i];
     if (b.cell < 0 || size_t(b.cell) >= g.cells.size()) continue;
     has_bands[size_t(b.cell)] = 1;
-    if (in_filter(b.action))
-      share[size_t(b.cell)] += double(b.x1 - b.x0);
+    if (band_matches(b.action))
+      share[size_t(b.cell)] += double(b.x1 - b.x0) * double(b.y1 - b.y0);
     else
       v.band_dimmed[i] = 1;
   }
@@ -166,15 +178,27 @@ HeatScale value_scale(const gs::api::NodeView& node, const GridOptions& o) {
     return value_heat_scale(ViewMode::kRange, {}, 0, double(node.header.pot), o.palette.heat);
   int seat = o.seat >= 0 ? o.seat : node.header.actor;
   if (seat < 0 || seat >= int(node.seats.size())) seat = 0;
+  const bool filtered = o.filter && o.filter->active();
+  const std::vector<uint8_t> mask = filtered ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
   std::vector<double> vals;
-  for (const ClassAggregate& a : class_grid(node, seat)) {
+  if (o.mode == ViewMode::kCompareEv) {
+    const auto [ca, cb] = resolve_compare_actions(node, o);
+    if (node.header.actor == seat && ca >= 0 && cb >= 0) {
+      const auto diff = class_compare_ev(node, seat, ca, cb, filtered ? &mask : nullptr);
+      for (const auto& v : diff)
+        if (v) vals.push_back(*v);
+    }
+    return value_heat_scale(o.mode, vals, 0.0, double(node.header.pot), o.palette.heat);
+  }
+  for (const ClassAggregate& a : class_grid(node, seat, nullptr, filtered ? &mask : nullptr)) {
     if (!a.in_range()) continue;
     if (o.mode == ViewMode::kEv && a.ev) vals.push_back(*a.ev);
     if (o.mode == ViewMode::kEquity && a.equity) vals.push_back(*a.equity);
     if (o.mode == ViewMode::kEqr && a.eqr) vals.push_back(*a.eqr);
   }
   // The same scale as build_grid() (S2: one implementation, with the heat palette of the options).
-  const double range_ev = o.mode == ViewMode::kEv ? range_summary(node, seat).ev.value_or(0) : 0;
+  const double range_ev =
+      o.mode == ViewMode::kEv ? range_summary(node, seat, filtered ? &mask : nullptr).ev.value_or(0) : 0;
   return value_heat_scale(o.mode, vals, range_ev, double(node.header.pot), o.palette.heat);
 }
 
@@ -188,6 +212,8 @@ HeatLegend heat_legend(const HeatScale& scale, ViewMode mode, const NumberFormat
         return NumberFormat::percent(v, 0);
       case ViewMode::kRange:
         return NumberFormat::fraction(v);
+      case ViewMode::kCompareEv:
+        return signed_ev_text(format, v, pot);
       default:
         return format.ev(v, pot);
     }

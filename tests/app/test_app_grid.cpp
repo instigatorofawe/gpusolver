@@ -96,7 +96,9 @@ TEST(app_grid_model_strategy_bands) {
     const std::string h = action_hover_text(g.actions[0]);
     CHECK(h.rfind("Bet 18 (32.7%)  ", 0) == 0 && h.find(" combos (") != std::string::npos);
     CHECK(h.find("%)") != std::string::npos);
-    CHECK((h.find("  ·  real ") != std::string::npos) == !nav.node.action_freq_real.empty());
+    // U15 / E2b: real (matchup-weighted) frequency is always computed when opponent reach or matchups exist.
+    CHECK((h.find("  ·  real ") != std::string::npos) == g.actions[0].freq_real.has_value());
+    CHECK(g.actions[0].freq_real.has_value());
     ActionChip c = g.actions[0];
     c.combos = 242.94;
     c.freq = 0.61084;

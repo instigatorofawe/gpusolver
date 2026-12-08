@@ -16,6 +16,7 @@
 #include "app/filter_set.hpp"
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
+#include "app/size_group.hpp"
 
 namespace gs::app {
 
@@ -38,6 +39,7 @@ struct ViewState {
   Units units = Units::kChips;
   FilterSet filter;  // U7: the Range Explorer's picks, a typed expression and the suit rows
   std::vector<std::pair<std::string, std::string>> extra;  // unknown keys, in order
+  SizeGrouping size_grouping = SizeGrouping::kAll;  // U15: All / Bucket / Simple
   bool operator==(const ViewState&) const = default;
 
   std::string encode() const;
@@ -46,7 +48,7 @@ struct ViewState {
 };
 
 std::string_view mode_name(
-    ViewMode m);  // "strategy", "strategy_ev", "ev", "equity", "eqr", "range", "compare_ev"
+    ViewMode m);  // "strategy", "strategy_ev", "ev", "equity", "eqr", "range", "compare_ev", "strategy_react"
 std::optional<ViewMode> mode_from_name(std::string_view s);
 
 }  // namespace gs::app

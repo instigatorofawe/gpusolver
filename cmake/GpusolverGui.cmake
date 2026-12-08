@@ -73,6 +73,7 @@ add_library(gpusolver_app STATIC
   src/app/views.cpp  # S2 U4b: browser content views
   src/app/filter_set.cpp src/app/range_explorer.cpp src/app/range_graph.cpp src/app/node_export.cpp  # U7
   src/app/node_lock.cpp src/app/compare_nodes.cpp  # U11
+  src/app/size_group.cpp src/app/strategy_react.cpp  # U15
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)

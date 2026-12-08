@@ -7,8 +7,8 @@
 namespace gs::app {
 
 namespace {
-constexpr std::array<std::string_view, 7> kModes = {"strategy", "strategy_ev", "ev",        "equity",
-                                                    "eqr",      "range",       "compare_ev"};
+constexpr std::array<std::string_view, 8> kModes = {"strategy", "strategy_ev", "ev",         "equity",
+                                                    "eqr",      "range",       "compare_ev", "strategy_react"};
 constexpr std::array<std::string_view, 3> kUnits = {"chips", "pct", "bb"};
 
 std::string encode_value(std::string_view v) {
@@ -69,6 +69,10 @@ std::string ViewState::encode() const {
     for (const uint8_t m : filter.suits) p += (p.empty() ? "" : ",") + std::to_string(int(m));
     s += "&suits=" + p;
   }
+  if (size_grouping != SizeGrouping::kAll) {
+    s += "&group=";
+    s += size_grouping_name(size_grouping);
+  }
   for (const auto& [k, v] : extra) s += "&" + k + "=" + v;
   return s;
 }
@@ -125,6 +129,8 @@ ViewState ViewState::decode(std::string_view q) {
         rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
       }
       while (!v.filter.suits.empty() && v.filter.suits.back() == 0) v.filter.suits.pop_back();
+    } else if (key == "group") {
+      v.size_grouping = size_grouping_from_name(val).value_or(SizeGrouping::kAll);
     } else {
       v.extra.emplace_back(std::string(key), std::string(val));
     }

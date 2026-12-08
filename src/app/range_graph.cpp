@@ -288,6 +288,11 @@ std::string value_readout(const gs::api::NodeView* node, ViewMode mode, int seat
       const std::optional<double> v = size_t(seat) < n.seat_ev.size() ? std::optional<double>(n.seat_ev[size_t(seat)]) : sum.ev;
       return v ? name + " EV: " + f.ev(*v, double(n.header.pot)) : "";
     }
+    case ViewMode::kEqr: {
+      if (n.values_stale && n.seat_eqr.empty() && n.eqr.empty()) return name + " EQR: – (Refresh)";
+      const std::optional<double> v = size_t(seat) < n.seat_eqr.size() ? std::optional<double>(n.seat_eqr[size_t(seat)]) : sum.eqr;
+      return v ? name + " EQR: " + NumberFormat::percent(*v, 0) : name + " EQR: –";
+    }
     case ViewMode::kRange: {
       const CardMask board = board_mask(n.header.board);
       int live = 0;

@@ -60,6 +60,7 @@ uint32_t BrowserModel::fields_for(ViewMode mode, uint32_t extra) {
       f |= kValues | kActionValues;
       break;
     case ViewMode::kStrategy:
+    case ViewMode::kStrategyReact:
     case ViewMode::kRange:
       break;
   }

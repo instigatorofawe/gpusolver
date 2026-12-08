@@ -146,6 +146,11 @@ struct ComboTileOptions {
   NumberFormat format;
   HeatScale scale;  // value views: the grid's scale (value_scale()), so a tile matches its cell
   std::shared_ptr<const HandFilter> filter;  // U7: combos it leaves out draw as not in range ("filtered")
+  // U15: browser extras.
+  SizeGrouping size_grouping = SizeGrouping::kAll;
+  std::vector<double> bucket_edges = default_bucket_edges();
+  int compare_a = -1, compare_b = -1;
+  std::shared_ptr<const ReactData> react;
 };
 ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const ComboTileOptions& options);
 

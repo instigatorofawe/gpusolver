@@ -64,6 +64,7 @@ struct ViewColumnInput {
   gs::api::SeatVec seats;  // the node's seats, for "OOP (BB)"; empty: plain "OOP" / "IP"
   bool show_folded_hands = false;
   Platform platform = Platform::kMac;
+  FrequencyMode frequency_mode = FrequencyMode::kCombo;
 };
 ViewColumn view_column(const ViewColumnInput& in);
 
@@ -168,7 +169,8 @@ std::string node_link(const std::string& solution_id, const std::string& file_hi
 
 // "OOP (BB) to act   Strategy+EV   287.3 combos   @ it 412   EV in % pot" (the grid's title, the
 // iteration stamp, and the EV unit in the modes that print EVs).
-std::string grid_heading(const GridModel& g, ViewMode mode, Units units);
+std::string grid_heading(const GridModel& g, ViewMode mode, Units units,
+                         FrequencyMode freq = FrequencyMode::kCombo);
 
 // ---- Cell context menu (gui.md §2.12 "Context menus on cells") ---------------------------------------------
 
