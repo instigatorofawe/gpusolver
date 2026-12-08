@@ -734,12 +734,12 @@ the action summary below and a combo detail and dock at the bottom.
   with a tooltip. The suit rows (one per hole card, `suit_filter_rows`) are the hand filter's (U7, §2.9).
 - **Graph** (U7, ui_u7.md): per shown seat and metric, the seat's range as a sorted-value curve. The x axis is
   the combo's position in the range by matchup weight (0–100, ticks every 10, or 25 when narrow). The y axis
-  is equity in %, or EV in % of the node's pot; it grows in steps of 25 above 100. Every combo is a round
-  marker.
+  is equity in %, or EV in % of the node's pot; above 100 it grows in steps of 25, coarser (50, 100, 250, …)
+  past 12 ticks. Every combo is a round marker.
   - Show boxes on the right: one per seat of the node, then Equity (on) and EV (off). They persist in
     Settings.
   - Legend above the plot, in-position seat first, EQ before EV: "IP EQ: 44.46", "IP EV: 88.31" (current
-    units). The tooltip gives the combos, EQR and the values stamp. In a value view, the legend row also
+    units), each with its series swatch. The tooltip gives the combos, EQR and the values stamp. In a value view, the legend row also
     shows the grid seat's readout ("OOP Equity: 50.14", or "172.4 combos · 14.66 %" in Range).
   - Markers carry the selection and the curves never re-sort:
     - a hand filter thins the curves and marks only the passing combos;
@@ -909,7 +909,7 @@ it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on 
 ### 2.9 Range Explorer and filters (U7, as built; ui_u7.md)
 
 - **Range Explorer**, the right column's first and default tab (Analysis ▸ Range Explorer ⇧⌘X shows it).
-  - Header: Clear, Full bars, % (combos or share).
+  - Header: Clear, Full bars, c / % (combos or share).
   - Groups in one scrolling list:
     - Made hands, strongest first (`category_defs`).
     - Draws: combo, nut flush, flush, open-ended, gutshot, backdoor flush with 2 cards, with 1 card, backdoor
@@ -925,13 +925,15 @@ it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on 
     - The acting seat's bar is split into the action colours; others are grey. Bars scale to the seat's
       largest row as counted; Full bars fills every non-empty bar.
     - Rows empty in the unfiltered range are hidden; rows a filter empties stay at 0.0c.
-  - Footer: "OOP: 34.1c (12.0%)   Filtered   IP: …", or "-" without a filter.
+  - Footer: "OOP: 34.1c (12.0%)   Filtered   IP: …"; the amounts read "-" without a filter.
   - Under the footer:
     - the expression field: it applies as it parses, and an error keeps the last good filter with a red
       border and the column;
     - Copy: the filtered range of the grid's seat as range text;
     - Customize…: custom groups as "Name; expression" lines, where errors block OK;
-    - ?: the syntax help.
+    - ?: shows or hides the syntax help under the field.
+  - A picked or typed custom group that no longer exists turns the filter off; the field's error line says
+    so ("Filter off: no custom group named …") until the filter changes.
 - **Hand filter** (`gs::app::FilterSet`, part of the view state, so it persists across navigation).
   - Picking rows:
     - A click on a row selects it (green outline); a right click excludes it (red outline).
@@ -945,7 +947,7 @@ it once the pin, focus and selection are cleared (§2.5) [GW S1] (first item on 
   - Where the filter shows:
     - the grid aggregates the passing combos, and a class with none draws as out of range;
     - tiles and the Combos table mark the rest "filtered";
-    - the action boxes show the filtered range;
+    - the action boxes show the filtered range (without the engine's whole-range real frequency);
     - the graph marks the passing combos.
   - Hovering a row previews it in the boxes and the graph.
   - Esc clears the filter after the pin, the selection and the action filter; so do Clear and Edit ▸ Clear
@@ -2221,7 +2223,7 @@ Pio-shaped specs and new sizes. The v0.2 engine is complete.
 | U6 | `gui/u6-rangeeditor` | full range editor in L4's frame: select presets, range arithmetic, preflop orders and hand-orders tree, top-X % slider (From–To as an option), suit toggles + 2x2 tiles, Swap, clipboard importer (incl. GTO+ bracket weights) | L4 | C3 | 1.0 |
 | U9 | `gui/u9-treeeditor` | the line-editor window opened by Preview Tree (chip view of the tree with sizes and % pot, size sources from E8b, remove / add lines, the edit lists as `tree.edits`); the summary row on the tree tab comes from L3 | L3 / E8, E8b, E9 | C2+ | 0.75 |
 | U11 | `gui/u11-nodelock` (moved from v0.3 with E10, user 2026-12-07) | Pio 2.0-style Node Locking window mapped onto E10 / E10b (ui_layout_plan.md §3.6): presentation choice incl. EV mistakes, selection block, slider rows via `adjust_lock_strategy`, preview, Lock / Unlock / Revert, change without locking (`"lock": false`), Save and Close through `check_locks` and the rebuild offer, read-only mode for opened files, re-apply after a rebuild, locked-node marks in the Browser, the stop-on-gain control (`Targets::target_seat`), Compare Nodes (before / after) | L2, L3 / E10, E10b | C1+ | 1.75 |
-| U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
+| U15 | `gui/u15-browser-extras` | EQR and `Compare` views, **Strategy+React** (app core), real frequency (E2b), the Pio weight checkboxes and cell fills, size grouping (All / Bucket / Simple) and Grid Image export (from U7, user decision Q1), line memory (D15), `NodeCache` + prefetch (D8), auto-refresh while solving (`Job::set_value_refresh`), re-query after an applied lock | L2 / E2b | C5+, C6 | 1.0 |
 | U5 | `gui/u5-library` | Save Full; Library window over `Store`; favorites (⌘D, `SolutionID`-based, D36) and `isolver://` links with `DeepLinkRouter`; registry parking (the Trees and Ranges folder lists moved to L3 / L4) | W1 / E7b | C4, C9, C11 | 0.6 |
 
 **v0.2 total ≈ 17.15 cycles** (engine `6.25`, contracts `0.25`, layout `3.1`, UI `7.55`), up from 13.5 by

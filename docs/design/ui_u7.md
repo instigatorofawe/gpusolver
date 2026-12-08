@@ -6,7 +6,7 @@ the user's decisions of 2026-12-07:
 
 - Q1: size grouping (All / Bucket / Simple) and the Grid Image export move to U15.
 - Q2: the backdoor flush rows are split in the app core (2 cards / 1 card); no engine change.
-- Q3 (final): the explorer's rows are not recounted per group (not faceted); see §3.1.
+- Q3 (final): the explorer's rows are not recounted per group (not faceted); see §2 (the wording is open, §6).
 
 The Browser's middle column now has the graph, the right column's first (and default) tab is the Range
 Explorer, and the suit rows filter the hands. gui.md §2.5 and §2.9 describe the result. Screenshots and logs
@@ -29,11 +29,12 @@ So equity is asked for only while something shows it (`BrowserModel::set_extra_f
 buckets, a hand filter that tests `eq`, or the Equity / EQR views. `kCategories` (7–40 µs per node,
 v02_e6.md §2) is asked for in every mode. A field that the snapshot lacks re-queries the node once.
 
-The panels' own models run on the UI thread once per node change, filter edit or hover. The gate times them
-once per run (`u7-cost` info line; this Mac, the stub's root, inside the running app): `range_explorer` about
-0.2 ms, and `range_graph` with four curves (Equity + EV) 4–5 ms per call. On the unit fixture outside the app,
-the figures are 0.02 ms and 0.6 ms. The path strings are written without `snprintf`. Above 100 the graph's y
-axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 ticks.
+The panels' own models run on the UI thread once per node change or filter edit; a row hover only re-marks the
+graph (`set_graph_hover`), and unchanged inputs skip the recompute (§7). The gate times them once per run
+(`u7-cost` info line; this Mac, the stub's root, inside the running app): `range_explorer` about 0.2 ms, and
+`range_graph` with four curves (Equity + EV) 1.4 ms per call. On the unit fixture outside the app, the figures
+are 0.02 ms and 0.6 ms. The path strings are written without `snprintf`. Above 100 the graph's y axis takes
+coarser steps (25, 50, 100, 250, 500, 1000, 2500, …), so it never has more than 13 ticks.
 
 ## 1. What changed, per scope item
 
@@ -87,7 +88,9 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
   - Visibility comes from the unfiltered range: a row stays at 0.0c under a filter.
   - Bars scale to the seat's largest row as counted. Full bars fill every non-empty bar.
   - An action selection (`action_weights`) weights the actor's rows and blanks the other seats.
-  - The footer gives each seat's filtered combos and share, or "-" without a filter.
+  - The footer gives each seat's filtered combos and share, or "-" without a filter; `footer_line` builds
+    the line ("OOP: 3.0c (0.8%)   Filtered   IP: 9.0c (1.9%)"; "Filtered   S1: …   S2: …   S3: …" for
+    another seat count).
   - `explorer_row_mask` returns a row's combos (the hover preview).
 - **`src/app/range_graph.{hpp,cpp}`, the graph.**
   - Per shown seat and metric, a sorted-value curve:
@@ -100,8 +103,9 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
     - with a hand filter, the passing combos on every curve, and the curves thin;
     - with an action selection, radius ∝ the frequency, on the actor's curve only;
     - for a hovered row, its combos (∧ the filter) in the highlight colour.
-  - Y axis 0–100 with ticks every 10; it grows in steps of 25 above 100. X ticks every 10, or every 25 when
-    the plot is narrower than 320 px.
+  - Y axis 0–100 with ticks every 10; above 100 it grows in steps of 25, coarser past 12 ticks. X ticks
+    every 10, or every 25 when the plot is narrower than 320 px.
+  - `set_graph_hover` re-marks the hovered row on an existing graph (the hover preview without the curves).
   - Legend: the in-position seat first, EQ before EV per seat; `seat_equity` / `seat_ev` in the current
     units. Its tooltip has the combos, EQR and the values stamp.
   - Notes: "No equity at this node", "No values yet: Refresh (⇧⌘R)".
@@ -127,13 +131,13 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
 ### 1.2 UI (Slint draws, C++ wires)
 
 - **Graph** (`ui/components/range_graph.slint`, `DistributionGraph`) in the middle column's graph slot:
-  - the legend row (coloured per series) with the G5 readout on its right;
+  - the legend row (a series swatch, then the text in the ink colour) with the G5 readout on its right;
   - y labels, the plot with grid lines and the paths, and x labels;
   - the show boxes on the right: one per seat of the node, then Equity and EV, persisted in Settings.
   - The plot reports its size (`graph-resized`), and the model recomputes for the new aspect ratio.
 - **Range Explorer** (`ui/browser/range_explorer.slint`) is the right column's first tab and its default
   (`BrowserViews::dock_tab_`).
-  - Header: Clear, Full bars, %.
+  - Header: Clear, Full bars, c / %.
   - Seat heads, then one scrolling list with the group titles inline.
   - Rows:
     - With two seats, two-sided: seat 0's bar grows leftward, then its amount, the row's name, seat 1's
@@ -151,7 +155,9 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
     - Copy: the filtered range of the grid's seat as range text.
     - Customize…: an in-window sheet with "Name; expression" lines. Errors are listed and block OK, and
       Esc cancels.
-    - ?: the syntax help.
+    - ?: shows or hides the syntax help under the field.
+  - A picked or typed custom group that no longer exists turns the filter off; the field's error line reads
+    "Filter off: no custom group named …".
 - **Suit rows** are live, with one row per hole card from the model. An active row fades the suits it
   leaves out; ⌘-click adds a suit.
 - **Action boxes**:
@@ -166,7 +172,7 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
   - Esc: the pin and focus cell, then the selection, then the action filter, then the hand filter.
 - **Settings ▸ Data presentation** adds "Range Explorer: equity buckets" and "EV buckets" with their edges
   (comma lists). An invalid list turns the line red and is not applied.
-- **Tokens**: `ChartColors` (series, highlight, track, bar, axis, pick-in, pick-out) in both themes;
+- **Tokens**: `ChartColors` (series, highlight, track, bar, pick-in, pick-out) in both themes;
   ux_tokens.md §2.1–2.2. New files have no layout px literals, and the lint baseline is unchanged at 117.
 
 ## 2. Deviations from the brief
@@ -197,7 +203,7 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
 
 ## 3. Tests
 
-### 3.1 Unit tests (`gpusolver_app_tests`, 175 tests)
+### 3.1 Unit tests (`gpusolver_app_tests`, 181 tests after the fix round)
 
 - New `tests/app/test_app_filter_set.cpp`:
   - parse forms and errors with positions, and custom-group cycles;
@@ -223,6 +229,10 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
     - filter markers = passing combos, action markers on the actor only, hover marks;
     - the no-equity note and the readouts.
   - Node CSV: the row count and header.
+  - Fix round (§7): a chance node (no actor split, both curves, no boxes), a synthetic three-seat node
+    (three cells per row, the footer line, seat order and tones), the two-seat footer line, hover-only
+    marks equal to a full recompute, the y steps, no real frequency for a filtered or weighted range, and
+    lower-case letters not read as ranks.
   - `fields_for` and `HandFilter::fields`.
 - Edited: `test_app_settings.cpp` (v5 round trip, v4 defaults, malformed edges), `test_app_views.cpp`
   (the cell menu item is live), and `tests/app/fixtures.cpp` (now reads `made_category` / `draw_flags`).
@@ -249,6 +259,9 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
   - `u7-exports`: Node as CSV through a scripted dialog (855 rows, the filter in the header), and Copy puts
     the range text on the clipboard.
   - `u7-screens`: light and dark.
+  - Fix round (§7): `u7-row-preview` (the boxes follow a hovered row and return), `u7-field-clear`,
+    `u7-graph-boxes`, `u7-explorer-boxes`, `u7-three-seats`, `u7-cell-menu`, `u7-stale-group`, Copy Range
+    Taking in `u7-exports`, and the syntax help in `u7-screens`.
 - Changed: `u3-running-view-busy` first turns off the graph's Equity box and the explorer's equity buckets
   (restored afterwards). Otherwise equity is already in the snapshot and the Equity view needs no query to
   hold.
@@ -268,8 +281,9 @@ axis takes coarser steps (25, 50, 100, 250, …), so it never has more than 13 t
 | e2e, stub engine | 0 failures | 0 failures |
 | e2e, real engine | 0 failures | 0 failures |
 
-`u7-cost` on Linux: `range_explorer` 46 µs and `range_graph` 245 µs. The macOS in-app figure (4–5 ms) is
-higher than both the unit fixture there and Linux. It was not investigated further (backlog U7-b5).
+`u7-cost` on Linux: `range_explorer` 46 µs and `range_graph` 245 µs. The macOS in-app figure (1.3–1.4 ms in
+the fix round, 4–5 ms in the first run) is higher than both the unit fixture there and Linux. It was not
+investigated further (backlog U7-b5). The fix round's results are in §7.3.
 
 ## 4. Where preflop and PLO plug in
 
@@ -303,10 +317,73 @@ higher than both the unit fixture there and Linux. It was not investigated furth
 | U7-b2 | PLO: hand text in filter expressions and the four-card suit rule (`FilterTerm::kCombos`, `suits_pass`) | 0.05 |
 | U7-b5 | Profile `range_graph` inside the macOS app (4–5 ms per call vs 0.25 ms on Linux) | 0.01 |
 | U7-b4 | Explorer keyboard navigation (rows are pointer-only; the accessible default action toggles) | 0.02 |
+| U7-b6 | Explorer bar tracks: about 45 px each at 1280 × 840 (the label column is 6.5 × control-h), so small rows are 1-px lines; tune the label width or let the column grow | 0.01 |
+| U7-b7 | The real (matchup-weighted) frequency of a filtered or weighted range in the action boxes (now left out; the engine's value is the whole range's) | 0.01 |
+| U7-b8 | One `--perf-idle` run with the graph redrawn at up to 10 Hz while solving, before release (not in the allowed run list this round) | 0.005 |
 | notes §3(b) | (backlog as before; not built) | – |
 
 ## 6. Open issues
 
-- Q3 wording vs evidence (§2): confirm the built behaviour.
+- Q3 wording vs evidence (§2): confirm the built behaviour with the user and fix the decision text. The review
+  agrees with the build (frame `d_222`, notes §1.3 #23 and #26, brief §6 option (b)). If the literal wording
+  was meant: in `range_explorer()`, count the rows of groups without a pick over the unfiltered range.
 - The explorer's Copy uses the grid's seat. At a node where the grid shows the actor, that is the actor's
   filtered range.
+
+## 7. Fix round (review of the seven U7 commits)
+
+The review found no blockers, one major bug and eight minor issues. Each was checked against the code first;
+all were real.
+
+### 7.1 Per finding
+
+| Finding | What was done |
+|---|---|
+| M1: emptying the field kept row picks | Fixed. `filter_edited`: empty text drops the hand clause whatever made it (`with_typed(cur, "")`; the suit rows stay). Gate `u7-field-clear` empties the field after the row clicks and checks no picks, no outline, an unfiltered grid and the footer's "-". |
+| D1: Q3 wording | No code change (the review agrees with the build). Open for the user (§6). |
+| m1: "real" % beside a filtered or weighted range | Fixed. `action_chips` leaves `freq_real` out when it gets a mask or weights, so the box no longer shows "real". The matchup-weighted value of the part is backlog U7-b7. Unit test `app_action_chips_real_frequency`. |
+| m2: hover and pin rebuilt the list and the graph | Fixed. `apply_panels` splits into `apply_explorer` and `apply_graph`. A row hover calls only `apply_summary` and `apply_graph`, and `apply_graph` re-marks only (`set_graph_hover`, from the combos each series keeps). The graph recomputes only when its key changes: the node (held `NavResult`), the filter masks, the selection weights, the boxes, the units, the custom groups and the size. The explorer writes rows only when its model differs, in place (`set_row_data`) when the count is the same. Series and the other lists go through `pk::sync`. Unit test `app_graph_hover_only`: the hover-only marks equal a full recompute. |
+| m3: test gaps | Unit: `app_explorer_chance_node`, `app_explorer_three_seats` (synthetic third seat: three cells per row, the footer line, seat order, tone 4 for the third seat). Gate: `u7-row-preview` (the boxes follow a hovered row without a filter and return), `u7-row-hover` now hovers a draw row other than the selection (on screen on both platforms), `u7-graph-boxes`, `u7-explorer-boxes`, `u7-three-seats` (the Slint list form drawn from three-seat rows, `u7_three_seats.png`), `u7-cell-menu`, and Copy Range Taking in `u7-exports`. |
+| m4: a missing custom group turned the filter off silently | Fixed. `apply_panels` shows `HandFilter::error()` in the field's error line as "Filter off: no custom group named "TRASH"" until the filter changes (red border, tooltip, the line under the field). Gate `u7-stale-group`: TRASH is removed from Settings while picked. |
+| m5: legend contrast in light | Fixed. The legend text is `Ink.primary` (Caption primary) with a series swatch before it. |
+| m6: the scroll bar drew over the IP bars | Fixed. The list has `padding-right: Space.lg` (the Fluent thumb and its edge). |
+| m7: "?" was a tooltip only | Fixed. "?" toggles the syntax help as a block under the field (click or the accessible action). An inline block, not a popup: the app has no `PopupWindow` yet, and the block needs no focus handling. Shown in `u7_browser_*.png`. |
+| m8: u7-exports left its scripted dialogs | Fixed. `App::set_dialogs` returns the dialogs it replaces; the check step puts them back. |
+| Nit: lower-case ranks | Fixed: single-letter ranks are upper case only (`T` = tens, `t` is the start of a name). Unit test. |
+| Nit: y steps vs the doc | Fixed in code to match the doc: 25, 50, 100, 250, 500, 1000, 2500, … Unit test `app_graph_y_steps`. |
+| Nit: `without_hand_clauses` | Removed (unused). |
+| Nit: footer built in the apps layer | Moved: `RangeExplorer::footer_line`. |
+| Nit: Slint decoded the suit mask | Fixed: `suit-on` is one flag per row and suit from C++. |
+| Nit: `kHoldemHandCards` in two places | One member (`BrowserViews::suit_rows_`) feeds the suit rows and `toggled_suit`. The NodeView has no hand size yet, so the value stays hold'em's until PLO (U7-b2). |
+| Nit: 45 px bar tracks | Backlog U7-b6. |
+| Nit: ValuesTable removed, seat EV only with the EV box | No change: brief G4. |
+| Nit: gui.md U15 row | Lists size grouping and Grid Image export now. |
+| Nit: stale cross-references | Fixed (ui_u7.md §0 / §1.1 / §1.2 / §3.2, ux_tokens.md §2.1–2.2, and the Q3 pointer above). |
+| Nit: `ChartColors.axis` unused | Removed, with its ux_tokens.md row. |
+| Nit: "%" box, footer without "Filtered" | The box reads "c / %"; the footer always has "Filtered" with two seats ("OOP: -   Filtered   IP: -"). |
+| Nit: gate_e2e.cpp null check | Fixed. |
+
+### 7.2 Commits
+
+`fa2d906` (M1), `fe07349` (app core: hover-only marks, footer line, real frequency, ranks, y steps, tests),
+`c9f258f` (Browser: change-only pushes, stale filter error, suit flags), `b0a4a26` (UI: legend swatches,
+scroll bar padding, "?" help, "c / %", axis token), `d67f937` (gate coverage, dialogs restored, the e2e null
+check), and this document.
+
+### 7.3 Results
+
+| Check | macOS (arm64, this Mac) | Linux arm64 (Docker, Ubuntu 24.04, Xvfb) |
+|---|---|---|
+| Build, no new warnings | yes (the old duplicate `-lSystem` only) | yes (Slint's Cargo manifest warning only), 352 s clean |
+| `gpusolver_app_tests` | 181 / 181 | in ctest |
+| full ctest | 29 / 29 (schema validate skipped, as before) | not run |
+| `ctest -R "gpusolver_app\|isolver"` | 17 / 17 | 17 / 17 |
+| token lint `--strict` | OK, layout_px 117 (unchanged) | OK |
+| smoke | PASS | PASS |
+| gate, stub engine | 0 failures, 168 PASS lines (131–137 s) | 0 failures (131 s) |
+| e2e, stub engine | 0 failures | 0 failures |
+| e2e, real engine | 0 failures (`IP EQ: 44.46`) | 0 failures |
+
+`u7-cost`: macOS 0.21–0.24 ms explorer, 1.3–1.4 ms graph; Linux 47–55 µs and 236–258 µs. The first Linux
+runs of the new `u7-row-hover` failed: the draw row it picked was scrolled out of the list under DejaVu Sans. The
+step now picks a row that is on screen; that was a gate fix, not an app fix.
