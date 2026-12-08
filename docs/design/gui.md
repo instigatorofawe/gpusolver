@@ -661,9 +661,10 @@ the square 13×13 grid; the editing column takes the rest of the width:
   cell backgrounds (`GridColors.blocked`) under the hatch.
 - **Completed in U6 (`ui_u6.md`):**
   - **Select presets**: `More presets… ▾` popover with `Replace` / `Add` mode toggle and 12 hand-class presets
-    (Pocket Pairs, Broadway, Suited Broadways, Offsuit Broadways, Suited Aces, Offsuit Aces, Suited Kings,
-    Suited Connectors, Suited One-Gappers, Connectors, All Suited, All Offsuit), painted with the current brush
-    weight and respecting cell/combo locks and active suit filters.
+    (`Pocket Pairs (22+)`, `Suited Hands`, `Offsuit Hands`, `Broadways (T+)`, `Suited Broadways`, `Offsuit Broadways`,
+    `Suited Connectors`, `Suited 1-Gappers`, `Suited Aces (A2s+)`, `All Aces (Ax)`, `All Kings (Kx)`, `No Pairs`),
+    painted with the current brush weight (falling back to `1.0` when brush is `0`, preserving higher existing weights
+    in `Add` mode) and respecting cell/combo locks and active suit filters.
   - **Range arithmetic**: inline `+`, `−`, `Max`, `Min` buttons and `Range Arithmetic ▾` menu combining the
     working range with the clipboard range (clamped to `[0, 1]`, respecting locks).
   - **Suit toggles & interactive combo tiles**: two 4-suit rows (1st / 2nd card; click toggles, Shift-click
@@ -674,8 +675,9 @@ the square 13×13 grid; the editing column takes the rest of the width:
   - **Preflop hand orders & Top-X % / From–To slider**: `Preflop orders ▾` menu (Save / Copy / Paste / Reset to
     Default), `Preflop hand orders` tree listing 4 built-in 169-class rankings (`Default`, `Equity vs Random`,
     `Playability (Suited & Connected)`, `Pairs & High Cards`) and user-saved orders under
-    `Library/PreflopOrders/*.txt`, plus the bottom `Top [X] %` slider with an optional `From–To` percentile band
-    (two synced fields, −/+ step buttons, sliders with undo coalescing).
+    `Library/PreflopOrders/*.txt`, plus the bottom `Top [X] %` slider (synced field, `−/+` step buttons, and slider
+    with undo coalescing) and an optional `From–To` percentile band (two synced fields and sliders with undo
+    coalescing).
   - **Swap with the other seat**: stages a swap of both seats' ranges inside the sheet's undo stack (`Cancel`
     leaves the document untouched; `OK` commits both seats atomically in one document undo step).
   - **Clipboard importer**: `From clipboard`, `Copy / Paste ▾ ▸ Paste Range`, and range arithmetic accept standard
