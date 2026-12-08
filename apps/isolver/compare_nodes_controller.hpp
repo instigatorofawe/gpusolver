@@ -9,6 +9,7 @@
 
 #include "app.h"
 #include "app/compare_nodes.hpp"
+#include "app/query_worker.hpp"
 #include "app/workspace.hpp"
 #include "component_adapters.hpp"
 
@@ -36,6 +37,7 @@ class CompareNodesController {
   void close();
   void detach();
   bool is_open() const { return shown_ && model_.valid(); }
+  bool busy() const { return busy_; }
 
   void apply_settings();
   void refresh_after();
@@ -70,8 +72,12 @@ class CompareNodesController {
 
   bool live_refreshable_ = false;
   bool shown_ = false;
+  bool busy_ = false;
+  uint64_t op_gen_ = 0;
   int hovered_class_ = -1;
   int pinned_class_ = -1;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  gs::app::QueryWorker worker_;  // last: joined first on destruction
 };
 
 }  // namespace isolver

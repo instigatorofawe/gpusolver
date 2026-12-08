@@ -8,6 +8,7 @@
 #include "app/cards.hpp"
 #include "app/filter_set.hpp"
 #include "app/format.hpp"
+#include "app/node_path.hpp"
 #include "app/palette.hpp"
 #include "app/pk_cards.hpp"
 
@@ -84,6 +85,10 @@ NodeLockController::NodeLockController(App& app, gs::app::Workspace& ws, Host ho
 NodeLockController::~NodeLockController() { detach(); }
 
 void NodeLockController::detach() {
+  alive_.reset();
+  ++op_gen_;
+  busy_ = false;
+  fetching_ = false;
   ws_ = nullptr;
   shown_ = false;
   model_.close();
@@ -96,6 +101,8 @@ void NodeLockController::detach() {
     w.on_cell_clicked([](int) {});
     w.on_cell_toggled([](int) {});
     w.on_freeze_changed([](bool) {});
+    w.on_whole_action_clicked([](int, bool) {});
+    w.on_whole_filter_cleared([] {});
     w.on_mini_clicked([](int) {});
     w.on_tile_clicked([](int) {});
     w.on_expr_applied([](slint::SharedString) {});
@@ -193,6 +200,17 @@ void NodeLockController::bind_window() {
     frozen_ = f;
     if (window_) (*window_)->set_tiles_frozen(f);
   });
+  w.on_whole_action_clicked([this](int action, bool add) {
+    if (!ws_ || !model_.is_open()) return;
+    action_filter_ = gs::app::toggled(action_filter_, action, add);
+    if (host_.emit) host_.emit("nodelock-action-filter:" + std::to_string(action));
+    push_grid_and_summary();
+  });
+  w.on_whole_filter_cleared([this] {
+    if (!ws_ || !model_.is_open()) return;
+    action_filter_.clear();
+    push_grid_and_summary();
+  });
   w.on_mini_clicked([this](int cls) {
     if (!ws_ || !model_.is_open()) return;
     pinned_class_ = cls;
@@ -272,6 +290,9 @@ void NodeLockController::bind_window() {
     if (window_) (*window_)->set_error_open(false);
   });
   w.window().on_close_requested([this] {
+    ++op_gen_;
+    busy_ = false;
+    fetching_ = false;
     shown_ = false;
     model_.close();
     return slint::CloseRequestResponse::HideWindow;
@@ -287,23 +308,11 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
     return false;
   }
 
-  // Fetch full fields (incl. action EV, equity, categories) so EV mistakes, sliders, and Range Explorer work.
-  gs::api::NodeView node = snap->node();
-  if (const auto src = ws_->browser().source()) {
-    gs::api::NodeQuery q;
-    q.path = node.header.path;
-    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues |
-               gs::api::kActionValues | gs::api::kEquity | gs::api::kCategories;
-    q.allow_stale_values = true;
-    q.with_line = false;
-    const gs::api::NavResult nav = src->navigate(q);
-    if (nav.status.ok() && nav.node.status.ok() && !nav.node.strategy.empty()) node = nav.node;
-  }
-
+  const gs::api::NodeView& node = snap->node();
   const bool read_only = !ws_->can_lock_nodes();
   const bool solving = is_job_solving(*ws_);
   const auto& settings = app_.settings();
-  if (!model_.open(node, ws_->locks_json(), read_only, solving, settings.data.explorer.custom,
+  if (!model_.open(node, ws_->locks_doc(), read_only, solving, settings.data.explorer.custom,
                    settings.action_palette(), settings.appearance.band_order,
                    ws_->browser().number_format(), preselect_classes)) {
     if (host_.status) host_.status("Cannot open Node Locking for this node");
@@ -311,12 +320,16 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
   }
 
   browser_filter_mask_ = browser_filter_mask;
+  action_filter_.clear();
   hovered_class_ = preselect_classes.empty() ? -1 : preselect_classes.front();
   pinned_class_ = hovered_class_;
   frozen_ = false;
   conflict_open_ = false;
   error_open_ = false;
+  busy_ = false;
+  fetching_ = false;
   pending_locks_json_.clear();
+  const uint64_t gen = ++op_gen_;
 
   ensure_window();
   push_theme();
@@ -329,10 +342,38 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
   (*window_)->show();
   shown_ = true;
   if (host_.emit) host_.emit("nodelock-opened:" + node.header.path);
+
+  // Fetch full fields (action EV, equity, categories) asynchronously off the UI thread so EV mistakes,
+  // EV-aware sliders, and Range Explorer categories populate without blocking the event loop.
+  if (const auto src = ws_->browser().source()) {
+    fetching_ = true;
+    const std::string path = node.header.path;
+    const std::weak_ptr<bool> alive = alive_;
+    worker_.submit([this, alive, src, path, gen] {
+      gs::api::NodeQuery q;
+      q.path = path;
+      q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues |
+                 gs::api::kActionValues | gs::api::kEquity | gs::api::kCategories;
+      q.allow_stale_values = true;
+      q.with_line = false;
+      gs::api::NavResult nav = src->navigate(q);
+      slint::invoke_from_event_loop([this, alive, gen, nav = std::move(nav)] {
+        if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
+        fetching_ = false;
+        if (nav.status.ok() && nav.node.status.ok() && !nav.node.strategy.empty()) {
+          model_.update_node_values(nav.node);
+          push_all();
+        }
+      });
+    });
+  }
   return true;
 }
 
 void NodeLockController::close() {
+  ++op_gen_;
+  busy_ = false;
+  fetching_ = false;
   shown_ = false;
   conflict_open_ = false;
   error_open_ = false;
@@ -373,14 +414,20 @@ void NodeLockController::push_all() {
 void NodeLockController::push_header_and_status() {
   if (!window_ || !model_.is_open()) return;
   auto& w = *(*window_);
-  const std::string id = ws_ ? ws_->browser().node_id(app_.settings().data.node_id) : model_.node_path();
+  const auto form = app_.settings().data.node_id;
+  std::string id;
+  if (form == gs::app::NodeIdForm::kPio && !model_.node().header.pio_id.empty()) {
+    id = model_.node().header.pio_id;
+  } else {
+    id = gs::app::display_node_id(model_.node_path(), form);
+  }
   const std::string heading = model_.actor_label() + " · " + (id.empty() ? model_.node_path() : id);
   w.set_window_title(str("Node Locking — " + heading));
   w.set_node_heading(str(heading));
   w.set_read_only(model_.read_only());
   w.set_solving(model_.solving());
-  w.set_can_edit(model_.can_edit());
-  w.set_can_save(model_.can_save());
+  w.set_can_edit(model_.can_edit() && !busy_);
+  w.set_can_save(model_.can_save() && !busy_);
   w.set_can_all_runouts(model_.can_all_runouts());
   w.set_all_runouts(model_.all_runouts());
   w.set_mixing_threshold(float(model_.mixing_threshold_pct()));
@@ -388,7 +435,7 @@ void NodeLockController::push_header_and_status() {
   w.set_fill_by_weight(model_.fill_by_weight());
   w.set_show_numbers(model_.show_numbers());
   w.set_has_action_ev(model_.has_action_ev());
-  w.set_status_summary(str(model_.status_summary()));
+  w.set_status_summary(str(busy_ ? "Applying locks…" : model_.status_summary()));
 
   std::string banner;
   std::string save_tip = "Check and apply locks to the live solve";
@@ -398,6 +445,9 @@ void NodeLockController::push_header_and_status() {
   } else if (model_.solving()) {
     banner = "Solving in progress: stop the solve to apply locks.";
     save_tip = "Stop the solve to apply locks";
+  } else if (busy_) {
+    banner = "Checking and applying locks…";
+    save_tip = "Lock operation in progress";
   }
   w.set_banner_text(str(banner));
   w.set_save_tip(str(save_tip));
@@ -412,7 +462,7 @@ void NodeLockController::push_grid_and_summary() {
   w.set_hl_unlocked(model_.highlight_unlocked());
 
   const gs::app::GridModel gm = model_.build_grid();
-  const gs::app::FilterView fv = gs::app::filter_view(gm, {});
+  const gs::app::FilterView fv = gs::app::filter_view(gm, action_filter_);
   grid_.apply(gm, fv);
   w.set_grid_columns(gm.columns);
   w.set_grid_numbers_sample(str(gm.numbers_sample));
@@ -425,23 +475,19 @@ void NodeLockController::push_grid_and_summary() {
   // Whole-range action summary.
   gs::app::GridModel whole_gm;
   whole_gm.actions = model_.whole_range_chips();
-  whole_summary_.apply(whole_gm, {}, {});
+  const gs::app::FilterView whole_fv = gs::app::filter_view(whole_gm, action_filter_);
+  whole_summary_.apply(whole_gm, whole_fv, action_filter_);
 
-  // Heat legend.
+  // Heat legend (consistent with build_grid() across all presentations, incl. EV mistakes).
   const bool heat = model_.shows_heat();
   w.set_show_heat(heat);
   if (heat) {
-    const auto scale = model_.active_heat_scale();
-    const gs::app::ViewMode vm =
-        model_.presentation() == LockPresentation::kEquity ? gs::app::ViewMode::kEquity : gs::app::ViewMode::kEv;
-    heat_.apply(gs::app::heat_legend(scale, vm, ws_ ? ws_->browser().number_format() : gs::app::NumberFormat{},
-                                     double(model_.node().header.pot)));
+    const auto fmt = ws_ ? ws_->browser().number_format() : gs::app::NumberFormat{};
+    heat_.apply(model_.active_heat_legend(fmt));
     w.set_heat_low(str(heat_.low));
     w.set_heat_mid(str(heat_.mid));
     w.set_heat_high(str(heat_.high));
-    w.set_heat_description(str(model_.presentation() == LockPresentation::kEvMistakes
-                                   ? "EV mistakes (max action EV minus adjusted strategy EV)"
-                                   : heat_.description));
+    w.set_heat_description(str(heat_.description));
   }
 }
 
@@ -599,7 +645,12 @@ void NodeLockController::push_tiles() {
 }
 
 void NodeLockController::commit_slider_text(int display_index, const std::string& text) {
-  if (!ws_ || !model_.is_open() || !model_.can_edit()) return;
+  if (!ws_ || !model_.is_open() || !model_.can_edit() || busy_) return;
+  const auto rows = model_.slider_rows();
+  if (display_index >= 0 && size_t(display_index) < rows.size()) {
+    const std::string cur = NumberFormat::fixed(rows[size_t(display_index)].pct, 1) + "%";
+    if (text == cur) return;
+  }
   std::string clean;
   for (char c : text)
     if ((c >= '0' && c <= '9') || c == '.' || c == '-') clean.push_back(c);
@@ -631,8 +682,7 @@ void NodeLockController::handle_action(const std::string& id) {
     model_.revert_selected();
     push_all();
   } else if (id == "revert_all") {
-    model_.select_all();
-    model_.revert_selected();
+    model_.revert_all();
     push_all();
   } else if (id == "lock_all") {
     model_.lock_all();
@@ -641,15 +691,37 @@ void NodeLockController::handle_action(const std::string& id) {
     model_.unlock_all();
     push_all();
   } else if (id == "clear_tree_locks") {
-    if (!model_.can_save()) return;
-    const auto st = ws_->clear_locks();
-    if (!st.ok()) {
-      show_errors({st.message});
+    if (!model_.can_save() || busy_) return;
+    const auto job = ws_->job().job_handle();
+    if (!job) {
+      show_errors({"Build the tree first"});
       return;
     }
-    if (host_.locks_applied) host_.locks_applied();
-    if (host_.status) host_.status("Cleared all node locks in the tree");
-    close();
+    busy_ = true;
+    push_header_and_status();
+    const uint64_t gen = ++op_gen_;
+    const uint64_t build_gen = ws_->job().build_generation();
+    const std::weak_ptr<bool> alive = alive_;
+    worker_.submit([this, alive, job, gen, build_gen] {
+      const gs::api::Status st = job->clear_locks();
+      slint::invoke_from_event_loop([this, alive, gen, build_gen, st] {
+        if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
+        busy_ = false;
+        if (ws_->job().build_generation() != build_gen) {
+          push_header_and_status();
+          return;
+        }
+        ws_->on_locks_cleared(st);
+        if (!st.ok()) {
+          show_errors({st.message});
+          push_header_and_status();
+          return;
+        }
+        if (host_.locks_applied) host_.locks_applied();
+        if (host_.status) host_.status("Cleared all node locks in the tree");
+        close();
+      });
+    });
   } else if (id == "select_all") {
     model_.select_all();
     push_all();
@@ -708,7 +780,7 @@ void NodeLockController::show_errors(const std::vector<std::string>& lines) {
   if (window_) (*window_)->set_error_open(true);
 }
 
-void NodeLockController::show_conflicts(const gs::api::LockResult& r) {
+void NodeLockController::show_conflicts(const gs::api::LockResult& r, const gs::api::LockResult& cls_check) {
   std::vector<LockConflictRowData> rows;
   bool any_all_runouts = model_.all_runouts();
   for (const auto& c : r.conflicts) {
@@ -726,9 +798,6 @@ void NodeLockController::show_conflicts(const gs::api::LockResult& r) {
   }
   pk::sync(*conflict_rows_, rows);
 
-  // Check whether apply_to_class is allowed (E10: apply_to_class returns status.ok() while still reporting
-  // informational conflicts; board-symmetry conflicts fail with !status.ok()).
-  const auto cls_check = ws_->check_locks(model_.build_locks_json("apply_to_class"));
   conflict_can_apply_class_ = cls_check.status.ok() && cls_check.errors.empty();
   conflict_can_rebuild_ = r.rebuild_offer;
 
@@ -756,52 +825,139 @@ void NodeLockController::show_conflicts(const gs::api::LockResult& r) {
 }
 
 void NodeLockController::trigger_save() {
-  if (!ws_ || !model_.is_open() || !model_.can_save()) return;
-  const std::string json = model_.build_locks_json("reject");
-  pending_locks_json_ = json;
-  const gs::api::LockResult chk = ws_->check_locks(json);
-  if (!chk.errors.empty()) {
-    std::vector<std::string> lines;
-    for (const auto& e : chk.errors)
-      lines.push_back((e.lock >= 0 ? "Entry " + std::to_string(e.lock) : std::string("Document")) +
-                      (e.status.location.empty() ? "" : " (" + e.status.location + ")") + ": " + e.status.message);
-    show_errors(lines);
-    if (host_.emit) host_.emit("nodelock-errors:" + std::to_string(lines.size()));
+  if (!ws_ || !model_.is_open() || !model_.can_save() || busy_) return;
+  const auto job = ws_->job().job_handle();
+  if (!job) {
+    show_errors({"Build the tree first"});
     return;
   }
-  if (!chk.conflicts.empty()) {
-    show_conflicts(chk);
-    return;
-  }
-  if (!chk.status.ok()) {
-    show_errors({chk.status.message});
-    return;
-  }
+  const std::string json_reject = model_.build_locks_json("reject");
+  const std::string json_cur_reject = model_.build_current_node_locks_json("reject");
+  const std::string json_cls = model_.build_locks_json("apply_to_class");
+  const std::string existing_iso = model_.existing_isomorphism();
   const gs::api::NodeView before = model_.node();
-  const gs::api::LockResult app = ws_->apply_locks(json, &before);
-  if (!app.status.ok()) {
-    show_errors({app.status.message});
-    return;
-  }
-  if (host_.emit) host_.emit("nodelock-saved");
-  if (host_.locks_applied) host_.locks_applied();
-  close();
+  pending_locks_json_ = json_reject;
+  busy_ = true;
+  push_header_and_status();
+
+  const uint64_t gen = ++op_gen_;
+  const uint64_t build_gen = ws_->job().build_generation();
+  const std::weak_ptr<bool> alive = alive_;
+  worker_.submit([this, alive, job, json_reject, json_cur_reject, json_cls, existing_iso, before, gen, build_gen] {
+    struct SaveOutcome {
+      enum class Kind { kApplied, kConflicts, kErrors } kind = Kind::kErrors;
+      gs::api::LockResult chk;
+      gs::api::LockResult cls_chk;
+      gs::api::LockResult app;
+      std::string applied_json;
+      std::vector<std::string> errors;
+    };
+    SaveOutcome out;
+    out.chk = job->check_locks(json_reject);
+    if (!out.chk.errors.empty()) {
+      out.kind = SaveOutcome::Kind::kErrors;
+      for (const auto& e : out.chk.errors)
+        out.errors.push_back((e.lock >= 0 ? "Entry " + std::to_string(e.lock) : std::string("Document")) +
+                             (e.status.location.empty() ? "" : " (" + e.status.location + ")") + ": " +
+                             e.status.message);
+    } else if (!out.chk.conflicts.empty()) {
+      // M6: if prior nodes already accepted apply_to_class and this node alone introduces no conflict under
+      // "reject", preserve apply_to_class without re-prompting for unrelated nodes.
+      bool auto_apply_class = false;
+      if (existing_iso == "apply_to_class") {
+        const gs::api::LockResult cur_chk = job->check_locks(json_cur_reject);
+        if (cur_chk.status.ok() && cur_chk.conflicts.empty() && cur_chk.errors.empty()) {
+          out.cls_chk = job->check_locks(json_cls);
+          if (out.cls_chk.status.ok() && out.cls_chk.errors.empty()) auto_apply_class = true;
+        }
+      }
+      if (auto_apply_class) {
+        out.kind = SaveOutcome::Kind::kApplied;
+        out.app = job->apply_locks(json_cls);
+        if (out.app.applied) out.applied_json = job->get_locks();
+      } else {
+        out.kind = SaveOutcome::Kind::kConflicts;
+        out.cls_chk = job->check_locks(json_cls);
+      }
+    } else if (!out.chk.status.ok()) {
+      out.kind = SaveOutcome::Kind::kErrors;
+      out.errors.push_back(out.chk.status.message);
+    } else {
+      out.kind = SaveOutcome::Kind::kApplied;
+      out.app = job->apply_locks(json_reject);
+      if (out.app.applied) out.applied_json = job->get_locks();
+    }
+
+    slint::invoke_from_event_loop([this, alive, gen, build_gen, before, out = std::move(out)] {
+      if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
+      busy_ = false;
+      if (ws_->job().build_generation() != build_gen) {
+        push_header_and_status();
+        return;
+      }
+      if (out.kind == SaveOutcome::Kind::kErrors) {
+        push_header_and_status();
+        show_errors(out.errors);
+        if (host_.emit) host_.emit("nodelock-errors:" + std::to_string(out.errors.size()));
+        return;
+      }
+      if (out.kind == SaveOutcome::Kind::kConflicts) {
+        push_header_and_status();
+        show_conflicts(out.chk, out.cls_chk);
+        return;
+      }
+      ws_->on_locks_applied(out.app, out.applied_json, &before);
+      if (!out.app.status.ok()) {
+        push_header_and_status();
+        show_errors({out.app.status.message});
+        return;
+      }
+      if (host_.emit) host_.emit("nodelock-saved");
+      if (host_.locks_applied) host_.locks_applied();
+      close();
+    });
+  });
 }
 
 void NodeLockController::trigger_conflict_apply_class() {
-  if (!ws_ || !model_.is_open() || !conflict_can_apply_class_) return;
-  const std::string json = model_.build_locks_json("apply_to_class");
-  const gs::api::NodeView before = model_.node();
-  const gs::api::LockResult app = ws_->apply_locks(json, &before);
-  conflict_open_ = false;
-  if (window_) (*window_)->set_conflict_open(false);
-  if (!app.status.ok()) {
-    show_errors({app.status.message});
+  if (!ws_ || !model_.is_open() || !conflict_can_apply_class_ || busy_) return;
+  const auto job = ws_->job().job_handle();
+  if (!job) {
+    show_errors({"Build the tree first"});
     return;
   }
-  if (host_.emit) host_.emit("nodelock-saved-class");
-  if (host_.locks_applied) host_.locks_applied();
-  close();
+  const std::string json = model_.build_locks_json("apply_to_class");
+  const gs::api::NodeView before = model_.node();
+  conflict_open_ = false;
+  if (window_) (*window_)->set_conflict_open(false);
+  busy_ = true;
+  push_header_and_status();
+
+  const uint64_t gen = ++op_gen_;
+  const uint64_t build_gen = ws_->job().build_generation();
+  const std::weak_ptr<bool> alive = alive_;
+  worker_.submit([this, alive, job, json, before, gen, build_gen] {
+    gs::api::LockResult app = job->apply_locks(json);
+    std::string applied_json = app.applied ? job->get_locks() : std::string{};
+    slint::invoke_from_event_loop([this, alive, gen, build_gen, before, app = std::move(app),
+                                   applied_json = std::move(applied_json)] {
+      if (alive.expired() || !ws_ || !model_.is_open() || gen != op_gen_) return;
+      busy_ = false;
+      if (ws_->job().build_generation() != build_gen) {
+        push_header_and_status();
+        return;
+      }
+      ws_->on_locks_applied(app, applied_json, &before);
+      if (!app.status.ok()) {
+        push_header_and_status();
+        show_errors({app.status.message});
+        return;
+      }
+      if (host_.emit) host_.emit("nodelock-saved-class");
+      if (host_.locks_applied) host_.locks_applied();
+      close();
+    });
+  });
 }
 
 void NodeLockController::trigger_conflict_rebuild() {

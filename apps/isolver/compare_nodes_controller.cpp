@@ -58,6 +58,9 @@ CompareNodesController::CompareNodesController(App& app, gs::app::Workspace& ws,
 CompareNodesController::~CompareNodesController() { detach(); }
 
 void CompareNodesController::detach() {
+  alive_.reset();
+  ++op_gen_;
+  busy_ = false;
   ws_ = nullptr;
   shown_ = false;
   if (window_) {
@@ -111,6 +114,10 @@ void CompareNodesController::bind_window() {
     if (idx < 0 || size_t(idx) >= seats.size()) return;
     model_.set_seat(seats[size_t(idx)].index);
     if (host_.emit) host_.emit("compare-seat:" + std::to_string(idx));
+    if (window_) {
+      (*window_)->set_window_title(str("Compare Nodes — " + model_.heading()));
+      (*window_)->set_heading(str(model_.heading()));
+    }
     push_grids();
     push_combos();
   });
@@ -128,6 +135,8 @@ void CompareNodesController::bind_window() {
   w.on_refresh_requested([this] { refresh_after(); });
   w.on_close_requested([this] { close(); });
   w.window().on_close_requested([this] {
+    ++op_gen_;
+    busy_ = false;
     shown_ = false;
     return slint::CloseRequestResponse::HideWindow;
   });
@@ -139,30 +148,50 @@ bool CompareNodesController::open_workspace_compare() {
     return false;
   }
   const gs::api::NodeView& before = *ws_->compare_before();
-  gs::api::NodeView after = ws_->compare_after() ? *ws_->compare_after() : before;
-  // Query live node at before's path to ensure the latest After values/strategies.
-  if (const auto src = ws_->browser().source()) {
-    gs::api::NodeQuery q;
-    q.path = before.header.path;
-    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kActionValues | gs::api::kEquity;
-    q.allow_stale_values = true;
-    q.with_line = false;
-    const gs::api::NavResult nav = src->navigate(q);
-    if (nav.status.ok() && nav.node.status.ok()) {
-      after = nav.node;
-      ws_->set_compare_after(after);
-    }
-  }
+  const gs::api::NodeView after = ws_->compare_after() ? *ws_->compare_after() : before;
   const std::string before_lbl =
       "Before" + (before.values_iteration > 0 ? " (it " + std::to_string(before.values_iteration) + ")" : "");
   const std::string after_lbl =
       "After" + (after.values_iteration > 0 ? " (it " + std::to_string(after.values_iteration) + ")" : "");
-  return open_pair(before, after, before_lbl, after_lbl, true);
+  if (!open_pair(before, after, before_lbl, after_lbl, true)) return false;
+
+  // Query live node asynchronously off the UI thread so the latest After values/strategies populate without
+  // blocking the event loop.
+  if (const auto src = ws_->browser().source()) {
+    const uint64_t gen = ++op_gen_;
+    const std::string path = before.header.path;
+    const std::weak_ptr<bool> alive = alive_;
+    busy_ = true;
+    if (window_) (*window_)->set_can_refresh(false);
+    worker_.submit([this, alive, src, path, gen] {
+      gs::api::NodeQuery q;
+      q.path = path;
+      q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kActionValues | gs::api::kEquity;
+      q.allow_stale_values = true;
+      q.with_line = false;
+      gs::api::NavResult nav = src->navigate(q);
+      slint::invoke_from_event_loop([this, alive, gen, nav = std::move(nav)] {
+        if (alive.expired() || !ws_ || !model_.valid() || gen != op_gen_) return;
+        busy_ = false;
+        if (nav.status.ok() && nav.node.status.ok()) {
+          ws_->set_compare_after(nav.node);
+          const std::string lbl = "After" + (nav.node.values_iteration > 0
+                                                 ? " (it " + std::to_string(nav.node.values_iteration) + ")"
+                                                 : "");
+          model_.update_after(nav.node, lbl);
+        }
+        push_all();
+      });
+    });
+  }
+  return true;
 }
 
 bool CompareNodesController::open_pair(const gs::api::NodeView& before, const gs::api::NodeView& after,
                                        std::string before_label, std::string after_label, bool live_refreshable) {
   if (!ws_) return false;
+  ++op_gen_;
+  busy_ = false;
   const auto& s = app_.settings();
   model_.set_appearance(s.action_palette(), s.appearance.band_order, ws_->browser().number_format());
   model_.set_nodes(before, after, std::move(before_label), std::move(after_label));
@@ -181,6 +210,8 @@ bool CompareNodesController::open_pair(const gs::api::NodeView& before, const gs
 }
 
 void CompareNodesController::close() {
+  ++op_gen_;
+  busy_ = false;
   shown_ = false;
   if (window_) (*window_)->hide();
 }
@@ -195,25 +226,38 @@ void CompareNodesController::apply_settings() {
 }
 
 void CompareNodesController::refresh_after() {
-  if (!ws_ || !model_.valid() || !live_refreshable_) return;
+  if (!ws_ || !model_.valid() || !live_refreshable_ || busy_) return;
   const auto src = ws_->browser().source();
   if (!src) return;
-  gs::api::NodeQuery q;
-  q.path = model_.node_path();
-  q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kActionValues | gs::api::kEquity;
-  q.allow_stale_values = false;
-  q.with_line = false;
-  const gs::api::NavResult nav = src->navigate(q);
-  if (!nav.status.ok() || !nav.node.status.ok()) {
-    if (host_.status) host_.status("Compare Nodes refresh: " + nav.status.message);
-    return;
-  }
-  ws_->set_compare_after(nav.node);
-  const std::string after_lbl =
-      "After" + (nav.node.values_iteration > 0 ? " (it " + std::to_string(nav.node.values_iteration) + ")" : "");
-  model_.update_after(nav.node, after_lbl);
-  if (host_.emit) host_.emit("compare-refreshed");
-  push_all();
+  const uint64_t gen = ++op_gen_;
+  const std::string path = model_.node_path();
+  const std::weak_ptr<bool> alive = alive_;
+  busy_ = true;
+  if (window_) (*window_)->set_can_refresh(false);
+  worker_.submit([this, alive, src, path, gen] {
+    gs::api::NodeQuery q;
+    q.path = path;
+    q.fields = gs::api::kStrategy | gs::api::kReach | gs::api::kValues | gs::api::kActionValues | gs::api::kEquity;
+    q.allow_stale_values = false;
+    q.with_line = false;
+    gs::api::NavResult nav = src->navigate(q);
+    slint::invoke_from_event_loop([this, alive, gen, nav = std::move(nav)] {
+      if (alive.expired() || !ws_ || !model_.valid() || gen != op_gen_) return;
+      busy_ = false;
+      if (!nav.status.ok() || !nav.node.status.ok()) {
+        if (window_) (*window_)->set_can_refresh(live_refreshable_);
+        if (host_.status) host_.status("Compare Nodes refresh: " + nav.status.message);
+        return;
+      }
+      ws_->set_compare_after(nav.node);
+      const std::string after_lbl = "After" + (nav.node.values_iteration > 0
+                                                   ? " (it " + std::to_string(nav.node.values_iteration) + ")"
+                                                   : "");
+      model_.update_after(nav.node, after_lbl);
+      if (host_.emit) host_.emit("compare-refreshed");
+      push_all();
+    });
+  });
 }
 
 void CompareNodesController::push_theme() {
@@ -228,7 +272,7 @@ void CompareNodesController::push_all() {
   w.set_heading(str(model_.heading()));
   w.set_before_label(str(model_.before_label()));
   w.set_after_label(str(model_.after_label()));
-  w.set_can_refresh(live_refreshable_);
+  w.set_can_refresh(live_refreshable_ && !busy_);
   w.set_pinned_cell(pinned_class_);
 
   std::vector<slint::SharedString> sl;

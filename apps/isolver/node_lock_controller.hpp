@@ -9,6 +9,8 @@
 
 #include "app.h"
 #include "app/node_lock.hpp"
+#include "app/pk_grid.hpp"
+#include "app/query_worker.hpp"
 #include "app/settings.hpp"
 #include "app/workspace.hpp"
 #include "component_adapters.hpp"
@@ -55,6 +57,8 @@ class NodeLockController {
   bool conflict_can_apply_class() const { return conflict_can_apply_class_; }
   bool conflict_can_rebuild() const { return conflict_can_rebuild_; }
   bool error_open() const { return error_open_; }
+  bool busy() const { return busy_; }
+  bool fetching() const { return fetching_; }
   void push_all();
 
  private:
@@ -69,7 +73,7 @@ class NodeLockController {
   void handle_action(const std::string& id);
   void commit_slider_text(int display_index, const std::string& text);
   void show_errors(const std::vector<std::string>& lines);
-  void show_conflicts(const gs::api::LockResult& r);
+  void show_conflicts(const gs::api::LockResult& r, const gs::api::LockResult& cls_check);
 
   App& app_;
   gs::app::Workspace* ws_;
@@ -105,7 +109,13 @@ class NodeLockController {
   bool conflict_can_apply_class_ = false;
   bool conflict_can_rebuild_ = false;
   bool error_open_ = false;
+  bool busy_ = false;
+  bool fetching_ = false;
+  uint64_t op_gen_ = 0;
   std::string pending_locks_json_;
+  gs::app::ActionFilter action_filter_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  gs::app::QueryWorker worker_;  // last: joined first on destruction
 };
 
 }  // namespace isolver

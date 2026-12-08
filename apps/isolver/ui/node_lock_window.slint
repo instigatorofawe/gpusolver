@@ -1,7 +1,7 @@
 // U11: Node Locking window (gui.md §2.11, ui_layout_plan.md §3.6, E10 / E10b).
 // Pure presentation on design tokens (ux_tokens.md); all logic lives in gs::app::NodeLockModel
 // (src/app/node_lock.hpp) and isolver::NodeLockController (apps/isolver/node_lock_controller.hpp).
-import { LineEdit, ScrollView, Slider, CheckBox } from "std-widgets.slint";
+import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
 import { GridCellData, GridBandData, ActionChipData } from "types.slint";
 import {
     ThemeSync, ThemeState, Surface, Ink, Border, Accent, Status, GridColors, CardColors, ChartColors,
@@ -97,7 +97,9 @@ component LockChipButton inherits Rectangle {
         alignment: center;
         Caption {
             text: root.text;
-            color: (primary || active) ? Ink.on-accent : danger ? Status.danger : Ink.primary;
+            color: !enabled ? Ink.muted
+                : (primary || active) ? Ink.on-accent
+                : danger ? Status.danger : Ink.primary;
             font-weight: (primary || active) ? Type.semibold : Type.regular;
             vertical-alignment: center;
             overflow: elide;
@@ -109,6 +111,67 @@ component LockChipButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
     if tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+component LockCheckBox inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    height: Size.control-h;
+    background: transparent;
+    opacity: enabled ? 1.0 : Opacity.disabled;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: text;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => {
+        if (enabled) {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Space.xs;
+        alignment: start;
+        Rectangle {
+            width: Size.icon;
+            height: Size.icon;
+            y: (parent.height - self.height) / 2;
+            border-radius: Radius.chip;
+            border-width: Stroke.hairline;
+            border-color: !root.enabled ? Border.subtle
+                : root.checked ? Accent.base
+                : cb-area.has-hover ? Ink.muted : Border.control;
+            background: root.checked && root.enabled ? Accent.base
+                : root.checked ? Border.control
+                : Surface.raised;
+            if root.checked: Caption {
+                width: parent.width;
+                height: parent.height;
+                text: "✓";
+                color: root.enabled ? Ink.on-accent : Ink.muted;
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Caption {
+            text: root.text;
+            color: root.enabled ? Ink.primary : Ink.muted;
+            vertical-alignment: center;
+        }
+    }
+    cb-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 }
 
 component LockMenuItem inherits Rectangle {
@@ -204,19 +267,19 @@ component LockSliderRowView inherits HorizontalLayout {
     }
 
     pct-edit := LineEdit {
-        width: Size.control-h * 2 + Space.md;
+        width: Size.control-h * 3;
         height: Size.control-h;
         font-size: Type.caption;
         enabled: root.editable && !data.dont-touch;
         accepted(t) => { root.text-committed(t); }
-        changed has-focus => { if (!self.has-focus) { root.text-committed(self.text); } }
+        changed has-focus => { if (!self.has-focus && self.text != data.pct-text) { root.text-committed(self.text); } }
     }
 
-    CheckBox {
+    LockCheckBox {
         text: "Don't touch";
         checked: data.dont-touch;
         enabled: root.editable;
-        toggled => { root.dont-touch-toggled(self.checked); }
+        toggled(on) => { root.dont-touch-toggled(on); }
     }
 }
 
@@ -353,6 +416,8 @@ export component NodeLockWindow inherits Window {
     callback cell-clicked(int);
     callback cell-toggled(int);
     callback freeze-changed(bool);
+    callback whole-action-clicked(int, bool);
+    callback whole-filter-cleared();
     callback mini-clicked(int);
     callback tile-clicked(int);
     callback expr-applied(string);
@@ -379,22 +444,22 @@ export component NodeLockWindow inherits Window {
         // ---- Top menu & tool bar
         HorizontalLayout {
             spacing: Space.xs;
-            LockChipButton {
+            btn-util := LockChipButton {
                 text: "Util ▾";
                 active: root.open-menu == 1;
                 clicked => { root.open-menu = root.open-menu == 1 ? 0 : 1; }
             }
-            LockChipButton {
+            btn-select := LockChipButton {
                 text: "Select ▾";
                 active: root.open-menu == 2;
                 clicked => { root.open-menu = root.open-menu == 2 ? 0 : 2; }
             }
-            LockChipButton {
+            btn-view := LockChipButton {
                 text: "View ▾";
                 active: root.open-menu == 3;
                 clicked => { root.open-menu = root.open-menu == 3 ? 0 : 3; }
             }
-            LockChipButton {
+            btn-settings := LockChipButton {
                 text: "Settings ▾";
                 active: root.open-menu == 4;
                 clicked => { root.open-menu = root.open-menu == 4 ? 0 : 4; }
@@ -486,20 +551,20 @@ export component NodeLockWindow inherits Window {
                 HorizontalLayout {
                     spacing: Space.md;
                     Caption { text: "Highlight:"; vertical-alignment: center; }
-                    CheckBox {
+                    LockCheckBox {
                         text: "Selected";
                         checked: root.hl-selected;
-                        toggled => { root.highlights-changed(self.checked, root.hl-locked, root.hl-unlocked); }
+                        toggled(on) => { root.highlights-changed(on, root.hl-locked, root.hl-unlocked); }
                     }
-                    CheckBox {
+                    LockCheckBox {
                         text: "Locked";
                         checked: root.hl-locked;
-                        toggled => { root.highlights-changed(root.hl-selected, self.checked, root.hl-unlocked); }
+                        toggled(on) => { root.highlights-changed(root.hl-selected, on, root.hl-unlocked); }
                     }
-                    CheckBox {
+                    LockCheckBox {
                         text: "Unlocked";
                         checked: root.hl-unlocked;
-                        toggled => { root.highlights-changed(root.hl-selected, root.hl-locked, self.checked); }
+                        toggled(on) => { root.highlights-changed(root.hl-selected, root.hl-locked, on); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
@@ -513,6 +578,8 @@ export component NodeLockWindow inherits Window {
                     chip-states: root.whole-chip-states;
                     descriptions: root.whole-chip-descriptions;
                     per-row: 4;
+                    action-clicked(a, add) => { root.whole-action-clicked(a, add); }
+                    filter-cleared => { root.whole-filter-cleared(); }
                 }
 
                 // Main StrategyGrid
@@ -687,6 +754,7 @@ export component NodeLockWindow inherits Window {
                                 width: parent.width;
                                 height: parent.height;
                                 VerticalLayout {
+                                    alignment: start;
                                     padding: Space.xxs;
                                     spacing: Space.none;
                                     for r in root.explorer-rows: Rectangle {
@@ -1001,8 +1069,12 @@ export component NodeLockWindow inherits Window {
         height: parent.height;
         TouchArea { clicked => { root.open-menu = 0; } }
         Rectangle {
-            x: Space.sm + (root.open-menu - 1) * (Size.control-h * 2 + Space.xs);
-            y: Space.sm + Size.control-h + Space.xxs;
+            private property <length> anchor-x: root.open-menu == 1 ? btn-util.absolute-position.x
+                : root.open-menu == 2 ? btn-select.absolute-position.x
+                : root.open-menu == 3 ? btn-view.absolute-position.x
+                : btn-settings.absolute-position.x;
+            x: Math.max(Space.sm, Math.min(anchor-x, root.width - self.width - Space.sm));
+            y: btn-util.absolute-position.y + btn-util.height + Space.xxs;
             width: Size.control-h * 9;
             background: Surface.raised;
             border-radius: Radius.panel;
@@ -1090,6 +1162,7 @@ export component NodeLockWindow inherits Window {
                                 width: parent.width;
                                 height: parent.height;
                                 VerticalLayout {
+                                    alignment: start;
                                     padding: Space.sm;
                                     spacing: Space.xs;
                                     for c in root.conflict-rows: VerticalLayout {

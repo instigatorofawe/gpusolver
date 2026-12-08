@@ -230,10 +230,11 @@ export component StrategyGrid inherits Rectangle {
             stroke: Status.warning;
             stroke-width: Stroke.thick;
         }
-        // Crisp vector padlock badge in the top-right corner when the cell is large enough.
+        // Crisp vector padlock badge in the bottom-right corner when the cell is large enough
+        // (avoids colliding with the top-left 3-character hand label on narrow cells).
         if cw >= Space.s5 && ch >= Space.s5: Rectangle {
             x: parent.width - self.width - Stroke.thick;
-            y: Stroke.thick;
+            y: parent.height - self.height - Stroke.thick;
             width: Math.min(Size.icon - Space.xs, cw * 0.34);
             height: self.width;
             border-radius: Radius.chip;

@@ -806,11 +806,13 @@ void Document::tick() {
     for (size_t i = log.size() - n; i < log.size(); ++i) pending_logs_.push_back(log[i]);
   }
   if (t.job.rebuilt) {
+    if (node_lock_ && node_lock_->is_open()) node_lock_->close();
     applied_ = nullptr;  // set_source drops the snapshot; a new one may reuse its address
     window_->set_has_source(true);
     views_.apply_state();
   }
   if (t.loader_changed) {
+    if (node_lock_ && node_lock_->is_open()) node_lock_->close();
     if (files_) files_->apply_browse();  // S2 U4a
     const auto phase = ws_->loader().phase();
     window_->set_has_source(ws_->browser().source() != nullptr);
@@ -831,7 +833,7 @@ void Document::tick() {
     handle(*t.next);
   } else if (t.prompt && !asking_) {
     show_prompt(*t.prompt);
-  } else if (t.reapply_offer && !asking_) {
+  } else if (ws_->reapply_offer() && !asking_) {
     show_reapply_offer();
   }
   if (!ws_ || closing_) return;
@@ -1260,24 +1262,38 @@ void Document::show_reapply_offer() {
               (offer.valid_locks == 1 ? " still matches" : "s still match") + " the rebuilt tree.";
   }
   if (!offer.vanished_paths.empty()) {
-    detail += "\n\nSkipped (not in rebuilt tree): ";
+    detail += "\n\nSkipped (not compatible with rebuilt tree): ";
     for (size_t i = 0; i < offer.vanished_paths.size(); ++i) {
       if (i > 0) detail += ", ";
       detail += offer.vanished_paths[i];
     }
   }
+  if (!offer.conflict_paths.empty()) {
+    detail += "\n\nSuit-isomorphism conflicts (will apply to whole class): ";
+    for (size_t i = 0; i < offer.conflict_paths.size(); ++i) {
+      if (i > 0) detail += ", ";
+      detail += offer.conflict_paths[i];
+    }
+  }
   spec.detail = detail;
-  spec.accept = offer.valid_locks > 0 ? "Re-apply Locks" : "";
-  spec.destructive = "Discard Locks";
-  spec.cancel = "Cancel";
+  const bool can_reapply = offer.valid_locks > 0;
+  if (can_reapply) {
+    spec.accept = "Re-apply Locks";
+    spec.destructive = "Discard Locks";
+    spec.cancel = "";
+  } else {
+    spec.accept = "OK";
+    spec.destructive = "";
+    spec.cancel = "";
+  }
   asking_ = true;
   window_->show();
   std::weak_ptr<bool> alive = alive_;
-  app_.confirm(spec, [this, alive](DialogChoice c) {
+  app_.confirm(spec, [this, alive, can_reapply](DialogChoice c) {
     if (alive.expired()) return;
     asking_ = false;
     if (!ws_ || closing_) return;
-    if (c == DialogChoice::kAccept) {
+    if (can_reapply && c == DialogChoice::kAccept) {
       emit("reapply-locks:accept");
       const auto r = ws_->accept_reapply_locks();
       if (!r.status.ok()) set_status("Re-apply locks: " + r.status.message);
