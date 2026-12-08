@@ -25,10 +25,10 @@ add_test(NAME pushfold_ref_check_hu
 file(GLOB _pfref_3 RELATIVE ${_pfref} CONFIGURE_DEPENDS ${_pfref}/3max_*.pfref)
 list(TRANSFORM _pfref_3 PREPEND "${_pfref}/")
 add_test(NAME pushfold_ref_check_threeway
-  COMMAND pushfold_ref check ${_pfref_3} --skip-missing --max-nash-conv 1e-6 --threads 4)
+  COMMAND pushfold_ref check ${_pfref_3} --skip-missing --max-nash-conv 1e-7 --threads 4)
 add_test(NAME pushfold_ref_resolve_threeway
   COMMAND pushfold_ref check ${_pfref}/3max_true_game_10bb.pfref ${_pfref}/3max_independent_classes_8_5_3_ante.pfref
-          --skip-missing --resolve --iterations 4000 --max-nash-conv 1e-6 --threads 4
+          --skip-missing --resolve --iterations 4000 --max-nash-conv 1e-7 --threads 4
           --only-if-env GPUSOLVER_PUSHFOLD_FULL_TESTS)
 set_tests_properties(pushfold_ref_check_threeway pushfold_ref_resolve_threeway PROPERTIES SKIP_RETURN_CODE 77)
 

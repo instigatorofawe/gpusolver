@@ -5,7 +5,8 @@ Usage: check_pfref.py <file or directory> ...
 
 Per file: the format, probabilities in [0, 1] with rows summing to 1, range % equal to the combo-weighted
 probabilities, values summing to zero (rake-free), NashConv = sum of the gains, gains >= 0. Files of our solver
-(source gpusolver) must have NashConv <= 1e-6 bb (heads-up <= 1e-7). Heads-up files matching a row of the exact
+(source gpusolver) must have NashConv <= 1e-7 bb (preflop_scope.md §6: the reference gate, heads-up and
+three-handed). Heads-up files matching a row of the exact
 reference table of preflop_scope.md §6 V1 must reproduce its SB value within 1e-5 bb and its push / call % within
 0.05 pp. Across files of one directory: heads-up push % falls with the stack; for each portfolio file
 (portfolio_*.pfref) the matching gpusolver file in the same terminal model is compared (values, range %), the
@@ -94,7 +95,7 @@ def check_file(path):
     if min(r["gain"]) < -1e-10:
         errs.append("negative gain")
     ours = r["source"] == "gpusolver"
-    limit = 1e-7 if n == 2 else 1e-6
+    limit = 1e-7
     if ours and r["nash_conv"] > limit:
         errs.append(f"NashConv {r['nash_conv']:.2e} above {limit:g}")
     for d in r["decisions"]:

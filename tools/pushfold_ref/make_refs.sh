@@ -29,10 +29,11 @@ done
 out="$root/tests/data/pushfold_ref"
 mkdir -p "$out"
 T=(--threads "$threads")
-# Heads-up: 10,000 DCFR iterations (NashConv <= 3e-8 bb). Three-handed: DCFR up to 10,000 iterations, stopping
-# at the first check (every 500) at or below 1e-7 bb.
+# Heads-up: 10,000 DCFR iterations (NashConv <= 3e-8 bb). Three-handed: DCFR up to 30,000 iterations, stopping
+# at the first check (every 500) at or below 1e-7 bb (preflop_scope.md §6's reference gate). Every run stops
+# early: at most 4,000 iterations for the fixtures, 12,500 for the charts (true game 23 bb; mc5.md §12).
 HU=(--iterations 10000 --quiet)
-TW=(--iterations 10000 --check-every 500 --target 1e-7 --quiet)
+TW=(--iterations 30000 --check-every 500 --target 1e-7 --quiet)
 
 if [ "$fixtures" = 1 ]; then
   for S in 5 10 15 20; do
@@ -74,7 +75,7 @@ if [ -n "$charts" ]; then
   [ -n "$chart_pfrefs" ] && P=(--pfref-dir "$chart_pfrefs") && mkdir -p "$chart_pfrefs"
   "$bin" chart --seats 2 --depths 5:25:1 --iterations 10000 "${T[@]}" --out-dir "$charts" ${P[@]+"${P[@]}"}
   for m in true_game independent_classes; do
-    "$bin" chart --seats 3 --depths 5:25:1 --model $m --iterations 10000 --check-every 500 --target 1e-7 "${T[@]}" \
+    "$bin" chart --seats 3 --depths 5:25:1 --model $m --iterations 30000 --check-every 500 --target 1e-7 "${T[@]}" \
       --out-dir "$charts" ${P[@]+"${P[@]}"}
   done
 fi

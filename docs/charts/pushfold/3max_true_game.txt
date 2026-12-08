@@ -1762,7 +1762,7 @@ BB at A2200/C: C 4.68% of hands (pairs on the diagonal, suited above, offsuit be
   3   .   .   .   .   .   .   .   .   .   .   .   .   .
   2   .   .   .   .   .   .   .   .   .   .   .   .   .
 
-== 23 bb (true_game), NashConv 1.38e-07 bb/hand; values SB -0.1912 BB +0.0583 BTN +0.1329
+== 23 bb (true_game), NashConv 9.82e-08 bb/hand; values SB -0.1912 BB +0.0583 BTN +0.1329
 
 BTN at -: A2300 19.64% of hands (pairs on the diagonal, suited above, offsuit below)
       A   K   Q   J   T   9   8   7   6   5   4   3   2
