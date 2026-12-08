@@ -124,14 +124,14 @@ export component StrategyGrid inherits Rectangle {
         accessible-item-count: cells.length;
         accessible-action-default => { root.cell-clicked(i); }
         // The coloured part (generalized fill rect & opacity; falls back to bottom-aligned range-height
-        // when fill-w == 0). A plain child, not an `if`: no sub-repeater per cell (gui_contracts.md §3.1 rule 1).
+        // when custom-fill is false). A plain child, not an `if`: no sub-repeater per cell (gui_contracts.md §3.1 rule 1).
         Rectangle {
             visible: cell.state == 0;
-            x: parent.width * (cell.fill-w > 0 ? cell.fill-x : 0);
-            y: parent.height * (cell.fill-w > 0 ? cell.fill-y : (1 - cell.fill));
-            width: parent.width * (cell.fill-w > 0 ? cell.fill-w : 1);
+            x: parent.width * (cell.custom-fill ? cell.fill-x : 0);
+            y: parent.height * (cell.custom-fill ? cell.fill-y : (1 - cell.fill));
+            width: parent.width * (cell.custom-fill ? cell.fill-w : 1);
             height: parent.height * cell.fill;
-            opacity: cell.fill-alpha > 0 ? cell.fill-alpha : 1;
+            opacity: cell.custom-fill ? cell.fill-alpha : 1;
             background: cell.background;
         }
     }
@@ -139,17 +139,18 @@ export component StrategyGrid inherits Rectangle {
     // Layer 2: action bands (and Strategy+React vertical sub-bands), positioned inside each cell's fill rect.
     for band in bands: Rectangle {
         private property <GridCellData> c: cells[band.cell];
-        private property <float> fx: c.fill-w > 0 ? c.fill-x : 0;
-        private property <float> fy: c.fill-w > 0 ? c.fill-y : (1 - c.fill);
-        private property <float> fw: c.fill-w > 0 ? c.fill-w : 1;
+        private property <float> fx: c.custom-fill ? c.fill-x : 0;
+        private property <float> fy: c.custom-fill ? c.fill-y : (1 - c.fill);
+        private property <float> fw: c.custom-fill ? c.fill-w : 1;
         private property <float> fh: c.fill;
+        private property <float> fa: c.custom-fill ? c.fill-alpha : 1;
         private property <float> by0: band.y1 > band.y0 ? band.y0 : 0;
         private property <float> by1: band.y1 > band.y0 ? band.y1 : 1;
         x: Math.mod(band.cell, cols) * (cw + gap) + (fx + band.x0 * fw) * cw;
         y: Math.floor(band.cell / cols) * (ch + gap) + (fy + by0 * fh) * ch;
         width: (band.x1 - band.x0) * fw * cw;
         height: (by1 - by0) * fh * ch;
-        opacity: c.fill-alpha > 0 ? c.fill-alpha : 1;
+        opacity: fa;
         background: band.color;
     }
 
@@ -173,6 +174,12 @@ export component StrategyGrid inherits Rectangle {
     // Layer 3: labels, the per-action numbers and the value overlay (each only where it fits).
     if show-labels: Rectangle {
         for cell[i] in cells: Rectangle {
+            private property <bool> label-uncovered:
+                (cell.custom-fill && (cell.fill-y > 0.20 || cell.fill-x > 0.12 || cell.fill-w < 0.25 || cell.fill-alpha < 0.35))
+                || (!cell.custom-fill && (1 - cell.fill > 0.25));
+            private property <bool> corner-uncovered:
+                (cell.custom-fill && (cell.fill-x + cell.fill-w < 0.85 || cell.fill-y + cell.fill < 0.75 || cell.fill-alpha < 0.35))
+                || (!cell.custom-fill && cell.fill < 0.25);
             x: Math.mod(i, cols) * (cw + gap);
             y: Math.floor(i / cols) * (ch + gap);
             width: cw;
@@ -183,7 +190,8 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.label;
                 font-size: label-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
+                color: cell.state == 0 ? (label-uncovered ? Ink.primary : cell.text-color)
+                     : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
             if numbers-fit && cell.state == 0 && cell.numbers != "": Text {
                 x: Stroke.thick + Stroke.hairline;
@@ -193,7 +201,7 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.numbers;
                 font-size: num-size;
                 font-weight: Type.regular;
-                color: cell.text-color;
+                color: label-uncovered ? Ink.primary : cell.text-color;
                 overflow: clip;
             }
             if cell.corner != "" && cw >= Space.s8 - Stroke.thick: Text {
@@ -202,7 +210,8 @@ export component StrategyGrid inherits Rectangle {
                 text: cell.corner;
                 font-size: number-size;
                 font-weight: Type.regular;
-                color: cell.state == 0 ? cell.text-color : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
+                color: cell.state == 0 ? (corner-uncovered ? Ink.primary : cell.text-color)
+                     : cell.state == 2 ? GridColors.blocked-ink : GridColors.ink;
             }
         }
     }

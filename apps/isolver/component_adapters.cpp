@@ -58,6 +58,7 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
     d.corner = str(c.corner);
     d.numbers = str(c.numbers);
     d.light_backdrop = c.light_backdrop;
+    d.custom_fill = true;
     d.fill_x = c.fill_x;
     d.fill_y = c.fill_y;
     d.fill_w = c.fill_w;

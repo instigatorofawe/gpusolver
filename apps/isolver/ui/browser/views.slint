@@ -93,9 +93,9 @@ export component BrowserViews inherits Rectangle {
                 ComboBox {
                     horizontal-stretch: 1;
                     model: ViewsBridge.compare-actions;
-                    current-index: ViewsBridge.compare-a-index;
+                    current-index <=> ViewsBridge.compare-a-index;
                     selected => {
-                        ViewsBridge.compare-changed(self.current-index, ViewsBridge.compare-b-index);
+                        ViewsBridge.compare-changed(ViewsBridge.compare-a-index, ViewsBridge.compare-b-index);
                         root.return-focus();
                     }
                 }
@@ -103,9 +103,9 @@ export component BrowserViews inherits Rectangle {
                 ComboBox {
                     horizontal-stretch: 1;
                     model: ViewsBridge.compare-actions;
-                    current-index: ViewsBridge.compare-b-index;
+                    current-index <=> ViewsBridge.compare-b-index;
                     selected => {
-                        ViewsBridge.compare-changed(ViewsBridge.compare-a-index, self.current-index);
+                        ViewsBridge.compare-changed(ViewsBridge.compare-a-index, ViewsBridge.compare-b-index);
                         root.return-focus();
                     }
                 }

@@ -54,10 +54,6 @@ std::string tip(std::string_view id, const std::string& text) {
   return text;
 }
 
-bool is_value_mode(ViewMode m) {
-  return m == ViewMode::kEv || m == ViewMode::kEquity || m == ViewMode::kEqr || m == ViewMode::kRange;
-}
-
 SparkData spark_data(const gs::app::SparklinePath& p) {
   SparkData d{};
   d.commands = ss(p.commands);
@@ -503,6 +499,13 @@ bool Document::shell_command(std::string_view id) {
     auto s = app_.settings();
     s.data.show_folded_hands = !s.data.show_folded_hands;  // a setting (v0.1: the state; the overlay is U4b)
     app_.set_settings(s);
+  } else if (id == "view.cell.range_height" || id == "view.cell.full" || id == "view.cell.opacity") {
+    auto s = app_.settings();
+    s.appearance.cell_fill = id == "view.cell.range_height" ? gs::app::CellFill::kRangeHeight
+                             : id == "view.cell.opacity"    ? gs::app::CellFill::kOpacity
+                                                            : gs::app::CellFill::kFull;
+    s.appearance.fill_by_weight = s.appearance.cell_fill != gs::app::CellFill::kFull;
+    app_.set_settings(s);
   } else if (id == "view.fullscreen") {
     fullscreen_ = !fullscreen_;
     window_->window().set_fullscreen(fullscreen_);
@@ -675,8 +678,8 @@ void Document::export_grid_image() {
   const auto rect = window_->global<ViewsBridge>().get_geometry().grid_col;
   int x0 = 0, y0 = 0, x1 = fw, y1 = fh;
   if (rect.width > 1.0f && rect.height > 1.0f) {
-    x0 = std::clamp(int(std::floor(rect.x * scale)), 0, fw);
-    y0 = std::clamp(int(std::floor(rect.y * scale)), 0, fh);
+    x0 = std::clamp(int(std::floor(rect.x * scale)), 0, fw - 1);
+    y0 = std::clamp(int(std::floor(rect.y * scale)), 0, fh - 1);
     x1 = std::clamp(int(std::ceil((rect.x + rect.width) * scale)), x0 + 1, fw);
     y1 = std::clamp(int(std::ceil((rect.y + rect.height) * scale)), y0 + 1, fh);
   }
@@ -1032,7 +1035,7 @@ void Document::apply_view() {
   const bool tab_changed = v.tab != shown_view_.tab;
   const bool view_changed = !(v == shown_view_);
   shown_view_ = v;
-  const bool heat = is_value_mode(v.mode);
+  const bool heat = gs::app::shows_heat_map(v.mode);
   if (heat != shown_heat_) {  // a value view's heat map needs the snapshot re-applied
     shown_heat_ = heat;
     applied_ = nullptr;

@@ -318,16 +318,23 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     int ea = compare_order_[size_t(ai)];
     int eb = compare_order_[size_t(bi)];
     if (ea == eb) {
-      // Pick the first distinct action for the other slot.
-      for (const int cand : compare_order_) {
-        if (cand != ea) {
-          eb = cand;
-          break;
+      // Swap the existing distinct pair when the user picks the other dropdown's action.
+      const auto* s = snapshot();
+      if (s && s->grid.compare_a >= 0 && s->grid.compare_b >= 0 && s->grid.compare_a != s->grid.compare_b) {
+        ea = s->grid.compare_b;
+        eb = s->grid.compare_a;
+      } else {
+        for (const int cand : compare_order_) {
+          if (cand != ea) {
+            eb = cand;
+            break;
+          }
         }
       }
     }
     host_.emit("compare-changed:" + std::to_string(ea) + ":" + std::to_string(eb));
     ws_->browser().set_compare_actions(ea, eb);
+    apply_state();
   });
   b.on_compare_swapped([this] {
     if (!ws_) return;
@@ -451,8 +458,10 @@ void BrowserViews::apply_data() {
   }
   if (!same) data_seats_->set_vector(rows);
 
-  // Options (gs::app::view_options): refresh on click is wired; the weight modes are U15's.
-  pk::sync(*options_, options(gs::app::view_options(host_.settings())));
+  // Options (gs::app::view_options): keep Browser checkboxes synchronized with the window's CellFill state.
+  const auto& app = ws_->browser().appearance();
+  pk::sync(*options_,
+           options(gs::app::view_options(host_.settings(), app.effective_cell_fill(), app.normalize_weights)));
 }
 
 void BrowserViews::apply_node() {

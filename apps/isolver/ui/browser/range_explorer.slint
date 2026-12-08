@@ -56,9 +56,10 @@ export component RangeExplorerPanel inherits Rectangle {
     in-out property <bool> help-open;
 
     private property <bool> two-sided: ViewsBridge.explorer-seats.length == 2;
-    // U7-b6: tighter fixed columns give ~50% wider bar tracks at 1280 x 840.
+    // U7-b6: tighter fixed columns give wider bar tracks at 1280 x 840 while keeping
+    // "Backdoor flush (2 cards)" clear of adjacent counts in DejaVu Sans (Linux).
     private property <length> amount-w: Size.control-h * 1.5;
-    private property <length> label-w: Size.control-h * 5.0;
+    private property <length> label-w: Size.control-h * 5.9;
     private property <length> bar-h: Size.row-h - 2 * Space.xxs;
 
     background: Surface.raised;

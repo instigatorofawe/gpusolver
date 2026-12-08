@@ -55,6 +55,7 @@ size_t GridAdapter::apply(const gs::app::GridModel& g) {
     d.corner = to_ss(c.corner);
     d.numbers = to_ss(c.numbers);
     d.light_backdrop = c.light_backdrop;
+    d.custom_fill = true;
     d.fill_x = c.fill_x;
     d.fill_y = c.fill_y;
     d.fill_w = c.fill_w;
