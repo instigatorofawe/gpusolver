@@ -1,21 +1,33 @@
+// clang-format off
 // gsabs: the card-abstraction pipeline on the command line (docs/design/mc9.md §5).
 //
-//   gsabs build  [--preset bringup|default|b500|b2000|b5000] [--buckets F,T,R] [--iters F,T,R] [--seed S]
-//                [--init-sample N] [--lloyd-sample N] [--threads N] [--no-hamerly] [--checks F,T,R] [--out
-//                FILE | --dir DIR]
-//                [--git HASH] [--no-provenance] [--report FILE]
-//       Generates an abstraction and writes it (default: <cache dir>/<fingerprint>.gsabs). Prints a JSON
-//       summary (fingerprint, table hashes, timings, peak memory) on stdout.
-//   gsabs info   FILE                       the header
-//   gsabs verify FILE [--golden G] [--samples N] [--no-hash]
-//       Reads with full verification (section and table sha256, fingerprint), then checks bucket ids,
-//       non-empty buckets, card lookups against the tables and suit-permutation invariance on random hands,
-//       and the golden subset G if given.
-//   gsabs golden FILE --out G [--samples N]   writes a golden subset of FILE
-//   gsabs check-golden G [--dir DIR]          verifies the cached file named in G against G (exit 77 if
-//   absent) gsabs lookup FILE HOLE BOARD               e.g. gsabs lookup f.gsabs AsKd Qh7c2s5d gsabs
-//   cache-dir                            prints the default cache directory
+// gsabs build [--preset bringup|default|b500|b2000|b5000] [--buckets F,T,R] [--iters F,T,R] [--seed S]
+//             [--init-sample N] [--lloyd-sample N] [--lloyd-per-bucket N] [--threads N] [--no-hamerly]
+//             [--checks F,T,R] [--out FILE | --dir DIR] [--git HASH] [--no-provenance] [--report FILE]
+//     Generates an abstraction and writes it (default: <cache dir>/<fingerprint>.gsabs). Prints a JSON
+//     summary (fingerprint, table hashes, timings, peak memory) on stdout. --preset is applied first, the
+//     other options then override it whatever their position. --git defaults to `git describe` of the
+//     source tree the tool was built from ("unknown" outside a git checkout).
+// gsabs info FILE
+//     The header.
+// gsabs verify FILE [--golden G] [--samples N] [--no-hash]
+//     Reads with full verification (section and table sha256, fingerprint), then checks bucket ids,
+//     non-empty buckets, card lookups against the tables and suit-permutation invariance on random hands,
+//     and the golden subset G if given.
+// gsabs golden FILE --out G [--samples N]
+//     Writes a golden subset of FILE.
+// gsabs check-golden G [--file F | --dir DIR]
+//     Verifies an abstraction against the golden subset G. --file F: the file F (exit 1 if it is absent or
+//     differs). --dir DIR: the file named by G's fingerprint in DIR (exit 1 if absent; the other .gsabs
+//     files there are listed with their fingerprints). Neither: the file named by G's fingerprint in the
+//     default cache, exit 77 (skipped) if it has not been generated on this machine.
+// gsabs lookup FILE HOLE BOARD
+//     e.g. gsabs lookup f.gsabs AsKd Qh7c2s5d
+// gsabs cache-dir
+//     Prints the default cache directory.
 // Any command: --only-if-env VAR exits 77 (skipped) unless VAR is set (opt-in CTest entries).
+// clang-format on
+#include <stdio.h>
 #include <sys/utsname.h>
 
 #include <algorithm>
@@ -82,6 +94,24 @@ std::string machine() {
   return std::string(u.sysname) + " " + u.release + " " + u.machine;  // no host name
 }
 
+// `git describe` of the source tree this tool was built from, or "unknown".
+std::string source_git() {
+#ifdef GS_ABS_SOURCE_DIR
+  const std::string dir = GS_ABS_SOURCE_DIR;
+  if (dir.find('\'') != std::string::npos) return "unknown";
+  const std::string cmd = "git -C '" + dir + "' describe --always --dirty --abbrev=40 2>/dev/null";
+  FILE* p = ::popen(cmd.c_str(), "r");
+  if (!p) return "unknown";
+  char buf[256];
+  std::string out;
+  while (std::fgets(buf, sizeof buf, p)) out += buf;
+  const int rc = ::pclose(p);
+  while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+  if (rc == 0 && !out.empty()) return out;
+#endif
+  return "unknown";
+}
+
 void log_line(const std::string& m) {
   static const auto t0 = std::chrono::steady_clock::now();
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -100,9 +130,16 @@ json summary_of(const Abstraction& a) {
 }
 
 int cmd_build(int argc, char** argv) {
-  BuildConfig cfg = preset_config("bringup");
+  // The preset first (the last --preset wins), then every other option overrides it in any position.
+  std::string preset = "bringup";
+  for (int i = 0; i < argc; ++i)
+    if (std::string(argv[i]) == "--preset") {
+      if (i + 1 >= argc) usage("--preset needs a value");
+      preset = argv[++i];
+    }
+  BuildConfig cfg = preset_config(preset);
   int threads = 0;
-  std::string out, dir, git = "unknown", report_path;
+  std::string out, dir, git, report_path;
   bool provenance = true;
   for (int i = 0; i < argc; ++i) {
     const std::string a = argv[i];
@@ -111,9 +148,7 @@ int cmd_build(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--preset") {
-      const auto keep = cfg;
-      cfg = preset_config(val());
-      (void)keep;
+      ++i;  // applied above
     } else if (a == "--buckets") {
       cfg.buckets = triple(val());
       cfg.preset = "custom";
@@ -125,6 +160,8 @@ int cmd_build(int argc, char** argv) {
       cfg.init_sample = std::stoull(val());
     } else if (a == "--lloyd-sample") {
       cfg.lloyd_sample = std::stoull(val());
+    } else if (a == "--lloyd-per-bucket") {
+      cfg.lloyd_per_bucket = uint32_t(std::stoul(val()));
     } else if (a == "--threads") {
       threads = std::stoi(val());
     } else if (a == "--no-hamerly") {
@@ -145,6 +182,8 @@ int cmd_build(int argc, char** argv) {
       usage("unknown option " + a);
     }
   }
+  if (!out.empty() && !dir.empty()) usage("--out and --dir exclude each other");
+  if (provenance && git.empty()) git = source_git();
   ThreadPoolOptions po;
   po.num_threads = threads;
   po.qos = ThreadQos::kUtility;
@@ -410,20 +449,45 @@ int cmd_golden(int argc, char** argv) {
 }
 
 int cmd_check_golden(int argc, char** argv) {
-  if (argc < 1) usage("check-golden G [--dir DIR]");
+  if (argc < 1) usage("check-golden G [--file F | --dir DIR]");
   const Golden g = read_golden(argv[0]);
-  fs::path dir;
+  fs::path dir, file;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--dir" && i + 1 < argc)
       dir = argv[++i];
+    else if (a == "--file" && i + 1 < argc)
+      file = argv[++i];
     else
       usage("unknown option " + a);
   }
-  const fs::path p = cache_path(g.fingerprint, dir);
+  if (!dir.empty() && !file.empty()) usage("check-golden: --file and --dir exclude each other");
+  const fs::path p = !file.empty() ? file : cache_path(g.fingerprint, dir);
   if (!fs::exists(p)) {
-    std::cout << "skipped: " << p.string() << " is not cached (generate it with gsabs build)\n";
-    return kSkip;
+    if (file.empty() && dir.empty()) {
+      std::cout << "skipped: " << p.string() << " is not cached (generate it with gsabs build)\n";
+      return kSkip;
+    }
+    // An explicit file or directory is expected to hold the abstraction: its absence is a failure, and a
+    // regenerated file under another fingerprint is the likely cause.
+    std::cout << "FAIL: " << p.string() << " does not exist\n";
+    const fs::path d = !dir.empty() ? dir : p.parent_path();
+    std::error_code ec;
+    if (fs::is_directory(d, ec))
+      for (const auto& e : fs::directory_iterator(d, ec)) {
+        if (e.path().extension() != kFileExtension) continue;
+        try {
+          ReadOptions ro;
+          ro.verify = false;
+          ro.require_full_size = false;
+          std::cout << "  " << e.path().filename().string() << ": fingerprint "
+                    << Abstraction::read_file(e.path(), ro).fingerprint() << "\n";
+        } catch (const std::exception& x) {
+          std::cout << "  " << e.path().filename().string() << ": unreadable (" << x.what() << ")\n";
+        }
+      }
+    std::cout << "golden fingerprint " << g.fingerprint << "\nFAILED\n";
+    return 1;
   }
   const Abstraction a = Abstraction::read_file(p);
   int fails = verify_loaded(a, 2000);

@@ -25,3 +25,5 @@ target_link_libraries(gs_abs PUBLIC gs_equity gs_poker gs_platform PRIVATE gpuso
 add_executable(gsabs tools/gsabs/main.cpp)
 target_include_directories(gsabs SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gsabs PRIVATE gs_abs gpusolver_options)
+# The default `--git` of gsabs build: `git describe` of this source tree at run time (provenance only).
+target_compile_definitions(gsabs PRIVATE GS_ABS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

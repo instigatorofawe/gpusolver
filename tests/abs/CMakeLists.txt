@@ -27,15 +27,17 @@ add_test(NAME gs_abs_golden_cached
 set_tests_properties(gs_abs_golden_cached PROPERTIES SKIP_RETURN_CODE 77)
 
 # Opt-in full generation (GPUSOLVER_ABS_FULL_TESTS=1; minutes of all cores, about 4 GB): the bring-up preset
-# with 4 threads into the build tree, then the golden check (bitwise equal to the committed hashes, which
-# were generated with another thread count).
-set(GS_ABS_FULL_DIR ${CMAKE_CURRENT_BINARY_DIR}/full)
+# with 4 threads into a fixed path of the build tree, then the golden check of that file (bitwise equal to the
+# committed hashes, which were generated with another thread count). The fixed path makes a regeneration that
+# differs a failure (under its own fingerprint's name it would look like a missing file); the fixture keeps
+# the golden check from running on a stale file when the generation failed.
+set(GS_ABS_FULL_FILE ${CMAKE_CURRENT_BINARY_DIR}/full/bringup.gsabs)
 add_test(NAME gs_abs_full_build
-  COMMAND gsabs build --preset bringup --threads 4 --no-provenance --dir ${GS_ABS_FULL_DIR}
+  COMMAND gsabs build --preset bringup --threads 4 --no-provenance --out ${GS_ABS_FULL_FILE}
           --only-if-env GPUSOLVER_ABS_FULL_TESTS)
 add_test(NAME gs_abs_full_golden
-  COMMAND gsabs check-golden ${PROJECT_SOURCE_DIR}/tests/fixtures/abs/bringup.golden --dir ${GS_ABS_FULL_DIR}
+  COMMAND gsabs check-golden ${PROJECT_SOURCE_DIR}/tests/fixtures/abs/bringup.golden --file ${GS_ABS_FULL_FILE}
           --only-if-env GPUSOLVER_ABS_FULL_TESTS)
 set_tests_properties(gs_abs_full_build gs_abs_full_golden PROPERTIES SKIP_RETURN_CODE 77 LABELS abs_full)
-set_tests_properties(gs_abs_full_build PROPERTIES RUN_SERIAL TRUE TIMEOUT 7200)
-set_tests_properties(gs_abs_full_golden PROPERTIES DEPENDS gs_abs_full_build)
+set_tests_properties(gs_abs_full_build PROPERTIES RUN_SERIAL TRUE TIMEOUT 7200 FIXTURES_SETUP gs_abs_full)
+set_tests_properties(gs_abs_full_golden PROPERTIES FIXTURES_REQUIRED gs_abs_full)
