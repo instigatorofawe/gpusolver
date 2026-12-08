@@ -28,6 +28,7 @@
 #include "gate_u5.hpp"  // U5
 #include "gate_u7.hpp"  // U7
 #include "gate_u9.hpp"  // U9
+#include "gate_u10.hpp"  // U10
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -772,12 +773,12 @@ void Gate::build_steps() {
     if (help_status.empty() || has_version_text(help_status)) bad += " help-status:'" + help_status + "'";
 #ifdef __APPLE__
     for (const char* title : {"EQR", "Compare", "Node Locking...", "Compare Nodes...",
-                              "Copy Node Table", "Grid Image...", "Runouts (Hotness)", "Console",
+                              "Copy Node Table", "Grid Image...", "Console",
                               "Job Queue", "Frequencies", "Layout", "Grid Player", "Cycle Grid Player",
                               "New from Template..."})
       if (!native_menu_item_info(title).empty()) bad += std::string(" native:") + title;
 #endif
-    record("uihide-hidden-inert", bad.empty() && checked >= 20,
+    record("uihide-hidden-inert", bad.empty() && checked >= 17,
            std::to_string(checked) + " hidden commands absent from menus, shortcuts and commands inert (status unchanged); Help status clean" +
                (bad.empty() ? "" : "; WRONG:" + bad));
     return true;
@@ -2658,6 +2659,8 @@ void Gate::build_steps() {
   add_u5_steps(h);
   // ---- U9: Tree Editor (gate_u9.cpp).
   add_u9_steps(h);
+  // ---- U10: Runouts (Hotness), card-picker metric colouring, top-right boxes, Line Frequency Overlay, Runout Strip.
+  add_u10_steps(h);
 }
 
 }  // namespace

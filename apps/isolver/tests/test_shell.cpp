@@ -181,8 +181,9 @@ TEST(shell_catalog_core_wins) {
   const auto console = find_shell_command("analysis.console");
   CHECK(console && !console->from_core && !console->available() &&
         console->menu_title().find("v0.") == std::string::npos);
-  // U5 and U9 features are now built and available.
-  for (const char* id : {"fav.add_node", "fav.add_spot", "fav.manage", "window.library", "tree.editor"}) {
+  // U5, U9 and U10 features are now built and available.
+  for (const char* id : {"fav.add_node", "fav.add_spot", "fav.manage", "window.library", "tree.editor",
+                         "analysis.runouts", "view.line_freq_overlay", "view.runout_strip"}) {
     const auto shown = find_shell_command(id);
     CHECK(shown && shown->available() && shown->menu_title().find("v0.") == std::string::npos);
   }
@@ -202,7 +203,7 @@ TEST(shell_catalog_core_wins) {
     const auto revealed = find_shell_command(c.id);
     CHECK(revealed && revealed->available());
   }
-  CHECK(gated_count >= 20);
+  CHECK(gated_count >= 17);
   {
     gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto nl = find_shell_command("analysis.node_locking");
@@ -224,18 +225,19 @@ TEST(shell_catalog_text_editing_keys) {
 TEST(shell_cheat_sheet) {
   const auto all = cheat_rows("", -1, true, gs::app::Platform::kMac);
   CHECK(all.size() >= 35);  // built commands with keys, plus the system items
-  // Hidden features are absent from the cheat sheet and no row carries a version suffix; U5 and U9 shortcuts are present.
-  bool found_add_fav = false, found_library = false, found_tree_editor = false;
+  // Hidden features are absent from the cheat sheet and no row carries a version suffix; U5, U9 and U10 shortcuts are present.
+  bool found_add_fav = false, found_library = false, found_tree_editor = false, found_runouts = false;
   for (const auto& r : all) {
     CHECK(r.title.find("v0.") == std::string::npos);
     CHECK(r.title != "EQR" && r.title != "Compare" && r.title != "Node Locking..." &&
-          r.title != "Runouts (Hotness)" && r.title != "Console" && r.title != "Job Queue" &&
+          r.title != "Console" && r.title != "Job Queue" &&
           r.title != "Cycle Grid Player" && r.title != "New from Template...");
     found_add_fav |= (r.title == "Add Current Node" && r.keys == "⌘D");
     found_library |= (r.title == "Library" && r.keys == "⌥⌘L");
     found_tree_editor |= (r.title == "Tree Editor..." && r.keys == "⌥⌘E");
+    found_runouts |= (r.title == "Runouts (Hotness)" && r.keys == "⇧⌘H");
   }
-  CHECK(found_add_fav && found_library && found_tree_editor);
+  CHECK(found_add_fav && found_library && found_tree_editor && found_runouts);
   {
     gs::app::ScopedFeatureOverride ov(gs::app::Feature::kNodeLocking, true);
     const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
