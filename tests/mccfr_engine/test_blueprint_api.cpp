@@ -237,6 +237,14 @@ TEST(mc10_api_continue_full) {
   CHECK(run(*a.p, kOpts, 3).state == JobState::kFinished);
   const fs::path full = scratch("bp_cont.gsol");
   CHECK(a->save(full.string(), SaveMode::kFull).status.ok());
+  // Another pruning threshold factor is another game: refused (the state saves c).
+  JobRef other_c(job_create("nlhe_mccfr", s));
+  CHECK(other_c->build_from_file(full.string(), {"nlhe_mccfr", 2, Performance::kBalanced,
+                                                 R"({"pruning":{"start_round":2,"c":1000}})"})
+            .ok());
+  const Progress pc = wait_for(*other_c.p, JobState::kReady);
+  CHECK(pc.state == JobState::kFailed && pc.error.code == Code::kUnsupported);
+  CHECK(pc.error.message.find("pruning.c") != std::string::npos);
   JobRef b(job_create("nlhe_mccfr", s));
   CHECK(b->build_from_file(full.string(), {"nlhe_mccfr", 2, Performance::kBalanced, ""}).ok());
   CHECK(wait_for(*b.p, JobState::kReady).state == JobState::kReady);
