@@ -7,8 +7,8 @@
 //
 //   colex_index(h) = sum_i C(h_i + i, i + 1),   in [0, C(169 + k - 1, k)).
 //
-// The same addressing as the portfolio lookups' Threeway ColexIndex / ColexTuple (ported, not copied: the
-// idea and the resulting order are the same, so a table indexed here lines up slot by slot with theirs).
+// The same algorithm as the portfolio lookups' Threeway ColexIndex / ColexTuple (the combinatorial number
+// system; the resulting order is the same, so a table indexed here lines up slot by slot with theirs).
 // k = 2 gives the 14,365 class pairs with repetition, k = 3 the 818,805 triples, and the code works for any
 // k.
 //

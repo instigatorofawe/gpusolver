@@ -101,6 +101,8 @@ TEST(equity_colex_addressing) {
   CHECK_EQ(colex_index(1, 0, 1), 2u);
   CHECK_EQ(colex_index(1, 1, 1), 3u);
   CHECK_EQ(colex_index(168, 168, 168), kClassTriples - 1);
+  CHECK(hand_class_name(168) == "22");  // the last class is a pair (the diagonal), 32o is 167
+  CHECK(hand_class_name(167) == "32o");
   // Dense, order-independent, and colex_triple inverts it; ascending triples in colex order.
   uint32_t expect = 0;
   bool ok = true;

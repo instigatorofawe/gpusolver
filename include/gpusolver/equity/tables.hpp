@@ -6,17 +6,18 @@
 // table is bit-identical on every machine and for every thread count, and its sha256 is a constant
 // (kSha256 below; the generator is gs_equity_tables, generate.hpp).
 //
+// clang-format off
 //   table            entries                    content
 //   HuClassTable     14,365 class pairs i <= j  deals and seat-i half-points (2 x wins + ties), heads-up
 //   HuComboTable     878,475 combo pairs x < y  half-points of combo x against combo y (812,175 disjoint
-//   pairs;
-//                                               the 66,300 overlapping pairs are 0)
+//                                               pairs; the 66,300 overlapping pairs are 0)
 //   ThreewayTable    818,805 class triples      deals per seating and the three pot shares (colex slots)
 //   DeadClassTable   14,196 x 169               E2[i, j | k]: heads-up equity of i (i < j) against j when a
 //                                               third player holds class k (its cards are dead)
+// clang-format on
 //
 // Conventions shared with the portfolio lookups (only class-level data is compared, mc2t.md §4):
-//  * Classes are the 13 x 13 grid of hand_classes.hpp ("AA" = 0, "AKs" = 1, "AKo" = 13, "32o" = 168).
+//  * Classes are the 13 x 13 grid of hand_classes.hpp ("AA" = 0, "AKs" = 1, "AKo" = 13, "22" = 168).
 //  * Deal counts are per seating: deals(i, j) = ordered deals with seat 0 in class i and seat 1 in class j
 //    (sum over all 169 x 169 = C(52,2) C(50,2) = 1,624,350); threeway deals(a, b, c) = deals with seats 0, 1,
 //    2 in classes a, b, c (sum over every ordered triple = 1,832,266,800). A deal is uniform: every disjoint
