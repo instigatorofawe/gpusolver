@@ -12,12 +12,12 @@ settings, 5.6 precondition), §2.4 (sizes), §6 (V0, the §5.6 precondition); mc
 | Features per street over canonical hands | river OCHS-8, turn and flop 48-bin hand-strength histograms (as CDFs), exactly the §5.2 table; integers only (§2) | `include/gpusolver/abs/features.hpp`, `src/abs/features.cpp` |
 | Canonical hands and boards | the MC2 Waugh indexers: [2,3] / [2,4] / [2,5] for hands, {5} for the river board pass; every class reached exactly once per orbit (self-check) | same |
 | Clustering into the plan's bucket counts | deterministic weighted k-means: k-means++ (seeded), Lloyd with Hamerly bounds, EMD (L1 between CDFs) for flop / turn, L2 for the river; presets `bringup` (200 per street), `default` (1,000), `b500` / `b2000` / `b5000` (the §5.2 ladder) (§3) | `include/gpusolver/abs/kmeans.hpp`, `src/abs/kmeans.cpp`, `include/gpusolver/abs/build.hpp`, `src/abs/build.cpp` |
-| Lookup tables and a clean API for MC10 | `gs::cardabs::Abstraction`: `bucket(hole, board)`, `street_buckets(hole, board5)`, `bucket_of_index`, `board_buckets(board, out[1326])`, `mean_equity`; const and thread-safe after loading (§4) | `include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp` |
+| Lookup tables and a clean API for MC10 | `gs::cardabs::Abstraction` (move-only; `load(fingerprint)`): `bucket(hole, board)`, `street_buckets(hole, board5)`, `bucket_of_index`, `board_buckets(board, out[1326])`, `mean_equity`; const and thread-safe after loading (§4) | `include/gpusolver/abs/abstraction.hpp`, `src/abs/abstraction.cpp` |
 | Content-addressed gs.abs/1 | gs.sol framing, canonical JSON header, zstd-chunked u16 tables, centroids, per-bucket stats, the OCHS clusters; fingerprint = sha256 of the identity (indexer, class and bucket counts, table sha256s), independent of seed, threads, machine and provenance | docs/design/gsabs_format.md, `src/abs/abstraction.cpp` |
-| Deterministic, hashed outputs | integer features, integer distances and sums, counter-based random numbers: the bring-up abstraction is bitwise identical with 2 and 4 threads (§6.2), and expected identical on x86-64 (pending, §6.4) | §3 |
+| Deterministic, hashed outputs | integer features, integer distances and sums, counter-based random numbers: the bring-up abstraction is bitwise identical with 2, 3 and 4 threads (§6.2; 4 threads again after the fix round, §11), and expected identical on x86-64 (pending, §6.4) | §3 |
 | Flop canonicalization (1,755) | `canonical_flops()` (representatives, orbit sizes summing to 22,100), `canonical_flop(flop)` (id and suit permutation) through the same indexer (`flop_indexer()`); exhaustively tested | `abstraction.hpp` |
 | Tool | `gsabs build / info / verify / golden / check-golden / lookup / cache-dir` | `tools/gsabs/main.cpp` |
-| Tests | `gs_abs_tests` (11 cases), `gs_core_header_check_gs_abs`, `gs_abs_golden_cached`, opt-in `gs_abs_full_build` + `gs_abs_full_golden` (§6.1) | `tests/abs/`, `tests/fixtures/abs/bringup.golden` |
+| Tests | `gs_abs_tests` (14 cases), `gs_core_header_check_gs_abs`, `gs_abs_golden_cached`, opt-in `gs_abs_full_build` + `gs_abs_full_golden` (§6.1) | `tests/abs/`, `tests/fixtures/abs/bringup.golden` |
 | Measurements | bring-up generation on the Mac, twice (§6.2); the full default generation is pending for the box (§6.4) | below |
 
 ## 2. Features
@@ -52,9 +52,13 @@ How they are computed (`src/abs/features.cpp`):
   turn histograms (each unordered runout is reached twice; every count is even, so the half is exact), 47
   lookups instead of 1,081.
 * **Self-checks against brute force** in every generation (`checks` in the header; a failing check throws and
-  no file is written): 4,096 river classes (hs2, the eight OCHS values, orbit size against
-  `evaluate_hand` enumeration of all opponents), 256 turn and 64 flop classes (all 48 bins, hs2 sum, orbit
-  size against enumeration of every runout and every opponent).
+  no file is written): 4,096 river classes (hs2 and the eight OCHS values against `evaluate_hand`
+  enumeration of all opponents), 256 turn and 64 flop classes (all 48 bins and the hs2 sum against
+  enumeration of every runout and every opponent). On every street the sampled class's weight is compared
+  with `suit_orbit_size()`, an enumeration of the 24 suit permutations (before the fix round the turn and
+  flop compared it with the indexer's multiplicity it was copied from, which proved nothing, §11). The weights
+  of all classes must be non-zero and sum to the raw hand count on every street (river 2,809,475,760 in pass
+  A, turn 305,377,800, flop 25,989,600).
 
 ## 3. Clustering
 
@@ -69,9 +73,12 @@ How they are computed (`src/abs/features.cpp`):
   `max_iters` (100) updates. **Hamerly bounds** (one upper and one lower bound per point, half the distance to
   the nearest other centre) in f32 rounded outwards: a point is skipped only when its centre is provably the
   strict nearest, so the result equals plain Lloyd's (tested; `hamerly = false` gives the same bits).
-* **Sampled Lloyd** (`lloyd_sample`, default 2^22 = 4,194,304): for the turn and river the iterations run on
-  a seeded sample (with replacement, weights kept) and one final pass assigns every class to its nearest final
-  centre (§7 deviation 1). The flop (1,286,792 classes) runs on all points.
+* **Sampled Lloyd** (`lloyd_sample`, default 2^22 = 4,194,304, raised to `lloyd_per_bucket` × k = 8,192 × k
+  when that is larger, i.e. above k = 512): for the turn and river the iterations run on a seeded sample
+  (with replacement, weights kept) and one final pass assigns every class to its nearest final centre (§7
+  deviation 1). A street with fewer points than the sample runs on all of them: the flop (1,286,792 classes)
+  always, the turn (13,960,050) from k = 1,705. Samples per preset: bring-up 4.2M (21,000 per bucket),
+  b500 4.2M (8,389), default 8.2M, b2000 16.4M on the river and all turn points, b5000 41M on the river.
 * **Empty clusters** are reseeded at the point farthest from its centre (ties to the lowest index; several
   empties take distinct points). The header reports `empty` and `reseeds`; both were 0 in the bring-up runs,
   and every bucket of every street is non-empty.
@@ -113,7 +120,10 @@ prints a JSON summary. The cache follows the equity tables' convention (mc2t.md 
 `~/Library/Caches/gpusolver/abstractions` (macOS) or `${XDG_CACHE_HOME:-~/.cache}/gpusolver/abstractions`.
 **Generated tables are never committed.** The repository holds `tests/fixtures/abs/bringup.golden` (14 KB): the
 fingerprint, the three table sha256s and bucket counts, and 600 sampled (street, class, bucket) entries.
-`gsabs check-golden` checks the cached file it names (skipped when absent); `gsabs verify` reads with every
+`gsabs check-golden G` checks the cached file G names (skipped when it is absent from the default cache);
+`--file F` checks F and `--dir D` the file G names in D, both failing (exit 1) when the file is absent, `--dir`
+listing the other `.gsabs` files there with their fingerprints. `--preset` is applied before the other build
+options in any position, and `--git` defaults to `git describe` of the source tree; `gsabs verify` reads with every
 hash check, then checks bucket ids, non-empty buckets, lookups against the tables, suit-permutation invariance
 and `board_buckets` on random hands.
 
@@ -125,22 +135,27 @@ On this Mac the bring-up file is cached at `~/Library/Caches/gpusolver/abstracti
 
 | Test | Checks | Mac time |
 |---|---|---:|
-| `abs_kmeans_thread_count_independent` | dim 48 / EMD and dim 8 / L2, 30,000 weighted points, k = 37: 1 / 2 / 3 / 8 threads identical (centres, assignment, mass, inertia, iterations); Hamerly = plain Lloyd with fewer distance evaluations; sampled k-means++ and sampled Lloyd deterministic; the sampled table is a nearest-centre map; another seed differs | |
-| `abs_kmeans_fixed_point_properties` | at convergence every point is at its nearest centre (ties lowest), every centre is the rounded weighted mean of its points, exact inertia and mass | |
-| `abs_kmeans_degenerate_inputs` | 5 distinct points with k = 8 (3 empty clusters reported, no crash), k = 1, k > n refused | |
-| `abs_hs_bin_and_ochs_value` | bin edges, OCHS rounding and the blocked value, CDF ↔ histogram | |
-| `abs_board_kernel_vs_brute_force` | 12 random boards, all 1,081 hole pairs: hs2 and 990 opponents against enumeration; OCHS num / den with a random 8-cluster map | |
-| `abs_turn_and_flop_histograms_vs_brute_force` | 6 turn and 2 flop hands: the pipeline's histogram builders (kernel-based hs2, the flop's half sum of turn histograms) against direct enumeration of every runout and opponent | |
-| `abs_ochs_clusters_from_histograms` | OCHS clustering deterministic across threads, all 8 clusters used, combo map = class map | |
-| `abs_format_round_trip_and_identity` | write / read round trip (tables, centroids, stats, OCHS, hashes), reproducible bytes, provenance changes bytes but not the fingerprint, another table changes it, the features text does not, a full-size reader refuses small tables | |
-| `abs_format_rejects_damage` | wrong magic, version 2, truncation, a flipped payload byte, a flipped byte inside a zstd chunk: all `FormatError` | |
-| `abs_full_size_lookups` | full-size tables: `street_buckets` = table[index] for 3,000 random hands, hole order, suit permutations and flop card order do not change a bucket; `board_buckets` on a turn board (198 blocked combos) | |
-| `abs_canonical_flops` | 1,755 classes, multiplicities sum to 22,100, all 22,100 flops map to a class whose count equals its multiplicity, the suit permutation maps each flop onto its representative | |
-| `gs_core_header_check_gs_abs` | gs_abs headers compile alone and include only gs_platform / gs_poker / gs_equity headers and their own; its sources are scanned (no HU engine, no gs_mccfr) | |
-| `gs_abs_golden_cached` | the cached bring-up file against `bringup.golden` (skipped without it) | |
-| `gs_abs_full_build`, `gs_abs_full_golden` | opt-in (`GPUSOLVER_ABS_FULL_TESTS=1`): generate the bring-up preset with 4 threads into the build tree and check it against the golden | |
+| `abs_kmeans_thread_count_independent` | dim 48 / EMD and dim 8 / L2, 30,000 weighted points, k = 37: 1 / 2 / 3 / 8 threads identical (centres, assignment, mass, inertia, iterations); Hamerly = plain Lloyd with fewer distance evaluations; sampled k-means++ and sampled Lloyd deterministic; the sampled table is a nearest-centre map; another seed differs | 0.56 s |
+| `abs_kmeans_fixed_point_properties` | at convergence every point is at its nearest centre (ties lowest), every centre is the rounded weighted mean of its points, exact inertia and mass | 0.04 s |
+| `abs_kmeans_degenerate_inputs` | 5 distinct points with k = 8 (3 empty clusters reported, no crash), k = 1, k > n refused | 0.01 s |
+| `abs_hs_bin_and_ochs_value` | bin edges, OCHS rounding and the blocked value, CDF ↔ histogram | 0.01 s |
+| `abs_board_kernel_vs_brute_force` | 12 random boards, all 1,081 hole pairs: hs2 and 990 opponents against enumeration; OCHS num / den with a random 8-cluster map | 0.10 s |
+| `abs_turn_and_flop_histograms_vs_brute_force` | 6 turn and 2 flop hands: the pipeline's histogram builders (kernel-based hs2, the flop's half sum of turn histograms) against direct enumeration of every runout and opponent | 0.18 s |
+| `abs_ochs_clusters_from_histograms` | OCHS clustering deterministic across threads, all 8 clusters used, combo map = class map | 0.02 s |
+| `abs_format_round_trip_and_identity` | write / read round trip (tables, centroids, stats, OCHS, hashes), reproducible bytes, provenance changes bytes but not the fingerprint, another table changes it, the features text does not, a full-size reader refuses small tables | 0.08 s |
+| `abs_format_rejects_bad_header_fields` | an identity class count above the indexer's or different from the section head, a section head of 2^32 entries, a full-size read of small tables, an OCHS cluster id ≥ k (with and without verification); in memory: a bad OCHS map, k = 9, a flop centroid dimension of 8: all refused before allocating | 0.04 s |
+| `abs_load_by_fingerprint_and_atomic_write` | `Abstraction` is move-only; `load()` by "sha256:hex" and bare hex, refuses a file under another fingerprint's name, an absent file and a malformed fingerprint; `to_bytes` returns the header, a built abstraction has none; a failed `write_file` leaves no temporary file | 0.07 s |
+| `abs_suit_orbit_size` | the self-checks' 24-permutation orbit size equals the indexer's multiplicity on 3,000 random flop / turn / river hands | 0.02 s |
+| `abs_format_rejects_damage` | wrong magic, version 2, truncation, a flipped payload byte, a flipped byte inside a zstd chunk: all `FormatError` | 0.03 s |
+| `abs_full_size_lookups` | full-size tables: `street_buckets` = table[index] for 3,000 random hands, hole order, suit permutations and flop card order do not change a bucket; `board_buckets` on a turn board (198 blocked combos) | 0.93 s |
+| `abs_canonical_flops` | 1,755 classes, multiplicities sum to 22,100, all 22,100 flops map to a class whose count equals its multiplicity, the suit permutation maps each flop onto its representative | 0.02 s |
+| `gs_core_header_check_gs_abs` | gs_abs headers compile alone and include only gs_platform / gs_poker / gs_equity headers and their own; its sources are scanned (no HU engine, no gs_mccfr) | 2.9 s |
+| `gs_abs_golden_cached` | the cached bring-up file against `bringup.golden` (skipped without it) | 1.2 s |
+| `gs_abs_full_build`, `gs_abs_full_golden` | opt-in (`GPUSOLVER_ABS_FULL_TESTS=1`): generate the bring-up preset with 4 threads to a fixed path of the build tree, then `check-golden --file` on it (a CTest fixture: no check of a stale file after a failed generation; a file that differs fails, §11) | 121 s + 1.3 s (4 threads, load 12-16) |
 
-The whole `gs_abs_tests` takes about 3 s.
+Times: one run each with the case name as filter (process start included), Mac at load about 12. The whole
+`gs_abs_tests` takes about 2-3 s. The test file also holds a probe in namespace `gs` that calls unqualified
+`abs()` after including every gs_abs header: it compiles only since the namespace rename (§11).
 
 ### 6.2 Generation, bring-up preset (B = 200 per street), Mac
 
@@ -182,28 +197,35 @@ L2 and 2.1 ns for the 48-D L1 (the scope's 1.55 ns for 48-D L1 was measured unlo
 | Platform | Build | Result |
 |---|---|---|
 | macOS 26, M4 Pro, `macos` preset (Metal), `-j4` | full build; the only warning is the existing `ld: warning: ignoring duplicate libraries` | ctest 71 tests: 62 passed, 9 skipped (as on `main`: `gpusolver_schema_validate` without jsonschema in CTest's Python, the opt-in equity and push/fold three-way tests; and MC9's opt-in `gs_abs_full_build` / `gs_abs_full_golden`); `gs_abs_golden_cached` ran against the cached bring-up file and passed; `gpusolver_tests` 105 s at load about 20. `tools/schemas/validate.py` with a jsonschema venv: ok |
-| Linux box | – | pending: the box ran MC15a's measurements whenever checked (§6.4) |
+| macOS, fix round (§11) | full build, no new warning | ctest 71 tests: 62 passed, 9 skipped (the same 9); `gs_abs_golden_cached` passed; opt-in `gs_abs_full_build` + `gs_abs_full_golden` run separately with `GPUSOLVER_ABS_FULL_TESTS=1`: passed (run D, §11.2); `gpusolver_tests` 111 s; `tools/schemas/validate.py` (jsonschema venv): ok |
+| Linux box | – | pending: the box ran MC15a's measurements whenever checked (§6.4, §11) |
 
-### 6.4 Pending: full default generation (B = 1,000) on the box
+### 6.4 Default generation (B = 1,000): measured on the Mac; the box is pending
 
-The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked (23:06-23:50, polled every minute for the last 28 minutes), so neither the CUDA build + ctest nor the full
-default preset was not generated there. Estimate: features as above (about 21 s in run C), k-means about 5× the bring-up's
-(k-means++ and every distance pass scale with k): about 6 min on the Mac with 3 threads at run C's load, an
-estimated 2-4 min on the box with 16 threads; peak memory unchanged (about
-3.4 GB); file about 60-70 MB. Commands, when the box is free:
+The Linux box was busy with MC15a's measurements (`pcs_es_ab`, `run_ab.sh`) whenever checked (23:06-23:50 in
+the first round, again in the fix round, §11), so neither the CUDA build + ctest nor a generation ran there.
+The first round estimated the default preset at about 6 min on the Mac with 3 threads (k-means about 5× the
+bring-up's); the review measured a reduced run (10 updates) and extrapolated 5 min with 5 threads, 7-8 min
+with 3, with k-means++ about 8× the bring-up's rather than 5×. The fix round then doubled the default's Lloyd
+sample (8,192 per bucket, §3) and generated the default preset once on the Mac (run E, §11.2): **513 s with 4
+threads** at load 11-12, peak RSS 3.70 GB, file 60.4 MB. On the box (16 threads, unloaded) an estimated 2-4
+min, unmeasured. Commands, when the box is free:
 
 ```
-gsabs build --preset default --threads 16 --git <hash>        # then: gsabs verify <file>
-gsabs build --preset bringup --threads 16 --no-provenance      # cross-platform check: same fingerprint as the Mac
-gsabs golden <default file> --out tests/fixtures/abs/default.golden
+gsabs build --preset default --threads 16                       # then: gsabs verify <file>; same fingerprint as run E expected
+gsabs build --preset bringup --threads 16 --no-provenance --out <dir>/b.gsabs
+gsabs check-golden tests/fixtures/abs/bringup.golden --file <dir>/b.gsabs   # cross-platform check (exit 1 if it differs)
+gsabs golden <default file> --out tests/fixtures/abs/default.golden     # once the default's settings are final (§8 Q1)
 ```
 
 ## 7. Deviations from the plan
 
 1. **Sampled Lloyd for the turn and river.** §5.4 planned Lloyd over all points (and estimated "under one hour
    for the whole pipeline"); measured, the river's 123M points make each pass cost minutes at k = 1,000 and
-   Hamerly's bounds barely prune. The iterations now run on a seeded 4.2M-point sample (about 21,000 points per
-   bucket at B = 200, 4,200 at B = 1,000) and one pass assigns every class to its nearest final centre. Still
+   Hamerly's bounds barely prune. The iterations now run on a seeded sample of max(4.2M, 8,192 × B) points
+   (about 21,000 points per bucket at B = 200, 8,192 from B = 512 on; before the fix round a fixed 4.2M, i.e.
+   only 4,200 per bucket at B = 1,000 and 840 at B = 5,000, which confounded the ladder with sample quality)
+   and one pass assigns every class to its nearest final centre. Still
    deterministic and still a nearest-centre map; `--lloyd-sample 0` restores full Lloyd. The centres are
    therefore not exactly the means of the final buckets (stats are computed from the final buckets).
 2. **Not converged at 100 updates.** The Lloyd tail is long (0.03-0.3 % of points still move). The buckets
@@ -222,8 +244,9 @@ gsabs golden <default file> --out tests/fixtures/abs/default.golden
 
 ## 8. Open questions for the user
 
-1. **Iterations and sample.** Bring-up used 100 Lloyd updates on a 4.2M sample. Keep these for the default
-   preset, or spend more (the box makes 300 updates or a 16M sample cheap) before the T0 ladder?
+1. **Iterations and sample.** Bring-up used 100 Lloyd updates on a 4.2M sample; since the fix round the
+   sample grows to 8,192 points per bucket (default: 8.2M). Keep these for the ladder, or spend more (the box
+   makes 300 updates or a larger sample cheap) before the T0 ladder?
 2. **Default B** stays to be chosen by the ladder (§5.2): the presets b500 / default / b2000 / b5000 are ready;
    generating them all on the box takes an estimated 30-60 min. Run them as soon as the box is free?
 3. **River feature quantization.** OCHS values are u16 fixed point (65535 = 1); a blocked cluster counts as
@@ -253,3 +276,72 @@ The header's `clustering.<street>.lloyd_sample` was written as 0 in runs A and B
 assignment vector after that had been moved into the table). Metadata only: the tables and the fingerprint
 are unaffected (run C, after the fix, has the same fingerprint). The header now also records `points` per
 street. Run C's file (correct header) replaced the cached one.
+
+## 11. Review fix round (2026-12-08)
+
+An adversarial review of the branch (at 6544a68) found no blocker, one major finding, six minor ones and some
+nits. Its own brute-force probe (features of random raw hands, nearest stored centroid, per-bucket mass sums,
+the OCHS clusters) and an independent 5-thread rebuild confirmed the features, the clustering and the
+determinism. Each finding was checked against the code first; all were confirmed.
+
+### 11.1 Findings and what was done
+
+| # | Finding | Done |
+|---|---|---|
+| 1 (major) | `gs_abs_full_golden` reported *skipped* when the regenerated abstraction differed: the build wrote `<dir>/<its own fingerprint>.gsabs`, `check-golden --dir` looked only for the golden's name and exited 77 when absent | `check-golden --file F` (exit 1 if F is absent or differs); with an explicit `--dir` a missing file is a failure and the other `.gsabs` files there are listed with their fingerprints; exit 77 remains only for the default cache (`gs_abs_golden_cached`). The opt-in test builds to the fixed path `full/bringup.gsabs` and checks it with `--file`, behind a CTest fixture so a failed generation cannot leave a stale file to be checked. Reproduced the review's case: a renamed file in `--dir` now gives FAIL, exit 1 |
+| 2 | The Lloyd sample was a fixed 2^22 for every preset: 21,000 points per bucket at B = 200, 4,200 at 1,000, 840 at 5,000, confounding the B ladder with sample quality | `BuildConfig::lloyd_per_bucket` (8,192): the sample is max(`lloyd_sample`, 8,192 × k) per street (§3), recorded in the header (`clustering.<street>.lloyd_per_bucket`, actual `lloyd_sample`). Bring-up and b500 unchanged (bring-up fingerprint identical, run D); default 8.2M, b2000 16.4M on the river and the whole turn, b5000 41M on the river (about 0.65 GB of sample: peak memory stays within the box's) |
+| 3 | `gsabs build --preset X` reset every option given before it | the preset is applied first, every other option then overrides it in any position |
+| 4 | namespace `gs::abs` hid the unqualified C `abs()` in namespace `gs` code including the headers | renamed to `gs::cardabs` (headers, sources, tool, tests, docs); a compile-time probe in the tests; the §4 example no longer names a variable `abs` |
+| 5 | the turn and flop weight self-checks compared a weight with the multiplicity of the same `unindex()` that produced it | sampled classes of every street are checked against `suit_orbit_size()` (enumeration of the 24 suit permutations; unit-tested against the indexer); `turn_features` / `flop_features` throw unless all weights are non-zero and sum to 305,377,800 / 25,989,600; §2 corrected |
+| 6 | the reader allocated up to 2^32 u16 from a section head before comparing with the identity, did not range-check the OCHS map, `k` or the centroid dimension | identity class counts are checked against the indexer's (equal for full-size reads) and the section head against them before allocating; bucket counts 1-65,535; centroid dimension 48 / 48 / 8; OCHS `k` = 8 and every cluster id < k, both in the reader and for in-memory construction (gsabs_format.md §5); new test `abs_format_rejects_bad_header_fields` |
+| 7 | API gaps: no loader tying a fingerprint to its file; `Abstraction` copyable (277 MB); `to_bytes() const` wrote a mutable header cache | `Abstraction::load(fingerprint, dir, options)` refuses a file holding another abstraction (and an absent file, a malformed fingerprint); move-only; `to_bytes(std::string* header_out)` returns the header, `header_json()` is the read file's header only; test `abs_load_by_fingerprint_and_atomic_write` |
+| 8 (nit) | `unsigned __int128` in the public k-means header fails GCC `-Wpedantic -Werror` | `__extension__ typedef unsigned __int128 u128;` in kmeans.hpp (used by kmeans.cpp and the tests); every gs_abs header now compiles alone with g++-16 `-Wall -Wextra -Wpedantic -Werror`. MSVC has no 128-bit type: noted at the typedef for the Windows port |
+| 9 (nit) | the default-preset time estimate was optimistic | measured instead (run E, §6.4 and §11.2) |
+| 10 (nit) | doc and comment fixes | §1 now says 2, 3 and 4 threads; the §6.4 double negative is gone; the §6.1 Mac time column is filled; preflop_scope.md §8 gives run C's 88 s; the gsabs usage comment is rewritten and fenced from clang-format |
+| 11 (nit) | `write_file` left `<path>.tmp-<pid>` behind on failure and never fsynced | POSIX write loop, `fsync`, rename; the temporary file is unlinked on any failure (tested with a target that is a directory) |
+| 12 (nit) | `--git` defaulted to "unknown" | defaults to `git describe --always --dirty` of the source tree the tool was built from (`GS_ABS_SOURCE_DIR`, provenance only; "unknown" outside a git checkout, e.g. a `git archive` copy on the box) |
+
+Nothing was rejected.
+
+### 11.2 Re-verification
+
+One run per configuration, Mac M4 Pro, Release, other packages' work running (an `mc6_validate` at about
+600 % CPU, builds): load 12-16.
+
+| | Run D: bring-up, 4 threads, `--no-provenance` (the opt-in CTest pair) | Run E: default (B = 1,000), 4 threads |
+|---|---:|---:|
+| River hand strength (pass A) / OCHS features (pass B) | 7.9 s / 8.3 s | 4.9 s / 5.3 s |
+| Turn / flop features | 10.5 s / 1.2 s | 9.1 s / 1.0 s |
+| Brute-force checks (now with orbit sizes and weight sums) | 0.45 s, 0 failures | 0.42 s, 0 failures |
+| River k-means (init, final assignment of all 123M) | 61.0 s (3.6 s, 25.5 s) | 273 s (12.0 s, 64.0 s) |
+| Turn k-means (init, final assignment) | 22.4 s (2.3 s, 1.4 s) | 184 s (9.3 s, 7.0 s) |
+| Flop k-means (init; all points) | 8.0 s (1.7 s) | 34.3 s (6.5 s) |
+| Lloyd sample river / turn | 4,194,304 / 4,194,304 | 8,192,000 / 8,192,000 |
+| Total (write 0.7 s more) | 120.5 s | 513 s |
+| Peak RSS | 3.29 GB | 3.70 GB |
+| Fingerprint | `sha256:1a81b40e…945f`, identical to runs A-C | `sha256:83302f47…fed3` |
+| File | 49,162,069 bytes | 60,381,141 bytes |
+| Buckets | all non-empty; `check-golden --file`: fingerprint, 3 table hashes, 600 entries match | all 1,000 non-empty per street; classes per bucket: flop 129-8,043, turn 896-117,254, river 10,701-2,179,038 |
+| Converged in 100 updates | no (as before) | no: the last pass moved 0.015 % of the river sample, 0.064 % of the turn's, 0.077 % of the flop |
+
+Further checks of both files:
+
+* **Hash reproducibility**: run D (4 threads) has the fingerprint and table hashes of runs A-C (2, 3, 4
+  threads) and of the review's 5-thread rebuild. Its bytes differ from the cached run-C file only in the
+  header (no provenance, `lloyd_per_bucket`, the reworded `checks` text).
+* **Features against brute force** (the review's probe, rebuilt against `gs::cardabs`): for random raw hands
+  the brute-force OCHS-8 vector, 46-river turn CDF and 1,081-runout flop CDF, then the nearest stored centroid
+  (ties to the lowest id), equal `Abstraction::bucket()` in 20,000 / 2,000 / 300 river / turn / flop hands of
+  both files (0 wrong); run D's per-bucket masses sum to the raw counts 25,989,600 / 305,377,800 /
+  2,809,475,760.
+* **`gsabs verify`** of run E (every sha256, bucket ids, non-empty buckets, 20,000 random lookups against the
+  tables and under suit permutations, `board_buckets` on 64 boards): OK; read in 1.08 s, 324 MiB.
+
+### 11.3 Merge notes added by the fix round
+
+* The namespace is `gs::cardabs`; nothing outside this branch used `gs::abs`. The include paths
+  (`gpusolver/abs/`), the library `gs_abs` and the tool `gsabs` keep their names.
+* MC10: load with `Abstraction::load(fingerprint)` (it checks the file's fingerprint); `Abstraction` is
+  move-only, so hold it by value in one owner or behind a `shared_ptr<const Abstraction>`.
+* The only shared-file edits remain those of §9 (plus the one-line MC9 row of preflop_scope.md §8 and the
+  `gs::cardabs` name in the gsol_format.md `abstraction` row, both lines MC9 already owned).

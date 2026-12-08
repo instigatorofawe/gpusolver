@@ -36,7 +36,7 @@ is a different fingerprint, so a blueprint never silently pairs with other table
 | `fingerprint` | `"sha256:<64 hex>"` = sha256 of the canonical JSON of `identity` (as stored) |
 | `identity` | `{schema, indexer, streets}`; `indexer` = `{name: "waugh2013", cards, streets: {flop: "[2,3]", turn: "[2,4]", river: "[2,5]"}}`; `streets.<street>` = `{buckets, classes, table_sha256}`, `table_sha256` = sha256 of the street's bucket table as u16 little-endian, in class-index order |
 | `features` | the feature definitions (mc9.md §2): `hand_strength`, per street `{kind, bins, runouts, scale, dim, metric, weights}`, `ochs` |
-| `clustering` | `preset`, `seed` (string), `seed_derivation`; per street: `{k, metric, seed, points, max_iters, init, init_sample, lloyd_sample (0 = Lloyd on all points), iterations, converged, inertia (string), empty, reseeds}`; `ochs`: `{k, metric, seed, iterations, converged, inertia}` |
+| `clustering` | `preset`, `seed` (string), `seed_derivation`; per street: `{k, metric, seed, points, max_iters, init, init_sample, lloyd_sample (the sample actually used: max(the configured sample, lloyd_per_bucket × k); 0 = Lloyd on all points), lloyd_per_bucket, iterations, converged, inertia (string), empty, reseeds}`; `ochs`: `{k, metric, seed, iterations, converged, inertia}` |
 | `checks` | per street `{samples, what}` and `failures` (always 0 in a written file: the generator refuses to write otherwise) |
 | `streets` | per street `{centroid_dim, hs_denominator, nonempty_buckets}` |
 | `provenance` | optional: `{tool, git, created, machine, threads, peak_rss_bytes, timings}`; no host name |
@@ -61,9 +61,13 @@ does not shrink it.
 A reader refuses (`FormatError`) a wrong magic, a version other than 1, a header that is not JSON or not
 `gs.abs/1`, a section out of bounds or not 64-aligned, a missing section, a chunk table that does not add up, a
 chunk that does not decode to its raw length, a bucket id ≥ its street's bucket count, and a `fingerprint` that
-is not the sha256 of `identity`. With verification on (the default) it also recomputes every section's sha256
-and every table's sha256 and compares the recomputed identity with the stored one. A full-size reader (the
-default) also requires the indexers' class counts.
+is not the sha256 of `identity`. Sizes are checked before anything is allocated from them: a street's
+`identity` class count must not exceed its indexer's (and must equal it for a full-size reader), the bucket
+section's entry count must equal it, a bucket count must be 1-65,535. It also refuses a centroid dimension
+other than 48 (flop, turn) or 8 (river), an `ochs` `k` other than 8 and a `cluster_of_class` entry outside
+0..k−1. With verification on (the default) it also recomputes every section's sha256
+and every table's sha256 and compares the recomputed identity with the stored one. `Abstraction::load(fingerprint)` reads `<cache>/<hex>.gsabs` and also
+refuses a file whose fingerprint is not the requested one (a renamed or mis-cached file).
 
 ## 6. Location
 
