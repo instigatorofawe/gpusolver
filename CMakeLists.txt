@@ -131,7 +131,8 @@ endif()
 # docs/design/mc1.md). Headers stay in include/gpusolver/; the lists below say which library owns which
 # header, and CTest gs_core_header_check_* keeps gs_platform / gs_poker free of heads-up engine headers.
 #   gs_platform  OS services, threads, arena, build description; nothing poker-specific.
-#   gs_poker     cards, combos, the 169 hand classes, ranges; game-agnostic (no seat count, no HU tree).
+#   gs_poker     cards, combos, the 169 hand classes, ranges, hand evaluation (over OMPEval), the Waugh hand
+#                indexer, N-seat pot settlement; game-agnostic (any seat count, no HU tree; mc2.md).
 # The preflop / multiway engines link these two without the HU engine.
 # ---------------------------------------------------------------------------
 set(GS_PLATFORM_HEADERS
@@ -164,12 +165,21 @@ set(GS_POKER_HEADERS
   include/gpusolver/cards.hpp
   include/gpusolver/combos.hpp
   include/gpusolver/hand_classes.hpp
-  include/gpusolver/range.hpp)
+  include/gpusolver/hand_eval.hpp
+  include/gpusolver/hand_indexer.hpp
+  include/gpusolver/range.hpp
+  include/gpusolver/showdown.hpp)
 set(GS_POKER_SOURCES
-  src/core/range.cpp)
+  src/core/hand_eval.cpp
+  src/core/hand_indexer.cpp
+  src/core/range.cpp
+  src/core/showdown.cpp)
 add_library(gs_poker STATIC ${GS_POKER_SOURCES} ${GS_POKER_HEADERS})
 target_include_directories(gs_poker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE gpusolver_options)
+# OMPEval is private (hand_eval.cpp only; gs_poker headers stay free of it, mc1.md decision 4, mc2.md §2).
+target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_options)
+
+include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
 
 # ---------------------------------------------------------------------------
 # Heads-up postflop engine core (tree, CPU solvers, terminal evaluation, isomorphism). Links the shared core
@@ -194,6 +204,7 @@ target_link_libraries(gpusolver_core
   PUBLIC  gs_poker gs_platform ompeval Eigen3::Eigen
   PRIVATE gpusolver_options)
 include(GpusolverSimd)  # GPUSOLVER_SIMD_WIDTH (CPU kernel vector width)
+include(GsMccfrRules)  # MC3: gs.spot/2 rule compiler (gs_mccfr_rules, mccfr_rules)
 
 # Accelerate is used only by the Metal/AMX benchmarks (bench/hw_probe.mm, bench/terminal_bench.mm), which
 # link it themselves (bench/CMakeLists.txt); the solvers do not.

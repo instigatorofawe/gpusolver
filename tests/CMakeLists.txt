@@ -17,7 +17,8 @@ set(TEST_SOURCES
   test_pio_tree.cpp
   test_hybrid_host.cpp
   test_canon.cpp
-  test_node_lock.cpp)
+  test_node_lock.cpp
+  test_poker_core.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_rake_hybrid.mm test_terminal_pipeline.mm)
 endif()
@@ -41,6 +42,8 @@ if(GPUSOLVER_BUILD_API)
   add_subdirectory(api)
   add_subdirectory(cli)  # isolver (tools/isolver)
 endif()
+
+add_subdirectory(mccfr_rules)  # MC3: the gs.spot/2 rule compiler (docs/design/mc3.md)
 
 # Shared core split (docs/design/mc1.md, preflop_scope.md §7.1).
 # gs_core_header_check_*: gs_platform / gs_poker headers and sources include nothing from the HU engine (or
@@ -66,22 +69,32 @@ endforeach()
 # gs_core_header_check(<test suffix> <library> <allowed> <headers> <sources compiled+scanned> <sources scanned>
 #                      [<third-party include dirs allowed in sources>]); lists are CMake lists.
 set(_gs_stub_inc ${PROJECT_SOURCE_DIR}/tests/api_header_check/include)  # stand-in omp/HandEvaluator.h
+# The extra include directory is the stand-in's, unless the caller sets _gs_check_inc (gs_poker's real sources
+# need the real OMPEval, mc2.md §2).
 function(gs_core_header_check name lib allowed headers sources scan)
   list(JOIN headers "|" _h)
   list(JOIN sources "|" _s)
   list(JOIN scan "|" _scan)
   list(JOIN ARGN "|" _tp)
+  set(_inc ${_gs_stub_inc})
+  if(_gs_check_inc)
+    set(_inc ${_gs_check_inc})
+  endif()
   add_test(NAME gs_core_header_check_${name}
     COMMAND ${CMAKE_COMMAND}
       -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
-      -DEXTRA_INCLUDE_DIR=${_gs_stub_inc}
+      -DEXTRA_INCLUDE_DIR=${_inc}
       -DLIB=${lib} -DALLOWED=${allowed} -DHEADERS=${_h} -DSOURCES=${_s} -DSCAN_SOURCES=${_scan}
       -DSOURCE_THIRD_PARTY=${_tp}
       -P ${PROJECT_SOURCE_DIR}/cmake/core_header_check.cmake)
 endfunction()
 gs_core_header_check(gs_platform gs_platform "${_gs_platform_allowed}" "${_gs_platform_h}" "${_gs_platform_src}"
                      "${_gs_platform_scan}")
-gs_core_header_check(gs_poker gs_poker "${_gs_poker_allowed}" "${_gs_poker_h}" "${_gs_poker_src}" "")
+# gs_poker's hand_eval.cpp wraps OMPEval (mc1.md decision 4, mc2.md §2): its sources may include omp/, against
+# the real OMPEval headers; its headers still may not (negative_poker_ompeval below).
+set(_gs_check_inc ${ompeval_SOURCE_DIR})
+gs_core_header_check(gs_poker gs_poker "${_gs_poker_allowed}" "${_gs_poker_h}" "${_gs_poker_src}" "" omp)
+unset(_gs_check_inc)
 # The check must reject each layering break (fixtures in tests/core_header_check); the message decides, not
 # the exit code (CMake may wrap it at any blank).
 set(_fx ${PROJECT_SOURCE_DIR}/tests/core_header_check)
@@ -132,3 +145,6 @@ gs_core_header_check_rejects(negative_poker_source_private
 add_executable(gs_core_link_check core_link_check.cpp)
 target_link_libraries(gs_core_link_check PRIVATE gs_poker gpusolver_options)
 add_test(NAME gs_core_link_check COMMAND gs_core_link_check)
+
+# MCCFR core (docs/design/mc4.md): gs_mccfr_tests, gs_core_header_check_gs_mccfr.
+add_subdirectory(mccfr)

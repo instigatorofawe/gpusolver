@@ -2,7 +2,8 @@
 
 Status: **contract, MC0 (2026-12-07). Nothing reads it in production code yet.** The schema is
 `schemas/gs.spot.v2.json` (and `gs.spotdoc.v2.json` for `.ispot` documents); the rule semantics of §5 are
-normative and have an executable form, `tools/mccfr/rules_tree.py`. User decision 2026-12-07
+normative and have an executable form, `tools/mccfr/rules_tree.py`; the C++ rule compiler (MC3,
+`include/gpusolver/mccfr/preflop_tree.hpp`) reproduces it node for node. User decision 2026-12-07
 (preflop_scope.md §9.1 #8): a **new** format, a clean redesign; **gs.spot/1 is deleted outright** (no
 converter, no back-compat; nothing depends on v1 files). The deletion and the migration of every reader are
 package MC0b (preflop_scope.md §8), after the GUI package U7 merges. Until then both versions exist side by
@@ -87,6 +88,9 @@ A rule naming a position the seat count does not have never matches (check_spot 
   be an optional list after the blinds.
 - **Antes** `ante {mode, amount}`: `each` = every seat posts `amount`; `bb` = the big blind posts it (a short
   BB posts the ante first). Antes are dead money: in the pot, never part of a street bet, never returned.
+  Settlement (`gs::settle_pots`, mc2.md §4) puts all antes in the main pot, which every live seat may win,
+  including a seat all-in for part of its own ante: right for `bb` antes; for `each` antes standard side-pot
+  treatment would let that seat win only what it matched from each opponent (open, mc2.md §7 question 4).
 - **Rake** `rake {pct, cap, no_flop_no_drop, cap_tiers}`. Default none: the reference game is rake-free (user
   decision 2026-12-07, §9.1 #3). `cap` null = uncapped (0 means no rake, naturally). With
   `no_flop_no_drop` (default true) a hand that ends preflop by folds is not raked; a preflop all-in that sees a
@@ -169,14 +173,24 @@ guarantee that no flop root has more than `max_postflop_players` live seats (§5
       lead to a flop and stay available. Example (golden `limps_off_4_short_co`): a 0.6bb CO calls all-in;
       BTN may not limp behind it and the SB may not complete (the CO is live). With `open_limps` true every
       limp the rules allow is offered, subject to 4b.
-   b. **Counting at level 0:** a limp (all-in or not) or a check by a seat not counted yet counts as in
+   b. **Counting at level 0:** a passive entry (a call or a check) by a seat not counted yet counts as in
       every other live seat that is not counted yet and has matched the current bet, because such a seat can
-      still check: the big blind (and the SB when sb = bb). The limp or check is offered only if
-      in_pot_after plus those seats is at most `max_postflop_players`. Example (golden `limps_3_100bb`, open
-      limps on): after one limp a second limp would make a 3-way limped flop with the big blind's free check,
-      so it is not offered; an iso-raise is (in_pot_after = 2; the big blind then faces a raise and the cap).
-      General machinery for open limps; with open limps off it still binds, but only on level-0 all-in calls
-      and on calls that no other seat can follow (the fuzz's census), never on the SB's completion.
+      still check: the big blind (and the SB when sb = bb). The entry is offered only if in_pot_after plus
+      those seats is at most `max_postflop_players`. Example (golden `limps_3_100bb`, open limps on): after
+      one limp a second limp would make a 3-way limped flop with the big blind's free check, so it is not
+      offered; an iso-raise is (in_pot_after = 2; the big blind then faces a raise and the cap). Which entries
+      count depends on `open_limps` (user decision 2026-12-07, mc3.md §3 and §6):
+      * **Open limps off:** only limps and checks. An all-in call, or a call no other seat can follow, cannot
+        open a flop itself, and every seat that could open one later is held by rule 1, rules 5-6 or this
+        rule on its own check. Example (golden `pushfold_3_short_sb_btn`): a 0.9bb BTN calls all-in, then the
+        0.9bb SB may call all-in too, into a 3-way all-in against the covering big blind. With open limps off
+        this rule never binds (MC3's census of 20,000 random spots), since the only limp then is the SB's
+        completion into a heads-up pot.
+      * **Open limps on:** every passive entry, all-in calls and calls nobody can follow included. Otherwise
+        a short all-in call behind a limp would leave the big blind's level-0 check to this rule and the big
+        blind with only its all-in (rule 7). Example (profile `limps`; SB, BB and CO 100bb, BTN 0.5bb): the
+        CO limps, and the BTN may only fold, because its all-in call with the big blind's free check would
+        make three.
 5. **Capped calls and checks that keep chips:** under the cap, a call or check that leaves the actor with
    chips behind is legal only if no other live seat with chips behind has already matched the current bet
    (behind > 0 and commit ≥ current_bet). Otherwise a short all-in (an incomplete raise that does not reopen
@@ -309,7 +323,7 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 
 | Pointer | Condition |
 |---|---|
-| `/seats/<i>/id` | duplicate seat id |
+| `/seats/<i>/id` | duplicate seat id, or an id outside the schema's pattern `^[A-Za-z][A-Za-z0-9_+]{0,15}$` (node paths prefix steps with `<id>:`) |
 | `/seats` | seat count outside the engine's range (`hu_postflop`: exactly 2; `pushfold_exact`: 2-3; `nlhe_mccfr`: 2-10) |
 | `/start/board` | board length does not match `start.street`, or duplicate cards |
 | `/seats/<i>/stack` | postflop-rooted HU: unequal stacks (the HU engine's rule) |
@@ -321,7 +335,9 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree/postflop/<r>/tree/sizes/...` | a `seat` entry in a rules.postflop tree (roles only) |
 | `/tree` | a multiway flop root under `max_postflop_players` (an internal error: §5.5 guarantees it cannot happen; reported as a diagnostic, never thrown) |
 | `/tree/preflop` | a decision with no legal action (the matching rule offers nothing legal there, e.g. only `check` facing a bet); the message names the path |
+| `/tree/preflop` | the preflop tree past the compiler's node budget (4M nodes), or a line past its depth budget (10,000 actions: a rule that re-raises by the minimum with neither fold nor call, as many actions as stack / min-raise) |
 | `/tree/leaf_model` | an unknown model for the engine |
+| `/tree/preflop/<r>` | info: no decision of this spot uses the rule (MC3's compiler; the rules editor may grey it out) |
 
 ## 9. gs.spotdoc/2
 
@@ -340,10 +356,13 @@ ViewState string of node_paths.md §6).
 | `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | the schemas |
 | `schemas/examples/v2/*.ispot` | goldens: S3 QsJh2h (HU postflop), 6-max 100bb (the user's first game), push/fold 6-max 10bb with antes, HU 100bb blueprint with config-B postflop trees by role |
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
-| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 7 small trees (node_paths.md §8) |
+| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 8 small trees (node_paths.md §8) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
 | `tools/schemas/validate_v2.py` | validates the goldens, every golden profile and path-vector spot, rejects 43 broken variants |
 
 CTests: `gpusolver_schema_validate_v2` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
-`gpusolver_mccfr_path_vectors`; C++ `api_mccfr_stub_tree_counts` / `_path_vectors` (the stub's C++ port of
-the semantics against the same files).
+`gpusolver_mccfr_path_vectors`, `gpusolver_mccfr_rules_fuzz`; MC3's rule compiler
+(`include/gpusolver/mccfr/preflop_tree.hpp`, docs/design/mc3.md): C++ `mccfr_rules_*` and
+`gpusolver_mccfr_rules_goldens` against the same files, `gpusolver_mccfr_compiler_diff` (node for node against
+the interpreter on random spots), `gpusolver_mccfr_rules_fuzz_cpp`; the stub's tree is the compiler's
+(`api_mccfr_stub_tree_counts` / `_path_vectors`).

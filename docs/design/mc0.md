@@ -207,7 +207,9 @@ stand.
 ### 8.3 Left open
 
 - Rule 4b's over-restriction of level-0 all-in calls with seats already all in (above): a candidate
-  relaxation for MC3, not a user decision.
+  relaxation for MC3, not a user decision. **Done in MC3** (mc3.md §3): rule 4b now applies to limps and
+  checks only; no golden changed, new case `pushfold_3_short_sb_btn`. With open limps on, this reading
+  stays (the user's decision of 2026-12-07 on mc3.md open question 1: the hybrid, mc3.md §3).
 - The remaining questions of §5 (2-5) and of preflop_scope.md §9.1 (#1, #4, #6, #9, #11, #14, parts of #10
   and #12).
 

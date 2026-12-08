@@ -6,7 +6,7 @@ Status: implemented on branch `v04/e14` (2026-12-06). Scope: `docs/design/gui.md
 
 | Piece | Location | Library / Target |
 |---|---|---|
-| Waugh multi-round canonicalizer | `src/canon/canonicalizer.{hpp,cpp}` | `gpusolver_canon` |
+| Waugh multi-round canonicalizer | `src/canon/canonicalizer.{hpp,cpp}` (moved by MC2 to `include/gpusolver/hand_indexer.hpp`, `src/core/hand_indexer.cpp`; the old header forwards, mc2.md §3) | `gpusolver_canon` (since MC2: `gs_poker`) |
 | 1,755-flop multiplicity weights | `src/canon/flop_weights.{hpp,cpp}` | `gpusolver_canon` |
 | Board texture tagger | `src/canon/textures.{hpp,cpp}` | `gpusolver_canon` |
 | `spot_key` v2 (pure function) | `src/spot/spot_key_v2.{hpp,cpp}` | `gpusolver_canon_api` (linked `PUBLIC` into `gpusolver_api`) |

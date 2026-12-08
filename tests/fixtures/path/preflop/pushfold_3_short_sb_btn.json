@@ -1,0 +1,9 @@
+{"schema":"gs.pathvectors/2","name":"pushfold_3_short_sb_btn","seats":["SB","BB","BTN"],"positions":["SB","BB","BTN"],"spot":{"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},"seats":[{"id":"SB","stack":90},{"id":"BB","stack":10000},{"id":"BTN","stack":90}],"start":{"street":"preflop"},"tree":{"kind":"rules","max_postflop_players":2,"preflop":[{"allow":["fold","allin"]}]}},"nodes":[
+{"path":"-","kind":"N","pot":150,"committed":[50,100,0],"stacks":[40,9900,90],"live":[1,1,1],"actor":2,"actions":["F","C"]},
+{"path":"F","kind":"N","pot":150,"committed":[50,100,0],"stacks":[40,9900,90],"live":[1,1,0],"actor":0,"actions":["F","C"]},
+{"path":"F/F","kind":"F","pot":150,"committed":[50,100,0],"stacks":[40,9900,90],"live":[0,1,0]},
+{"path":"F/C","kind":"S","pot":190,"committed":[90,100,0],"stacks":[0,9900,90],"live":[1,1,0]},
+{"path":"C","kind":"N","pot":240,"committed":[50,100,90],"stacks":[40,9900,0],"live":[1,1,1],"actor":0,"actions":["F","C"]},
+{"path":"C/F","kind":"S","pot":240,"committed":[50,100,90],"stacks":[40,9900,0],"live":[0,1,1]},
+{"path":"C/C","kind":"S","pot":280,"committed":[90,100,90],"stacks":[0,9900,0],"live":[1,1,1]}
+]}

@@ -32,3 +32,20 @@ if(APPLE)  # QoS / Mach timing experiments (docs/design/threading.md)
   target_link_libraries(thread_bench PRIVATE gpusolver_core gpusolver_options)
   target_compile_definitions(thread_bench PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
+
+# MC2 poker core (docs/design/mc2.md §5): gs_poker alone, plus OMPEval directly for the comparison rows.
+add_executable(poker_core_bench poker_core_bench.cpp)
+target_link_libraries(poker_core_bench PRIVATE gs_poker ompeval gpusolver_options)
+
+# ES-MCCFR throughput microbenchmark (docs/design/mc4.md §3). The NLHE benchmark game borrows the
+# nlhe_mccfr_stub's preflop tree (gpusolver_api) and the HU ActionTree; the MCCFR core itself is gs_mccfr.
+if(GPUSOLVER_BUILD_API)
+  add_executable(mccfr_bench mccfr_bench.cpp mccfr_bench_nlhe.cpp)
+  target_link_libraries(mccfr_bench PRIVATE gs_mccfr gpusolver_api gpusolver_options)
+  target_include_directories(mccfr_bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  if(GPUSOLVER_BUILD_TESTS)
+    # Smoke test: the benchmark game builds (its zero-sum self-check runs) and a short 3-handed run trains.
+    add_test(NAME mccfr_bench_smoke
+      COMMAND mccfr_bench --game nlhe --seats 3 --threads 2 --round 1024 --seconds 0.2 --warmup 0)
+  endif()
+endif()
