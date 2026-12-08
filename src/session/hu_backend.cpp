@@ -15,6 +15,7 @@
 #include "gsol/summaries.hpp"
 #include "session/json_lite.hpp"
 #include "spot/spot.hpp"
+#include "spot/spot_key.hpp"
 
 namespace gs::session {
 
@@ -111,7 +112,7 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   for (int p = 0; p < 2; ++p) {
     hands[size_t(p)] = private_hands(Range::parse(spot_.range_text[size_t(p)]), mask_of(spot_.board));
     if (hands[size_t(p)].size() == 0)
-      throw std::invalid_argument("/ranges/" + spot_.seat_ids[size_t(p)] + ": no combo left on this board");
+      throw std::invalid_argument("/seats/" + std::to_string(p) + "/range: no combo left on this board");
   }
 
   if (resume) {
@@ -299,7 +300,7 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
   // keeps solving the locked game and a loaded file reports its locks.
   if (!locks_json_.empty()) extras.optional.push_back({"locks", "json", "", locks_json_});
   return solfile::save_solve(file, mode, *solver_, eopt_.isomorphism, spot_.spot_json,
-                             spot::spot_key_v1(spot_.spot_json), ctx, backend_name_, options_json(), extras);
+                             spot_.spot_key.empty() ? spot::spot_key(spot_.spot_json).spot_key : spot_.spot_key, ctx, backend_name_, options_json(), extras);
 }
 
 const Arena* HuBackend::state_arena() const {

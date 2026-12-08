@@ -1,4 +1,5 @@
-// Hand-made gs.sol/1 writer and reader for the C9 golden (docs/design/gsol_format.md). Independent of the
+// Hand-made gs.sol/2 writer and reader for the C9 golden (docs/design/gsol_format.md: §1-7 the sections, §8.6
+// heads-up postflop solutions in gs.sol/2 since MC0b). Independent of the
 // production writer (E7a), which must produce the same bytes for the same input; both are checked by
 // tests/api/test_gsol.cpp. Header-only; used by tools/gsol_golden (writes the golden) and the test.
 //
@@ -25,7 +26,7 @@
 namespace gs::gsol {
 
 inline constexpr char kMagic[6] = {'G', 'S', 'S', 'O', 'L', '\0'};
-inline constexpr uint32_t kVersion = 1;
+inline constexpr uint32_t kVersion = 2;
 inline constexpr size_t kAlign = 64;
 inline constexpr size_t kTreeRecord = 32;
 inline constexpr size_t kChunkMaxRaw = 1u << 20;
@@ -40,7 +41,7 @@ void put_le(std::string& b, T v) {
   std::memcpy(tmp, &v, sizeof(T));  // host is little-endian (arm64, x86-64); asserted below
   put(b, tmp, sizeof(T));
 }
-static_assert(std::endian::native == std::endian::little, "gs.sol/1 writer assumes a little-endian host");
+static_assert(std::endian::native == std::endian::little, "gs.sol writer assumes a little-endian host");
 template <class T>
 T get_le(const std::string& b, size_t off) {
   if (off + sizeof(T) > b.size()) throw std::runtime_error("gs.sol: read past end");

@@ -1,4 +1,4 @@
-// Engine registry, estimate() and the gs.sol/1 open path of the facade.
+// Engine registry, estimate() and the gs.sol/2 open path of the facade.
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +14,7 @@
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "spot/spot.hpp"
+#include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
 #include "session/hu_backend.hpp"
 
@@ -108,7 +109,8 @@ Status read_sol_header(const std::string& file, SolHeader& out) {
   f.read(reinterpret_cast<char*>(&version), 4);
   f.read(reinterpret_cast<char*>(&len), 8);
   if (!f || std::memcmp(magic, "GSSOL\0", 6) != 0) return {Code::kFormat, "not a gs.sol file: " + file, ""};
-  if (version != 1) return {Code::kFormat, "unsupported gs.sol version " + std::to_string(version), ""};
+  if (version == 1) return {Code::kFormat, solfile::kLegacyMessage, ""};  // MC0b: gs.sol/1 is gone
+  if (version != solfile::kVersion) return {Code::kFormat, "unsupported gs.sol version " + std::to_string(version), ""};
   if (len == 0 || len > (64u << 20)) return {Code::kFormat, "bad header length", ""};
   out.file = file;
   out.version = version;
@@ -120,7 +122,7 @@ Status read_sol_header(const std::string& file, SolHeader& out) {
 }
 
 // Header-only files written by the W0 stub backend ("stub": true, no sections) open on the stub; every other
-// gs.sol/1 file goes through the real loader (E7a).
+// gs.sol/2 file goes through the real loader (E7a).
 bool is_stub_file(const SolHeader& h) {
   return json_raw_value(h.header_json, "stub") == "true" || json_raw_value(h.header_json, "sections") == "[]";
 }

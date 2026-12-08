@@ -1,4 +1,4 @@
-// E7a: the production gs.sol/1 writer and reader (contract C9, docs/design/gsol_format.md).
+// E7a: the production gs.sol writer and reader (gs.sol/2 since MC0b) (contract C9, docs/design/gsol_format.md).
 // - the writer reproduces the W0 golden byte for byte from the same input; the reader opens the golden;
 // - a turn spot with suit isomorphism round-trips (boards section, zstd chunks): every strategy within u16
 //   quantization, root EVs within 1e-4 pot of the live solve, navigation equal on the live and loaded solutions;
@@ -320,16 +320,17 @@ TEST(api_gsol_e7a_turn_round_trip) {
 namespace {
 // The turn golden spot with other ranges.
 std::string turn_spot_with_ranges(const std::string& bb, const std::string& btn) {
+  // The golden's seats are [BB, BTN], each {"id", "range", "stack"} in canonical (sorted) member order.
   std::string s = gsol::kTurnGoldenSpotJson;
-  const std::string k1 = "\"BB\":\"", k2 = "\"BTN\":\"";
-  size_t a = s.find(k1, s.find("\"ranges\"")) + k1.size();
+  const std::string k = "\"range\":\"";
+  size_t a = s.find(k, s.find("\"seats\"")) + k.size();
   s.replace(a, s.find('"', a) - a, bb);
-  a = s.find(k2, s.find("\"ranges\"")) + k2.size();
+  a = s.find(k, a) + k.size();
   s.replace(a, s.find('"', a) - a, btn);
   return s;
 }
 
-// W0's golden writer rules (tools/gsol_golden/gsol_v1.hpp strategy_section: one raw chunk, first_record 0)
+// W0's golden writer rules (tools/gsol_golden/gsol_v2.hpp strategy_section: one raw chunk, first_record 0)
 // applied to every board instance of the layout. "" when the raw records reach the compression threshold
 // (the W0 writer stores raw chunks only).
 std::string w0_strategy_section(const Solver& s, Street street) {
@@ -460,8 +461,8 @@ TEST(api_gsol_e7a_fingerprint_mismatch) {
   }
   // Ranges changed: hands mismatch -> kFormat.
   in.spot_json = gsol::kGoldenSpotJson;
-  const std::string rf = "\"BTN\":\"AA,KK,AJs,QJs,A5s\"";
-  in.spot_json.replace(in.spot_json.find(rf), rf.size(), "\"BTN\":\"AA,KK,AJs,QJs\"");
+  const std::string rf = "\"range\":\"AA,KK,AJs,QJs,A5s\"";
+  in.spot_json.replace(in.spot_json.find(rf), rf.size(), "\"range\":\"AA,KK,AJs,QJs\"");
   CHECK(solfile::save_standard(f, in).status.ok());
   CHECK(solfile::open_solution(f, st) == nullptr && st.code == api::Code::kFormat);
   std::remove(f.c_str());
@@ -522,6 +523,36 @@ TEST(api_gsol_e7a_corrupt_never_crashes) {
   std::remove(tmp_path("good.isol").c_str());
   api::Status st;
   CHECK(solfile::open_solution("/nonexistent/x.isol", st) == nullptr && st.code == api::Code::kIo);
+}
+
+TEST(api_gsol_e7a_gsol1_refused) {
+  // MC0b: a gs.sol/1 file (version 1) no longer opens; the status says it was made by an older version.
+  // Version 2 with a gs.sol/1 header schema, and a gs.sol/2 header for another game, are refused too.
+  test::DirectSolve live(test::kTurnSpotJson, true, 5);
+  solfile::StandardInput in;
+  in.solver = live.solver.get();
+  in.isomorphism = true;
+  in.spot_json = test::kTurnSpotJson;
+  in.solution_id = gsol::kGoldenSolutionId;
+  const std::string good = solfile::standard_bytes(in);
+  const std::string f = tmp_path("old.isol");
+  std::string v1 = good;
+  v1[6] = 1;  // the version word after "GSSOL\0"
+  write_file(f, v1);
+  api::Status st;
+  CHECK(solfile::open_solution(f, st) == nullptr);
+  CHECK(st.code == api::Code::kFormat && st.message.find("older version") != std::string::npos);
+  for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+           {"\"gs.sol/2\"", "\"gs.sol/1\""}, {"\"hu_postflop\"", "\"hu_postflip\""}}) {
+    std::string bad = good;
+    const size_t at = bad.find(from);
+    CHECK(at != std::string::npos && at < 4096);
+    bad.replace(at, from.size(), to);  // same length: the header stays valid JSON at the same size
+    write_file(f, bad);
+    api::Status s2;
+    CHECK(solfile::open_solution(f, s2) == nullptr && s2.code == api::Code::kFormat);
+  }
+  std::remove(f.c_str());
 }
 
 TEST(api_gsol_e7a_save_on_worker) {
@@ -595,7 +626,7 @@ TEST(api_gsol_e7a_turn_golden) {
   CHECK(now == committed);
   // Independent structural parse (W0's reader) + the production reader.
   const gsol::Parsed p = gsol::parse(committed);
-  CHECK_EQ(p.version, 1u);
+  CHECK_EQ(p.version, 2u);
   const solfile::FileInfo fi = solfile::read_info(path);
   CHECK_EQ(fi.data_start, uint64_t(p.data_start));
   const std::string boards = solfile::read_section(fi, *fi.find("boards"));

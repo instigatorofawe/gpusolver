@@ -1,4 +1,5 @@
-// gs.sol/1 production writer and reader (E7a; contract C9, docs/design/gsol_format.md).
+// gs.sol/2 production writer and reader for heads-up postflop solutions (E7a; contract C9,
+// docs/design/gsol_format.md: §1-7 the section encodings, §8 gs.sol/2; game "hu_postflop" since MC0b, §8.6).
 //
 // Writer: Standard mode (tree, hands, boards, strategy/<street> as u16 with zstd chunks, summary/root). Its output
 // equals the hand-made golden writer's (tools/gsol_golden) byte for byte on the same input
@@ -24,7 +25,14 @@
 namespace gs::solfile {
 
 inline constexpr char kMagic[6] = {'G', 'S', 'S', 'O', 'L', '\0'};
-inline constexpr uint32_t kVersion = 1;
+inline constexpr uint32_t kVersion = 2;  // gs.sol/2 (MC0b); gs.sol/1 files are refused (kLegacyMessage)
+inline constexpr const char* kSchema = "gs.sol/2";
+inline constexpr const char* kGameHuPostflop = "hu_postflop";  // header `game` of a heads-up postflop solution
+// The kFormat message for a gs.sol/1 file (version 1): no reader, no converter (user decision 2026-12-07,
+// gsol_format.md §8.6 option B).
+inline constexpr const char* kLegacyMessage =
+    "this solution was made by an older version of iSolver (gs.sol/1) and can no longer be opened; solve the "
+    "spot again";
 inline constexpr size_t kAlign = 64;
 inline constexpr size_t kPreamble = 18;
 inline constexpr size_t kTreeRecordBytes = 32;
@@ -112,7 +120,7 @@ struct OptionalSection {
 struct StandardInput {
   Solver* solver = nullptr;            // the solve (strategies, root values, best responses)
   bool isomorphism = false;            // the solve's suit isomorphism
-  std::string spot_json;               // gs.spot/1 (canonicalized by the writer)
+  std::string spot_json;               // gs.spot/2 (canonicalized by the writer)
   std::string spot_key;                // "" = omitted
   std::string solution_id;             // UUIDv7
   std::string provenance_json = "{}";  // object (canonicalized)

@@ -37,8 +37,8 @@ struct SpotTree {
   std::unique_ptr<ActionTree> tree;
   std::unique_ptr<nav::Navigator> nav;
 };
-// Checks and compiles gs.spot/1 text (check_spot's rules). nullptr with `out` = the first error
-// (kInvalidArgument, location = its JSON pointer) when the spot is not valid. When `tree_provenance_json` is
+// Checks and compiles gs.spot/2 text (check_spot's rules). nullptr with `out` = the first error
+// (kInvalidArgument, or kFormat for a gs.spot/1; location = its JSON pointer) when the spot is not valid. When `tree_provenance_json` is
 // non-empty (gs.tree_provenance/1 from a live build), attaches it to the tree so entered size texts match.
 std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& out,
                                           const std::string& tree_provenance_json = {});

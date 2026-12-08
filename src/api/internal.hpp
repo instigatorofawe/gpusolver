@@ -18,7 +18,7 @@ session::BackendFactory backend_factory();
 // fixture dumper: fixed batches and simulated time).
 session::JobCoreOptions job_options(const std::string& engine_id);
 
-// gs.sol/1 preamble + JSON header (docs/design/gsol_format.md §2).
+// gs.sol/2 preamble + JSON header (docs/design/gsol_format.md §2).
 struct SolHeader {
   std::string file;
   uint32_t version = 0;
@@ -27,7 +27,7 @@ struct SolHeader {
 };
 Status read_sol_header(const std::string& file, SolHeader& out);
 // Header-only files of the W0 stub ("stub": true or no sections) open on the stub backend (E9's outlines
-// compose through it); every other gs.sol/1 file is the HU engine's (E7a).
+// compose through it); every other gs.sol/2 file is the HU engine's (E7a).
 bool is_stub_file(const SolHeader& h);
 // Backend serving a loaded solution (W0: the stub over the stored spot).
 // browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.

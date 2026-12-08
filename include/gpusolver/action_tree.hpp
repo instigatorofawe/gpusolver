@@ -55,11 +55,11 @@ struct TreeNode {
   std::array<int32_t, 2> commit{};  // chips put in by each player since the root
 };
 
-// Stored template record for reconstructing an ActionTree directly from a gs.sol/1 `tree` section
+// Stored template record for reconstructing an ActionTree directly from a gs.sol/2 `tree` section
 // (E8; docs/design/gsol_format.md §4.1). Mirrors the binary record fields in host types so core stays
 // independent of gsol.
 struct StoredTreeNode {
-  int32_t parent = -1;               // -1 for root (0xFFFFFFFF in gs.sol/1)
+  int32_t parent = -1;               // -1 for root (0xFFFFFFFF in gs.sol/2)
   NodeKind kind = NodeKind::kDecision;
   Street street = Street::kFlop;
   uint8_t player = 0;                // decision actor or fold player; 0 otherwise
@@ -113,7 +113,7 @@ class ActionTree {
   // config.edits in order when non-empty; empty list takes the exact unedited code path).
   explicit ActionTree(TreeConfig config);
 
-  // Reconstructs an ActionTree directly from stored template records (e.g. a gs.sol/1 `tree` section)
+  // Reconstructs an ActionTree directly from stored template records (e.g. a gs.sol/2 `tree` section)
   // without rebuilding from config.sizes / config.edits. Validates every structural invariant and throws
   // std::invalid_argument on malformed records.
   static ActionTree from_stored(TreeConfig config, std::span<const StoredTreeNode> records);
@@ -146,7 +146,7 @@ class ActionTree {
   std::string line(uint32_t i) const;
 
   // Bet-size provenance (E8b): populated by ActionTree(config) and optionally restored onto from_stored()
-  // trees from gs.sol/1's `tree_provenance` section; false when unknown (older stored files).
+  // trees from gs.sol/2's `tree_provenance` section; false when unknown (older stored files).
   static constexpr uint32_t kNoProvenance = UINT32_MAX;
   bool has_provenance() const { return has_provenance_; }
   // Provenance of the incoming action leading to `child_id` (nullptr if unknown or non-bet action).
@@ -157,7 +157,7 @@ class ActionTree {
   }
   const std::vector<ActionProvenance>& provenance_pool() const { return prov_pool_; }
   const std::vector<uint32_t>& node_provenance_ids() const { return node_prov_; }
-  // Attaches validated provenance (e.g. loaded from gs.sol/1) to a tree. Throws std::invalid_argument on mismatch.
+  // Attaches validated provenance (e.g. loaded from gs.sol/2) to a tree. Throws std::invalid_argument on mismatch.
   void set_provenance(std::vector<ActionProvenance> pool, std::vector<uint32_t> node_ids);
 
  private:

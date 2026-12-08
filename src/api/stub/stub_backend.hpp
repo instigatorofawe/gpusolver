@@ -18,7 +18,7 @@ std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts
 // A built stub backend at a fixed iteration with values, as solution_open returns for any file.
 std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration);
 
-// Default spot of the stub (S3 QsJh2h, SRP ranges), as gs.spot/1 text.
+// Default spot of the stub (S3 QsJh2h, SRP ranges), as gs.spot/2 text.
 const std::string& default_stub_spot_json();
 
 }  // namespace gs::api::stub

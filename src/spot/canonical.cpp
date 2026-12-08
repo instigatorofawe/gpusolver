@@ -1,5 +1,5 @@
 // Canonical JSON (schemas/README.md §3; same output as tools/schemas/canonicalize.py and Swift CanonicalJSON)
-// and the v1 spot key (§4).
+// and SHA-256 for the spot key (spot_key.hpp).
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -222,10 +222,6 @@ std::string sha256_hex(const std::string& bytes) {
     s += hex[c & 15];
   }
   return s;
-}
-
-std::string spot_key_v1(const std::string& normalized_json) {
-  return std::to_string(kSpotKeyVersion) + ":" + sha256_hex(normalized_json).substr(0, 32);
 }
 
 }  // namespace gs::spot

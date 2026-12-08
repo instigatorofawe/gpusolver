@@ -504,7 +504,7 @@ void TreeTabController::action(const std::string& id) {
     return;
   } else if (id == "config.copy_json") {
     window_.invoke_copy_to_clipboard(ss(model_->config_text()));
-    status("Copied the setup (gs.spot/1 JSON) to the clipboard");
+    status("Copied the setup (gs.spot/2 JSON) to the clipboard");
     return;
   } else if (id == "config.paste") {
     command("tree.paste_config");

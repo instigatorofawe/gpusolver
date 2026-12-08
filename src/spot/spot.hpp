@@ -1,9 +1,11 @@
-// gs::spot: the gs.spot/1 parser, checker and HU adapter (E4), PioSOLVER size syntax and tree configuration
-// text (E4 / E4b), estimate() and the HU engine registry entry. Internal to the engine (not part of C1): the
-// facade (src/api) and the HU backend's build call it. Design and semantics: docs/design/spot_adapter.md.
+// gs::spot: the gs.spot/2 parser, checker and HU adapter (E4; gs.spot/2 since MC0b), PioSOLVER size syntax and
+// tree configuration text (E4 / E4b), estimate() and the HU engine registry entry. Internal to the engine (not
+// part of C1): the facade (src/api) and the HU backend's build call it. Design and semantics:
+// docs/design/spot_v2.md (the format), docs/design/spot_adapter.md (the HU adapter).
 //
-// Contracts implemented here: schemas/gs.spot.v1.json and gs.spotdoc.v1.json (C2), the diagnostic pointers of
-// schemas/diagnostics.md, the canonical form and normalization of schemas/README.md §3-4, spot_key v1.
+// Contracts implemented here: schemas/gs.spot.v2.json and gs.spotdoc.v2.json (C2), the diagnostic pointers of
+// schemas/diagnostics.md and spot_v2.md §8, the canonical form of schemas/README.md §3, the normalization of
+// spot_v2.md §7 and spot key version 3 (spot_key.hpp). gs.spot/1 is refused (CheckResult::legacy).
 #pragma once
 
 #include <array>
@@ -61,15 +63,13 @@ std::vector<BetSize> to_bet_sizes(const std::vector<SizeExpr>& items, double chi
 // Canonical text of any JSON text (throws std::invalid_argument when not JSON).
 std::string canonicalize(const std::string& json_text);
 std::string sha256_hex(const std::string& bytes);
-// "1:" + the first 32 hex digits of SHA-256(normalized_json).
-std::string spot_key_v1(const std::string& normalized_json);
-inline constexpr int kSpotKeyVersion = 1;
 
 // ---------------------------------------------------------------------------------------------------------
 // The HU postflop spot (compiled form)
 // ---------------------------------------------------------------------------------------------------------
 struct HuSpot {
-  // Engine players: 0 = OOP (acts first), 1 = IP. seat[p] = index into the spot's `players` array.
+  // Engine players: 0 = OOP (acts first), 1 = IP. seat[p] = index into the spot's `seats` array, which
+  // gs.spot/2 lists in postflop action order, so always {0, 1}.
   std::array<int, 2> seat{0, 1};
   std::array<std::string, 2> seat_id;
   TreeConfig tree;          // amounts in engine chips (display amount / chip_unit)
@@ -78,7 +78,7 @@ struct HuSpot {
   std::array<PrivateHands, 2> hands;  // private_hands(range, board)
   double chip_unit = 1, bb = 1;
   double pot = 0, effective_stack = 0;  // display units
-  // start.committed per engine player (display units): chips put in before the spot root; when the spot
+  // seats[].committed per engine player (display units): chips put in before the spot root; when the spot
   // gives none, half the pot each (the same rule as the normalized form).
   std::array<double, 2> start_committed{};
   // Rake (decision 4) as given: percent of the pot and cap in display chips (nullopt = none). Compiled into
@@ -87,10 +87,18 @@ struct HuSpot {
   std::optional<double> rake_cap;
 };
 
+// The message of the /schema error for a gs.spot/1 or gs.spotdoc/1 (no converter, no back-compat; user
+// decision 2026-12-07, preflop_scope.md §9.1 #8).
+inline constexpr const char* kLegacySpotMessage =
+    "gs.spot/1 is no longer supported: this spot was made by an older version of iSolver; create it again";
+
 struct CheckResult {
-  api::DiagnosticVec diagnostics;  // pointers per schemas/diagnostics.md ("/spot" prefix for a gs.spotdoc/1)
+  api::DiagnosticVec diagnostics;  // pointers per schemas/diagnostics.md ("/spot" prefix for a gs.spotdoc/2)
   std::string normalized_json;     // set when there is no error
-  std::string spot_key;
+  std::string spot_key;            // version 3 (spot_key.hpp), set with normalized_json
+  bool legacy = false;             // a gs.spot/1 or gs.spotdoc/1 (the /schema error): callers answer kFormat
+  bool preflop_rooted = false;     // start.street "preflop": the rule layer's diagnostics and a /start/street
+                                   // error (MCCFR engines solve these; MC6 routes them)
   std::optional<HuSpot> hu;     // set when there is no error
   int64_t template_nodes = 0;   // ActionTree size, when counted (no error before the tree check)
   bool tree_too_large = false;  // the /tree error "tree too large" (more than kMaxTemplateNodes)
@@ -102,7 +110,7 @@ struct CheckResult {
 // check() counts nodes without storing them and stops here, so an oversized grid is rejected in
 // milliseconds instead of being built (docs/design/spot_adapter.md §3).
 inline constexpr int64_t kMaxTemplateNodes = 1'000'000;
-// Parses and checks a gs.spot/1 (or a gs.spotdoc/1 holding one), normalizes it and compiles the HU spot,
+// Parses and checks a gs.spot/2 (or a gs.spotdoc/2 holding one), normalizes it and compiles the HU spot,
 // including a counting pass of the tree builder (builder limits such as kMaxActions and the
 // kMaxTemplateNodes budget are reported at /tree). Does not build the ActionTree.
 CheckResult check(const std::string& json_text);
@@ -217,7 +225,7 @@ struct PioExport {
 PioExport export_pio_config(const std::string& spot_json);
 struct PioImport {
   api::Status status;
-  std::string spot_json;           // gs.spot/1 (Pio syntax sizes); check() it for field diagnostics
+  std::string spot_json;           // gs.spot/2 (Pio syntax sizes); check() it for field diagnostics
   api::DiagnosticVec diagnostics;  // line = input line (1-based); pointer = the spot field it maps to
 };
 // `base_spot_json`: the spot whose seats, game and (with tree_only) ranges / board / pot / stacks are kept;

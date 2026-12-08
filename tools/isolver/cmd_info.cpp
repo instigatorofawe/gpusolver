@@ -24,7 +24,7 @@ const char* const kHelp =
     "  --browse-only with --open: open for browsing only (no regret region: less memory, never continued)\n"
     "  -h, --help    show this help\n"
     "\n"
-    "Exit codes: 0 ok, 1 not a readable gs.sol/1 file (or --open failed), 2 usage error.\n";
+    "Exit codes: 0 ok, 1 not a readable gs.sol/2 file (or --open failed), 2 usage error.\n";
 
 using ojson = nlohmann::ordered_json;
 
@@ -120,13 +120,19 @@ int cmd_info(int argc, char** argv, int first) {
     const ojson& s = spot["start"];
     std::printf("  spot          %s %s, pot %s", str(s, "street").c_str(), str(s, "board").c_str(),
                 str(s, "pot").c_str());
-    if (spot.contains("players") && spot["players"].is_array()) {
-      std::string players;
-      for (const ojson& pl : spot["players"])
-        if (pl.is_object())
-          players += (players.empty() ? "" : ", ") + str(pl, "id") + " (" + str(pl, "role") + ") stack " +
-                     str(pl, "stack");
-      std::printf("; %s", players.c_str());
+    if (spot.contains("seats") && spot["seats"].is_array()) {
+      // gs.spot/2 seats in postflop action order: heads-up the first is OOP, the second IP.
+      static const char* const kRoles[] = {"OOP", "IP"};
+      std::string seats;
+      size_t i = 0;
+      for (const ojson& pl : spot["seats"]) {
+        if (!pl.is_object()) continue;
+        seats += (seats.empty() ? "" : ", ") + str(pl, "id");
+        if (spot["seats"].size() == 2 && i < 2) seats += std::string(" (") + kRoles[i] + ")";
+        seats += " stack " + str(pl, "stack");
+        ++i;
+      }
+      std::printf("; %s", seats.c_str());
     }
     std::printf("\n");
   }

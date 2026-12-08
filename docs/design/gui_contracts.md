@@ -50,7 +50,7 @@ Rules:
 |---|---|---|
 | `cards.hpp` | `card_name`, `parse_card`, `combo_index` (lo·(101−lo)/2 + hi − 1), `combo_table`, `combo_mask`, `board_mask`, `class_table` (169 `HandClassInfo`), `class_of_combo`, `class_at(row, col)` | Card = 4·rank + suit (c d h s). Grid order is row-major A..2, with suited classes above the diagonal |
 | `palette.hpp` | `Rgb` (hex, luminance, contrast, `legible_text`, `mix`, `argb`), `PaletteKey`, `PalettePreset` (classic / colour-blind, gui.md §2.13; UX-2a adds `kWarm`), `SizeShading`, `BandOrder`, `band_permutation`, `ActionPalette` (colour per action, overrides such as `"bet:75%"`), `HeatScale` (seq / div stops; palettes `kStandard`, UX-2a `kRedGreen` (was the S2 "pio" ramp) and `kYellowRange`) | Contract C6 (gui_presentation.md); the UX-2a additions in §2.4 and ux_tokens.md §2.5 supersede C6's colours |
-| `format.hpp` | `Units` (chips, % pot, bb), `NumberFormat` (`fixed`, `percent`, `thousands`, `bytes`, `seconds`, `fraction`, `amount`, `ev`; `big_blind` divides bb amounts), `spot_big_blind(spot_json, fallback)` (gs.spot/1 `game.bb`, also inside a gs.spotdoc/1) | The one number formatter (gui.md §1.2 principle 4) |
+| `format.hpp` | `Units` (chips, % pot, bb), `NumberFormat` (`fixed`, `percent`, `thousands`, `bytes`, `seconds`, `fraction`, `amount`, `ev`; `big_blind` divides bb amounts), `spot_big_blind(spot_json, fallback)` (gs.spot/2 `game.bb`, also inside a gs.spotdoc/2) | The one number formatter (gui.md §1.2 principle 4) |
 | `hand_math.hpp` | `hand_row`, `present_at`, `matchups`; `class_grid` → 169 `ClassAggregate`; `range_summary` → `RangeSummary`; `class_detail` → `ClassDetail` with `ComboRow`s | Port of `HandMath.swift` (b845c16). EV and equity are weighted by reach × matchups (D6) |
 | `grid_model.hpp` | `ViewMode`, `CellState`, `GridOptions`, `build_grid(NodeView, GridOptions)` → `GridModel` {169 `GridCell`, flattened `GridBand`s, `ActionChip`s, seat, title} | The render model of the strategy grid and the action summary. Value modes fill `GridCell.background` from a `HeatScale` |
 | `view_state.hpp` | `Tab`, `GridSelection` (actor / all / seat), `ViewState` with `encode()` / `decode()` (`tab=browser&mode=strategy&grid=actor&units=chips`) | Persisted per window (gui.md §5.1) |
@@ -94,7 +94,7 @@ so code that used it through `settings.hpp` still compiles.
   * `set_source` takes the big blind from the spot (a stub spot with `game.bb` 5 gives 5).
   * Queries made while the solver runs are answered at batch boundaries.
   * Destroying the model with a query in flight returns promptly.
-* **Format.** `spot_big_blind` reads gs.spot/1 and gs.spotdoc/1 and falls back on bad input.
+* **Format.** `spot_big_blind` reads gs.spot/2 and gs.spotdoc/2 and falls back on bad input.
 * **Settings.** A round trip is lossless. Unknown keys and bad values fall back to the defaults. Save and
   load go through a temp file and a rename. Paths resolve per platform.
 * **Commands.** Ids are unique, and no two commands share a shortcut. Glyph and text forms are pinned,
@@ -111,7 +111,7 @@ above).
 | `app_model.hpp` | `AppPaths` (`settings_file`, `recent_file`, `state_file`, `recovery_dir`, `templates_dir`; `defaults()`, `under(dir)`); `AppModel(paths, poster, engine_id)`: `load`, `load_errors`, `settings()`, `recent()`, `ui_state()`, `favorites()`, `library_root()`; windows `new_window`, `new_from_template`, `open` (`.ispot` / `.json` → spot window, `.isol` → browse window; an open file returns its window), `find`, `close_window`, `windows`, `edit_as_new`; `quit_review`, `save_state`, `documents_to_reopen`, `recoveries`, `restore_recovery`; `update_settings`; callbacks `on_settings_applied`, `on_recent_changed`, `customize_env`; `add_favorite`, `is_favorite` | The app: one `Workspace` per window. `AppPaths` is filled before construction. `open()` restores the document's last node, view and panels from `UiStateStore`. A new library root moves the favorites and every window's proposed paths (U1-8) |
 | `workspace.hpp` | `Workspace`, the model of one document window: `document()`, `job()`, `browser()`, `loader()`; browse mode (`open_solution`, `browse_mode`, `solution_file`, `solution_id`, `spot_as_new`); `tab` / `set_tab`, `Panels{node, combo, dock, log}` (all on by default) with `set_panels`, `encode_panels`, `decode_panels`; `zoom`; `set_text_input_active` (U1-4); `window_title`; commands `can(id)`, `is_on(id)`, `perform(id)`, `take_action_key(n)`; `answer(Answer)`, `save_to(path)`, `cancel_pending`, `has_pending`, `awaiting_save`, `go_targets`; `close_prompt`, `request_close`; `edit_spot`; `apply_settings`; `tick(now)` → `Tick{job, loader_changed, autosaved, solution_autosaved, prompt, close, next}`; `status_message`; `remember_ui_state`, `favorite_title`. Free function `is_window_command(id)`. S3a (`gui_s3a.md`): `Prompt::Kind::kBuildLargeMemory` / `Answer::kBuildAnyway` (Build memory preflight `> memory_warning` and `<= 95%` of available RAM) | `perform` never blocks: it returns an `Outcome{kind, status, prompt, save_kind, proposed}` with kind `kDone`, `kUnhandled` (an app-level id: the shell's), `kDisabled`, `kPrompt` (show `Prompt{kind, title, message, buttons, discard_title}`, then `answer`), `kNeedsPath` (save dialog for `SaveKind::kSpot` / `kSolution`, then `save_to` or `cancel_pending`) or `kClose`. One action pends at a time. The close guard covers unsaved and running solves and unsaved edits (D25, U1-5); Build preflight chains `kRebuildUnsaved` before `kBuildLargeMemory` and refuses `> 95%` with `kOutOfMemory` |
 | `workspace.hpp`: `WorkspaceEnv` | `engine_id`, `post_to_ui`, `library_root`, `recovery_dir`, `on_file_used`; launch overrides `adjust_options`, `adjust_targets`, `force_engine_id`; S3a: optional `preflight_estimate` hook (overrides `gs::api::estimate()` for Build's memory preflight in tests) | Filled by `AppModel`; the shell's `--engine`, `--backend`, `--threads`, `--target`, `--max-iters`, `--measure` go through `customize_env` |
-| `spot_document.hpp` | `SpotDocument` (gs.spotdoc/1 `.ispot`; a bare gs.spot/1 also loads; `SavedSolution` list), `load_spot_document`, `save_spot_document` (stable pretty JSON), `solution_file_ref` / `resolve_solution_file`, `default_spot_document`; crash recovery `RecoveryEntry`, `list_recoveries`, `discard_recovery`; `DocumentModel` (undoable edits, Edited from the undo clean mark, save / save as with relative solution references re-based, recovery copies, `add_solution`, `reset`) | Only an `.ispot` saves in place; a `.json` goes through Save As (`<stem>.ispot`) |
+| `spot_document.hpp` | `SpotDocument` (gs.spotdoc/2 `.ispot`; a bare gs.spot/2 also loads; a gs.spot/1 or gs.spotdoc/1 fails with kFormat and "made by an older version of iSolver (gs.spot/1)", MC0b; `SavedSolution` list), `load_spot_document`, `save_spot_document` (stable pretty JSON), `solution_file_ref` / `resolve_solution_file`, `default_spot_document`; crash recovery `RecoveryEntry`, `list_recoveries`, `discard_recovery`; `DocumentModel` (undoable edits, Edited from the undo clean mark, save / save as with relative solution references re-based, recovery copies, `add_solution`, `reset`) | Only an `.ispot` saves in place; a `.json` goes through Save As (`<stem>.ispot`) |
 | `ui_state.hpp` | `WindowFrame`, `ScreenRect`, `fit_to_screens`, `cascade`; `DocumentUiState{last_path, view, at, panels}`; `UiStateStore` (`frame` / `set_frame` per window kind, `split` / `set_split`, `document` / `set_document` per path, capped at 200, `open_documents`, `load`, `save`) | One `state.json` in the settings directory. `panels` is `Workspace::encode_panels` ("" = never recorded). `fit_to_screens` is unused by the shell (Slint has no screens API) |
 | `solution_loader.hpp` | `SolutionLoader`: `start(file)` (probe, then open on a helper thread), `poll`, `phase()` (`kIdle`, `kProbing`, `kNeedsConfirmation`, `kOpening`, `kOpen`, `kFailed`), `confirm_open`, `cancel`, `probe`, `solution`, `error`, `solution_id`, `spot_json`, `status_text` | Browse mode (D24, §3.7: a file that does not fit in RAM waits for confirmation). **The destructor never waits**: a running probe or open is abandoned and its thread releases what it opened |
 | `line_view.hpp` | `action_label`, `action_help`, `seat_name`; `LineItem`, **`LineBox`** (`kind`: decision / chance / fold / showdown, `path`, `pio_id`, `title`, `help`, `description`, `current`, `items`, `card`, `card_index`, `solved_as`, `isomorphic()`), `LineOptions`, `build_line`, `rebranch_path`; `NodePanel` (the node panel) | **The one line model.** `BrowserModel::line_boxes()` builds it and the `LineView` feed draws it. s1/core and s1/components each defined a `gs::app::LineBox` with different layouts (an ODR violation); they were merged here. `gs_header_union` (`cmake/GpusolverGui.cmake`) compiles one TU with every `src/app` header into `gpusolver_app_tests` (and one with every `apps/isolver` header into `isolver_gui`), so a clash like this fails to compile |
@@ -140,7 +140,7 @@ Additive unless noted; UI-thread only unless noted.
 
 | Header | Contents | Notes |
 |---|---|---|
-| `spot_setup.hpp` (U3) | the Tab 1 field table (37 text fields; the index is the Slint `fields[]` index), field ↔ gs.spot/1 mapping, validation, flags and choices, swap, copy sizes, `check_spot` pointer → field | |
+| `spot_setup.hpp` (U3) | the Tab 1 field table (37 text fields; the index is the Slint `fields[]` index), field ↔ gs.spot/2 mapping (`seats[0]` OOP, `seats[1]` IP), validation, flags and choices, swap, copy sizes, `check_spot` pointer → field | |
 | `tree_tab_model.hpp` (U3) | `TreeTabModel` over a `Workspace`: drafts and revisions, coalesced undo (one typing burst = one step), sync, calculation fields (threads ≤ 1024, iterations ≤ 2³²−1), Load / Save range (`save_range(…, replace, &exists)` asks before replacing), templates, config text (`paste_config(text, log)` reports every importer note), board picker, the sheet, the estimate | Invalid drafts survive unrelated edits and block Build |
 | `range_sheet.hpp` (U3) | `RangeSheet`: the §2.4 v0.1 editor with its own `UndoStack`; `close_sheet(true)` refuses an empty range (`sheet_error()`) | |
 | `spot_estimate.hpp` (U3; integration; S3a) | `present_estimate` → `EstimateView{state, headline, rows, warnings}`, `EstimateWorker` (estimate on a worker thread, debounced, latest wins, carries request key to drop stale answers), `estimate_engine_id` (stub ids estimate as `hu_postflop`); S3a: `MemoryCheck { kOk, kWarn, kExceeds }`, `kMemoryRefuseFraction = 0.95`, `check_memory`, `estimate_host_bytes` (accounts for arena + `gpu.host_bytes`/`host_pinned_bytes`, `tree_bytes`, `value_bytes`) | Rows: decisions, boards, memory, available, then with hybrid **GPU buffer** (Metal) or **GPU memory** (CUDA) and **backend**, from the engine's `details_json` (below) |
@@ -485,7 +485,7 @@ flags a made category below `flush`.
 * `classify_board(board)` (any thread, no job): the same three per-combo vectors, `made_names` /
   `draw_names` = the keys by id / bit, and `draw_class` = `draw_class_of(draws)` per combo. A board of another
   length, a repeated card or a card outside 0–51 gives `kInvalidArgument`.
-* `summary/categories` (gs.sol/1, hook in E7b; contract still open, `v02_wave_a.md §3.7`) will store ids of
+* `summary/categories` (gs.sol, hook in E7b; contract still open, `v02_wave_a.md §3.7`) will store ids of
   scheme `nlhe/1`.
 
 **Verification.** `tests/fixtures/categories/vectors.json` is the hand-written board suite of gui.md §6.3's
@@ -607,14 +607,14 @@ them, so the editor can show an expander).
 ### 4.6 C11: the library index and the `Store` (for E7b, U5, Study)
 
 **Files and what is the truth.** Under the library root (Settings ▸ Files; default `~/Documents/iSolver`):
-`Solutions/**.isol` and anything saved or opened elsewhere (gs.sol/1, the truth for solutions);
+`Solutions/**.isol` and anything saved or opened elsewhere (gs.sol/2, the truth for solutions; gs.sol/1 files are skipped as errors since MC0b);
 `Trees/**.ispot` (spot documents); `tags.json` (**gs.tags/1**, the truth for tags, written atomically by
 `Store::set_tags`); `favorites.json` (the app core's `Favorites`, unchanged); and `.index/index.sqlite`, the
 index, a **cache**: deleting it loses nothing, the next `rescan()` rebuilds it. Its schema is
 `schemas/gs.index.v1.sql` (`PRAGMA user_version = 1`, `meta.schema = 'gs.index/1'`). It evolves by version,
 never by migration: a store that finds another version deletes the file and rescans.
 
-**SolutionID.** The gs.sol/1 header's `solution_id` (UUIDv7, lowercase). `Job::save` draws a new one for every
+**SolutionID.** The gs.sol/2 header's `solution_id` (UUIDv7, lowercase). `Job::save` draws a new one for every
 save (src/session/job_core.cpp), so saving one solve twice gives two IDs, and a file copied in the Finder
 keeps its ID: the index maps one SolutionID to **one or more files** (table `files`). Favorites and links hold
 a SolutionID plus a file hint and a canonical path (D36); they open the hint if it still holds that ID, else
@@ -672,7 +672,7 @@ no system library, so Windows builds too); implemented in E7b (`v02_e7b.md`).
 
 ### 4.7 C2: `tree.edits` (W1 contract; implemented by E8, §4.11; for U9)
 
-`tree.edits` in gs.spot/1 (`sizes` trees) is a list of ops applied **in order**, each keyed by a **template
+`tree.edits` in gs.spot/2 (`sizes` trees) is a list of ops applied **in order**, each keyed by a **template
 path** (§4.4; the schema's `template_path` pattern: canonical steps with `D*` for chance steps). Each edit is
 resolved on the tree with the earlier edits applied. Ops (`schemas/gs.spot.v1.json` `$defs/tree_edit`; every
 op may carry a free-text `note`):
@@ -741,7 +741,7 @@ E7c (`v02_e7c.md`) closes E7b's follow-ups. Additive and `noexcept` like the res
   the file to save its new state.
 * **`Job::build_from_file` is a Build in every respect.** The call returns only the C8 command code (`ok`
   when the Build was accepted); the file is read on the worker, so every refusal arrives as `kFailed` with
-  `Progress::error`: `kIo` (cannot read), `kFormat` (not a gs.sol/1 file, no spot, damaged state, tree /
+  `Progress::error`: `kIo` (cannot read), `kFormat` (not a gs.sol/2 file, a gs.sol/1 file ("made by an older version"), no spot, damaged state, tree /
   hands / boards differ from the stored spot), `kUnsupported` (not a Full save), `kInvalidArgument` (engine
   options). This replaces E7b's synchronous refusals (§4.5, "E7b behaviour"). Like any Build it releases the
   job's previous solution first.
@@ -773,7 +773,7 @@ Implemented by E8 (`v02_e8.md`):
 * **Capabilities.** `engines()` (`hu_postflop`) and HU `Solution::capabilities()` set `tree_editing = true`.
 * **`check_spot` and `spot_key`.** `tree.edits` is validated and applied sequentially on the compiled template tree:
   * Empty `tree.edits` takes the unmodified builder path bit for bit and keeps `spot_key` / `spot_key_v2` unchanged.
-  * Invalid edits produce `check_spot` errors with JSON-pointer locations `/tree/edits/<i>` or `/tree/edits/<i>/<field>` (prefixed with `/spot` for `gs.spotdoc/1` documents): `/op`, `/at`, `/size`, `/action`, `/bet`, `/raise`, `/seat`, `/streets`, `/scope`, `/cap`, or `/note`. A `replace_sizes` with `"scope": "node"` that matches nothing at `at` (wrong seat, street excluded by `streets`, bet-only at a facing node, or raise-only at an opening node) is an error at `/tree/edits/<i>`. An `add_size` obeys the spot's `force_allin_spr`, `allin_threshold_pct_stack`, `raise_cap`, `dont_3bet`, `cap_mode`, and `force_flop` rules, and reports subtree expansion failures at `/tree/edits/<i>/size`.
+  * Invalid edits produce `check_spot` errors with JSON-pointer locations `/tree/edits/<i>` or `/tree/edits/<i>/<field>` (prefixed with `/spot` for `gs.spotdoc/2` documents): `/op`, `/at`, `/size`, `/action`, `/bet`, `/raise`, `/seat`, `/streets`, `/scope`, `/cap`, or `/note`. A `replace_sizes` with `"scope": "node"` that matches nothing at `at` (wrong seat, street excluded by `streets`, bet-only at a facing node, or raise-only at an opening node) is an error at `/tree/edits/<i>`. An `add_size` obeys the spot's `force_allin_spr`, `allin_threshold_pct_stack`, `raise_cap`, `dont_3bet`, `cap_mode`, and `force_flop` rules, and reports subtree expansion failures at `/tree/edits/<i>/size`.
   * Subtree-regenerating edits (`replace_sizes` with `"scope": "subtree"` and `raise_cap`) replay earlier edits whose `at` lies under the regenerated node (in order), so the resulting tree equals applying all edits in order.
   * Note for U9: `raise_cap(at, 0)` at an unfaced decision node when `tree.cap_mode` is `"nl"` (`pio.cap_allin = true`) turns opening bets at and below `at` on that street into all-in (`A<stack>`), matching PioSOLVER's NL 1-bet cap rule.
   * `normalized_json` keeps canonical `tree.edits` (`"scope"` is always written explicitly as `"node"` or `"subtree"`, default `"streets"` and `"seat"` are omitted, optional `seat:` prefixes are stripped from `at`, seat ids and size tokens are canonicalized, and display-only `note` is trimmed / whitespace-only dropped and **excluded** from `normalized_json` and `spot_key` v1 & v2 — `note` stays in the stored `.ispot` spot document for display). Edits deterministically change `spot_key` v1 and v2 and normalize idempotently.
@@ -1048,11 +1048,11 @@ Contract only for the GUI side (MC7, the preflop browser, consumes it); the engi
 |---|---|---|
 | C1 (code, additive) | `include/gpusolver/api/types.hpp` | `Capabilities::card_abstraction`, `Capabilities::sampled`, `ChanceView::cards_per_deal`; the HU fixtures `tests/fixtures/api/engines.json` and `chance_X_B18_C.json` gained the keys (false, false; 1) |
 | C1 (semantics) | docs/design/mccfr.md §7 | seats in postflop order with position roles, folded seats keep reach, estimated values, mbb/hand metrics, flop roots as 3-card chance nodes, `kNotFound` past a flop root without postflop, no Pio ids |
-| C2 | docs/design/spot_v2.md, `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | gs.spot/2; gs.spot/1 is deleted outright by MC0b (after U7) |
+| C2 | docs/design/spot_v2.md, `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | gs.spot/2; gs.spot/1 was deleted outright by MC0b (docs/design/mc0b.md) |
 | C4 | docs/design/node_paths.md §8 | preflop paths and `gs.pathvectors/2` vectors |
 | C7 | `tests/fixtures/mccfr/api/` (README there) | N-seat seeds from `nlhe_mccfr_fixtures` |
 | C8 | docs/design/jobcore.md §9, mccfr.md §8 | rounds, Hogwild vs deterministic, autosave hook |
-| C9 | docs/design/gsol_format.md §8 | gs.sol/2 sections; HU solutions move to gs.sol/2 in MC0b and gs.sol/1 reading is deleted (§8.6 option B, user decision 2026-12-07) |
+| C9 | docs/design/gsol_format.md §8 | gs.sol/2 sections; HU solutions are gs.sol/2 since MC0b and gs.sol/1 reading is deleted (§8.6 option B, user decision 2026-12-07) |
 
 UI rules that follow: a preflop browser is driven by `caps.preflop` / `caps.multiway`, never by the engine
 id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `caps.card_abstraction` solutions as

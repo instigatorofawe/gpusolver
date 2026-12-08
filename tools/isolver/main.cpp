@@ -1,10 +1,10 @@
 // isolver: the command-line solver (docs/design/multiplatform.md §6).
 //
-//   isolver solve spot.json -o out.isol [options]   solve a gs.spot/1 (or .ispot) and save a Standard .isol
+//   isolver solve spot.json -o out.isol [options]   solve a gs.spot/2 (or .ispot) and save a Standard .isol
 //   isolver check spot.json [--json]                validate a spot and estimate its memory
 //   isolver info  out.isol  [--json] [--open]       header, exploitability and settings of a solution
-//   isolver pio   import config.txt [-o spot.json]  PioSOLVER tree configuration text -> gs.spot/1
-//   isolver pio   export spot.json  [-o config.txt] gs.spot/1 -> PioSOLVER tree configuration text
+//   isolver pio   import config.txt [-o spot.json]  PioSOLVER tree configuration text -> gs.spot/2
+//   isolver pio   export spot.json  [-o config.txt] gs.spot/2 -> PioSOLVER tree configuration text
 //
 // Exit codes: 0 ok, 1 runtime error (bad spot, solve or file error), 2 usage error.
 #include <cstdio>
@@ -27,11 +27,11 @@ const char* const kUsage =
     "Heads-up NLHE postflop solver (gpusolver).\n"
     "\n"
     "Commands:\n"
-    "  solve SPOT -o OUT.isol    solve a gs.spot/1 file (or an .ispot document) and save the solution\n"
+    "  solve SPOT -o OUT.isol    solve a gs.spot/2 file (or an .ispot document) and save the solution\n"
     "  check SPOT                validate a spot and estimate the memory a solve needs\n"
     "  info  FILE.isol           show a solution's header: spot, settings, exploitability\n"
-    "  pio   import CONFIG       convert PioSOLVER tree configuration text to gs.spot/1\n"
-    "  pio   export SPOT         convert gs.spot/1 to PioSOLVER tree configuration text\n"
+    "  pio   import CONFIG       convert PioSOLVER tree configuration text to gs.spot/2\n"
+    "  pio   export SPOT         convert gs.spot/2 to PioSOLVER tree configuration text\n"
     "  help  [COMMAND]           show help for a command\n"
     "\n"
     "Run 'isolver <command> --help' for the options of a command.\n"

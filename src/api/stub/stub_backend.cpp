@@ -177,8 +177,8 @@ class StubBackend final : public session::SolveBackend {
       r.status = {Code::kUnsupported, "only Standard saves exist in v0.1", ""};
       return r;
     }
-    // The stub writes a header-only gs.sol/1 file (no sections): enough for probe_solution and recents.
-    const std::string header = R"({"schema":"gs.sol/1","save_mode":"standard","solution_id":")" + ctx.solution_id +
+    // The stub writes a header-only gs.sol/2 file (no sections): enough for probe_solution and recents.
+    const std::string header = R"({"schema":"gs.sol/2","game":"hu_postflop","seats":2,"save_mode":"standard","solution_id":")" + ctx.solution_id +
                                R"(","stub":true,"spot":)" + spot_json_ + R"(,"provenance":)" + provenance_json() +
                                R"(,"sections":[]})";
     std::ofstream f(file, std::ios::binary);
@@ -188,7 +188,7 @@ class StubBackend final : public session::SolveBackend {
     }
     const char magic[6] = {'G', 'S', 'S', 'O', 'L', '\0'};
     f.write(magic, 6);
-    const uint32_t version = 1;
+    const uint32_t version = 2;
     const uint64_t len = header.size();
     f.write(reinterpret_cast<const char*>(&version), 4);
     f.write(reinterpret_cast<const char*>(&len), 8);
@@ -475,11 +475,11 @@ std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::strin
 
 const std::string& default_stub_spot_json() {
   static const std::string s =
-      R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":10,"ante":0,"rake":{"pct":0,"cap":0},"chip_unit":1},)"
-      R"("players":[{"id":"BB","role":"OOP","stack":975},{"id":"BTN","role":"IP","stack":975}],)"
-      R"("start":{"street":"flop","board":"QsJh2h","pot":55,"in_hand":["BB","BTN"],"to_act":"BB"},)"
-      R"("ranges":{"BB":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s",)"
-      R"("BTN":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"},)"
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":10,"rake":{"pct":0,"cap":0},"chip_unit":1},)"
+      R"("seats":[{"id":"BB","stack":975,)"
+      R"("range":"99-22,AJs-A2s,AJo-A8o,KJs-K2s,KJo-K9o,QJs-Q4s,Q9o+,J6s+,J9o+,T6s+,T9o,96s+,98o,85s+,75s+,64s+,53s+,43s"},)"
+      R"({"id":"BTN","stack":975,"range":"22+,A2s+,A2o+,K2s+,K8o+,Q5s+,Q9o+,J7s+,J9o+,T7s+,T9o,96s+,86s+,75s+,64s+,54s"}],)"
+      R"("start":{"street":"flop","board":"QsJh2h","pot":55},)"
       R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"flop":[{"seat":"BB","bet":"33"},{"seat":"BTN","bet":"33"}],)"
       R"("turn":[{"seat":"BB","bet":"75","raise":"3x"},{"seat":"BTN","bet":"75","raise":"3x"}],)"
       R"("river":[{"seat":"BB","bet":"75","raise":"3x"},{"seat":"BTN","bet":"75","raise":"3x"}]},)"

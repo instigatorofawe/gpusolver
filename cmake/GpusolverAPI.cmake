@@ -23,16 +23,18 @@ target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_options)  # core: thread priorities
 
-# E4: the spot adapter (gs.spot/1 parser, check_spot, Pio sizes / options / configuration text, estimate).
+# E4: the spot adapter (gs.spot/2 parser, check_spot, spot key version 3, Pio sizes / options / configuration
+# text, estimate). Preflop-rooted spots get the rule layer's diagnostics (gs_mccfr_rules, MC0b).
 add_library(gpusolver_spot STATIC
   src/spot/canonical.cpp
   src/spot/engine.cpp
   src/spot/pio_config.cpp
   src/spot/sizes.cpp
-  src/spot/spot.cpp)
+  src/spot/spot.cpp
+  src/spot/spot_key.cpp)
 target_include_directories(gpusolver_spot PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_spot SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
-target_link_libraries(gpusolver_spot PUBLIC gpusolver_core PRIVATE gpusolver_options)
+target_link_libraries(gpusolver_spot PUBLIC gpusolver_core PRIVATE gs_mccfr_rules gpusolver_options)
 if(GPUSOLVER_ENABLE_METAL)
   target_link_libraries(gpusolver_spot PRIVATE "-framework Metal" "-framework Foundation")
 endif()
@@ -162,17 +164,13 @@ if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME gpusolver_api_noexcept_check
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/api_check/check_noexcept.py
               ${PROJECT_SOURCE_DIR}/include/gpusolver/api)
-    # C2: goldens validate, broken variants are rejected. Without `jsonschema` the script exits 77 and CTest
-    # reports the test as Skipped (not Passed).
+    # C2 / MC0b (docs/design/spot_v2.md): the gs.spot/2 templates and goldens validate, broken variants are
+    # rejected, and the Store, locks and tree provenance documents validate. Without `jsonschema` the script
+    # exits 77 and CTest reports the test as Skipped (not Passed). The reference rule interpreter reproduces
+    # the tree-count goldens of preflop_scope.md §2.3 and the preflop path vectors are current (stdlib only).
     add_test(NAME gpusolver_schema_validate
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate.py)
     set_tests_properties(gpusolver_schema_validate PROPERTIES SKIP_RETURN_CODE 77)
-    # MC0 (docs/design/spot_v2.md): the gs.spot/2 goldens validate and broken variants are rejected (skipped
-    # without jsonschema, like the v1 check); the reference rule interpreter reproduces the tree-count goldens
-    # of preflop_scope.md §2.3 and the preflop path vectors are current (standard library only).
-    add_test(NAME gpusolver_schema_validate_v2
-      COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/schemas/validate_v2.py)
-    set_tests_properties(gpusolver_schema_validate_v2 PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME gpusolver_mccfr_tree_counts
       COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py
               --check ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)

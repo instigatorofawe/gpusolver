@@ -484,11 +484,15 @@ std::vector<std::vector<float>> initial_weights(const std::string& spot_json, co
   if (!doc.is_object()) return out;
   const nlohmann::json* spot = &doc;
   if (doc.contains("spot") && doc["spot"].is_object()) spot = &doc["spot"];
-  const auto it = spot->find("ranges");
-  if (it == spot->end() || !it->is_object()) return out;
+  const auto it = spot->find("seats");  // gs.spot/2: seats[].range
+  if (it == spot->end() || !it->is_array()) return out;
   for (size_t s = 0; s < seats.size(); ++s) {
-    const auto r = it->find(seats[s].id);
-    if (r == it->end() || !r->is_string()) continue;
+    const nlohmann::json* seat = nullptr;
+    for (const auto& x : *it)
+      if (x.is_object() && x.value("id", std::string()) == seats[s].id) seat = &x;
+    if (!seat) continue;
+    const auto r = seat->find("range");
+    if (r == seat->end() || !r->is_string()) continue;
     gs::api::RangeParse p = gs::api::parse_range(r->get<std::string>());
     if (p.status.ok() && p.weights.size() == size_t(kNumCombos)) out[s] = std::move(p.weights);
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Canonical JSON for gs.spot/1 and gs.spotdoc/1 (schemas/README.md section 3).
+"""Canonical JSON for gs.spot/2 and gs.spotdoc/2 (schemas/README.md section 3).
 
   canonicalize.py <in.json> [out.json]
 

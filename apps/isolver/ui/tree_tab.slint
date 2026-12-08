@@ -339,13 +339,13 @@ export component TreeTab inherits Rectangle {
                                 LinkButton {
                                     text: "Paste";
                                     enabled: TreeState.editable;
-                                    tip: "Paste a tree configuration text or a gs.spot/1 JSON (one undo step)";
+                                    tip: "Paste a tree configuration text or a gs.spot/2 JSON (one undo step)";
                                     slot: 8;
                                     clicked => { TreeState.action("config.paste"); }
                                 }
                                 LinkButton {
                                     text: "Copy JSON";
-                                    tip: "Copy the setup as gs.spot/1 JSON (sizes as written)";
+                                    tip: "Copy the setup as gs.spot/2 JSON (sizes as written)";
                                     slot: 9;
                                     clicked => { TreeState.action("config.copy_json"); }
                                 }

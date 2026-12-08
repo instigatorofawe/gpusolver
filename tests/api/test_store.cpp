@@ -51,17 +51,15 @@ struct Ref {
 using StoreRef = Ref<api::Store, gs_api_store_release>;
 
 const char* kRiver =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"BB","role":"OOP","stack":200},{"id":"BTN","role":"IP","stack":200}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"river","board":"QsJh2h8d3c","pot":100},)"
-    R"("ranges":{"BB":"QQ,JJ,AQs,KQs,T9s,76s,A2s","BTN":"AA,KK,AJs,QJs,A5s,T8s"},)"
+    R"("seats":[{"id":"BB","stack":200,"range":"QQ,JJ,AQs,KQs,T9s,76s,A2s"},{"id":"BTN","stack":200,"range":"AA,KK,AJs,QJs,A5s,T8s"}],)"
     R"("tree":{"kind":"sizes","syntax":"pio","sizes":{"river":[{"seat":"BB","bet":"50","raise":""},)"
     R"({"seat":"BTN","bet":"50","raise":""}]}}})";
 const char* kTurn =
-    R"({"schema":"gs.spot/1","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
-    R"("players":[{"id":"SB","role":"OOP","stack":150},{"id":"BB","role":"IP","stack":150}],)"
+    R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":2,"chip_unit":1},)"
     R"("start":{"street":"turn","board":"Ks7d2c5h","pot":60},)"
-    R"("ranges":{"SB":"AA,KK,AK,KQs,77,22,A5s","BB":"QQ,JJ,KJs,K7s,76s,54s,A2s"},)"
+    R"("seats":[{"id":"SB","stack":150,"range":"AA,KK,AK,KQs,77,22,A5s"},{"id":"BB","stack":150,"range":"QQ,JJ,KJs,K7s,76s,54s,A2s"}],)"
     R"("tree":{"kind":"sizes","sizes":{"turn":[{"seat":"SB","bet":"50","raise":""},{"seat":"BB","bet":"50","raise":""}],)"
     R"("river":[{"seat":"SB","bet":"75","raise":""},{"seat":"BB","bet":"75","raise":""}]}}})";
 

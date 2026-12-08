@@ -54,13 +54,11 @@ nlohmann::json e2e_spotdoc() {
     return json::array({{{"seat", "BB"}, {"bet", bet}, {"raise", raise}}, {{"seat", "BTN"}, {"bet", bet}, {"raise", raise}}});
   };
   json spot = {
-      {"schema", "gs.spot/1"},
-      {"game", {{"variant", "nlhe"}, {"bb", 10}, {"ante", 0}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
-      {"players", json::array({{{"id", "BB"}, {"role", "OOP"}, {"stack", 975}}, {{"id", "BTN"}, {"role", "IP"}, {"stack", 975}}})},
-      {"start",
-       {{"street", "flop"}, {"board", "QsJh2h"}, {"pot", 55}, {"in_hand", json::array({"BB", "BTN"})}, {"to_act", "BB"},
-        {"committed", {{"BB", 27.5}, {"BTN", 27.5}}}}},
-      {"ranges", {{"BB", kOopRange}, {"BTN", kIpRange}}},
+      {"schema", "gs.spot/2"},
+      {"game", {{"variant", "nlhe"}, {"bb", 10}, {"rake", {{"pct", 0}, {"cap", nullptr}}}, {"chip_unit", 1}}},
+      {"seats", json::array({{{"id", "BB"}, {"stack", 975}, {"committed", 27.5}, {"range", kOopRange}},
+                             {{"id", "BTN"}, {"stack", 975}, {"committed", 27.5}, {"range", kIpRange}}})},
+      {"start", {{"street", "flop"}, {"board", "QsJh2h"}, {"pot", 55}}},
       {"tree",
        {{"kind", "sizes"},
         {"syntax", "pio"},
@@ -77,7 +75,7 @@ nlohmann::json e2e_spotdoc() {
         {"min_bet", nullptr},
         {"one_size_after_raise", nullptr},
         {"edits", json::array()}}}};
-  return {{"schema", "gs.spotdoc/1"},
+  return {{"schema", "gs.spotdoc/2"},
           {"name", "E2E small flop QsJh2h"},
           {"spot", spot},
           {"engine", {{"engine_id", "hu_postflop"}, {"threads", 0}, {"perf", "balanced"}, {"options", {{"backend", "hybrid"}, {"isomorphism", true}}}}},
@@ -745,10 +743,10 @@ static nlohmann::json given_spotdoc(const E2EOptions& o) {
   if (!in) throw std::runtime_error("e2e: cannot read " + o.spot.string());
   nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
   if (!j.is_object()) throw std::runtime_error("e2e: " + o.spot.string() + " is not JSON");
-  if (j.value("schema", std::string()) == "gs.spot/1")
-    j = {{"schema", "gs.spotdoc/1"}, {"name", o.spot.stem().string()}, {"spot", j}};
-  if (j.value("schema", std::string()) != "gs.spotdoc/1" || !j.contains("spot"))
-    throw std::runtime_error("e2e: " + o.spot.string() + " is neither gs.spotdoc/1 nor gs.spot/1");
+  if (j.value("schema", std::string()) == "gs.spot/2")
+    j = {{"schema", "gs.spotdoc/2"}, {"name", o.spot.stem().string()}, {"spot", j}};
+  if (j.value("schema", std::string()) != "gs.spotdoc/2" || !j.contains("spot"))
+    throw std::runtime_error("e2e: " + o.spot.string() + " is neither gs.spotdoc/2 nor gs.spot/2");
   const uint32_t max_it = j.contains("targets") ? j["targets"].value("max_iterations", 5000u) : 5000u;
   j["targets"] = {{"target_metric", spot_targets(o).front()}, {"max_iterations", max_it}, {"max_seconds", 0}};
   j["solutions"] = nlohmann::json::array();

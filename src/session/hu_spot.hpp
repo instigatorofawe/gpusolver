@@ -1,4 +1,4 @@
-// The HU engine's view of a spot: what HuBackend::build needs from gs.spot/1 (schemas/gs.spot.v1.json) and
+// The HU engine's view of a spot: what HuBackend::build needs from gs.spot/2 (schemas/gs.spot.v2.json) and
 // from EngineOptions::engine_json.
 //
 // compile_hu_spot is the real spot adapter (E4, src/spot) seen through this struct.
@@ -20,8 +20,9 @@ struct HuSpot {
   std::array<std::string, 2> range_text;    // seat 0 = OOP, 1 = IP
   std::array<std::string, 2> seat_ids{"OOP", "IP"};
   std::array<std::string, 2> roles{"OOP", "IP"};
-  std::array<double, 2> start_committed{};  // start.committed per seat (default: half the pot each)
-  std::string spot_json;                    // the normalized gs.spot/1 text
+  std::array<double, 2> start_committed{};  // seats[].committed per seat (default: half the pot each)
+  std::string spot_json;                    // the normalized gs.spot/2 text
+  std::string spot_key;                     // its key, version 3 (spot_v2.md §7); empty from a test compiler
   std::vector<std::string> warnings;        // check_spot warnings ("<pointer>: message")
 };
 

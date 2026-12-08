@@ -918,7 +918,9 @@ alongside and is ready when MC6 is. **MC2, MC3 and MC4 need neither U7 nor MC0b:
 (MC3) and MC1 (MC2, MC4) merge, in parallel with MC0b. MC7 depends on S2, which is outside this plan: if S2 slips, only
 the browser slips.
 
-**MC0b, the gs.spot/1 → gs.spot/2 migration (added by MC0, user decision §9.1 #8).** Order: after the
+**MC0b, the gs.spot/1 → gs.spot/2 migration (added by MC0, user decision §9.1 #8).** **Done 2026-12-07**
+(branch `mc/mc0b-format-v2`, docs/design/mc0b.md: what changed, deviations from the list below, tests and the
+bench comparison). Order: after the
 GUI package U7 (range explorer; it edits the app core's spot handling) has merged, and after MC1 (both touch
 CMake); before MC6 (the registry routes engines on gs.spot/2) and MC7 (the browser opens v2 documents).
 MC2, MC3 and MC4 do not wait: MC3 compiles the `tree` object of a gs.spot/2 spot and is tested against the

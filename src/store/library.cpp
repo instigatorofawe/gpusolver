@@ -20,6 +20,7 @@
 #include "gsol/json.hpp"
 #include "session/job_state.hpp"
 #include "spot/spot.hpp"
+#include "spot/spot_key.hpp"
 #include "store/search.hpp"
 
 namespace gs::store {
@@ -347,7 +348,11 @@ struct Library::Impl {
         }
         if (version == kIndexVersion) {
           Stmt s(db, "SELECT value FROM meta WHERE key = 'schema'");
-          if (s.step() && s.text(0) == kIndexSchema) return;
+          // Rows keyed with another spot key version (gs.spot/1's 1 or 2 before MC0b) are rebuilt once.
+          Stmt k(db, "SELECT value FROM meta WHERE key = 'spot_key_v'");
+          if (s.step() && s.text(0) == kIndexSchema && k.step() &&
+              k.text(0) == std::to_string(spot::kSpotKeyVersion))
+            return;
         }
       } catch (const StoreError&) {
         if (attempt == 1) throw;
@@ -495,7 +500,7 @@ struct Library::Impl {
     if (!spot || !spot->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
     const std::string spot_json = json::canonical(*spot);
     std::string spot_key = str_or(h, "spot_key");
-    if (spot_key.empty()) spot_key = spot::spot_key_v1(spot_json);
+    if (spot_key.empty()) spot_key = spot::spot_key(spot_json).spot_key;
     const size_t colon = spot_key.find(':');
     const int64_t key_v = colon == std::string::npos ? 0 : std::strtoll(spot_key.substr(0, colon).c_str(), nullptr, 10);
 
@@ -507,23 +512,21 @@ struct Library::Impl {
     std::sort(ranks.rbegin(), ranks.rend());
     std::string branks;
     for (int r : ranks) branks += r >= 0 ? "23456789TJQKA"[r] : '?';
-    std::vector<std::string> in_hand;
-    if (const json::Value* ih = member(start, "in_hand"); ih && ih->is_array())
-      for (const json::Value& x : ih->as_array())
-        if (x.is_string()) in_hand.push_back(x.as_string());
+    // gs.spot/2 seats, in postflop action order: heads-up seat 0 is OOP, seat 1 IP (spot_v2.md §3).
     std::vector<SeatRow> seats;
     double eff = -1;
     std::string seat_ids;
-    if (const json::Value* pl = member(*spot, "players"); pl && pl->is_array()) {
+    if (const json::Value* pl = member(*spot, "seats"); pl && pl->is_array()) {
+      const size_t n = pl->as_array().size();
       int i = 0;
       for (const json::Value& p : pl->as_array()) {
         SeatRow s;
-        s.index = i++;
+        s.index = i;
         s.id = str_or(p, "id");
-        s.role = str_or(p, "role");
+        if (n == 2) s.role = i == 0 ? "OOP" : "IP";
+        ++i;
         const double stack = num_opt(p, "stack").value_or(0);
-        if (in_hand.empty() || std::find(in_hand.begin(), in_hand.end(), s.id) != in_hand.end())
-          eff = eff < 0 ? stack : std::min(eff, stack);
+        eff = eff < 0 ? stack : std::min(eff, stack);
         seat_ids += (seat_ids.empty() ? "" : ",") + s.id;
         seats.push_back(std::move(s));
       }
@@ -670,7 +673,7 @@ struct Library::Impl {
     const json::Value doc = json::parse(text);  // not JSON: a scan issue
     std::optional<std::string> key;
     try {
-      const json::Value* spot = doc.is_object() && str_or(doc, "schema") == "gs.spotdoc/1" ? member(doc, "spot") : &doc;
+      const json::Value* spot = doc.is_object() && str_or(doc, "schema") == "gs.spotdoc/2" ? member(doc, "spot") : &doc;
       if (spot && spot->is_object()) {
         const spot::CheckResult r = spot::check(json::canonical(*spot));
         if (!r.first_error() && !r.spot_key.empty()) key = r.spot_key;

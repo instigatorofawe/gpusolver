@@ -658,7 +658,7 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   `lookups/`) on push/fold preflop games, where exact answers exist.
 - **Database technology (decided in W1 / implemented in E7b, 2026-12-06):** SQLite 3.54.1 amalgamation
   fetched from source (`cmake/GpusolverSqlite.cmake`, public domain) for the rebuildable library index
-  (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`) as the
+  (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`; `gs.sol/2` since MC0b) as the
   source of truth.
 
 ### Roadmap and next items (2026-12-07)

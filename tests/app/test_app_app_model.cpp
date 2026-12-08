@@ -71,7 +71,7 @@ TEST(app_model_windows_settings_and_state) {
 
   // Quit review: only windows that would ask (an edited document here).
   CHECK(app.quit_review().empty());
-  b->edit_spot("Edit", R"({"schema":"gs.spot/1","start":{"board":"AsKd7c"}})");
+  b->edit_spot("Edit", R"({"schema":"gs.spot/2","start":{"board":"AsKd7c"}})");
   const auto review = app.quit_review();
   CHECK(review.size() == 1 && review[0] == b);
 
