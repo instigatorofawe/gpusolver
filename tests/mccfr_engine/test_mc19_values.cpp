@@ -210,7 +210,12 @@ TEST(mc19_values_adaptive_and_deterministic) {
   const pf::ClassGame cg(tree, tables, pf::TerminalModel::kTrueGame);
   pf::SolveOptions so;
   so.max_iterations = 300;
-  const std::vector<double> prof = pf::solve(cg, so).profile;
+  std::vector<double> prof = pf::solve(cg, so).profile;
+  // 72o never leaves the root by the raise: its value there is unknown (reached-only).
+  const size_t k0 = tree.node(0).num_edges;
+  int c72 = 0;
+  while (gs::hand_class_name(c72) != "72o") ++c72;
+  for (size_t a = 0; a < k0; ++a) prof[size_t(c72) * k0 + a] = a == 0 ? 1.0 : 0.0;
   const PreflopGame game(tree, {});
   const auto lines = lines_of(tree);
   // A raise and the big blind's answer: the second decision on the raise line.
@@ -241,7 +246,6 @@ TEST(mc19_values_adaptive_and_deterministic) {
   // Every reached target meets the target; the raiser's classes that never raise are unknown.
   const int raiser = tree.node(0).actor, actor = tree.node(node).actor;
   const double* row = prof.data();  // the root is decision 0
-  const size_t k0 = tree.node(0).num_edges;
   size_t raise_edge = 0;
   while (tree.edges(0)[raise_edge].child != node) ++raise_edge;
   int known = 0, unknown = 0;
@@ -261,6 +265,7 @@ TEST(mc19_values_adaptive_and_deterministic) {
       CHECK(a.action_se[act * K + size_t(c)] <= vo.se_target * 1.0001);
   }
   CHECK(known > 0);
+  CHECK(unknown >= 1);
   std::printf("  raiser classes: %d known, %d never raise (unknown)\n", known, unknown);
 }
 
