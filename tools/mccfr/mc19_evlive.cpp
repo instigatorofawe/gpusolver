@@ -9,7 +9,7 @@
 //   mc19_evlive gate <spot.ispot> <engine options json> <seconds> <threads> <max flagged %> <max query ms> path...
 //
 // Gate (the 6-max smoke of mc19.md §4): over every class of the actor at every listed node, a clearly decided
-// class (one action at least 95% of its strategy) must not have a best action whose EV beats the played one by
+// class (one action at least 95% of its strategy, reaching the node with at least 2% of its weight) must not have a best action whose EV beats the played one by
 // more than 3 combined standard errors + 0.02 bb; the share of decided classes that do must stay at or under
 // `max flagged %`, and every query must answer within `max query ms` (0 = no limit). Exit 1 when the gate fails.
 //
@@ -98,7 +98,7 @@ NodeStats dump(Solution& s, const std::string& path, double flag_se, double bb, 
   out.ok = !gate || se;
   for (int cls = 0; cls < gs::kNumHandClasses; ++cls) {
     const std::string nm = gs::hand_class_name(cls);
-    double ev = 0, ev_se = 0;
+    double ev = 0, ev_se = 0, reach = 0;
     std::vector<double> aev(size_t(A), 0), ase(size_t(A), 0), sg(size_t(A), 0);
     int cnt = 0;
     for (int c = 0; c < gs::kNumCombos; ++c) {
@@ -107,6 +107,7 @@ NodeStats dump(Solution& s, const std::string& path, double flag_se, double bb, 
       if (!v.present[ix]) continue;
       ++cnt;
       ev += v.ev[ix];
+      if (ix < v.reach.size()) reach += v.reach[ix];
       if (!v.ev_se.empty()) ev_se += v.ev_se[ix];
       for (int a = 0; a < A; ++a) {
         const size_t j = size_t(a) * gs::kNumCombos + size_t(c);
@@ -126,13 +127,15 @@ NodeStats dump(Solution& s, const std::string& path, double flag_se, double bb, 
     const double gse = std::hypot(ase[size_t(best)], ase[size_t(most)]) / cnt;
     const bool flag = best != most && sg[size_t(most)] / cnt > 0.6 && gap > flag_se * gse;
     out.flagged += flag;
-    // The gate's rule: a clearly decided class whose played action is clearly worse than the best.
-    const bool decided = sg[size_t(most)] / cnt >= 0.95;
+    // The gate's rule: a clearly decided class whose played action is clearly worse than the best. Only classes
+    // that reach the node (on average at least 2% of their combos' weight): a class that has left the hand
+    // before the node is barely trained there, and its strategy says nothing about its EVs.
+    const bool decided = sg[size_t(most)] / cnt >= 0.95 && reach / cnt >= 0.02;
     const bool bad = decided && best != most && gap > 3 * gse + 0.02 * bb;
     out.decided += decided;
     out.decided_flagged += bad;
     if (!shown(nm) && !bad) continue;
-    std::printf("   %-4s ev=%7.2f", nm.c_str(), ev / cnt / bb);
+    std::printf("   %-4s r=%.2f ev=%7.2f", nm.c_str(), reach / cnt, ev / cnt / bb);
     if (!v.ev_se.empty()) std::printf("±%.2f", ev_se / cnt / bb);
     std::printf(" |");
     for (int a = 0; a < A; ++a) {
