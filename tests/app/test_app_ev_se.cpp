@@ -33,6 +33,13 @@ api::NodeView with_errors(float base, float big, int cls) {
   }
   return n;
 }
+// The k-th class (grid order) in the actor's range at the root fixture, with values.
+int in_range_class(int k) {
+  const api::NodeView n = test::load_nav("nav_root").node;
+  for (const ClassAggregate& a : class_grid(n, n.header.actor))
+    if (a.in_range() && a.ev && k-- == 0) return a.cls;
+  return 0;
+}
 }  // namespace
 
 TEST(app_ev_se_format) {
@@ -51,7 +58,7 @@ TEST(app_ev_se_format) {
 }
 
 TEST(app_ev_se_aggregates) {
-  const int aks = class_at(0, 1);
+  const int aks = in_range_class(0);  // the class given the large errors
   const api::NodeView n = with_errors(0.1f, 3.0f, aks);
   const int actor = n.header.actor;
   const std::vector<ClassAggregate> g = class_grid(n, actor);
@@ -78,7 +85,7 @@ TEST(app_ev_se_aggregates) {
 }
 
 TEST(app_ev_se_grid_and_table) {
-  const int aks = class_at(0, 1);
+  const int aks = in_range_class(0);  // the class given the large errors
   const api::NodeView n = with_errors(0.1f, 3.0f, aks);
   GridOptions o;
   o.mode = ViewMode::kEv;
@@ -115,7 +122,7 @@ TEST(app_ev_se_grid_and_table) {
   }
   CHECK(present > 0);
   CHECK(t.class_row.values[ev_col].rfind("~", 0) == 0);
-  const ComboTable good = combo_table(n, n.header.actor, class_at(0, 0), to);  // AA
+  const ComboTable good = combo_table(n, n.header.actor, in_range_class(1), to);
   for (const auto& r : good.rows)
     if (r.state == 0) CHECK(r.values[ev_col].find(" ±0.10") != std::string::npos && r.values[ev_col][0] != '~');
 
