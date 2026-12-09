@@ -19,6 +19,7 @@ export struct PreflopSeatChip {
     state: int,          // 0 waiting, 1 to act, 2 acted, 3 folded, 4 all-in
     selected: bool,      // the grid shows this seat
     tip: string,
+    live: bool,          // UA1: one of the two seats still in at a postflop node (shown prominently)
 }
 
 // One row of the Spots list: a group header (`header`) or a spot.
@@ -67,7 +68,11 @@ export global PreflopState {
     in property <string> pot-text;
     in property <string> state-text;
     in property <string> summary;
-    in property <string> badge-text;         // "≈ estimates (sampled)", "≈ abstracted" (caps)
+    in property <string> badge-text;         // "≈ estimates (sampled)", "≈ abstracted" (per node since UA1)
+    // UA1 (unified_app.md §3.3, §3.4): the flop root row under the chips. 0 none, 1 the flop can be dealt (Choose
+    // flop…, Random flop), 2 the line ends here (the reason), 3 the abstraction file is missing (Find…).
+    in property <int> flop-kind;
+    in property <string> flop-text;
     in property <[PreflopSpotRow]> spots;
     in property <bool> spots-open;
     in property <string> spots-status;       // "Finding spots…", "38 spots", ""
@@ -76,4 +81,5 @@ export global PreflopState {
     callback seat-clicked(int /* chip */);
     callback spots-toggled();
     callback spot-chosen(int /* spots row */);
+    callback flop-action(string /* a window command: nav.choose_card, nav.random_flop, file.find_abstraction */);
 }

@@ -9,6 +9,7 @@
 #include "app/palette.hpp"
 #include "app/pk_cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 #include "app/node_export.hpp"
 #include "app/node_lock.hpp"
 #include "app/runouts_model.hpp"
@@ -695,13 +696,16 @@ void BrowserViews::apply_state() {
   // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
   const bool can_choose = ws_->can("nav.choose_card");
   b.set_can_choose_card(can_choose);
-  // gui_contracts.md §4.14: a preflop spot has no board to choose and class-level strategies (no suit rows);
-  // runouts only where the capabilities offer them (before a solution: not for preflop spots). Preflop engines
-  // report runouts false (mccfr.md §7; Solution::capabilities() keeps their value, mc7.md §8 merge note 10).
+  // gui_contracts.md §4.14: a preflop node has no board to choose and class-level strategies (no suit rows);
+  // runouts only where the capabilities offer them (before a solution: not for preflop spots). UA1 (unified_app.md
+  // §3.1): the document keeps its kind, the Browser follows the node: a preflop document's postflop nodes (a
+  // blueprint's flop, turn and river) get the board, the suit rows and the two-seat panels, and runouts where the
+  // node's flags allow them (gui_contracts.md §4.15).
   const bool preflop = ws_->preflop();
-  b.set_postflop_controls(!preflop);
+  const bool postflop = s ? gs::app::postflop_node(s->node()) : !preflop;
+  b.set_postflop_controls(preflop ? postflop : true);
   const auto caps = ws_->capabilities();
-  b.set_runouts_shown(caps ? caps->runouts : !preflop);
+  b.set_runouts_shown(caps ? caps->runouts && (!preflop || (s && s->node().flags.runouts)) : !preflop);
   b.set_board_tip(
       str(can_choose ? with_shortcut("nav.choose_card", "Choose the card of the nearest deal above this node")
                      : std::string("No card is dealt above this node: the board is the spot's (change it on "
@@ -719,8 +723,11 @@ void BrowserViews::apply_data() {
   if (!ws_) return;
   const auto* s = snapshot();
   const auto platform = gs::app::current_platform();
+  // UA1: at a postflop node of an N-seat solution one row per live seat (the two-seat panels).
+  const std::vector<int> listed = s ? gs::app::panel_seats(s->node()) : std::vector<int>{};
   const gs::app::DataButtons d = gs::app::data_buttons(ws_->browser().view(), s ? s->node().seats : gs::api::SeatVec{},
-                                                       s ? s->node().header.actor : -1, platform);
+                                                       s ? s->node().header.actor : -1, platform,
+                                                       s ? &listed : nullptr);
   pk::sync(*data_strategy_, options(d.strategy));
   std::vector<DataRowData> rows;
   for (const auto& r : d.seats) {
@@ -767,8 +774,15 @@ void BrowserViews::apply_node() {
     d.label = str(gs::app::card_face(c));
     d.color = pk::color(gs::app::suit_color(gs::app::card_suit(c), four));
     d.box = boxes[i];
-    d.tip = str(gs::app::card_face(c) + (boxes[i] >= 0 ? ": click to choose another card here"
-                                                       : ": part of the spot's board (tree-building tab)"));
+    d.slot = -1;
+    // UA1: a card of a flop dealt on the line (a preflop-rooted tree): its picker opens with that card's slot free.
+    const auto& lb = bm.line_boxes();
+    if (boxes[i] >= 0 && size_t(boxes[i]) < lb.size() && lb[size_t(boxes[i])].cards.size() == 3)
+      for (int k = 0; k < 3; ++k)
+        if (lb[size_t(boxes[i])].cards[size_t(k)] == c) d.slot = k;
+    d.tip = str(gs::app::card_face(c) + (d.slot >= 0       ? ": click to choose another flop card here"
+                                         : boxes[i] >= 0 ? ": click to choose another card here"
+                                                         : ": part of the spot's board (tree-building tab)"));
     cards.push_back(d);
   }
   pk::sync(*board_cards_, cards);

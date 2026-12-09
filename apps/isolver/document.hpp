@@ -118,6 +118,9 @@ class Document {
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
   void open_node_locking(std::vector<int> preselect = {});  // U11
   void open_compare_nodes();                                // U11
+  // UA1 (unified_app.md §3.4): File ▸ Find Abstraction File… (a dialog), and its result (the gate calls it directly).
+  void find_abstraction_file();
+  void use_abstraction_file(const std::filesystem::path& file);
   NodeLockController* node_lock() { return node_lock_.get(); }
   CompareNodesController* compare_nodes() { return compare_nodes_.get(); }
   // L1: where the tab strip drew a tab (window coordinates; the gate clicks it), nullopt before layout.

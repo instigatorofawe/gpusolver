@@ -102,8 +102,8 @@ std::vector<int32_t> board_before_chance(const gs::api::NodeView& node, std::str
   std::vector<int32_t> flop;
   for (int32_t card : node.header.board) {
     bool is_dealt = false;
-    for (const auto& d : cur_deals) {
-      if (d.card == card) {
+    for (const auto& d : cur_deals) {  // UA1: a flop step deals three cards
+      if (std::find(d.cards.begin(), d.cards.end(), card) != d.cards.end()) {
         is_dealt = true;
         break;
       }
@@ -111,9 +111,9 @@ std::vector<int32_t> board_before_chance(const gs::api::NodeView& node, std::str
     if (!is_dealt) flop.push_back(card);
   }
   const auto prefix_deals = gs::app::deal_steps(chance_path);
-  for (const auto& d : prefix_deals) {
-    if (std::find(flop.begin(), flop.end(), d.card) == flop.end()) flop.push_back(d.card);
-  }
+  for (const auto& d : prefix_deals)
+    for (const int c : d.cards)
+      if (std::find(flop.begin(), flop.end(), c) == flop.end()) flop.push_back(c);
   return flop;
 }
 
