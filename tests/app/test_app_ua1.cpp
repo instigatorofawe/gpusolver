@@ -27,6 +27,7 @@
 #include "app/views.hpp"
 #include "fixtures.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/json.hpp"
 #include "temp_dir.hpp"
@@ -86,10 +87,11 @@ api::NodeView six_seat_flop() {
   return v;
 }
 
-// A Standard save of one iteration of `spot_file` (a gs.spotdoc/2 example) with `extra` engine options and the
+// A save (Standard unless `mode`) of one iteration of `spot_file` (a gs.spotdoc/2 example) with `extra` engine options and the
 // spot edited by `edit`. Empty on success, else what failed.
 std::string make_solution(const fs::path& spot_file, const nlohmann::json& extra, const fs::path& out,
-                          const std::function<void(nlohmann::json&)>& edit = {}) {
+                          const std::function<void(nlohmann::json&)>& edit = {},
+                          api::SaveMode mode = api::SaveMode::kStandard) {
   api::Status st;
   const auto doc = load_spot_document(spot_file, &st);
   if (!doc || !doc->engine) return "no document";
@@ -123,7 +125,7 @@ std::string make_solution(const fs::path& spot_file, const nlohmann::json& extra
   if (st = job->go(t); !st.ok()) return "go: " + st.message;
   p = wait_for({api::JobState::kFinished, api::JobState::kStopped});
   if (p.state != api::JobState::kFinished && p.state != api::JobState::kStopped) return "go: " + p.error.message;
-  const api::SaveResult r = job->save(out.string(), api::SaveMode::kStandard);
+  const api::SaveResult r = job->save(out.string(), mode);
   return r.status.ok() ? std::string() : "save: " + r.status.message;
 }
 
@@ -238,6 +240,31 @@ TEST(app_ua1_live_seat_adapter) {
   gi.filter = &masks;
   const RangeGraph g = range_graph(&v, gi);
   CHECK(g.seats.size() == 2 && g.seats[0].name == "BB" && g.seats[1].name == "BTN");
+}
+
+// Review fix: the card picker's seat metrics before the runout report arrives use the report's rows (the live pair
+// [OOP, IP]), so a choice made then keeps its seat once the report loads. Before the fix it listed all six seats
+// with solution seat numbers: "ev:0" (SB, here UTG) became BB's EV, "ev:5" (BTN) became Off.
+TEST(app_ua1_runout_seat_choices_before_report) {
+  const api::NodeView v = six_seat_flop();
+  const std::vector<RunoutMetricChoice> pre = runout_seat_choices(v);
+  CHECK_EQ(pre.size(), size_t(6));  // eq / ev / combos of BB and BTN
+  api::RunoutReport rep;
+  rep.status = {};
+  rep.target_kind = api::NodeKind::kChance;
+  rep.seats = api::live_seat_view(v).seats;  // what runouts() puts in a report at this node
+  const std::vector<RunoutMetricChoice> after = runout_metric_choices(rep, NumberFormat{}, BandOrder::kEngine);
+  CHECK(pre == after);
+  for (const RunoutMetricChoice& c : pre) CHECK(c.index == 0 || c.index == 1);
+  bool ev_btn = false;
+  for (const RunoutMetricChoice& c : pre) ev_btn |= c.id == "ev:1" && c.label == "EV BTN";
+  CHECK(ev_btn);
+  // A heads-up node keeps both seats as they are.
+  api::NodeView hu = v;
+  hu.seats = {{0, "OOP", "OOP"}, {1, "IP", "IP"}};
+  hu.live_seats = {0, 1};
+  const std::vector<RunoutMetricChoice> h = runout_seat_choices(hu);
+  CHECK(h.size() == 6 && h[0].id == "eq:0" && h[0].label == "Eq OOP" && h[5].id == "combos:1");
 }
 
 // §3.4: the bucket id in the combo detail at a blueprint postflop decision.
@@ -558,9 +585,11 @@ TEST(app_ua1_missing_abstraction) {
   CHECK(b.chance_pick()->title == "Flop: abstraction missing" && !b.pick_card(C("As")));
   CHECK(b.error().ok());  // not a navigation error
   b.close_chance_pick();
-  // Find Abstraction File with the wrong file: the window reopens at C/X, still missing.
+  // Find Abstraction File with the wrong file: the window reopens at C/X, still missing. The browser lets go of the
+  // old solution at once (review fix: no second arena while the reopen runs, nothing stale to browse).
   CHECK(w->reopen_with_abstraction(bp).ok());
   CHECK(w->loader().abstraction_file() == bp.string() && w->abstraction_file() == bp);
+  CHECK(w->browser().source() == nullptr && !b.snapshot());
   CHECK(tick_until(*w, ui, 30, [&] { return w->loader().phase() == SolutionLoader::Phase::kOpen; }));
   CHECK(tick_until(*w, ui, 30, [&] {
     return b.snapshot() && !b.loading() && b.snapshot()->node().header.path == "C/X";
@@ -569,9 +598,59 @@ TEST(app_ua1_missing_abstraction) {
   b.go_to("C/X/DQsJh2h");
   CHECK(tick_until(*w, ui, 30, [&] { return !b.loading(); }));
   CHECK(b.error().code == api::Code::kUnsupported && b.error().message.find(bp.filename().string()) != std::string::npos);
+  // Review fix: parking and reloading keep the found file (the reload used to open without it).
+  b.go_to("C/X");
+  CHECK(settled(*w, ui));
+  CHECK(w->can_park() && w->park(tmp / "park_cache").ok());
+  CHECK(w->parked() && w->loader().phase() == SolutionLoader::Phase::kIdle);
+  CHECK(w->reopen_with_abstraction(bp).code == api::Code::kBusy);  // parked: reload first
+  CHECK(w->unpark().ok());
+  CHECK(w->loader().abstraction_file() == bp.string() && w->abstraction_file() == bp);
+  CHECK(tick_until(*w, ui, 30, [&] { return w->loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(tick_until(*w, ui, 30, [&] {
+    return b.snapshot() && !b.loading() && b.snapshot()->node().header.path == "C/X";
+  }));
+  b.go_to("C/X/DQsJh2h");
+  CHECK(tick_until(*w, ui, 30, [&] { return !b.loading(); }));
+  CHECK(b.error().message.find(bp.filename().string()) != std::string::npos);  // the found file was tried again
   // Not in browse mode: refused.
   Workspace* n = app.new_window();
   CHECK(n && n->reopen_with_abstraction(bp).code == api::Code::kInvalidArgument);
+  app.close_window(w);
+}
+
+// Review fix: the abstraction file found for a blueprint goes on with Continue Solving (the engine options name it as
+// abstraction.file_hint with the file's own fingerprint). Here the found file is not a gs.abs/1 file, so the restore
+// fails reading it; before the fix the trainer never saw it and failed on the saved options' abstraction instead.
+TEST(app_ua1_found_abstraction_continues) {
+  test::TempDir tmp("ua1_found_continue");
+  const fs::path bp = tmp / "hu_bp_full.isol", moved = tmp / "hu_bp_full_missing.isol";
+  const std::string made = make_solution(test::source_path("schemas/examples/v2/hu_100bb_blueprint.ispot"),
+                                         kBlueprintOpts, bp, {}, api::SaveMode::kFull);
+  CHECK(made.empty());
+  if (!made.empty()) return;
+  rewrite_abstraction(bp, moved);
+  ManualPoster ui;
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop_stub");
+  app.load();
+  api::Status err;
+  Workspace* w = app.open(moved, &err);
+  CHECK(w && err.ok());
+  if (!w) return;
+  CHECK(tick_until(*w, ui, 30, [&] { return w->loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(settled(*w, ui));
+  CHECK(w->reopen_with_abstraction(bp).ok());
+  CHECK(tick_until(*w, ui, 30, [&] { return w->loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(settled(*w, ui));
+  CHECK(w->can_continue_solution());
+  const Outcome o = w->continue_solution();
+  CHECK(o.ok());
+  if (!o.ok()) std::fprintf(stderr, "continue: kind %d, %s\n", int(o.kind), o.status.message.c_str());
+  CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kFailed; }));
+  const std::string why = w->job().progress().error.message;
+  if (why.find("not a gs.abs file") == std::string::npos) std::fprintf(stderr, "continue failed with: %s\n", why.c_str());
+  CHECK(why.find("not a gs.abs file") != std::string::npos);
+  CHECK(w->abstraction_file() == bp);  // the window keeps it (a later park cache reloads with it)
   app.close_window(w);
 }
 
