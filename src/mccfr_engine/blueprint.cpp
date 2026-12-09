@@ -15,8 +15,11 @@ Blueprint::Blueprint(const rules::PreflopTree& tree, const std::string& normaliz
       spot_json_(normalized_spot_json),
       tree_copy_(std::make_shared<rules::PreflopTree>(tree)) {
   root_of_pre_.assign(tree.size(), -1);
-  // (entry, pot, chips at risk per seat) -> template; heads-up: both entries the effective stack.
-  std::map<std::tuple<int, int64_t, std::array<int64_t, kMaxPostflopPlayers>>, int> shared;
+  // (players, entry, pot, chips at risk per player) -> template; heads-up: both entries the effective stack. The
+  // number of players is part of the key: a heads-up root's risks {eff, eff, 0} equal a three-way root's whose
+  // last player is all-in (review fix). Nothing else shapes a template: rules.postflop entries name roles, never
+  // seats, and payoffs come from each root's own chips (PreflopGame), not from the template.
+  std::map<std::tuple<int, int, int64_t, std::array<int64_t, kMaxPostflopPlayers>>, int> shared;
   uint32_t next = preflop_nodes_;
   for (int32_t id = 0; id < int32_t(tree.size()); ++id) {
     const rules::Node& nd = tree.node(id);
@@ -52,7 +55,7 @@ Blueprint::Blueprint(const rules::PreflopTree& tree, const std::string& normaliz
     r.eff = *std::min_element(r.behind.begin(), r.behind.begin() + nl);
     std::array<int64_t, kMaxPostflopPlayers> risk{};
     for (int k = 0; k < nl; ++k) risk[size_t(k)] = nl == 2 ? r.eff : r.behind[size_t(k)];
-    const auto key = std::make_tuple(int(r.entry), r.pot, risk);
+    const auto key = std::make_tuple(nl, int(r.entry), r.pot, risk);
     auto it = shared.find(key);
     if (it == shared.end()) {
       if (nl == 2) {

@@ -133,6 +133,75 @@ std::unique_ptr<nlhe::Engine> engine_for(const Built& b, uint64_t seed = 3) {
   return std::make_unique<nlhe::Engine>(rules::PreflopTree(*b.tree), s, nullptr, o, 2);
 }
 
+// Every postflop terminal of the blueprint (heads-up and three-way roots; `three_way_only` the latter) against
+// gs::settle_pots on `deals` dealt cards per terminal, for every seat. The pot's players and folds come from the
+// root and the template node, so a root playing a template of another player count fails here. Returns the deals
+// checked; counts side pots and showdowns after a postflop fold.
+struct SettleCounts {
+  int checked = 0, side_pots = 0, post_folds = 0, heads_up = 0, mismatches = 0;
+};
+SettleCounts check_settle_pots(const Built& b, const nlhe::GameSettings& gs_, bool three_way_only, int deals) {
+  SettleCounts out;
+  const nlhe::PreflopGame g(*b.tree, gs_);
+  const gs::mccfr::PublicTree& pt = g.tree();
+  const int n = g.num_players();
+  const auto dead = b.tree->dead();
+  nlhe::PreflopGame::Deal d{};
+  for (uint32_t node = g.preflop_nodes(); node < pt.size(); ++node) {
+    if (pt.nodes[node].kind != gs::mccfr::NodeKind::kTerminal) continue;
+    const auto [r, tnode] = b.bp->locate(node);
+    const nlhe::PostflopRoot& root = b.bp->root(r);
+    if (three_way_only && root.players != 3) {
+      CHECK(g.multiway_terminal(node) == nullptr);
+      continue;
+    }
+    CHECK((g.multiway_terminal(node) != nullptr) == (root.players == 3));
+    const gs::spot::MwNode& tn = b.bp->mw_tree_of(r).node(tnode);
+    if (std::popcount(unsigned(tn.folded)) == 1 && tn.kind == gs::NodeKind::kShowdown) ++out.post_folds;
+    for (int k = 0; k < deals; ++k) {
+      gs::mccfr::RngStream rng(23, node, uint32_t(k), gs::mccfr::RngPurpose::kTraversal);
+      g.deal(rng, d);
+      gs::PotInput in;
+      in.num_seats = n;
+      in.saw_flop = true;
+      in.players_saw_flop = root.players;
+      in.odd_chip_unit = 1;
+      std::array<gs::HandRank, gs::kMaxSeats> ranks{};
+      for (int s = 0; s < n; ++s) {
+        in.dead[size_t(s)] = dead[size_t(s)];
+        const int p = root.player_of(s);
+        // The seat's chips: before the flop (the preflop tree) plus its template commitment.
+        in.committed[size_t(s)] = gs::Chips(std::llround(g.paid_at(uint32_t(root.pre), s))) - dead[size_t(s)] +
+                                  (p >= 0 ? tn.commit[size_t(p)] : 0);
+        if (p < 0 || ((tn.folded >> p) & 1)) in.folded |= 1u << s;
+        std::array<gs::Card, 7> cards{d.hole[size_t(s)].c1, d.hole[size_t(s)].c2};
+        std::copy(d.board.begin(), d.board.end(), cards.begin() + 2);
+        ranks[size_t(s)] = gs::evaluate_hand(std::span<const gs::Card>(cards.data(), 7));
+      }
+      const gs::Pots pots = gs::build_pots(in);
+      if (pots.count > 1) ++out.side_pots;
+      const gs::Settlement st = gs::settle_pots(in, std::span<const gs::HandRank>(ranks.data(), size_t(n)), gs_.rake);
+      double sum = 0;
+      bool bad = false;
+      for (int s = 0; s < n; ++s) {
+        const double u = g.utility(node, s, d);
+        sum += u;
+        if (std::abs(u - st.net[size_t(s)]) > 1e-9) {
+          if (out.mismatches < 5)
+            std::fprintf(stderr, "node %u (root %s, %d players) seat %d: utility %.6f, settle_pots %.6f\n", node,
+                         b.tree->path(root.pre).c_str(), root.players, s, u, st.net[size_t(s)]);
+          bad = true;
+        }
+      }
+      if (bad) ++out.mismatches;
+      if (!(gs_.rake.rate > 0)) CHECK(std::abs(sum) < 1e-9);
+      ++out.checked;
+      if (root.players == 2) ++out.heads_up;
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 // The blueprint's three-way roots: seats in postflop order, chips at risk, the template = the N-seat builder on
@@ -193,62 +262,87 @@ TEST(mc14_three_way_payoffs_equal_settle_pots) {
       gs_.rake.rate = 0.05;
       gs_.rake.cap = 60;
     }
-    const nlhe::PreflopGame g(*b.tree, gs_);
-    const gs::mccfr::PublicTree& pt = g.tree();
-    const int n = g.num_players();
-    const auto dead = b.tree->dead();
-    int checked = 0, side_pots = 0, post_folds = 0;
-    nlhe::PreflopGame::Deal d{};
-    for (uint32_t node = g.preflop_nodes(); node < pt.size(); ++node) {
-      if (pt.nodes[node].kind != gs::mccfr::NodeKind::kTerminal) continue;
-      const auto [r, tnode] = b.bp->locate(node);
-      const nlhe::PostflopRoot& root = b.bp->root(r);
-      if (root.players != 3) {
-        CHECK(g.multiway_terminal(node) == nullptr);
-        continue;
-      }
-      CHECK(g.multiway_terminal(node) != nullptr);
-      const gs::spot::MwNode& tn = b.bp->mw_tree_of(r).node(tnode);
-      if (std::popcount(unsigned(tn.folded)) == 1 && tn.kind == gs::NodeKind::kShowdown) ++post_folds;
-      for (int k = 0; k < 4; ++k) {
-        gs::mccfr::RngStream rng(23, node, uint32_t(k), gs::mccfr::RngPurpose::kTraversal);
-        g.deal(rng, d);
-        gs::PotInput in;
-        in.num_seats = n;
-        in.saw_flop = true;
-        in.players_saw_flop = 3;
-        in.odd_chip_unit = 1;
-        std::array<gs::HandRank, gs::kMaxSeats> ranks{};
-        for (int s = 0; s < n; ++s) {
-          in.dead[size_t(s)] = dead[size_t(s)];
-          in.committed[size_t(s)] = gs::Chips(std::llround(g.paid_at(node, s))) - dead[size_t(s)];
-          const int p = root.player_of(s);
-          if (p < 0 || ((tn.folded >> p) & 1)) in.folded |= 1u << s;
-          std::array<gs::Card, 7> cards{d.hole[size_t(s)].c1, d.hole[size_t(s)].c2};
-          std::copy(d.board.begin(), d.board.end(), cards.begin() + 2);
-          ranks[size_t(s)] = gs::evaluate_hand(std::span<const gs::Card>(cards.data(), 7));
-        }
-        const gs::Pots pots = gs::build_pots(in);
-        if (pots.count > 1) ++side_pots;
-        const gs::Settlement st = gs::settle_pots(in, std::span<const gs::HandRank>(ranks.data(), size_t(n)), gs_.rake);
-        double sum = 0;
-        for (int s = 0; s < n; ++s) {
-          const double u = g.utility(node, s, d);
-          sum += u;
-          if (std::abs(u - st.net[size_t(s)]) > 1e-9) {
-            std::fprintf(stderr, "node %u seat %d: utility %.6f, settle_pots %.6f\n", node, s, u, st.net[size_t(s)]);
-            CHECK(false);
-          }
-        }
-        if (!rake) CHECK(std::abs(sum) < 1e-9);
-        ++checked;
-      }
-    }
+    const SettleCounts c = check_settle_pots(b, gs_, /*three_way_only=*/true, 4);
     std::printf("  rake %d: %d three-way terminal deals checked, %d with side pots, %d showdowns after a fold\n",
-                int(rake), checked, side_pots, post_folds);
-    CHECK(checked > 1000);
-    CHECK(side_pots > 100);
-    CHECK(post_folds > 10);
+                int(rake), c.checked, c.side_pots, c.post_folds);
+    CHECK(c.mismatches == 0);
+    CHECK(c.checked > 1000);
+    CHECK(c.side_pots > 100);
+    CHECK(c.post_folds > 10);
+  }
+}
+
+// Review fix (blocker): templates are shared by (players, entry, pot, chips at risk). A heads-up root's risks
+// {eff, eff, 0} equal those of a three-way root whose last player is all-in before the flop; with one entry for both
+// (no `players`), the same pot and stacks, the two must still get templates of their own player count. The spot
+// of the review: SB 37.5 / BB 35.5 / CO 3 / BTN 35.5 bb, three-way flops, one entry without `players` (here the
+// coarse menu, which three-way roots play by default anyway). Every postflop terminal of both kinds of root pays
+// what settle_pots pays, heads-up roots included.
+TEST(mc14_mixed_blueprint_template_players) {
+  json s;
+  s["schema"] = "gs.spot/2";
+  s["game"] = {{"variant", "nlhe"}, {"chip_unit", 1}, {"bb", 100}, {"sb", 50}};
+  s["seats"] = json::array({{{"id", "SB"}, {"stack", 3750}},
+                            {{"id", "BB"}, {"stack", 3550}},
+                            {{"id", "CO"}, {"stack", 300}},
+                            {{"id", "BTN"}, {"stack", 3550}}});
+  s["start"] = {{"street", "preflop"}};
+  json entry = coarse3_entry();
+  entry.erase("when");
+  s["tree"] = {{"kind", "rules"},
+               {"max_postflop_players", 3},
+               {"preflop", preflop_rules()},
+               {"postflop", json::array({entry})}};
+  const Built b = build(s);
+  const nlhe::Blueprint& bp = *b.bp;
+  // The collision exists: a heads-up and a three-way root with the same entry, pot and risks.
+  int collisions = 0;
+  for (const auto& a : bp.roots())
+    for (const auto& c : bp.roots()) {
+      if (a.players != 2 || c.players != 3 || a.entry != c.entry || a.pot != c.pot) continue;
+      std::array<int64_t, 3> ra{a.eff, a.eff, 0}, rc = c.behind;
+      if (ra == rc) ++collisions;
+    }
+  std::printf("  %lld roots (%lld three-way), %lld templates, %d heads-up / three-way pairs with equal keys\n",
+              (long long)bp.counts().roots, (long long)bp.counts().multiway_roots, (long long)bp.counts().templates,
+              collisions);
+  CHECK(collisions > 0);
+  for (int r = 0; r < int(bp.roots().size()); ++r) {
+    const nlhe::PostflopRoot& root = bp.root(r);
+    CHECK(bp.mw_tree_of(r).players() == root.players);
+    CHECK(bp.heads_up_template(root.tmpl) == (root.players == 2));
+  }
+  for (const bool rake : {false, true}) {
+    nlhe::GameSettings gs_;
+    gs_.blueprint = b.bp;
+    gs_.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({4, 4, 4}));
+    if (rake) {
+      gs_.rake.rate = 0.05;
+      gs_.rake.cap = 60;
+    }
+    const SettleCounts c = check_settle_pots(b, gs_, /*three_way_only=*/false, 2);
+    std::printf("  rake %d: %d terminal deals (%d heads-up), %d with side pots, %d showdowns after a fold\n", int(rake),
+                c.checked, c.heads_up, c.side_pots, c.post_folds);
+    CHECK(c.mismatches == 0);
+    CHECK(c.heads_up > 1000 && c.checked - c.heads_up > 1000);
+  }
+}
+
+// Heads-up roots of a mixed blueprint (review minor): every heads-up and three-way terminal of the 3-seat spots
+// against settle_pots, antes and rake included.
+TEST(mc14_mixed_blueprint_heads_up_payoffs) {
+  for (auto stacks : std::vector<std::array<double, 3>>{{30, 30, 30}, {30, 12, 50}}) {
+    const Built b = build(spot3(stacks, /*antes=*/true, /*rake=*/true));
+    nlhe::GameSettings gs_;
+    gs_.blueprint = b.bp;
+    gs_.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({4, 4, 4}));
+    gs_.rake.rate = 0.05;
+    gs_.rake.cap = 60;
+    const SettleCounts c = check_settle_pots(b, gs_, /*three_way_only=*/false, 2);
+    std::printf("  stacks %g/%g/%g bb: %d terminal deals, %d heads-up\n", stacks[0], stacks[1], stacks[2], c.checked,
+                c.heads_up);
+    CHECK(c.mismatches == 0);
+    CHECK(c.heads_up > 500);
   }
 }
 

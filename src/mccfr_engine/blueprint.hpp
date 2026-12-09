@@ -20,7 +20,7 @@
 // a heads-up template is its ActionTree node for node (MultiwayTree::from_action_tree, or the N-seat builder
 // itself with BlueprintOptions::multiway_heads_up: the same tree, tests check), a three-way template is the
 // N-seat builder on spot::compile_multiway() of the root's projected three-seat spot (spot::postflop_root_spot_n).
-// Three-way roots share a template by (entry, pot, each seat's chips at risk).
+// Roots share a template by (number of players, entry, pot, each player's chips at risk).
 // The object owns copies of everything it needs (no pointer into the preflop tree).
 #pragma once
 
