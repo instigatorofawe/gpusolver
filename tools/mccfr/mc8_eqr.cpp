@@ -548,9 +548,9 @@ int cmd_ablation(const Args& a) {
                {"category", ni.category},
                {"label", ni.label},
                {"reach", {reach2, reach3}},
-               {"fold", {f2['F'], f3['F']}},
-               {"call", {f2['C'], f3['C']}},
-               {"raise", {f2['R'], f3['R']}},
+               {"fold", {f2.at('F'), f3.at('F')}},
+               {"call", {f2.at('C'), f3.at('C')}},
+               {"raise", {f2.at('R'), f3.at('R')}},
                {"changed_share", changed},
                {"actions", acts}};
     if (!std::isnan(noise)) jn["noise_share"] = noise;
