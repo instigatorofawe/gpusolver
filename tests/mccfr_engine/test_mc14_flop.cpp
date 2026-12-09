@@ -236,3 +236,62 @@ TEST(mc14_api_three_way_spot_estimate_and_build) {
   const gs::api::Estimate hu = gs::api::estimate(s, {"hu_postflop", 0, gs::api::Performance::kBalanced, ""});
   CHECK(!hu.status.ok() && hu.status.location == "/seats");
 }
+
+// Review fix: FlopGame refuses ranges it cannot deal (as its header says, and as PreflopGame's check_dealable):
+// no deal with the board at all, and ranges that deal but so rarely that no trial deal succeeds (deal() would spin
+// for 2^26 tries and then throw inside training).
+TEST(mc14_flop_game_dealability) {
+  const gs::spot::MultiwaySpot base = gs::spot::compile_multiway(flop_spot().dump());
+  bool built = true;
+  try {
+    nlhe::FlopGame g(base, synthetic(4));
+  } catch (const std::exception&) {
+    built = false;
+  }
+  CHECK(built);
+  const auto refused = [](const gs::spot::MultiwaySpot& s, const char* what) {
+    try {
+      nlhe::FlopGame g(s, synthetic(4));
+    } catch (const std::invalid_argument& e) {
+      const bool named = std::string(e.what()).find(what) != std::string::npos;
+      if (!named) std::fprintf(stderr, "  refused: %s\n", e.what());
+      return named;
+    }
+    return false;
+  };
+  const auto only = [](std::initializer_list<std::pair<const char*, float>> combos) {
+    gs::Range r;
+    for (const auto& [text, w] : combos) {
+      const gs::Range one = gs::Range::parse(text);
+      for (int c = 0; c < gs::kNumCombos; ++c)
+        if (one.weight(c) > 0) r.set_weight(c, w);
+    }
+    return r;
+  };
+  // No deal: every seat holds AsAh or AdAc (two combos, three seats).
+  gs::spot::MultiwaySpot none = base;
+  for (int s = 0; s < 3; ++s) none.ranges[size_t(s)] = only({{"AsAh", 1.f}, {"AdAc", 1.f}});
+  CHECK(refused(none, "cannot be dealt"));
+  // A deal exists (seat 0 KsKh or seat 1 TsTh), but at weight 1e-9 against AsAh: about 2e-9 of the draws, so the
+  // 2^20 trial deals almost surely find none.
+  gs::spot::MultiwaySpot rare = base;
+  rare.ranges[0] = only({{"AsAh", 1.f}, {"KsKh", 1e-9f}});
+  rare.ranges[1] = only({{"AsAh", 1.f}, {"TsTh", 1e-9f}});
+  rare.ranges[2] = only({{"9s9h", 1.f}});
+  CHECK(refused(rare, "almost never deal"));
+  // Narrow but fine: seat 0 and 1 overlap on half their draws.
+  gs::spot::MultiwaySpot narrow = rare;
+  narrow.ranges[0] = only({{"AsAh", 1.f}, {"KsKh", 1.f}});
+  narrow.ranges[1] = only({{"AsAh", 1.f}, {"TsTh", 1.f}});
+  built = true;
+  try {
+    nlhe::FlopGame g(narrow, synthetic(4));
+    gs::mccfr::RngStream rng(1, 0, 0, gs::mccfr::RngPurpose::kTraversal);
+    nlhe::FlopGame::Deal d{};
+    g.deal(rng, d);
+    CHECK(!(gs::combo_mask(d.combo[0]) & gs::combo_mask(d.combo[1])));
+  } catch (const std::exception&) {
+    built = false;
+  }
+  CHECK(built);
+}

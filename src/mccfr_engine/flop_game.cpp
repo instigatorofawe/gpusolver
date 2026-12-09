@@ -6,6 +6,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "gpusolver/range.hpp"
+
 namespace gs::mccfr::nlhe {
 
 FlopGame::FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketing> buckets, Classes classes)
@@ -33,6 +35,7 @@ FlopGame::FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketi
     }
     if (combos_[size_t(s)].empty()) throw std::invalid_argument("FlopGame: seat " + std::to_string(s) + " has no combo");
   }
+  check_dealable();
   // Public tree.
   const spot::MultiwayTree& mt = *mt_;
   const uint32_t all = (1u << kPlayers) - 1;
@@ -93,27 +96,51 @@ PotInput FlopGame::pot_input(uint32_t node) const {
   return in;
 }
 
+bool FlopGame::try_holes(RngStream& rng, Deal& d, CardMask& used) const {
+  used = mask_of(spot_.board);
+  for (int s = 0; s < kPlayers; ++s) {
+    const auto& cum = cum_[size_t(s)];
+    const double x = rng.uniform() * cum.back();
+    size_t i = size_t(std::upper_bound(cum.begin(), cum.end(), x) - cum.begin());
+    if (i >= cum.size()) i = cum.size() - 1;
+    const uint16_t c = combos_[size_t(s)][i];
+    if (combo_mask(c) & used) return false;
+    used |= combo_mask(c);
+    set_hole(d, s, c);
+  }
+  return true;
+}
+
+// As PreflopGame::check_dealable: no deal at all (ranges_dealable), or none in kTrialDeals trial deals (the weights
+// make a deal too rare to sample: deal() would spin, then throw mid-run).
+void FlopGame::check_dealable() const {
+  std::array<std::array<float, kNumCombos>, kPlayers> w{};
+  for (int s = 0; s < kPlayers; ++s)
+    for (size_t i = 0; i < combos_[size_t(s)].size(); ++i) w[size_t(s)][combos_[size_t(s)][i]] = w_[size_t(s)][i];
+  const Dealable dealable = ranges_dealable(std::span<const std::array<float, kNumCombos>>(w.data(), w.size()));
+  if (dealable == Dealable::kNo)
+    throw std::invalid_argument(
+        "FlopGame: the seats' ranges cannot be dealt together with the board: every choice of one hand per seat "
+        "shares a card");
+  RngStream rng(0x6465616cULL, 0, 0, RngPurpose::kTraversal);
+  Deal d{};
+  CardMask used = 0;
+  for (uint64_t k = 0; k < kTrialDeals; ++k)
+    if (try_holes(rng, d, used)) return;
+  throw std::invalid_argument(std::string("FlopGame: the seats' ranges almost never deal without a card conflict "
+                                          "(none in ") +
+                              std::to_string(kTrialDeals) + " trial deals)");
+}
+
 void FlopGame::deal(RngStream& rng, Deal& d) const {
   d.ranked = 0;
   d.bucketed = 0;
   const size_t nb = spot_.board.size();
   std::copy(spot_.board.begin(), spot_.board.end(), d.board.begin());
-  const CardMask bm = mask_of(spot_.board);
   for (uint64_t tries = 0;; ++tries) {
     if (tries > (uint64_t(1) << 26)) throw std::runtime_error("FlopGame: the ranges conflict on almost every deal");
-    CardMask used = bm;
-    bool ok = true;
-    for (int s = 0; s < kPlayers && ok; ++s) {
-      const auto& cum = cum_[size_t(s)];
-      const double x = rng.uniform() * cum.back();
-      size_t i = size_t(std::upper_bound(cum.begin(), cum.end(), x) - cum.begin());
-      if (i >= cum.size()) i = cum.size() - 1;
-      const uint16_t c = combos_[size_t(s)][i];
-      if (combo_mask(c) & used) ok = false;
-      used |= combo_mask(c);
-      set_hole(d, s, c);
-    }
-    if (!ok) continue;
+    CardMask used = 0;
+    if (!try_holes(rng, d, used)) continue;
     for (size_t k = nb; k < 5; ++k) {
       Card c;
       do {

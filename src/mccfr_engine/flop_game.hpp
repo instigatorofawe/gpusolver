@@ -49,7 +49,9 @@ class FlopGame {
   };
 
   // Throws std::invalid_argument: a spot that is not three seats, kBuckets without buckets, kCombos on a spot
-  // that does not start on the river, ranges that cannot be dealt with the board.
+  // that does not start on the river, ranges that cannot be dealt with the board (ranges_dealable), or that deal
+  // so rarely that none of kTrialDeals trial deals succeeds (as PreflopGame).
+  static constexpr uint64_t kTrialDeals = uint64_t(1) << 20;
   FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketing> buckets, Classes classes = Classes::kBuckets);
 
   int num_players() const { return kPlayers; }
@@ -118,6 +120,8 @@ class FlopGame {
     d.hole[size_t(s)] = combo_hole(c);
   }
   HandRank rank_of(Deal& d, int s) const;
+  bool try_holes(RngStream& rng, Deal& d, CardMask& used) const;  // the three hands; false on a card conflict
+  void check_dealable() const;
 
   struct Term {
     uint32_t live = 0;  // seats still in
