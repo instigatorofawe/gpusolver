@@ -134,13 +134,13 @@ ClassTables load_equity_tables_from_dir(int seats, TerminalModel model, const st
 // ---------------------------------------------------------------------------------------------------------
 // Terminals
 
-std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree) {
+std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree, bool flop_roots) {
   const int n = tree.seats();
   std::vector<TerminalInfo> out;
   for (int32_t id = 0; id < int32_t(tree.size()); ++id) {
     const rules::Node& nd = tree.node(id);
     if (nd.kind == rules::NodeKind::kDecision) continue;
-    if (nd.kind == rules::NodeKind::kFlopRoot)
+    if (nd.kind == rules::NodeKind::kFlopRoot && !flop_roots)
       throw std::invalid_argument(
           "node " + tree.path(id) +
           " is a flop root: pushfold_exact needs a tree whose terminals are all folds and "
@@ -154,12 +154,17 @@ std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree) {
       in.dead[size_t(s)] = dead[size_t(s)];
     }
     in.folded = SeatMask(~uint32_t(nd.live_mask)) & ((SeatMask(1) << n) - 1);
-    in.saw_flop = nd.kind == rules::NodeKind::kShowdown;
+    in.saw_flop = nd.kind != rules::NodeKind::kFold;
     const Pots pots = build_pots(in);
     TerminalInfo t;
     t.node = id;
-    t.showdown = nd.kind == rules::NodeKind::kShowdown;
+    t.showdown = nd.kind != rules::NodeKind::kFold;
     t.live = nd.live_mask;
+    if (nd.kind == rules::NodeKind::kFlopRoot) {
+      t.flop = true;
+      t.eqr = tree.spot().leaf.kind == rules::LeafKind::kEqr;
+      if (t.eqr) t.factor = rules::eqr_factors_at(tree, id);
+    }
     for (int s = 0; s < n; ++s)
       t.fixed[size_t(s)] =
           double(pots.returned[size_t(s)]) - double(commit[size_t(s)]) - double(dead[size_t(s)]);
@@ -214,7 +219,38 @@ ClassGame::ClassGame(const rules::PreflopTree& tree, const ClassTables& tables, 
       throw std::invalid_argument(
           "class tables: the true game with three seats needs E2[i, j | k] (dead_class)");
   }
-  terminals_ = terminal_infos(tree);
+  if (n_ > 2 && tree.counts().flop_roots > 0)
+    throw std::invalid_argument("pushfold_exact: flop roots (leaves) are supported heads-up only, not with " +
+                                std::to_string(n_) + " seats");
+  terminals_ = terminal_infos(tree, n_ == 2);
+  // MC8: heads-up EQR leaves. Seat s's share against the other seat o, with the shares of a pot computed in
+  // seat order exactly as nlhe_game.cpp does (so the two games agree to the last bit of the split).
+  leaf_table_.assign(terminals_.size(), {-1, -1});
+  {
+    std::vector<std::array<double, 2>> keys;  // the factor pairs (seat 0, seat 1) of the tables built so far
+    for (size_t t = 0; t < terminals_.size(); ++t) {
+      const TerminalInfo& ti = terminals_[t];
+      if (!ti.eqr) continue;
+      const std::array<double, 2> f{ti.factor[0], ti.factor[1]};
+      size_t k = 0;
+      while (k < keys.size() && keys[k] != f) ++k;
+      if (k == keys.size()) {
+        keys.push_back(f);
+        std::vector<double> s0(K * K), s1(K * K);
+        for (size_t a = 0; a < K; ++a)
+          for (size_t b = 0; b < K; ++b) {  // seat 0 holds a, seat 1 holds b
+            const double e[2] = {tables.eq2[a * K + b], 1.0 - tables.eq2[a * K + b]};
+            double sh[2];
+            rules::eqr_split(2, f.data(), e, sh);
+            s0[a * K + b] = sh[0];
+            s1[b * K + a] = sh[1];
+          }
+        leaf_share_.push_back(std::move(s0));
+        leaf_share_.push_back(std::move(s1));
+      }
+      leaf_table_[t] = {int32_t(2 * k), int32_t(2 * k + 1)};
+    }
+  }
   terminal_of_node_.assign(tree.size(), -1);
   for (size_t t = 0; t < terminals_.size(); ++t) terminal_of_node_[size_t(terminals_[t].node)] = int32_t(t);
   // The tree's edge array is contiguous per decision; its size is the sum over decisions.
@@ -305,9 +341,11 @@ void ClassGame::terminal_cfv(int seat, std::span<const double> reach, std::vecto
       for (const ContestedPot& p : ti.contested) pot += p.amount;
       const double fixed = ti.fixed[size_t(seat)];
       double* o = out.data() + t * K;
+      const int32_t lt = leaf_table_[t][size_t(seat)];  // MC8: an EQR leaf's split instead of the equity
+      const double* share = lt < 0 ? tb.eq2.data() : leaf_share_[size_t(lt)].data();
       for (size_t c = 0; c < K; ++c) {
         const double* w = tb.w2.data() + c * K;
-        const double* e = tb.eq2.data() + c * K;
+        const double* e = share + c * K;
         double sw = 0, se = 0;
         for (size_t j = 0; j < K; ++j) {
           const double x = w[j] * r[j];

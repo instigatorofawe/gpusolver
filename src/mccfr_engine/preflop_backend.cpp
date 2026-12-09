@@ -446,6 +446,34 @@ std::shared_ptr<const equity::HuComboTable> load_hu_combo(const std::string& dir
   }
 }
 
+// MC8: the class-level equities of a tree's EQR leaves (nlhe_game.hpp), null if it has none. The heads-up class
+// table follows the heads-up rule (generated on first use, seconds); the three-way table, needed only when a leaf
+// splits a pot between three seats, is never generated here (mc2t.md §9: `gs_equity_tables generate --tables
+// threeway`): a missing one throws, naming the command.
+std::shared_ptr<const nlhe::LeafEquity> load_leaf_equity(const rules::PreflopTree& tree, const nlhe::Blueprint* bp,
+                                                         const std::string& dir,
+                                                         const session::SolveBackend::LogFn& log) {
+  const nlhe::EqrNeeds need = nlhe::eqr_needs(tree, bp);
+  if (!need.leaves) return nullptr;
+  namespace fs = std::filesystem;
+  auto path = [&](equity::TableKind k) {
+    if (!dir.empty()) return fs::path(dir) / equity::table_file_name(k);
+    equity::EnsureOptions eo;
+    eo.generate = true;  // heads-up tables only: generate_threeway stays false
+    eo.log = [&](const std::string& m) {
+      if (log) log("Equity tables: " + m);
+    };
+    return equity::ensure_table(k, eo);
+  };
+  const equity::HuClassTable hu = equity::read_hu_class(path(equity::TableKind::kHuClass));
+  std::shared_ptr<const equity::ThreewayTable> three;
+  if (need.three_way)
+    three = std::make_shared<const equity::ThreewayTable>(equity::read_threeway(path(equity::TableKind::kThreeway)));
+  if (log)
+    log(std::string("EQR leaves: class equities (heads-up") + (three ? ", three-way" : "") + ")");
+  return nlhe::make_leaf_equity(hu, std::move(three));
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The backend
 
@@ -510,22 +538,29 @@ class PreflopBackend final : public session::SolveBackend {
     char buf[320];
     std::snprintf(buf, sizeof buf,
                   "Building tree... %d seats: %lld decision nodes, %lld actions, %lld fold / %lld all-in terminals, "
-                  "%lld flop roots (equity leaves)",
+                  "%lld flop roots (%s leaves)",
                   t.seats(), (long long)c.decisions, (long long)c.actions, (long long)c.fold_terminals,
-                  (long long)c.allin_terminals, (long long)c.flop_roots);
+                  (long long)c.allin_terminals, (long long)c.flop_roots, rules::leaf_kind_name(t.spot().leaf.kind));
     log(buf);
+    try {
+      leaf_ = load_leaf_equity(t, bp_.get(), opts_.tables_dir, log);
+    } catch (const std::exception& e) {
+      throw BuildError(Code::kUnsupported, std::string("leaf_model eqr: ") + e.what());
+    }
     const int threads = req.options.threads > 0 ? req.options.threads : default_thread_count();
     perf_ = req.options.perf;
     set_phase("allocating");
-    // The exact evaluator: push/fold (no flop root), 2-3 seats, full ranges, no rake.
-    const bool exact_game = !flop && t.seats() <= pushfold::kMaxExactSeats && spot_.full_ranges &&
-                            !spot_.settings.rake.raked();
+    // The exact evaluator: push/fold (no flop root), 2-3 seats, full ranges, no rake; MC8: heads-up also with
+    // flop roots that are leaves (no blueprint postflop).
+    const bool exact_game = (!flop || (t.seats() == 2 && !bp_)) && t.seats() <= pushfold::kMaxExactSeats &&
+                            spot_.full_ranges && !spot_.settings.rake.raked();
     if (t.seats() == 2 && opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
       hu_combo_ = load_hu_combo(opts_.tables_dir, true, log);
     if (kind_ == Kind::kPushfold) {
       if (!exact_game)
         throw std::invalid_argument(
-            "pushfold_exact solves 2-3 seat trees without flop roots, full ranges and no rake exactly");
+            "pushfold_exact solves 2-3 seat trees without flop roots (heads-up: flop roots as leaves), full ranges "
+            "and no rake exactly");
       try {
         tables_ = load_tables(t.seats(), opts_.model, opts_.tables_dir, log);
       } catch (const std::exception& e) {
@@ -979,6 +1014,9 @@ class PreflopBackend final : public session::SolveBackend {
     if (spot_.tree->seats() == 2 && opts_.model == TerminalModel::kTrueGame && prov.is_object() &&
         prov.value("showdown", "dealt") == "expected")
       hu_combo_ = load_hu_combo("", false, {});
+    // MC8: EQR leaves value with their equities (a missing three-way table: the file does not open, naming the
+    // command that generates it).
+    leaf_ = load_leaf_equity(*spot_.tree, f.blueprint && bk_ ? bp_.get() : nullptr, "", {});
     pool_ = std::make_unique<ThreadPool>(ThreadPoolOptions{0, 0, ThreadQos::kUserInitiated});
     value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
     memory_ = uint64_t(loaded_profile_.size()) * 8;
@@ -1040,6 +1078,7 @@ class PreflopBackend final : public session::SolveBackend {
     g.model = opts_.model;
     g.tables = tables_.get();
     g.hu_combo = hu_combo_.get();
+    g.leaf = leaf_;
     if (bp_ && bk_) {
       g.blueprint = bp_;
       g.buckets = bk_;
@@ -1113,7 +1152,7 @@ class PreflopBackend final : public session::SolveBackend {
     json p = json::object();
     p["engine"] = engine_id();
     p["engine_version"] = "0.6.0";
-    p["leaf_model"] = "equity";
+    p["leaf_model"] = spot_.tree ? rules::leaf_kind_name(spot_.tree->spot().leaf.kind) : "equity";
     p["terminal_model"] = pushfold::terminal_model_name(opts_.model);
     p["showdown"] = hu_combo_ ? "expected" : "dealt";
     p["threads"] = threads();
@@ -1694,6 +1733,7 @@ class PreflopBackend final : public session::SolveBackend {
   uint64_t memory_ = 0;
   std::shared_ptr<const pushfold::ClassTables> tables_;
   std::shared_ptr<const equity::HuComboTable> hu_combo_;
+  std::shared_ptr<const nlhe::LeafEquity> leaf_;  // MC8: EQR leaves
   std::unique_ptr<nlhe::Engine> engine_;
   std::unique_ptr<ThreadPool> pool_;  // pushfold_exact and loaded solutions
   std::unique_ptr<pushfold::ClassGame> cg_;
@@ -1881,8 +1921,8 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   json post = nullptr;
   if (o.engine_id == kPushfoldExactId) {
     est.bytes = uint64_t(K) * uint64_t(c.actions) * 8 * 3;
-    if (c.flop_roots > 0 || cr.tree.seats() > pushfold::kMaxExactSeats)
-      est.warnings.push_back("pushfold_exact solves 2-3 seat trees without flop roots only");
+    if ((c.flop_roots > 0 && cr.tree.seats() > 2) || cr.tree.seats() > pushfold::kMaxExactSeats)
+      est.warnings.push_back("pushfold_exact solves 2-3 seat trees without flop roots (heads-up: flop roots as leaves) only");
     if (cr.tree.seats() == 3) est.bytes += uint64_t(3) * 169 * 169 * 169 * 8;  // the three-way tensors
   } else {
     uint64_t bytes = 0;
@@ -1925,9 +1965,11 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
       }
     }
     est.bytes = bytes;
+    const bool eqr = cr.tree.spot().leaf.kind == rules::LeafKind::kEqr;
     if (c.flop_roots > post_roots || (post_roots > 0 && !abstraction_chosen(opts)))
       est.warnings.push_back(std::to_string(abstraction_chosen(opts) ? c.flop_roots - post_roots : c.flop_roots) +
-                             " flop roots are equity leaves (the pot is shown down on the dealt board)" +
+                             (eqr ? " flop roots are EQR leaves (each pot split by realization factor x class equity)"
+                                  : " flop roots are equity leaves (the pot is shown down on the dealt board)") +
                              (post_roots > 0 && !abstraction_chosen(opts)
                                   ? std::string(": no card abstraction chosen (engine option abstraction.fingerprint)")
                                   : std::string(": no tree.postflop entry matches them")));

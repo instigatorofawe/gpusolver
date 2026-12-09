@@ -52,6 +52,28 @@ void build_alias(const std::array<float, kNumCombos>& w, std::vector<uint16_t>& 
 
 }  // namespace
 
+std::shared_ptr<const LeafEquity> make_leaf_equity(const equity::HuClassTable& hu,
+                                                   std::shared_ptr<const equity::ThreewayTable> three) {
+  auto le = std::make_shared<LeafEquity>();
+  le->eq2.resize(size_t(K) * K);
+  for (int i = 0; i < K; ++i)
+    for (int j = 0; j < K; ++j) le->eq2[size_t(i) * K + size_t(j)] = hu.equity(i, j);
+  le->three = std::move(three);
+  return le;
+}
+
+EqrNeeds eqr_needs(const rules::PreflopTree& tree, const Blueprint* bp) {
+  EqrNeeds n;
+  if (tree.spot().leaf.kind != rules::LeafKind::kEqr) return n;
+  for (int32_t id = 0; id < int32_t(tree.size()); ++id) {
+    const rules::Node& nd = tree.node(id);
+    if (nd.kind != rules::NodeKind::kFlopRoot || (bp && bp->root_of_pre(id) >= 0)) continue;
+    n.leaves = true;
+    n.three_way = n.three_way || nd.live >= 3;  // the main pot of a three-way root has all three eligible
+  }
+  return n;
+}
+
 PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
     : tree_(&tree), settings_(std::move(settings)), n_(tree.seats()) {
   const int n = n_;
@@ -93,6 +115,15 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       throw std::invalid_argument("terminal_model independent_classes needs the heads-up class tables");
     if (n == 3 && !t->has_threeway())
       throw std::invalid_argument("terminal_model independent_classes with 3 seats needs the three-way tables");
+  }
+
+  // MC8: EQR leaves need their equities (the backend loads them; eqr_needs says which).
+  const EqrNeeds eqr = eqr_needs(tree, bp_);
+  if (eqr.leaves) {
+    if (!settings_.leaf || settings_.leaf->eq2.size() != size_t(K) * K)
+      throw std::invalid_argument("leaf_model eqr needs the heads-up class equity table");
+    if (eqr.three_way && !settings_.leaf->three)
+      throw std::invalid_argument("leaf_model eqr with three-way flops needs the three-way equity table");
   }
 
   // Public tree: node ids equal the rules tree's (store order = tree/v2 order).
@@ -138,7 +169,13 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       const RakeRule& r = settings_.rake;
       t.raked = r.raked() && (t.input.saw_flop || !r.no_flop_no_drop) && t.pots.total > 0;
       t.cap = r.cap_for(n, t.input.players_saw_flop);
-      if (settings_.hu_combo && n == 2 && settings_.model == TerminalModel::kTrueGame && t.input.saw_flop &&
+      if (eqr.leaves && nd.kind == rules::NodeKind::kFlopRoot) {
+        if (std::popcount(uint32_t(nd.live_mask)) > rules::kEqrMaxPlayers)
+          throw std::invalid_argument("EQR leaves need at most 3 live seats at a flop root (" + tree.path(id) + ")");
+        t.eqr = true;
+        t.factor = rules::eqr_factors_at(tree, id);
+      }
+      if (!t.eqr && settings_.hu_combo && n == 2 && settings_.model == TerminalModel::kTrueGame && t.input.saw_flop &&
           std::popcount(uint32_t(nd.live_mask)) == 2) {
         // Seat 0 wins / seat 1 wins / a split, from forced ranks on a throwaway deal.
         std::array<std::array<double, 2>, 3> u{};
@@ -450,6 +487,46 @@ double PreflopGame::seat_net_classes(const Terminal& t, int p, const Deal& d) co
   return won - t.paid[size_t(p)];
 }
 
+// MC8: an EQR leaf (nlhe_game.hpp). Each contested pot is split by rules::eqr_split over its eligible seats in seat
+// order (the same order for every seat, so the shares of a pot sum to 1); rake in proportion to the pot chips won.
+double PreflopGame::seat_net_eqr(const Terminal& t, int p, const Deal& d) const {
+  const LeafEquity& le = *settings_.leaf;
+  const Pots& pots = t.pots;
+  double from_pots = 0;
+  for (int i = 0; i < pots.count; ++i) {
+    const Pot& pot = pots.pots[size_t(i)];
+    if (!((pot.eligible >> p) & 1) || pot.amount == 0) continue;
+    int seat[rules::kEqrMaxPlayers], k = 0;
+    for (SeatMask m = pot.eligible; m && k < rules::kEqrMaxPlayers; m &= m - 1) seat[k++] = std::countr_zero(m);
+    double share = 1;
+    if (k >= 2) {
+      double f[rules::kEqrMaxPlayers], e[rules::kEqrMaxPlayers], sh[rules::kEqrMaxPlayers];
+      int me = 0;
+      for (int j = 0; j < k; ++j) {
+        f[j] = t.factor[size_t(seat[j])];
+        if (seat[j] == p) me = j;
+      }
+      const int c0 = d.cls[size_t(seat[0])], c1 = d.cls[size_t(seat[1])];
+      if (k == 2) {
+        e[0] = le.eq2[size_t(c0) * K + size_t(c1)];
+        e[1] = 1.0 - e[0];
+      } else {
+        const int c2 = d.cls[size_t(seat[2])];
+        e[0] = le.three->share(c0, c1, c2);
+        e[1] = le.three->share(c1, c0, c2);
+        e[2] = le.three->share(c2, c0, c1);
+      }
+      rules::eqr_split(k, f, e, sh);
+      share = sh[me];
+    }
+    from_pots += share * double(pot.amount);
+  }
+  double rake = 0;
+  if (t.raked && pots.total > 0)
+    rake = std::min(settings_.rake.rate * double(pots.total), t.cap) * from_pots / double(pots.total);
+  return double(pots.returned[size_t(p)]) + from_pots - t.paid[size_t(p)] - rake;
+}
+
 // A heads-up postflop terminal, settled as gs::settle_pots settles it (tests check equality): one pot of the
 // preflop dead money (antes, folded seats' chips) plus the matched chips of the two live seats, uncalled chips
 // returned, the winner (or both, split, odd units to the first seat in seat order) pays the rake.
@@ -502,6 +579,7 @@ double PreflopGame::utility(uint32_t node, int p, Deal& d) const {
   if (ti < 0) return -paid_[node][size_t(p)];  // folded at a decision node: what it put in is lost
   const Terminal& t = terminals_[size_t(ti)];
   if (!((uint32_t(t.live) >> p) & 1)) return -t.paid[size_t(p)];  // folded: never eligible, pays no rake
+  if (t.eqr) return seat_net_eqr(t, p, d);
   if (settings_.model == TerminalModel::kIndependentClasses && t.kind != rules::NodeKind::kFold)
     return seat_net_classes(t, p, d);
   if (t.expect) {
