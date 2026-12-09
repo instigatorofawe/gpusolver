@@ -441,3 +441,51 @@ TEST(mc6_undealable_ranges_refused) {
   s["seats"][2]["range"] = "KK";
   CHECK(check_spot(s.dump()).status.ok());
 }
+
+// UA1 (gui_contracts.md §4.15): a three-way flop root of a preflop-only solution says "multiway: ends at equity"
+// and offers no flop; a heads-up one says the solution has no postflop; pushfold_exact nodes carry no flags.
+TEST(ua1_preflop_flop_roots_and_pushfold_flags) {
+  json doc = json::parse(slurp(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas/examples/v2/6max_100bb.ispot"));
+  json spot = doc.contains("spot") ? doc["spot"] : doc;
+  spot["tree"]["max_postflop_players"] = 3;
+  Status st;
+  JobRef j(job_create("nlhe_mccfr", st));
+  const Progress p = run(*j.p, spot.dump(), "nlhe_mccfr",
+                         R"({"traversals_per_iteration":512,"batch":256,"value_deals":256,"metric_deals":256})", 1);
+  CHECK(p.state == JobState::kFinished);
+  if (p.state != JobState::kFinished) std::printf("  run: %s\n", p.error.message.c_str());
+  SolRef s(j->solution());
+  if (!s) return;
+  CHECK(!s->capabilities().runouts);
+  NodeQuery q;
+  q.fields = kStrategy | kReach | kCategories | kMatchups | kEquity;
+  q.path = "F/F/F/R250/C/C";  // BTN opens, SB and BB call
+  const NavResult m = s->navigate(q);
+  CHECK(m.status.ok() && m.node.header.kind == NodeKind::kChance);
+  CHECK(m.node.live_seats == (I32Vec{0, 1, 5}));
+  CHECK(m.node.flags.postflop == PostflopState::kMultiway && !m.node.flags.postflop_available);
+  CHECK(m.node.flags.postflop_reason == "multiway: ends at equity");
+  CHECK(live_seat_view(m.node).seats.size() == 6);  // three live seats: unchanged
+  CHECK(m.node.matchups.empty() && m.node.equity.empty() && m.node.made_category.empty());
+  const ChanceView mc = s->chance(q.path);
+  CHECK(mc.status.code == Code::kNotFound && mc.postflop == PostflopState::kMultiway && mc.cards_per_deal == 3);
+  q.path = "F/F/F/R250/F/C";  // BTN opens, BB calls
+  const NavResult h = s->navigate(q);
+  CHECK(h.status.ok() && h.node.live_seats == (I32Vec{1, 5}));
+  CHECK(h.node.flags.postflop == PostflopState::kNoPostflop);
+  CHECK(s->chance(q.path).status.message == "this solution has no postflop");
+  q.path = "-";
+  const NavResult r = s->navigate(q);
+  CHECK(r.status.ok() && r.node.live_seats.empty() && r.node.flags.postflop == PostflopState::kNone);
+  CHECK(!r.node.flags.abstracted && !r.node.flags.runouts && !r.node.flags.locks && !r.node.flags.tree_edit);
+
+  JobRef pf(job_create("pushfold_exact", st));
+  CHECK(run(*pf.p, hu_pushfold(10), "pushfold_exact", R"({"tables_dir":")" + kTables.string() + "\"}", 20).state ==
+        JobState::kFinished);
+  SolRef ps(pf->solution());
+  if (!ps) return;
+  const NavResult pr = ps->navigate(q);
+  CHECK(pr.status.ok() && pr.node.live_seats.empty());
+  const NodeFlags& f = pr.node.flags;
+  CHECK(!f.abstracted && !f.runouts && !f.locks && !f.tree_edit && f.postflop == PostflopState::kNone);
+}
