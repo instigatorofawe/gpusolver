@@ -8,7 +8,10 @@
 #include <bit>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
@@ -309,5 +312,260 @@ TEST(nlhe_game_hu_expected_showdown) {
     if (odd == 0) CHECK(expected > 0);
     if (odd == 1) CHECK_EQ(expected, 0);
     std::printf("  %s: %d showdowns in expectation\n", odd ? "bb ante 25" : "no ante", expected);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// MC8: EQR leaves (docs/design/mc8.md)
+
+namespace {
+
+// The 6-max example's rules (schemas/examples/v2/6max_100bb.ispot) on `seats` seats of 100bb (HU: BB, SB), with
+// the given cap, leaf model and rake.
+std::string v1_spot(int seats, int cap, const nlohmann::json& leaf, double rake_pct = 0, int rake_cap = 0) {
+  std::ifstream f(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2" / "6max_100bb.ispot");
+  nlohmann::json doc = nlohmann::json::parse(f);
+  nlohmann::json s = doc["spot"];
+  const auto names = rules::position_names(seats);
+  s["seats"] = nlohmann::json::array();
+  for (const std::string& n : names) s["seats"].push_back({{"id", n}, {"stack", 10000}});
+  s["tree"]["max_postflop_players"] = cap;
+  s["tree"]["leaf_model"] = leaf;
+  if (rake_pct > 0) s["game"]["rake"] = {{"pct", rake_pct}, {"cap", rake_cap}, {"no_flop_no_drop", true}};
+  return s.dump();
+}
+
+std::shared_ptr<const LeafEquity> test_leaf_equity(std::shared_ptr<const gs::equity::ThreewayTable> three = nullptr) {
+  return make_leaf_equity(gs::equity::read_hu_class(kTables / "hu_class.gseq"), std::move(three));
+}
+
+// A synthetic three-way table: class c has strength w(c) = 170 - c, its share against b and d is
+// w(c) / (w(b) + w(c) + w(d)). Not poker, but every slot distinct and the shares of a slot sum to 1.
+double synth_w(int c) { return 170.0 - c; }
+std::shared_ptr<const gs::equity::ThreewayTable> synthetic_threeway() {
+  auto t = std::make_shared<gs::equity::ThreewayTable>();
+  t->shares.resize(gs::equity::kClassTriples);
+  t->deals.assign(gs::equity::kClassTriples, 1);
+  for (uint32_t i = 0; i < gs::equity::kClassTriples; ++i) {
+    const std::array<int, 3> c = gs::equity::colex_triple(i);
+    const double sum = synth_w(c[0]) + synth_w(c[1]) + synth_w(c[2]);
+    for (int j = 0; j < 3; ++j) t->shares[i][size_t(j)] = synth_w(c[size_t(j)]) / sum;
+  }
+  return t;
+}
+
+// The EQR leaf by hand: every contested pot split by factor x equity of its eligible seats (equity: the
+// heads-up class table for two, `e3` for three), rake in proportion to the pot chips won.
+std::vector<double> eqr_by_hand(const PreflopGame& g, const Terminal& t, const Deal& d, const LeafEquity& le,
+                                double (*e3)(int, int, int)) {
+  const int n = g.num_players();
+  std::vector<double> won(size_t(n), 0.0);
+  for (int i = 0; i < t.pots.count; ++i) {
+    const gs::Pot& pot = t.pots.pots[size_t(i)];
+    std::vector<int> el;
+    for (int s = 0; s < n; ++s)
+      if ((pot.eligible >> s) & 1) el.push_back(s);
+    std::vector<double> x(el.size());
+    for (size_t j = 0; j < el.size(); ++j) {
+      const int c = d.cls[size_t(el[j])];
+      double e = 1;
+      if (el.size() == 2) e = le.eq2[size_t(c) * 169 + d.cls[size_t(el[1 - j])]];
+      if (el.size() == 3) e = e3(c, d.cls[size_t(el[(j + 1) % 3])], d.cls[size_t(el[(j + 2) % 3])]);
+      x[j] = t.factor[size_t(el[j])] * e;
+    }
+    double sum = 0;
+    for (double v : x) sum += v;
+    for (size_t j = 0; j < el.size(); ++j) won[size_t(el[j])] += double(pot.amount) * (el.size() == 1 ? 1.0 : x[j] / sum);
+  }
+  const auto& r = g.settings().rake;
+  const double rake = t.raked ? std::min(r.rate * double(t.pots.total), t.cap) : 0.0;
+  std::vector<double> u(size_t(n));
+  for (int s = 0; s < n; ++s)
+    u[size_t(s)] = double(t.pots.returned[size_t(s)]) + won[size_t(s)] * (1 - rake / double(t.pots.total)) -
+                   t.paid[size_t(s)];
+  return u;
+}
+
+double e3_synth(int a, int b, int c) { return synth_w(a) / (synth_w(a) + synth_w(b) + synth_w(c)); }
+
+}  // namespace
+
+// Heads-up EQR leaves: each flop root pays pot x f_s e_s / sum f e (class equity, the root's factors: BB out of
+// position, SB in position), with rake in proportion; payoffs sum to minus the rake. All-in terminals stay
+// dealt-board showdowns. With every factor 1 the leaf is the class equity.
+TEST(mc8_eqr_leaf_heads_up) {
+  const rules::PreflopTree tree = compile_json(v1_spot(2, 2, {{"kind", "eqr"}}, 5, 300));
+  GameSettings gs;
+  gs.rake.rate = 0.05;
+  gs.rake.cap = 300;
+  gs.rake.no_flop_no_drop = true;
+  bool threw = false;
+  try {
+    PreflopGame no_tables(tree, gs);  // EQR leaves need their equities
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  gs.leaf = test_leaf_equity();
+  const PreflopGame g(tree, gs);
+  const rules::EqrFactors d0 = rules::default_eqr_factors();
+  int leaves = 0, checked = 0;
+  for (const Terminal& t : g.terminals()) {
+    if (t.kind != rules::NodeKind::kFlopRoot) {
+      CHECK(!t.eqr);
+      continue;
+    }
+    CHECK(t.eqr);
+    ++leaves;
+    const rules::PotType pt = tree.node(t.node).pot_type;
+    CHECK_EQ(t.factor[0], d0.heads_up[size_t(pt)][0]);  // BB: out of position postflop
+    CHECK_EQ(t.factor[1], d0.heads_up[size_t(pt)][1]);
+    for (uint64_t i = 0; i < 32; ++i) {
+      RngStream rng(11, i, 0, RngPurpose::kValuePass);
+      Deal d{};
+      g.deal(rng, d);
+      const auto want = eqr_by_hand(g, t, d, *gs.leaf, e3_synth);
+      double sum = 0;
+      for (int p = 0; p < 2; ++p) {
+        const double u = g.utility(uint32_t(t.node), p, d);
+        CHECK_NEAR(u, want[size_t(p)], 1e-9);
+        sum += u;
+      }
+      const double rake = std::min(0.05 * double(t.pots.total), 300.0);
+      CHECK_NEAR(sum, -rake, 1e-9);
+      ++checked;
+    }
+  }
+  CHECK_EQ(leaves, 7);
+  CHECK(checked > 0);
+  // Factors of 1: the class equity split.
+  nlohmann::json ones = {{"kind", "eqr"}, {"params", {{"heads_up", nlohmann::json::object()}}}};
+  for (const char* pt : {"limped", "srp", "3bp", "4bp", "5bp+"}) ones["params"]["heads_up"][pt] = {1, 1};
+  const rules::PreflopTree t1 = compile_json(v1_spot(2, 2, ones));
+  GameSettings g1;
+  g1.leaf = gs.leaf;
+  const PreflopGame game1(t1, g1);
+  for (const Terminal& t : game1.terminals()) {
+    if (!t.eqr) continue;
+    RngStream rng(3, 0, 0, RngPurpose::kValuePass);
+    Deal d{};
+    game1.deal(rng, d);
+    const double e = g1.leaf->eq2[size_t(d.cls[0]) * 169 + d.cls[1]];
+    CHECK_NEAR(game1.utility(uint32_t(t.node), 0, d), e * double(t.pots.total) - t.paid[0], 1e-9);
+  }
+}
+
+// Three-way EQR leaves (max_postflop_players 3): the pot of three is split by factor x three-way share (a synthetic
+// table here), the factors in postflop order; a live seat all-in at the root has factor 1 and the two with chips
+// behind take the heads-up factors. Zero-sum minus rake throughout; a missing three-way table is refused.
+TEST(mc8_eqr_leaf_three_way) {
+  const auto three = synthetic_threeway();
+  CHECK_NEAR(three->share(5, 5, 9), synth_w(5) / (2 * synth_w(5) + synth_w(9)), 1e-15);
+  const rules::PreflopTree tree = compile_json(v1_spot(6, 3, {{"kind", "eqr"}}, 5, 300));
+  GameSettings gs;
+  gs.rake.rate = 0.05;
+  gs.rake.cap = 300;
+  gs.rake.no_flop_no_drop = true;
+  gs.leaf = test_leaf_equity();
+  bool threw = false;
+  try {
+    PreflopGame no_three(tree, gs);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  gs.leaf = test_leaf_equity(three);
+  const PreflopGame g(tree, gs);
+  int roots2 = 0, roots3 = 0;
+  for (const Terminal& t : g.terminals()) {
+    if (!t.eqr) continue;
+    const int live = std::popcount(uint32_t(t.live));
+    (live == 3 ? roots3 : roots2) += 1;
+    for (uint64_t i = 0; i < 8; ++i) {
+      RngStream rng(17, i, uint64_t(t.node), RngPurpose::kValuePass);
+      Deal d{};
+      g.deal(rng, d);
+      const auto want = eqr_by_hand(g, t, d, *gs.leaf, e3_synth);
+      double sum = 0;
+      for (int p = 0; p < 6; ++p) {
+        const double u = g.utility(uint32_t(t.node), p, d);
+        CHECK_NEAR(u, want[size_t(p)], 1e-9);
+        sum += u;
+      }
+      CHECK_NEAR(sum, -std::min(0.05 * double(t.pots.total), 300.0), 1e-9);
+    }
+  }
+  CHECK(roots2 > 0 && roots3 > 0);
+  std::printf("  6-max cap 3: %d heads-up and %d three-way EQR leaves\n", roots2, roots3);
+
+  // A short all-in that two deep stacks call (3-handed, cap 3): the root has three live seats, one all-in.
+  const std::string s3 =
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","chip_unit":1,"bb":100,"sb":50},"start":{"street":"preflop"},)"
+      R"("seats":[{"id":"SB","stack":10000},{"id":"BB","stack":10000},{"id":"BTN","stack":300}],)"
+      R"("tree":{"kind":"rules","max_postflop_players":3,"leaf_model":{"kind":"eqr"},"preflop":[)"
+      R"({"when":{"facing":"unopened"},"allow":["fold","allin"]},{"allow":["fold","call"]}]}})";
+  const rules::PreflopTree t3 = compile_json(s3);
+  const rules::PathWalk w = t3.walk("A300/C/C");
+  CHECK(w.error == rules::PathWalk::kOk);
+  const int32_t root = w.line.back();
+  CHECK(t3.node(root).kind == rules::NodeKind::kFlopRoot);
+  const auto f = rules::eqr_factors_at(t3, root);
+  const rules::EqrFactors d0 = rules::default_eqr_factors();
+  CHECK_EQ(f[0], d0.heads_up[1][0]);  // SB and BB play the flop heads-up: SB out of position
+  CHECK_EQ(f[1], d0.heads_up[1][1]);
+  CHECK_EQ(f[2], 1.0);  // the all-in BTN
+  GameSettings g3;
+  g3.leaf = gs.leaf;
+  const PreflopGame game3(t3, g3);
+  const Terminal& term = game3.terminals()[size_t(game3.terminal_of(uint32_t(root)))];
+  CHECK(term.eqr);
+  for (uint64_t i = 0; i < 16; ++i) {
+    RngStream rng(23, i, 0, RngPurpose::kValuePass);
+    Deal d{};
+    game3.deal(rng, d);
+    const auto want = eqr_by_hand(game3, term, d, *g3.leaf, e3_synth);
+    double sum = 0;
+    for (int p = 0; p < 3; ++p) {
+      const double u = game3.utility(uint32_t(root), p, d);
+      CHECK_NEAR(u, want[size_t(p)], 1e-9);
+      sum += u;
+    }
+    CHECK_NEAR(sum, 0.0, 1e-9);
+  }
+}
+
+// pushfold_exact's class game values heads-up flop-root leaves as nlhe_mccfr's game does: the exact value of a
+// fixed profile equals the sampled root values within their errors, for the EQR leaf and the equity leaf (whose
+// class value is the expectation of the dealt-board showdown).
+TEST(mc8_class_game_leaves_match_es_game) {
+  const gs::pushfold::ClassTables tables =
+      gs::pushfold::load_equity_tables_from_dir(2, gs::pushfold::TerminalModel::kTrueGame, kTables);
+  for (const char* kind : {"eqr", "equity"}) {
+    const rules::PreflopTree tree = compile_json(v1_spot(2, 2, {{"kind", kind}}));
+    const gs::pushfold::ClassGame cg(tree, tables, gs::pushfold::TerminalModel::kTrueGame);
+    // A profile that reaches every leaf: uniform, tilted by class so the classes matter.
+    std::vector<double> prof = gs::pushfold::uniform_profile(tree);
+    const auto& dec = tree.decision_nodes();
+    for (size_t di = 0; di < dec.size(); ++di) {
+      const size_t k = tree.node(dec[di]).num_edges;
+      double* row = prof.data() + size_t(tree.action_offset(int32_t(di))) * 169;
+      for (size_t c = 0; c < 169; ++c) {
+        double sum = 0;
+        for (size_t a = 0; a < k; ++a) sum += row[c * k + a] = 1.0 + double((c * 7 + a * 13 + di) % 5);
+        for (size_t a = 0; a < k; ++a) row[c * k + a] /= sum;
+      }
+    }
+    const auto ev = gs::pushfold::evaluate_exact(cg, prof);
+    GameSettings gs;
+    gs.leaf = test_leaf_equity();
+    const PreflopGame g(tree, gs);
+    const SampledValues sv = root_values(g, prof, 1 << 20, 41, nullptr);
+    for (int s = 0; s < 2; ++s) {
+      const double diff = std::fabs(sv.mean[size_t(s)] / 100.0 - ev.value_bb[size_t(s)]);
+      std::printf("  %s leaves, seat %d: exact %.5f bb, sampled %.5f +- %.5f bb\n", kind, s, ev.value_bb[size_t(s)],
+                  sv.mean[size_t(s)] / 100.0, sv.se[size_t(s)] / 100.0);
+      CHECK(diff < 5 * sv.se[size_t(s)] / 100.0 + 1e-9);
+    }
+    CHECK_NEAR(ev.value_bb[0] + ev.value_bb[1], 0.0, 1e-9);
   }
 }

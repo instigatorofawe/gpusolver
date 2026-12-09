@@ -457,7 +457,13 @@ std::shared_ptr<const nlhe::LeafEquity> load_leaf_equity(const rules::PreflopTre
   if (!need.leaves) return nullptr;
   namespace fs = std::filesystem;
   auto path = [&](equity::TableKind k) {
-    if (!dir.empty()) return fs::path(dir) / equity::table_file_name(k);
+    if (!dir.empty()) {
+      const fs::path p = fs::path(dir) / equity::table_file_name(k);
+      std::error_code ec;
+      if (k == equity::TableKind::kThreeway && !fs::exists(p, ec))
+        throw std::runtime_error(equity::threeway_missing_message(p));
+      return p;
+    }
     equity::EnsureOptions eo;
     eo.generate = true;  // heads-up tables only: generate_threeway stays false
     eo.log = [&](const std::string& m) {

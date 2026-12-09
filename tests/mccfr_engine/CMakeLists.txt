@@ -64,3 +64,19 @@ foreach(_n 6 10)
   add_test(NAME gpusolver_mccfr_v6_invariants_${_n}
     COMMAND mc6_validate invariants --seats ${_n} --stacks 10 --rounds 8)
 endforeach()
+
+# MC8 (docs/design/mc8.md): M2's heads-up gate, "HU leaf preflop within 0.5 mbb of full width": the 6-max example's
+# rules on two seats at 100bb with EQR leaves; pushfold_exact's class game solved to NashConv 1e-5 bb, then ES
+# (deterministic, 1.28e8 iterations, about 40 s on 4 threads) evaluated exactly: |v_ES - v*| <= 0.5 mbb, and
+# NashConv <= 4 mbb as a regression bound (measured 0.06 and 2.5 mbb, mc8.md §4). Only the committed heads-up
+# class table is needed.
+add_test(NAME gpusolver_mccfr_mc8_hu_eqr_gate
+  COMMAND mc8_eqr hu --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot
+          --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --report 1.28e8 --fw-target 1e-5
+          --max-value-mbb 0.5 --max-nashconv-mbb 4 --threads 4)
+# The 2-vs-3 cap ablation tool on a tiny budget (it runs end to end and writes its report); needs the three-way
+# table in the gs_equity cache (GPUSOLVER_EQUITY_DIR), else skipped (77).
+add_test(NAME gpusolver_mccfr_mc8_ablation_smoke
+  COMMAND mc8_eqr ablation --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot --iterations 1.5e5
+          --seeds 2 --T 16384 --threads 4 --skip-missing --json ${CMAKE_CURRENT_BINARY_DIR}/mc8_ablation_smoke.json)
+set_tests_properties(gpusolver_mccfr_mc8_ablation_smoke PROPERTIES SKIP_RETURN_CODE 77)

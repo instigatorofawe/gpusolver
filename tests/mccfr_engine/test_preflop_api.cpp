@@ -441,3 +441,152 @@ TEST(mc6_undealable_ranges_refused) {
   s["seats"][2]["range"] = "KK";
   CHECK(check_spot(s.dump()).status.ok());
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// MC8 (docs/design/mc8.md): EQR leaves and the relaxed cap through gs::api.
+
+namespace {
+
+json example_spot(const char* name) {
+  return json::parse(slurp(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas/examples/v2" / name))["spot"];
+}
+
+// The 6-max example's rules on two seats (BB, SB; 100bb), with a leaf model.
+std::string hu_v1(const json& leaf) {
+  json s = example_spot("6max_100bb.ispot");
+  s["seats"] = json::array({{{"id", "BB"}, {"stack", 10000}}, {{"id", "SB"}, {"stack", 10000}}});
+  s["tree"]["leaf_model"] = leaf;
+  return s.dump();
+}
+
+}  // namespace
+
+// check_spot: leaf_model eqr is accepted and normalized with its whole factor table (so writing the defaults out
+// keys alike), a malformed table is refused at its pointer, the cap may be 3, and a tree.postflop entry that
+// matches a three-way flop root is refused (the postflop engine is heads-up). estimate() names EQR leaves.
+TEST(mc8_check_spot_leaf_model) {
+  json six = example_spot("6max_100bb.ispot");
+  const SpotCheck eq = check_spot(six.dump());
+  six["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  const SpotCheck c = check_spot(six.dump());
+  CHECK(c.status.ok());
+  CHECK(c.spot_key != eq.spot_key);
+  const json n = json::parse(c.normalized_json);
+  const json& lm = n["tree"]["leaf_model"];
+  CHECK(lm["kind"] == "eqr");
+  CHECK(lm["params"]["heads_up"]["srp"] == json::array({0.88, 1.10}));
+  CHECK(lm["params"]["three_way"]["5bp+"] == json::array({1.0, 1.0, 1.0}));
+  CHECK(lm["params"]["heads_up"].size() == 5 && lm["params"]["three_way"].size() == 5);
+  json spelled = six;
+  spelled["tree"]["leaf_model"]["params"] = {{"heads_up", {{"srp", {0.88, 1.10}}}}};
+  CHECK(check_spot(spelled.dump()).spot_key == c.spot_key);
+  CHECK(check_spot(c.normalized_json).normalized_json == c.normalized_json);  // idempotent
+  json other = six;
+  other["tree"]["leaf_model"]["params"] = {{"heads_up", {{"srp", {0.9, 1.1}}}}};
+  CHECK(check_spot(other.dump()).spot_key != c.spot_key);
+  json bad = six;
+  bad["tree"]["leaf_model"]["params"] = {{"heads_up", {{"srp", {0.9, 1.1, 1.2}}}}};
+  const SpotCheck cb = check_spot(bad.dump());
+  CHECK(!cb.status.ok() && cb.status.location == "/tree/leaf_model/params/heads_up/srp");
+  // The relaxed cap.
+  json three = six;
+  three["tree"]["max_postflop_players"] = 3;
+  const SpotCheck c3 = check_spot(three.dump());
+  CHECK(c3.status.ok());
+  CHECK(json::parse(c3.normalized_json)["tree"]["max_postflop_players"] == 3);
+  // A postflop entry without `players` would match the three-way roots too.
+  json bp = example_spot("6max_100bb_blueprint.ispot");
+  bp["tree"]["max_postflop_players"] = 3;
+  CHECK(!check_spot(bp.dump()).status.ok() || bp["tree"]["postflop"][0]["when"].contains("players"));
+  bp["tree"]["postflop"][0]["when"].erase("players");
+  const SpotCheck cp = check_spot(bp.dump());
+  CHECK(!cp.status.ok() && cp.status.location == "/tree/postflop/0");
+  CHECK(cp.status.message.find("heads-up") != std::string::npos);
+  bp["tree"]["postflop"][0]["when"]["players"] = 2;
+  CHECK(check_spot(bp.dump()).status.ok());
+  const Estimate e = estimate(six.dump(), {"nlhe_mccfr", 0, Performance::kBalanced, ""});
+  CHECK(e.status.ok());
+  bool named = false;
+  for (const std::string& w : e.warnings) named = named || w.find("EQR leaves") != std::string::npos;
+  CHECK(named);
+  CHECK(estimate(hu_v1({{"kind", "eqr"}}), {"pushfold_exact", 0, Performance::kBalanced, ""}).warnings.empty());
+}
+
+// Heads-up preflop with EQR leaves (M2's gate game): pushfold_exact solves it exactly (equal to MC5's solve() on
+// the class game), nlhe_mccfr reports the exact nashconv_mbb on it, and its saves record the leaf model and open
+// again with values.
+TEST(mc8_hu_eqr_engines) {
+  const EquityDirScope equity_dir;  // the loaded file finds the heads-up class table in the source tree
+  const std::string spot = hu_v1({{"kind", "eqr"}});
+  const std::string dir = R"("tables_dir":")" + kTables.string() + "\"";
+  Status st;
+  JobRef pf(job_create("pushfold_exact", st));
+  const Progress pp = run(*pf.p, spot, "pushfold_exact", "{" + dir + "}", 200);
+  CHECK(pp.state == JobState::kFinished);
+  const Metric* nc = metric(pp.metrics, "nashconv_mbb");
+  CHECK(nc != nullptr);
+  {
+    gs::mccfr::rules::CompileResult cr = gs::mccfr::rules::compile_json(check_spot(spot).normalized_json);
+    CHECK(cr.ok);
+    const auto tables =
+        gs::pushfold::load_equity_tables_from_dir(2, gs::pushfold::TerminalModel::kTrueGame, kTables.string());
+    const gs::pushfold::ClassGame g(cr.tree, tables, gs::pushfold::TerminalModel::kTrueGame);
+    gs::pushfold::SolveOptions so;
+    so.max_iterations = 200;
+    const auto res = gs::pushfold::solve(g, so);
+    if (nc) CHECK_EQ(nc->value, res.eval.nash_conv_bb * 1000.0);
+    std::printf("  pushfold_exact HU 100bb EQR leaves, 200 DCFR iterations: NashConv %.4g mbb, SB %.4f bb\n",
+                nc ? nc->value : -1.0, res.eval.value_bb[1]);
+  }
+  JobRef es(job_create("nlhe_mccfr", st));
+  const Progress pe = run(*es.p, spot, "nlhe_mccfr", kDet + "," + dir + "}", 4);
+  CHECK(pe.state == JobState::kFinished);
+  const Metric* enc = metric(pe.metrics, "nashconv_mbb");
+  CHECK(enc != nullptr && enc->value > 0);
+  const fs::path f = scratch("hu_eqr.gsol");
+  CHECK(es->save(f.string(), SaveMode::kStandard).status.ok());
+  const json prov = json::parse(gs::mccfr_engine::read_preflop_header(f.string()).provenance_json);
+  CHECK(prov["leaf_model"] == "eqr");
+  SolRef o(solution_open(f.string(), kLoadDefault, st));
+  CHECK(o && st.ok());
+  if (o) {
+    NodeQuery q;
+    q.path = "-";
+    q.fields = kStrategy | kValues;
+    const NavResult r = o->navigate(q);
+    CHECK(r.status.ok());
+    CHECK_EQ(r.node.seats.size(), size_t(2));
+  }
+}
+
+// The relaxed cap in nlhe_mccfr: 6-max with max_postflop_players 3 trains with three-way flops (equity leaves:
+// dealt-board showdowns, no table), and a third player may call an open behind a cold caller; with EQR leaves the
+// three-way equity table is required, and a build without it fails naming the command that generates it.
+TEST(mc8_cap3_nlhe_mccfr) {
+  json six = example_spot("6max_100bb.ispot");
+  six["tree"]["max_postflop_players"] = 3;
+  Status st;
+  JobRef j(job_create("nlhe_mccfr", st));
+  const Progress p = run(*j.p, six.dump(), "nlhe_mccfr",
+                         R"({"traversals_per_iteration":2048,"batch":256,"value_deals":1024,"metric_deals":1024})", 2);
+  CHECK(p.state == JobState::kFinished);
+  SolRef s(j->solution());
+  CHECK(bool(s));
+  if (s) {
+    NodeQuery q;
+    q.path = "R250/C";
+    q.fields = kStrategy;
+    const NavResult r = s->navigate(q);
+    CHECK(r.status.ok());
+    bool call = false;
+    for (const Action& a : r.node.header.actions) call = call || a.token == "C";
+    CHECK(call);
+  }
+  six["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  JobRef k(job_create("nlhe_mccfr", st));
+  CHECK(k->build(six.dump(), {"nlhe_mccfr", 1, Performance::kBalanced, R"({"tables_dir":")" + kTables.string() + "\"}"})
+            .ok());
+  const Progress pk = wait_for(*k.p, JobState::kFailed);
+  CHECK(pk.state == JobState::kFailed && pk.error.code == Code::kUnsupported);
+  CHECK(pk.error.message.find("gs_equity_tables generate") != std::string::npos);
+}

@@ -511,10 +511,14 @@ double PreflopGame::seat_net_eqr(const Terminal& t, int p, const Deal& d) const 
         e[0] = le.eq2[size_t(c0) * K + size_t(c1)];
         e[1] = 1.0 - e[0];
       } else {
+        // ThreewayTable::share once for the three seats: one colex slot, each class's position in it (equal
+        // classes share a position and, by symmetry, a share).
         const int c2 = d.cls[size_t(seat[2])];
-        e[0] = le.three->share(c0, c1, c2);
-        e[1] = le.three->share(c1, c0, c2);
-        e[2] = le.three->share(c2, c0, c1);
+        const uint32_t idx = equity::colex_index(c0, c1, c2);
+        const std::array<int, 3> sorted = equity::colex_triple(idx);
+        const std::array<double, 3>& sh3 = le.three->shares[idx];
+        const int cs[3] = {c0, c1, c2};
+        for (int j = 0; j < 3; ++j) e[j] = sh3[size_t(sorted[0] == cs[j] ? 0 : sorted[1] == cs[j] ? 1 : 2)];
       }
       rules::eqr_split(k, f, e, sh);
       share = sh[me];
