@@ -82,8 +82,8 @@ class Engine {
   void set_locks(std::span<const InfosetLock> locks);
   uint64_t locked_infosets() const;
   bool locked(uint32_t node, uint32_t cls) const;
-  // E10b's "lock": false at a preflop infoset (gui_contracts.md §4.13): writes the normalized `strategy` (k entries)
-  // into its tables once, averages = strategy and regrets = reg_scale x strategy (reg_scale > 0), so the current
+  // E10b's "lock": false at a preflop infoset (gui_contracts.md §4.13): writes `strategy` (k entries, >= 0, normalized
+  // here) into its tables once, averages = strategy and regrets = reg_scale x strategy (reg_scale > 0), so the current
   // and the average strategy are that row at once and then evolve freely (with the inertia of about one visit).
   // Between rounds. Throws std::invalid_argument for a node or class out of range.
   void set_strategy(uint32_t node, uint32_t cls, std::span<const double> strategy, double reg_scale);

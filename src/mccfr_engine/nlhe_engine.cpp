@@ -206,12 +206,19 @@ void Engine::set_strategy(uint32_t node, uint32_t cls, std::span<const double> s
   const PublicNode& n = pt.nodes[node];
   if (cls >= n.num_classes || strategy.size() != n.num_children || !(reg_scale > 0))
     throw std::invalid_argument("mccfr: set_strategy: class, strategy size or scale out of range");
+  double sum = 0;
+  for (double x : strategy) {
+    if (!std::isfinite(x) || x < 0) throw std::invalid_argument("mccfr: set_strategy: entries must be finite and >= 0");
+    sum += x;
+  }
+  if (!(sum > 0)) throw std::invalid_argument("mccfr: set_strategy: the entries sum to 0");
   Store& st = impl_->trainer.store();
   float* r = st.regrets(node, cls);
   double* a = st.averages(node, cls);
   for (uint32_t i = 0; i < n.num_children; ++i) {
-    r[i] = float(reg_scale * strategy[i]);
-    a[i] = strategy[i];
+    const double v = strategy[i] / sum;  // normalized: the averages weigh one visit
+    r[i] = float(reg_scale * v);
+    a[i] = v;
   }
 }
 
