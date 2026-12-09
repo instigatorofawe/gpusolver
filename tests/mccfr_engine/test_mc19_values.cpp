@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -73,6 +74,12 @@ std::vector<std::vector<int32_t>> lines_of(const rules::PreflopTree& t) {
   return lines;
 }
 
+// The deals' seed (MC19_TEST_SEED overrides it, to rerun the comparisons on other deals).
+uint64_t seed_base() {
+  const char* e = std::getenv("MC19_TEST_SEED");
+  return e ? std::strtoull(e, nullptr, 10) : 17;
+}
+
 struct Compare {
   int cells = 0;
   double worst_z = 0, worst_bb = 0, worst_se_bb = 0;
@@ -106,7 +113,7 @@ Compare compare_exact(const rules::PreflopTree& tree, const pf::ClassGame& cg, c
       const double* base = prof.data() + size_t(K) * size_t(tree.action_offset(p.decision));
       for (int c = 0; c < K; ++c) reach[size_t(c)] *= base[size_t(c) * p.num_edges + a];
     }
-    const NodeValues nv = node_values(game, Policy{prof, nullptr}, line, {}, vo, 17 + uint64_t(d), pool);
+    const NodeValues nv = node_values(game, Policy{prof, nullptr}, line, {}, vo, seed_base() + uint64_t(d), pool);
     CHECK_EQ(nv.classes, K);
     const double paid = game.paid_at(uint32_t(id), actor) / bb;
     const double* row0 = prof.data() + size_t(K) * size_t(tree.action_offset(nd.decision));
