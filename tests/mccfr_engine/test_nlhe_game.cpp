@@ -17,6 +17,7 @@
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
+#include "gpusolver/pushfold/sampled.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
@@ -567,5 +568,28 @@ TEST(mc8_class_game_leaves_match_es_game) {
       CHECK(diff < 5 * sv.se[size_t(s)] / 100.0 + 1e-9);
     }
     CHECK_NEAR(ev.value_bb[0] + ev.value_bb[1], 0.0, 1e-9);
+    // The sampled N-seat evaluator (MC5) on the same leaves: values within their errors, and its phase-B gain (a
+    // lower estimate) under the exact gain.
+    gs::pushfold::SampledOptions so;
+    so.select_deals = so.evaluate_deals = 1 << 18;
+    so.leaf.eq2 = gs.leaf->eq2.data();
+    const gs::pushfold::SampledResult sr = gs::pushfold::evaluate_sampled(tree, prof, so);
+    for (int s = 0; s < 2; ++s) {
+      const auto& x = sr.seats[size_t(s)];
+      std::printf("  %s leaves, seat %d: sampled evaluator %.5f +- %.5f bb, gain %.4f +- %.4f (exact %.4f) bb
+", kind,
+                  s, x.value_bb, x.value_se_bb, x.gain_bb, x.gain_se_bb, ev.gain_bb[size_t(s)]);
+      CHECK(std::fabs(x.value_bb - ev.value_bb[size_t(s)]) < 5 * x.value_se_bb + 1e-9);
+      CHECK(x.gain_bb < ev.gain_bb[size_t(s)] + 5 * x.gain_se_bb + 1e-9);
+    }
   }
+  // EQR leaves without their equities are refused by the sampled evaluator.
+  const rules::PreflopTree eqr = compile_json(v1_spot(2, 2, {{"kind", "eqr"}}));
+  bool threw = false;
+  try {
+    (void)gs::pushfold::evaluate_sampled(eqr, gs::pushfold::uniform_profile(eqr), {});
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
 }

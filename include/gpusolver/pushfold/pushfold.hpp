@@ -119,6 +119,15 @@ std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree, bool fl
 // Utility of `seat` at a terminal for the given hand ranks (higher is better; read for eligible seats only):
 // each contested pot is split equally between its eligible seats of the highest rank.
 double terminal_utility(const TerminalInfo& t, int seat, std::span<const uint16_t> ranks);
+// MC8: class-level all-in equities for EQR leaves (rules::LeafModel): eq2[i * 169 + j] (heads-up, class i
+// against j) and the three-way pot share of class a against b and c (needed only for a pot of three).
+struct LeafEquities {
+  const double* eq2 = nullptr;
+  std::function<double(int a, int b, int c)> share3;
+};
+// Utility of `seat` at an EQR leaf (TerminalInfo::eqr) for the seats' hand classes: each contested pot split by
+// rules::eqr_split over its eligible seats in seat order (the split of nlhe_mccfr's game, nlhe_game.hpp; no rake).
+double leaf_utility(const TerminalInfo& t, int seat, std::span<const int> classes, const LeafEquities& le);
 
 // ---------------------------------------------------------------------------------------------------------
 // Game

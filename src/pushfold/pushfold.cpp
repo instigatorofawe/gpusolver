@@ -202,6 +202,33 @@ double terminal_utility(const TerminalInfo& t, int seat, std::span<const uint16_
   return u;
 }
 
+double leaf_utility(const TerminalInfo& t, int seat, std::span<const int> classes, const LeafEquities& le) {
+  double u = t.fixed[size_t(seat)];
+  for (const ContestedPot& p : t.contested) {
+    if (!((p.eligible >> seat) & 1)) continue;
+    int el[rules::kEqrMaxPlayers], k = 0, me = 0;
+    for (SeatMask m = p.eligible; m && k < rules::kEqrMaxPlayers; m &= m - 1) {
+      if (std::countr_zero(m) == seat) me = k;
+      el[k++] = std::countr_zero(m);
+    }
+    double f[rules::kEqrMaxPlayers], e[rules::kEqrMaxPlayers], sh[rules::kEqrMaxPlayers];
+    for (int j = 0; j < k; ++j) f[j] = t.factor[size_t(el[j])];
+    const int c0 = classes[size_t(el[0])], c1 = classes[size_t(el[1])];
+    if (k == 2) {
+      e[0] = le.eq2[size_t(c0) * kClasses + size_t(c1)];
+      e[1] = 1.0 - e[0];
+    } else {
+      const int c2 = classes[size_t(el[2])];
+      e[0] = le.share3(c0, c1, c2);
+      e[1] = le.share3(c1, c0, c2);
+      e[2] = le.share3(c2, c0, c1);
+    }
+    rules::eqr_split(k, f, e, sh);
+    u += p.amount * sh[me];
+  }
+  return u;
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Game
 

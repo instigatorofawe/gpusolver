@@ -11,14 +11,16 @@
 //       point meets them. The EQR leaf is a function of the hand classes, so the class game and the ES game are
 //       the same game (the equity leaf too, in expectation).
 //   mc8_eqr ablation --spot FILE [--iterations I] [--seeds K] [--threads t] [--T n] [--seed s] [--tables-dir D]
-//                    [--json OUT] [--top N] [--skip-missing]
+//                    [--json OUT] [--top N] [--gain-deals N] [--skip-missing]
 //       The 2-vs-3 cap ablation (preflop_scope.md §2.5): the spot with max_postflop_players 2 and 3, both with
 //       EQR leaves (the default table), K seeds each, I MCCFR iterations per run. Every decision on a line both
 //       trees have is compared: action frequencies over the actor's range (combos x own reach) and the share of
 //       that range whose action distribution changes (total variation, the cap-2 and cap-3 seed averages). With
 //       K >= 2 the same measure between two seeds of one cap is the noise floor. Summaries for opens, defences
 //       against a single open (fold / call / 3-bet), spots facing an open and a cold call (where the caps differ
-//       by rule) and 3-bet pots; --json writes every node.
+//       by rule) and 3-bet pots; --json writes every node. --gain-deals N: M2's "6-max gain_s <= 5 mbb", each
+//       seat's sampled best-response gain against the seed-averaged profile of each cap (pushfold::
+//       evaluate_sampled over N deals per phase; reported, not gated).
 //
 // Tables: --tables-dir (hu_class.gseq; the ablation also threeway.gseq), else the gs_equity cache. The three-way
 // table is never generated here (`gs_equity_tables generate --tables threeway`); --skip-missing exits 77 without
@@ -41,6 +43,7 @@
 #include "gpusolver/equity/tables.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
+#include "gpusolver/pushfold/sampled.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 
 namespace pf = gs::pushfold;
@@ -64,6 +67,7 @@ struct Args {
   double fw_target_bb = 1e-6;
   double max_value_mbb = 0, max_nashconv_mbb = 0;
   bool skip_missing = false;
+  int64_t gain_deals = 0;  // ablation: sampled gains (M2's 6-max gain_s) over this many deals per phase; 0 = none
 };
 
 struct SkipError : std::runtime_error {
@@ -110,6 +114,7 @@ Args parse(int argc, char** argv) {
     else if (k == "--max-value-mbb") a.max_value_mbb = std::stod(val());
     else if (k == "--max-nashconv-mbb") a.max_nashconv_mbb = std::stod(val());
     else if (k == "--skip-missing") a.skip_missing = true;
+    else if (k == "--gain-deals") a.gain_deals = int64_t(std::stod(val()));
     else throw std::invalid_argument("unknown option " + k);
   }
   if (a.spot.empty()) throw std::invalid_argument("--spot FILE is required");
@@ -431,6 +436,7 @@ struct Run {
   std::vector<double> mean;
   double seconds = 0;
   uint64_t iterations = 0;
+  json gains;  // --gain-deals: per seat
 };
 
 int cmd_ablation(const Args& a) {
@@ -486,6 +492,34 @@ int cmd_ablation(const Args& a) {
       std::fflush(stdout);
     }
     r.mean = mean_profile(r.profiles);
+    if (a.gain_deals > 0) {
+      // M2: "6-max gain_s <= 5 mbb", per seat, on the seed-averaged profile (pushfold::evaluate_sampled: the
+      // phase-B gain is a lower estimate, the plug-in gain an upward-biased one; the joint upper bound needs
+      // every seat to act at most once on a path, so it is NaN here).
+      gs::ThreadPool pool(gs::ThreadPoolOptions{a.threads, 0, gs::ThreadQos::kUserInitiated});
+      pf::SampledOptions so;
+      so.select_deals = so.evaluate_deals = a.gain_deals;
+      so.pool = &pool;
+      so.seed = 77;
+      so.leaf.eq2 = leaf[i]->eq2.data();
+      if (leaf[i]->three) {
+        const auto three = leaf[i]->three;
+        so.leaf.share3 = [three](int x, int y, int z) { return three->share(x, y, z); };
+      }
+      const pf::SampledResult sr = pf::evaluate_sampled(r.tree, r.mean, so);
+      std::printf("# gains cap %d (%lld deals, %.0f s): NashConv %.3g +- %.2g mbb (plug-in %.3g); per seat gain mbb",
+                  r.cap, (long long)a.gain_deals, sr.seconds, sr.nash_conv_bb * 1000, sr.nash_conv_se_bb * 1000,
+                  sr.nash_conv_plugin_bb * 1000);
+      json g = json::array();
+      for (const auto& x : sr.seats) {
+        std::printf(" %.3g+-%.2g (plug-in %.3g)", x.gain_bb * 1000, x.gain_se_bb * 1000, x.gain_plugin_bb * 1000);
+        g.push_back({{"gain_mbb", x.gain_bb * 1000}, {"gain_se_mbb", x.gain_se_bb * 1000},
+                     {"gain_plugin_mbb", x.gain_plugin_bb * 1000}, {"value_mbb", x.value_bb * 1000}});
+      }
+      std::printf("\n");
+      std::fflush(stdout);
+      r.gains = g;
+    }
   }
 
   // Compare every decision on a line both trees have.
@@ -635,6 +669,7 @@ int cmd_ablation(const Args& a) {
                 {"leaf_model", "eqr (default factors)"},
                 {"decisions", {runs[0].tree.counts().decisions, runs[1].tree.counts().decisions}},
                 {"only_cap3_decisions", only3},
+                {"gains", {runs[0].gains, runs[1].gains}},
                 {"summary", summary},
                 {"nodes", nodes}};
     std::ofstream f(a.json_out);
