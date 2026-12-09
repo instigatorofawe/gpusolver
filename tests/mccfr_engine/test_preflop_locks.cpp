@@ -587,7 +587,7 @@ TEST(mc18_lock_train_clear_converges_back) {
 }
 
 // Targets::target_seat on a preflop job: the locked solve stops on the chosen seat's lock-aware gain
-// (gain_pct_seat<s>), not on the primary metric (avg_pos_regret_mbb, mbb/hand, far above 0.3 here).
+// (gain_pct_seat<s>) once it is under the target.
 TEST(mc18_target_seat_stops_on_gain) {
   Status st;
   JobRef job(job_create("nlhe_mccfr", st));
@@ -610,5 +610,9 @@ TEST(mc18_target_seat_stops_on_gain) {
   CHECK(p.stop_reason == "accuracy reached");
   CHECK(p.iteration < 400u);
   CHECK(g && g->value <= 0.3);
-  CHECK(apr && apr->value > 0.3);  // the primary metric alone would not have stopped the run
+  // Not checked: that the primary metric was still above 0.3 at the stop. The gain is measured on a time cadence,
+  // so on a slow machine (2-core CI runners: stopped at 232 with avg_pos_regret 0.19) both can be below the target
+  // by the time the gain is read. Which metric JobCore stops on is covered exactly by
+  // api_job_core_target_seat_seeds_last_metric (tests/api/test_session.cpp).
+  CHECK(apr != nullptr);
 }
