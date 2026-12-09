@@ -14,6 +14,7 @@
 add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/blueprint.cpp
   src/mccfr_engine/buckets.cpp
+  src/mccfr_engine/flop_game.cpp
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
   src/mccfr_engine/node_equity.cpp

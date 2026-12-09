@@ -7,7 +7,8 @@ add_executable(gpusolver_mccfr_tests
   test_blueprint.cpp
   test_blueprint_api.cpp
   test_multiway_tree.cpp
-  test_mc14_blueprint.cpp)
+  test_mc14_blueprint.cpp
+  test_mc14_flop.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
