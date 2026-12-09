@@ -325,7 +325,10 @@ void add_ua2_steps(const GateHooks& hooks) {
     if (!u->alive(u->bp)) return true;
     if (!u->at(u->bp, iso) || u->h.waited() < 2) return false;
     const auto a = u->h.app->model().availability(*u->bp->workspace());
-    if ((!a || !a->hit || !u->bp->link_button_geometry("analysis.solve_exact")) && u->h.waited() < 200) {
+    // The bar is synced from the model once per tick, so it can lag the availability by a tick: wait for both.
+    const bool bar_has_hit = u->bp->link_bar().text.find("Exact solution available") != std::string::npos;
+    if ((!a || !a->hit || !bar_has_hit || !u->bp->link_button_geometry("analysis.solve_exact")) &&
+        u->h.waited() < 200) {
       u->h.grab(u->bp->window()->window(), 991);
       return false;
     }
