@@ -1191,8 +1191,9 @@ preflop and blueprint postflop nodes and `pushfold_exact` (whose node values are
 opened (mccfr.md §7, mc19.md §2). `hu_postflop`, hybrid and the stubs leave both empty, which means "exact or
 not measured", never "zero error". Entries are 0 where the combo is not `present` (and for a fold: its value is
 exactly 0), and +infinity
-where a present combo has no estimate (its class never reached the node in the deals: the value beside it is a
-placeholder 0). `live_seat_view()` (§4.15) moves `ev_se`'s rows with `ev`'s; `action_ev_se` is per actor and
+where a present combo has no usable error: its class never reached the node in the deals (the value beside it is
+a placeholder 0), or its value rests on fewer samples than the engine trusts an error from (`nlhe_mccfr`: fewer
+than max(32, 8); the value is a rough estimate, shown as uncertain with "±?"). `live_seat_view()` (§4.15) moves `ev_se`'s rows with `ev`'s; `action_ev_se` is per actor and
 stays. The range aggregates (`seat_ev`, `action_ev_avg`) get no error field; a UI that needs one may use the
 weighted mean of the combos' errors with the aggregate's own weights, an upper bound (the combos' errors are
 correlated).
