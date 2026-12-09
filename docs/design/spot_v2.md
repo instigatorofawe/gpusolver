@@ -242,8 +242,12 @@ effective all-in → dropped (the all-in, if allowed, covers it); equal amounts 
 `postflop: [{when: {pot_type: [...], players: 2}, tree: <sizes tree, seat entries by role>}]`, first match per
 flop root. The matched root is the HU postflop game with that tree, its pot and the stacks of the line
 (projected exactly by the HU engine, preflop_scope.md §5.6). A root without a match is a **leaf**, valued by
-`leaf_model` (reserved for MC8: `equity` = the pot shared by all-in equity, the default; `eqr` = equity
-realization). The bet abstraction (rules, sizes, leaf model) is part of the spot and its key; the card
+`leaf_model`: `{kind: equity}` (the default: the pot shared by all-in equity, a showdown on a dealt board) or
+`{kind: eqr, params: {heads_up: {<pot type>: [OOP, IP]}, three_way: {<pot type>: [OOP, MID, IP]}}}` (MC8,
+docs/design/mc8.md: each pot split by factor × class equity, normalized; pot types `limped`, `srp`, `3bp`, `4bp`,
+`5bp+`; factors in (0, 10]; omitted entries take the documented defaults and the normalized spot writes the
+whole table). With `eqr`, `max_postflop_players` may be at most 3 and a `postflop` entry must not match a
+three-way root (add `players: 2`). The bet abstraction (rules, sizes, leaf model) is part of the spot and its key; the card
 abstraction (buckets), sampling and solver parameters are engine options (mccfr.md §6).
 
 ### 5.7 Profiles in the goldens
@@ -345,7 +349,9 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree` | a multiway flop root under `max_postflop_players` (an internal error: §5.5 guarantees it cannot happen; reported as a diagnostic, never thrown) |
 | `/tree/preflop` | a decision with no legal action (the matching rule offers nothing legal there, e.g. only `check` facing a bet); the message names the path |
 | `/tree/preflop` | the preflop tree past the compiler's node budget (4M nodes), or a line past its depth budget (10,000 actions: a rule that re-raises by the minimum with neither fold nor call, as many actions as stack / min-raise) |
-| `/tree/leaf_model` | an unknown model for the engine |
+| `/tree/leaf_model` | an unknown model for the engine; `eqr` with `max_postflop_players` above 3 |
+| `/tree/leaf_model/params/...` | an unknown key, a pot type outside the five, a factor list of the wrong length or a factor outside (0, 10] (MC8) |
+| `/tree/postflop/<r>` | an entry that matches a flop root of three or more players (the postflop engine is heads-up; MC8) |
 | `/tree/preflop/<r>` | info: no decision of this spot uses the rule (MC3's compiler; the rules editor may grey it out) |
 
 ## 9. gs.spotdoc/2
