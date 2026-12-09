@@ -131,9 +131,13 @@ BuildConfig preset_config(const std::string& name) {
     k = 2000;
   else if (name == "b5000")
     k = 5000;
+  else if (name == "b10000")  // the ladder's top rungs (preflop_scope.md §5.2, added by MC11b)
+    k = 10000;
+  else if (name == "b20000")
+    k = 20000;
   else
     throw std::invalid_argument("unknown abstraction preset '" + name +
-                                "' (bringup, default, b500, b2000, b5000)");
+                                "' (bringup, default, b500, b2000, b5000, b10000, b20000)");
   c.buckets = {k, k, k};
   return c;
 }

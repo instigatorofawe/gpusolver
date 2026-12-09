@@ -41,7 +41,8 @@ struct BuildConfig {
 };
 
 // Named presets: "bringup" (200 per street, preflop_scope.md §5.2), "default" (1,000, the v1 default),
-// "b500" / "b2000" / "b5000" (the ladder). Throws std::invalid_argument for an unknown name.
+// "b500" / "b2000" / "b5000" / "b10000" / "b20000" (the ladder, preflop_scope.md §5.2; every preset uses the
+// same settings but k, so the Lloyd sample is 8,192 points per bucket from k = 512 on). Throws std::invalid_argument for an unknown name.
 BuildConfig preset_config(const std::string& name);
 
 struct BuildReport {
