@@ -129,10 +129,17 @@ struct Ctx {
   const std::vector<HuLeaf>& hu;  // per preflop terminal record
   const equity::HuComboTable* combo;
   bool enumerate_post;
+  double roulette;  // ValueOptions::roulette
 };
 
 // The policy's expected utilities below `node` on deal d (preflop enumerated; postflop enumerated or sampled).
-void eval(const Ctx& x, uint32_t node, Deal& d, RngStream& rng, double* u) {
+//
+// `reach` = the probability of this node's path below the query node (every seat's actions). A branch whose
+// path probability q falls under Ctx::roulette (tau) is played by Russian roulette: walked with probability
+// q / tau and then weighted tau / q, skipped otherwise (unbiased; the deep, rarely played subtrees of a
+// trained average strategy cost a walk only now and then, adding at most about tau x the payoff's square
+// to a deal's variance).
+void eval(const Ctx& x, uint32_t node, Deal& d, RngStream& rng, double* u, double reach) {
   const int n = x.g.num_players();
   for (;;) {
     const PublicNode& pn = x.pt.nodes[node];
@@ -180,8 +187,15 @@ void eval(const Ctx& x, uint32_t node, Deal& d, RngStream& rng, double* u) {
     double tmp[kMaxSeats];
     for (uint32_t a = 0; a < k; ++a) {
       if (!(row[a] > 0)) continue;
-      eval(x, x.pt.child(node, a), d, rng, tmp);
-      for (int s = 0; s < n; ++s) u[s] += row[a] * tmp[s];
+      const double q = reach * row[a];
+      double f = row[a], below = q;
+      if (q < x.roulette) {
+        if (!(rng.uniform() * x.roulette < q)) continue;
+        f = row[a] * x.roulette / q;
+        below = x.roulette;
+      }
+      eval(x, x.pt.child(node, a), d, rng, tmp, below);
+      for (int s = 0; s < n; ++s) u[s] += f * tmp[s];
     }
     return;
   }
@@ -363,7 +377,9 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       l.b = int8_t(b);
     }
   }
-  const Ctx ctx{g, pol, pt, hu, opt.combo, post};
+  double roulette = opt.roulette;
+  if (const char* e = std::getenv("GS_MC19_RR")) roulette = std::atof(e);  // experiments
+  const Ctx ctx{g, pol, pt, hu, opt.combo, post, roulette};
 
   // ---- One sample: the deal (joint: target < 0) and its weighted values
   const size_t stride = T * kStat + size_t(k) * size_t(C) * kAStat;
@@ -439,11 +455,11 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       actor_row(g, pol, node, d, row);
       std::fill(u, u + n, 0.0);
       for (int a = 0; a < k; ++a) {
-        eval(ctx, pt.child(node, uint32_t(a)), d, rng, uc[a]);
+        eval(ctx, pt.child(node, uint32_t(a)), d, rng, uc[a], 1.0);
         for (int s = 0; s < n; ++s) u[s] += row[a] * uc[a][s];
       }
     } else {
-      eval(ctx, node, d, rng, u);
+      eval(ctx, node, d, rng, u, 1.0);
     }
     const auto add = [&](size_t ti, double w, int s, double* base, double* abase) {
       const double v = u[s] + paid[s], w2 = w * w;

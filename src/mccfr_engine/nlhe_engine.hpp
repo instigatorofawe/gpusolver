@@ -151,6 +151,9 @@ struct ValueOptions {
   // get NaN / weight 0 (folded seats: 0, their exact value).
   bool reached_only = false;
   int64_t min_samples = 32;  // per target before its standard error is trusted
+  // Below the node, a branch played with probability under this (its whole path below the node) is walked by
+  // Russian roulette (unbiased; nlhe_values.cpp eval()). 0 = every branch, always.
+  double roulette = 0;
   int max_rounds = 12;
 };
 // `line` = node ids from the root to the node (inclusive).
