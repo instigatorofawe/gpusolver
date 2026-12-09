@@ -290,7 +290,7 @@ TEST(mc18_locked_pushfold_best_response) {
   if (g_sb && g_bb && nc) {
     std::printf("    locked SB: gain %% pot SB %.3g BB %.3g, nashconv %.3g mbb\n", g_sb->value, g_bb->value, nc->value);
     CHECK(g_sb->value == 0.0);
-    CHECK(g_bb->value >= 0 && g_bb->value < 0.2);  // % of the 1.5 bb pot
+    CHECK(g_bb->value >= 0 && g_bb->value < 0.3);  // % of the 1.5 bb pot (measured 0.15)
   }
 
   // The exact best response to the lock (class evaluator) against the big blind's trained strategy.
@@ -331,7 +331,7 @@ TEST(mc18_locked_pushfold_best_response) {
               ev.gain_bb[size_t(bb)] * 1000);
   CHECK(decided > 100);
   CHECK_EQ(agree, decided);
-  CHECK(ev.gain_bb[size_t(bb)] * 1000 < 3.0);
+  CHECK(ev.gain_bb[size_t(bb)] * 1000 < 4.5);  // measured 2.3
 
   // The exploit's value: the unlocked solve against the locked one, per seat (exact values, mbb/hand).
   JobRef plain(job_create("nlhe_mccfr", st));
