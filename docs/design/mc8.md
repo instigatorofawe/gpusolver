@@ -106,7 +106,7 @@ own reach) and the share of that range whose action distribution changes (total 
 and cap-3 seed averages). Two seeds of one cap give the noise floor. Categories: opens, defences against a
 single open (fold / call / 3-bet), spots facing an open and a cold call (where the caps differ by rule), 3-bet
 pots, other. `--json` writes every node; `--gain-deals N` adds each seat's sampled best-response gain for both
-caps (M2's 6-max gain_s; reported, not gated).
+caps (M2's 6-max gain_s; reported, not gated; §7 on why it is not yet informative).
 
 Smoke on the box (6-max 100bb v1, 5e7 iterations per run, 2 seeds, 6 threads, hogwild, about 7 minutes; full
 report in `~/gpusolver/wf/mc8/runs/ablation_5e7.txt` and `.json`). Share of the range that changes, cap 2 → cap 3:
@@ -147,6 +147,11 @@ These are smoke numbers: the regrets at 5e7 are still large on the cap-3 tree (m
 * CTests: `gpusolver_mccfr_mc8_hu_eqr_gate` (§4) and `gpusolver_mccfr_mc8_ablation_smoke` (a tiny ablation; skipped
   with 77 when the three-way table is not in the cache).
 
+Full `ctest -j4` on the box (shared, load average about 60 on 16 cores): 94 of 96 pass or skip; the gate passed
+in 143 s. The two failures are not MC8's: `api_e2b_job_core_fix_round_fake_clock` (a timing check; passes when
+run alone) and `app_error_corrupt_and_unsupported_isol` (the status message of a corrupt `.isol`; fails the same
+way on the base commit 172889b, built separately).
+
 ## 7. Deviations and open questions
 
 Deviations (conservative choices):
@@ -169,9 +174,15 @@ Open questions:
   guarantees (preflop_scope.md §5) and was not attempted.
 * **"Within 0.5 mbb".** Read as the game value (passes at 1.28e8) and gated so. If it means exploitability, it
   needs about 2e9 iterations (§8).
-* **6-max gain_s ≤ 5 mbb.** The evaluator and `--gain-deals` exist but no 6-max gain was measured here: it
-  needs a converged run (the full ablation, §8). Its phase-B gain is a lower estimate; the joint upper bound
-  needs every seat to act at most once on a path, which 100bb trees violate.
+* **6-max gain_s ≤ 5 mbb: not met, not measurable yet.** The evaluator and `--gain-deals` exist and run (smoke:
+  2e6 iterations, 2e5 deals per phase, `runs/gain_smoke.txt`), but at feasible deal counts the estimate is far
+  too loose for a 5 mbb gate on 6-max 100bb trees: the phase-B gains (a lower estimate) come out between -228
+  and +394 mbb with standard errors near 20 mbb, the plug-in gains (biased up) between 0.5 and 1.7 bb. The
+  best response is picked from 169 classes at thousands of decisions on phase-A sums, so it overfits the
+  phase-A deals unless there are many more of them; the joint upper bound needs every seat to act at most once
+  on a path, which 100bb trees violate. Cost: 2e5 deals took 11 s (cap 2) and 175 s (cap 3, three-way leaf
+  lookups per seat; the box was heavily shared) on 6 threads. A real gain_s gate needs either about 1e8 deals
+  with a faster leaf evaluation or an exact best response per seat on the class abstraction (a new tool).
 * **Seed-averaged profiles.** The ablation compares the mean of K seeds' average strategies; a single long run
   per cap would be cleaner but gives no noise floor.
 
@@ -183,7 +194,8 @@ On the box, from `~/gpusolver/wf/mc8` (build in `build/`, sources in `src/`, the
 # The full ablation (decides MC14): 2 caps x 2 seeds x 2e9 iterations; at the smoke's rates on 6 threads
 # (cap 2 about 0.6M/s, cap 3 about 0.3-0.45M/s on a shared box) about 4-5 hours
 build/mc8_eqr ablation --spot src/schemas/examples/v2/6max_100bb.ispot --tables-dir equity --threads 6 \
-  --iterations 2e9 --seeds 2 --gain-deals 1e6 --json runs/ablation_full.json > runs/ablation_full.txt
+  --iterations 2e9 --seeds 2 --gain-deals 2e6 --json runs/ablation_full.json > runs/ablation_full.txt
+# (--gain-deals 2e6 adds about half an hour for cap 3; drop it to get the range comparison alone)
 # The heads-up gate read as exploitability (NashConv <= 0.5 mbb), about 8 minutes on 6 threads
 build/mc8_eqr hu --spot src/schemas/examples/v2/6max_100bb.ispot --tables-dir src/tests/data/equity \
   --report 2.56e8,5.12e8,1.024e9,2.048e9 --threads 6 --max-nashconv-mbb 0.5
