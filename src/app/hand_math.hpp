@@ -38,7 +38,9 @@ struct ClassAggregate {
   double combos = 0;              // weighted combos at the node (sum of reach)
   double weight = 0;              // 0..1: combos / initial weight of the live combos (or / live_combos)
   std::vector<double> mix;        // actor only: reach-weighted strategy per action (engine order)
-  std::vector<double> action_ev;  // actor only, with action values
+  // Actor only, with action values: the value-weighted EV of the combos that play the action (weights x
+  // strategy); an action the class never plays, of all its combos (weights alone).
+  std::vector<double> action_ev;
   std::optional<double> ev, equity, eqr;
   std::optional<double> ev_se;       // with `ev`, when the node serves ev_se
   std::vector<double> action_ev_se;  // with `action_ev`, when the node serves action_ev_se

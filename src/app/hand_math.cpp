@@ -103,6 +103,9 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
   std::vector<double> aev_w(static_cast<size_t>(na), 0.0);
   std::vector<double> mix_real(static_cast<size_t>(na), 0.0);
   std::vector<double> ase(static_cast<size_t>(na), 0.0);
+  // An action the class never plays: its combos' action values weighted by the value weights alone (review fix).
+  std::vector<double> aev_u(static_cast<size_t>(na), 0.0), ase_u(static_cast<size_t>(na), 0.0);
+  double u_w = 0;
   for (int k = 0; k < kNumClasses; ++k) {
     const HandClassInfo& info = class_table()[k];
     ClassAggregate& a = out[size_t(k)];
@@ -112,6 +115,9 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
     std::fill(aev_w.begin(), aev_w.end(), 0);
     std::fill(mix_real.begin(), mix_real.end(), 0);
     std::fill(ase.begin(), ase.end(), 0);
+    std::fill(aev_u.begin(), aev_u.end(), 0);
+    std::fill(ase_u.begin(), ase_u.end(), 0);
+    u_w = 0;
     double init = 0, ev_sum = 0, eq_sum = 0, w_sum = 0, ev_reach = 0, eq_reach = 0, se_sum = 0, se_reach = 0;
     for (int i = 0; i < info.count; ++i) {
       const int c = info.combos[i];
@@ -137,8 +143,11 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
           aev_w[size_t(x)] += wc * p;
           if (has_ase && wc * p > 0)
             ase[size_t(x)] += wc * p * double(n.action_ev_se[size_t(x) * kNumCombos + size_t(c)]);
+          aev_u[size_t(x)] += wc * double(n.action_ev[size_t(x) * kNumCombos + size_t(c)]);
+          if (has_ase && wc > 0) ase_u[size_t(x)] += wc * double(n.action_ev_se[size_t(x) * kNumCombos + size_t(c)]);
         }
       }
+      if (has_aev) u_w += wc;
       w_sum += wc;
       if (ev_row) ev_sum += wc * ev_row[c], ev_reach += r * ev_row[c];
       if (se_row) {
@@ -157,13 +166,17 @@ std::vector<ClassAggregate> class_grid(const gs::api::NodeView& n, int seat,
       a.mix.clear();
       a.action_ev.clear();
     }
+    // A played action: the EV of the combos that play it (weights x strategy). An action the class never plays:
+    // the value weights alone, the class's EV if it took the action (the engine's estimate, not 0).
     if (has_ase && !a.action_ev.empty()) {
       a.action_ev_se.resize(a.action_ev.size());
       for (size_t x = 0; x < a.action_ev.size(); ++x)
-        a.action_ev_se[x] = aev_w[x] > 0 ? ase[x] / aev_w[x] : std::numeric_limits<double>::infinity();
+        a.action_ev_se[x] = aev_w[x] > 0 ? ase[x] / aev_w[x]
+                            : u_w > 0    ? ase_u[x] / u_w
+                                         : std::numeric_limits<double>::infinity();
     }
     for (size_t x = 0; x < a.action_ev.size(); ++x)
-      a.action_ev[x] = aev_w[x] > 0 ? a.action_ev[x] / aev_w[x] : 0;
+      a.action_ev[x] = aev_w[x] > 0 ? a.action_ev[x] / aev_w[x] : u_w > 0 ? aev_u[x] / u_w : 0;
     // Reach weights when the matchup weights vanish (a hand blocking every opponent hand).
     const bool use_w = w_sum > 0;
     if (ev_row && a.combos > 0) a.ev = use_w ? ev_sum / w_sum : ev_reach / a.combos;

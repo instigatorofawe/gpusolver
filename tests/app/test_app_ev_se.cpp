@@ -142,3 +142,31 @@ TEST(app_ev_se_grid_and_table) {
   for (const SeatValues& v : p.seats) with_se += v.ev.find(" ±") != std::string::npos;
   CHECK(with_se == int(p.seats.size()) && with_se > 0);
 }
+
+// An action the class never plays: the class row shows its combos' action EV and error (the engine's estimate), not
+// "~0.00 ±?" (review fix). A played action keeps the EV of the combos that play it.
+TEST(app_ev_se_unplayed_action) {
+  const int cls = in_range_class(0);
+  api::NodeView n = with_errors(0.1f, 0.1f, cls);
+  const int na = int(n.header.actions.size());
+  CHECK(na >= 2);
+  const HandClassInfo& info = class_table()[size_t(cls)];
+  for (int i = 0; i < info.count; ++i) {
+    const size_t c = size_t(info.combos[i]);
+    for (int a = 0; a < na; ++a) n.strategy[size_t(a) * kNumCombos + c] = a == 1 ? 1.0f : 0.0f;
+    n.action_ev[c] = -3.0f;  // action 0, never played
+    n.action_ev[size_t(kNumCombos) + c] = 2.0f;
+  }
+  const ClassAggregate a = class_grid(n, n.header.actor)[size_t(cls)];
+  CHECK(a.in_range() && a.action_ev.size() == size_t(na) && a.action_ev_se.size() == size_t(na));
+  CHECK_NEAR(a.action_ev[0], -3.0, 1e-6);
+  CHECK_NEAR(a.action_ev_se[0], 0.1, 1e-6);
+  CHECK_NEAR(a.action_ev[1], 2.0, 1e-6);
+  ComboTableOptions to;
+  const ComboTable t = combo_table(n, n.header.actor, cls, to);
+  size_t col = t.columns.size();
+  for (size_t i = 0; i < t.columns.size(); ++i)
+    if (t.columns[i] == "EV·" + std::string(short_action(n.header.actions[0]))) col = i;
+  CHECK(col < t.columns.size());
+  if (col < t.columns.size()) CHECK(t.class_row.values[col] == "-3.00 ±0.10");
+}
