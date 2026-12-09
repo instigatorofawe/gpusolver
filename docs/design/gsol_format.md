@@ -356,7 +356,7 @@ chunk tables with the CRC-32 flag). Header keys (§3's, with these changes):
 | Key | Content |
 |---|---|
 | `schema` | `"gs.sol/2"` |
-| `game` | `"nlhe_preflop"` (preflop-rooted, flop roots are leaves) or `"nlhe_blueprint"` (with abstracted HU postflop); `"hu_postflop"` for heads-up postflop solutions (§8.6, from MC0b) |
+| `game` | `"nlhe_preflop"` (preflop-rooted, flop roots are leaves) or `"nlhe_blueprint"` (with abstracted HU postflop); `"hu_postflop"` for heads-up postflop solutions (§8.6, from MC0b); `"nlhe_postflop3"` for standalone three-way postflop spots (§8.7, MC14) |
 | `seats` | N (2-10) |
 | `spot`, `spot_key` | the normalized gs.spot/2 and its version-3 key `3:<hex>` (spot_v2.md §7) |
 | `save_mode` | `full`, `standard`, `preflop_only` |
@@ -453,3 +453,38 @@ the writer, the reader, `probe_solution`, the stub's header-only files and the S
 and the goldens (`golden_river.isol`, `golden_turn.isol`, `tools/gsol_golden`) were regenerated: every
 section's bytes are unchanged, only the preamble version and the header (`schema`, `game`, `seats`, `spot`)
 differ.
+
+### 8.7 Standalone three-way postflop solutions: `nlhe_postflop3` (MC14 review fix, 2026-12-09)
+
+Written and read by `src/mccfr_engine/flop_backend.cpp` (nlhe_mccfr; mc14.md §6.3). The §8.1 container and
+header, with:
+
+| Key | Content |
+|---|---|
+| `game` | `"nlhe_postflop3"` |
+| `seats` | 3 |
+| `spot`, `spot_key` | the normalized three-seat gs.spot/2 (starts on the flop, turn or river) and its key |
+| `save_mode` | `full` or `standard` |
+| `abstraction` | as blueprints (`id`, `fingerprint`, `file_hint`); required |
+| `provenance` | as §8.1 (`engine` `nlhe_mccfr`, `game`, `sampler`, `mode`, `seed`, `batch`, `traversals_per_iteration`, `mccfr_iterations`, `options`), plus `best_response_estimate` `{"kind": "sampled", "deals": n}` once measured; `metrics` may hold `exploitability_pct` / `exploitability_chips` here: sampled estimates (mc14.md §7), not exact |
+| `tree` | `{"fingerprint": "fnv1a64:<hex>" over the tree/mw bytes, "nodes", "section": "tree/mw"}` |
+| `layout` | `{"buckets": {"flop": B, "turn": B, "river": B}, "quant": "f32"}` |
+| `state` | Full only, as §8.1 |
+
+Required sections:
+
+* **`tree/mw`** (raw): one 28-byte record per node of the spot's `spot::MultiwayTree` in node-id order: u32
+  parent (`0xFFFFFFFF` root), u8 kind (gs::NodeKind: 0 decision, 1 chance, 2 fold, 3 showdown), u8 street (1 flop
+  … 3 river), u8 player (the actor at decisions), u8 incoming action kind (gs::ActionKind), u8 children, u8 flags
+  (bit 0 all-in runout), u16 folded-seat mask, i32 incoming amount (street bet-to), 3 × i32 each seat's
+  commitment since the spot's start (engine chips). The reader rebuilds the tree from `spot` and refuses a file
+  whose bytes differ (`kFormat`).
+* **`strategy/flop/buckets`, `strategy/turn/buckets`, `strategy/river/buckets`** (chunked, record kind 5, f32):
+  per decision node of that street in node-id order (every street is written; a turn spot's flop section has no
+  records), B × (k − 1) values, bucket-major (the last action is the remainder).
+* **`summary/root`** (json): `{"ev": [3 values, engine chips relative to the root], "iteration": rounds,
+  "metrics": {...}}`.
+
+Full saves add `state/regrets` (kind 3, f32) and `state/averages` (kind 6, f64), zstd level 1, CRC-32: every
+decision node in node-id order, `B × k` values (the trainer's store order). Continuing needs a Full save, the
+same abstraction fingerprint and the same tree; options given to `build_from_file` overlay the stored ones.
