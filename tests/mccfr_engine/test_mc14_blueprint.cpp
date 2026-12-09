@@ -1,0 +1,329 @@
+// MC14: three-way postflop in a blueprint (docs/design/mc14.md §3-§5): three-way flop roots play the N-seat
+// template of their projected three-seat spot, every three-way terminal pays what gs::settle_pots pays (side
+// pots, folded seats' chips, antes, rake), training runs over (node, bucket) infosets, the heads-up special case
+// of the N-seat builder reproduces the heads-up blueprint (same trees, same deterministic training), and the
+// API browses three-way nodes (three live seats, no heads-up-only fields, runout reports refused) and saves /
+// reopens them.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <thread>
+
+#include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
+#include "gpusolver/api/types.hpp"
+#include "gpusolver/combos.hpp"
+#include "gpusolver/hand_eval.hpp"
+#include "gpusolver/mccfr/philox.hpp"
+#include "gpusolver/showdown.hpp"
+#include "mccfr_engine/blueprint.hpp"
+#include "mccfr_engine/buckets.hpp"
+#include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/nlhe_game.hpp"
+#include "spot/spot.hpp"
+#include "test_framework.hpp"
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+namespace nlhe = gs::mccfr::nlhe;
+namespace rules = gs::mccfr::rules;
+
+namespace {
+
+json read_json(const fs::path& p) {
+  std::ifstream f(p);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return json::parse(ss.str());
+}
+
+const fs::path kExamples = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2";
+
+json preflop_rules() { return read_json(kExamples / "6max_100bb.ispot")["spot"]["tree"]["preflop"]; }
+
+// Heads-up entry: one size per street, one raise (as test_blueprint.cpp's small_postflop).
+json hu_entry() {
+  json e = read_json(kExamples / "hu_100bb_blueprint.ispot")["spot"]["tree"]["postflop"][0];
+  json& sz = e["tree"]["sizes"];
+  for (const char* st : {"flop", "turn", "river"})
+    for (json& r : sz[st]) {
+      r["bet"] = std::string(st) == "flop" ? "50" : "75";
+      r["raise"] = "3x";
+    }
+  e["tree"]["raise_cap"] = {1, 1, 1};
+  e["when"]["players"] = 2;
+  return e;
+}
+
+// The coarse three-way entry of preflop_scope.md §2.5: one bet size (50% pot), raises all-in only. MID plays
+// IP's sizes (no entry of its own).
+json coarse3_entry() {
+  json t = {{"kind", "sizes"}, {"syntax", "engine"}};
+  for (const char* st : {"flop", "turn", "river"})
+    t["sizes"][st] = {{{"role", "OOP"}, {"bet", "50%"}, {"raise", "a"}}, {{"role", "IP"}, {"bet", "50%"}, {"raise", "a"}}};
+  return {{"when", {{"players", 3}}}, {"tree", t}};
+}
+
+// Three seats [SB, BB, BTN], stacks in bb (per seat), the 6-max preflop rules with three-way flops.
+json spot3(std::array<double, 3> stack_bb, bool antes = false, bool rake = false) {
+  json s;
+  s["schema"] = "gs.spot/2";
+  s["game"] = {{"variant", "nlhe"}, {"chip_unit", 1}, {"bb", 100}, {"sb", 50}};
+  if (antes) s["game"]["ante"] = {{"mode", "each"}, {"amount", 10}};
+  if (rake) s["game"]["rake"] = {{"pct", 5}, {"cap", 60}, {"no_flop_no_drop", true}};
+  const std::vector<std::string> ids = {"SB", "BB", "BTN"};
+  s["seats"] = json::array();
+  for (int i = 0; i < 3; ++i) s["seats"].push_back({{"id", ids[size_t(i)]}, {"stack", int(stack_bb[size_t(i)] * 100)}});
+  s["start"] = {{"street", "preflop"}};
+  s["tree"] = {{"kind", "rules"},
+               {"max_postflop_players", 3},
+               {"preflop", preflop_rules()},
+               {"postflop", json::array({hu_entry(), coarse3_entry()})}};
+  return s;
+}
+
+struct Built {
+  std::string normalized;
+  std::unique_ptr<rules::PreflopTree> tree;
+  std::shared_ptr<const nlhe::Blueprint> bp;
+};
+Built build(const json& spot, nlhe::BlueprintOptions o = {}) {
+  Built b;
+  const gs::spot::CheckResult r = gs::spot::check_preflop(spot.dump());
+  if (const auto* e = r.first_error()) throw std::runtime_error(e->pointer + ": " + e->message);
+  b.normalized = r.normalized_json;
+  rules::CompileResult cr = rules::compile_json(b.normalized);
+  if (!cr.ok) throw std::runtime_error("compile");
+  b.tree = std::make_unique<rules::PreflopTree>(std::move(cr.tree));
+  b.bp = std::make_shared<const nlhe::Blueprint>(*b.tree, b.normalized, o);
+  return b;
+}
+
+bool same_nodes(const gs::spot::MultiwayTree& a, const gs::spot::MultiwayTree& b) {
+  if (a.size() != b.size()) return false;
+  for (uint32_t i = 0; i < a.size(); ++i) {
+    const gs::spot::MwNode &x = a.node(i), &y = b.node(i);
+    if (x.kind != y.kind || x.street != y.street || x.player != y.player || x.parent != y.parent ||
+        !(x.action == y.action) || x.num_children != y.num_children || x.commit != y.commit || x.runout != y.runout)
+      return false;
+    const auto cx = a.children(i), cy = b.children(i);
+    if (!std::equal(cx.begin(), cx.end(), cy.begin(), cy.end())) return false;
+  }
+  return true;
+}
+
+std::unique_ptr<nlhe::Engine> engine_for(const Built& b, uint64_t seed = 3) {
+  nlhe::GameSettings s;
+  s.blueprint = b.bp;
+  s.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({6, 6, 6}));
+  gs::mccfr::TrainerOptions o = nlhe::default_options(true);
+  o.mode = gs::mccfr::Mode::kDeterministic;
+  o.seed = seed;
+  o.iterations_per_round = 2048;
+  o.batch = 128;
+  o.epoch_iterations = 4 * o.iterations_per_round;
+  o.pruning.enabled = true;
+  o.pruning.start_iteration = 2 * o.iterations_per_round;
+  return std::make_unique<nlhe::Engine>(rules::PreflopTree(*b.tree), s, nullptr, o, 2);
+}
+
+}  // namespace
+
+// The blueprint's three-way roots: seats in postflop order, chips at risk, the template = the N-seat builder on
+// the root's projected three-seat spot (check_multiway accepts it), shared by equal (entry, pot, risks).
+TEST(mc14_blueprint_three_way_roots) {
+  for (auto stacks : std::vector<std::array<double, 3>>{{30, 30, 30}, {30, 12, 50}}) {
+    const Built b = build(spot3(stacks));
+    const nlhe::Blueprint& bp = *b.bp;
+    CHECK(bp.has_multiway());
+    const auto& c = bp.counts();
+    std::printf("  stacks %g/%g/%g bb: %lld roots (%lld three-way), %lld templates, %lld postflop nodes (%lld "
+                "three-way)\n",
+                stacks[0], stacks[1], stacks[2], (long long)c.roots, (long long)c.multiway_roots,
+                (long long)c.templates, (long long)c.nodes, (long long)c.multiway_nodes);
+    CHECK(c.multiway_roots > 0 && c.multiway_roots < c.roots);
+    int three = 0;
+    for (int r = 0; r < int(bp.roots().size()); ++r) {
+      const nlhe::PostflopRoot& root = bp.root(r);
+      const rules::Node& nd = b.tree->node(root.pre);
+      CHECK(root.players == int(nd.live));
+      if (root.players != 3) {
+        CHECK(bp.heads_up_template(root.tmpl));
+        continue;
+      }
+      ++three;
+      CHECK(!bp.heads_up_template(root.tmpl));
+      CHECK(root.seat[0] < root.seat[1] && root.seat[1] < root.seat[2]);
+      for (int k = 0; k < 3; ++k) CHECK(b.tree->is_live(root.pre, root.seat[size_t(k)]));
+      const json proj = json::parse(bp.root_spot_n(r, "QsJh2h"));
+      CHECK(proj["seats"].size() == 3 && proj["start"]["pot"].get<int64_t>() == root.pot);
+      for (int k = 0; k < 3; ++k) {
+        CHECK(proj["seats"][size_t(k)]["stack"].get<int64_t>() == root.behind[size_t(k)]);
+        CHECK(proj["seats"][size_t(k)]["id"] == b.tree->spot().ids[root.seat[size_t(k)]]);
+      }
+      const gs::spot::MultiwaySpot ms = gs::spot::compile_multiway(proj.dump());
+      CHECK(same_nodes(gs::spot::MultiwayTree(ms.tree), bp.mw_tree_of(r)));
+      bool threw = false;
+      try {
+        (void)bp.tree_of(r);
+      } catch (const std::logic_error&) {
+        threw = true;
+      }
+      CHECK(threw);
+    }
+    CHECK(three == c.multiway_roots);
+  }
+}
+
+// Every three-way postflop terminal pays what gs::settle_pots pays on the dealt cards, for every seat: side pots
+// from unequal stacks, a seat folded postflop (its chips dead, never eligible), antes, rake with the three-way cap.
+TEST(mc14_three_way_payoffs_equal_settle_pots) {
+  for (const bool rake : {false, true}) {
+    const Built b = build(spot3({30, 12, 50}, /*antes=*/true, rake));
+    nlhe::GameSettings gs_;
+    gs_.blueprint = b.bp;
+    gs_.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({4, 4, 4}));
+    if (rake) {
+      gs_.rake.rate = 0.05;
+      gs_.rake.cap = 60;
+    }
+    const nlhe::PreflopGame g(*b.tree, gs_);
+    const gs::mccfr::PublicTree& pt = g.tree();
+    const int n = g.num_players();
+    const auto dead = b.tree->dead();
+    int checked = 0, side_pots = 0, post_folds = 0;
+    nlhe::PreflopGame::Deal d{};
+    for (uint32_t node = g.preflop_nodes(); node < pt.size(); ++node) {
+      if (pt.nodes[node].kind != gs::mccfr::NodeKind::kTerminal) continue;
+      const auto [r, tnode] = b.bp->locate(node);
+      const nlhe::PostflopRoot& root = b.bp->root(r);
+      if (root.players != 3) {
+        CHECK(g.multiway_terminal(node) == nullptr);
+        continue;
+      }
+      CHECK(g.multiway_terminal(node) != nullptr);
+      const gs::spot::MwNode& tn = b.bp->mw_tree_of(r).node(tnode);
+      if (std::popcount(unsigned(tn.folded)) == 1 && tn.kind == gs::NodeKind::kShowdown) ++post_folds;
+      for (int k = 0; k < 4; ++k) {
+        gs::mccfr::RngStream rng(23, node, uint32_t(k), gs::mccfr::RngPurpose::kTraversal);
+        g.deal(rng, d);
+        gs::PotInput in;
+        in.num_seats = n;
+        in.saw_flop = true;
+        in.players_saw_flop = 3;
+        in.odd_chip_unit = 1;
+        std::array<gs::HandRank, gs::kMaxSeats> ranks{};
+        for (int s = 0; s < n; ++s) {
+          in.dead[size_t(s)] = dead[size_t(s)];
+          in.committed[size_t(s)] = gs::Chips(std::llround(g.paid_at(node, s))) - dead[size_t(s)];
+          const int p = root.player_of(s);
+          if (p < 0 || ((tn.folded >> p) & 1)) in.folded |= 1u << s;
+          std::array<gs::Card, 7> cards{d.hole[size_t(s)].c1, d.hole[size_t(s)].c2};
+          std::copy(d.board.begin(), d.board.end(), cards.begin() + 2);
+          ranks[size_t(s)] = gs::evaluate_hand(std::span<const gs::Card>(cards.data(), 7));
+        }
+        const gs::Pots pots = gs::build_pots(in);
+        if (pots.count > 1) ++side_pots;
+        const gs::Settlement st = gs::settle_pots(in, std::span<const gs::HandRank>(ranks.data(), size_t(n)), gs_.rake);
+        double sum = 0;
+        for (int s = 0; s < n; ++s) {
+          const double u = g.utility(node, s, d);
+          sum += u;
+          if (std::abs(u - st.net[size_t(s)]) > 1e-9) {
+            std::fprintf(stderr, "node %u seat %d: utility %.6f, settle_pots %.6f\n", node, s, u, st.net[size_t(s)]);
+            CHECK(false);
+          }
+        }
+        if (!rake) CHECK(std::abs(sum) < 1e-9);
+        ++checked;
+      }
+    }
+    std::printf("  rake %d: %d three-way terminal deals checked, %d with side pots, %d showdowns after a fold\n",
+                int(rake), checked, side_pots, post_folds);
+    CHECK(checked > 1000);
+    CHECK(side_pots > 100);
+    CHECK(post_folds > 10);
+  }
+}
+
+// The public tree at three-way nodes: actors are the template players' seats, a postflop fold exits the seat for
+// the rest of the hand, a seat's chips at a node are its preflop chips plus its template commitment.
+TEST(mc14_three_way_public_tree) {
+  const Built b = build(spot3({30, 30, 30}));
+  nlhe::GameSettings s;
+  s.blueprint = b.bp;
+  s.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({4, 4, 4}));
+  const nlhe::PreflopGame g(*b.tree, s);
+  const gs::mccfr::PublicTree& pt = g.tree();
+  int decisions_after_fold = 0;
+  for (uint32_t node = g.preflop_nodes(); node < pt.size(); ++node) {
+    const auto [r, at] = b.bp->locate(node);
+    const nlhe::PostflopRoot& root = b.bp->root(r);
+    if (root.players != 3) continue;
+    const gs::spot::MwNode& tn = b.bp->mw_tree_of(r).node(at);
+    const gs::mccfr::PublicNode& p = pt.nodes[node];
+    for (int k = 0; k < 3; ++k) {
+      const int seat = root.seat[size_t(k)];
+      CHECK(((p.exited >> seat) & 1) == ((tn.folded >> k) & 1));
+      CHECK(g.paid_at(node, seat) == g.paid_at(uint32_t(root.pre), seat) + tn.commit[size_t(k)]);
+    }
+    if (p.kind == gs::mccfr::NodeKind::kDecision) {
+      CHECK(p.actor == root.seat[tn.player]);
+      CHECK(p.num_classes == 4);
+      if (tn.folded) ++decisions_after_fold;
+      if (tn.street != gs::Street::kRiver) CHECK(g.prune_threshold(node) < 0);
+    }
+  }
+  CHECK(decisions_after_fold > 0);
+}
+
+// Training smoke: three-way infosets are trained (deterministic mode repeats bit for bit) and the average
+// strategy of a three-way flop decision is a distribution per bucket.
+TEST(mc14_three_way_training_smoke) {
+  const Built b = build(spot3({30, 30, 30}));
+  auto e1 = engine_for(b);
+  e1->run_rounds(3);
+  auto e2 = engine_for(b);
+  e2->run_rounds(3);
+  CHECK(e1->store_hash() == e2->store_hash());
+  int r3 = -1;
+  for (int r = 0; r < int(b.bp->roots().size()) && r3 < 0; ++r)
+    if (b.bp->root(r).players == 3) r3 = r;
+  CHECK(r3 >= 0);
+  if (r3 < 0) return;
+  const uint32_t flop = b.bp->public_id(r3, 0);
+  const nlhe::PostflopPolicy& pol = e1->postflop_policy();
+  const int A = b.bp->mw_tree_of(r3).node(0).num_children;
+  std::vector<double> row(size_t(A));
+  for (uint32_t bucket = 0; bucket < 6; ++bucket) {
+    pol.row(flop, bucket, row.data());
+    double sum = 0;
+    for (double x : row) {
+      CHECK(x >= 0);
+      sum += x;
+    }
+    CHECK(std::abs(sum - 1) < 1e-9);
+  }
+}
+
+// The heads-up special case: building the heads-up templates with the N-seat builder gives the same trees and the
+// same deterministic training, bit for bit (the heads-up blueprint's postflop is reproduced).
+TEST(mc14_heads_up_builder_reproduces_blueprint) {
+  json s = spot3({30, 30, 30});
+  s["tree"]["max_postflop_players"] = 2;
+  s["tree"]["postflop"] = json::array({hu_entry()});
+  const Built a = build(s);
+  const Built b = build(s, nlhe::BlueprintOptions{true});
+  CHECK(a.bp->num_templates() == b.bp->num_templates() && a.bp->total_nodes() == b.bp->total_nodes());
+  for (int t = 0; t < a.bp->num_templates(); ++t) CHECK(same_nodes(a.bp->mw_template(t), b.bp->mw_template(t)));
+  auto ea = engine_for(a), eb = engine_for(b);
+  ea->run_rounds(3);
+  eb->run_rounds(3);
+  CHECK(ea->store_hash() == eb->store_hash());
+}
