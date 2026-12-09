@@ -526,8 +526,9 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "analysis.node_locking") {
-    // Not for preflop spots: their engines cannot lock (an opened HU file still shows its locks read-only). UA1:
-    // in a preflop document the node's flags decide (gui_contracts.md §4.15; a blueprint locks nowhere yet).
+    // Not for HU-style locking on preflop spots: nlhe_mccfr does not offer node locking to the app yet (its lock
+    // calls wait for MC18's GUI part; an opened HU file still shows its locks read-only). UA1: in a preflop
+    // document the node's flags decide (gui_contracts.md §4.15), and they stay off while the capability is off.
     const auto* snap = w.browser().snapshot();
     m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision &&
                 (!w.preflop() || snap->node().flags.locks);

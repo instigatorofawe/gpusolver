@@ -22,6 +22,16 @@
 //   mc6_validate invariants --seats N --stacks S [--rounds R]
 //       Seat ids are free labels: the same spot with permuted ids trains to the same store bit for bit
 //       (deterministic mode), and the sampled root values sum to 0 (zero-sum, no rake).
+//   mc6_validate lock --seats N --stacks .. [--lock-seat POS] [--lock-pct P] [--report ..] [--max-gain-mbb G]
+//                     [--min-agree F] [--agree-margin-bb M] [..es options]
+//       MC18 node locking (docs/design/mc18.md): every decision of seat POS (default: the first to act) locked
+//       to a class range by heads-up strength (the strongest P % of deals play the last action, all-in or call,
+//       the next 5 % half the time, the rest the first action, fold), trained by ES next to the same spot
+//       unlocked. At each report point, from the exact evaluator (2-3 seats): each seat's value and its
+//       lock-aware best-response gain (a locked infoset plays its lock), the value against the unlocked solve
+//       (the exploit's value), and for the unlocked seats the share of clearly decided classes (best action ahead
+//       by more than M bb per dealt hand) whose strategy puts at least 0.9 on the exact best action. PASS when the
+//       locked seat's gain is 0, every unlocked seat's is at most G mbb and the agreement at least F.
 //
 // --skip-missing: a missing equity table exits 77 (the CTest skip code) instead of 1, and nothing is
 // generated.
@@ -78,6 +88,10 @@ struct Args {
   double max_pp = 0, max_value_bb = 0;  // reduction: bounds (0 = not checked)
   std::string third = "BTN";            // reduction with a three-handed reference: the third live position
   bool skip_missing = false;
+  // lock (MC18)
+  std::string lock_seat;
+  double lock_pct = 30;
+  double max_gain_mbb = 0, min_agree = 0, agree_margin_bb = 0.25;
 };
 
 struct SkipError : std::runtime_error {
@@ -95,7 +109,7 @@ std::vector<double> parse_doubles(const std::string& s) {
 Args parse(int argc, char** argv) {
   Args a;
   if (argc < 2)
-    throw std::invalid_argument("usage: mc6_validate es|determinism|reduction|invariants [options]");
+    throw std::invalid_argument("usage: mc6_validate es|determinism|reduction|invariants|lock [options]");
   a.cmd = argv[1];
   for (int i = 2; i < argc; ++i) {
     const std::string k = argv[i];
@@ -143,6 +157,16 @@ Args parse(int argc, char** argv) {
       a.third = val();
     else if (k == "--skip-missing")
       a.skip_missing = true;
+    else if (k == "--lock-seat")
+      a.lock_seat = val();
+    else if (k == "--lock-pct")
+      a.lock_pct = std::stod(val());
+    else if (k == "--max-gain-mbb")
+      a.max_gain_mbb = std::stod(val());
+    else if (k == "--min-agree")
+      a.min_agree = std::stod(val());
+    else if (k == "--agree-margin-bb")
+      a.agree_margin_bb = std::stod(val());
     else if (k == "--threads-list") {
       a.threads_list.clear();
       for (double d : parse_doubles(val())) a.threads_list.push_back(int(d));
@@ -506,6 +530,127 @@ int cmd_invariants(const Args& a) {
   return same && zero ? 0 : 1;
 }
 
+// MC18: lock one seat to a strength range and check the other seats against exact best responses.
+int cmd_lock(const Args& a) {
+  if (a.seats > pf::kMaxExactSeats) throw std::invalid_argument("lock: 2 or 3 seats (the exact evaluator)");
+  const rules::RulesSpot spot = pf::pushfold_spot(a.seats, a.stacks, a.ante);
+  const auto tables = tables_for(a);
+  const auto combo = combo_for(a);
+  GameSettings gs;
+  gs.model = a.model;
+  gs.tables = tables.get();
+  gs.hu_combo = combo.get();
+  Engine locked(pf::compile_or_throw(spot), gs, tables, a.o, a.threads);
+  Engine plain(pf::compile_or_throw(spot), gs, tables, a.o, a.threads);
+  const rules::PreflopTree& tree = locked.tree();
+  const pf::ClassGame cg(tree, *tables, a.model);
+  const auto& dec = tree.decision_nodes();
+  int seat = tree.node(dec.front()).actor;
+  if (!a.lock_seat.empty()) {
+    const auto it = std::find(spot.ids.begin(), spot.ids.end(), a.lock_seat);
+    if (it == spot.ids.end()) throw std::invalid_argument("--lock-seat: no seat " + a.lock_seat);
+    seat = int(it - spot.ids.begin());
+  }
+  // Classes by heads-up strength (equity against a random hand, deal weighted), then the range by deal weight.
+  const int K = tables->classes;
+  std::vector<double> strength(size_t(K), 0.0), weight(size_t(K), 0.0);
+  for (int i = 0; i < K; ++i)
+    for (int j = 0; j < K; ++j) {
+      const double w = tables->w2[size_t(i) * size_t(K) + size_t(j)];
+      weight[size_t(i)] += w;
+      strength[size_t(i)] += w * tables->eq2[size_t(i) * size_t(K) + size_t(j)];
+    }
+  std::vector<int> order(static_cast<size_t>(K));
+  for (int i = 0; i < K; ++i) order[size_t(i)] = i;
+  std::sort(order.begin(), order.end(), [&](int x, int y) {
+    return strength[size_t(x)] / weight[size_t(x)] > strength[size_t(y)] / weight[size_t(y)];
+  });
+  double total = 0;
+  for (double w : weight) total += w;
+  std::vector<double> p_last(size_t(K), 0.0);
+  double acc = 0;
+  for (int c : order) {
+    const double mid = 100.0 * (acc + 0.5 * weight[size_t(c)]) / total;
+    p_last[size_t(c)] = mid < a.lock_pct ? 1.0 : mid < a.lock_pct + 5 ? 0.5 : 0.0;
+    acc += weight[size_t(c)];
+  }
+  std::vector<gs::mccfr::InfosetLock> locks;
+  std::vector<uint8_t> flags(dec.size() * size_t(K), 0);
+  for (size_t d = 0; d < dec.size(); ++d) {
+    const rules::Node& nd = tree.node(dec[d]);
+    if (nd.actor != seat) continue;
+    const size_t k = nd.num_edges;
+    for (int c = 0; c < K; ++c) {
+      std::vector<double> row(k, 0.0);
+      row[k - 1] += p_last[size_t(c)];
+      row[0] += 1.0 - p_last[size_t(c)];
+      locks.push_back({uint32_t(dec[d]), uint32_t(c), row});
+      flags[d * size_t(K) + size_t(c)] = 1;
+    }
+  }
+  locked.set_locks(locks);
+  std::printf("# lock seats=%d seat=%s lock_pct=%g locked_infosets=%llu model=%s showdown=%s mode=%s T=%llu seed=%llu "
+              "threads=%d\n",
+              a.seats, spot.ids[size_t(seat)].c_str(), a.lock_pct, (unsigned long long)locked.locked_infosets(),
+              pf::terminal_model_name(a.model), combo ? "expected" : "dealt", gs::mccfr::mode_name(a.o.mode),
+              (unsigned long long)a.o.iterations_per_round, (unsigned long long)a.o.seed, a.threads);
+  std::vector<uint64_t> pts = a.report;
+  if (pts.empty()) pts.push_back(a.iterations);
+  double train_s = 0, worst_gain = 0, locked_gain = 0, agree_share = 1;
+  for (const uint64_t target : pts) {
+    const uint64_t rounds = (target + a.o.iterations_per_round - 1) / a.o.iterations_per_round;
+    const double t1 = now();
+    if (rounds > locked.rounds()) locked.run_rounds(rounds - locked.rounds());
+    if (rounds > plain.rounds()) plain.run_rounds(rounds - plain.rounds());
+    train_s += now() - t1;
+    const auto prof = locked.average_profile();
+    const pf::Evaluation ev = pf::evaluate_exact(cg, prof, &locked.pool(), flags);
+    const pf::Evaluation ref = pf::evaluate_exact(cg, plain.average_profile(), &plain.pool());
+    worst_gain = 0;
+    locked_gain = ev.gain_bb[size_t(seat)];
+    int decided = 0, agree = 0;
+    for (size_t d = 0; d < dec.size(); ++d) {
+      const rules::Node& nd = tree.node(dec[d]);
+      if (nd.actor == seat) continue;
+      const size_t k = nd.num_edges, base = size_t(K) * size_t(tree.action_offset(int32_t(d)));
+      for (int c = 0; c < K; ++c) {
+        const double* q = ev.action_value_bb.data() + base + size_t(c) * k;
+        size_t best = 0, second = k > 1 ? 1 : 0;
+        if (k > 1 && q[1] > q[0]) std::swap(best, second);
+        for (size_t x = 2; x < k; ++x) {
+          if (q[x] > q[best]) {
+            second = best;
+            best = x;
+          } else if (q[x] > q[second]) {
+            second = x;
+          }
+        }
+        if (k < 2 || q[best] - q[second] < a.agree_margin_bb) continue;
+        ++decided;
+        agree += prof[base + size_t(c) * k + best] >= 0.9;
+      }
+    }
+    agree_share = decided ? double(agree) / double(decided) : 1.0;
+    std::printf("iterations %llu train_s %.2f", (unsigned long long)locked.iteration(), train_s);
+    for (int s = 0; s < a.seats; ++s) {
+      if (s != seat) worst_gain = std::max(worst_gain, ev.gain_bb[size_t(s)]);
+      std::printf(" | %s%s value_mbb %.2f gain_mbb %.4g unlocked_value_mbb %.2f exploit_mbb %+.2f",
+                  spot.ids[size_t(s)].c_str(), s == seat ? "(locked)" : "", ev.value_bb[size_t(s)] * 1000,
+                  ev.gain_bb[size_t(s)] * 1000, ref.value_bb[size_t(s)] * 1000,
+                  (ev.value_bb[size_t(s)] - ref.value_bb[size_t(s)]) * 1000);
+    }
+    std::printf(" | unlocked_nashconv_mbb %.4g best_response_agree %d/%d\n", ref.nash_conv_bb * 1000, agree, decided);
+    std::fflush(stdout);
+  }
+  bool ok = locked_gain == 0;
+  if (a.max_gain_mbb > 0) ok = ok && worst_gain * 1000 <= a.max_gain_mbb;
+  if (a.min_agree > 0) ok = ok && agree_share >= a.min_agree;
+  std::printf("%s: locked seat gain %.3g mbb, unlocked seats' worst gain %.4g mbb (bound %g), best-response "
+              "agreement %.4f (bound %g)\n",
+              ok ? "PASS" : "FAIL", locked_gain * 1000, worst_gain * 1000, a.max_gain_mbb, agree_share, a.min_agree);
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -515,6 +660,7 @@ int main(int argc, char** argv) {
     if (a.cmd == "determinism") return cmd_determinism(a);
     if (a.cmd == "reduction") return cmd_reduction(a);
     if (a.cmd == "invariants") return cmd_invariants(a);
+    if (a.cmd == "lock") return cmd_lock(a);
     std::fprintf(stderr, "unknown command %s\n", a.cmd.c_str());
     return 2;
   } catch (const SkipError& e) {

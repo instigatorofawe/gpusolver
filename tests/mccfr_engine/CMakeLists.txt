@@ -3,6 +3,7 @@ add_executable(gpusolver_mccfr_tests
   ${PROJECT_SOURCE_DIR}/tests/test_main.cpp
   test_nlhe_game.cpp
   test_preflop_api.cpp
+  test_preflop_locks.cpp
   test_blueprint.cpp
   test_blueprint_api.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
@@ -64,3 +65,19 @@ foreach(_n 6 10)
   add_test(NAME gpusolver_mccfr_v6_invariants_${_n}
     COMMAND mc6_validate invariants --seats ${_n} --stacks 10 --rounds 8)
 endforeach()
+
+# MC18 (docs/design/mc18.md §4): node locking against exact best responses. Heads-up push/fold 10 bb, the small
+# blind (or the big blind's calls) locked to a strength range that is not an equilibrium, the true game with exact
+# heads-up showdowns, 2e6 iterations: the locked seat gains nothing, the other's lock-aware gain is at most
+# 1 mbb (measured 0.27 with the big blind locked) and every clearly decided class plays the exact best response.
+# Three-handed in the chart convention, skipped without the three-way table.
+foreach(_seat SB BB)
+  add_test(NAME gpusolver_mccfr_mc18_lock_hu_${_seat}
+    COMMAND mc6_validate lock --seats 2 --stacks 10 --lock-seat ${_seat} --tables-dir ${_mc6_tables} --report 2e6
+            --max-gain-mbb 1 --min-agree 0.99)
+  set_tests_properties(gpusolver_mccfr_mc18_lock_hu_${_seat} PROPERTIES FIXTURES_REQUIRED mc6_hu_tables)
+endforeach()
+add_test(NAME gpusolver_mccfr_mc18_lock_3way
+  COMMAND mc6_validate lock --seats 3 --stacks 10 --model independent_classes --skip-missing --report 4e6
+          --max-gain-mbb 2 --min-agree 0.98)
+set_tests_properties(gpusolver_mccfr_mc18_lock_3way PROPERTIES SKIP_RETURN_CODE 77)

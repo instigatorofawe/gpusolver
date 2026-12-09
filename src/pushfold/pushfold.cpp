@@ -426,7 +426,8 @@ namespace {
 // Bottom-up pass for one seat: values under the profile (val) and, if br != nullptr, best-response values.
 // q (optional, profile layout): the counterfactual value of each action at the seat's decisions.
 void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, const std::vector<double>& tcfv,
-               std::vector<double>& val, std::vector<double>* br, std::vector<double>* q) {
+               std::vector<double>& val, std::vector<double>* br, std::vector<double>* q,
+               std::span<const uint8_t> locked = {}) {
   const rules::PreflopTree& tree = g.tree();
   const size_t K = size_t(g.classes());
   val.assign(tree.size() * K, 0.0);
@@ -448,16 +449,21 @@ void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, co
     if (nd.actor == seat) {
       const double* row = profile.data() + size_t(tree.action_offset(nd.decision)) * K;
       double* qrow = q ? q->data() + size_t(tree.action_offset(nd.decision)) * K : nullptr;
+      const uint8_t* lk = locked.empty() ? nullptr : locked.data() + size_t(nd.decision) * K;
       for (size_t c = 0; c < K; ++c) {
-        double s = 0, best = -INFINITY;
+        double s = 0, best = -INFINITY, follow = 0;
         for (size_t a = 0; a < k; ++a) {
           const double cv = val[size_t(edges[a].child) * K + c];
           s += row[c * k + a] * cv;
           if (qrow) qrow[c * k + a] = cv;
-          if (b) best = std::max(best, (*br)[size_t(edges[a].child) * K + c]);
+          if (b) {
+            const double cb = (*br)[size_t(edges[a].child) * K + c];
+            best = std::max(best, cb);
+            follow += row[c * k + a] * cb;
+          }
         }
         v[c] = s;
-        if (b) b[c] = best;
+        if (b) b[c] = lk && lk[c] ? follow : best;  // a locked infoset plays its lock in the best response too
       }
     } else {
       for (size_t a = 0; a < k; ++a) {
@@ -474,8 +480,11 @@ void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, co
 
 }  // namespace
 
-Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, ThreadPool* pool) {
+Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, ThreadPool* pool,
+                          std::span<const uint8_t> locked) {
   if (profile.size() != g.profile_size()) throw std::invalid_argument("profile size does not match the tree");
+  if (!locked.empty() && locked.size() != g.tree().decision_nodes().size() * size_t(g.classes()))
+    throw std::invalid_argument("locked flags: one per decision and class");
   const size_t K = size_t(g.classes());
   const int n = g.seats();
   const double scale = 1.0 / (g.total_weight() * double(g.tree().spot().bb));
@@ -488,7 +497,7 @@ Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, T
   ev.action_value_bb.assign(g.profile_size(), 0.0);
   for (int s = 0; s < n; ++s) {
     g.terminal_cfv(s, reach, tcfv, pool);
-    seat_pass(g, s, profile, tcfv, val, &br, &ev.action_value_bb);
+    seat_pass(g, s, profile, tcfv, val, &br, &ev.action_value_bb, locked);
     double v = 0, b = 0;
     for (size_t c = 0; c < K; ++c) {
       v += val[c];

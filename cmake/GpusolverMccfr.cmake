@@ -17,6 +17,7 @@ add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
   src/mccfr_engine/node_equity.cpp
+  src/mccfr_engine/preflop_locks.cpp
   src/mccfr_engine/preflop_solution.cpp
   src/mccfr_engine/preflop_backend.cpp
   src/api/stub/mccfr_stub_game.cpp)  # McTree: the node form of the compiled tree (stub and engines)

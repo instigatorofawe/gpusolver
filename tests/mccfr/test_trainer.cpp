@@ -332,3 +332,130 @@ TEST(mccfr_deterministic_fixture_hashes) {
   CHECK_EQ(a.store().hash(), 0x301abf3779d15bfbull);
   CHECK_EQ(b.store().hash(), 0xc9a79b38ccbc836dull);
 }
+
+// ---- Node locking (MC18; trainer.hpp header comment)
+
+namespace {
+
+// Kuhn, two players: player 0's infosets locked to a strategy that is not an equilibrium (bets the queen half the
+// time, never bluffs the jack, calls a bet with the queen always).
+std::vector<InfosetLock> kuhn_p0_locks(const KuhnGame& g) {
+  std::vector<InfosetLock> out;
+  const PublicTree& t = g.tree();
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    const PublicNode& n = t.node(i);
+    if (n.kind != NodeKind::kDecision || n.actor != 0) continue;
+    const bool root = i == 0;  // check (0) or bet (1); facing a bet: fold (0) or call (1)
+    for (uint32_t c = 0; c < n.num_classes; ++c) {
+      const double second = root ? (c == 0 ? 0.0 : c == 1 ? 0.5 : 1.0) : (c == 0 ? 0.0 : 1.0);
+      out.push_back({i, c, {1.0 - second, second}});
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+// Player 0 locked everywhere: its averages are the lock, its tables are never touched, and player 1 learns an
+// exact best response to it (the exact evaluator's best response of player 1 against the locked profile).
+TEST(mccfr_locks_kuhn_best_response) {
+  KuhnGame g(2);
+  auto pool = pool_of(1);
+  for (AveragePolicy avg : {AveragePolicy::kAllSwa, AveragePolicy::kAllPass}) {
+    TrainerOptions o = small_opts(Mode::kHogwild, 1000);
+    o.average = avg;
+    Trainer<KuhnGame> tr(g, o, *pool);
+    const auto locks = kuhn_p0_locks(g);
+    tr.set_locks(locks);
+    CHECK_EQ(tr.locked_infosets(), uint64_t(locks.size()));
+    tr.run_rounds(200);
+    const ExactResult r = exact_average(tr);
+    const double gain1 = r.best_response[1] - r.value[1];
+    std::cout << "    kuhn2 locked p0 (" << (avg == AveragePolicy::kAllSwa ? "swa" : "pass") << "): p1 value "
+              << r.value[1] << ", best response " << r.best_response[1] << ", gain " << gain1 << "\n";
+    CHECK(gain1 >= -1e-12 && gain1 < 2e-3);
+    CHECK(r.best_response[0] - r.value[0] > 0.01);  // the lock itself is exploitable: it is not an equilibrium
+    for (const InfosetLock& l : locks) {
+      double s[2], cur[2];
+      tr.average_strategy(l.node, l.cls, s);
+      tr.current_strategy(l.node, l.cls, cur);
+      CHECK(s[0] == l.strategy[0] && s[1] == l.strategy[1]);
+      CHECK(cur[0] == l.strategy[0] && cur[1] == l.strategy[1]);
+      const float* rg = tr.store().regrets(l.node, l.cls);
+      const double* av = tr.store().averages(l.node, l.cls);
+      CHECK(rg[0] == 0 && rg[1] == 0 && av[0] == 0 && av[1] == 0);  // never updated
+    }
+    // avg_pos_regret counts the unlocked player only.
+    const auto apr = tr.avg_pos_regret();
+    CHECK_EQ(apr[0], 0.0);
+    CHECK(apr[1] > 0);
+  }
+}
+
+// Locks in deterministic mode: the same tables at any thread count; locking and clearing before the first round
+// is the unlocked run bit for bit; a refused lock set changes nothing.
+TEST(mccfr_locks_deterministic_and_cleared) {
+  LeducGame g;
+  TrainerOptions o = small_opts(Mode::kDeterministic, 2048);
+  o.batch = 128;
+  o.average = AveragePolicy::kAllPass;
+  std::vector<InfosetLock> locks;
+  const PublicNode& root = g.tree().node(0);
+  for (uint32_t c = 0; c < root.num_classes; ++c) {
+    std::vector<double> row(root.num_children, 0.0);
+    row[c % root.num_children] = 3.0;  // normalized by the trainer
+    row[root.num_children - 1] += 1.0;
+    locks.push_back({0, c, row});
+  }
+  uint64_t ref = 0;
+  for (int threads : {1, 3}) {
+    auto pool = pool_of(threads);
+    Trainer<LeducGame> tr(g, o, *pool);
+    tr.set_locks(locks);
+    tr.run_rounds(4);
+    if (threads == 1) ref = tr.store().hash();
+    CHECK_EQ(tr.store().hash(), ref);
+    double s[kMaxActions];
+    tr.average_strategy(0, 1, s);
+    double sum = 0;
+    for (uint32_t a = 0; a < root.num_children; ++a) sum += s[a];
+    CHECK_NEAR(sum, 1.0, 1e-15);
+  }
+  auto pool = pool_of(2);
+  Trainer<LeducGame> plain(g, o, *pool), cleared(g, o, *pool);
+  cleared.set_locks(locks);
+  cleared.set_locks({});
+  CHECK_EQ(cleared.locked_infosets(), uint64_t(0));
+  plain.run_rounds(4);
+  cleared.run_rounds(4);
+  CHECK_EQ(plain.store().hash(), cleared.store().hash());
+  CHECK(plain.store().hash() != ref);
+
+  // Refusals: nothing changes.
+  Trainer<LeducGame> tr(g, o, *pool);
+  tr.set_locks(locks);
+  const auto refused = [&](InfosetLock bad) {
+    std::vector<InfosetLock> v = locks;
+    v.push_back(std::move(bad));
+    bool threw = false;
+    try {
+      tr.set_locks(v);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(tr.locked_infosets(), uint64_t(locks.size()));
+  };
+  uint32_t terminal = 0;
+  while (g.tree().node(terminal).kind != NodeKind::kTerminal) ++terminal;
+  refused({terminal, 0, {1.0}});
+  refused({0, root.num_classes, std::vector<double>(root.num_children, 1.0)});
+  refused({0, 0, std::vector<double>(root.num_children + 1, 1.0)});
+  refused({0, 0, std::vector<double>(root.num_children, 0.0)});
+  std::vector<double> neg(root.num_children, 1.0);
+  neg[0] = -1;
+  refused({0, 0, neg});
+  std::vector<double> nan(root.num_children, 1.0);
+  nan[0] = std::nan("");
+  refused({0, 0, nan});
+}

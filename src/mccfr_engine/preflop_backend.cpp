@@ -25,6 +25,7 @@
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "mccfr_engine/node_equity.hpp"
+#include "mccfr_engine/preflop_locks.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/uuid.hpp"
 #include "spot/spot.hpp"
@@ -609,6 +610,15 @@ class PreflopBackend final : public session::SolveBackend {
           throw BuildError(Code::kUnsupported, e.what());
         }
         parent_id_ = json::parse(resume->info.header_text).value("solution_id", "");
+        // MC18: the file's locks (gs.sol `locks` section) hold again, so the continued job is the one that went on.
+        if (!resume->locks_json.empty()) {
+          const api::LockResult lr = set_locks(resume->locks_json, true);
+          if (!lr.applied)
+            throw BuildError(Code::kFormat, "gs.sol: the file's locks do not apply: " + lr.status.message);
+          std::snprintf(buf, sizeof buf, "Locks restored: %lld row(s) on %lld node(s)", (long long)lr.rows,
+                        (long long)lr.instances);
+          log(buf);
+        }
         std::snprintf(buf, sizeof buf, "Continuing %s at MCCFR iteration %llu (round %llu)", resume->info.path.c_str(),
                       (unsigned long long)engine_->iteration(), (unsigned long long)engine_->rounds());
         log(buf);
@@ -626,6 +636,7 @@ class PreflopBackend final : public session::SolveBackend {
     // live_seat_view); NodeFlags::runouts says where. Preflop nodes and the flop deal never do.
     c.runouts = bool(bp_);
     if (kind_ == Kind::kLoaded) {
+      c.node_locking = false;  // opened files refuse lock changes (gui_contracts.md §4.13); Solution::locks_json reads
       c.resumable = !pf && loaded_mode_ == "full";
       c.save_modes = save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly) |
                      (loaded_mode_ == "full" ? save_bit(SaveMode::kFull) : 0u);
@@ -692,9 +703,20 @@ class PreflopBackend final : public session::SolveBackend {
                    st.prunable_actions ? 100.0 * double(st.pruned_actions) / double(st.prunable_actions) : 0.0, it});
     }
     if (cg_) {
-      const pushfold::Evaluation e = pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get());
+      // MC18: with locks, the locked game's best responses (a locked infoset plays its lock), so nashconv_mbb and
+      // the gains converge to 0 at the constrained equilibrium (gui_contracts.md §4.13, lock-aware stop rule).
+      const std::vector<uint8_t> lk = engine_ && engine_->locked_infosets() ? locked_flags() : std::vector<uint8_t>{};
+      const pushfold::Evaluation e =
+          pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get(), lk);
       m.push_back({"nashconv_mbb", e.nash_conv_bb * 1000.0, it});
       for (int s = 0; s < n; ++s) ev[size_t(s)] = e.value_bb[size_t(s)] * 1000.0;
+      if (!lk.empty()) {
+        // gain_pct_seat<s> (the heads-up engine's ids, so Targets::target_seat stops on one seat): % of the
+        // starting pot.
+        const double pot_bb = double(spot_.view->node(0).pot()) / double(spot_.tree->spot().bb);
+        for (int s = 0; s < n; ++s)
+          m.push_back({"gain_pct_seat" + std::to_string(s), 100.0 * e.gain_bb[size_t(s)] / pot_bb, it});
+      }
     } else if (engine_) {
       const auto rv = nlhe::root_values(engine_->game(), policy(), opts_.metric_deals, opts_.trainer.seed + 7919,
                                         &engine_->pool());
@@ -730,6 +752,71 @@ class PreflopBackend final : public session::SolveBackend {
   }
   std::string checkpoint_file() const override { return engine_ ? opts_.checkpoint_file : std::string(); }
   double checkpoint_every_s() const override { return engine_ ? opts_.checkpoint_every_s : 0.0; }
+
+  // ---- Node locking (MC18; preflop_locks.hpp, gui_contracts.md §4.13): nlhe_mccfr jobs only.
+  api::LockResult set_locks(const std::string& doc, bool apply) override {
+    api::LockResult r;
+    if (kind_ != Kind::kMccfr || !engine_) {
+      r.status = {Code::kUnsupported,
+                  kind_ == Kind::kLoaded ? "an opened solution cannot change its locks"
+                                         : "node locking needs the nlhe_mccfr engine",
+                  ""};
+      return r;
+    }
+    const auto resolve = [this](const std::string& path) {
+      LockTarget t;
+      std::string p = path;
+      if (p.rfind("isolver://", 0) == 0) {
+        p = canonical_path(path, t.status);
+        if (!t.status.ok()) return t;
+      } else if (p.rfind("r:", 0) == 0) {
+        t.status = {Code::kUnsupported, "Pio node ids do not exist for preflop-rooted spots", path};
+        return t;
+      }
+      const Walk w = walk(p, t.status);
+      if (w.empty()) {
+        if (t.status.ok()) t.status = {Code::kNotFound, "no such node", path};
+        return t;
+      }
+      const size_t last = w.size() - 1;
+      if (w.is_post(last)) {
+        t.status = {Code::kUnsupported, "postflop (bucket) nodes of a blueprint cannot be locked", path};
+        return t;
+      }
+      if (!is_decision(w, last)) {
+        t.status = {Code::kInvalidArgument, "not a decision node", path};
+        return t;
+      }
+      const McNode& nd = spot_.view->node(w.pre[last]);
+      t.node = w.pre[last];
+      t.actor = nd.actor;
+      t.path = nd.path;
+      for (const api::Action& a : nd.actions) t.actions.push_back(a.token);
+      return t;
+    };
+    PreflopLockPlan plan = plan_preflop_locks(doc, resolve, spot_.view->spot().weights);
+    r = std::move(plan.result);
+    r.bytes = memory_;
+    if (!r.status.ok() || !apply) return r;
+    try {
+      engine_->set_locks(plan.locks);
+    } catch (const std::invalid_argument& e) {
+      r.status = {Code::kInvalidArgument, e.what(), "/locks"};
+      r.errors.push_back({-1, r.status});
+      return r;
+    } catch (const std::bad_alloc&) {
+      r.status = {Code::kOutOfMemory, "set_locks: the locks were not applied", ""};
+      return r;
+    }
+    const double scale = lock_regret_scale();
+    for (const mccfr::InfosetLock& w : plan.writes) engine_->set_strategy(w.node, w.cls, w.strategy, scale);
+    r.applied = true;
+    locks_json_ = std::move(plan.persistent_json);
+    profile_valid_ = false;  // the average strategy now holds the locks
+    if (values_iteration_ > 0) value_pass();
+    return r;
+  }
+  std::string locks_json() const override { return kind_ == Kind::kLoaded ? loaded_locks_ : locks_json_; }
 
   // ---- Queries (MC10: a path may continue past a flop root of a blueprint into its postflop subtree)
   PathResolution resolve(const std::string& path) override {
@@ -866,6 +953,7 @@ class PreflopBackend final : public session::SolveBackend {
       }
       in.provenance_json = prov.dump();
       in.summary_preflop_json = summary_preflop(prof);
+      in.locks_json = locks_json();  // MC18: the rows they lock are already in strategy/preflop
       std::vector<float> regrets;
       std::vector<double> averages;
       std::string raw_r, raw_a;
@@ -973,6 +1061,7 @@ class PreflopBackend final : public session::SolveBackend {
     loaded_provenance_ = f.provenance_json;
     loaded_summary_root_ = f.summary_root_json;
     loaded_state_ = f.state_json;
+    loaded_locks_ = f.locks_json;
     loaded_id_ = f.info.header["solution_id"].as_string("solution_id");
     const json root = json::parse(f.summary_root_json, nullptr, false);
     loaded_iteration_ = root.is_object() && root.contains("iteration") ? root["iteration"].get<uint32_t>() : 0;
@@ -1146,6 +1235,23 @@ class PreflopBackend final : public session::SolveBackend {
       p["gamma"] = opts_.pf.gamma;
     }
     return p;
+  }
+
+  // MC18: per decision (PreflopTree order) and class, whether the trainer locks the infoset
+  // (pushfold::evaluate_exact's `locked`).
+  std::vector<uint8_t> locked_flags() const {
+    const auto& dec = spot_.tree->decision_nodes();
+    std::vector<uint8_t> f(dec.size() * size_t(K), 0);
+    for (size_t d = 0; d < dec.size(); ++d)
+      for (int c = 0; c < K; ++c) f[d * size_t(K) + size_t(c)] = engine_->locked(uint32_t(dec[d]), uint32_t(c));
+    return f;
+  }
+  // E10b's reg_scale for "lock": false rows: a power of two near the starting pot in chips, over 1024 (one MCCFR
+  // regret update at a reached infoset is of the order of the pot, so the written row has little inertia),
+  // clamped to [2^-24, 1].
+  double lock_regret_scale() const {
+    const double pot = std::max(1.0, double(spot_.view->node(0).pot()));
+    return std::clamp(std::exp2(std::round(std::log2(pot / 1024.0))), std::exp2(-24.0), 1.0);
   }
 
   // The current average strategy as a profile (cached per iteration).
@@ -1816,10 +1922,12 @@ class PreflopBackend final : public session::SolveBackend {
   MetricVec last_metrics_;
   std::vector<double> ev_se_mbb_;  // sampled ev_seat<s>: the standard errors of the last measure() (mbb)
   std::string parent_id_;
+  std::string locks_json_;  // MC18: the gs.locks/1 document in effect (normalized; "" = none)
   // loaded
   std::unique_ptr<PreflopFile> loaded_file_;
   std::vector<double> loaded_profile_;
   std::string loaded_engine_, loaded_mode_, loaded_provenance_, loaded_summary_root_, loaded_state_, loaded_id_;
+  std::string loaded_locks_;  // the file's `locks` section
   uint32_t loaded_iteration_ = 0;
 };
 
@@ -1832,6 +1940,10 @@ api::EngineInfo nlhe_mccfr_info() {
   e.version = "0.6.0";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
+  // MC18: the lock calls (check_locks / apply_locks / clear_locks / get_locks) work on live jobs at preflop
+  // decisions (hand classes; not blueprint postflop nodes), but the capability stays unadvertised until the GUI
+  // part of MC18 lands (after UA1 / UA3; mc18.md §6-7): the app keys its lock editor, the grid's Lock Strategy
+  // entry and the save sheet's wording on it, and has no seat-aware preflop editor yet.
   e.caps.node_locking = false;
   e.caps.tree_editing = false;
   e.caps.resumable = true;
@@ -1847,6 +1959,9 @@ api::EngineInfo nlhe_mccfr_info() {
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});
   e.metrics.push_back({"nashconv_mbb", "NashConv (exact games only)", "mbb/hand", true});
+  // MC18: with locks, on exact games (2-3 seats): each seat's best-response gain in the locked game.
+  for (int s = 0; s < pushfold::kMaxExactSeats; ++s)
+    e.metrics.push_back({"gain_pct_seat" + std::to_string(s), "Best-response gain seat " + std::to_string(s), "% pot", true});
   for (int s = 0; s < 10; ++s)
     e.metrics.push_back({"ev_seat" + std::to_string(s), "EV seat " + std::to_string(s) + " (estimate)", "mbb/hand", false});
   e.primary_metric = "avg_pos_regret_mbb";
