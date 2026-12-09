@@ -245,7 +245,9 @@ struct NodeView {
   // MC19 (mccfr.md §7, gui_contracts.md §4.16): the standard errors of sampled values, in ev's unit; filled
   // with ev (kValues) and action_ev (kActionValues) when values_estimated and the engine measures them, else
   // empty (exact values, or an engine that does not). Same layout as ev / action_ev; 0 where a value is exact or
-  // not present. The UI shows "±se" with a value and marks values whose se exceeds its threshold as uncertain.
+  // not present, +infinity where a present combo has no estimate (its class never reached the node in the
+  // deals). live_seat_view() moves ev_se's rows with ev's. The UI shows "±se" with a value and marks values
+  // whose se exceeds its threshold as uncertain.
   FloatVec ev_se;            // seats x 1326
   FloatVec action_ev_se;     // actions x 1326 (actor)
   FloatVec matchups;       // seats x 1326, opponent reach compatible with the hand ("real" freq)
