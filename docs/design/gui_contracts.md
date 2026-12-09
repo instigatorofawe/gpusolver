@@ -1187,9 +1187,10 @@ Additive: two fields at the end of the value block of `NodeView` (types.hpp), no
 
 **Meaning.** The standard error of the value beside it, in the same unit (chips won from the pot as it stands,
 nodeview.md §5). Filled only where the values are estimates that the engine measures: today `nlhe_mccfr` at
-preflop and blueprint postflop nodes, live and opened (mccfr.md §7, mc19.md §2). Exact engines (`hu_postflop`,
-hybrid, `pushfold_exact`) and the stubs leave both empty, which means "exact or not measured", never "zero
-error". Entries are 0 where the combo is not `present` (and for a fold: its value is exactly 0), and +infinity
+preflop and blueprint postflop nodes and `pushfold_exact` (whose node values are sampled the same way), live and
+opened (mccfr.md §7, mc19.md §2). `hu_postflop`, hybrid and the stubs leave both empty, which means "exact or
+not measured", never "zero error". Entries are 0 where the combo is not `present` (and for a fold: its value is
+exactly 0), and +infinity
 where a present combo has no estimate (its class never reached the node in the deals: the value beside it is a
 placeholder 0). `live_seat_view()` (§4.15) moves `ev_se`'s rows with `ev`'s; `action_ev_se` is per actor and
 stays. The range aggregates (`seat_ev`, `action_ev_avg`) get no error field; a UI that needs one may use the
