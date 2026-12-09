@@ -247,7 +247,7 @@ struct TiedTrainer::Impl {
     std::unique_ptr<Solver> solver;
     TiedAccess* access = nullptr;
     TiedBuckets ids;
-    bool have_ids = false;
+    bool have_ids = false, ids_given = false;  // given: by the constructor (kept); else from fn (per build)
     std::array<int64_t, 2> ver{-1, -1};  // version of R_q expanded into the rows (-1: they hold r)
     uint64_t last_use = 0;
   };
@@ -280,7 +280,7 @@ struct TiedTrainer::Impl {
     m.resize(w.size());
     for (size_t i = 0; i < ids.size(); ++i) {
       m[i].ids = std::move(ids[i]);
-      m[i].have_ids = true;
+      m[i].have_ids = m[i].ids_given = true;
     }
     R.assign(tables.size, 0.0);
     C.assign(tables.size, 0.0);
@@ -308,6 +308,10 @@ struct TiedTrainer::Impl {
         m[size_t(victim)].solver.reset();
         m[size_t(victim)].access = nullptr;
         m[size_t(victim)].ver = {-1, -1};
+        if (!m[size_t(victim)].ids_given) {  // recomputed at the next build: memory stays O(resident)
+          m[size_t(victim)].ids = TiedBuckets{};
+          m[size_t(victim)].have_ids = false;
+        }
         --built;
       }
     }

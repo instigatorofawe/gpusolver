@@ -80,3 +80,15 @@ if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME pcs_multiflop_smoke_es
     COMMAND pcs_multiflop --flops 2 --method es --round 1024 --threads 2 --max-iters 2 --turn-bet "" --river-bet "")
 endif()
+
+# MC11b: the T0 bucket ladder (bucket-tied vector CFR over the exact engine, per gsabs abstraction).
+add_executable(t0_ladder t0_ladder.cpp)
+target_link_libraries(t0_ladder PRIVATE gs_abs gpusolver_gpu gpusolver_options)
+target_compile_definitions(t0_ladder PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME t0_ladder_smoke_fw
+    COMMAND t0_ladder --flops 2 --abs rank,exact --threads 2 --max-iters 2 --turn-bet "" --river-bet "")
+  add_test(NAME t0_ladder_smoke_sampled
+    COMMAND t0_ladder --flops 3 --abs rank --flops-per-iter 1 --resident 1 --threads 2 --max-iters 3
+            --turn-bet "" --river-bet "")
+endif()
