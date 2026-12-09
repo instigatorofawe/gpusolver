@@ -37,7 +37,9 @@ const char* const kHelp =
     "--engine names pushfold_exact (2-3 seats, push/fold trees: exact). For these engines an iteration\n"
     "(--max-iters, the document's targets.max_iterations) is a round: traversals_per_iteration MCCFR\n"
     "iterations, each one traversal per seat (nlhe_mccfr), or one DCFR iteration (pushfold_exact); --target\n"
-    "is in the engine's primary metric (mbb/hand), and a limit is required.\n"
+    "is in the engine's primary metric (mbb/hand), and a limit is required. A postflop spot of three seats\n"
+    "solves on nlhe_mccfr too (abstracted: engine option abstraction.fingerprint is required); its --target is\n"
+    "a sampled exploitability estimate in % of the starting pot.\n"
     "\n"
     "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
     "(default 1800) and when the run ends; --continue resumes it after a crash. A checkpoint_file in the\n"
@@ -197,6 +199,7 @@ int cmd_solve(int argc, char** argv, int first) {
 
   std::string text;
   DiagnosticVec doc_errors;
+  bool three_way = false;  // MC14: a standalone three-way postflop spot (primary metric exploitability_pct)
   if (cont) {
     // A Full save: the probe (header only) gives the spot and the memory; the build checks the rest.
     const SolutionProbe pr = probe_solution(file);
@@ -209,6 +212,7 @@ int cmd_solve(int argc, char** argv, int first) {
       s.engine_id = "nlhe_mccfr";
       s.engine_given = true;
     }
+    three_way = game == "nlhe_postflop3";
   } else {
     text = read_input(file);
     doc_errors = apply_spotdoc_defaults(text, s);
@@ -228,15 +232,20 @@ int cmd_solve(int argc, char** argv, int first) {
   if (max_seconds) s.targets.max_seconds = *max_seconds;
   if (threads) s.threads = *threads;
   if (perf) s.perf = *perf;
-  if (!cont && !s.engine_given) {  // the engine follows the spot
+  if (!cont) {
     const SpotCheck pre = check_spot(text);
-    if (pre.status.ok()) s.engine_id = default_engine_for(pre.normalized_json);
+    if (!s.engine_given && pre.status.ok()) s.engine_id = default_engine_for(pre.normalized_json);  // follows the spot
+    const auto j = nlohmann::json::parse(pre.normalized_json, nullptr, false);
+    three_way = pre.status.ok() && j.is_object() && j.contains("seats") && j["seats"].is_array() &&
+                j["seats"].size() == 3 && j.contains("start") && j["start"].is_object() &&
+                j["start"].value("street", "") != "preflop";
   }
   const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
   if (preflop && !s.target_given) s.targets.target_metric = s.engine_id == "pushfold_exact" ? 1e-4 : 0;
   if (s.engine_id == "nlhe_mccfr" && s.targets.target_metric == 0 && s.targets.max_iterations == 0 &&
       s.targets.max_seconds == 0)
-    throw UsageError("solve", "nlhe_mccfr needs a limit: --max-iters (rounds), --max-seconds or --target (mbb/hand)");
+    throw UsageError("solve", std::string("nlhe_mccfr needs a limit: --max-iters (rounds), --max-seconds or --target (") +
+                                  (three_way ? "% pot" : "mbb/hand") + ")");
   const EngineOptions eo = engine_options(s);
   const std::string autosave = autosave_file(eo);
   std::string primary = "exploitability_pct", primary_unit = "% pot";
@@ -246,6 +255,10 @@ int cmd_solve(int argc, char** argv, int first) {
       for (const MetricDef& m : e.metrics)
         if (m.id == primary) primary_unit = m.unit;
     }
+  if (three_way && s.engine_id == "nlhe_mccfr") {  // the job's primary metric for these spots (mc14.md §6.3)
+    primary = "exploitability_pct";
+    primary_unit = "% pot";
+  }
 
   if (cont) {
     check_writable(*out);
@@ -379,8 +392,9 @@ int cmd_solve(int argc, char** argv, int first) {
         std::fprintf(stderr, "Exploitability: %.4f%% pot (%.4f chips)\n", pct->value, chips->value);
       if (preflop) {
         for (const Metric& m : p.metrics)
-          if (m.id == primary || m.id == "nashconv_mbb" || m.id == "avg_pos_regret_mbb")
-            std::fprintf(stderr, "%s: %.6g mbb/hand\n", m.id.c_str(), m.value);
+          if (m.id == "nashconv_mbb" || m.id == "avg_pos_regret_mbb" || (m.id == primary && !(pct && chips)))
+            std::fprintf(stderr, "%s: %.6g %s\n", m.id.c_str(), m.value,
+                         m.id == primary ? primary_unit.c_str() : "mbb/hand");
         // Exact where the engine has the exact evaluator (it reports nashconv_mbb), else sampled estimates.
         const bool exact = find_metric(p.metrics, "nashconv_mbb") != nullptr;
         std::fprintf(stderr,
