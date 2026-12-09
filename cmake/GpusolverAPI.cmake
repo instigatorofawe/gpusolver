@@ -16,6 +16,7 @@ include(GpusolverZstd)
 
 add_library(gpusolver_session STATIC
   src/session/job_core.cpp
+  src/session/locks_doc.cpp
   src/session/progress_board.cpp
   src/session/query_queue.cpp
   src/session/uuid.cpp)
