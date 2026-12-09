@@ -10,5 +10,10 @@ namespace isolver {
 // Browser's spot selector (seat chips in action order, a chip click selects the grid seat, Spots ▾ and a
 // spot), the absence of legacy-format node ids, and a push / fold preset; screenshots of both tabs.
 void add_mc7_steps(const GateHooks& h);
+// MC7b: saved preflop solutions from disk. Two files made in-process with the real engines (a 6-max preflop
+// solution, flops paid at equity, and an MC10 HU blueprint over synthetic buckets; one iteration each, the test
+// equity tables) are opened through File ▸ Open's path: each opens as a preflop window at once, browses the
+// preflop grid and Spots ▾ (6-max), and a postflop node of the blueprint.
+void add_mc7b_steps(const GateHooks& h);
 
 }  // namespace isolver

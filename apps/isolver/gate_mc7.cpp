@@ -5,10 +5,14 @@
 // Controls are clicked through the window's input path at their probed rectangles (TreeState.control-probes).
 #include "gate_mc7.hpp"
 
+#include <atomic>
 #include <memory>
+#include <nlohmann/json.hpp>
+#include <thread>
 
 #include "app.hpp"
 #include "app/preflop.hpp"
+#include "app/spot_document.hpp"
 #include "document.hpp"
 #include "preflop_tab.hpp"
 #include "tree_tab.hpp"
@@ -357,6 +361,223 @@ void add_mc7_steps(const GateHooks& hooks) {
     return true;
   }, 120);
   add("mc7-settle", [u] { return u->h.waited() >= 3; });
+}
+
+namespace {
+
+// One iteration of `spot_file` (a gs.spotdoc/2 example) with its own engine and `extra` merged into its options,
+// saved Standard to `out`. Empty on success, else what failed. Blocking (a fraction of a second).
+std::string make_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,
+                          const std::filesystem::path& out) {
+  namespace api = gs::api;
+  api::Status st;
+  const auto doc = gs::app::load_spot_document(spot_file, &st);
+  if (!doc || !doc->engine) return spot_file.filename().string() + ": " + (st.ok() ? "no engine block" : st.message);
+  nlohmann::json o = nlohmann::json::parse(doc->engine->options_json, nullptr, false);
+  if (!o.is_object()) o = nlohmann::json::object();
+  o.update(extra);
+  api::EngineOptions eo;
+  eo.engine_id = doc->engine->engine_id;
+  eo.engine_json = o.dump();
+  gs::app::JobRef job(api::job_create(eo.engine_id, st), gs_api_job_release);
+  if (!job) return eo.engine_id + ": " + st.message;
+  auto wait_for = [&](std::initializer_list<api::JobState> want) {
+    api::Progress p = job->progress(0);
+    for (int i = 0; i < 600; ++i) {
+      for (auto w : want)
+        if (p.state == w) return p;
+      if (p.state == api::JobState::kFailed) return p;
+      p = job->wait_progress(p.seq, 100, 0);
+    }
+    return p;
+  };
+  if (st = job->build(doc->spot_json, eo); !st.ok()) return "build: " + st.message;
+  api::Progress p = wait_for({api::JobState::kReady});
+  if (p.state != api::JobState::kReady) return "build: " + p.error.message;
+  api::Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 1;
+  if (st = job->go(t); !st.ok()) return "go: " + st.message;
+  p = wait_for({api::JobState::kFinished, api::JobState::kStopped});
+  if (p.state != api::JobState::kFinished && p.state != api::JobState::kStopped) return "go: " + p.error.message;
+  const api::SaveResult r = job->save(out.string(), api::SaveMode::kStandard);
+  return r.status.ok() ? std::string() : "save: " + r.status.message;
+}
+
+struct MC7b {
+  MC7 m;
+  std::filesystem::path six, bp;
+  struct Made {  // shared with the maker thread, which never holds the MC7b itself
+    std::atomic<bool> done{false};
+    std::string error;  // written before done
+  };
+  std::shared_ptr<Made> made = std::make_shared<Made>();
+  std::string make_error;
+  std::thread maker;
+  ~MC7b() {
+    if (maker.joinable()) maker.detach();  // it only touches `made`
+  }
+};
+
+}  // namespace
+
+void add_mc7b_steps(const GateHooks& hooks) {
+  auto u = std::make_shared<MC7b>();
+  u->m.h = hooks;
+  const GateHooks& h = u->m.h;
+  auto add = [&h](std::string name, std::function<bool()> f, int max_ticks = 60) {
+    h.add(std::move(name), std::move(f), max_ticks);
+  };
+  add("mc7b-make", [u] {
+    if (!u->maker.joinable()) {
+      const std::filesystem::path src(GPUSOLVER_SOURCE_DIR);
+      const std::string tables = (src / "tests" / "data" / "equity").string();
+      u->six = u->m.h.docs / "mc7b_6max.isol";
+      u->bp = u->m.h.docs / "mc7b_hu_blueprint.isol";
+      u->maker = std::thread([made = u->made, six = u->six, bp = u->bp, src, tables] {
+        std::string e = make_solution(src / "schemas/examples/v2/6max_100bb.ispot", {{"tables_dir", tables}}, six);
+        if (e.empty())
+          e = make_solution(src / "schemas/examples/v2/hu_100bb_blueprint.ispot",
+                            {{"tables_dir", tables},
+                             {"traversals_per_iteration", 4096},
+                             {"abstraction", {{"fingerprint", "synthetic:mod:8,8,8"}}},
+                             {"buckets", {{"flop", 8}, {"turn", 8}, {"river", 8}}}},
+                            bp);
+        made->error = e;
+        made->done = true;
+      });
+    }
+    if (!u->made->done) return false;
+    u->maker.join();
+    u->make_error = u->made->error;
+    u->m.h.record("mc7b-make", u->make_error.empty(),
+                  u->make_error.empty() ? "6-max preflop and HU blueprint solutions saved" : u->make_error);
+    return true;
+  }, 1200);
+  // Each file opens as a preflop window at once: the kind is decided from the header before the window exists.
+  auto open_step = [u, &add](const std::string& name, bool blueprint) {
+    add(name, [u, name, blueprint] {
+      MC7& m = u->m;
+      if (!u->make_error.empty()) {
+        m.h.record(name, false, "no file (see mc7b-make)");
+        return true;
+      }
+      m.h.clear_events();
+      m.P = m.h.app->open_path(blueprint ? u->bp : u->six);
+      if (!m.P) {
+        m.h.record(name, false, "File ▸ Open made no window");
+        return true;
+      }
+      m.win().set_size(slint::LogicalSize({1280.0f, 840.0f}));
+      m.start();
+      const int seats = blueprint ? 2 : 6;
+      m.need(m.P->preflop_tab() != nullptr, "the preflop setup tab");
+      m.need(m.ws().browse_mode() && m.ws().preflop(), "a preflop browse window");
+      m.need(m.ws().seat_count() == seats, std::to_string(seats) + " seats (" + std::to_string(m.ws().seat_count()) + ")");
+      m.h.record(name, m.ok, m.verdict("opened " + (blueprint ? u->bp : u->six).filename().string()));
+      return true;
+    });
+  };
+  auto wait_open = [u](const std::string& name) {
+    MC7& m = u->m;
+    if (m.lost(name)) return true;
+    const auto ph = m.ws().loader().phase();
+    if (ph == gs::app::SolutionLoader::Phase::kFailed) {
+      m.h.record(name, false, "the open failed: " + m.ws().loader().error().message);
+      return true;
+    }
+    return ph == gs::app::SolutionLoader::Phase::kOpen && m.P->browser().snapshot() && !m.P->browser().loading() &&
+           m.h.waited() >= 2;
+  };
+  auto close_step = [u, &add](const std::string& name) {
+    add(name, [u, name] {
+      MC7& m = u->m;
+      if (!m.P) return true;
+      if (m.alive() && m.h.waited() == 0) m.P->command("file.close");
+      if (auto* c = m.h.app->confirm_dialog(); c && (*c)->window().is_visible()) {
+        m.h.app->answer_confirm(DialogChoice::kDestructive);
+        return false;
+      }
+      if (m.alive()) return false;
+      m.P = nullptr;
+      if (m.h.doc) m.h.doc->window()->show();
+      return true;
+    }, 120);
+  };
+
+  open_step("mc7b-open-6max", false);
+  add("mc7b-6max-root", [u, wait_open] {
+    MC7& m = u->m;
+    if (!wait_open("mc7b-6max-root")) return false;
+    if (m.gone() || !m.P->browser().snapshot()) return true;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(s->node().header.path == "-" || s->node().header.path.empty(), "at the root (" + s->node().header.path + ")");
+    m.need(s->node().header.actor == 2, "UTG to act");
+    m.need(s->node().seats.size() == 6, "six seats");
+    const auto c = m.ps().get_chips();
+    m.need(c && c->row_count() == 6, "six seat chips");
+    m.need(!s->node().strategy.empty(), "a strategy grid");
+    m.h.record("mc7b-6max-root", m.ok, m.verdict(m.chips()));
+    m.h.shot(m.win(), "mc7b_6max_root.png");
+    m.click_slot(pf_slot::kSpots);
+    return true;
+  }, 600);
+  add("mc7b-6max-spots", [u] {
+    MC7& m = u->m;
+    if (m.lost("mc7b-6max-spots")) return true;
+    if (!m.pf()->spots_ready() || m.h.waited() < 2) return false;
+    m.start();
+    const auto& sp = m.pf()->spots();
+    m.need(m.ps().get_spots_open() && !sp.empty(), "Spots ▾ lists the saved solution's spots");
+    m.h.record("mc7b-6max-spots", m.ok, m.verdict(std::to_string(sp.size()) + " spots"));
+    m.h.shot(m.win(), "mc7b_6max_spots.png");
+    m.P->browser().go_to("R250");
+    return true;
+  }, 300);
+  add("mc7b-6max-node", [u] {
+    MC7& m = u->m;
+    if (m.lost("mc7b-6max-node")) return true;
+    if (m.P->browser().loading() || !m.P->browser().snapshot() || m.h.waited() < 2) return false;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(s->node().header.path == "R250", "at R250 (" + s->node().header.path + ")");
+    m.need(s->node().header.actor == 3, "HJ to act");
+    m.h.record("mc7b-6max-node", m.ok, m.verdict(m.chips()));
+    return true;
+  }, 300);
+  close_step("mc7b-6max-close");
+
+  open_step("mc7b-open-blueprint", true);
+  add("mc7b-blueprint-root", [u, wait_open] {
+    MC7& m = u->m;
+    if (!wait_open("mc7b-blueprint-root")) return false;
+    if (m.gone() || !m.P->browser().snapshot()) return true;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(s->node().seats.size() == 2 && s->node().header.street == gs::api::Street::kPreflop, "a HU preflop root");
+    m.need(!s->node().strategy.empty(), "a strategy grid");
+    m.h.record("mc7b-blueprint-root", m.ok, m.verdict(m.chips()));
+    m.P->browser().go_to("C/X/DQsJh2h");
+    return true;
+  }, 600);
+  add("mc7b-blueprint-flop", [u] {
+    MC7& m = u->m;
+    if (m.lost("mc7b-blueprint-flop")) return true;
+    if (m.P->browser().loading() || !m.P->browser().snapshot() || m.h.waited() < 2) return false;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(s->node().header.path == "C/X/DQsJh2h", "at C/X/DQsJh2h (" + s->node().header.path + ")");
+    m.need(s->node().header.street == gs::api::Street::kFlop && s->node().header.board.size() == 3, "a flop node");
+    m.need(!s->node().strategy.empty(), "the blueprint's postflop strategy");
+    m.h.record("mc7b-blueprint-flop", m.ok,
+               m.verdict("actor " + std::to_string(s->node().header.actor) + ", " +
+                         std::to_string(s->node().header.actions.size()) + " actions"));
+    m.h.shot(m.win(), "mc7b_blueprint_flop.png");
+    return true;
+  }, 300);
+  close_step("mc7b-blueprint-close");
+  add("mc7b-settle", [u] { return u->m.h.waited() >= 3; });
 }
 
 }  // namespace isolver
