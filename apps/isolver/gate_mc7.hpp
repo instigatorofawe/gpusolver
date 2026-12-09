@@ -1,6 +1,11 @@
 // MC7: the gate's preflop browser steps (gate_mc7.cpp; docs/design/mc7.md §5).
 #pragma once
 
+#include <filesystem>
+#include <functional>
+#include <nlohmann/json.hpp>
+#include <string>
+
 #include "gate_nav.hpp"
 
 namespace isolver {
@@ -21,5 +26,14 @@ void add_mc7b_steps(const GateHooks& h);
 // badge and runouts; Random Flop and Last Flop; the turn deal's street. Then a HU blueprint whose abstraction file
 // is missing: the flop root says so, and Find abstraction file… reopens it with a chosen file.
 void add_ua1_steps(const GateHooks& h);
+// UA2 (docs/design/ua2.md; gate_ua2.cpp): Solve This Flop Exactly. A heads-up blueprint's flop solved in a linked
+// heads-up window (the stub engine) that saves itself; its root values side by side, From Blueprint at a
+// translated turn node, Compare with Blueprint…, and the saved solve found again (also from an isomorphic flop).
+void add_ua2_steps(const GateHooks& h);
+// One iteration of `spot_file` (a gs.spotdoc/2 example) with its own engine and `extra` merged into its options,
+// `edit` applied to its spot, saved Standard to `out`. Empty on success, else what failed. Blocking.
+std::string make_gate_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,
+                               const std::filesystem::path& out,
+                               const std::function<void(nlohmann::json&)>& edit = {});
 
 }  // namespace isolver

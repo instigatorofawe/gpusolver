@@ -243,6 +243,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/node_lock_controller.cpp apps/isolver/compare_nodes_controller.cpp apps/isolver/gate_u11.cpp  # U11
   apps/isolver/gate_u15.cpp  # U15
   apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
+  apps/isolver/gate_ua2.cpp  # UA2: solve the flop exactly
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
