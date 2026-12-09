@@ -204,6 +204,9 @@ patch of the real builder (`game-def/src/action_tree.cpp`) produced the counts o
 
 ### 2.4 gs.spot/1 changes (additive)
 
+(Written against gs.spot/1. MC0b replaced it with gs.spot/2, which already has seat lists and the variant
+field; read the items below as additions to gs.spot/2. Noted by UA1, 2026-12-09.)
+
 - `game.variant`: `["nlhe"]` → `["nlhe", "plo4", "plo5", "plo6"]`. Old readers rejecting PLO spots is
   correct. The check in spot.cpp ("the HU engine supports \"nlhe\" only", at `/game/variant`) moves to the
   engine's `check_spot`.
@@ -1017,7 +1020,7 @@ size); the design does not depend on it (grouped rows ≤ 16k by default, hands 
 
 ### 7.2 Formats
 
-**gs.spot/1:** §2.4, plus ranges as strings parsed by a variant-selected parser (PLO grammar or Pio), and
+**gs.spot/2** (gs.spot/1 when this was written; MC0b made gs.spot/2): §2.4, plus ranges as strings parsed by a variant-selected parser (PLO grammar or Pio), and
 optional per-seat `range_weights`:
 
 | Encoding | Use | PLO4 | PLO5 |
@@ -1065,7 +1068,8 @@ index (2.64 GB raw for PLO4, zstd-chunked).
 - `poker.hpp`: `parse_range(variant, text)`, `count_hands(variant, expr)`.
 - **E6 hand categories engine-defined** (a `CategoryDef` list: ids, names, groups), so the NLHE Range
   Explorer (v0.2) and PLO share one component. Decide in E6.
-- **Engine ids. Resolved:** rename `nlhe_mccfr` → `mccfr` before MC0 freezes (`variants: [nlhe]`, growing
+- **Engine ids. Decided, not done:** (UA1, 2026-12-09: the code still registers `nlhe_mccfr`; when to rename
+  stays open as §9.1 #6) rename `nlhe_mccfr` → `mccfr` before MC0 freezes (`variants: [nlhe]`, growing
   to `[nlhe, plo4, plo5, plo6]`), following "one engine, one pipeline"; Engine B is a separate id
   `hu_postflop_omaha` from the K-templated core, because its capabilities and estimates differ (no GPU
   hybrid at first) and the NLHE `hu_postflop` goldens, `engines.json` and bench gates stay untouched.

@@ -394,6 +394,7 @@ tests, as for C1–C9 (gui.md §6).
 | Node locking: `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `LockResult`, `LockError`, `adjust_lock_strategy`, `Targets::target_seat`, gs.sol `locks` | engine.hpp, types.hpp, `schemas/gs.locks.v1.json` | **implemented (E10, E10b)** (`v02_e10_integration.md`, `v02_e8b_e10b.md`, §4.13) | E10, E10b | U11 |
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
+| `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1122,3 +1123,10 @@ flop root (and, for `kAbstractionMissing`, the find / build actions of unified_a
 `flags.abstracted` nodes. Enable Analysis ▸ Runouts, the lock editor and tree editing by the node's flags
 within the capabilities. Hand math, runout panels and Compare Nodes take `live_seat_view(node)` at postflop
 nodes of N-seat solutions.
+
+**Open options (UA1 stage 2).** `struct OpenOptions { int32_t load_mode = kLoadDefault; std::string
+abstraction_file; }` and the overload `solution_open(file, const OpenOptions&, Status&)`; the old
+`solution_open(file, load_mode, out)` is `OpenOptions{load_mode}`. A non-empty `abstraction_file` is the gs.abs/1
+file a blueprint (`nlhe_mccfr`) loads instead of the one its header's `file_hint` and the cache would give; the
+fingerprint is still checked. A missing or wrong file is not an open error: the solution opens, preflop browses,
+and flop roots answer `kAbstractionMissing` with the message naming the file. Other engines ignore the field.

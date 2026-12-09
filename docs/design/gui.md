@@ -372,9 +372,11 @@ underneath, where they are invisible to a Pio user.
 
 ### 1.3 Non-goals (v0.1–v0.3)
 
-- Preflop and multiway solving, the study browser, aggregate reports over many flops (suite, v0.4+).
+- Multiway postflop solving, the study browser, aggregate reports over many flops (suite, v0.4+). Preflop
+  solving and browsing came early: MC7 and MC7b put preflop spots and saved preflop solutions in the document
+  window, and UA1 made one browser for preflop and postflop nodes (unified_app.md).
 - The trainer and hand-history analysis (study app territory).
-- Windows / Linux builds; the App Store, sandboxing and notarization (personal app).
+- Windows builds (later; macOS and Linux since R3); the App Store, sandboxing and notarization (personal app).
 - Copying PioSolver's look, icons or text; reading AGPL code.
 
 ---
@@ -416,17 +418,18 @@ is one more entry. Results: docs/design/ui_l1.md.
 
 ### 2.2 Scenes and screen flow
 
+Windows of the Slint app (R3; the first plan's SwiftUI scene names are gone, apps/isolver/app.cpp opens them):
+
 ```
 App (one process)
- |- DocumentGroup(.ispot)          -> Spot window   [Tree building & calculation | Browser]      v0.1
+ |- Document window (.ispot)       -> Spot window   [Tree building & calculation | Browser]      v0.1
  |     sheets: Range editor, Save Solution (v0.1 Standard; v0.2 Full), Tree editor (v0.2)
- |- .isol viewer scene             -> Spot window in browse mode (Tree tab read-only)             v0.1
- |     DocumentGroup(viewing: .isol) (W0 prototype passed, D24)
+ |- Document window (.isol)        -> the same window in browse mode (Tree tab read-only)         v0.1
  |- Window "Library"   (⌥⌘L)      -> library index over the folders                               v0.2
  |- Window "Node Locking"          -> per Spot window, Pio 2.0 workflow                            v0.2
  |- Window "Console"   (⌥⌘C)      -> UPI-like commands against the key Spot window                v0.3
  |- Window "Job Queue" (⌥⌘J)      -> boards x template batches                                    v0.3
- |- WindowGroup(id: "study")       -> GTO-Wizard-style study browser over the library              v0.4+
+ |- Study window                   -> GTO-Wizard-style study browser over the library              v0.4+
  |- Window "Keyboard Shortcuts" (⌘/)                                                               v0.1
  `- Settings (⌘,)                  -> Appearance, Data presentation, Solver, Files, Shortcuts      v0.1
 ```
