@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
@@ -459,4 +460,41 @@ TEST(mc18_locks_save_continue_and_clear) {
   CHECK(fx.locks_json.empty());
   for (const char* sec : {"strategy/preflop", "state/regrets", "state/averages"})
     CHECK(gs::mccfr_engine::raw_section(fx, sec) == gs::mccfr_engine::raw_section(fy, sec));
+}
+
+// A frequency lock for a pool tendency ("the big blind folds 40% to the all-in"): adjust_lock_strategy on the
+// node's view (strategy, action values and reach per combo, class by class identical) moves the classes that lose
+// least first; its rows pass the class check as they are, and the locked node folds 40% from then on.
+TEST(mc18_frequency_lock) {
+  Status st;
+  JobRef job(job_create("nlhe_mccfr", st));
+  CHECK(job && build(*job.p, hu_pushfold(10)));
+  if (!job) return;
+  CHECK(go(*job.p, 8).state == JobState::kFinished);
+  SolRef live(job->solution());
+  const std::vector<std::string> acts = tokens(node(*live.p, "-"));
+  const std::string facing = acts.back();
+  const NodeView v = node(*live.p, facing, kStrategy | kReach | kActionValues);
+  CHECK(v.status.ok() && v.header.actions.size() == 2);
+  const int actor = v.header.actor;
+  LockAdjust in;
+  in.strategy = v.strategy;
+  in.action_ev = v.action_ev;
+  in.weights.assign(v.reach.begin() + ptrdiff_t(actor) * gs::kNumCombos,
+                    v.reach.begin() + ptrdiff_t(actor + 1) * gs::kNumCombos);
+  in.target = {0.4f, 0.6f};
+  const LockAdjustResult adj = adjust_lock_strategy(in);
+  CHECK(adj.status.ok() && adj.achieved.size() == 2);
+  if (!adj.status.ok() || adj.achieved.size() != 2) return;
+  CHECK(std::fabs(adj.achieved[0] - 0.4f) < 1e-3);
+  json rows = json::array();
+  for (size_t a = 0; a < 2; ++a)
+    rows.push_back(std::vector<float>(adj.strategy.begin() + ptrdiff_t(a) * gs::kNumCombos,
+                                      adj.strategy.begin() + ptrdiff_t(a + 1) * gs::kNumCombos));
+  const LockResult r = job->apply_locks(doc(json::array({{{"path", facing}, {"strategy", rows}}})));
+  CHECK(r.status.ok() && r.applied && r.rows == gs::kNumCombos);
+  CHECK(r.max_symmetry_adjustment.size() == 1 && r.max_symmetry_adjustment[0] < 1e-6);
+  CHECK(go(*job.p, 10).state == JobState::kFinished);
+  const NodeView after = node(*live.p, facing);
+  CHECK(after.header.action_freq.size() == 2 && std::fabs(after.header.action_freq[0] - 0.4) < 1e-3);
 }

@@ -413,6 +413,7 @@ plus `"ev_se": [N values, mbb/hand]` when the EVs are sampled estimates (MC6 fix
 | `summary/preflop` | json: per preflop decision node (at most all of them; 6-max 522): `path`, `actor`, `actions`, range `action_freq`, `seat_combos`, `action_ev` estimates (MC6 writes every member but `action_ev`: a sampled action-value pass per decision node costs too much at save time; readers treat it as optional, mc6.md §7). The library index (C11) and the browser's lists read it without touching strategy payloads |
 | `ev/preflop` | chunked: per preflop decision node and seat, 169 f32 EV estimates (Pio convention, nodeview.md §5) |
 | `state/regrets`, `state/averages` | Full only, chunked, zstd level 1, CRC-32: f32 regrets and f64 averages in store order (mccfr.md §5) |
+| `locks` | json (MC18, mc18.md): the normalized gs.locks/1 document in effect, as §4.6; written by every save of a locked `nlhe_mccfr` job, re-applied by a continued Full save, kept by Save As; `strategy/preflop` already holds the locked rows |
 
 ### 8.4 Save modes
 

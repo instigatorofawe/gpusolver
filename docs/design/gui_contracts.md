@@ -1044,6 +1044,40 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 | `api_e10_int_*`, `api_e10b_exact_symmetry_and_monotone_orbit` (`tests/api/test_api_e10_integration.cpp`) | with wave B (`v02_e10_integration.md`): locks on an edited tree (E8), automatic value refresh during a locked solve and real frequency / EQR at locked nodes (E2b), Save As and continuation of a locked edited Full file (E7c), queries and lock commands during a locked solve's batches, isomorphism conflicts of locks that are not symmetric on their board (every street; own-strategy locks pass), E10b exact orbit symmetrization (bit-for-bit symmetric stored rows, `max_symmetry_adjustment`, gains vs exploitability and iso vs non-iso agreement, monotone $S_3$ orbit and 3-cycle rejection) |
 | `api_job_core_target_seat_seeds_last_metric` (`tests/api/test_session.cpp`) | `JobCore` seeds `last_metric_` from `gain_pct_seat<target_seat>` after a stop or lock change |
 
+#### 4.13.1 MC18 addition: node locking on `nlhe_mccfr` (2026-12-09)
+
+`nlhe_mccfr` implements the same calls on preflop decision nodes (mc18.md); `Capabilities.node_locking` is
+**true** for its jobs and false for opened files and for `pushfold_exact`. What differs from the heads-up engine:
+
+* **Hand classes.** The engine's infoset is (node, the actor's hand class of 169), so a lock is a class lock. The
+  document still gives 1,326 combos per action. Within each class the combos in the actor's range must be all
+  locked or all not, with normalized rows at most 0.05 apart; accepted rows are made exactly class-symmetric
+  (E10b's symmetrization with the class as the orbit; `max_symmetry_adjustment` reports the change). Anything
+  else is a `LockConflict` naming the class, refused under both `"isomorphism"` values with
+  `rebuild_offer = false` (there is no build without the classes). `rows` / `unlocked_rows` count in-range
+  combos; `instances` count nodes.
+* **Paths.** Preflop canonical paths (optional `seat:` prefixes) or `isolver://` links; `all_runouts` changes
+  nothing preflop. A path into a blueprint's postflop answers `kUnsupported` at `/locks/i/path` (bucket nodes are
+  not lockable in v1); Pio node ids `kUnsupported`.
+* **Training.** A locked infoset plays its lock in every traversal (the traverser's value is the lock-weighted
+  sum over the lock's actions; other seats and the average pass sample from it) and its regrets and averages are
+  not updated; the average strategy reported there is the lock. Deterministic mode stays bitwise reproducible
+  at any thread count. `"lock": false` writes averages = the row and regrets = `reg_scale` × the row (a power of
+  two near pot / 1024, clamped to [2^-24, 1]); the strategy equals the row to float rounding (not bit for bit).
+* **Metrics.** With locks, on games with the exact evaluator (2-3 seat push/fold, full ranges, no rake),
+  `nashconv_mbb` is the locked game's (best responses play the lock at locked infosets) and
+  `gain_pct_seat<s>` (% of the starting pot) are reported, so `Targets::target_seat` works. Elsewhere the metrics
+  are the sampled ones (`avg_pos_regret_mbb` leaves locked infosets out).
+* **Files.** The `locks` section (gsol_format.md §8.3) is written by every save of a locked job; a continued
+  Full save re-applies it (bit for bit in deterministic mode); `Solution::locks_json()` reads it from opened files.
+
+| Test | Checks |
+|---|---|
+| `mccfr_locks_*` (`tests/mccfr/test_trainer.cpp`) | Kuhn: the unlocked player learns an exact best response to a locked one (gain 2e-7), locked tables untouched; Leduc: deterministic at 1 and 3 threads, lock-and-clear = unlocked bitwise, refusals |
+| `pushfold_locked_best_response` (`tests/pushfold/test_pushfold.cpp`) | lock-aware best responses of the exact evaluator against an explicit construction |
+| `mc18_*` (`tests/mccfr_engine/test_preflop_locks.cpp`, `test_blueprint_api.cpp`) | the calls, errors, class conflicts and symmetrization; HU push/fold with the small blind locked: its strategy is the lock, the big blind's matches the exact best response class for class, the exploit's value against the unlocked solve; `"lock": false`; Full save and continue bitwise; lock-then-clear = unlocked; blueprint postflop refused |
+| `gpusolver_mccfr_mc18_lock_*` (CTest, `mc6_validate lock`) | HU push/fold (either seat locked) and three-handed: gains and best-response agreement against the exact evaluator |
+
 ### 4.14 MC0 additions: N-seat and preflop engines (C1, C2, C4, C8, C9; 2026-12-07)
 
 Contract only for the GUI side (MC7, the preflop browser, consumes it); the engines come with MC4-MC6.
