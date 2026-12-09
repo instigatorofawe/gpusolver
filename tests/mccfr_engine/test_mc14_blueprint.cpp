@@ -300,7 +300,7 @@ TEST(mc14_three_way_training_smoke) {
   const uint32_t flop = b.bp->public_id(r3, 0);
   const nlhe::PostflopPolicy& pol = e1->postflop_policy();
   const int A = b.bp->mw_tree_of(r3).node(0).num_children;
-  std::vector<double> row(size_t(A));
+  std::vector<double> row(size_t(A), 0.0);
   for (uint32_t bucket = 0; bucket < 6; ++bucket) {
     pol.row(flop, bucket, row.data());
     double sum = 0;
