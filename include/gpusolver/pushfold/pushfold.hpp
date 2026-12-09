@@ -184,7 +184,11 @@ struct Evaluation {
 std::vector<double> uniform_profile(const rules::PreflopTree& tree, int classes = kClasses);
 // Exact values, best responses and NashConv of `profile` (rows need not be normalized exactly: each row is
 // used as given). `pool` may be null.
-Evaluation evaluate_exact(const ClassGame& game, std::span<const double> profile, ThreadPool* pool = nullptr);
+// `locked` (MC18 node locking; empty = none): one flag per infoset, locked[d * classes + c] for decision d
+// (PreflopTree::decision_nodes order) and class c. A best response plays the profile's row at a locked infoset of
+// its own (the locked game's best response: gui_contracts.md §4.13), so gains and NashConv are the locked game's.
+Evaluation evaluate_exact(const ClassGame& game, std::span<const double> profile, ThreadPool* pool = nullptr,
+                          std::span<const uint8_t> locked = {});
 
 // ---------------------------------------------------------------------------------------------------------
 // Solver
