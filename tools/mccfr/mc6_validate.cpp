@@ -560,7 +560,7 @@ int cmd_lock(const Args& a) {
       weight[size_t(i)] += w;
       strength[size_t(i)] += w * tables->eq2[size_t(i) * size_t(K) + size_t(j)];
     }
-  std::vector<int> order(size_t(K));
+  std::vector<int> order(static_cast<size_t>(K));
   for (int i = 0; i < K; ++i) order[size_t(i)] = i;
   std::sort(order.begin(), order.end(), [&](int x, int y) {
     return strength[size_t(x)] / weight[size_t(x)] > strength[size_t(y)] / weight[size_t(y)];
