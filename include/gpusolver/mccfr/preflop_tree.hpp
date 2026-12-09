@@ -156,6 +156,12 @@ CompileResult compile(const RulesSpot& spot, const CompileOptions& opts = {});
 // parse_rules_spot + compile; the diagnostics of both (parse first).
 CompileResult compile_json(std::string_view spot_json, const CompileOptions& opts = {});
 
+// MC8: every seat's EQR factor at a flop root under the spot's leaf model (rules.hpp LeafModel): the live seats
+// with chips behind by their position among themselves (seat order is postflop order), 1 for a live seat that
+// is all-in, 0 for a folded seat. Throws std::invalid_argument if the node is not a flop root or more than
+// kEqrMaxPlayers seats have chips behind.
+std::array<double, kMaxSeats> eqr_factors_at(const PreflopTree& tree, int32_t flop_root);
+
 // gs.sol/2 `tree/v2` (gsol_format.md §8.2) of the preflop tree alone, as a preflop_only file stores it: every
 // flop root is a kind-4 leaf, decisions carry the first-value index of `strategy/preflop` (169 x (k - 1) per
 // decision). Little-endian. Amounts must fit i32 (validate() guarantees it).

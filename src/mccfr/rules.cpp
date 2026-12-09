@@ -281,6 +281,68 @@ void parse_postflop_rule(const json& r, const std::string& ptr, PostflopRule& ou
                 "rules.postflop trees address seats by `role` (OOP / IP), never by `seat`");
 }
 
+// tree.leaf_model (MC8): {"kind": "equity"} or {"kind": "eqr", "params": {"heads_up": {"<pot type>": [OOP, IP]},
+// "three_way": {"<pot type>": [OOP, MID, IP]}}}; every entry optional (absent = the default table's).
+void parse_leaf_model(const json& m, const std::string& ptr, LeafModel& out, Reader& rd) {
+  if (!m.is_object()) {
+    add(rd.d, Diagnostic::kError, ptr, "leaf_model must be an object {kind, params}");
+    return;
+  }
+  for (const auto& [k, v] : m.items())
+    if (k != "kind" && k != "params") add(rd.d, Diagnostic::kError, ptr + "/" + k, "unknown member `" + k + "`");
+  const std::string kind = m.contains("kind") && m["kind"].is_string() ? m["kind"].get<std::string>() : "";
+  if (kind == "equity") out.kind = LeafKind::kEquity;
+  else if (kind == "eqr") out.kind = LeafKind::kEqr;
+  else {
+    add(rd.d, Diagnostic::kError, ptr + "/kind", "leaf_model.kind must be \"equity\" or \"eqr\"");
+    return;
+  }
+  if (!m.contains("params")) return;
+  const json& p = m["params"];
+  const std::string pp = ptr + "/params";
+  if (!p.is_object()) {
+    add(rd.d, Diagnostic::kError, pp, "params must be an object");
+    return;
+  }
+  if (out.kind == LeafKind::kEquity) {
+    if (!p.empty()) add(rd.d, Diagnostic::kError, pp, "the equity leaf has no parameters");
+    return;
+  }
+  for (const auto& [k, v] : p.items())
+    if (k != "heads_up" && k != "three_way")
+      add(rd.d, Diagnostic::kError, pp + "/" + k, "unknown member `" + k + "` (heads_up, three_way)");
+  auto table = [&](const char* key, size_t width, auto& rows) {
+    if (!p.contains(key)) return;
+    const json& t = p[key];
+    const std::string tp = pp + "/" + key;
+    if (!t.is_object()) {
+      add(rd.d, Diagnostic::kError, tp, std::string(key) + " must be an object of pot types");
+      return;
+    }
+    for (const auto& [name, f] : t.items()) {
+      int type = -1;
+      for (int k = 0; k < kPotTypes; ++k)
+        if (name == pot_type_name(PotType(k))) type = k;
+      if (type < 0) {
+        add(rd.d, Diagnostic::kError, tp + "/" + name, "unknown pot type `" + name + "` (limped, srp, 3bp, 4bp, 5bp+)");
+        continue;
+      }
+      bool ok = f.is_array() && f.size() == width;
+      for (size_t i = 0; ok && i < width; ++i)
+        ok = f[i].is_number() && f[i].get<double>() > 0 && f[i].get<double>() <= 10 && std::isfinite(f[i].get<double>());
+      if (!ok) {
+        add(rd.d, Diagnostic::kError, tp + "/" + name,
+            "expected " + std::to_string(width) + " factors in (0, 10], first to act first (" +
+                (width == 2 ? std::string("OOP, IP") : std::string("OOP, MID, IP")) + ")");
+        continue;
+      }
+      for (size_t i = 0; i < width; ++i) rows[size_t(type)][i] = f[i].get<double>();
+    }
+  };
+  table("heads_up", 2, out.eqr.heads_up);
+  table("three_way", 3, out.eqr.three_way);
+}
+
 }  // namespace
 
 bool has_error(const Diagnostics& d) {
@@ -408,6 +470,9 @@ Diagnostics validate(const RulesSpot& sp) {
   if (sp.ante < 0) add(d, Diagnostic::kError, "/game/ante/amount", "the ante must not be negative");
   if (sp.max_postflop_players < 2 || sp.max_postflop_players > kMaxSeats)
     add(d, Diagnostic::kError, "/tree/max_postflop_players", "max_postflop_players must be from 2 to 10");
+  if (sp.leaf.kind == LeafKind::kEqr && sp.max_postflop_players > kEqrMaxPlayers)
+    add(d, Diagnostic::kError, "/tree/leaf_model",
+        "EQR leaves are defined for flops of 2 or 3 players: max_postflop_players must be at most 3");
   if (sp.preflop.empty()) add(d, Diagnostic::kError, "/tree/preflop", "at least one preflop rule");
   const std::vector<std::string> names = position_names(n);
   int unconditional = -1;
@@ -545,6 +610,7 @@ ParsedSpot parse_rules_spot(std::string_view text) {
         parse_postflop_rule(rules[r], tp + "/postflop/" + std::to_string(r), sp.postflop[r], rd);
     }
   }
+  if (t.contains("leaf_model") && !t["leaf_model"].is_null()) parse_leaf_model(t["leaf_model"], tp + "/leaf_model", sp.leaf, rd);
   if (has_error(d)) return out;
 
   // Semantic checks; their pointers are relative to the spot, so prefix them inside a spot document.

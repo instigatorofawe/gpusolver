@@ -317,6 +317,19 @@
         "note": { "type": "string", "description": "free text for the rules editor; not part of the spot key" }
       }
     },
+    "eqr_factor": { "type": "number", "exclusiveMinimum": 0, "maximum": 10 },
+    "eqr_factors_2": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "per pot type: [OOP, IP]",
+      "patternProperties": { "^(limped|srp|3bp|4bp|5bp\\+)$": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/eqr_factor" } } }
+    },
+    "eqr_factors_3": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "per pot type: [OOP, MID, IP]",
+      "patternProperties": { "^(limped|srp|3bp|4bp|5bp\\+)$": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/eqr_factor" } } }
+    },
     "postflop_rule": {
       "type": "object",
       "required": ["tree"],
@@ -340,7 +353,7 @@
       "description": "the N-seat rule layer (spot_v2.md section 5; preflop_scope.md sections 2.1, 7.3)",
       "properties": {
         "kind": { "const": "rules" },
-        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in; a limp also counts the big blind. A setting, not a structural assumption: 2 = only heads-up pots see a flop (the default and every profile so far); 3 is the reserved MC14 option; larger values are a later goal (arbitrary trees)" },
+        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in; a limp also counts the big blind. A setting, not a structural assumption: 2 = only heads-up pots see a flop (the default and every profile so far); 3 = three-way flops, as leaves (MC8: leaf_model; three-way postflop trees are MC14); larger values are a later goal (arbitrary trees)" },
         "open_limps": { "type": "boolean", "default": false, "description": "limps beyond the small blind completing when folded to (spot_v2.md section 5.3, rule 4a). false (the default; user decision 2026-12-07): no open limps and no over-limps, whatever the rules allow; the SB may still complete when every other non-blind seat has folded, and the big blind may check or raise. true: every limp the rules allow, kept within the cap by rule 4b (general machinery for arbitrary trees, a later goal)" },
         "preflop": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/preflop_rule" }, "description": "first matching rule wins, after the cap rule; no match = fold / check / call only" },
         "postflop": { "type": "array", "default": [], "items": { "$ref": "#/$defs/postflop_rule" }, "description": "first match wins per flop root; a root without a match is a leaf (valued by leaf_model)" },
@@ -348,10 +361,18 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
-          "description": "RESERVED for MC8: the value of a flop root that is a leaf. Default {kind: equity} (the pot shared by all-in equity)",
+          "description": "the value of a flop root that is a leaf (spot_v2.md section 5.6, docs/design/mc8.md). Default {kind: equity}: the live hands show down on the dealt board. eqr: every contested pot split in proportion to realization factor x class-level all-in equity of its eligible seats (flops of 2 or 3 seats with chips behind)",
           "properties": {
             "kind": { "enum": ["equity", "eqr"] },
-            "params": { "type": "object", "description": "model parameters (MC8 defines them)" }
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "eqr only: realization factors by pot type, first to act postflop first; absent entries take the default table (mc8.md section 2). Normalization writes the whole table",
+              "properties": {
+                "heads_up": { "$ref": "#/$defs/eqr_factors_2" },
+                "three_way": { "$ref": "#/$defs/eqr_factors_3" }
+              }
+            }
           }
         }
       }
