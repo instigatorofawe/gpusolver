@@ -24,6 +24,7 @@
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/mccfr_options.hpp"
 #include "mccfr_engine/node_equity.hpp"
 #include "mccfr_engine/preflop_locks.hpp"
@@ -128,11 +129,10 @@ Spot load_spot(const std::string& text) {
   const spot::CheckResult r = spot::check_preflop(text);
   if (const api::Diagnostic* e = r.first_error()) {
     if (r.legacy) throw BuildError(Code::kFormat, spot::kLegacySpotMessage);
-    // MC14: a standalone three-way postflop spot checks (check_spot, estimate) but is not built here yet.
+    // MC14: a standalone three-way postflop spot is nlhe_mccfr's (flop_backend.cpp; make_mccfr_backend routes it
+    // there before this backend sees it): here only pushfold_exact gets it.
     if (spot::CheckResult m = spot::check(text); m.multiway && !m.preflop_rooted && spot::check_multiway(text).ok())
-      throw BuildError(Code::kUnsupported,
-                       "three-way postflop spots are not solved through the API yet (MC14: estimate only; the "
-                       "mc14_threeway tool solves them)");
+      throw BuildError(Code::kUnsupported, "three-way postflop spots are solved by nlhe_mccfr (abstracted)");
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
   }
   Spot s;
@@ -1842,6 +1842,10 @@ api::EngineInfo nlhe_mccfr_info() {
     e.metrics.push_back({"gain_pct_seat" + std::to_string(s), "Best-response gain seat " + std::to_string(s), "% pot", true});
   for (int s = 0; s < 10; ++s)
     e.metrics.push_back({"ev_seat" + std::to_string(s), "EV seat " + std::to_string(s) + " (estimate)", "mbb/hand", false});
+  // MC14: standalone three-way postflop spots (flop_backend.hpp): the mean best-response gain of the three seats on a
+  // sample of deals (an estimate; their primary metric), with gain_pct_seat<s> per seat.
+  e.metrics.push_back({"exploitability_pct", "Exploitability (three-way spots, sampled)", "% pot", true});
+  e.metrics.push_back({"exploitability_chips", "Exploitability (three-way spots, sampled)", "chips", true});
   e.primary_metric = "avg_pos_regret_mbb";
   e.options_schema_json = kMccfrOptionsSchema;
   return e;
@@ -1872,7 +1876,54 @@ api::EngineInfo pushfold_exact_info() {
   return e;
 }
 
-std::unique_ptr<session::SolveBackend> make_mccfr_backend() { return std::make_unique<PreflopBackend>(Kind::kMccfr); }
+namespace {
+// nlhe_mccfr's job backend: the preflop backend, or (MC14) the standalone three-way postflop backend when the
+// build's spot is a postflop spot of three seats (flop_backend.hpp). Everything else forwards.
+class MccfrBackend final : public session::SolveBackend {
+ public:
+  MccfrBackend() : b_(std::make_unique<PreflopBackend>(Kind::kMccfr)) {}
+  void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
+    if (is_three_way_postflop_spot(req.spot_json)) b_ = make_flop3_backend();
+    b_->build(req, set_phase, log);
+  }
+  std::string backend_name() const override { return b_->backend_name(); }
+  uint64_t memory_bytes() const override { return b_->memory_bytes(); }
+  Capabilities capabilities() const override { return b_->capabilities(); }
+  std::string spot_json() const override { return b_->spot_json(); }
+  std::string provenance_json() const override { return b_->provenance_json(); }
+  std::string tree_provenance_json() const override { return b_->tree_provenance_json(); }
+  void set_performance(api::Performance perf, int32_t threads) override { b_->set_performance(perf, threads); }
+  int32_t threads() const override { return b_->threads(); }
+  bool needs_warmup() const override { return b_->needs_warmup(); }
+  void iterate(uint32_t n) override { b_->iterate(n); }
+  uint32_t iteration() const override { return b_->iteration(); }
+  MetricVec measure() override { return b_->measure(); }
+  std::string primary_metric() const override { return b_->primary_metric(); }
+  void value_pass() override { b_->value_pass(); }
+  uint32_t values_iteration() const override { return b_->values_iteration(); }
+  PathResolution resolve(const std::string& path) override { return b_->resolve(path); }
+  NavResult navigate(const NodeQuery& q) override { return b_->navigate(q); }
+  LineResult line(const std::string& path) override { return b_->line(path); }
+  NodeView node(const NodeQuery& q) override { return b_->node(q); }
+  ChanceView chance(const std::string& path) override { return b_->chance(path); }
+  std::string canonical_path(const std::string& any_form, Status& out) override {
+    return b_->canonical_path(any_form, out);
+  }
+  SaveResult save(const std::string& file, SaveMode mode, const SaveContext& ctx) override {
+    return b_->save(file, mode, ctx);
+  }
+  std::string checkpoint_file() const override { return b_->checkpoint_file(); }
+  double checkpoint_every_s() const override { return b_->checkpoint_every_s(); }
+  SaveResult checkpoint(const std::string& file) override { return b_->checkpoint(file); }
+  api::LockResult set_locks(const std::string& doc, bool apply) override { return b_->set_locks(doc, apply); }
+  std::string locks_json() const override { return b_->locks_json(); }
+
+ private:
+  std::unique_ptr<session::SolveBackend> b_;
+};
+}  // namespace
+
+std::unique_ptr<session::SolveBackend> make_mccfr_backend() { return std::make_unique<MccfrBackend>(); }
 std::unique_ptr<session::SolveBackend> make_pushfold_backend() {
   return std::make_unique<PreflopBackend>(Kind::kPushfold);
 }
@@ -1954,8 +2005,7 @@ bool abstraction_available(const std::string& header_json, const std::string& so
 
 namespace {
 // MC14 (mc14.md §6): a standalone three-way postflop spot: the N-seat tree's decisions per street and the
-// (node, bucket) store of FlopGame training (B buckets per street, as a blueprint). The API does not build these
-// spots yet (the build refuses them); the estimate tells what a solve would hold.
+// (node, bucket) store of FlopGame training (B buckets per street, as a blueprint; flop_backend.hpp builds it).
 api::Estimate estimate_multiway(const spot::CheckResult& r, const api::EngineOptions& o) {
   api::Estimate est;
   if (o.engine_id != kNlheMccfrId) {
@@ -1985,8 +2035,9 @@ api::Estimate estimate_multiway(const spot::CheckResult& r, const api::EngineOpt
   est.bytes = bytes;
   est.bytes_available = platform::available_memory_bytes();
   est.fits_ram = est.bytes < uint64_t(0.7 * double(est.bytes_available));
-  est.warnings.push_back("three-way postflop spots: estimate only; the API build is not available yet (MC14: "
-                         "solve with the mc14_threeway tool)");
+  if (!abstraction_chosen(opts))
+    est.warnings.push_back("three-way postflop spots solve over card buckets: the build needs an abstraction "
+                           "(engine option abstraction.fingerprint)");
   est.details_json = json{{"seats", 3}, {"nodes", t.size()}, {"decisions", {dec[0], dec[1], dec[2]}},
                           {"buckets", {opts.buckets[0], opts.buckets[1], opts.buckets[2]}}, {"store_bytes", bytes}}
                          .dump();

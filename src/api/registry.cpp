@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -16,6 +17,7 @@
 #include "spot/spot.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
+#include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/hu_backend.hpp"
@@ -135,15 +137,23 @@ namespace {
 bool stub_file(const SolHeader& h) { return is_stub_file(h); }
 }  // namespace
 
-bool is_preflop_file(const SolHeader& h) {  // nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10)
+namespace {
+bool is_flop3_file(const SolHeader& h) {  // MC14: nlhe_mccfr's standalone three-way postflop spots
+  return json_raw_value(h.header_json, "game") == std::string("\"") + mccfr_engine::kGameNlhePostflop3 + "\"";
+}
+}  // namespace
+
+// nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10), nlhe_postflop3 (MC14)
+bool is_preflop_file(const SolHeader& h) {
   const std::string g = json_raw_value(h.header_json, "game");
   return g == std::string("\"") + mccfr_engine::kGameNlhePreflop + "\"" ||
-         g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"";
+         g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"" || is_flop3_file(h);
 }
 
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only,
                                                     const std::string& abstraction_file) {
   out = {};
+  if (is_flop3_file(h)) return mccfr_engine::open_flop3_solution(h.file, out, abstraction_file);  // MC14
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
   if (!stub_file(h)) {
     solfile::OpenOptions o;
@@ -164,6 +174,11 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
 }
 
 uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
+  if (is_flop3_file(h)) {  // MC14: the strategy tables (f32, about the file's size unpacked) and the bucket tables
+    std::error_code ec;
+    const auto n = std::filesystem::file_size(h.file, ec);
+    return (ec ? 0 : 4 * uint64_t(n)) + (uint64_t(64) << 20);
+  }
   if (is_preflop_file(h)) return mccfr_engine::preflop_open_bytes(h.file);
   if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;

@@ -9,11 +9,15 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
+
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/mccfr/exact.hpp"
 #include "gpusolver/mccfr/trainer.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "gsol/gsol.hpp"
 #include "mccfr_engine/flop_game.hpp"
 #include "spot/spot.hpp"
 #include "test_framework.hpp"
@@ -205,9 +209,9 @@ TEST(mc14_flop_sampled_best_response) {
   CHECK(late.nash_conv < early.nash_conv);
 }
 
-// The API: nlhe_mccfr estimates a three-way postflop spot (decisions per street, the bucket store); the build
-// refuses it cleanly (kUnsupported) until a backend serves these spots; hu_postflop refuses three seats.
-TEST(mc14_api_three_way_spot_estimate_and_build) {
+// The API: nlhe_mccfr estimates a three-way postflop spot (decisions per street, the bucket store);
+// hu_postflop refuses three seats.
+TEST(mc14_api_three_way_spot_estimate) {
   const std::string s = flop_spot().dump();
   const gs::api::Estimate e = gs::api::estimate(
       s, {"nlhe_mccfr", 0, gs::api::Performance::kBalanced, R"({"buckets":{"flop":200,"turn":200,"river":200}})"});
@@ -218,23 +222,226 @@ TEST(mc14_api_three_way_spot_estimate_and_build) {
   CHECK(d["seats"] == 3 && d["buckets"][0] == 200);
   std::printf("  coarse three-way flop spot: %s, store %.2f MB at 200 buckets\n", e.details_json.c_str(),
               double(e.bytes) / 1e6);
-  gs::api::Status cs;
-  gs::api::Job* job = gs::api::job_create("nlhe_mccfr", cs);
-  CHECK(job != nullptr);
-  if (job) {
-    const gs::api::Status b = job->build(s, {"nlhe_mccfr", 2, gs::api::Performance::kBalanced, "{}"});
-    bool refused = b.code == gs::api::Code::kUnsupported;
-    for (int i = 0; i < 5000 && b.ok() && !refused; ++i) {  // an asynchronous build reports through progress
-      const gs::api::Progress p = job->progress(0);
-      if (p.state == gs::api::JobState::kFailed) refused = p.error.code == gs::api::Code::kUnsupported;
-      if (p.state == gs::api::JobState::kFailed || p.state == gs::api::JobState::kReady) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    CHECK(refused);
-    gs_api_job_release(job);
-  }
   const gs::api::Estimate hu = gs::api::estimate(s, {"hu_postflop", 0, gs::api::Performance::kBalanced, ""});
   CHECK(!hu.status.ok() && hu.status.location == "/seats");
+}
+
+namespace {
+template <class T, void (*Release)(T*)>
+struct Ref {
+  T* p = nullptr;
+  explicit Ref(T* x = nullptr) : p(x) {}
+  Ref(const Ref&) = delete;
+  ~Ref() {
+    if (p) Release(p);
+  }
+  T* operator->() const { return p; }
+  explicit operator bool() const { return p != nullptr; }
+};
+using JobRef = Ref<gs::api::Job, gs_api_job_release>;
+using SolRef = Ref<gs::api::Solution, gs_api_solution_release>;
+
+gs::api::Progress wait_for(gs::api::Job& j, gs::api::JobState s, double seconds = 300) {
+  const auto t0 = std::chrono::steady_clock::now();
+  gs::api::Progress p;
+  for (;;) {
+    p = j.progress(0);
+    if (p.state == s || p.state == gs::api::JobState::kFailed) return p;
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > seconds) {
+      std::fprintf(stderr, "  wait_for(%d) timed out in state %d, phase %s, iteration %u\n", int(s), int(p.state),
+                   p.phase.c_str(), p.iteration);
+      return p;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+gs::api::Progress go(gs::api::Job& job, uint32_t rounds) {
+  gs::api::Targets t;
+  t.target_metric = 0;
+  t.max_iterations = rounds;
+  job.go(t);
+  return wait_for(job, gs::api::JobState::kFinished);
+}
+const std::string kFlop3Opts =
+    R"({"mode":"deterministic","traversals_per_iteration":2048,"batch":128,"seed":5,)"
+    R"("abstraction":{"fingerprint":"synthetic:mod:8,8,8"},"value_deals":2048,"metric_deals":1024})";
+gs::api::Progress run3(gs::api::Job& job, const std::string& spot, uint32_t rounds) {
+  if (!job.build(spot, {"nlhe_mccfr", 2, gs::api::Performance::kBalanced, kFlop3Opts}).ok()) return {};
+  const gs::api::Progress p = wait_for(job, gs::api::JobState::kReady);
+  return p.state == gs::api::JobState::kReady ? go(job, rounds) : p;
+}
+gs::api::NavResult nav3(gs::api::Solution& s, const std::string& path,
+                        uint32_t fields = gs::api::kStrategy | gs::api::kReach) {
+  gs::api::NodeQuery q;
+  q.path = path;
+  q.fields = fields;
+  q.with_line = true;
+  return s.navigate(q);
+}
+const gs::api::Metric* metric3(const gs::api::MetricVec& m, const std::string& id) {
+  for (const gs::api::Metric& x : m)
+    if (x.id == id) return &x;
+  return nullptr;
+}
+std::filesystem::path scratch3(const std::string& name) {
+  const std::filesystem::path d = std::filesystem::temp_directory_path() / "gpusolver_mc14_tests";
+  std::filesystem::create_directories(d);
+  return d / name;
+}
+}  // namespace
+
+// Review scope gap (UA4): a standalone three-way flop spot builds and solves through the API (nlhe_mccfr routes it
+// to the three-way postflop backend): the sampled best-response metrics, three-seat node views (live_seats 3, then
+// 2 after a fold with pot_players 3 and the folded seat's values 0), chance nodes, Full and Standard saves that
+// reopen with the same strategy, and a Full save that continues bit for bit.
+TEST(mc14_api_three_way_flop_solve_save_open) {
+  using namespace gs::api;
+  const std::string spot = flop_spot().dump();
+  Status cs;
+  {  // No abstraction: refused.
+    JobRef j(job_create("nlhe_mccfr", cs));
+    CHECK(j->build(spot, {"nlhe_mccfr", 2, Performance::kBalanced, R"({"mode":"deterministic"})"}).ok());
+    const Progress p = wait_for(*j.p, JobState::kReady);
+    CHECK(p.state == JobState::kFailed && p.error.message.find("abstraction") != std::string::npos);
+  }
+  JobRef job(job_create("nlhe_mccfr", cs));
+  const Progress p = run3(*job.p, spot, 3);
+  if (p.state != JobState::kFinished) std::fprintf(stderr, "job: %s\n", p.error.message.c_str());
+  CHECK(p.state == JobState::kFinished);
+  if (p.state != JobState::kFinished) return;
+  for (const char* id : {"exploitability_pct", "exploitability_chips", "gain_pct_seat0", "gain_pct_seat1",
+                         "gain_pct_seat2", "ev_seat0", "ev_seat2", "avg_pos_regret_mbb"}) {
+    const Metric* m = metric3(p.metrics, id);
+    CHECK(m != nullptr);
+    if (m) CHECK(std::isfinite(m->value));
+  }
+  const Metric* ex = metric3(p.metrics, "exploitability_pct");
+  CHECK(ex && ex->value >= 0);
+  std::printf("  three-way flop spot via the API, 3 rounds: exploitability %.2f%% pot (sampled, 1024 deals)\n",
+              ex ? ex->value : -1.0);
+  SolRef live(job->solution());
+  const Capabilities caps = live->capabilities();
+  CHECK(caps.card_abstraction && !caps.runouts && caps.max_seats == 3 && caps.resumable);
+
+  // The root: seat 0 (SB, OOP) acts; three seats live; strategy rows sum to 1; values for each seat.
+  const uint32_t all = kStrategy | kReach | kValues | kActionValues;
+  const NavResult r = nav3(*live.p, "-", all);
+  CHECK(r.status.ok());
+  const NodeView& v = r.node;
+  CHECK(v.header.kind == NodeKind::kDecision && v.header.street == Street::kFlop && v.header.actor == 0);
+  CHECK(v.header.pot == 900 && v.header.board.size() == 3);
+  CHECK(v.seats.size() == 3 && v.live_seats == (I32Vec{0, 1, 2}) && v.flags.pot_players == 3);
+  CHECK(v.flags.abstracted && !v.flags.runouts);
+  const size_t A = v.header.actions.size(), N = size_t(gs::kNumCombos);
+  CHECK(A == 2 && v.header.actions[0].token == "X" && v.header.actions[1].token == "B450");
+  CHECK(v.strategy.size() == A * N && v.bucket.size() == N);
+  CHECK(v.ev.size() == 3 * N && v.ev_se.size() == 3 * N && v.action_ev.size() == A * N);
+  CHECK(v.seat_ev.size() == 3 && v.action_freq.size() == A);
+  for (size_t c = 0; c < N; ++c) {
+    if (!v.present[c]) continue;
+    double sum = 0;
+    for (size_t a = 0; a < A; ++a) sum += v.strategy[a * N + c];
+    CHECK(std::abs(sum - 1) < 1e-4);
+  }
+  // Seat values: chips won from the pot (each seat's average in [0, pot + what it can win]); they add up to about
+  // the pot (the game is zero-sum on top of it).
+  double total = 0;
+  for (int s = 0; s < 3; ++s) total += v.seat_ev[size_t(s)];
+  CHECK(std::abs(total - 900) < 120);
+  // The measure's values (ev_seat<s>, mbb/hand of a 100-chip big blind: chips x 10, relative to the root as these)
+  // on another sample: the same within the noise of a few thousand deals.
+  for (int s = 0; s < 3; ++s) {
+    const Metric* m = metric3(p.metrics, "ev_seat" + std::to_string(s));
+    CHECK(m && std::abs(m->value / 10 - v.seat_ev[size_t(s)]) < 250);
+  }
+  std::printf("  root seat values %.0f / %.0f / %.0f (pot 900); measured %.0f / %.0f / %.0f\n", v.seat_ev[0],
+              v.seat_ev[1], v.seat_ev[2], metric3(p.metrics, "ev_seat0")->value / 10,
+              metric3(p.metrics, "ev_seat1")->value / 10, metric3(p.metrics, "ev_seat2")->value / 10);
+  CHECK(live_seat_view(v).live_seats == v.live_seats);  // three-way: unchanged
+
+  // A fold: SB checks, BB bets, BTN folds: two seats live in a three-way pot; BTN's values are 0.
+  const NavResult f = nav3(*live.p, "X/B450/F", all);
+  CHECK(f.status.ok() && f.line.size() == 4);
+  CHECK(f.node.header.actor == 0 && f.node.live_seats == (I32Vec{0, 1}) && f.node.flags.pot_players == 3);
+  CHECK(f.node.header.pot == 1350);
+  for (size_t c = 0; c < N; ++c) CHECK(f.node.ev[2 * N + c] == 0.f);
+  const NodeView fv = live_seat_view(f.node);
+  CHECK(fv.live_seats == f.node.live_seats && fv.ev.size() == 3 * N);  // not mapped to two seats
+  CHECK(nav3(*live.p, "SB:X/BB:B450/BTN:F").status.ok());
+  CHECK(nav3(*live.p, "BB:X").status.code == Code::kInvalidArgument);
+  CHECK(nav3(*live.p, "B999").status.code == Code::kNotFound);
+  CHECK(nav3(*live.p, "Q").status.code == Code::kInvalidArgument);
+
+  // Chance: after three checks the turn card; a turn decision with four board cards.
+  const ChanceView ch = live->chance("X/X/X");
+  CHECK(ch.status.ok() && ch.street == Street::kTurn && ch.cards.size() == 52);
+  int dead = 0;
+  for (const auto& c : ch.cards) dead += c.state == CardState::kDead;
+  CHECK(dead == 3);
+  const NavResult t = nav3(*live.p, "X/X/X/D3c", all);
+  CHECK(t.status.ok() && t.node.header.street == Street::kTurn && t.node.header.board.size() == 4);
+  CHECK(nav3(*live.p, "X/X/X/DQs").status.code == Code::kNotFound);
+  Status st;
+  CHECK(live->canonical_path("X/X/X/D3c", st) == "X/X/X/D3c" && st.ok());
+
+  // Saves.
+  const std::filesystem::path full = scratch3("flop3_full.gsol"), stdf = scratch3("flop3_std.gsol");
+  CHECK(job->save(full.string(), SaveMode::kFull).status.ok());
+  CHECK(job->save(stdf.string(), SaveMode::kStandard).status.ok());
+  {
+    const gs::solfile::FileInfo fi = gs::solfile::read_container(full.string(), [](const std::string&) { return true; });
+    CHECK(fi.header["game"].as_string("game") == "nlhe_postflop3" && fi.header["seats"].as_int("s") == 3);
+    CHECK(fi.find("tree/mw") && fi.find("strategy/flop/buckets") && fi.find("strategy/river/buckets"));
+    CHECK(fi.find("state/regrets") && fi.find("state/averages"));
+    const gs::solfile::FileInfo si = gs::solfile::read_container(stdf.string(), [](const std::string&) { return true; });
+    CHECK(!si.find("state/regrets"));
+  }
+  const SolutionProbe pr = probe_solution(stdf.string());
+  CHECK(pr.status.ok() && pr.abstraction_available && !pr.resumable);
+  CHECK(probe_solution(full.string()).resumable);
+  for (const std::filesystem::path& file : {stdf, full}) {
+    Status os;
+    SolRef opened(solution_open(file.string(), kLoadDefault, os));
+    if (!os.ok()) std::fprintf(stderr, "open: %s\n", os.message.c_str());
+    CHECK(os.ok() && bool(opened));
+    if (!opened) continue;
+    CHECK(opened->capabilities().resumable == (file == full));
+    for (const std::string& path : {std::string("-"), std::string("X/X/X/D3c"), std::string("X/B450/F")}) {
+      const NavResult a = nav3(*live.p, path), b = nav3(*opened.p, path);
+      CHECK(b.status.ok() && b.node.strategy.size() == a.node.strategy.size());
+      double maxd = 0;
+      for (size_t i = 0; i < a.node.strategy.size(); ++i)
+        maxd = std::max(maxd, double(std::abs(a.node.strategy[i] - b.node.strategy[i])));
+      CHECK(maxd < 1e-6);
+      CHECK(b.node.live_seats == a.node.live_seats && b.node.flags.pot_players == 3);
+    }
+    const NavResult bv = nav3(*opened.p, "-", kValues);
+    CHECK(bv.status.ok() && bv.node.ev.size() == 3 * N);
+    // Save As of the opened file (Standard) reopens the same.
+    const std::filesystem::path again = scratch3("flop3_again.gsol");
+    CHECK(opened->save(again.string(), SaveMode::kStandard).status.ok());
+    SolRef o2(solution_open(again.string(), kLoadDefault, os));
+    CHECK(os.ok() && bool(o2) && nav3(*o2.p, "-").node.strategy == nav3(*opened.p, "-").node.strategy);
+  }
+
+  // A Full save continues bit for bit (deterministic mode): 3 + 3 rounds = 6 rounds.
+  JobRef b(job_create("nlhe_mccfr", cs));
+  CHECK(b->build_from_file(full.string(), {"nlhe_mccfr", 2, Performance::kBalanced, ""}).ok());
+  const Progress pb = wait_for(*b.p, JobState::kReady);
+  if (pb.state != JobState::kReady) std::fprintf(stderr, "resume: %s\n", pb.error.message.c_str());
+  CHECK(pb.state == JobState::kReady);
+  CHECK(go(*b.p, 6).state == JobState::kFinished);
+  JobRef c(job_create("nlhe_mccfr", cs));
+  CHECK(run3(*c.p, spot, 6).state == JobState::kFinished);
+  SolRef sb(b->solution()), sc(c->solution());
+  for (const std::string& path : {std::string("-"), std::string("X/X/X/D3c"), std::string("X/B450/F")}) {
+    const NavResult x = nav3(*sb.p, path), y = nav3(*sc.p, path);
+    CHECK(x.status.ok() && y.status.ok() && x.node.strategy == y.node.strategy);
+  }
+  // A Standard save does not continue.
+  JobRef d(job_create("nlhe_mccfr", cs));
+  CHECK(d->build_from_file(stdf.string(), {"nlhe_mccfr", 2, Performance::kBalanced, ""}).ok());
+  CHECK(wait_for(*d.p, JobState::kReady).state == JobState::kFailed);
 }
 
 // Review fix: FlopGame refuses ranges it cannot deal (as its header says, and as PreflopGame's check_dealable):
