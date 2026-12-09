@@ -263,6 +263,39 @@ TEST(mc10_api_continue_full) {
   }
 }
 
+// MC18: a blueprint's preflop decisions lock (and play their lock through its postflop); its postflop (bucket)
+// nodes are not lockable in v1 (kUnsupported at the lock's path).
+TEST(mc18_blueprint_preflop_locks_only) {
+  Status s;
+  JobRef job(job_create("nlhe_mccfr", s));
+  EngineOptions eo{"nlhe_mccfr", 2, Performance::kBalanced, kOpts + "}"};
+  CHECK(job && job->build(spot(), eo).ok());
+  if (!job) return;
+  CHECK(wait_for(*job.p, JobState::kReady).state == JobState::kReady);
+  SolRef live(job->solution());
+  const NavResult root = nav(*live.p, "-");
+  const size_t k = root.node.header.actions.size();
+  json rows = json::array();
+  for (size_t a = 0; a < k; ++a) rows.push_back(std::vector<double>(gs::kNumCombos, a == 0 ? 0.0 : 1.0));
+  json d = {{"schema", "gs.locks/1"}, {"locks", json::array({{{"path", "-"}, {"strategy", rows}}})}};
+  const LockResult ok = job->apply_locks(d.dump());
+  CHECK(ok.status.ok() && ok.applied && ok.rows == gs::kNumCombos);
+  json post = {{"schema", "gs.locks/1"},
+               {"locks", json::array({{{"path", kFlop}, {"strategy", json::array({rows[0], rows[1]})}}})}};
+  const LockResult r = job->check_locks(post.dump());
+  CHECK(r.status.code == Code::kUnsupported && r.status.location == "/locks/0/path");
+  Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 2;
+  job->go(t);
+  CHECK(wait_for(*job.p, JobState::kFinished).state == JobState::kFinished);
+  const NavResult after = nav(*live.p, "-");
+  bool locked = after.status.ok();
+  for (int c = 0; c < gs::kNumCombos && locked; ++c)
+    locked = after.node.strategy[size_t(c)] == 0.0f;  // the first action is never played
+  CHECK(locked);
+}
+
 // estimate: per-street decisions and the node x bucket store; without an abstraction the flop roots stay leaves.
 TEST(mc10_api_estimate) {
   EngineOptions eo{"nlhe_mccfr", 0, Performance::kBalanced, kOpts + "}"};
