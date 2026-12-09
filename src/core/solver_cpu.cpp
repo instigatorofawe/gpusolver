@@ -15,6 +15,7 @@
 #include "gpusolver/terminal_eval.hpp"
 #include "simd.hpp"
 #include "solver_common.hpp"
+#include "tied_ops.hpp"
 
 // Same rounding as RefSolver / postflop-solver: no fused multiply-add in our own expressions.
 #pragma clang fp contract(off)
@@ -1490,6 +1491,12 @@ void CpuEngine::iterate(int n) {
   }
 }
 
+void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
+  if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
+  df = d;
+  traverse<Mode::kTrain>(p);
+}
+
 CpuEngine::BuiltLocks CpuEngine::build_locks(const std::vector<Solver::NodeLock>& l) const {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot lock nodes");
   BuiltLocks b;
@@ -1570,6 +1577,7 @@ size_t CpuEngine::memory_bytes() const {
 
 struct CpuSolver::Impl : CpuEngine {
   using CpuEngine::CpuEngine;
+  std::unique_ptr<detail::CpuTiedAccess> tied;  // bucket-tied training (MC11b), made on first use
 };
 
 CpuSolver::CpuSolver(const ActionTree& tree, std::vector<Card> board, std::array<PrivateHands, 2> hands,
@@ -1610,6 +1618,10 @@ void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
 }
 void CpuSolver::set_locks(const std::vector<NodeLock>& locks) { impl_->set_locks(locks); }
 size_t CpuSolver::locked_rows() const { return impl_->locks.rows(); }
+TiedAccess* CpuSolver::tied_access() {
+  if (!impl_->tied) impl_->tied = std::make_unique<detail::CpuTiedAccess>(*impl_);
+  return impl_->tied.get();
+}
 
 size_t CpuSolver::arena_bytes() const { return impl_->arena.size(); }
 size_t CpuSolver::memory_bytes() const { return impl_->memory_bytes(); }
