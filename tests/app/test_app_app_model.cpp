@@ -226,7 +226,7 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   app.load();
   SpotDocument doc = preflop_document(find_preflop_preset("pf_2_10bb")->setup);
   CHECK(doc.engine && doc.engine->engine_id == "pushfold_exact");
-  doc.engine->options_json = nlohmann::json{{"tables_dir", test::source_path("tests/data/equity").string()}}.dump();
+  doc.engine->options_json = nlohmann::json{{"tables_dir", test::source_path("tests/data/equity")}}.dump();
   doc.targets->max_iterations = 32;
   doc.targets->max_seconds = 0;
   doc.targets->target_metric = 0;
