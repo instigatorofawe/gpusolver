@@ -36,6 +36,9 @@ HuEngineOptions parse_engine_json(const std::string& engine_json) {
     } else if (it.key() == "isomorphism") {
       if (!it->is_boolean()) throw std::invalid_argument("engine options: isomorphism must be true or false");
       o.isomorphism = *it;
+    } else if (it.key() == "derived_from") {
+      // MC11: provenance only (HuBackend records it); the solve does not depend on it.
+      if (!it->is_object()) throw std::invalid_argument("engine options: derived_from must be an object");
     } else {
       throw std::invalid_argument("engine options: unknown member \"" + it.key() + "\"");
     }
@@ -59,7 +62,9 @@ api::EngineInfo hu_engine_info() {
   e.primary_metric = "exploitability_pct";
   e.options_schema_json =
       R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{)"
-      R"("backend":{"enum":["hybrid","cpu"],"default":"hybrid"},"isomorphism":{"type":"boolean","default":true}},)"
+      R"("backend":{"enum":["hybrid","cpu"],"default":"hybrid"},"isomorphism":{"type":"boolean","default":true},)"
+      // MC11: where a projected spot came from (gsol_format.md §3.1); recorded in provenance, not used by the solve.
+      R"("derived_from":{"type":"object"}},)"
       R"("additionalProperties":false})";
   return e;
 }

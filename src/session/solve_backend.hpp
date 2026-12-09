@@ -18,10 +18,14 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
+#include "gpusolver/action_tree.hpp"
 #include "gpusolver/api/types.hpp"
+#include "gpusolver/cards.hpp"
 
 namespace gs::session {
 
@@ -57,6 +61,23 @@ struct PathResolution {
   api::Status status;
   std::string display_path, resolved_path;
   std::array<uint8_t, 4> suit_perm{0, 1, 2, 3};
+};
+
+// MC11 (preflop_scope.md §5.6): a blueprint's abstract postflop strategy at one heads-up flop root, copied out of
+// the backend (SolveBackend::abstract_policy) so the exact engine can play it off the backend's thread (T1-T3).
+// The template is the ActionTree the exact engine builds for the root's projected spot (node for node, mc10.md
+// §6), so its node ids are the exact solver's.
+struct AbstractRootPolicy {
+  std::shared_ptr<const ActionTree> tree;  // the root's template
+  std::array<uint32_t, 3> buckets{};       // per street slot (flop, turn, river)
+  // out[combo] (1,326) on a 3-5 card board: the combo's bucket, 0xFFFF for combos that touch the board.
+  std::function<void(std::span<const Card> board, std::span<uint16_t> out)> board_buckets;
+  std::vector<uint64_t> first;  // per template node: offset of its bucket-0 row in `rows` (decisions only)
+  std::vector<float> rows;      // per decision node: buckets x num_actions probabilities, bucket-major
+  std::string fingerprint;      // the abstraction's
+  const float* row(uint32_t node, uint32_t bucket) const {
+    return rows.data() + first[node] + size_t(bucket) * tree->node(node).num_children;
+  }
 };
 
 // What the save hook gets besides the backend's own state (provenance, gs.sol/2 header).
@@ -134,6 +155,19 @@ class SolveBackend {
     return r;
   }
   virtual std::string locks_json() const { return {}; }
+
+  // ---- MC11: the heads-up bridge (gui_contracts.md §4.16). Default: kUnsupported. A query (served like node()).
+  virtual api::Projection project(const api::ProjectQuery& q) {
+    api::Projection r;
+    r.status = {api::Code::kUnsupported, "this engine has no flop roots to project", q.path};
+    return r;
+  }
+  // The abstract postflop strategy at the heads-up flop root of `path` (a projection path); null and `out` set
+  // when there is none.
+  virtual std::shared_ptr<const AbstractRootPolicy> abstract_policy(const std::string& path, api::Status& out) {
+    out = {api::Code::kUnsupported, "this solution has no abstract postflop strategy", path};
+    return nullptr;
+  }
 };
 
 // Creates the backend of an engine id (registry). Returns nullptr and sets `out` for an unknown id.

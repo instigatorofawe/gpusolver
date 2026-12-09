@@ -19,6 +19,7 @@
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/platform.hpp"
+#include "gpusolver/range.hpp"
 #include "gpusolver/pushfold/pfref.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -946,6 +947,178 @@ class PreflopBackend final : public session::SolveBackend {
     }
     const Walk w = walk(p, out);
     return w.empty() ? std::string() : path_of(w, w.size() - 1);
+  }
+
+  // ---- MC11: the heads-up projection of a flop root (gui_contracts.md §4.16; preflop_scope.md §5.6)
+  api::Projection project(const api::ProjectQuery& q) override {
+    api::Projection r;
+    std::vector<std::string> steps;
+    if (!(q.path.empty() || q.path == "-")) {
+      size_t pos = 0;
+      for (;;) {
+        const size_t end = q.path.find('/', pos);
+        steps.push_back(q.path.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
+        if (end == std::string::npos) break;
+        pos = end + 1;
+      }
+    }
+    size_t d = steps.size();
+    for (size_t i = 0; i < steps.size(); ++i)
+      if (!steps[i].empty() && steps[i][0] == 'D') {
+        d = i;
+        break;
+      }
+    std::string prefix = "-";
+    if (d > 0) {
+      prefix.clear();
+      for (size_t i = 0; i < d; ++i) prefix += (i ? "/" : "") + steps[i];
+    }
+    const Walk pw = walk(prefix, r.status);
+    if (pw.empty()) return r;
+    const int32_t id = pw.pre.back();
+    const McNode& fr = spot_.view->node(id);
+    if (fr.kind != McKind::kFlop) {
+      r.status = {Code::kInvalidArgument, "not a flop root: a projection starts at a heads-up flop root", q.path};
+      return r;
+    }
+    if (fr.live() != 2) {
+      r.status = {Code::kUnsupported, "multiway flop root: the exact engine is heads-up", fr.path};
+      return r;
+    }
+    if (d == steps.size()) {
+      r.status = {Code::kInvalidArgument, "a projection needs the flop: " + fr.path + "/D<three cards>", q.path};
+      return r;
+    }
+    const auto flop = parse_cards(std::string_view(steps[d]).substr(1));
+    if (!flop || flop->size() != 3) {
+      r.status = {Code::kInvalidArgument, "the flop step deals three cards", steps[d]};
+      return r;
+    }
+    std::vector<Card> f = *flop;
+    std::sort(f.begin(), f.end(), std::greater<Card>());
+    if (f[0] == f[1] || f[1] == f[2]) {
+      r.status = {Code::kInvalidArgument, "a card is dealt twice", steps[d]};
+      return r;
+    }
+    const std::string board = card_string(f[0]) + card_string(f[1]) + card_string(f[2]);
+    r.root_path = fr.path + "/D" + board;
+    r.projected_path = "-";
+    // A node below the flop decision: validated by the blueprint's own walk, named by its suffix.
+    if (d + 1 < steps.size()) {
+      Status st;
+      const Walk fw = walk(q.path, st);
+      if (fw.empty()) {
+        r.status = st;
+        return r;
+      }
+      r.projected_path = fw.paths.back().substr(r.root_path.size() + 1);
+    }
+    const rules::Node& rn = spot_.tree->node(id);
+    r.blueprint_tree = q.tree_json.empty();
+    if (r.blueprint_tree && rn.postflop < 0) {
+      r.status = {Code::kUnsupported,
+                  "no postflop tree at this flop root: give one (a gs.spot/2 sizes tree) to project it", fr.path};
+      return r;
+    }
+    // The two live seats in seat order (OOP first) and their reach at the root: the spot's ranges times their own
+    // average strategy along the line, the board's combos removed.
+    LineEval ev(pw);
+    std::array<int, 2> live{-1, -1};
+    for (int s = 0, n = 0; s < spot_.tree->seats() && n < 2; ++s)
+      if (spot_.tree->is_live(id, s)) live[size_t(n++)] = s;
+    const CardMask bm = mask_of(f);
+    std::array<std::string, 2> ranges;
+    for (int k = 0; k < 2; ++k) {
+      const std::vector<float> rc = reach(ev, pw.pre.size() - 1, live[size_t(k)]);
+      Range range;
+      double combos = 0;
+      for (int c = 0; c < kNumCombos; ++c)
+        if (!(combo_mask(c) & bm) && rc[size_t(c)] > 0) {
+          range.set_weight(c, rc[size_t(c)]);
+          combos += rc[size_t(c)];
+        }
+      const std::string& sid = spot_.view->spot().ids[size_t(live[size_t(k)])];
+      if (range.empty()) {
+        r.status = {Code::kInvalidArgument, sid + " never reaches this flop with any hand", r.root_path};
+        return r;
+      }
+      ranges[size_t(k)] = range.to_string();
+      r.seats.push_back(live[size_t(k)]);
+      r.seat_ids.push_back(sid);
+      r.combos.push_back(combos);
+    }
+    std::string text;
+    try {
+      text = spot::postflop_root_spot(spot_.normalized, *spot_.tree, id, board, &ranges,
+                                      r.blueprint_tree ? nullptr : &q.tree_json);
+    } catch (const std::exception& e) {
+      r.status = {Code::kInvalidArgument, e.what(), "/tree"};
+      return r;
+    }
+    const spot::CheckResult cr = spot::check(text);
+    if (const api::Diagnostic* e = cr.first_error()) {
+      r.status = {Code::kInvalidArgument, e->message, e->pointer};
+      return r;
+    }
+    r.spot_json = cr.normalized_json;
+    r.spot_key = cr.spot_key;
+    r.pot = spot_.tree->pot(id);
+    r.stack = std::min(spot_.tree->behind(id, live[0]), spot_.tree->behind(id, live[1]));
+    json df;
+    df["kind"] = "hu_flop_projection";
+    df["solution_id"] = kind_ == Kind::kLoaded ? loaded_id_ : std::string();
+    df["source_spot_key"] = spot_.key;
+    df["engine"] = engine_id();
+    df["iteration"] = iteration();
+    df["path"] = r.root_path;
+    df["root"] = fr.path;
+    df["board"] = board;
+    df["seats"] = r.seats;
+    df["seat_ids"] = r.seat_ids;
+    df["tree"] = r.blueprint_tree ? "blueprint" : "chosen";
+    if (bk_ && bp_ && bp_->root_of_pre(id) >= 0) df["abstraction"] = bk_->fingerprint();
+    df["translation"] = {{"prefix", r.root_path}, {"suit_map", {0, 1, 2, 3}}};
+    r.derived_from_json = df.dump();
+    return r;
+  }
+  // MC11: the abstract postflop strategy of the blueprint root on `path` (any path at or below its flop decision).
+  std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override {
+    const Walk w = walk(path, out);
+    if (w.empty()) return nullptr;
+    if (w.root < 0) {
+      out = {Code::kInvalidArgument, "not a postflop path: give the flop decision <flop root>/D<flop>", path};
+      return nullptr;
+    }
+    if (!post_ready()) {
+      out = {Code::kUnsupported, "this solution has no abstract postflop strategy", path};
+      return nullptr;
+    }
+    auto p = std::make_shared<session::AbstractRootPolicy>();
+    const int r = w.root;
+    p->tree = std::shared_ptr<const ActionTree>(bp_, &bp_->tree_of(r));  // aliasing: keeps the blueprint alive
+    p->buckets = bk_->counts();
+    p->fingerprint = bk_->fingerprint();
+    p->board_buckets = [bk = bk_](std::span<const Card> board, std::span<uint16_t> o) { bk->board_buckets(board, o); };
+    const ActionTree& at = *p->tree;
+    const nlhe::PostflopPolicy* pol = post_policy();
+    p->first.assign(at.size(), ~uint64_t(0));
+    size_t total = 0;
+    for (uint32_t n = 0; n < at.size(); ++n)
+      if (at.node(n).kind == gs::NodeKind::kDecision)
+        total += size_t(bk_->buckets(street_index(at.node(n).street))) * at.node(n).num_children;
+    p->rows.reserve(total);
+    std::vector<double> row(kMaxActions);
+    for (uint32_t n = 0; n < at.size(); ++n) {
+      const TreeNode& tn = at.node(n);
+      if (tn.kind != gs::NodeKind::kDecision) continue;
+      p->first[n] = p->rows.size();
+      const uint32_t B = bk_->buckets(street_index(tn.street));
+      for (uint32_t b = 0; b < B; ++b) {
+        pol->row(bp_->public_id(r, n), b, row.data());
+        for (int a = 0; a < tn.num_children; ++a) p->rows.push_back(float(row[size_t(a)]));
+      }
+    }
+    return p;
   }
 
   // ---- Save

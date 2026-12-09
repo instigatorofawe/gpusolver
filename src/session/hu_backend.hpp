@@ -128,6 +128,7 @@ class HuBackend final : public SolveBackend {
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;
   std::string parent_solution_id_;  // continuing a Full save: the file's solution_id (provenance)
+  std::string derived_from_;        // MC11: provenance.derived_from (canonical JSON object; "" = none)
   std::string locks_json_;          // the gs.locks/1 document in effect (normalized); "" = none
   bool have_gain_ = false;          // per-seat best-response gains measured (locked or raked solves)
   std::array<double, 2> gain_{};

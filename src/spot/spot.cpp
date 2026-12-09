@@ -1432,17 +1432,27 @@ const char* const kFullRangeText =
     "52o+,42o+,32o";
 
 std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
-                               int32_t root, const std::string& board, const std::array<std::string, 2>* ranges) {
+                               int32_t root, const std::string& board, const std::array<std::string, 2>* ranges,
+                               const std::string* tree_json) {
   if (root < 0 || size_t(root) >= tree.size()) throw std::invalid_argument("postflop_root_spot: no such node");
   const mccfr::rules::Node& nd = tree.node(root);
-  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0)
+  const bool given = tree_json && !tree_json->empty();
+  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || (nd.postflop < 0 && !given))
     throw std::invalid_argument("postflop_root_spot: " + tree.path(root) + " is not a flop root with a postflop tree");
   const json n = json::parse(normalized_spot_json);
-  const json& post = n.at("tree").at("postflop");
-  if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
-      !post[size_t(nd.postflop)].contains("tree"))
-    throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
-                                " has no sizes tree");
+  json sizes;
+  if (given) {
+    // MC11: a chosen tree (Solution::project's ProjectQuery::tree_json) instead of the entry's.
+    sizes = json::parse(*tree_json);
+    if (!sizes.is_object()) throw std::invalid_argument("postflop_root_spot: the tree must be a JSON object");
+  } else {
+    const json& post = n.at("tree").at("postflop");
+    if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
+        !post[size_t(nd.postflop)].contains("tree"))
+      throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
+                                  " has no sizes tree");
+    sizes = post[size_t(nd.postflop)]["tree"];
+  }
   int live[2], nl = 0;
   for (int q = 0; q < tree.seats() && nl < 2; ++q)
     if (tree.is_live(root, q)) live[nl++] = q;
@@ -1466,7 +1476,7 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
     sp["seats"].push_back(std::move(e));
   }
   sp["start"] = {{"street", "flop"}, {"board", board}, {"pot", tree.pot(root)}};
-  sp["tree"] = post[size_t(nd.postflop)]["tree"];
+  sp["tree"] = std::move(sizes);
   return sp.dump();
 }
 

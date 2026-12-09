@@ -556,4 +556,60 @@ struct LockAdjustResult {
   double ev_gain = 0;
 };
 
+// ---- MC11: the heads-up bridge from a blueprint to exact solves (gui_contracts.md §4.16; unified_app.md §3.5;
+// preflop_scope.md §5.6) ----
+// Solution::project: a heads-up flop root of a preflop-rooted solution, with its flop, becomes a gs.spot/2 heads-up
+// flop spot the exact engine solves ("exact for the heads-up projection": folded players' cards are ignored, both
+// seats play at the effective stack).
+struct ProjectQuery {
+  // "<preflop prefix>/D<flop>": the flop decision of a heads-up flop root (the flop's three cards in any order),
+  // or any postflop node below it (projected_path then names it in the projected spot).
+  std::string path;
+  // Optional: a gs.spot/2 `tree` object (e.g. {"kind":"sizes",...}) for the projected spot instead of the root's
+  // tree.postflop entry; needed at a heads-up root without one. "" = the blueprint's postflop tree.
+  std::string tree_json;
+};
+struct Projection {
+  Status status;
+  std::string spot_json;          // the normalized gs.spot/2: seats [OOP, IP], start.street "flop"
+  std::string spot_key;           // its key (version 3, suit-canonical)
+  std::string derived_from_json;  // provenance.derived_from for a solve of spot_json (gsol_format.md §3.1)
+  std::string root_path;          // the source's flop decision, "<prefix>/D<flop>" (canonical)
+  std::string projected_path;     // the queried node in the projected spot's paths ("-" = its root)
+  I32Vec seats;                   // [OOP, IP]: the source's seat numbers of the two live seats
+  StringVec seat_ids;             // their ids ("BB", "BTN")
+  int64_t pot = 0;                // starting pot of the projected spot (chip units; antes and dead money included)
+  int64_t stack = 0;              // effective stack behind (chip units)
+  DoubleVec combos;               // [OOP, IP]: weighted combos of each range on the board (the reach at the root)
+  bool blueprint_tree = true;     // false when ProjectQuery::tree_json replaced the root's tree
+};
+// to_projected_path / to_blueprint_path (poker.hpp) and spot_suit_map.
+struct PathTranslation {
+  Status status;
+  std::string path;
+};
+struct SuitMap {
+  Status status;
+  U8Vec map;  // 4 entries, suits c d h s = 0 1 2 3: map[suit in the first spot] = suit in the second
+};
+
+// Solution::evaluate_flop: the T1-T3 checks of preflop_scope.md §5.6 / §6 on one heads-up flop root of a blueprint:
+// the exact solve of the projection against the blueprint's abstract postflop strategy lifted into the same game.
+struct FlopEvalQuery {
+  std::string path;               // the flop decision, as ProjectQuery::path
+  double target_pct = 0.5;        // the exact solve stops at this exploitability (% of the starting pot) ...
+  uint32_t max_iterations = 500;  // ... or after this many iterations
+  int32_t threads = 0;            // 0 = all cores
+  bool isomorphism = true;        // suit isomorphism in the exact engine (the card buckets must be suit-invariant)
+  // T2: the best responder gets these bet sizes (pot percentages, the sizes syntax) on top of the blueprint's on
+  // every street; the blueprint's responses to other sizes are translated (pseudo-harmonic mapping). "" = no T2.
+  std::string t2_sizes = "25,50,100,150";
+};
+struct FlopEval {
+  Status status;
+  std::string report_json;  // gs.flop_eval/1 (gui_contracts.md §4.16)
+  double exact_exploitability_pct = 0;
+  double blueprint_exploitability_pct = 0;  // T1
+};
+
 }  // namespace gs::api

@@ -164,6 +164,20 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // the modes. A live view saves like Job::save of its job (Stopped / Finished; kStale once the job was rebuilt
   // or closed). Blocking (seconds for large files); call off the main thread.
   SaveResult save(const std::string& file, SaveMode mode) noexcept;
+  // MC11 (gui_contracts.md §4.16; unified_app.md §3.5): the heads-up projection of a flop root of a preflop-rooted
+  // solution (an nlhe_mccfr blueprint or preflop solution, live or opened): the two live seats [OOP, IP] at the
+  // effective stack, the line's pot, ranges = each seat's reach at the root (169 classes spread to the 1,326
+  // combos, board combos removed), and the root's tree.postflop sizes tree (or ProjectQuery::tree_json). A query
+  // (milliseconds). kUnsupported on a heads-up engine's solution, a multiway root, or a root without a tree;
+  // kInvalidArgument for a path that is not a flop root with its flop or a node below one; kNotFound as navigate.
+  Projection project(const ProjectQuery& q) noexcept;
+  Projection project(const std::string& path) noexcept;  // project(ProjectQuery{path, ""})
+  // MC11 (preflop_scope.md §5.6, §6: T1-T3): solves the projection of q.path exactly (CPU, on the caller's thread)
+  // and measures the blueprint's postflop strategy in that heads-up game: exploitability and gains (T1), a richer
+  // best responder's gains (T2), per-class root EVs against the exact ones (T3). Blocking: seconds on small trees,
+  // minutes or more on real ones; the backend is held only to copy the projection and the abstract strategy.
+  // kUnsupported when the solution has no abstract postflop at that root (not a blueprint, abstraction missing).
+  FlopEval evaluate_flop(const FlopEvalQuery& q) noexcept;
   ~Solution();
 
  private:
