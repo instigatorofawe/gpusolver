@@ -506,9 +506,10 @@ TEST(mc19_values_time_cap) {
 // Three-way push/fold 10 bb (review fix): the multiway paths against the brute force, at every decision node: the
 // seat-ordered sequential importance sampling with inclusion-exclusion over the used cards, multiway showdowns,
 // and the heads-up showdowns with a folded seat whose cards are dead. A tight profile makes the folded seats'
-// hands weak (the dead-card effect the heads-up combo table ignores: measured +1 mean z and 27 of 169 classes
-// beyond 3 SE when the table was used here). The combo table is passed as the backend passes it: node_values must
-// not use it with three seats. Every cell within 5 combined errors, few beyond 4, and no systematic shift.
+// hands weak (the dead-card effect the heads-up combo table ignores). The combo table is passed as the backend
+// passed it: node_values must not use it with three seats. Every cell within 5 combined errors, few beyond 4, and
+// no systematic shift. Measured (box, 2^21 / 2^23 deals per node, about 5 s): mean z within +-0.06 over 6 seeds
+// (folded-seat nodes too); with the table used here, mean z +0.33 and +0.52 on the folded-seat nodes.
 TEST(mc19_values_3way_pushfold_vs_brute_force) {
   const std::array<double, 3> st{10, 10, 10};
   const rules::PreflopTree tree = pf::compile_or_throw(pf::pushfold_spot(3, st, 0.0));
@@ -518,7 +519,7 @@ TEST(mc19_values_3way_pushfold_vs_brute_force) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
   const auto lines = lines_of(tree);
   ValueOptions vo;
-  vo.max_deals = int64_t(1) << 20;
+  vo.max_deals = int64_t(1) << 21;
   vo.combo = &combo_table();
   vo.reached_only = true;
   ZStats all, folded;  // every node; the nodes with a folded seat
@@ -526,7 +527,7 @@ TEST(mc19_values_3way_pushfold_vs_brute_force) {
   for (const int32_t id : tree.decision_nodes()) {
     const std::vector<int32_t>& line = lines[size_t(id)];
     const NodeValues v = node_values(game, Policy{prof, nullptr}, line, {}, vo, seed_base() + uint64_t(id), &pool);
-    const BruteValues b = brute_force_values(game, prof, line, int64_t(1) << 21, 7919 + seed_base() + uint64_t(id), pool);
+    const BruteValues b = brute_force_values(game, prof, line, int64_t(1) << 23, 7919 + seed_base() + uint64_t(id), pool);
     const bool any_folded = std::popcount(uint32_t(tree.node(id).live_mask)) < 3;
     ZStats z;
     for (size_t i = 0; i < b.ev.size(); ++i) z.add(v.ev[i], v.ev_se[i], b.ev[i], b.se[i], bb);
