@@ -589,6 +589,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
     run_round(j0, std::vector<int64_t>(T, 0));
     if (trace) std::fprintf(stderr, "mc19 values: node %u, %zu targets, round 0 J=%lld %.3f s\n", node, T, (long long)j0, elapsed());
   }
+  bool cut = false;  // the last round was cut to the time left
   while (out.rounds < opt.max_rounds && done < budget && !past_deadline()) {
     const int64_t left = budget - done;
     if (left < std::min<int64_t>(kItem, budget / 64)) break;  // the rest would not move an estimate
@@ -640,6 +641,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       m[i] = int64_t(std::ceil(x));
       total += double(m[i]);
     }
+    cut = false;
     if (!(total >= 1)) break;
     // Under a time cap, a round no larger than the deals the time left affords at the rate so far (a round cut
     // by the deadline leaves the targets of its last items short).
@@ -649,6 +651,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       if (el > 0) afford = std::min(afford, 0.9 * double(done) / el * (opt.max_seconds - el));
     }
     if (total > afford) {
+      cut = afford < double(left);  // the time, not the deals, limits this round
       const double f = std::max(afford, 0.0) / total;
       J *= f;
       for (int64_t& x : m) x = int64_t(std::floor(double(x) * f));
@@ -659,7 +662,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
                             total - J, (long long)done, elapsed());
   }
   out.deals = done;
-  out.timed_out = late.load();
+  out.timed_out = late.load() || cut;
   if (trace) {
     double worst = 0;
     for (size_t i = 0; i < T; ++i) worst = std::max(worst, target_se(i));

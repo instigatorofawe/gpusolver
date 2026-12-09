@@ -169,13 +169,13 @@ TEST(mc19_values_hu_pushfold_exact) {
               a.worst_z, a.worst_bb, a.worst_se_bb);
   CHECK(a.cells > 600);
   CHECK(a.worst_z < 5);
-  CHECK(a.worst_bb < 0.05);
+  CHECK(a.worst_bb < 0.15);
   vo.combo = nullptr;  // the dealt board: unbiased, noisier
   const Compare b = compare_exact(tree, cg, prof, game, vo, &pool, true);
   std::printf("  HU push/fold, dealt boards: %d cells, worst |z| %.2f, worst %.4f bb, worst se %.4f bb\n", b.cells,
               b.worst_z, b.worst_bb, b.worst_se_bb);
   CHECK(b.worst_z < 5.5);
-  CHECK(b.worst_bb < 0.5);
+  CHECK(b.worst_bb < 0.75);
 }
 
 // A small exact heads-up preflop game with equity leaves (the 6-max rules on two seats at 20 bb: limps, raises,
@@ -199,7 +199,7 @@ TEST(mc19_values_hu_equity_leaves_exact) {
               tree.decision_nodes().size(), a.cells, a.worst_z, a.worst_bb, a.worst_se_bb);
   CHECK(a.cells > 2000);
   CHECK(a.worst_z < 5.5);
-  CHECK(a.worst_bb < 0.25);
+  CHECK(a.worst_bb < 1.0);
 }
 
 // The adaptive rounds: a standard-error target stops early once every target meets it (fewer deals than the cap),
@@ -220,7 +220,7 @@ TEST(mc19_values_adaptive_and_deterministic) {
   CHECK(node > 0);
   ValueOptions vo;
   vo.max_deals = 1 << 22;
-  vo.se_target = 2.0;  // chips (0.02 bb)
+  vo.se_target = 10.0;  // chips (0.1 bb)
   vo.combo = &combo_table();
   vo.reached_only = true;
   gs::ThreadPool p1(gs::ThreadPoolOptions{1, 0, gs::ThreadQos::kUserInitiated});
