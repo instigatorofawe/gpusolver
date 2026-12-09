@@ -341,3 +341,43 @@ only `app_error_corrupt_and_unsupported_isol` (also on the base), and `gpusolver
 `api_e2b_job_core_fix_round_fake_clock` (the fake-clock throughput floor under load; of two separate
 `gpusolver_tests api_` runs on this branch, the first failed it, 174 of 175, and the second passed all). Every UA1 test passed: `gpusolver_app_tests app_ua1` 10 of 10,
 `gpusolver_mccfr_tests ua1_` 6 of 6.
+
+### 2.9 Review fixes
+
+Rebased onto main at `7c38a48` (MC7b and its follow-up `fa786df`): the only conflict was `gate_mc7.cpp`'s
+`pushfold_row()`, which both sides had added; main's copy is kept and the branch's commit for it dropped.
+
+* **The found abstraction file is kept (major).** `Workspace::abstraction_file_` was passed to the loader once.
+  Now `unpark()` passes it as well, so a parked blueprint window reloads with its postflop. Continue Solving
+  names it in the engine options too: the file header's `abstraction` block (id, fingerprint) with the found file
+  as `file_hint`. A new `open_solution`, or a Build, forgets it. Continuing also exposed an older bug. The
+  continue kept the window's job, which was made for the spot shown before (for a window opened from disk, the
+  HU engine), so a saved preflop or blueprint Full file was restored on the wrong engine. `continue_from_file`
+  now switches the job as Build does when the file's spot is known.
+* **The reopen frees the old arena first (minor).** `reopen_with_abstraction` detaches the browser
+  (`set_source(nullptr)`) before `loader_.unload()`, like every other reload path. The loader's memory check
+  therefore counts that arena as free, and the stale source cannot be browsed while the reopen runs. It also
+  refuses (`kBusy`) while the window is parked.
+* **The card picker's seat metrics before the report (minor).** `runout_seat_choices(node)` (runouts_model)
+  gives the seat metrics a report on the node will have: the report's rows (the live pair [OOP, IP] at a
+  blueprint's postflop node), with the ids and labels of `runout_metric_choices`. `apply_picker` uses it, so
+  `ev:0` chosen before the report arrives stays the same seat after.
+* **§4.15's UI rules (nit).** gui_contracts.md §4.15 now says what the app does. Preflop documents gate runouts
+  and locks by node flags. Heads-up documents keep the capability gate (a river-start spot still offers Runouts).
+  Tree editing follows `Capabilities.tree_editing`, and `flags.tree_edit` is not read. §2.7 question 3 notes
+  where the two gates differ.
+
+| Test | Checks |
+|---|---|
+| `app_ua1_missing_abstraction` (extended) | the browser has no source right after the reopen; park and unpark keep the found file (the loader gets it, and the flop's error names it again) |
+| `app_ua1_found_abstraction_continues` (new) | a Full HU blueprint with the abstraction rewritten away, reopened with a found file: Continue Solving runs on `nlhe_mccfr` and fails reading the found file ("not a gs.abs file"). Without the fix it failed on the saved options' synthetic abstraction |
+| `app_ua1_runout_seat_choices_before_report` (new) | a 6-seat flop: six choices (BB, BTN as rows 0, 1) equal to `runout_metric_choices` of a report with `live_seat_view` seats; a heads-up node unchanged |
+
+With each fix reverted on the box copy, the new checks fail.
+
+Box results after the fixes (Release, CPU, load average about 20 from other jobs): `ctest -j4
+--output-on-failure` passed **93 of 94** (18 skipped, as usual). The only failure is
+`api_e2b_job_core_fix_round_fake_clock` in `gpusolver_tests` (435 of 436), the known fake-clock flake under load.
+It also failed when run alone at that load. `app_error_corrupt_and_unsupported_isol` passes now that MC7b is
+underneath. `gpusolver_app_tests app_ua1` passed 12 of 12. The GUI gate under Xvfb (same command as §2.3) had
+**0 failures**, with 256 PASS lines, all 14 UA1 steps and `mc7-preset` among them.
