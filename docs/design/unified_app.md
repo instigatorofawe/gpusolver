@@ -173,6 +173,8 @@ One window takes a hand from preflop to the river:
 
 ### 3.5 Solve the flop exactly (moved from MC11's row into UA2)
 
+*Built in UA2 (2026-12-09): ua2.md says what was built, the deviations and the open questions.*
+
 - **API.** `Solution::project(path)` takes a flop root and returns a heads-up gs.spot/2:
   - seats [OOP, IP], effective stack, pot, the line's `tree.postflop` sizes, game and rake;
   - both ranges, from the live seats' `reach`.
@@ -313,7 +315,8 @@ parallel with the contract change landing first, and MC11 rebasing onto it.
 UA1 stage 1 (ua1.md §1.7) fixed gui.md §1.1, node_paths.md lines 141 and 149, and preflop_scope.md's E7b
 mentions; the MC11 row had been fixed already. UA1 stage 2 (ua1.md §2.6) fixed gui.md §1.3 and §2.2 and
 plo_scope.md §2.4, §7.2 and §7.3 (the rename is marked decided but not done; §9.1 #6 keeps its timing open).
-Left: gsol_format.md's `derived_from`, which UA2 defines with the code that writes it.
+MC11 then defined gsol_format.md's `derived_from` (§3.1) with the code that writes it, and UA2 builds the
+command on it (ua2.md).
 
 - **gui.md:**
   - §1.1 (line 343) still says "SwiftUI".
