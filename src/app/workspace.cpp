@@ -563,8 +563,21 @@ bool Workspace::can(std::string_view id) const {
   // ---- S2 U4a: card navigation (BrowserModel; card_nav.hpp).
   if (const auto mv = card_move_for(id)) return source && browser_->can_move_card(mv->first, mv->second);
   if (id == "nav.choose_card") return browser_->can_choose_card();  // the shell opens the picker
+  // UA1: the flop of a preflop-rooted tree (unified_app.md §3.3, §3.4).
+  if (id == "nav.random_flop" || id == "nav.last_flop") {
+    const BrowserSnapshot* s = browser_->snapshot();
+    const bool flop_here = source && browser_->flop_root().has_value() && s &&
+                           (!browser_->at_flop_root() || s->node().flags.postflop_available);
+    return flop_here && (id == "nav.random_flop" || browser_->last_flop().has_value());
+  }
   // ---- end U4a
   if (id.starts_with("nav.")) return false;
+  if (id == "file.find_abstraction") {  // UA1: a browsed blueprint whose abstraction file was not found
+    const BrowserSnapshot* s = browser_->snapshot();
+    return browse_mode_ && source && !loader_.busy() &&
+           (!loader_.probe().abstraction_available ||
+            (s && s->node().flags.postflop == gs::api::PostflopState::kAbstractionMissing));
+  }
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
   if (id == "tree.copy_config") return true;
   if (id == "tree.paste_config") return !browse_mode_;
@@ -703,6 +716,14 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "nav.refresh") return browser_->refresh(true), done();
   if (id == "nav.action") return take_action_key(1);
   if (const auto mv = card_move_for(id)) return browser_->move_card(mv->first, mv->second), done();  // S2 U4a
+  if (id == "nav.random_flop") {  // UA1: a new draw each time (the seed only makes tests repeatable)
+    if (!browser_->deal_random_flop(flop_seed_++)) return done(Status{Code::kNotFound, "no flop to deal here", ""});
+    return done();
+  }
+  if (id == "nav.last_flop") {
+    if (!browser_->deal_last_flop()) return done(Status{Code::kNotFound, "no last flop to deal here", ""});
+    return done();
+  }
 
   if (id == "tree.build" || id == "solver.reset") {
     pending_ = id == "tree.build" ? Pending::kRebuild : Pending::kReset;
@@ -771,7 +792,23 @@ bool Workspace::supports_tree_editing() const {
 }
 
 bool Workspace::supports_runouts() const {
-  return browser_ && browser_->source() && browser_->source()->capabilities().runouts;
+  if (!browser_ || !browser_->source() || !browser_->source()->capabilities().runouts) return false;
+  if (!preflop()) return true;  // heads-up documents: the capability, as before UA1
+  const BrowserSnapshot* s = browser_->snapshot();
+  return s && s->node().flags.runouts;
+}
+
+Status Workspace::reopen_with_abstraction(const std::filesystem::path& file) {
+  if (!browse_mode_ || solution_file_.empty()) return {Code::kInvalidArgument, "no opened solution", ""};
+  if (loader_.busy()) return {Code::kBusy, "the solution is still opening", ""};
+  // The node shown now is where the reopened solution comes back (UiStateStore's last path, kOpen below).
+  document_.set_ui_state(browser_->path(), document_.doc().view);
+  abstraction_file_ = file;
+  const gs::api::SolutionProbe probe = loader_.probe();
+  loader_.unload();
+  Status st = loader_.start(solution_file_, probe.status.ok() ? std::optional(probe) : std::nullopt, file.string());
+  if (!st.ok()) set_status(st, "Find Abstraction File");
+  return st;
 }
 
 std::string Workspace::active_spot_json() const {

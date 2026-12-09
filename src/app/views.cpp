@@ -8,6 +8,7 @@
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 #include "app/line_view.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -140,7 +141,8 @@ constexpr DataKind kSeatData[] = {{"range", ViewMode::kRange, "Range", "Range"},
                                   {"ev", ViewMode::kEv, "EV", "EV"}};
 }  // namespace
 
-DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p) {
+DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int actor, Platform p,
+                         const std::vector<int>* only) {
   DataButtons d;
   auto top = [&](std::string_view key, std::string_view mode_cmd, ViewMode, std::string tip) {
     ViewOption o = option(mode_cmd, "", std::move(tip), p, false);
@@ -164,6 +166,7 @@ DataButtons data_buttons(const ViewState& v, const gs::api::SeatVec& seats, int 
   }
 
   for (size_t s = 0; s < seats.size(); ++s) {
+    if (only && std::find(only->begin(), only->end(), int(s)) == only->end()) continue;
     DataRow r;
     r.seat = int(s);
     r.label = seat_label(seats, int(s), "Seat");
@@ -306,22 +309,34 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   // "Pot 73 (OOP 0 · IP 18)": the pot, then each seat's chips in front on this street (Pio's per-seat
   // numbers), not the totals since the root (NodeHeader::committed).
   v.pot_line = "Pot " + panel.pot;
+  // UA1 (unified_app.md §3.2): at a postflop node of an N-seat solution the panels list the two live seats only.
+  const std::vector<int> listed = panel_seats(n);
   const std::vector<int64_t> chips =
       !line.empty() && line.back().path == h.path ? street_chips(line) : std::vector<int64_t>{};
   if (!chips.empty()) {
     v.pot_line += " (";
-    for (size_t s = 0; s < chips.size(); ++s)
-      v.pot_line +=
-          (s ? " · " : "") + seat_name(n.seats, int(s)) + " " + f.amount(double(chips[s]), double(h.pot));
+    bool first = true;
+    for (const int s : listed)
+      if (size_t(s) < chips.size()) {
+        v.pot_line += (first ? "" : " · ") + seat_name(n.seats, s) + " " + f.amount(double(chips[size_t(s)]), double(h.pot));
+        first = false;
+      }
     v.pot_line += ")";
   }
   v.stacks_line = "Stacks";
-  for (size_t s = 0; s < h.stacks.size(); ++s)
-    v.stacks_line += (s ? " · " : " ") + seat_name(n.seats, int(s)) + " " + f.amount(double(h.stacks[s]), double(h.pot));
+  {
+    bool first = true;
+    for (const int s : listed)
+      if (size_t(s) < h.stacks.size()) {
+        v.stacks_line += (first ? " " : " · ") + seat_name(n.seats, s) + " " + f.amount(double(h.stacks[size_t(s)]), double(h.pot));
+        first = false;
+      }
+  }
 
   const double pot = double(h.pot);
   bool any_ev = false;  // equity needs no value pass (nodeview.md §5), so only EVs count as values
-  for (size_t s = 0; s < n.seats.size(); ++s) {
+  for (const int si : listed) {
+    const size_t s = size_t(si);
     NodeSeatValues sv;
     sv.name = seat_label(n.seats, int(s), "Seat");
     sv.acting = h.kind == gs::api::NodeKind::kDecision && h.actor == int(s);
@@ -385,7 +400,10 @@ std::vector<int> board_card_boxes(const std::vector<int>& board, const std::vect
   std::vector<int> out(board.size(), -1);
   for (size_t i = 0; i < board.size(); ++i)
     for (size_t b = 0; b < line.size(); ++b)
-      if (line[b].kind == LineBox::Kind::kChance && line[b].card_index == board[i]) out[i] = int(b);
+      if (line[b].kind == LineBox::Kind::kChance &&
+          (line[b].card_index == board[i] ||
+           std::find(line[b].cards.begin(), line[b].cards.end(), board[i]) != line[b].cards.end()))  // UA1: a flop
+        out[i] = int(b);
   return out;
 }
 

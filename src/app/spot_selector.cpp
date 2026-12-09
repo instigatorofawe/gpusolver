@@ -1,10 +1,12 @@
 #include "app/spot_selector.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <deque>
 #include <map>
 
+#include "app/live_seats.hpp"
 #include "app/preflop.hpp"
 
 namespace gs::app {
@@ -108,6 +110,9 @@ SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::No
               : last[size_t(s)]          ? SeatChip::State::kActed
                                          : SeatChip::State::kWaiting;
     c.selected = s == shown;
+    // UA1: after the flop the two seats still in are shown prominently (the folded ones are dimmed).
+    c.live = postflop_node(node) &&
+             std::find(node.live_seats.begin(), node.live_seats.end(), s) != node.live_seats.end();
     c.command = s == actor ? "view.data:strategy" : "view.data:range:" + std::to_string(s);
     const std::string what = c.state == SeatChip::State::kToAct    ? "to act: show its strategy"
                              : c.state == SeatChip::State::kFolded ? "folded: show the range it folded with"
@@ -123,22 +128,56 @@ SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::No
       ++live;
       live_names += (live_names.empty() ? "" : " vs ") + position_of(seats, s);
     }
+  // UA1: the street the node is on (a chance node: the street it deals; it carries the street it ends).
+  const bool post = postflop_node(node);
+  const std::string street = post ? std::string(street_word(h.street)) + ": " : std::string();
   switch (h.kind) {
     case NodeKind::kDecision:
-      out.state = position_of(seats, actor) + " to act";
+      out.state = street + position_of(seats, actor) + " to act";
       break;
-    case NodeKind::kChance:
-      out.state = "Flop: " + live_names;
+    case NodeKind::kChance: {
+      const char* dealt = h.street == gs::api::Street::kPreflop ? "Flop"
+                          : h.street == gs::api::Street::kFlop  ? "Turn"
+                                                                : "River";
+      out.state = std::string(dealt) + ": " + live_names;
       break;
+    }
     case NodeKind::kTerminalFold:
-      out.state = "Hand over: " + live_names + " wins";
+      out.state = street + "Hand over: " + live_names + " wins";
       break;
     case NodeKind::kTerminalShowdown:
-      out.state = "All-in: " + std::to_string(live) + " players to showdown";
+      out.state = post && live == 2 ? street + "Showdown: " + live_names
+                                    : "All-in: " + std::to_string(live) + " players to showdown";
       break;
   }
   out.summary = (summary.empty() ? std::string("No action yet") : summary) + "; " + out.state;
   return out;
+}
+
+FlopRootPanel flop_root_panel(const gs::api::NodeView& node) {
+  FlopRootPanel p;
+  if (!flop_root_node(node)) return p;
+  const auto& f = node.flags;
+  std::string reason = f.postflop_reason;
+  if (!reason.empty()) reason[0] = char(std::toupper(static_cast<unsigned char>(reason[0])));
+  switch (f.postflop) {
+    case gs::api::PostflopState::kAvailable:
+      p.kind = FlopRootPanel::Kind::kDeal;
+      p.text = "Deal the flop: pick three cards, or a random flop";
+      break;
+    case gs::api::PostflopState::kMultiway:
+    case gs::api::PostflopState::kNoPostflop:
+      p.kind = FlopRootPanel::Kind::kNoFlop;
+      p.text = reason.empty() ? std::string("No postflop here") : reason;
+      break;
+    case gs::api::PostflopState::kAbstractionMissing:
+      p.kind = FlopRootPanel::Kind::kAbstractionMissing;
+      p.text = "Abstraction missing: postflop needs this solution's card abstraction file";
+      break;
+    case gs::api::PostflopState::kNone:
+      break;
+  }
+  return p;
 }
 
 std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,

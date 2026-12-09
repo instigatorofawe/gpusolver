@@ -55,10 +55,11 @@ void SolutionLoader::finish_thread() {
 }
 
 gs::api::Status SolutionLoader::start(const std::filesystem::path& file,
-                                      std::optional<gs::api::SolutionProbe> probed) {
+                                      std::optional<gs::api::SolutionProbe> probed, std::string abstraction_file) {
   if (busy()) return {Code::kBusy, "a solution is already opening", ""};
   finish_thread();
   file_ = file;
+  abstraction_file_ = std::move(abstraction_file);
   probe_ = {};
   solution_.reset();
   error_ = {};
@@ -86,10 +87,13 @@ void SolutionLoader::run_open() {
   finish_thread();
   task_->done.store(0);
   phase_ = Phase::kOpening;
-  thread_ = std::thread([task = task_, path = file_.string()] {
+  gs::api::OpenOptions oo;
+  oo.load_mode = gs::api::kLoadBrowseOnly;
+  oo.abstraction_file = abstraction_file_;
+  thread_ = std::thread([task = task_, path = file_.string(), oo] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
     gs::api::Status st;
-    gs::api::Solution* s = gs::api::solution_open(path, gs::api::kLoadBrowseOnly, st);
+    gs::api::Solution* s = gs::api::solution_open(path, oo, st);
     {
       std::lock_guard lk(task->mu);
       if (task->abandoned) {

@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -230,8 +231,14 @@ class Workspace {
   gs::api::EngineOptions build_options() const { return engine_options(); }
   // U9 (gui_contracts.md §4.1): whether the document's active engine reports Capabilities.tree_editing.
   bool supports_tree_editing() const;
-  // U10 (gui_contracts.md §4.1): whether the active solution reports Capabilities.runouts.
+  // U10 (gui_contracts.md §4.1): whether the active solution reports Capabilities.runouts. UA1 (§4.15): in a preflop
+  // document also whether the shown node's flags allow them (a blueprint's turn and river, not its preflop).
   bool supports_runouts() const;
+  // UA1 ("Find abstraction file…", unified_app.md §3.4): reopens the browsed solution with `file` as its gs.abs/1
+  // abstraction (gs::api::OpenOptions), back at the current node. kInvalidArgument outside browse mode.
+  gs::api::Status reopen_with_abstraction(const std::filesystem::path& file);
+  const std::filesystem::path& abstraction_file() const { return abstraction_file_; }
+  void set_flop_seed(uint64_t seed) { flop_seed_ = seed; }  // nav.random_flop's next draw (tests, the gate)
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
   bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
@@ -383,6 +390,8 @@ class Workspace {
   bool parked_is_cache_ = false;
   uint64_t parked_bytes_ = 0;
   std::filesystem::path parked_file_;
+  std::filesystem::path abstraction_file_;
+  uint64_t flop_seed_ = std::random_device{}();  // UA1: nav.random_flop's draws  // UA1: the gs.abs/1 file the user found for the browsed blueprint
   std::string parked_status_line_;
   std::string parked_solution_id_;
   std::shared_ptr<ParkTask> park_task_;
