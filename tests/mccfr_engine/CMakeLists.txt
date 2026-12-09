@@ -100,3 +100,13 @@ add_test(NAME gpusolver_mccfr_mc8_ablation_smoke
   COMMAND mc8_eqr ablation --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot --iterations 1.5e5
           --seeds 2 --T 16384 --threads 4 --skip-missing --json ${CMAKE_CURRENT_BINARY_DIR}/mc8_ablation_smoke.json)
 set_tests_properties(gpusolver_mccfr_mc8_ablation_smoke PROPERTIES SKIP_RETURN_CODE 77)
+# MC19 (docs/design/mc19.md §4): the 6-max smoke of trustworthy preflop EVs. A live solve of the 6-max example for
+# 30 s on 4 threads, then six nodes from the root to a 4-bet: over every class that reaches a node and plays one
+# action at least 95% of the time, the best action's EV may beat the played one's by more than 3 combined
+# standard errors + 0.02 bb in at most 3% of them (measured 0.18%: 1 of 557, an unconverged 22 at 700 iterations;
+# 2.1% and 1.6% before the gate left out classes that no longer reach the node). Query times are printed (about
+# 0.75 s each, the default time cap), not gated: ctest shares the machine.
+add_test(NAME gpusolver_mccfr_mc19_ev_gate_6max
+  COMMAND mc19_evlive gate ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot "{}" 30 4 3 0 -
+          F/F/F/R250 F/F/F/R250/F F/F/F/R250/F/R1000 F/F/R250 F/F/R250/F/F/R1000)
+set_tests_properties(gpusolver_mccfr_mc19_ev_gate_6max PROPERTIES TIMEOUT 600)
