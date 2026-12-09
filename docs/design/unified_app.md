@@ -217,6 +217,15 @@ One window takes a hand from preflop to the river:
   - abstraction preset (bring-up, default, ladder rungs) with its build state.
 - **No new file kinds.** gs.spot/2 and gs.sol/2 already cover all three, and `start.street` and `game` decide
   the kind.
+- **The launch window starts from the game** (added by the user 2026-12-09). Today a launch with nothing to
+  reopen opens an untitled heads-up postflop window (`app.cpp` `new_spot()`), so preflop is reachable only
+  from File ▸ New from Template. Instead:
+  - the untitled window opens on File ▸ New's game chooser (preflop / blueprint, heads-up postflop);
+  - the chooser preselects the kind used last (a setting under Files, stored with the window state), so
+    Return goes straight to it;
+  - session restore and files passed on the command line or by a double-click are unchanged;
+  - `--no-restore` and the gates keep a deterministic default (heads-up postflop) unless a flag names the
+    kind.
 
 ### 3.7 PLO: keep the shell neutral, build PLO views later
 
@@ -239,11 +248,11 @@ One window takes a hand from preflop to the river:
 | UA1 | **Unified browser.** The flag split (§3.1). Node flags and the live-seat adapter: C1 contract, fixtures, the preflop backend and stubs (§3.2). Engine fills: `matchups`, categories, postflop equity. The 3-card flop picker and board navigation (§3.3). Blueprint postflop in the grid, runouts with a measured cost, and the missing-abstraction panel with the background build (§3.4). Gate steps (§5) | 2.0–2.5 | MC7b |
 | MC11 | (scheduled) HU bridge: projection, T1/T2/T3 harness, `isolver eval`; plus `Solution::project` in the API (§3.5). "Solve this spot…" moves to UA2 | 1.0 | MC10 |
 | UA2 | **Solve the flop exactly in the GUI.** The command; the linked heads-up window with auto-save; the `derived_from` contract and back links; path translation; root values side by side; Compare Nodes across the two solutions; the cache by `spot_key` with `suit_perm` and target check, plus the in-session table. Gate (§5) | 1.0–1.25 | UA1, MC11 |
-| UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state | 0.5 | MC7b |
+| UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state; the launch window opens on the game chooser with the last kind preselected (§3.6) | 0.6 | MC7b |
 | (later) | Turn/river projections, Study with "All flops" reports, PLO views (PL7) | — | — |
 
-**Total for the unified interface beyond MC7b and MC11: about 3.5–4.25 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
-UA3 0.5).
+**Total for the unified interface beyond MC7b and MC11: about 3.6–4.35 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
+UA3 0.6).
 
 **Order:** MC7b → UA1 → MC11 → UA2, with UA3 any time after MC7b.
 
@@ -278,6 +287,8 @@ parallel with the contract change landing first, and MC11 rebasing onto it.
 
 **UA3**
 - Each game in File ▸ New builds a valid spot.
+- A launch with nothing to reopen shows the game chooser; after a preflop session the next launch preselects
+  preflop, and Return opens a preflop window. Restore and opening a file skip the chooser.
 - A blueprint preset solves for 60 s and browses into postflop.
 
 **Timing**
