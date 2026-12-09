@@ -148,6 +148,21 @@ struct CudaDevice::Impl {
   DevMem active;                 // the active list (public chance sampling; RiverTables::max_active entries)
   DevMem lock_table, lock_vals;  // node locking (E10): copy table (3 x u64 per row) and the locked values
   uint32_t lock_rows = 0;
+  // Bucket-tied hooks (MC11b): per player, the bucket ids of the device's boards (slot-major), their CSR by
+  // bucket (begin, members = slot * n_hands + h in ascending order), and per half the rows of the last node
+  // list (GsTiedRow) with the regret rows' offsets per (node, slot); shared table / output buffers.
+  struct Tied {
+    DevMem ids, begin, members, nodes;
+    std::array<DevMem, 2> rows;
+    DevMem slot_off;
+    std::vector<uint32_t> boards;
+    uint32_t n_hands = 0, buckets = 0;
+    std::array<uint64_t, 2> key{};  // node list of rows[half] (0: none)
+    std::array<uint32_t, 2> n_rows{};
+    uint64_t off_key = 0;
+  };
+  std::array<Tied, 2> tied;
+  DevMem tied_table, tied_out;
   // Pinned host memory.
   HostMem out_host, stage;
   HostMem active_stage;  // set_active_items' copy, uploaded per part
@@ -740,6 +755,169 @@ void CudaDevice::apply_locked_rows() {
   check(launch_copy_rows(m.lock_table.as<uint64_t>(), m.lock_rows, m.lock_vals.as<float>(), m.strat.as<float>(), s),
         "launching copy_rows");
   check(cudaStreamSynchronize(s), "rewriting locked rows");
+}
+
+// ---- Bucket-tied hooks (MC11b) ----
+
+namespace {
+
+// A node list's identity for the caches (FNV-1a over the fields the rows depend on; never 0).
+uint64_t tied_key(std::span<const hybrid::TiedNode> nodes) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint64_t v) {
+    for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xFF)) * 1099511628211ull;
+  };
+  for (const hybrid::TiedNode& n : nodes) {
+    mix(n.reg_off);
+    mix(n.cum_off);
+    mix(n.bs);
+    mix(n.table);
+    mix(uint64_t(n.k) << 32 | n.st);
+  }
+  return h | 1;
+}
+
+}  // namespace
+
+// Grows a tied buffer to at least `bytes` (contents not kept), with the device byte count and the ledger.
+static void tied_reserve(DevMem& d, size_t bytes, size_t& total, size_t& counted) {
+  if (d.n >= bytes) return;
+  const size_t old = d.n;
+  d.release(total);
+  hybrid::DeviceMemoryLedger::process().freed(old);
+  counted -= old;
+  d.alloc(bytes, total);
+  hybrid::DeviceMemoryLedger::process().allocated(d.n);
+  counted += d.n;
+}
+
+void CudaDevice::tied_set_buckets(int p, std::span<const uint32_t> ids, std::span<const uint32_t> boards,
+                                  uint32_t n_hands, uint32_t buckets) {
+  Impl& m = *impl_;
+  check(cudaSetDevice(0), "cudaSetDevice");
+  if (p < 0 || p > 1 || ids.size() != boards.size() * size_t(n_hands) || boards.size() != m.lay.slots ||
+      boards.size() * size_t(n_hands) >= size_t(UINT32_MAX))
+    throw std::logic_error("HybridSolver (CUDA): tied bucket ids do not match the device's boards");
+  Impl::Tied& t = m.tied[size_t(p)];
+  // CSR by bucket: members (slot * n_hands + h) ascending within each bucket.
+  std::vector<uint32_t> begin(size_t(buckets) + 1, 0), members;
+  for (const uint32_t b : ids)
+    if (b != UINT32_MAX) {
+      if (b >= buckets) throw std::logic_error("HybridSolver (CUDA): a tied bucket id is out of range");
+      ++begin[size_t(b) + 1];
+    }
+  for (size_t b = 0; b < buckets; ++b) begin[b + 1] += begin[b];
+  members.resize(begin[buckets]);
+  {
+    std::vector<uint32_t> fill(begin.begin(), begin.end() - 1);
+    for (size_t j = 0; j < ids.size(); ++j)
+      if (ids[j] != UINT32_MAX) members[fill[ids[j]]++] = uint32_t(j);
+  }
+  tied_reserve(t.ids, ids.size_bytes(), m.bytes, m.counted);
+  tied_reserve(t.begin, begin.size() * sizeof(uint32_t), m.bytes, m.counted);
+  tied_reserve(t.members, std::max<size_t>(1, members.size()) * sizeof(uint32_t), m.bytes, m.counted);
+  bytes_ = m.bytes;
+  const cudaStream_t s = m.streams[0];
+  if (!ids.empty()) check(cudaMemcpyAsync(t.ids.p, ids.data(), ids.size_bytes(), cudaMemcpyHostToDevice, s), "tied ids");
+  check(cudaMemcpyAsync(t.begin.p, begin.data(), begin.size() * sizeof(uint32_t), cudaMemcpyHostToDevice, s),
+        "tied ids");
+  if (!members.empty())
+    check(cudaMemcpyAsync(t.members.p, members.data(), members.size() * sizeof(uint32_t), cudaMemcpyHostToDevice, s),
+          "tied ids");
+  check(cudaStreamSynchronize(s), "uploading tied bucket ids");
+  t.boards.assign(boards.begin(), boards.end());
+  t.n_hands = n_hands;
+  t.buckets = buckets;
+  t.key = {};
+  t.off_key = 0;
+}
+
+void CudaDevice::tied_write(int p, std::span<const hybrid::TiedNode> nodes, std::span<const float> table, bool cum,
+                            float none) {
+  Impl& m = *impl_;
+  check(cudaSetDevice(0), "cudaSetDevice");
+  Impl::Tied& t = m.tied[size_t(p)];
+  if (nodes.empty() || t.boards.empty()) return;
+  tied_writes.fetch_add(1);
+  const cudaStream_t s = m.streams[0];
+  const size_t h = cum ? 1 : 0;
+  const uint64_t key = tied_key(nodes);
+  if (t.key[h] != key) {
+    std::vector<GsTiedRow> rows;
+    rows.reserve(nodes.size() * t.boards.size());
+    for (const hybrid::TiedNode& n : nodes)
+      for (uint32_t slot = 0; slot < uint32_t(t.boards.size()); ++slot) {
+        const size_t off = (cum ? n.cum_off : n.reg_off) + size_t(t.boards[slot]) * n.bs;
+        const hybrid::ShardSegment* g = m.lay.segment_of(off, n.bs);
+        if (!g) throw std::logic_error("HybridSolver (CUDA): a tied row is not in the shards");
+        GsTiedRow r;
+        r.dev_off = (g->dev_off + (off - g->arena_off)) / sizeof(float);
+        r.table = n.table;
+        r.k = n.k;
+        r.st = n.st;
+        r.slot = slot;
+        rows.push_back(r);
+      }
+    tied_reserve(t.rows[h], rows.size() * sizeof(GsTiedRow), m.bytes, m.counted);
+    bytes_ = m.bytes;
+    check(cudaMemcpyAsync(t.rows[h].p, rows.data(), rows.size() * sizeof(GsTiedRow), cudaMemcpyHostToDevice, s),
+          "tied rows");
+    t.n_rows[h] = uint32_t(rows.size());
+    t.key[h] = key;
+  }
+  tied_reserve(m.tied_table, table.size_bytes(), m.bytes, m.counted);
+  bytes_ = m.bytes;
+  check(cudaMemcpyAsync(m.tied_table.p, table.data(), table.size_bytes(), cudaMemcpyHostToDevice, s), "tied table");
+  check(launch_tied_write(t.rows[h].as<GsTiedRow>(), t.n_rows[h], t.ids.as<uint32_t>(), t.n_hands,
+                          m.tied_table.as<float>(), none, m.strat.as<float>(), s),
+        "launching tied_write");
+  check(cudaStreamSynchronize(s), "writing tied rows");
+}
+
+void CudaDevice::tied_contract(int p, std::span<const hybrid::TiedNode> nodes, std::span<double> out) {
+  Impl& m = *impl_;
+  check(cudaSetDevice(0), "cudaSetDevice");
+  Impl::Tied& t = m.tied[size_t(p)];
+  std::fill(out.begin(), out.end(), 0.0);
+  if (nodes.empty() || t.boards.empty()) return;
+  tied_contracts.fetch_add(1);
+  const cudaStream_t s = m.streams[0];
+  const uint32_t B = nodes.front().buckets;
+  for (const hybrid::TiedNode& n : nodes)
+    if (n.buckets != B || B != t.buckets) throw std::logic_error("HybridSolver (CUDA): tied bucket counts differ");
+  const uint64_t key = tied_key(nodes);
+  if (t.off_key != key) {
+    const size_t slots = t.boards.size();
+    std::vector<uint64_t> offs(nodes.size() * slots);
+    std::vector<GsTiedNodeDev> nd(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      nd[i].table = nodes[i].table;
+      nd[i].k = nodes[i].k;
+      nd[i].st = nodes[i].st;
+      for (size_t slot = 0; slot < slots; ++slot) {
+        const size_t off = nodes[i].reg_off + size_t(t.boards[slot]) * nodes[i].bs;
+        const hybrid::ShardSegment* g = m.lay.segment_of(off, nodes[i].bs);
+        if (!g) throw std::logic_error("HybridSolver (CUDA): a tied row is not in the shards");
+        offs[i * slots + slot] = (g->dev_off + (off - g->arena_off)) / sizeof(float);
+      }
+    }
+    tied_reserve(t.slot_off, offs.size() * sizeof(uint64_t), m.bytes, m.counted);
+    tied_reserve(t.nodes, nd.size() * sizeof(GsTiedNodeDev), m.bytes, m.counted);
+    bytes_ = m.bytes;
+    check(cudaMemcpyAsync(t.slot_off.p, offs.data(), offs.size() * sizeof(uint64_t), cudaMemcpyHostToDevice, s),
+          "tied offsets");
+    check(cudaMemcpyAsync(t.nodes.p, nd.data(), nd.size() * sizeof(GsTiedNodeDev), cudaMemcpyHostToDevice, s),
+          "tied offsets");
+    t.off_key = key;
+  }
+  tied_reserve(m.tied_out, out.size_bytes(), m.bytes, m.counted);
+  bytes_ = m.bytes;
+  check(launch_tied_contract(t.nodes.as<GsTiedNodeDev>(), uint32_t(nodes.size()), B, t.slot_off.as<uint64_t>(),
+                             uint32_t(t.boards.size()), t.begin.as<uint32_t>(), t.members.as<uint32_t>(), t.n_hands,
+                             m.strat.as<float>(), m.tied_out.as<double>(), s),
+        "launching tied_contract");
+  check(cudaMemcpyAsync(out.data(), m.tied_out.p, out.size_bytes(), cudaMemcpyDeviceToHost, s), "tied sums");
+  check(cudaStreamSynchronize(s), "contracting tied rows");
 }
 
 void CudaDevice::sync_shards_to_host(hybrid::ShardHalves halves) {

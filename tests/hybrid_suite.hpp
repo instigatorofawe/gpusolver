@@ -1481,49 +1481,54 @@ inline void tied_rank_buckets(Street, std::span<const Card> board, std::span<con
   }
 }
 
-// T0 over H trains what T0 over CpuSolver trains: bit for bit when the device rounds as the CPU (tol 0: the host
-// devices), else the average strategy tables within tol and the exploitability close. Half and full offload; an
-// evaluation of the written average between iterations (on the device or the CPU) changes nothing.
+// T0 over H trains what T0 over CpuSolver trains, at half and full offload, with an evaluation of the written
+// average (on the device or the CPU) after every checkpoint:
+//   bitwise (the host devices, which round as the CPU): equal tables and exploitability at 1, 2, 12 and 40
+//     iterations;
+//   else (a device whose terminal sums round differently): the regret tables within tol (max |x - y| over
+//     max |y|) and the exploitability within rounding after 1 and 2 iterations; from there DCFR amplifies
+//     last-bit differences (test_solver_tied.cpp, tied_identity_matches_the_engine), so at 40 iterations only
+//     the convergence is compared.
 template <class H, class Make = Construct<H>>
-void tied_matches_cpu(double tol, Make make = {}) {
+void tied_matches_cpu(bool bitwise, double tol, Make make = {}) {
   const auto board = cards("Ks7s2s5h");
   const ActionTree tree(turn_config());
   const auto hands = hands_for(kTurnOop, kTurnIp, board);
   const std::array<uint32_t, kNumStreets> nb{1024, 1024, 1024};
-  TiedTrainer c(
-      tree, {1.0}, [&](int) { return std::make_unique<CpuSolver>(tree, board, hands, cpu_opts(false)); }, nb,
-      tied_rank_buckets);
-  c.iterate(6);
-  const double ec6 = c.exploitability_pct();
-  c.iterate(6);
-  const double ec = c.exploitability_pct();
+  auto norm_diff = [](const std::vector<double>& x, const std::vector<double>& y) {
+    double d = 0, m = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+      d = std::max(d, std::fabs(x[i] - y[i]));
+      m = std::max(m, std::fabs(y[i]));
+    }
+    return m > 0 ? d / m : d;
+  };
   for (const double fraction : {0.5, 1.0}) {
+    TiedTrainer c(
+        tree, {1.0}, [&](int) { return std::make_unique<CpuSolver>(tree, board, hands, cpu_opts(false)); }, nb,
+        tied_rank_buckets);
     TiedTrainer g(
         tree, {1.0}, [&](int) { return make(tree, board, hands, hyb_opts(false, fraction)); }, nb,
         tied_rank_buckets);
-    g.iterate(6);
-    const double eg6 = g.exploitability_pct();
-    g.iterate(6);
-    const double eg = g.exploitability_pct();
-    std::printf("    gpu_fraction %.1f: T0 exploitability CPU %.6f%% / %.6f%%, hybrid %.6f%% / %.6f%% pot\n", fraction,
-                ec6, ec, eg6, eg);
-    if (tol == 0) {
-      CHECK(g.regrets() == c.regrets());
-      CHECK(g.cumulative() == c.cumulative());
-      CHECK_EQ(eg6, ec6);
-      CHECK_EQ(eg, ec);
-    } else {
-      const TiedTables& t = c.tables();
-      double worst = 0;
-      for (uint32_t n = 0; n < t.actions.size(); ++n)
-        for (uint32_t k = 0; t.actions[n] && k < t.buckets[n]; ++k) {
-          const std::vector<double> a = c.average_strategy(n, k), b = g.average_strategy(n, k);
-          for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::fabs(a[i] - b[i]));
-        }
-      std::printf("    gpu_fraction %.1f: max average strategy difference %.3g\n", fraction, worst);
-      CHECK(worst < tol);
-      CHECK_NEAR(eg6, ec6, 1e-3 + 1e-3 * ec6);
-      CHECK_NEAR(eg, ec, 1e-3 + 1e-3 * ec);
+    for (const int n : {1, 2, 12, 40}) {
+      c.iterate(n - int(c.iterations()));
+      g.iterate(n - int(g.iterations()));
+      const double ec = c.exploitability_pct(), eg = g.exploitability_pct();
+      const double dr = norm_diff(g.regrets(), c.regrets()), dc = norm_diff(g.cumulative(), c.cumulative());
+      std::printf("    gpu_fraction %.1f, %d iterations: T0 exploitability CPU %.6f%%, hybrid %.6f%% pot; table "
+                  "differences regrets %.3g, cumulative %.3g\n",
+                  fraction, n, ec, eg, dr, dc);
+      if (bitwise) {
+        CHECK(g.regrets() == c.regrets());
+        CHECK(g.cumulative() == c.cumulative());
+        CHECK_EQ(eg, ec);
+      } else if (n <= 2) {
+        CHECK(dr < tol);
+        CHECK(dc < tol);
+        CHECK_NEAR(eg, ec, 1e-4 * ec);
+      } else if (n == 40) {
+        CHECK_NEAR(eg, ec, 0.25 * ec);
+      }
     }
   }
 }

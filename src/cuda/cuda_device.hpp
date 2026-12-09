@@ -104,6 +104,15 @@ class CudaDevice {
   void apply_locked_rows();
   static inline std::atomic<int64_t> locked_row_applies{0};  // apply_locked_rows calls with rows (tests)
 
+  // Bucket-tied hooks (gpu_device.hpp; MC11b, tied.cu): the bucket ids of p's hands on this device's boards
+  // (kept as a CSR per bucket for the contraction), table expansion into the rows and their contraction. The
+  // tied buffers count in buffer_bytes() but not against the memory budget (they are small next to the rows).
+  void tied_set_buckets(int p, std::span<const uint32_t> ids, std::span<const uint32_t> boards, uint32_t n_hands,
+                        uint32_t buckets);
+  void tied_write(int p, std::span<const hybrid::TiedNode> nodes, std::span<const float> table, bool cum, float none);
+  void tied_contract(int p, std::span<const hybrid::TiedNode> nodes, std::span<double> out);
+  static inline std::atomic<int64_t> tied_writes{0}, tied_contracts{0};  // calls (tests)
+
   size_t buffer_bytes() const { return bytes_; }            // device memory (cudaMalloc)
   size_t host_buffer_bytes() const { return host_bytes_; }  // pinned host memory: staging and output buffers
 

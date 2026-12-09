@@ -91,7 +91,15 @@ TEST(cuda_hybrid_rake_reproducible_and_converges_like_cpu) {
 }
 TEST(cuda_hybrid_rake_matches_pfs_R2_turn) { rake_matches_pfs_R2<CudaHybrid>(MakeCuda{}); }
 // Bucket-tied training (MC11b): the device's tied hooks (expand, contract, average on its boards).
-TEST(cuda_hybrid_tied_matches_cpu) { tied_matches_cpu<CudaHybrid>(1e-3, MakeCuda{}); }
+TEST(cuda_hybrid_tied_matches_cpu) {
+  const int64_t w0 = cuda::CudaDevice::tied_writes.load(), c0 = cuda::CudaDevice::tied_contracts.load();
+  const int64_t s0 = cuda::CudaDevice::shard_syncs_to_device.load();
+  tied_matches_cpu<CudaHybrid>(false, 1e-5, MakeCuda{});
+  // The device's boards went through the hooks, not through shard syncs.
+  CHECK(cuda::CudaDevice::tied_writes.load() > w0);
+  CHECK(cuda::CudaDevice::tied_contracts.load() > c0);
+  CHECK_EQ(cuda::CudaDevice::shard_syncs_to_device.load(), s0);
+}
 
 // ---------------------------------------------------------------------------
 // Evaluations on the device (gpu_evaluation; docs/design/eng_gpu_br.md)

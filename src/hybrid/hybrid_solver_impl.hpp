@@ -442,9 +442,9 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   static constexpr bool kTiedHooks = requires(Device& d, std::span<const uint32_t> ids,
                                               std::span<const TiedNode> nodes, std::span<const float> table,
                                               std::span<double> out) {
-    d.tied_set_buckets(0, ids, uint32_t(), uint32_t());
-    d.tied_write(nodes, table, uint32_t(), true, 0.f);
-    d.tied_contract(nodes, uint32_t(), out);
+    d.tied_set_buckets(0, ids, ids, uint32_t(), uint32_t());
+    d.tied_write(0, nodes, table, true, 0.f);
+    d.tied_contract(0, nodes, out);
   };
   struct Tied final : TiedAccess {
     Impl& m;
@@ -491,13 +491,15 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
           }
           // Slots: the offloaded river boards, ascending.
           const int nh = e.nh[size_t(p)];
-          std::vector<uint32_t> v;
+          std::vector<uint32_t> v, boards;
           for (int rb = 0; rb < e.layout.num_boards(Street::kRiver); ++rb)
             if (gs::detail::tied_on_device(e, rb)) {
               const uint32_t* r = ids.row(p, Street::kRiver, rb, nh);
               v.insert(v.end(), r, r + nh);
+              boards.push_back(uint32_t(rb));
             }
-          m.dev->tied_set_buckets(p, std::span<const uint32_t>(v), uint32_t(nh), B);
+          m.dev->tied_set_buckets(p, std::span<const uint32_t>(v), std::span<const uint32_t>(boards), uint32_t(nh),
+                                  B);
         }
         uploaded = &ids;
       }
@@ -512,8 +514,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
           const size_t src = t.base[node_ids[size_t(p)][i]], len = size_t(ns[i].buckets) * ns[i].k;
           for (size_t j = 0; j < len; ++j) table[size_t(ns[i].table) + j] = float(T[src + j]);
         }
-        m.dev->tied_write(std::span<const TiedNode>(ns), std::span<const float>(table),
-                          uint32_t(m.eng.nh[size_t(p)]), cum, none);
+        m.dev->tied_write(p, std::span<const TiedNode>(ns), std::span<const float>(table), cum, none);
         m.host_stale.fetch_or(cum ? unsigned(kShardCumulative) : unsigned(kShardRegrets), std::memory_order_acq_rel);
         m.forget_rows();
       }
@@ -548,7 +549,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
           const auto& ns = nodes[size_t(p)];
           if (ns.empty()) return;
           out.assign(size_t(ns.back().table) + size_t(ns.back().buckets) * ns.back().k, 0.0);
-          m.dev->tied_contract(std::span<const TiedNode>(ns), uint32_t(m.eng.nh[size_t(p)]), std::span<double>(out));
+          m.dev->tied_contract(p, std::span<const TiedNode>(ns), std::span<double>(out));
           for (size_t i = 0; i < ns.size(); ++i) {  // after the host's boards: a fixed order
             double* dst = acc + t.base[node_ids[size_t(p)][i]];
             const size_t len = size_t(ns[i].buckets) * ns[i].k;
