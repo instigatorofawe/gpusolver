@@ -6,14 +6,19 @@
 #include "gate_mc7.hpp"
 
 #include <atomic>
+#include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <thread>
 
 #include "app.hpp"
 #include "app/preflop.hpp"
+#include "app/cards.hpp"
+#include "app/live_seats.hpp"
 #include "app/spot_document.hpp"
 #include "document.hpp"
+#include "gsol/gsol.hpp"  // UA1: the gate's missing-abstraction copy (a header rewrite, as the engine tests do)
+#include "gsol/json.hpp"
 #include "preflop_tab.hpp"
 #include "tree_tab.hpp"
 
@@ -376,7 +381,8 @@ namespace {
 // One iteration of `spot_file` (a gs.spotdoc/2 example) with its own engine and `extra` merged into its options,
 // saved Standard to `out`. Empty on success, else what failed. Blocking (a fraction of a second).
 std::string make_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,
-                          const std::filesystem::path& out) {
+                          const std::filesystem::path& out,
+                          const std::function<void(nlohmann::json&)>& edit = {}) {
   namespace api = gs::api;
   api::Status st;
   const auto doc = gs::app::load_spot_document(spot_file, &st);
@@ -399,7 +405,13 @@ std::string make_solution(const std::filesystem::path& spot_file, const nlohmann
     }
     return p;
   };
-  if (st = job->build(doc->spot_json, eo); !st.ok()) return "build: " + st.message;
+  std::string spot = doc->spot_json;
+  if (edit) {  // UA1: a smaller tree for the gate
+    nlohmann::json s = nlohmann::json::parse(spot);
+    edit(s);
+    spot = s.dump();
+  }
+  if (st = job->build(spot, eo); !st.ok()) return "build: " + st.message;
   api::Progress p = wait_for({api::JobState::kReady});
   if (p.state != api::JobState::kReady) return "build: " + p.error.message;
   api::Targets t;
@@ -586,6 +598,373 @@ void add_mc7b_steps(const GateHooks& hooks) {
   }, 300);
   close_step("mc7b-blueprint-close");
   add("mc7b-settle", [u] { return u->m.h.waited() >= 3; });
+}
+
+namespace {
+
+// UA1: a copy of `in` whose card abstraction nobody has (the header's fingerprint and file hint rewritten, the
+// sections copied byte for byte). Empty on success.
+std::string rewrite_abstraction(const std::filesystem::path& in, const std::filesystem::path& out) {
+  try {
+    const gs::solfile::FileInfo fi = gs::solfile::read_container(in.string(), [](const std::string&) { return true; });
+    nlohmann::json h = nlohmann::json::parse(fi.header_text);
+    h.erase("sections");
+    h["abstraction"]["fingerprint"] = "sha256:" + std::string(64, 'e');
+    h["abstraction"]["file_hint"] = "ua1_nowhere.gsabs";
+    std::vector<gs::solfile::ContainerSection> secs;
+    for (const gs::solfile::SectionRef& s : fi.sections)
+      secs.push_back({s.name, s.codec, s.street, gs::solfile::read_section(fi, s), s.required});
+    std::ofstream o(out, std::ios::binary);
+    o << gs::solfile::container_bytes(gs::solfile::json::parse(h.dump()), secs);
+    return o ? std::string() : "write " + out.string();
+  } catch (const std::exception& e) {
+    return std::string("rewrite: ") + e.what();
+  }
+}
+
+struct UA1 {
+  MC7b b;  // the MC7 helper, the maker thread and its result
+  std::filesystem::path six, hu, missing;
+  int picked = 0;  // picker clicks so far
+  std::string before;
+};
+
+// A card of the open card picker, clicked at its cell (the layout gate_nav.cpp's u4a-picker step uses).
+void click_picker_card(Document& d, int card) {
+  auto& w = *d.window();
+  const float px = w.get_nav_picker_x(), py = w.get_nav_picker_y(), pw = w.get_nav_picker_width(),
+              ph = w.get_nav_picker_height();
+  const float cw = (pw - 12 - 18 - 36) / 13, rh = (ph - 22 - 16 - 22 - 9) / 4;
+  const int col = 12 - gs::app::card_rank(card), row = 3 - gs::app::card_suit(card);
+  click(w.window(), px + 6 + 18 + float(col) * (cw + 3) + cw / 2, py + 22 + 16 + float(row) * (rh + 3) + rh / 2);
+}
+
+int parse(const char* s) { return *gs::app::parse_card(s); }
+
+}  // namespace
+
+void add_ua1_steps(const GateHooks& hooks) {
+  auto u = std::make_shared<UA1>();
+  u->b.m.h = hooks;
+  const GateHooks& h = u->b.m.h;
+  auto add = [&h](std::string name, std::function<bool()> f, int max_ticks = 60) {
+    h.add(std::move(name), std::move(f), max_ticks);
+  };
+  add("ua1-make", [u] {
+    MC7b& b = u->b;
+    if (!b.maker.joinable()) {
+      const std::filesystem::path src(GPUSOLVER_SOURCE_DIR);
+      const std::string tables = (src / "tests" / "data" / "equity").string();
+      u->six = b.m.h.docs / "ua1_6max_blueprint.isol";
+      u->hu = b.m.h.docs / "ua1_hu_blueprint.isol";
+      u->missing = b.m.h.docs / "ua1_hu_missing.isol";
+      b.maker = std::thread([made = b.made, six = u->six, hu = u->hu, missing = u->missing, src, tables] {
+        const nlohmann::json opts = {{"tables_dir", tables},
+                                     {"traversals_per_iteration", 2048},
+                                     {"abstraction", {{"fingerprint", "synthetic:mod:8,8,8"}}},
+                                     {"buckets", {{"flop", 8}, {"turn", 8}, {"river", 8}}}};
+        // 6-max: one size a street keeps the 49 heads-up flop trees small (as the engine's six-seat test).
+        std::string e = make_solution(src / "schemas/examples/v2/6max_100bb_blueprint.ispot", opts, six,
+                                      [](nlohmann::json& s) {
+                                        nlohmann::json& t = s["tree"]["postflop"][0]["tree"];
+                                        for (const char* st : {"flop", "turn", "river"})
+                                          for (nlohmann::json& r : t["sizes"][st]) {
+                                            r["bet"] = std::string(st) == "flop" ? "50" : "75";
+                                            r["raise"] = "3x";
+                                          }
+                                        t["raise_cap"] = {1, 1, 1};
+                                      });
+        if (e.empty()) e = make_solution(src / "schemas/examples/v2/hu_100bb_blueprint.ispot", opts, hu);
+        if (e.empty()) e = rewrite_abstraction(hu, missing);
+        made->error = e;
+        made->done = true;
+      });
+    }
+    if (!b.made->done) return false;
+    b.maker.join();
+    b.make_error = b.made->error;
+    b.m.h.record("ua1-make", b.make_error.empty(),
+                 b.make_error.empty() ? "6-max blueprint, HU blueprint and its missing-abstraction copy saved"
+                                      : b.make_error);
+    return true;
+  }, 3000);
+
+  auto open_file = [u](const std::string& name, const std::filesystem::path& file) {
+    MC7& m = u->b.m;
+    if (!u->b.make_error.empty()) {
+      m.h.record(name, false, "no file (see ua1-make)");
+      return;
+    }
+    m.h.clear_events();
+    m.P = m.h.app->open_path(file);
+    if (!m.P) {
+      m.h.record(name, false, "File ▸ Open made no window");
+      return;
+    }
+    m.win().set_size(slint::LogicalSize({1280.0f, 840.0f}));
+    m.h.record(name, true, "opened " + file.filename().string());
+  };
+  // True once the window's solution is open and its first node shown (or the open failed: recorded).
+  auto opened = [u](const std::string& name) {
+    MC7& m = u->b.m;
+    if (m.lost(name)) return true;
+    const auto ph = m.ws().loader().phase();
+    if (ph == gs::app::SolutionLoader::Phase::kFailed) {
+      m.h.record(name, false, "the open failed: " + m.ws().loader().error().message);
+      return true;
+    }
+    return ph == gs::app::SolutionLoader::Phase::kOpen && m.P->browser().snapshot() && !m.P->browser().loading() &&
+           m.h.waited() >= 2;
+  };
+  auto at = [u](const std::string& path) {
+    MC7& m = u->b.m;
+    const auto* s = m.P->browser().snapshot();
+    return !m.P->browser().loading() && s && s->node().header.path == path && m.h.waited() >= 2;
+  };
+  auto close_step = [u, &add](const std::string& name) {
+    add(name, [u] {
+      MC7& m = u->b.m;
+      if (!m.P) return true;
+      if (m.alive() && m.h.waited() == 0) m.P->command("file.close");
+      if (auto* c = m.h.app->confirm_dialog(); c && (*c)->window().is_visible()) {
+        m.h.app->answer_confirm(DialogChoice::kDestructive);
+        return false;
+      }
+      if (m.alive()) return false;
+      m.P = nullptr;
+      if (m.h.doc) m.h.doc->window()->show();
+      return true;
+    }, 120);
+  };
+  // A step on an open window: skipped (recorded once by lost()) when the window is gone or never opened.
+  auto skip = [u](const std::string& name) {
+    MC7& m = u->b.m;
+    if (!m.P) return true;
+    return m.lost(name);
+  };
+  const std::string root6 = "F/F/F/R250/F/C";  // BTN opens, BB calls
+  const std::string flop6 = root6 + "/DQsJh2h";
+
+  add("ua1-open-6max", [u, open_file] {
+    open_file("ua1-open-6max", u->six);
+    return true;
+  });
+  add("ua1-6max-preflop", [u, opened, skip, root6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-6max-preflop")) return true;
+    if (!opened("ua1-6max-preflop")) return false;
+    if (m.gone() || m.ws().loader().phase() != gs::app::SolutionLoader::Phase::kOpen) return true;
+    m.start();
+    const auto& vb = m.P->window()->global<ViewsBridge>();
+    m.need(m.ws().preflop() && m.ws().seat_count() == 6, "a 6-seat preflop document");
+    m.need(!vb.get_postflop_controls(), "no board or suit rows at a preflop node");
+    m.need(!vb.get_runouts_shown(), "no runouts at a preflop node");
+    m.need(std::string(m.ps().get_badge_text()).find("abstracted") == std::string::npos, "not ≈ abstracted preflop");
+    m.h.record("ua1-6max-preflop", m.ok, m.verdict(m.chips()));
+    m.P->browser().go_to(root6);
+    return true;
+  }, 600);
+  // The flop root: the strip offers the flop; Choose flop… (a pointer click) opens the three-slot picker.
+  add("ua1-flop-root", [u, at, skip, root6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-flop-root")) return true;
+    if (!at(root6)) return false;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    const std::string st(m.ps().get_state_text());
+    m.need(m.P->browser().at_flop_root(), "a flop root");
+    m.need(s->node().flags.postflop == gs::api::PostflopState::kAvailable, "postflop available");
+    m.need(m.ps().get_flop_kind() == 1, "the strip's flop row offers the flop (" + std::to_string(m.ps().get_flop_kind()) + ")");
+    m.need(st == "Flop: BB vs BTN", "\"Flop: BB vs BTN\" (" + st + ")");
+    m.h.record("ua1-flop-root", m.ok, m.verdict(std::string(m.ps().get_flop_text())));
+    m.h.shot(m.win(), "ua1_flop_root.png");
+    m.h.clear_events();
+    if (!m.click_slot(pf_slot::kChooseFlop)) {
+      m.h.info("ua1-flop-root", "Choose flop… not on screen: ⌘K instead");
+      m.P->command("nav.choose_card");
+    }
+    return true;
+  }, 300);
+  add("ua1-flop-picker", [u, skip] {
+    MC7& m = u->b.m;
+    if (skip("ua1-flop-picker")) return true;
+    const auto* p = m.P->browser().chance_pick();
+    const auto& g = m.P->window()->global<BrowserNav>();
+    if (!p || p->loading || !g.get_pick_open() || m.h.waited() < 2) return false;
+    m.start();
+    m.need(m.h.saw("pf-flop:nav.choose_card") && m.h.saw("command:nav.choose_card"), "Choose flop… ran nav.choose_card");
+    m.need(p->flop() && g.get_pick_flop(), "a flop picker");
+    const auto cards = g.get_pick_cards();
+    m.need(cards && cards->row_count() == 52, "52 cards");
+    const std::string title(g.get_pick_title());
+    m.need(title == "Flop: _ _ _", "title Flop: _ _ _ (" + title + ")");
+    m.h.record("ua1-flop-picker", m.ok, m.verdict(title));
+    m.h.shot(m.win(), "ua1_flop_picker.png");
+    click_picker_card(*m.P, parse("Qs"));
+    u->picked = 1;
+    return true;
+  }, 300);
+  // Two more clicks, each after the last one filled its slot; the third deals the flop.
+  for (const char* next : {"Jh", "2h"}) {
+    add(std::string("ua1-flop-pick-") + next, [u, next] {
+      MC7& m = u->b.m;
+      if (!m.P || !m.alive()) return true;
+      const auto* p = m.P->browser().chance_pick();
+      if (!p) return true;  // closed (the flop-node step says what happened)
+      if (int(p->slots.size()) < u->picked) return m.h.waited() > 100;
+      if (m.h.waited() < 1) return false;
+      click_picker_card(*m.P, parse(next));
+      ++u->picked;
+      return true;
+    }, 120);
+  }
+  add("ua1-flop-node", [u, at, skip, flop6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-flop-node")) return true;
+    if (!at(flop6)) return false;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    const auto& vb = m.P->window()->global<ViewsBridge>();
+    const auto& g = m.P->window()->global<BrowserNav>();
+    m.need(m.h.saw("nav-pick:Qs") && m.h.saw("nav-pick:Jh") && m.h.saw("nav-pick:2h"), "three picker clicks");
+    m.need(!g.get_pick_open(), "the picker closed with the deal");
+    m.need(gs::app::postflop_node(s->node()) && s->node().header.street == gs::api::Street::kFlop, "a flop node");
+    m.need(vb.get_postflop_controls(), "board and suit rows at the postflop node");
+    m.need(vb.get_runouts_shown(), "runouts at the postflop node");
+    const auto seats = vb.get_node_seats();
+    const size_t n = seats ? seats->row_count() : 0;
+    m.need(n == 2, "two seat panels (" + std::to_string(n) + ")");
+    if (n == 2)
+      m.need(std::string(seats->row_data(0)->name).find("BB") != std::string::npos &&
+                 std::string(seats->row_data(1)->name).find("BTN") != std::string::npos,
+             "BB and BTN");
+    const auto data = vb.get_data_seats();
+    m.need(data && data->row_count() == 2, "two data rows");
+    const std::string badge(m.ps().get_badge_text()), st(m.ps().get_state_text());
+    m.need(badge.find("≈ abstracted") != std::string::npos, "the ≈ abstracted badge (" + badge + ")");
+    m.need(st == "Flop: BB to act", "\"Flop: BB to act\" (" + st + ")");
+    int live = 0;
+    const auto chips = m.ps().get_chips();
+    for (size_t i = 0; chips && i < chips->row_count(); ++i) live += chips->row_data(i)->live;
+    m.need(live == 2, "two live chips");
+    m.need(m.ps().get_flop_kind() == 0, "no flop row past the flop root");
+    m.h.record("ua1-flop-node", m.ok, m.verdict(m.P->browser().path() + ", " + badge + ", " + m.chips()));
+    m.h.shot(m.win(), "ua1_6max_flop.png");
+    u->before = m.P->browser().path();
+    m.h.clear_events();
+    m.P->command("nav.random_flop");
+    return true;
+  }, 600);
+  add("ua1-random-flop", [u, skip, root6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-random-flop")) return true;
+    const auto* s = m.P->browser().snapshot();
+    if (m.P->browser().loading() || !s || m.h.waited() < 2) return false;
+    const std::string p = s->node().header.path;
+    m.start();
+    m.need(m.h.saw("command:nav.random_flop"), "Navigate ▸ Random Flop ran");
+    m.need(p.starts_with(root6 + "/D") && p.size() == root6.size() + 8, "a flop under the root (" + p + ")");
+    m.need(s->node().status.ok() && !s->node().strategy.empty(), "its strategy");
+    m.need(m.ws().can("nav.last_flop"), "Last Flop offered");
+    m.h.record("ua1-random-flop", m.ok, m.verdict(u->before + " -> " + p));
+    u->before = p;
+    m.h.clear_events();
+    m.P->browser().go_to(root6);
+    return true;
+  }, 300);
+  add("ua1-last-flop", [u, at, skip, root6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-last-flop")) return true;
+    if (!at(root6)) return false;
+    if (m.h.waited() == 2) m.P->command("nav.last_flop");
+    const auto* s = m.P->browser().snapshot();
+    if (m.P->browser().loading() || !s || s->node().header.path == root6) return m.h.waited() > 200;
+    m.h.record("ua1-last-flop", m.h.saw("command:nav.last_flop") && s->node().header.path == u->before,
+               "from the flop root, Navigate ▸ Last Flop -> " + s->node().header.path + " (dealt last: " + u->before + ")");
+    return true;
+  }, 300);
+  add("ua1-turn-go", [u, skip, flop6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-turn-go")) return true;
+    if (m.P->browser().loading()) return false;
+    m.P->browser().go_to(flop6 + "/X/X");
+    return true;
+  }, 300);
+  add("ua1-turn-deal", [u, at, skip, flop6] {
+    MC7& m = u->b.m;
+    if (skip("ua1-turn-deal")) return true;
+    if (!at(flop6 + "/X/X")) return false;
+    m.start();
+    const std::string st(m.ps().get_state_text());
+    m.need(st.starts_with("Turn: "), "the strip names the turn (" + st + ")");
+    m.need(m.P->window()->global<ViewsBridge>().get_postflop_controls(), "postflop controls");
+    m.h.record("ua1-turn-deal", m.ok, m.verdict(st));
+    return true;
+  }, 300);
+  close_step("ua1-6max-close");
+
+  // The missing abstraction: preflop browses; the flop root says why and offers Find abstraction file….
+  add("ua1-open-missing", [u, open_file] {
+    open_file("ua1-open-missing", u->missing);
+    return true;
+  });
+  add("ua1-missing-preflop", [u, opened, skip] {
+    MC7& m = u->b.m;
+    if (skip("ua1-missing-preflop")) return true;
+    if (!opened("ua1-missing-preflop")) return false;
+    if (m.gone() || m.ws().loader().phase() != gs::app::SolutionLoader::Phase::kOpen) return true;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(!m.ws().loader().probe().abstraction_available, "the probe found no abstraction");
+    m.need(s->node().status.ok() && !s->node().strategy.empty(), "preflop browses");
+    m.need(m.ws().can("file.find_abstraction"), "Find Abstraction File… enabled");
+    m.h.record("ua1-missing-preflop", m.ok, m.verdict(m.chips()));
+    m.P->browser().go_to("C/X");
+    return true;
+  }, 600);
+  add("ua1-missing-flop-root", [u, at, skip] {
+    MC7& m = u->b.m;
+    if (skip("ua1-missing-flop-root")) return true;
+    if (!at("C/X")) return false;
+    m.start();
+    const auto* s = m.P->browser().snapshot();
+    m.need(s->node().flags.postflop == gs::api::PostflopState::kAbstractionMissing, "postflop: abstraction missing");
+    m.need(m.ps().get_flop_kind() == 3, "the strip's missing-abstraction row");
+    m.need(std::string(m.ps().get_flop_text()).starts_with("Abstraction missing"), "its text");
+    m.need(!m.ws().can("nav.random_flop"), "no Random Flop");
+    m.h.record("ua1-missing-flop-root", m.ok, m.verdict(std::string(m.ps().get_flop_text())));
+    m.h.shot(m.win(), "ua1_missing_abstraction.png");
+    // Find abstraction file… (a pointer click), the scripted dialog answering a file that is not the abstraction.
+    m.h.clear_events();
+    m.h.answer_dialog(u->hu);
+    if (!m.click_slot(pf_slot::kFindAbstraction)) {
+      m.h.info("ua1-missing-flop-root", "Find abstraction file… not on screen: the menu item instead");
+      m.P->command("file.find_abstraction");
+    }
+    return true;
+  }, 300);
+  add("ua1-find-abstraction", [u, skip] {
+    MC7& m = u->b.m;
+    if (skip("ua1-find-abstraction")) return true;
+    if (!m.h.saw_prefix("find-abstraction:")) {
+      if (m.h.waited() < 200) return false;
+      m.h.record("ua1-find-abstraction", false, "Find abstraction file… did not reopen the solution");
+      return true;
+    }
+    const auto* s = m.P->browser().snapshot();
+    if (m.ws().loader().phase() != gs::app::SolutionLoader::Phase::kOpen || m.P->browser().loading() || !s ||
+        s->node().header.path != "C/X" || m.h.waited() < 2)
+      return false;
+    m.start();
+    m.need(m.ws().abstraction_file() == u->hu, "reopened with the chosen file");
+    m.need(s->node().flags.postflop == gs::api::PostflopState::kAbstractionMissing, "still missing (not the abstraction)");
+    m.need(m.ps().get_flop_kind() == 3, "the row stays");
+    m.h.record("ua1-find-abstraction", m.ok,
+               m.verdict("chose " + u->hu.filename().string() + ", reopened at " + s->node().header.path));
+    return true;
+  }, 600);
+  close_step("ua1-missing-close");
+  add("ua1-settle", [u] { return u->b.m.h.waited() >= 3; });
 }
 
 }  // namespace isolver

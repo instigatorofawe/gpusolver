@@ -2682,6 +2682,7 @@ void Gate::build_steps() {
   // key window, which the macOS app-window menu steps above depend on.
   add_mc7_steps(h);
   add_mc7b_steps(h);
+  add_ua1_steps(h);
 }
 
 }  // namespace

@@ -15,5 +15,11 @@ void add_mc7_steps(const GateHooks& h);
 // equity tables) are opened through File ▸ Open's path: each opens as a preflop window at once, browses the
 // preflop grid and Spots ▾ (6-max), and a postflop node of the blueprint.
 void add_mc7b_steps(const GateHooks& h);
+// UA1 (docs/design/ua1.md, Stage 2): the unified browser on blueprints. A 6-max blueprint (one size a street,
+// synthetic buckets) opens preflop; at the BTN-vs-BB flop root the strip's Choose flop… opens the three-slot
+// picker, three clicks deal Q♠J♥2♥; the flop node has the board and suit rows, two seat panels, the ≈ abstracted
+// badge and runouts; Random Flop and Last Flop; the turn deal's street. Then a HU blueprint whose abstraction file
+// is missing: the flop root says so, and Find abstraction file… reopens it with a chosen file.
+void add_ua1_steps(const GateHooks& h);
 
 }  // namespace isolver
