@@ -553,3 +553,170 @@ TEST(mccfr_rules_fuzz) {
   CHECK_EQ(failed, 0);
   CHECK(done > 2500);
 }
+
+// MC8 (docs/design/mc8.md): tree.leaf_model. Absent = equity; eqr without params = the default table; params
+// override single entries; every malformed member is a diagnostic at its pointer; EQR needs a cap of at most 3.
+TEST(mc8_leaf_model_parse) {
+  json s = golden_case_spot("v1_6_100bb");
+  {
+    const ParsedSpot p = parse_rules_spot(s.dump());
+    CHECK(p.ok());
+    CHECK(p.spot.leaf.kind == LeafKind::kEquity);
+  }
+  s["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  {
+    const ParsedSpot p = parse_rules_spot(s.dump());
+    CHECK(p.ok());
+    CHECK(p.spot.leaf.kind == LeafKind::kEqr);
+    CHECK(p.spot.leaf.eqr == default_eqr_factors());
+  }
+  s["tree"]["leaf_model"]["params"] = {{"heads_up", {{"srp", {0.8, 1.2}}}}, {"three_way", {{"3bp", {0.5, 1, 2}}}}};
+  {
+    const ParsedSpot p = parse_rules_spot(s.dump());
+    CHECK(p.ok());
+    const EqrFactors d = default_eqr_factors();
+    CHECK_EQ(p.spot.leaf.factor(PotType::kSrp, 2, 0), 0.8);
+    CHECK_EQ(p.spot.leaf.factor(PotType::kSrp, 2, 1), 1.2);
+    CHECK_EQ(p.spot.leaf.factor(PotType::k3bp, 3, 0), 0.5);
+    CHECK_EQ(p.spot.leaf.factor(PotType::k3bp, 3, 2), 2.0);
+    CHECK_EQ(p.spot.leaf.factor(PotType::k3bp, 2, 0), d.heads_up[2][0]);  // untouched entries keep the defaults
+    CHECK_EQ(p.spot.leaf.factor(PotType::kLimped, 3, 1), d.three_way[0][1]);
+  }
+  const struct {
+    json model;
+    const char* pointer;
+  } bad[] = {
+      {{{"kind", "solver"}}, "/tree/leaf_model/kind"},
+      {json("eqr"), "/tree/leaf_model"},
+      {{{"kind", "equity"}, {"params", {{"heads_up", json::object()}}}}, "/tree/leaf_model/params"},
+      {{{"kind", "eqr"}, {"spr", 1}}, "/tree/leaf_model/spr"},
+      {{{"kind", "eqr"}, {"params", {{"ip", 1.05}}}}, "/tree/leaf_model/params/ip"},
+      {{{"kind", "eqr"}, {"params", {{"heads_up", {{"srp", {0.9}}}}}}}, "/tree/leaf_model/params/heads_up/srp"},
+      {{{"kind", "eqr"}, {"params", {{"heads_up", {{"srp", {0.0, 1.0}}}}}}}, "/tree/leaf_model/params/heads_up/srp"},
+      {{{"kind", "eqr"}, {"params", {{"three_way", {{"6bp", {1, 1, 1}}}}}}}, "/tree/leaf_model/params/three_way/6bp"},
+      {{{"kind", "eqr"}, {"params", {{"three_way", {{"srp", {1, "x", 1}}}}}}}, "/tree/leaf_model/params/three_way/srp"},
+  };
+  for (const auto& b : bad) {
+    json x = golden_case_spot("v1_6_100bb");
+    x["tree"]["leaf_model"] = b.model;
+    const ParsedSpot p = parse_rules_spot(x.dump());
+    const bool ok = has(p.diagnostics, Diagnostic::kError, b.pointer);
+    if (!ok) {
+      std::cerr << "  expected an error at " << b.pointer << " for " << b.model.dump() << ":\n";
+      dump(p.diagnostics);
+    }
+    CHECK(ok);
+  }
+  // EQR factors exist for flops of 2 and 3 players: a cap of 4 is refused with EQR, allowed with equity leaves.
+  json cap4 = golden_case_spot("v1_6_100bb");
+  cap4["tree"]["max_postflop_players"] = 4;
+  CHECK(compile_doc(cap4).ok);
+  cap4["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  const CompileResult r = compile_doc(cap4);
+  CHECK(!r.ok);
+  CHECK(has(r.diagnostics, Diagnostic::kError, "/tree/leaf_model", "at most 3"));
+}
+
+// The EQR split: factor x equity, normalized; equal factors give the equities back; no equity at all (no
+// such deal) splits equally.
+TEST(mc8_eqr_split) {
+  double sh[3];
+  const double f2[2] = {0.9, 1.1}, e2[2] = {0.5, 0.5};
+  eqr_split(2, f2, e2, sh);
+  CHECK_NEAR(sh[0], 0.45, 1e-15);
+  CHECK_NEAR(sh[0] + sh[1], 1.0, 1e-15);
+  const double f3[3] = {0.84, 0.95, 1.12}, e3[3] = {0.2, 0.3, 0.5};
+  eqr_split(3, f3, e3, sh);
+  const double tot = 0.84 * 0.2 + 0.95 * 0.3 + 1.12 * 0.5;
+  CHECK_NEAR(sh[0], 0.84 * 0.2 / tot, 1e-15);
+  CHECK_NEAR(sh[2], 1.12 * 0.5 / tot, 1e-15);
+  CHECK_NEAR(sh[0] + sh[1] + sh[2], 1.0, 1e-15);
+  const double ones[3] = {1, 1, 1};
+  eqr_split(3, ones, e3, sh);
+  CHECK_NEAR(sh[1], 0.3, 1e-15);
+  const double zero[3] = {0, 0, 0};
+  eqr_split(3, f3, zero, sh);
+  CHECK_NEAR(sh[1], 1.0 / 3, 1e-15);
+  // In position realizes more than out of position in every pot type but 5-bet+, which is treated as all-in.
+  const EqrFactors d = default_eqr_factors();
+  for (size_t t = 0; t < 4; ++t) {
+    CHECK(d.heads_up[t][0] < d.heads_up[t][1]);
+    CHECK(d.three_way[t][0] < d.three_way[t][1] && d.three_way[t][1] < d.three_way[t][2]);
+  }
+  CHECK(d.heads_up[4][0] == d.heads_up[4][1]);
+}
+
+// The relaxed cap: with max_postflop_players 3 a third player may call an open behind a cold caller and the
+// pot reaches a three-way flop; with 2 the same seat may only fold or go all-in (the cap rule). A fourth seat
+// entering is capped either way. The three-way root's EQR factors follow the postflop order of its seats.
+TEST(mc8_cap3_third_caller) {
+  json s = golden_case_spot("v1_6_100bb");  // SB, BB, UTG, HJ, CO, BTN; open 2.5bb, 3-bet 3x / 4x
+  auto menu = [](const PreflopTree& t, const std::string& path) {
+    const PathWalk w = t.walk(path);
+    if (w.error != PathWalk::kOk || t.node(w.line.back()).kind != NodeKind::kDecision) return std::string("?");
+    std::string m;
+    for (const Edge& e : t.edges(w.line.back())) m += (m.empty() ? "" : " ") + PreflopTree::token(e);
+    return m;
+  };
+  auto check_menu = [&](const PreflopTree& t, const std::string& path, const std::string& want) {
+    const std::string got = menu(t, path);
+    if (got != want) std::cerr << "  menu at " << path << ": " << got << ", expected " << want << "\n";
+    CHECK(got == want);
+  };
+  const CompileResult two = compile_doc(s);
+  CHECK(two.ok);
+  // UTG opens, HJ calls: CO is the third seat in.
+  check_menu(two.tree, "R250/C", "F A10000");
+  s["tree"]["max_postflop_players"] = 3;
+  s["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  const CompileResult three = compile_doc(s);
+  CHECK(three.ok);
+  CHECK(testing::check_properties(three.tree).empty());
+  check_menu(three.tree, "R250/C", "F C R750 A10000");
+  // After CO's call a fourth seat would enter: BTN, SB and BB may only fold or go all-in.
+  check_menu(three.tree, "R250/C/C", "F A10000");
+  check_menu(three.tree, "R250/C/C/F", "F A10000");
+  check_menu(three.tree, "R250/C/C/F/F", "F A10000");
+  const PathWalk w = three.tree.walk("R250/C/C/F/F/F");
+  CHECK(w.error == PathWalk::kOk);
+  const int32_t root = w.line.back();
+  const Node& nd = three.tree.node(root);
+  CHECK(nd.kind == NodeKind::kFlopRoot);
+  CHECK_EQ(int(nd.live), 3);
+  CHECK(nd.pot_type == PotType::kSrp);
+  CHECK_EQ(three.tree.pot(root), int64_t(50 + 100 + 3 * 250));
+  // Factors: UTG, HJ, CO in postflop order (OOP, MID, IP); the folded seats 0.
+  const auto f = eqr_factors_at(three.tree, root);
+  const EqrFactors d = default_eqr_factors();
+  CHECK_EQ(f[0], 0.0);
+  CHECK_EQ(f[1], 0.0);
+  CHECK_EQ(f[2], d.three_way[1][0]);
+  CHECK_EQ(f[3], d.three_way[1][1]);
+  CHECK_EQ(f[4], d.three_way[1][2]);
+  CHECK_EQ(f[5], 0.0);
+  // A heads-up root: the BB defends against the BTN (BB OOP, BTN IP).
+  const PathWalk hu = three.tree.walk("F/F/F/R250/F/C");
+  CHECK(hu.error == PathWalk::kOk && three.tree.node(hu.line.back()).kind == NodeKind::kFlopRoot);
+  const auto fh = eqr_factors_at(three.tree, hu.line.back());
+  CHECK_EQ(fh[1], d.heads_up[1][0]);
+  CHECK_EQ(fh[5], d.heads_up[1][1]);
+  // Three-way roots exist only with the relaxed cap; never more than three live seats.
+  int roots3 = 0, max_live = 0;
+  for (const Node& x : three.tree.nodes())
+    if (x.kind == NodeKind::kFlopRoot) {
+      roots3 += x.live == 3;
+      max_live = std::max<int>(max_live, x.live);
+    }
+  CHECK(roots3 > 0);
+  CHECK_EQ(max_live, 3);
+  for (const Node& x : two.tree.nodes())
+    if (x.kind == NodeKind::kFlopRoot) CHECK_EQ(int(x.live), 2);
+  // Not a flop root: refused.
+  bool threw = false;
+  try {
+    (void)eqr_factors_at(three.tree, 0);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}

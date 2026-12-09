@@ -1353,12 +1353,16 @@ CheckResult check_preflop(const std::string& text) {
       post.push_back(std::move(e));
     }
   t["postflop"] = post;
-  if (const json* lm = tj ? member(*tj, "leaf_model") : nullptr; lm && !lm->is_null()) {
-    const json* k = lm->is_object() ? member(*lm, "kind") : nullptr;
-    if (!(k && k->is_string() && *k == "equity"))
-      c.err(base + "/tree/leaf_model", "the engines support leaf_model {\"kind\": \"equity\"} only (EQR leaves come "
-                                       "with MC8)");
-    t["leaf_model"] = *lm;
+  // MC8: the leaf model as the rule layer read it (parse errors are already diagnostics above), every default
+  // explicit: an EQR model carries its whole factor table, so the key names the game exactly.
+  if (r.leaf.kind == mccfr::rules::LeafKind::kEqr) {
+    json hu = json::object(), three = json::object();
+    for (int k = 0; k < mccfr::rules::kPotTypes; ++k) {
+      const char* name = mccfr::rules::pot_type_name(mccfr::rules::PotType(k));
+      hu[name] = r.leaf.eqr.heads_up[size_t(k)];
+      three[name] = r.leaf.eqr.three_way[size_t(k)];
+    }
+    t["leaf_model"] = {{"kind", "eqr"}, {"params", {{"heads_up", hu}, {"three_way", three}}}};
   } else {
     t["leaf_model"] = {{"kind", "equity"}};
   }
@@ -1380,6 +1384,15 @@ CheckResult check_preflop(const std::string& text) {
       const size_t e = size_t(nd.postflop);
       used[e] = true;
       if (failed[e]) continue;
+      if (nd.live != 2) {
+        // MC8: with max_postflop_players 3 a flop root may be three-way; the postflop engine plays heads-up pots
+        // only (three-way postflop is MC14), so such a root must stay a leaf.
+        c.err(base + "/tree/postflop/" + std::to_string(e),
+              "matches the " + std::to_string(int(nd.live)) + "-way flop root " + ct.path(id) +
+                  "; postflop trees are heads-up only: add \"players\": 2 to this entry's when");
+        failed[e] = true;
+        continue;
+      }
       int live[2], nl = 0;
       for (int q = 0; q < ct.seats() && nl < 2; ++q)
         if (ct.is_live(id, q)) live[nl++] = q;

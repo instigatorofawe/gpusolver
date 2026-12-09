@@ -11,6 +11,8 @@
 // stub can use it without the heads-up engine (CTest gs_core_header_check_gs_mccfr_rules).
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -97,6 +99,42 @@ struct PostflopRule {
   int players = 0;        // 0 = any
 };
 
+// `tree.leaf_model` (MC8, docs/design/mc8.md; spot_v2.md §5.6): the value of a flop root that no tree.postflop
+// entry matches (a leaf).
+//  * kEquity (the default): the live hands show down on the dealt board, i.e. each wins the pot with its
+//    all-in equity.
+//  * kEqr (equity realization): every contested pot is split in proportion to factor x equity of its eligible
+//    seats, share_s = f_s e_s / sum_t f_t e_t (preflop_scope.md §4.3: "pot x equity x realization factor,
+//    normalized so values sum to the pot"). e = the class-level all-in equity of the seats' hand classes
+//    (heads-up: the 169 x 169 table; three seats: the three-way pot shares); f by the root's pot type, the
+//    number of live seats with chips behind (2 or 3) and the seat's position among them (first to act
+//    postflop first). A live seat already all-in has factor 1. Only the ratios of a pot's factors matter.
+enum class LeafKind : uint8_t { kEquity, kEqr };
+inline constexpr int kEqrMaxPlayers = 3;  // EQR factors exist for flops of 2 and 3 seats with chips behind
+
+// Realization factors per pot type (PotType order): heads_up[t] = {OOP, IP}, three_way[t] = {OOP, MID, IP}.
+struct EqrFactors {
+  std::array<std::array<double, 2>, kPotTypes> heads_up{};
+  std::array<std::array<double, 3>, kPotTypes> three_way{};
+  bool operator==(const EqrFactors&) const = default;
+};
+// The documented default table (mc8.md §2): a heuristic, not a measurement.
+EqrFactors default_eqr_factors();
+
+struct LeafModel {
+  LeafKind kind = LeafKind::kEquity;
+  EqrFactors eqr = default_eqr_factors();
+  // The factor of the seat at `pos` (0 = first to act postflop) among `players` (2 or 3) seats with chips.
+  double factor(PotType t, int players, int pos) const {
+    return players == 2 ? eqr.heads_up[size_t(t)][size_t(pos)] : eqr.three_way[size_t(t)][size_t(pos)];
+  }
+};
+const char* leaf_kind_name(LeafKind k);  // "equity", "eqr"
+
+// The EQR split of one pot between n (2 or 3) seats: share[i] = factor[i] equity[i] / sum_j factor[j]
+// equity[j]; equal shares if that sum is not positive. Shares sum to 1 (up to rounding).
+void eqr_split(int n, const double* factor, const double* equity, double* share);
+
 enum class AnteMode : uint8_t { kNone, kEach, kBb };
 
 struct RulesSpot {
@@ -111,13 +149,15 @@ struct RulesSpot {
   bool open_limps = false;       // rule 4a: false = only the SB completes when folded to
   std::vector<PreflopRule> preflop;
   std::vector<PostflopRule> postflop;
+  LeafModel leaf;  // tree.leaf_model (MC8)
   int seats() const { return int(stacks.size()); }
 };
 
 // Semantic checks of a RulesSpot that a JSON Schema cannot express (spot_v2.md §8, the rule-layer rows):
 // errors for a seat count outside 2..10, duplicate ids, sb > bb, non-positive amounts, a cap below 2, more
-// than 8 raise sizes, chips beyond 32 bits (gs.sol/2 tree/v2); warnings for a position the seat count does
-// not have, a rule after an unconditional one (unreachable) and raise sizes without `raise` in `allow`.
+// than 8 raise sizes, chips beyond 32 bits (gs.sol/2 tree/v2), EQR leaves with a cap above 3; warnings for a
+// position the seat count does not have, a rule after an unconditional one (unreachable) and raise sizes
+// without `raise` in `allow`.
 Diagnostics validate(const RulesSpot& spot);
 
 struct ParsedSpot {

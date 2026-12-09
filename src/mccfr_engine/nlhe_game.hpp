@@ -15,7 +15,15 @@
 //    saw a board and, without no_flop_no_drop, on folds too), from pots built once per terminal and the hand
 //    ranks of the eligible seats on the dealt board. A flop root (a heads-up pot that reaches the flop) is the
 //    `equity` leaf of spot_v2.md §7 (leaf_model {kind: equity}): the two live hands are shown down on the dealt
-//    board, i.e. each wins the pot with its equity (MC8 brings equity-realization leaves, MC10 the postflop).
+//    board, i.e. each wins the pot with its equity (MC10 brings the postflop).
+//  * MC8, EQR leaves (leaf_model {kind: eqr}, rules.hpp LeafModel; docs/design/mc8.md): a flop root that is a leaf
+//    pays every contested pot split in proportion to factor x class-level all-in equity of its eligible seats
+//    (rules::eqr_split; factors from rules::eqr_factors_at, equities from GameSettings::leaf: the heads-up class
+//    table, the three-way pot shares for a pot of three). A deterministic function of the live seats' hand
+//    classes: no board, no folded hands' card removal (the model's definition), no variance. Rake (a board is
+//    seen) is paid in proportion to each seat's expected share of the pots, so the payoffs sum to minus the rake.
+//    Two and three seats with chips behind (max_postflop_players <= 3). Takes precedence over hu_combo and the
+//    terminal model at those roots.
 //  * Heads-up showdowns in expectation (variance reduction, exact): with GameSettings::hu_combo set, a
 //    terminal or flop root at which both seats of a two-seat game are live pays its expectation over every
 //    board, u_lose + equity x (u_win - u_lose) with the exact combo-against-combo equity (gs_equity's
@@ -66,6 +74,21 @@ static_assert(rules::kMaxSeats == gs::kMaxSeats, "the rule layer and the showdow
 
 using pushfold::TerminalModel;
 
+// MC8: the class-level all-in equities of EQR leaves.
+struct LeafEquity {
+  std::vector<double> eq2;  // [i * 169 + j]: heads-up equity of class i against class j (0.5 on the diagonal)
+  std::shared_ptr<const equity::ThreewayTable> three;  // three-way pot shares; null if no pot of three needs it
+};
+// From the gs_equity tables (`three` may be null).
+std::shared_ptr<const LeafEquity> make_leaf_equity(const equity::HuClassTable& hu,
+                                                   std::shared_ptr<const equity::ThreewayTable> three);
+// Whether a tree under its leaf model has EQR leaves, and whether one of them splits a pot between three seats
+// (it needs LeafEquity::three).
+struct EqrNeeds {
+  bool leaves = false, three_way = false;
+};
+EqrNeeds eqr_needs(const rules::PreflopTree& tree, const Blueprint* blueprint = nullptr);
+
 struct GameSettings {
   TerminalModel model = TerminalModel::kTrueGame;
   RakeRule rake;  // rate in [0, 1] (gs.spot/2 `pct` / 100), cap in chips
@@ -79,6 +102,11 @@ struct GameSettings {
   // equity leaves). The blueprint must have been built from the same tree.
   std::shared_ptr<const Blueprint> blueprint;
   std::shared_ptr<const Bucketing> buckets;
+  // MC8: equities for EQR leaves; required when the tree's leaf model is eqr and it has leaves.
+  std::shared_ptr<const LeafEquity> leaf;
+  // MC8: a loaded solution browsing without its leaf equities (the tables are not at hand): the tree builds
+  // without `leaf`, and a payoff at an EQR leaf throws (the backend offers no values then).
+  bool leaf_unvalued = false;
   // Negative-regret pruning threshold (preflop_scope.md §3.4): C_I = -prune_c x (pot + effective stack behind)
   // at postflop decisions before the river, in chips.
   double prune_c = 1000;
@@ -109,6 +137,9 @@ struct Terminal {
   // Heads-up expectation (GameSettings::hu_combo): seat s nets lose[s] + equity_s x (win[s] - lose[s]).
   bool expect = false;
   std::array<double, 2> win{}, lose{};
+  // MC8: an EQR leaf; factor per seat (rules::eqr_factors_at).
+  bool eqr = false;
+  std::array<double, kMaxSeats> factor{};
 };
 
 class PreflopGame {
@@ -180,6 +211,7 @@ class PreflopGame {
   HandRank rank_of(Deal& d, int seat) const;
   double seat_net(const Terminal& t, int p, Deal& d) const;
   double seat_net_classes(const Terminal& t, int p, const Deal& d) const;
+  double seat_net_eqr(const Terminal& t, int p, const Deal& d) const;
   double post_utility(uint32_t node, int p, Deal& d) const;
   void build_postflop();
   bool try_holes_avoiding(RngStream& rng, Deal& d, CardMask& used, CardMask fixed) const;

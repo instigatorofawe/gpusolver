@@ -1,6 +1,8 @@
 // Sampled NashConv for N seats (MC5; docs/design/mc5.md §3, preflop_scope.md §6 V6): the true game (one deck,
 // every hand dealt, folded hands dead), any seat count 2-10, any compiled preflop tree whose terminals are
-// folds and all-in showdowns, any class-level profile (pushfold.hpp layout). For 2 and 3 seats
+// folds and all-in showdowns, any class-level profile (pushfold.hpp layout). MC8: flop roots too, as leaves of
+// the spot's leaf model (equity: a showdown on the dealt board; eqr: SampledOptions::leaf; rake-free, as
+// everywhere here), so M2's "6-max gain_s" is measured on EQR-leaf trees. For 2 and 3 seats
 // evaluate_exact() is exact; this estimator exists for 4+ seats, and runs on 2 and 3 seats as its own check.
 //
 // Two independent phases over uniformly dealt hands and boards:
@@ -46,6 +48,7 @@ struct SampledOptions {
   int64_t chunk = 4096;                       // deals per work item (and per phase-B partial sum)
   double ucb_alpha = 0.05;                    // the gain upper bounds hold jointly with probability 1 - alpha
   ThreadPool* pool = nullptr;                 // null: one thread
+  LeafEquities leaf;                          // MC8: required when the tree has EQR leaves
 };
 
 struct SampledSeat {
@@ -72,8 +75,8 @@ struct SampledResult {
   std::vector<double> response;
 };
 
-// Throws std::invalid_argument for a flop root or a profile of the wrong size. Uniform full ranges only (the
-// spot's ranges are not read: push/fold references deal every hand).
+// Throws std::invalid_argument for a profile of the wrong size, or EQR leaves without SampledOptions::leaf.
+// Uniform full ranges only (the spot's ranges are not read: push/fold references deal every hand).
 SampledResult evaluate_sampled(const rules::PreflopTree& tree, std::span<const double> profile,
                                const SampledOptions& opt = {});
 
