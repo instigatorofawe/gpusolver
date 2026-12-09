@@ -572,6 +572,13 @@ uint64_t Solution::memory_bytes() const noexcept {
 }
 
 Solution* solution_open(const std::string& file, int32_t load_mode, Status& out) noexcept {
+  OpenOptions o;
+  o.load_mode = load_mode;
+  return solution_open(file, o, out);
+}
+
+Solution* solution_open(const std::string& file, const OpenOptions& options, Status& out) noexcept {
+  const int32_t load_mode = options.load_mode;
   out = {};
   try {
     if (mccfr_engine::is_pfref_file(file)) {  // MC6: an exact push/fold reference opens like a solution
@@ -596,7 +603,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
       out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
       return nullptr;
     }
-    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
+    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly, options.abstraction_file);
     if (!backend) return nullptr;
     const bool use_spot_tree = !detail::is_stub_file(h) && !detail::is_preflop_file(h);
     Solution* s = new Solution();

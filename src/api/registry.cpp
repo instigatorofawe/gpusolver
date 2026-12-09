@@ -141,9 +141,10 @@ bool is_preflop_file(const SolHeader& h) {  // nlhe_mccfr / pushfold_exact files
          g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"";
 }
 
-std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only) {
+std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only,
+                                                    const std::string& abstraction_file) {
   out = {};
-  if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out);  // MC6
+  if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
   if (!stub_file(h)) {
     solfile::OpenOptions o;
     o.browse_only = browse_only;

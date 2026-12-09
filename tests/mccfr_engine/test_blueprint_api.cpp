@@ -500,6 +500,26 @@ TEST(ua1_blueprint_abstraction_missing) {
   CHECK(ch.postflop == PostflopState::kAbstractionMissing && ch.cards.size() == 52);
   for (const CardOutcome& o : ch.cards) CHECK(o.state == CardState::kDead);
   CHECK(nav(*opened.p, kFlop).status.code == Code::kUnsupported);  // as before UA1
+  // UA1 stage 2 ("Find abstraction file…"): OpenOptions::abstraction_file is tried instead of the hint. A file that
+  // is not that abstraction (here: the solution itself) opens the solution as without one, with the reason.
+  {
+    OpenOptions oo;
+    oo.load_mode = kLoadBrowseOnly;
+    oo.abstraction_file = stdf.string();
+    Status s2;
+    SolRef again(solution_open(moved.string(), oo, s2));
+    CHECK(s2.ok() && bool(again));
+    if (again) {
+      const NavResult r2 = nav(*again.p, "C/X", kReach);
+      CHECK(r2.node.flags.postflop == PostflopState::kAbstractionMissing);
+      const NavResult f2 = nav(*again.p, kFlop);
+      CHECK(f2.status.code == Code::kUnsupported && f2.status.message.find(stdf.filename().string()) != std::string::npos);
+    }
+    oo.abstraction_file = (stdf.parent_path() / "ua1_no_such_file.gsabs").string();
+    SolRef third(solution_open(moved.string(), oo, s2));
+    CHECK(s2.ok() && bool(third));
+    if (third) CHECK(nav(*third.p, "C/X", kReach).node.flags.postflop == PostflopState::kAbstractionMissing);
+  }
   // A preflop-only save has no postflop at all.
   const fs::path pre = scratch("ua1_bp_pre.gsol");
   CHECK(job->save(pre.string(), SaveMode::kPreflopOnly).status.ok());

@@ -925,7 +925,7 @@ class PreflopBackend final : public session::SolveBackend {
   }
 
   // ---- Loaded solutions
-  void load(const std::string& path) {
+  void load(const std::string& path, const std::string& abstraction_file = {}) {
     loaded_file_ = std::make_unique<PreflopFile>(read_preflop_header(path));
     const PreflopFile& f = *loaded_file_;
     try {
@@ -944,7 +944,9 @@ class PreflopBackend final : public session::SolveBackend {
       abs_json_ = f.abstraction_json;
       try {
         bk_ = std::make_shared<const nlhe::Bucketing>(
-            nlhe::Bucketing::load(f.abstraction_fingerprint, hint_near(f.abstraction_file_hint, path)));
+            nlhe::Bucketing::load(f.abstraction_fingerprint, !abstraction_file.empty()
+                                                                 ? abstraction_file
+                                                                 : hint_near(f.abstraction_file_hint, path)));
         if (bk_->counts() != f.buckets) throw solfile::FormatError("gs.sol: layout.buckets differ from the abstraction's");
       } catch (const solfile::FormatError&) {
         throw;
@@ -953,6 +955,9 @@ class PreflopBackend final : public session::SolveBackend {
         bk_.reset();
         const std::string what = e.what();
         missing_abs_ = what.rfind("abstraction file not found", 0) == 0 ? what : "abstraction file not found: " + what;
+        // UA1: the file the user chose (OpenOptions::abstraction_file) is named, so the app can say why it failed.
+        if (!abstraction_file.empty() && what.find(abstraction_file) == std::string::npos)
+          missing_abs_ = "abstraction file not found: " + abstraction_file + " (" + what + ")";
       }
     }
     if (f.blueprint && bk_) {
@@ -1879,11 +1884,12 @@ std::unique_ptr<session::SolveBackend> make_pushfold_backend() {
   return std::make_unique<PreflopBackend>(Kind::kPushfold);
 }
 
-std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out) {
+std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out,
+                                                             const std::string& abstraction_file) {
   out = {};
   try {
     auto b = std::make_unique<PreflopBackend>(Kind::kLoaded);
-    b->load(path);
+    b->load(path, abstraction_file);
     return b;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + path, ""};
