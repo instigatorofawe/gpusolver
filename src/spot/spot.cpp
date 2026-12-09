@@ -1435,9 +1435,9 @@ CheckResult check_preflop(const std::string& text) {
       if (coarse3[e] > 0)
         c.warn(base + "/tree/postflop/" + std::to_string(e),
                "matches " + std::to_string(coarse3[e]) +
-                   " three-way flop root(s) without \"players\": they play the coarse three-way menu (one bet "
-                   "of 50% pot per street, raises all-in), not this entry's sizes; add an entry with "
-                   "\"players\": 3 to choose their sizes");
+                   " three-way flop root(s) and has no when.players: they play the coarse three-way menu (one "
+                   "bet of 50% pot per street, raises all-in), not this entry's sizes; add an entry with "
+                   "\"when\": {\"players\": 3} to choose their sizes");
     }
     if (res.first_error()) {
       res.normalized_json.clear();

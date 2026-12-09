@@ -2065,7 +2065,7 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
           if (root.players == 3 && cr.tree.spot().postflop[size_t(root.entry)].players == 0) ++coarse3;
         if (coarse3 > 0)
           est.warnings.push_back(std::to_string(coarse3) +
-                                 " three-way flop roots match a tree.postflop entry without \"players\": they play "
+                                 " three-way flop roots match a tree.postflop entry without when.players: they play "
                                  "the coarse three-way menu (one bet of 50% pot per street, raises all-in)");
         std::array<uint32_t, 3> syn{};
         if (!nlhe::Bucketing::parse_synthetic(opts.abs_fingerprint, syn))  // the gs.abs/1 tables: u16 per class
