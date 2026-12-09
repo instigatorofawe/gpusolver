@@ -110,7 +110,15 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
                       steps[at]});
   // UA1: an N-seat postflop node in its two-seat form (live_seat_view; heads-up views are unchanged), so
   // the weights, seat_combos, values and seats below are the two live seats'.
-  const NodeView cn = live_seat_view(b.node(reach_query(prefix)));
+  const NodeView raw = b.node(reach_query(prefix));
+  if (!raw.status.ok()) return failed(t, raw.status);
+  // MC14: a runout report weighs two seats' reach against each other; a three-way pot (nlhe_mccfr's abstracted
+  // three-way postflop) has no two-seat form, nor has it after a postflop fold (the folded hand's cards are
+  // dead: the backend clears NodeFlags::runouts there).
+  if (raw.live_seats.size() > 2 || (raw.seats.size() > 2 && !raw.live_seats.empty() && !raw.flags.runouts))
+    return failed(t, {Code::kUnsupported, "runout reports need a heads-up pot (a three-way pot is played here)",
+                      steps[at]});
+  const NodeView cn = live_seat_view(raw);
   if (!cn.status.ok()) return failed(t, cn.status);
   const std::array<std::vector<float>, 2> chance_reach = present_reach(cn);
 

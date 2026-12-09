@@ -1896,7 +1896,8 @@ CheckResult check_multiway(const std::string& text) {
     else
       seat.id = *id;
     if (!member(p, "stack")) c.err(ptr + "/stack", "missing");
-    seat.stack = number(c, p, "stack", ptr + "/stack", 0, 0, true);
+    // 0 = all-in before the spot (a three-way flop root after a short all-in): the seat never acts.
+    seat.stack = number(c, p, "stack", ptr + "/stack", 0, 0, false);
     if (const json* cm = member(p, "committed")) {
       if (!cm->is_number() || !(cm->get<double>() >= 0) || !std::isfinite(cm->get<double>()))
         c.err(ptr + "/committed", "must be a number >= 0");
@@ -1921,6 +1922,8 @@ CheckResult check_multiway(const std::string& text) {
   if (seats.size() != 3)
     c.err("/seats", "nlhe_mccfr solves postflop-rooted spots of exactly 3 seats (got " + std::to_string(seats.size()) +
                         "); heads-up spots belong to hu_postflop");
+  if (std::count_if(seats.begin(), seats.end(), [](const SeatIn& si) { return si.stack > 0; }) < 2)
+    c.err("/seats", "two or more seats need chips behind");
   for (size_t i = 0; i < seats.size(); ++i)
     for (size_t k = 0; k < i; ++k)
       if (!seats[i].id.empty() && seats[i].id == seats[k].id)

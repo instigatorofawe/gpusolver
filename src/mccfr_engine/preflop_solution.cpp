@@ -2,6 +2,7 @@
 #include "mccfr_engine/preflop_solution.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <stdexcept>
 
@@ -219,7 +220,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
   std::array<uint64_t, 3> values{};  // per street section
   for (int ri = 0; ri < int(bp->roots().size()); ++ri) {
     const mccfr::nlhe::PostflopRoot& r = bp->root(ri);
-    const ActionTree& at = bp->tree_of(ri);
+    const spot::MultiwayTree& at = bp->mw_tree_of(ri);  // MC14: heads-up templates are the ActionTree's nodes
     const auto pre_commit = t.commit(r.pre);
     std::vector<uint8_t> child_index(at.size(), 0);
     for (uint32_t i = 0; i < at.size(); ++i) {
@@ -227,12 +228,13 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       for (size_t a = 0; a < ch.size(); ++a) child_index[ch[a]] = uint8_t(a);
     }
     for (uint32_t i = 0; i < at.size(); ++i) {
-      const TreeNode& tn = at.node(i);
+      const spot::MwNode& tn = at.node(i);
       put_u32(b, tn.parent < 0 ? uint32_t(r.pre) : r.first + uint32_t(tn.parent));
       put_u8(b, uint32_t(tn.kind));  // ActionTree kinds: 0 decision, 1 chance, 2 fold, 3 showdown
       put_u8(b, uint32_t(street_index(tn.street) + 1));
-      put_u8(b, tn.kind == gs::NodeKind::kDecision   ? uint32_t(tn.player == 0 ? r.oop : r.ip)
-                : tn.kind == gs::NodeKind::kShowdown ? 2u
+      // A showdown carries its live count (heads-up 2; three-way 2 or 3 after a postflop fold).
+      put_u8(b, tn.kind == gs::NodeKind::kDecision   ? uint32_t(r.seat[tn.player])
+                : tn.kind == gs::NodeKind::kShowdown ? uint32_t(r.players - std::popcount(unsigned(tn.folded)))
                                                      : 0xFFu);
       put_u8(b, uint32_t(tn.action.kind));
       put_u8(b, tn.num_children);
@@ -240,7 +242,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       put_u8(b, tn.runout ? 1u : 0u);
       put_u8(b, 0);
       put_u32(b, uint32_t(tn.action.amount));
-      put_u32(b, uint32_t(int32_t(r.pot + tn.commit[0] + tn.commit[1])));
+      put_u32(b, uint32_t(int32_t(r.pot + at.pot(i) - at.config().starting_pot)));
       put_u32(b, 0);
       if (tn.kind == gs::NodeKind::kDecision) {
         const int slot = street_index(tn.street);
@@ -251,8 +253,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       }
       for (int s = 0; s < n; ++s) {
         int64_t c = pre_commit[size_t(s)];
-        if (s == r.oop) c += tn.commit[0];
-        if (s == r.ip) c += tn.commit[1];
+        if (const int k = r.player_of(s); k >= 0) c += tn.commit[size_t(k)];
         put_u32(b, uint32_t(int32_t(c)));
       }
     }

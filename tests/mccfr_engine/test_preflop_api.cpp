@@ -547,10 +547,14 @@ TEST(mc8_check_spot_leaf_model) {
   bp["tree"]["max_postflop_players"] = 3;
   CHECK(!check_spot(bp.dump()).status.ok() || bp["tree"]["postflop"][0]["when"].contains("players"));
   bp["tree"]["postflop"][0]["when"].erase("players");
+  // MC14: three-way roots play the entry's sizes with the N-seat builder (heads-up-only options are refused there).
   const SpotCheck cp = check_spot(bp.dump());
-  std::printf("  cp: %d %s %s\n", int(cp.status.code), cp.status.location.c_str(), cp.status.message.c_str());
-  CHECK(!cp.status.ok() && cp.status.location == "/tree/postflop/0");
-  CHECK(cp.status.message.find("heads-up") != std::string::npos);
+  CHECK(cp.status.ok());
+  json bp3 = bp;
+  bp3["tree"]["postflop"][0]["tree"]["sizes"]["flop"][0]["dont_3bet"] = true;
+  const SpotCheck cd = check_spot(bp3.dump());
+  CHECK(!cd.status.ok() && cd.status.location == "/tree/postflop/0/tree/sizes/flop/0/dont_3bet");
+  CHECK(cd.status.message.find("multiway") != std::string::npos);
   bp["tree"]["postflop"][0]["when"]["players"] = 2;
   CHECK(check_spot(bp.dump()).status.ok());
   const Estimate e = estimate(six.dump(), {"nlhe_mccfr", 0, Performance::kBalanced, ""});

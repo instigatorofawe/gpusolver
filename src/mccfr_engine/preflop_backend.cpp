@@ -911,7 +911,7 @@ class PreflopBackend final : public session::SolveBackend {
     const size_t last = w.size() - 1;
     v.path = path_of(w, last);
     if (w.is_post(last)) {
-      const TreeNode& tn = tnode(w, last);
+      const spot::MwNode& tn = tnode(w, last);
       if (tn.kind != gs::NodeKind::kChance) {
         v.status = {Code::kInvalidArgument, "not a chance node", v.path};
         return v;
@@ -1264,10 +1264,10 @@ class PreflopBackend final : public session::SolveBackend {
   void init_post_nav() {
     street_base_.clear();
     for (int t = 0; t < bp_->num_templates(); ++t) {
-      const ActionTree& at = bp_->template_tree(t);
-      std::vector<std::array<int32_t, 2>> base(at.size());
+      const spot::MultiwayTree& at = bp_->mw_template(t);
+      std::vector<std::array<int32_t, spot::kMwMaxPlayers>> base(at.size());
       for (uint32_t i = 0; i < at.size(); ++i) {
-        const TreeNode& n = at.node(i);
+        const spot::MwNode& n = at.node(i);
         if (n.parent < 0 || at.node(uint32_t(n.parent)).kind == gs::NodeKind::kChance) base[i] = n.commit;
         else base[i] = base[size_t(n.parent)];
       }
@@ -1432,7 +1432,7 @@ class PreflopBackend final : public session::SolveBackend {
     w.post.push_back(0);
     w.nboard.push_back(3);
     w.paths.push_back(fr.path + "/D" + card_string(f[0]) + card_string(f[1]) + card_string(f[2]));
-    const ActionTree& at = bp_->tree_of(r);
+    const spot::MultiwayTree& at = bp_->mw_tree_of(r);
     const nlhe::PostflopRoot& root = bp_->root(r);
     for (size_t i = d + 1; i < steps.size(); ++i) {
       std::string st = steps[i];
@@ -1441,7 +1441,7 @@ class PreflopBackend final : public session::SolveBackend {
         return fail(w);
       }
       const uint32_t cur = w.post.back();
-      const TreeNode& tn = at.node(cur);
+      const spot::MwNode& tn = at.node(cur);
       const auto kids = at.children(cur);
       std::string seat;
       if (const size_t colon = st.find(':'); colon != std::string::npos) {
@@ -1473,7 +1473,7 @@ class PreflopBackend final : public session::SolveBackend {
         err = {Code::kNotFound, "no action after a terminal", steps[i]};
         return fail(w);
       }
-      const int actor_seat = tn.player == 0 ? root.oop : root.ip;
+      const int actor_seat = root.seat[tn.player];
       if (!seat.empty() && seat != spot_.view->spot().ids[size_t(actor_seat)]) {
         err = {Code::kInvalidArgument, "seat prefix does not match the actor", steps[i]};
         return fail(w);
@@ -1499,14 +1499,15 @@ class PreflopBackend final : public session::SolveBackend {
   api::PostflopState flop_state(int32_t pre) const {
     const McNode& nd = spot_.view->node(pre);
     if (nd.kind != McKind::kFlop) return api::PostflopState::kNone;
-    if (nd.live() > 2) return api::PostflopState::kMultiway;
-    if (!bp_ || bp_->root_of_pre(pre) < 0) return api::PostflopState::kNoPostflop;
+    const bool has_post = bp_ && bp_->root_of_pre(pre) >= 0;
+    if (nd.live() > 2 && !has_post) return api::PostflopState::kMultiway;  // MC14: three-way roots may play on
+    if (!has_post) return api::PostflopState::kNoPostflop;
     return bk_ ? api::PostflopState::kAvailable : api::PostflopState::kAbstractionMissing;
   }
   std::string path_of(const Walk& w, size_t i) const {
     return w.is_post(i) ? w.paths[w.pj(i)] : spot_.view->node(w.pre[i]).path;
   }
-  const TreeNode& tnode(const Walk& w, size_t i) const { return bp_->tree_of(w.root).node(w.post[w.pj(i)]); }
+  const spot::MwNode& tnode(const Walk& w, size_t i) const { return bp_->mw_tree_of(w.root).node(w.post[w.pj(i)]); }
   uint32_t public_id(const Walk& w, size_t i) const {
     return w.is_post(i) ? bp_->public_id(w.root, w.post[w.pj(i)]) : uint32_t(w.pre[i]);
   }
@@ -1522,9 +1523,9 @@ class PreflopBackend final : public session::SolveBackend {
   }
   int actor_of(const Walk& w, size_t i) const {
     if (!w.is_post(i)) return spot_.view->node(w.pre[i]).actor;
-    const TreeNode& tn = tnode(w, i);
+    const spot::MwNode& tn = tnode(w, i);
     if (tn.kind != gs::NodeKind::kDecision) return -1;
-    return tn.player == 0 ? bp_->root(w.root).oop : bp_->root(w.root).ip;
+    return bp_->root(w.root).seat[tn.player];
   }
   int num_actions(const Walk& w, size_t i) const {
     if (!is_decision(w, i)) return 0;
@@ -1534,7 +1535,7 @@ class PreflopBackend final : public session::SolveBackend {
   int taken(const Walk& w, size_t i) const {
     if (i + 1 < w.pre.size()) return spot_.view->node(w.pre[i + 1]).index_in_parent;
     if (!w.is_post(i)) return 0;  // the flop root's only child
-    const auto kids = bp_->tree_of(w.root).children(w.post[w.pj(i)]);
+    const auto kids = bp_->mw_tree_of(w.root).children(w.post[w.pj(i)]);
     const auto it = std::find(kids.begin(), kids.end(), w.post[w.pj(i) + 1]);
     return int(it - kids.begin());
   }
@@ -1629,18 +1630,21 @@ class PreflopBackend final : public session::SolveBackend {
   }
   // A postflop action of template node `node` (as the heads-up navigator labels it: street bet-to amounts).
   api::Action post_action(int r, uint32_t node, int a) const {
-    const ActionTree& at = bp_->tree_of(r);
+    const spot::MultiwayTree& at = bp_->mw_tree_of(r);
     const nlhe::PostflopRoot& root = bp_->root(r);
     const auto& base = street_base_[size_t(root.tmpl)];
-    const TreeNode& n = at.node(node);
-    const TreeNode& c = at.node(at.children(node)[size_t(a)]);
-    const int actor = n.player, opp = 1 - actor;
-    const int64_t sc_actor = n.commit[actor] - base[node][actor];
-    const int64_t sc_opp = n.commit[opp] - base[node][opp];
-    const int64_t pot = root.pot + n.commit[0] + n.commit[1], to_call = sc_opp - sc_actor;
+    const spot::MwNode& n = at.node(node);
+    const spot::MwNode& c = at.node(at.children(node)[size_t(a)]);
+    const int actor = n.player;
+    const int64_t sc_actor = n.commit[size_t(actor)] - base[node][size_t(actor)];
+    // The largest street commitment of the others (heads-up: the opponent's).
+    int64_t sc_opp = 0;
+    for (int k = 0; k < root.players; ++k)
+      if (k != actor) sc_opp = std::max<int64_t>(sc_opp, n.commit[size_t(k)] - base[node][size_t(k)]);
+    const int64_t pot = root.pot + (at.pot(node) - at.config().starting_pot), to_call = sc_opp - sc_actor;
     api::Action x;
-    x.seat = actor == 0 ? root.oop : root.ip;
-    x.total_commit = root.c_pre + c.commit[actor];
+    x.seat = root.seat[size_t(actor)];
+    x.total_commit = root.commit[size_t(actor)] + c.commit[size_t(actor)];
     x.token = to_string(c.action);  // pio_token stays empty: no Pio ids in a preflop-rooted tree (mccfr.md §7)
     switch (c.action.kind) {
       case gs::ActionKind::kFold:
@@ -1655,7 +1659,7 @@ class PreflopBackend final : public session::SolveBackend {
         break;
       case gs::ActionKind::kCall:
         x.kind = ActionKind::kCall;
-        x.street_to = sc_opp;
+        x.street_to = c.commit[size_t(actor)] - base[node][size_t(actor)];  // a short stack calls all-in for less
         x.label = "Call";
         break;
       default: {
@@ -1699,8 +1703,9 @@ class PreflopBackend final : public session::SolveBackend {
       }
       if (nd.kind == McKind::kDecision) h.actions = nd.actions;
     } else {
-      const TreeNode& tn = tnode(w, i);
+      const spot::MwNode& tn = tnode(w, i);
       const nlhe::PostflopRoot& root = bp_->root(w.root);
+      const spot::MultiwayTree& mt = bp_->mw_tree_of(w.root);
       const McNode& fr = spot_.view->node(w.pre.back());
       h.kind = tn.kind == gs::NodeKind::kDecision ? api::NodeKind::kDecision
                : tn.kind == gs::NodeKind::kChance ? api::NodeKind::kChance
@@ -1709,9 +1714,10 @@ class PreflopBackend final : public session::SolveBackend {
       h.street = api::Street(street_index(tn.street) + 1);
       h.actor = actor_of(w, i);
       for (size_t b = 0; b < w.nboard[w.pj(i)]; ++b) h.board.push_back(w.board[b]);
-      h.pot = root.pot + tn.commit[0] + tn.commit[1];
+      h.pot = root.pot + (mt.pot(w.post[w.pj(i)]) - mt.config().starting_pot);
       for (size_t s = 0; s < fr.commit.size(); ++s) {
-        const int64_t post = int(s) == root.oop ? tn.commit[0] : int(s) == root.ip ? tn.commit[1] : 0;
+        const int k = root.player_of(int(s));
+        const int64_t post = k >= 0 ? tn.commit[size_t(k)] : 0;
         h.stacks.push_back(fr.behind[s] - post);
         h.committed.push_back(fr.commit[s] + fr.dead[s] + post);
       }
@@ -1763,11 +1769,18 @@ class PreflopBackend final : public session::SolveBackend {
     // UA1 (gui_contracts.md §4.15): the node's flags and the seats that play on. Postflop: the root's two seats,
     // bucket strategies, runouts through the turn and river deals (the facade bounds every flag by the
     // capabilities). A flop root: every seat still in, and what the root leads to.
+    // MC14: a three-way root's seats, less the ones that folded on the way; the heads-up-only parts (matchups,
+    // equity, EQR, runout reports, card-removal frequencies) need exactly two (mc14.md §5).
+    // A three-way pot stays three-way for them after a postflop fold (the folded hand's cards are dead).
+    bool post_hu = false;
     if (post) {
       const nlhe::PostflopRoot& root = bp_->root(w.root);
-      v.live_seats = {int32_t(root.oop), int32_t(root.ip)};
+      const spot::MwNode& tn = tnode(w, last);
+      post_hu = root.players == 2;
+      for (int k = 0; k < root.players; ++k)
+        if (post_hu || !((tn.folded >> k) & 1)) v.live_seats.push_back(int32_t(root.seat[size_t(k)]));
       v.flags.abstracted = true;
-      v.flags.runouts = true;
+      v.flags.runouts = post_hu;
     } else if (const McNode& nd = spot_.view->node(w.pre.back()); nd.kind == McKind::kFlop) {
       for (int s = 0; s < n; ++s)
         if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);
@@ -1787,7 +1800,7 @@ class PreflopBackend final : public session::SolveBackend {
     // heads-up definition, so their aggregates describe one joint distribution); elsewhere, and for folded seats,
     // reach alone (mccfr.md §7: no joint matchup weights multiway).
     std::vector<double> wgt(rch.begin(), rch.end());
-    if (post) {
+    if (post_hu) {
       std::vector<float> match(size_t(n) * kNumCombos, 0.f);
       const std::span<const Card> board(w.board.data(), w.nboard[w.pj(last)]);
       for (int k = 0; k < 2; ++k) {
@@ -1842,7 +1855,7 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
-    const bool want_equity = post && (q.fields & api::kEquity) != 0;
+    const bool want_equity = post_hu && (q.fields & api::kEquity) != 0;
     if (want_equity) {
       const std::array<std::vector<float>, 2>& eq = equity_at(w, rch, v.live_seats);
       v.equity.assign(size_t(n) * kNumCombos, 0.f);
@@ -1887,7 +1900,7 @@ class PreflopBackend final : public session::SolveBackend {
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-        if (post) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
+        if (post_hu) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
         if (want_values) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
       }
     }
@@ -1996,7 +2009,7 @@ class PreflopBackend final : public session::SolveBackend {
   std::shared_ptr<const nlhe::Blueprint> bp_;
   std::shared_ptr<const nlhe::Bucketing> bk_;
   std::string abs_json_;
-  std::vector<std::vector<std::array<int32_t, 2>>> street_base_;  // per template node: street-start commits
+  std::vector<std::vector<std::array<int32_t, spot::kMwMaxPlayers>>> street_base_;  // per template node: street-start commits
   std::unique_ptr<FilePostflopPolicy> loaded_post_;
   std::string missing_abs_;  // a loaded blueprint whose abstraction is not at hand: the message
   std::string no_values_;    // a loaded file without values (missing abstraction or leaf equities): why
@@ -2198,9 +2211,9 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
         std::array<int64_t, 3> dec{}, entries{};
         uint64_t post_bytes = 0;
         for (int ri = 0; ri < int(bp.roots().size()); ++ri) {
-          const ActionTree& at = bp.tree_of(ri);
+          const spot::MultiwayTree& at = bp.mw_tree_of(ri);
           for (uint32_t i = 0; i < at.size(); ++i) {
-            const TreeNode& tn = at.node(i);
+            const spot::MwNode& tn = at.node(i);
             if (tn.kind != gs::NodeKind::kDecision) continue;
             const int slot = street_index(tn.street);
             ++dec[size_t(slot)];
@@ -2221,7 +2234,9 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
                 {"actions", {bp.counts().actions[0], bp.counts().actions[1], bp.counts().actions[2]}},
                 {"buckets", {opts.buckets[0], opts.buckets[1], opts.buckets[2]}},
                 {"infoset_actions", {entries[0], entries[1], entries[2]}},
-                {"store_bytes", post_bytes}};
+                {"store_bytes", post_bytes},
+                {"multiway_roots", bp.counts().multiway_roots},  // MC14: three-way roots and their nodes
+                {"multiway_nodes", bp.counts().multiway_nodes}};
       } catch (const std::exception& e) {
         est.status = {Code::kInvalidArgument, e.what(), "/tree/postflop"};
         return est;
