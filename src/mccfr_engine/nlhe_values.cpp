@@ -40,6 +40,7 @@ constexpr int K = 169;
 constexpr int64_t kSub = 64;   // deals between two deadline checks
 constexpr int kLanes = 32;     // joint-pass partial sums (fixed: the same bits for any thread count)
 constexpr int64_t kItem = 256;  // stratified deals per work item
+constexpr int64_t kMinSeSamples = 8;  // the fewest samples a reported standard error may rest on (with min_samples)
 
 void check_policy(const PreflopGame& g, const Policy& pol) {
   const size_t want = size_t(K) * size_t(g.rules_tree().counts().actions);
@@ -358,23 +359,33 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
   const size_t T = targets.size();
   if (T == 0) return out;
 
-  // ---- Heads-up leaves at the combo equity
+  // ---- Heads-up leaves at the combo equity: only where that is the game's own expectation over the boards. That
+  // needs a two-seat game (with three or more seats a folded seat's hole cards are dead: they change the board
+  // distribution, which the table does not model; review fix, mc19.md §6) and a split that divides evenly (the
+  // linear form pays a tie as half the pot: exact without an odd chip), the conditions of the game's own
+  // hu_combo expectation (nlhe_game.hpp). Everywhere else the dealt board.
   std::vector<HuLeaf> hu(g.terminals().size());
-  if (opt.combo && g.settings().model == TerminalModel::kTrueGame) {
+  if (opt.combo && n == 2 && g.settings().model == TerminalModel::kTrueGame) {
     for (size_t ti = 0; ti < g.terminals().size(); ++ti) {
       const Terminal& t = g.terminals()[ti];
       if (t.kind == rules::NodeKind::kFold || t.eqr || t.expect || std::popcount(uint32_t(t.live)) != 2) continue;
-      HuLeaf& l = hu[ti];
+      HuLeaf l;
+      std::array<double, kMaxSeats> tie{};
       const int a = std::countr_zero(uint32_t(t.live)), b = std::countr_zero(uint32_t(t.live) & (uint32_t(t.live) - 1));
-      for (int o = 0; o < 2; ++o) {
+      for (int o = 0; o < 3; ++o) {  // a wins, b wins, a split
         Deal f{};
         f.ranked = (1u << a) | (1u << b);
-        f.rank[size_t(a)] = o == 0 ? 2 : 1;
+        f.rank[size_t(a)] = o == 1 ? 1 : 2;
         f.rank[size_t(b)] = o == 0 ? 1 : 2;
-        for (int s = 0; s < n; ++s) (o == 0 ? l.aw : l.bw)[size_t(s)] = g.utility(uint32_t(t.node), s, f);
+        auto& dst = o == 0 ? l.aw : o == 1 ? l.bw : tie;
+        for (int s = 0; s < n; ++s) dst[size_t(s)] = g.utility(uint32_t(t.node), s, f);
       }
+      bool even = true;
+      for (int s = 0; s < n; ++s) even = even && 2 * tie[size_t(s)] == l.aw[size_t(s)] + l.bw[size_t(s)];
+      if (!even) continue;
       l.a = int8_t(a);
       l.b = int8_t(b);
+      hu[ti] = l;
     }
   }
   const Ctx ctx{g, pol, pt, hu, opt.combo, post, opt.roulette};
@@ -520,16 +531,19 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       uint64_t id0;
     };
     std::vector<Item> items;
-    const int64_t per_lane = J > 0 ? (J + kLanes - 1) / kLanes : 0;
+    // J joint deals split exactly over the lanes (the first J % kLanes lanes take one more): max_deals is a cap.
+    const int64_t per_lane = J > 0 ? J / kLanes : 0, extra = J > 0 ? J % kLanes : 0;
+    const auto lane_deals = [&](size_t w) { return per_lane + (int64_t(w) < extra ? 1 : 0); };
+    const auto lane_id0 = [&](size_t w) { return uint64_t(w) * uint64_t(per_lane) + uint64_t(std::min<int64_t>(int64_t(w), extra)); };
     const uint64_t joint_id0 = next_id;
-    next_id += uint64_t(per_lane) * kLanes;
+    next_id += uint64_t(std::max<int64_t>(J, 0));
     for (size_t i = 0; i < T; ++i)
       for (int64_t b = 0; b < m[i]; b += kItem) {
         const int64_t c = std::min<int64_t>(kItem, m[i] - b);
         items.push_back({int(i), c, next_id});
         next_id += uint64_t(c);
       }
-    const size_t lanes = per_lane > 0 ? size_t(kLanes) : 0;
+    const size_t lanes = J > 0 ? size_t(kLanes) : 0;
     const size_t small = kStat + size_t(k) * kAStat;
     lane_acc.assign(lanes * stride, 0.0);
     std::fill(lane_count.begin(), lane_count.end(), 0);
@@ -538,9 +552,11 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
     auto body = [&](size_t w, int) {
       if (w < lanes) {
         double* acc = lane_acc.data() + w * stride;
-        for (int64_t i = 0; i < per_lane; ++i) {
+        const int64_t cnt = lane_deals(w);
+        const uint64_t id0 = joint_id0 + lane_id0(w);
+        for (int64_t i = 0; i < cnt; ++i) {
           if (i % kSub == 0 && past_deadline()) break;
-          sample(-1, joint_id0 + uint64_t(w) * uint64_t(per_lane) + uint64_t(i), acc, true);
+          sample(-1, id0 + uint64_t(i), acc, true);
           ++lane_count[w];
         }
         return;
@@ -693,20 +709,25 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
                  elapsed(), out.timed_out ? " (time cap)" : "", worst);
   }
 
-  // ---- Results
+  // ---- Results. An error from fewer than min_se_samples samples is not reported (+inf: the value has no usable
+  // error yet): the delta method gives 0 from one sample and badly understates from a few (review fix).
+  const double min_n = double(std::max<int64_t>(opt.min_samples, kMinSeSamples));
+  const double inf = std::numeric_limits<double>::infinity();
   for (size_t i = 0; i < T; ++i) {
     const Target& t = targets[i];
     const double* st = tot.data() + i * kStat;
     if (!(st[0] > 0)) continue;
+    const bool few = st[5] < min_n;
     const size_t j = size_t(t.seat * C + t.idx);
     out.weight[j] = st[0];
     out.ev[j] = st[1] / st[0];
-    out.ev_se[j] = se_of(st[0], st[1], st[2], st[3], st[4]);
+    out.ev_se[j] = few ? inf : se_of(st[0], st[1], st[2], st[3], st[4]);
     if (t.seat == actor) {
       const double* as = tot.data() + T * kStat + size_t(t.idx) * size_t(k) * kAStat;
       for (int a = 0; a < k; ++a) {
         out.action_ev[size_t(a * C + t.idx)] = as[a * kAStat] / st[0];
-        out.action_se[size_t(a * C + t.idx)] = se_of(st[0], as[a * kAStat], st[2], as[a * kAStat + 1], as[a * kAStat + 2]);
+        out.action_se[size_t(a * C + t.idx)] =
+            few ? inf : se_of(st[0], as[a * kAStat], st[2], as[a * kAStat + 1], as[a * kAStat + 2]);
       }
     }
   }

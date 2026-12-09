@@ -1760,17 +1760,18 @@ class PreflopBackend final : public session::SolveBackend {
   }
   const nlhe::PreflopGame& game() const { return engine_ ? engine_->game() : *value_game_; }
   ThreadPool* value_pool() { return engine_ ? &engine_->pool() : pool_.get(); }
-  // MC19: the exact heads-up combo equities for values at any seat count (heads-up showdowns in expectation
-  // unless the engine option `showdown` is "dealt"), loaded on the first value query: a job's tables_dir or the
-  // gs_equity cache, where a job generates it when missing (the heads-up sweep takes seconds); an opened file
-  // reads the cache only (nothing is generated on open, as for its leaf equities). Null: those showdowns on a
-  // sampled board (unbiased, noisier).
+  // MC19: the exact heads-up combo equities for values, heads-up games only (with more seats the folded seats'
+  // cards are dead, which the table does not model: node_values ignores it there; review fix). A job uses the
+  // table its build loaded or generated (logged there, not inside a value query); an opened file reads the
+  // gs_equity cache on its first value query (a file read; nothing is generated on open, as for its leaf
+  // equities). Null: showdowns on a sampled board (unbiased, noisier).
   const equity::HuComboTable* value_combo() {
-    if (hu_combo_) return hu_combo_.get();
+    if (spot_.tree->seats() != 2) return nullptr;
+    if (hu_combo_ || kind_ != Kind::kLoaded) return hu_combo_.get();
     if (!value_combo_tried_) {
       value_combo_tried_ = true;
       if (opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
-        value_combo_ = kind_ == Kind::kLoaded ? load_hu_combo("", false, {}) : load_hu_combo(opts_.tables_dir, true, {});
+        value_combo_ = load_hu_combo("", false, {});
     }
     return value_combo_.get();
   }
@@ -2036,7 +2037,7 @@ class PreflopBackend final : public session::SolveBackend {
   uint64_t memory_ = 0;
   std::shared_ptr<const pushfold::ClassTables> tables_;
   std::shared_ptr<const equity::HuComboTable> hu_combo_;
-  std::shared_ptr<const equity::HuComboTable> value_combo_;  // MC19: values at any seat count (value_combo())
+  std::shared_ptr<const equity::HuComboTable> value_combo_;  // MC19: an opened heads-up file's values (value_combo())
   bool value_combo_tried_ = false;
   std::shared_ptr<const nlhe::LeafEquity> leaf_;  // MC8: EQR leaves
   std::unique_ptr<nlhe::Engine> engine_;

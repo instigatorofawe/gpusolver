@@ -131,7 +131,8 @@ SampledValues root_values(const PreflopGame& game, const Policy& policy, int64_t
 // = the product of the normalizers), from a joint pass that serves every seat at once and stratified top-ups
 // per target, until every target's standard error is under ValueOptions::se_target, the deals run out or the
 // time cap passes. ev_se / action_se are the estimates' standard errors (self-normalized importance sampling,
-// delta method), same layout, 0 where the value is exact (a folded seat).
+// delta method), same layout, 0 where the value is exact (a folded seat), +inf where it rests on fewer than
+// ValueOptions::min_samples samples.
 struct NodeValues {
   std::vector<double> ev, weight, action_ev;
   std::vector<double> ev_se, action_se;
@@ -144,13 +145,16 @@ struct ValueOptions {
   int64_t max_deals = int64_t(1) << 16;  // all passes together (>= 1)
   double se_target = 0;     // chips; 0 = spend max_deals (more deals where the errors are largest)
   double max_seconds = 0;   // 0 = no time cap (then the result is the same bits for any thread count)
-  // Exact heads-up showdown equity (any seat count; the cards of folded seats are not removed from the board,
-  // the convention of every class or combo equity table). Null: those showdowns on the sampled board.
+  // Exact heads-up showdown equity, used where it is the game's own expectation over the boards: two-seat games
+  // (with more seats the folded seats' cards are dead, which the table does not model) and splits without an odd
+  // chip. Ignored elsewhere; null: every showdown on the sampled board.
   const equity::HuComboTable* combo = nullptr;
   // Only the targets the backend shows: seats that have not folded, classes (combos) with reach > 0. Others
   // get NaN / weight 0 (folded seats: 0, their exact value).
   bool reached_only = false;
-  int64_t min_samples = 32;  // per target before its standard error is trusted
+  // Per target before its standard error is trusted: rounds deal at least this many per target, and an error
+  // from fewer (or fewer than 8) samples is reported as +inf (a value without a usable error).
+  int64_t min_samples = 32;
   // Below the node, a branch played with probability under this (its whole path below the node) is walked by
   // Russian roulette (unbiased; nlhe_values.cpp eval()). 0 = every branch, always. Measured on a 6-max
   // root (mc19.md §3): 0.01 walks 15x more deals per second than 0 for the same per-deal variance.
