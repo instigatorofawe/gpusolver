@@ -174,3 +174,168 @@ compatibility runs). The two failures are not UA1's:
 
 Every other test in `gpusolver_tests`, `gpusolver_app_tests` and `gpusolver_mccfr_tests` passed, the UA1 ones
 included.
+
+## 2. Stage 2: app
+
+Branch `wf/ua1-app` (from `wf/ua1` at `3bee510`; `wf/ua1` itself was checked out in another worktree). The app
+and GUI side of unified_app.md §3.1–§3.4 on the stage 1 contract.
+
+### 2.1 What was built
+
+* **The flag split (§3.1).** `Workspace::preflop()` stays the document's kind: setup tab, tab title, template
+  filtering, the spot selector. The Browser follows the node: `postflop_node(node)` (a node whose street is
+  past preflop) turns on the board, the suit rows and the two-seat panels (`set_postflop_controls`), runouts
+  follow `flags.runouts` in preflop documents (heads-up documents keep the capability gate), node locking follows
+  `flags.locks` in preflop documents, and the badge is per node (`node_badge`: "≈ abstracted" where
+  `flags.abstracted`, "≈ estimates (sampled)" where `values_estimated`, else the capability's sampled badge).
+  The seat strip names the street: postflop decisions read "Flop: BB to act", a chance node names the street it
+  deals ("Turn: BB vs BTN"; the old strip said "Flop:" at every chance node), a postflop showdown
+  "River: Showdown: BB vs BTN"; after the flop the two live seats' chips are drawn with the accent border.
+* **One live-seat adapter (§3.2)**, `src/app/live_seats.{hpp,cpp}`: `postflop_node`, `flop_root_node`,
+  `has_live_pair`, `panel_seats` (the seats a panel lists: the two live ones at a postflop node of an N-seat
+  solution, else all), `live_row`, `two_seat_view` (`gs::api::live_seat_view` when the node has a live pair),
+  `node_badge`, `street_word`. Its users: the node panel (`node_values`: pot chips, stacks line and seat rows),
+  the data buttons (one row per live seat, ids keep the solution's seat numbers), the line view's node panel
+  and stacks, the vs-frequency box (`combo_vs_frequencies`: folded seats' reach no longer counts as an
+  opponent), Compare Nodes (`set_nodes`, `update_after`), the Range Explorer and the range graph (their seat
+  columns and curves; per-seat filter masks are narrowed to the live seats; found from the first gate
+  screenshot, where they still listed all six seats). Runout reports were already two-seat in the engine;
+  the app's runout template refuses a flop deal (the engine does too). The grid, the line view and the seat
+  strip keep N-seat indices.
+* **Flop picker and board navigation (§3.3).**
+  * `card_nav`: a deal step carries one card or three (`DealStep::cards`, `flop()`); `flop_step()` writes a flop
+    in the engine's canonical order (descending card index, the user's suits kept: "DQsJh2h"); `deal_flop_path`
+    replaces a flop (a later deal that reuses one of its cards is cut); vertical browsing moves one flop card
+    (`vertical_path(..., flop_slot)`: the other two are dead, the flop is re-sorted); `flop_classes()` lists the
+    1,755 classes with their sizes (22,100 flops); `random_flop(seed, dead)` draws a class by size, as dealt.
+  * `BrowserModel`: the chance pick of a flop root has three slots (`ChancePick::slots`, `cards_per_deal` 3);
+    a card picked again leaves its slot; the third deals the flop. A click on a flop card of the board strip
+    opens the pick with that card's slot free (the other two kept) and makes it the card ⌘ arrows move.
+    `flop_root()`, `at_flop_root()`, `deal_flop`, `deal_random_flop`, `last_flop` / `deal_last_flop`
+    (remembered per window), `flop_slot` / `set_flop_slot`. Typed cards at a flop root fill the slots
+    ("Qs" "Jh" "2h"). A flop typed into the node field ("C/X/D2c3c4c") is written in canonical order, so the
+    asked path is the answered one.
+  * Commands: Navigate ▸ Random Flop (⌥⌘K) and Last Flop (no key), enabled below a flop root whose flop can be
+    dealt (and Last Flop once a flop was dealt in the window).
+  * The line view: a flop box reads "FLOP" with its three cards ("Choose three cards" before one is dealt);
+    the board strip maps each flop card to it.
+  * GUI: the card picker's title shows the slots ("Flop: Q♠ J♥ _"), the picked cards are drawn as chosen, and a
+    row under the cards offers "Random flop" and "Last flop: K♦ J♥ 4♥". The spot selector gains a flop root row
+    (`flop_root_panel`): "Deal the flop: pick three cards, or a random flop" with Choose flop… and Random flop;
+    "Multiway: ends at equity" or "This solution has no postflop"; or the missing abstraction (below).
+* **Blueprint postflop in the grid (§3.4).** The "≈ abstracted" badge per node; the combo detail's table gains
+  a Bucket column and the tiles a "Bucket" line where the node has buckets; EV is marked estimated by the
+  existing `ValuesState::kEstimated` (the engine's `values_estimated`); runouts through the engine's two-seat
+  reports, gated by `flags.runouts`.
+* **The missing abstraction (§3.4).** The flop root row says "Abstraction missing: postflop needs this
+  solution's card abstraction file" and offers **Find abstraction file…** (also File ▸ Find Abstraction File…,
+  enabled in browse mode while the probe or the node says the abstraction is missing). The chosen file reopens
+  the solution (`Workspace::reopen_with_abstraction` → `SolutionLoader::start(file, probe, abstraction_file)` →
+  the new `gs::api::OpenOptions{load_mode, abstraction_file}`), back at the node shown. A wrong file leaves the
+  state as it was, and navigating past the root names the file. **Build abstraction** is not built (§2.4).
+* **API:** `OpenOptions` and `solution_open(file, OpenOptions, out)` (engine.hpp; gui_contracts.md §4.15);
+  `nlhe_mccfr` loads the given file instead of the header's hint (`open_preflop_solution(path, out, file)`).
+
+### 2.2 Files
+
+* API and engine: `include/gpusolver/api/engine.hpp`, `src/api/{facade.cpp,internal.hpp,registry.cpp}`,
+  `src/mccfr_engine/preflop_backend.{hpp,cpp}`.
+* App core: `src/app/live_seats.{hpp,cpp}` (new), `card_nav`, `browser_model`, `spot_selector`, `views`,
+  `line_view`, `compare_nodes.cpp`, `pk_combo.cpp`, `range_explorer.cpp`, `range_graph.cpp`, `runouts_model.cpp`,
+  `node_path.cpp`, `workspace`, `solution_loader`, `commands.cpp`; `cmake/GpusolverGui.cmake`.
+* GUI: `apps/isolver/{browser_views,browser_nav,document,preflop_tab,runouts_controller,shell_catalog}`,
+  `ui/browser/{nav_state,nav_card_picker,node_info,views_state}.slint`,
+  `ui/preflop/{preflop_state,spot_selector}.slint`; gate: `apps/isolver/{gate.cpp,gate_mc7.{hpp,cpp}}`.
+* Tests: `tests/app/test_app_ua1.cpp` (new), `tests/app/test_app_card_nav.cpp`, `tests/app/fixtures.cpp` (reads
+  `flags` / `live_seats`), `tests/app/test_app_range_explorer.cpp` (its three-seat node keeps three live seats),
+  `tests/mccfr_engine/test_blueprint_api.cpp`.
+* Docs: this section, gui_contracts.md §4.15 (open options), unified_app.md §7, gui.md §1.3 and §2.2,
+  plo_scope.md §2.4, §7.2 and §7.3.
+
+### 2.3 Tests
+
+| Test | File | Checks |
+|---|---|---|
+| `app_ua1_node_street_and_badge` | tests/app/test_app_ua1.cpp | postflop node vs flop root vs preflop decision; badge text; error nodes |
+| `app_ua1_live_seat_adapter` | same | a hand-made 6-seat flop: panel seats {1, 5}, rows, two-seat view; node panel, stacks, data buttons, vs-frequency box (equal to the two-seat view's), Compare Nodes with two seats; Range Explorer and graph seats; a HU node unmapped |
+| `app_ua1_combo_table_bucket` | same | the Bucket column and values; none without buckets |
+| `app_ua1_seat_strip_streets` | same | "Flop: BB to act", two live chips, four folded; "Turn: " / "River: " at chance nodes; "Flop: BB vs BTN" at the flop root |
+| `app_ua1_flop_root_panel` | same | the four panel kinds and texts |
+| `app_ua1_flop_classes_and_random_flop` | same | 1,755 classes, 22,100 flops, canonical steps; random flop deterministic per seed, varied, respecting dead cards |
+| `app_ua1_blueprint_flop_picking` | same | a real HU blueprint (1 iteration, synthetic 8/8/8): no runouts preflop; the flop root; three picks (one undone) deal "C/X/DQsJh2h"; flags, badge, runouts; the FLOP line box and board chips; ⌘↑ moves the same flop card twice; a flop card's slot re-picked; Last Flop; Random Flop deterministic per seed; typed cards at the root; a typed flop path in canonical order; a turn pick and the outer (flop) card move |
+| `app_ua1_six_max_blueprint_panels` | same | a real 6-max blueprint (one size a street): the flop root, the BB-vs-BTN flop with two panel seats with equity, Compare Nodes, a two-seat turn runout report |
+| `app_ua1_missing_abstraction` | same | a header-rewritten file: probe, Find enabled, preflop browses, the root's panel, the picker refuses with "Flop: abstraction missing" (not an error); reopen with a wrong file comes back at C/X, still missing, the flop's error names the file; refused outside browse mode |
+| `app_ua1_fixture_flags` | same | the C7 HU fixture's flags and live seats through the app's reader |
+| `app_card_nav_flop_steps` | tests/app/test_app_card_nav.cpp | flop deal steps, `flop_step`, `deal_flop_path` (a turn reusing a card is cut), vertical moves per slot, the outer flop move |
+| `ua1_blueprint_abstraction_missing` (extended) | tests/mccfr_engine/test_blueprint_api.cpp | `OpenOptions` with a wrong and a missing file: still `kAbstractionMissing`, the error names the file |
+
+Gate (`add_ua1_steps` in apps/isolver/gate_mc7.cpp, after the MC7b steps; 13 steps, all by the window's own
+input path where a control exists): `ua1-make` saves a 6-max blueprint (one size a street), a HU blueprint and
+its missing-abstraction copy on a helper thread; `ua1-6max-preflop` (no board, suit rows, runouts or abstracted
+badge preflop); `ua1-flop-root` ("Flop: BB vs BTN", the strip's flop row, a pointer click on Choose flop…);
+`ua1-flop-picker` (three empty slots, 52 cards); three picker clicks deal Q♠J♥2♥; `ua1-flop-node` (board and
+suit rows, runouts, two seat panels BB and BTN, two data rows, "≈ abstracted", "Flop: BB to act", two live
+chips); `ua1-random-flop`, `ua1-last-flop` (from the flop root), `ua1-turn-deal` ("Turn: BB vs BTN");
+`ua1-open-missing`, `ua1-missing-preflop`, `ua1-missing-flop-root` (the row and its text), `ua1-find-abstraction`
+(a pointer click, the scripted dialog answering the HU blueprint: reopened at C/X, still missing).
+Screenshots: `ua1_flop_root.png`, `ua1_flop_picker.png`, `ua1_6max_flop.png`, `ua1_missing_abstraction.png`.
+
+The whole gate on the box under Xvfb (`xvfb-run -a -s '-screen 0 1600x1000x24' timeout 960
+./build-gui/isolver-gui --engine hu_postflop_stub --gate gate --report gate.txt`, at `f3db12b`): **0 failures**,
+256 PASS lines. The first run found `mc7-preset` failing (§2.4) and, on the
+flop screenshot, the Range Explorer and the graph still listing six seats; both were fixed before this run.
+
+### 2.4 Deviations and not done
+
+* **Build abstraction is not built.** The MC9 builder (`cardabs::build_abstraction`) is not linked into the app
+  and the default preset takes about 513 s and 3.7 GB; a background build with progress, cancel and a cache
+  write is a package of its own. The button is hidden (the hide-unbuilt policy); only Find is offered.
+* **Find abstraction file reopens** the solution (as §3.4 planned): the window shows "opening" for a moment and
+  comes back at the node it showed.
+* **Runouts in heads-up documents** keep the capability gate; preflop documents gate by `flags.runouts`.
+  Locking likewise. (Both agree for the HU engines; the capability gate keeps every older gate step unchanged.)
+* **The canonical flop order** is the engine's (descending card index), not "high card first by rank then suit
+  as typed": "D2c3c4c" becomes "D4c3c2c". Suits are never changed.
+* **Vertical browsing of a flop** moves one card (the last moved or clicked; the lowest by default); ⇧⌘ arrows
+  move the flop's card from a turn or river node.
+* **Random flop** draws from the 1,755 classes by size, then deals the class's representative (the high card
+  a spade); a flop with the user's own suits comes from the picker or typing.
+* **An older gate step fixed:** `mc7-preset` clicked preset row 3, which MC7b's two postflop presets turned
+  into "6-max 100bb, with postflop"; it failed on the base too. It now finds the push / fold preset's row by
+  its key.
+* **The graph's seat boxes** (`hidden_seats`) index the graph's rows, so at a 6-max postflop node the first
+  box is BB (the first live seat), not UTG. Settings persist across nodes as before.
+
+### 2.5 Runout report latency
+
+Measured once on the box by `ua1_blueprint_flags_and_live_values` (HU blueprint, synthetic 8/8/8, Release CPU,
+the box shared): a turn runout report (49 rows) **175 ms** (stage 1 measured 217 ms); the first all-fields flop
+node 81 ms, 3.3 ms with equity cached. The app adds one query-thread hop. At these sizes no batch query is
+needed. A default-abstraction 6-max blueprint is the open measurement (§1.6's commands; not run here).
+
+### 2.6 Stale text (unified_app.md §7)
+
+Fixed: gui.md §1.3 (preflop is no longer a non-goal; Linux builds exist) and §2.2 (Slint window names);
+plo_scope.md §2.4 and §7.2 (gs.spot/2) and §7.3 (the `mccfr` rename is decided but not done; §9.1 #6 keeps it
+open). Left: gsol_format.md's `derived_from` (UA2 defines it with the code that writes it).
+
+### 2.7 Open questions
+
+1. Should Find abstraction file… also remember the chosen file per solution (UI state), so the next open finds
+   it without asking? Not done: the file is used for this window only.
+2. Random Flop deals class representatives (spade-high). Should it deal a uniformly random actual flop instead
+   (same distribution over classes, random suits)?
+3. Heads-up documents gate runouts and locks by capabilities, preflop documents by node flags. Should every
+   document switch to the node flags (they agree today)?
+4. Should the flop picker (like the turn picker) colour cards by a runout metric? A flop "runout report" is out
+   of scope (Study), so the colouring is off for flops.
+5. Build abstraction (§2.4): a background MC9 build from the app, or a command-line step the panel explains?
+
+### 2.8 Full suite
+
+`ctest -j4 --output-on-failure` in the box's `build/` (Release, CPU, at `f3db12b`; load average 21–24 from other
+jobs): **92 of 94 passed**, the usual skips. The two failures are stage 1's (§1.8): `gpusolver_app_tests` fails
+only `app_error_corrupt_and_unsupported_isol` (also on the base), and `gpusolver_tests` only
+`api_e2b_job_core_fix_round_fake_clock` (the fake-clock throughput floor under load; of two separate
+`gpusolver_tests api_` runs on this branch, the first failed it, 174 of 175, and the second passed all). Every UA1 test passed: `gpusolver_app_tests app_ua1` 10 of 10,
+`gpusolver_mccfr_tests ua1_` 6 of 6.
