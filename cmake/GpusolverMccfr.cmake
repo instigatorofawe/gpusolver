@@ -29,6 +29,11 @@ target_link_libraries(gpusolver_mccfr
 add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
 target_link_libraries(mc6_validate PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
 
+# MC8 (docs/design/mc8.md): EQR leaves, the heads-up leaf gate against full width and the 2-vs-3 cap ablation.
+add_executable(mc8_eqr tools/mccfr/mc8_eqr.cpp)
+target_include_directories(mc8_eqr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc8_eqr PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
 # MC10 (docs/design/mc10.md §5): blueprint sizes, training speed and regret trends.
 add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
 target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
