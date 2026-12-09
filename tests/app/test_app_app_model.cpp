@@ -237,6 +237,7 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   CHECK(w->perform("solver.go").ok());
   CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kFinished; }));
   const fs::path file = tmp / "lib/Solutions/pf2.isol";
+  CHECK(w->perform("file.save_solution").kind == Outcome::Kind::kNeedsPath);
   CHECK(w->save_to(file).ok());
   CHECK(tick_until(*w, ui, 20, [&] { return w->job().solution_saved(); }));
   app.close_window(w);
