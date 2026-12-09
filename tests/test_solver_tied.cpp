@@ -15,7 +15,7 @@
 #include <stdexcept>
 
 #include "gpusolver/hand_eval.hpp"
-#include "gpusolver/hand_indexer.hpp"
+#include "gpusolver/combos.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_tied.hpp"
 #include "solver_test_util.hpp"
@@ -53,32 +53,46 @@ TiedTrainer::Factory cpu_factory(const ActionTree& tree, std::vector<Card> board
   };
 }
 
-// The canonical (suit-isomorphism) class of each (hole, board) of a solver, renumbered densely in layout
-// order: buckets tied across isomorphic boards only (lossless). num_buckets receives the counts.
+// The suit-isomorphism class of each (hole, board history) of a solver, with perfect recall (the flop as a
+// set, then the turn card, then the river card, in order), renumbered densely: buckets tied across
+// isomorphic boards only, which is lossless. (The blueprint's [2,5] river index takes the five board cards as
+// a set, so it also ties runouts T-then-R with R-then-T: imperfect recall of the card order, an abstraction.)
 TiedBuckets canonical_buckets(const Solver& s, std::array<uint32_t, kNumStreets>& nb) {
-  std::array<std::map<uint64_t, uint32_t>, kNumStreets> dense;
-  const TreeLayout& L = s.layout();
-  auto index_of = [](std::span<const Card> board, Hole h) {
-    std::array<Card, 7> c{};
-    c[0] = h.c1;
-    c[1] = h.c2;
-    std::copy(board.begin(), board.end(), c.begin() + 2);
-    return hand_indexer(int(board.size())).index(std::span<const Card>(c.data(), 2 + board.size()));
+  using Key = std::array<uint8_t, 7>;
+  std::array<std::map<Key, uint32_t>, kNumStreets> dense;
+  auto key_of = [](std::span<const Card> board, Hole h) {
+    Key best{};
+    best.fill(0xFF);
+    std::array<uint8_t, 4> pi{0, 1, 2, 3};
+    do {
+      Key k{};
+      k.fill(0xFE);
+      std::array<Card, 3> flop{permute_suit(board[0], pi), permute_suit(board[1], pi), permute_suit(board[2], pi)};
+      std::sort(flop.begin(), flop.end());
+      for (int i = 0; i < 3; ++i) k[size_t(i)] = flop[size_t(i)];
+      for (size_t i = 3; i < board.size(); ++i) k[i] = permute_suit(board[i], pi);
+      const Card a = permute_suit(h.c1, pi), b = permute_suit(h.c2, pi);
+      k[5] = std::min(a, b);
+      k[6] = std::max(a, b);
+      best = std::min(best, k);
+    } while (std::next_permutation(pi.begin(), pi.end()));
+    return best;
   };
+  const TreeLayout& L = s.layout();
   for (int si = 0; si < kNumStreets; ++si)
     for (int b = 0; b < L.num_boards(Street(si)); ++b) {
       const BoardInstance& bi = L.board(Street(si), b);
+      const CardMask bm = mask_of(std::vector<Card>(bi.cards.begin(), bi.cards.begin() + bi.num_cards));
       for (int p = 0; p < 2; ++p)
-        for (const Hole h : s.hands(p)) {
-          if (h.mask() & mask_of(std::vector<Card>(bi.cards.begin(), bi.cards.begin() + bi.num_cards))) continue;
-          dense[size_t(si)].emplace(index_of({bi.cards.data(), bi.num_cards}, h), uint32_t(dense[size_t(si)].size()));
-        }
+        for (const Hole h : s.hands(p))
+          if (!(h.mask() & bm))
+            dense[size_t(si)].emplace(key_of({bi.cards.data(), bi.num_cards}, h), uint32_t(dense[size_t(si)].size()));
     }
   for (int si = 0; si < kNumStreets; ++si) nb[size_t(si)] = std::max<uint32_t>(1, uint32_t(dense[size_t(si)].size()));
   return make_tied_buckets(s, nb, [&](Street st, std::span<const Card> board, std::span<const Hole> hands, uint32_t* out) {
     const CardMask bm = mask_of(std::vector<Card>(board.begin(), board.end()));
     for (size_t i = 0; i < hands.size(); ++i)
-      out[i] = (hands[i].mask() & bm) ? kNoTiedBucket : dense[size_t(street_index(st))].at(index_of(board, hands[i]));
+      out[i] = (hands[i].mask() & bm) ? kNoTiedBucket : dense[size_t(street_index(st))].at(key_of(board, hands[i]));
   });
 }
 
@@ -194,7 +208,8 @@ TEST(tied_identity_matches_the_exact_solver) {
     exact.iterate(sp.iters);
     std::array<uint32_t, kNumStreets> nb{};
     CpuSolver probe(tree, board, hands, cpu_opts());
-    TiedTrainer t0(tree, {1.0}, cpu_factory(tree, board, hands), nb, {identity_tied_buckets(probe, nb)});
+    std::vector<TiedBuckets> ids{identity_tied_buckets(probe, nb)};  // fills nb first
+    TiedTrainer t0(tree, {1.0}, cpu_factory(tree, board, hands), nb, std::move(ids));
     t0.iterate(sp.iters);
     const double pot = sp.cfg.starting_pot;
     const double e_exact = exact.exploitability(), e_tied = t0.exploitability();
@@ -209,7 +224,7 @@ TEST(tied_identity_matches_the_exact_solver) {
 
 TEST(tied_isomorphic_buckets_are_lossless) {
   // A monotone flop: hearts, diamonds and clubs are interchangeable, so turn and river boards (and hands on
-  // them) that differ by such a swap are tied by the canonical hand index. That is lossless: the tied regret is
+  // them) that differ by such a swap are tied by the perfect-recall canonical class. That is lossless: the tied regret is
   // the sum of identical regrets, so T0 follows the engine with suit isomorphism (which merges the same
   // boards) within rounding, and converges to the exact equilibrium.
   const auto board = cards("Ks7s2s");

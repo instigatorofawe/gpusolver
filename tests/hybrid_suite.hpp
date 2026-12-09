@@ -19,14 +19,17 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
 
+#include "gpusolver/hand_eval.hpp"
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
+#include "gpusolver/solver_tied.hpp"
 #include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
@@ -1455,6 +1458,73 @@ void pcs_catch_up_matches_cpu(Make make = {}) {
         100 * hyb.gpu_fraction(), caught, kIters - 1, worst);
     CHECK(caught > 0);
     CHECK(worst < 1e-4);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bucket-tied training (MC11b; gpusolver/solver_tied.hpp)
+// ---------------------------------------------------------------------------
+
+// Lossy buckets tied across boards: the made-hand rank class (rank / 64) of hole + board (as
+// test_solver_tied.cpp).
+inline void tied_rank_buckets(Street, std::span<const Card> board, std::span<const Hole> hands, uint32_t* out) {
+  for (size_t i = 0; i < hands.size(); ++i) {
+    std::array<Card, 7> c{};
+    c[0] = hands[i].c1;
+    c[1] = hands[i].c2;
+    bool blocked = false;
+    for (size_t j = 0; j < board.size(); ++j) {
+      c[2 + j] = board[j];
+      blocked |= board[j] == hands[i].c1 || board[j] == hands[i].c2;
+    }
+    out[i] = blocked ? kNoTiedBucket : uint32_t(evaluate_hand(std::span<const Card>(c.data(), 2 + board.size())) >> 6);
+  }
+}
+
+// T0 over H trains what T0 over CpuSolver trains: bit for bit when the device rounds as the CPU (tol 0: the host
+// devices), else the average strategy tables within tol and the exploitability close. Half and full offload; an
+// evaluation of the written average between iterations (on the device or the CPU) changes nothing.
+template <class H, class Make = Construct<H>>
+void tied_matches_cpu(double tol, Make make = {}) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const std::array<uint32_t, kNumStreets> nb{1024, 1024, 1024};
+  TiedTrainer c(
+      tree, {1.0}, [&](int) { return std::make_unique<CpuSolver>(tree, board, hands, cpu_opts(false)); }, nb,
+      tied_rank_buckets);
+  c.iterate(6);
+  const double ec6 = c.exploitability_pct();
+  c.iterate(6);
+  const double ec = c.exploitability_pct();
+  for (const double fraction : {0.5, 1.0}) {
+    TiedTrainer g(
+        tree, {1.0}, [&](int) { return make(tree, board, hands, hyb_opts(false, fraction)); }, nb,
+        tied_rank_buckets);
+    g.iterate(6);
+    const double eg6 = g.exploitability_pct();
+    g.iterate(6);
+    const double eg = g.exploitability_pct();
+    std::printf("    gpu_fraction %.1f: T0 exploitability CPU %.6f%% / %.6f%%, hybrid %.6f%% / %.6f%% pot\n", fraction,
+                ec6, ec, eg6, eg);
+    if (tol == 0) {
+      CHECK(g.regrets() == c.regrets());
+      CHECK(g.cumulative() == c.cumulative());
+      CHECK_EQ(eg6, ec6);
+      CHECK_EQ(eg, ec);
+    } else {
+      const TiedTables& t = c.tables();
+      double worst = 0;
+      for (uint32_t n = 0; n < t.actions.size(); ++n)
+        for (uint32_t k = 0; t.actions[n] && k < t.buckets[n]; ++k) {
+          const std::vector<double> a = c.average_strategy(n, k), b = g.average_strategy(n, k);
+          for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::fabs(a[i] - b[i]));
+        }
+      std::printf("    gpu_fraction %.1f: max average strategy difference %.3g\n", fraction, worst);
+      CHECK(worst < tol);
+      CHECK_NEAR(eg6, ec6, 1e-3 + 1e-3 * ec6);
+      CHECK_NEAR(eg, ec, 1e-3 + 1e-3 * ec);
+    }
   }
 }
 }  // namespace gs::test::hybrid_suite

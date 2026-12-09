@@ -244,6 +244,24 @@ concept GpuDevice =
 //                            The output rows stay indexed by item. Parts may be empty (item_begin ==
 //                            item_end): they are submitted and complete like the others.
 
+// Bucket-tied hooks (MC11b; gpusolver/solver_tied.hpp, docs/design/mc11b.md), optional, for devices with their
+// own memory (resident). Without them a resident device's tied training syncs the regret half both ways per
+// traversal (correct, slow); zero-copy devices need none (the host works on the arena they use).
+//   d.tied_set_buckets(int p, std::span<const uint32_t> ids, uint32_t n_hands, uint32_t buckets)
+//                            the river bucket of every hand of player p on every offloaded river board: slots in
+//                            ascending river board order, n_hands ids each (kNoTiedBucket for blocked hands),
+//                            ids < buckets. Kept until replaced. Between traversals.
+//   d.tied_write(std::span<const TiedNode> nodes, std::span<const float> table, uint32_t n_hands, bool cum,
+//                float none)
+//                            writes, on every offloaded board, the regret rows (cum: the cumulative-strategy rows)
+//                            of the nodes (river decision nodes of one player, n_hands hands):
+//                            row[a][h] = table[node.table + bucket(h) * k + a], `none` for a hand without bucket.
+//                            Synchronous (done when it returns, ordered before the next submit).
+//   d.tied_contract(std::span<const TiedNode> nodes, uint32_t n_hands, std::span<double> out)
+//                            out[node.table + b * k + a] = the sum over offloaded boards and hands h in bucket b of
+//                            the regret rows' entry [a][h] (f64, in a fixed order: deterministic). Synchronous,
+//                            after every part of the last traversal has completed.
+
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
 //   D::kDefaultGpuParts      gpu_parts when 0                                          [4]

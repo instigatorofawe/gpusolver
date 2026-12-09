@@ -90,6 +90,8 @@ TEST(cuda_hybrid_rake_reproducible_and_converges_like_cpu) {
   rake_reproducible_and_converges_like_cpu<CudaHybrid>(MakeCuda{});
 }
 TEST(cuda_hybrid_rake_matches_pfs_R2_turn) { rake_matches_pfs_R2<CudaHybrid>(MakeCuda{}); }
+// Bucket-tied training (MC11b): the device's tied hooks (expand, contract, average on its boards).
+TEST(cuda_hybrid_tied_matches_cpu) { tied_matches_cpu<CudaHybrid>(1e-3, MakeCuda{}); }
 
 // ---------------------------------------------------------------------------
 // Evaluations on the device (gpu_evaluation; docs/design/eng_gpu_br.md)

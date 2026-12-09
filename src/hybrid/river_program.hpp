@@ -93,11 +93,22 @@ struct RiverItem {  // the kernels' uint4
                              // (Metal ignores it; a resident-shard device may renumber it)
 };
 
+// Bucket-tied training (MC11b; gpusolver/solver_tied.hpp): one river decision node of the device's tied
+// operations (gpu_device.hpp, "Bucket-tied hooks"). In arena terms; the device maps the offsets to its storage.
+struct TiedNode {
+  uint64_t reg_off = 0, cum_off = 0;  // arena bytes of the node's regrets / cumulative strategy at river board 0
+  uint64_t bs = 0;                    // arena bytes per river board
+  uint64_t table = 0;                 // first entry of the node in the table / output (buckets x k, bucket-major)
+  uint32_t k = 0, st = 0;             // actions; floats per action row
+  uint32_t buckets = 0, pad = 0;      // the river's bucket count
+};
+
 static_assert(sizeof(RiverParams) == 64);
 static_assert(sizeof(SubtreeProg) == 48);
 static_assert(sizeof(DecOp) == 56);
 static_assert(sizeof(TermGroup) == 64);
 static_assert(sizeof(RiverItem) == 16);
 static_assert(sizeof(ActiveItem) == 16);
+static_assert(sizeof(TiedNode) == 48);
 
 }  // namespace gs::hybrid

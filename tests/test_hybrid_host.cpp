@@ -172,6 +172,13 @@ TEST(hybrid_host_locked_solve_matches_cpu) {
   hybrid_suite::locked_solve_matches_cpu<HostHybrid<ResidentHostDevice>>();
 }
 
+TEST(hybrid_host_tied_is_cpu_bitwise) {
+  // Bucket-tied training (MC11b): zero-copy (the host operations on the device's arena) and resident without
+  // the tied hooks (regret half synced back and forth around the host operations).
+  hybrid_suite::tied_matches_cpu<HostHybrid<HostDevice>>(0);
+  hybrid_suite::tied_matches_cpu<HostHybrid<ResidentHostDevice>>(0);
+}
+
 TEST(hybrid_host_unlocked_full_offload_is_cpu_bitwise) {
   // E10b: locked = false writes on device boards sync resident shards and continue bitwise identically to CPU,
   // with zero persistent locked rows and zero resident locked-row rewrites.
