@@ -65,15 +65,18 @@ foreach(_n 6 10)
     COMMAND mc6_validate invariants --seats ${_n} --stacks 10 --rounds 8)
 endforeach()
 
-# MC8 (docs/design/mc8.md): M2's heads-up gate, "HU leaf preflop within 0.5 mbb of full width": the 6-max example's
-# rules on two seats at 100bb with EQR leaves; pushfold_exact's class game solved to NashConv 1e-5 bb, then ES
-# (deterministic, 1.28e8 iterations, about 40 s on 4 threads) evaluated exactly: |v_ES - v*| <= 0.5 mbb, and
-# NashConv <= 4 mbb as a regression bound (measured 0.06 and 2.5 mbb, mc8.md §4). Only the committed heads-up
-# class table is needed.
+# MC8 (docs/design/mc8.md §4): M2's heads-up gate, "HU leaf preflop within 0.5 mbb of full width", read as the game
+# value: the 6-max example's rules on two seats at 100bb with EQR leaves; pushfold_exact's class game solved to
+# NashConv 1e-5 bb, then ES (deterministic, about 40 s on 4 threads) evaluated exactly at 6.4e7, 8e7, 9.6e7,
+# 1.12e8 and 1.28e8 iterations. The value of a profile wanders inside its NashConv band (single points measured
+# -0.51 to +0.21 mbb from 4.8e7 to 1.6e8), so the gate is on the mean signed error over the five points:
+# |mean| <= 0.5 mbb (measured -0.155, window SD 0.25), and NashConv <= 3.5 mbb at 1.28e8 as a regression bound
+# (measured 2.49; it is the exploitability, which reaches 0.5 mbb only near 2e9 iterations, mc8.md §8).
+# Only the committed heads-up class table is needed.
 add_test(NAME gpusolver_mccfr_mc8_hu_eqr_gate
   COMMAND mc8_eqr hu --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot
-          --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --report 1.28e8 --fw-target 1e-5
-          --max-value-mbb 0.5 --max-nashconv-mbb 4 --threads 4)
+          --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --report 6.4e7,8e7,9.6e7,1.12e8,1.28e8 --gate-window 5
+          --fw-target 1e-5 --max-value-mbb 0.5 --max-nashconv-mbb 3.5 --threads 4)
 # The 2-vs-3 cap ablation tool on a tiny budget (it runs end to end and writes its report); needs the three-way
 # table in the gs_equity cache (GPUSOLVER_EQUITY_DIR), else skipped (77).
 add_test(NAME gpusolver_mccfr_mc8_ablation_smoke

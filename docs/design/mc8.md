@@ -63,13 +63,16 @@ heads-up; the message asks for `"players": 2`). With cap 3, three-way roots are 
   heads-up class table (generated into the cache if missing, as for showdowns) and the three-way table only if a
   three-way leaf exists (`eqr_needs`); it never generates the three-way table (hours of CPU). A missing table
   fails the build with kUnsupported naming `gs_equity_tables generate --tables threeway --dir <dir>`.
-  Provenance records the spot's leaf model.
+  Provenance records the spot's leaf model. Opening a saved EQR solution reads the tables from the solve's
+  `tables_dir` (provenance options), else the cache, and generates nothing; without them the preflop still
+  browses, without values (§9).
 * **pushfold_exact** (src/pushfold/pushfold.cpp): `terminal_infos(tree, flop_roots=true)` admits flop roots;
   the class game values heads-up leaves (both models: the equity leaf's class value is the expectation of the
   dealt-board showdown) through per-terminal K×K share tables built with the same split. Three-way flop roots
   are refused (ClassGame stays heads-up for leaves). So the heads-up preflop game with leaves is solved exactly
   at class level: `exact_game` is `(no flop roots || (2 seats && no blueprint)) && seats <= 3 && full ranges &&
-  no rake`.
+  no rake`. A heads-up spot whose `tree.postflop` entries match its flop roots is refused by pushfold_exact (its
+  roots would be leaves, another game; §9).
 * **Sampled N-seat evaluator** (src/pushfold/sampled.cpp): flop-root leaves too (equity: a dealt-board showdown;
   EQR: `pushfold::leaf_utility` with `SampledOptions::leaf`), so M2's 6-max gain_s can be measured on EQR trees
   (rake-free, as everywhere in that evaluator).
@@ -93,8 +96,14 @@ Measured on the box (6 threads, default table; v* SB = +92.644 mbb):
 
 Equity leaves (v* SB = −60.64 mbb): at 1.28e8 NashConv 1.05 mbb, error 0.10 mbb.
 
-The CTest `gpusolver_mccfr_mc8_hu_eqr_gate` runs 1.28e8 iterations on 4 threads and requires the value within
-0.5 mbb and NashConv ≤ 4 mbb (a regression bound). How to read "within 0.5 mbb" is an open question (§7): the
+The value error is not monotone in the iterations: a profile's value lies within its NashConv of v* and
+wanders inside that band (signed, 4 threads, deterministic: −0.49, −0.51, −0.31, −0.03, +0.02, +0.06, +0.13,
++0.21 mbb at 4.8e7 … 1.6e8 in steps of 1.6e7), so a single report point passes or fails by where it lands.
+The CTest `gpusolver_mccfr_mc8_hu_eqr_gate` therefore evaluates five points, 6.4e7 to 1.28e8 in steps of 1.6e7
+(`--gate-window 5`), and requires the mean signed error within 0.5 mbb (measured −0.155 mbb, spread SD 0.25
+mbb over the window), plus NashConv ≤ 3.5 mbb at 1.28e8 (measured 2.49) as a regression bound. A shifted
+trajectory moves single points by up to about ±0.5 mbb but the five-point mean by much less; to exceed the bound
+the whole window must sit beyond 0.5 mbb, i.e. a bias, not a wobble. 37 s on 4 threads (shared box). How to read "within 0.5 mbb" is an open question (§7): the
 value error passes from about 1e8 iterations; NashConv falls as about 1/√T and reaches 0.5 mbb only around 2e9
 (deferred, §8).
 
@@ -172,7 +181,8 @@ Open questions:
   (MC11's heads-up results: realized value / (pot × equity) by pot type and position) would calibrate the
   heads-up table; nothing like it exists for three-way pots. Range-dependent EQR is a fixed point without
   guarantees (preflop_scope.md §5) and was not attempted.
-* **"Within 0.5 mbb".** Read as the game value (passes at 1.28e8) and gated so. If it means exploitability, it
+* **"Within 0.5 mbb".** Read as the game value (the mean over 6.4e7-1.28e8, §4) and gated so; the gate does not
+  show exploitability within 0.5 mbb (NashConv is about 2.5 mbb there). If it means exploitability, it
   needs about 2e9 iterations (§8).
 * **6-max gain_s ≤ 5 mbb: not met, not measurable yet.** The evaluator and `--gain-deals` exist and run (smoke:
   2e6 iterations, 2e5 deals per phase, `runs/gain_smoke.txt`), but at feasible deal counts the estimate is far
@@ -202,3 +212,28 @@ build/mc8_eqr hu --spot src/schemas/examples/v2/6max_100bb.ispot --tables-dir sr
 # The three-way class table, where it is missing (hours of CPU)
 build/gs_equity_tables generate --tables threeway --dir equity
 ```
+
+## 9. Review fixes
+
+After the independent review (2026-12-09), rebased onto main:
+
+* **Opening an EQR solution (major).** `load()` looked up the leaf equities only in the default gs_equity cache,
+  generated the heads-up class table synchronously if missing, and failed the whole open (kIo) without the
+  three-way table. Now it tries the `tables_dir` the solve was given (provenance `options`), then the cache, with
+  generation off (`load_leaf_equity(..., generate)`); if neither has the tables the file opens browse-only:
+  preflop strategies as stored, `values_iteration` 0 and no values (the same treatment as a blueprint whose
+  abstraction is missing; both now set `no_values_`, which `value_pass()` respects). The game builds its tree
+  without the equities under `GameSettings::leaf_unvalued`; a payoff at an EQR leaf then throws instead of
+  dereferencing null. Test: `mc8_eqr_open_without_cached_tables` (empty cache: values from the provenance
+  `tables_dir`; that directory removed: browses without values; nothing is generated into the cache).
+* **pushfold_exact and postflop trees (minor).** MC8's `exact_game` let pushfold_exact solve a heads-up spot whose
+  `tree.postflop` entries match its flop roots, silently valuing those roots as leaves. The build now refuses it
+  (naming nlhe_mccfr with a card abstraction) and estimate() warns. Test:
+  `mc8_pushfold_exact_refuses_postflop_trees` (the HU blueprint example: warned and refused; without its
+  postflop entries it solves).
+* **The M2 gate (minor).** The value check was a single report point of a quantity that wanders with the
+  iterations; it is now the mean over five points with the measured spread documented (§4), and `mc8_eqr hu`
+  prints signed errors and the window's mean and SD (`--gate-window K`). The NashConv bound is 3.5 mbb.
+* **Nits.** The build log for postflop roots without an abstraction names the spot's leaf kind (`eqr leaves`,
+  not always `equity leaves`); spot_v2.md §5.6 says the three-way `postflop` refusal applies under every leaf
+  model (it does: the check in spot.cpp is not specific to `eqr`).

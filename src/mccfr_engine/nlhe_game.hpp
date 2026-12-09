@@ -104,6 +104,9 @@ struct GameSettings {
   std::shared_ptr<const Bucketing> buckets;
   // MC8: equities for EQR leaves; required when the tree's leaf model is eqr and it has leaves.
   std::shared_ptr<const LeafEquity> leaf;
+  // MC8: a loaded solution browsing without its leaf equities (the tables are not at hand): the tree builds
+  // without `leaf`, and a payoff at an EQR leaf throws (the backend offers no values then).
+  bool leaf_unvalued = false;
   // Negative-regret pruning threshold (preflop_scope.md §3.4): C_I = -prune_c x (pot + effective stack behind)
   // at postflop decisions before the river, in chips.
   double prune_c = 1000;

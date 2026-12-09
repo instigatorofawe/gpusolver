@@ -107,12 +107,12 @@ const std::string kDet = R"({"mode":"deterministic","traversals_per_iteration":4
 struct EquityDirScope {
   bool had = false;
   std::string old;
-  EquityDirScope() {
+  explicit EquityDirScope(const fs::path& dir = kTables) {
     if (const char* v = std::getenv("GPUSOLVER_EQUITY_DIR")) {
       had = true;
       old = v;
     }
-    setenv("GPUSOLVER_EQUITY_DIR", kTables.c_str(), 1);
+    setenv("GPUSOLVER_EQUITY_DIR", dir.c_str(), 1);
   }
   EquityDirScope(const EquityDirScope&) = delete;
   EquityDirScope& operator=(const EquityDirScope&) = delete;
@@ -589,4 +589,79 @@ TEST(mc8_cap3_nlhe_mccfr) {
   const Progress pk = wait_for(*k.p, JobState::kFailed);
   CHECK(pk.state == JobState::kFailed && pk.error.code == Code::kUnsupported);
   CHECK(pk.error.message.find("gs_equity_tables generate") != std::string::npos);
+}
+
+// Review fix: a saved EQR solution opens where its leaf equities are not in the gs_equity cache. It reads them from
+// the tables_dir the solve was given (provenance options); without them anywhere it still opens and browses the
+// preflop strategies, without values, and generates nothing into the cache.
+TEST(mc8_eqr_open_without_cached_tables) {
+  const fs::path empty_cache = scratch("mc8_empty_cache"), own = scratch("mc8_own_tables");
+  fs::remove_all(empty_cache);
+  fs::remove_all(own);
+  fs::create_directories(empty_cache);
+  fs::create_directories(own);
+  fs::copy_file(kTables / "hu_class.gseq", own / "hu_class.gseq");
+  const EquityDirScope cache(empty_cache);
+  const std::string spot = hu_v1({{"kind", "eqr"}});
+  Status st;
+  JobRef es(job_create("nlhe_mccfr", st));
+  const Progress pe = run(*es.p, spot, "nlhe_mccfr", kDet + R"(,"tables_dir":")" + own.string() + "\"}", 2);
+  CHECK(pe.state == JobState::kFinished);
+  const fs::path f = scratch("hu_eqr_own_tables.gsol");
+  CHECK(es->save(f.string(), SaveMode::kStandard).status.ok());
+  NodeQuery q;
+  q.path = "-";
+  q.fields = kStrategy | kValues;
+  {
+    // The solve's tables_dir: values.
+    SolRef o(solution_open(f.string(), kLoadDefault, st));
+    CHECK(o && st.ok());
+    if (o) {
+      const NavResult r = o->navigate(q);
+      CHECK(r.status.ok());
+      CHECK(r.node.values_iteration > 0);
+      CHECK_EQ(r.node.ev.size(), size_t(2) * 1326);
+    }
+  }
+  fs::remove_all(own);
+  {
+    // Nowhere: the preflop browses, no values, nothing generated.
+    SolRef o(solution_open(f.string(), kLoadDefault, st));
+    CHECK(o && st.ok());
+    if (o) {
+      const NavResult r = o->navigate(q);
+      CHECK(r.status.ok());
+      CHECK_EQ(r.node.values_iteration, 0u);
+      CHECK(r.node.ev.empty());
+      CHECK(!r.node.strategy.empty());
+    }
+  }
+  CHECK(fs::is_empty(empty_cache));
+}
+
+// Review fix: pushfold_exact's heads-up flop roots are leaves, so a heads-up spot whose tree.postflop entries match
+// its flop roots is refused (estimate() warns, the build fails naming the entries) rather than solved with the
+// postflop trees silently dropped. Without the entries the same tree solves.
+TEST(mc8_pushfold_exact_refuses_postflop_trees) {
+  json s = example_spot("6max_100bb_blueprint.ispot");
+  s["seats"] = json::array({{{"id", "BB"}, {"stack", 10000}}, {{"id", "SB"}, {"stack", 10000}}});
+  s["tree"]["leaf_model"] = {{"kind", "eqr"}};
+  CHECK(check_spot(s.dump()).status.ok());
+  const std::string dir = R"({"tables_dir":")" + kTables.string() + "\"}";
+  const Estimate e = estimate(s.dump(), {"pushfold_exact", 0, Performance::kBalanced, dir});
+  CHECK(e.status.ok());
+  bool warned = false;
+  for (const std::string& w : e.warnings) warned = warned || w.find("tree.postflop") != std::string::npos;
+  CHECK(warned);
+  Status st;
+  JobRef j(job_create("pushfold_exact", st));
+  CHECK(j->build(s.dump(), {"pushfold_exact", 1, Performance::kBalanced, dir}).ok());
+  const Progress p = wait_for(*j.p, JobState::kFailed);
+  CHECK(p.state == JobState::kFailed);
+  CHECK(p.error.message.find("tree.postflop") != std::string::npos);
+  s["tree"].erase("postflop");
+  CHECK(estimate(s.dump(), {"pushfold_exact", 0, Performance::kBalanced, dir}).warnings.empty());
+  JobRef k(job_create("pushfold_exact", st));
+  const Progress pk = run(*k.p, s.dump(), "pushfold_exact", dir, 2);
+  CHECK(pk.state == JobState::kFinished);
 }

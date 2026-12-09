@@ -246,8 +246,9 @@ flop root. The matched root is the HU postflop game with that tree, its pot and 
 `{kind: eqr, params: {heads_up: {<pot type>: [OOP, IP]}, three_way: {<pot type>: [OOP, MID, IP]}}}` (MC8,
 docs/design/mc8.md: each pot split by factor × class equity, normalized; pot types `limped`, `srp`, `3bp`, `4bp`,
 `5bp+`; factors in (0, 10]; omitted entries take the documented defaults and the normalized spot writes the
-whole table). With `eqr`, `max_postflop_players` may be at most 3 and a `postflop` entry must not match a
-three-way root (add `players: 2`). The bet abstraction (rules, sizes, leaf model) is part of the spot and its key; the card
+whole table). With `eqr`, `max_postflop_players` may be at most 3. Under every leaf model a `postflop` entry must
+not match a root of three or more players (the postflop engine is heads-up: add `players: 2`; with a cap of 3 an
+entry without it is refused at `/tree/postflop/<r>`). The bet abstraction (rules, sizes, leaf model) is part of the spot and its key; the card
 abstraction (buckets), sampling and solver parameters are engine options (mccfr.md §6).
 
 ### 5.7 Profiles in the goldens

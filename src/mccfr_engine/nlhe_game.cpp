@@ -119,7 +119,7 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
 
   // MC8: EQR leaves need their equities (the backend loads them; eqr_needs says which).
   const EqrNeeds eqr = eqr_needs(tree, bp_);
-  if (eqr.leaves) {
+  if (eqr.leaves && !(settings_.leaf_unvalued && !settings_.leaf)) {
     if (!settings_.leaf || settings_.leaf->eq2.size() != size_t(K) * K)
       throw std::invalid_argument("leaf_model eqr needs the heads-up class equity table");
     if (eqr.three_way && !settings_.leaf->three)
@@ -490,6 +490,7 @@ double PreflopGame::seat_net_classes(const Terminal& t, int p, const Deal& d) co
 // MC8: an EQR leaf (nlhe_game.hpp). Each contested pot is split by rules::eqr_split over its eligible seats in seat
 // order (the same order for every seat, so the shares of a pot sum to 1); rake in proportion to the pot chips won.
 double PreflopGame::seat_net_eqr(const Terminal& t, int p, const Deal& d) const {
+  if (!settings_.leaf) throw std::logic_error("EQR leaf without its equities (GameSettings::leaf_unvalued)");
   const LeafEquity& le = *settings_.leaf;
   const Pots& pots = t.pots;
   double from_pots = 0;

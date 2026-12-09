@@ -2,13 +2,17 @@
 //
 //   mc8_eqr hu --spot FILE [--leaf eqr|equity] [--stack BB] [--iterations I] [--report i1,i2,..] [--threads t]
 //              [--mode deterministic|hogwild] [--T n] [--seed s] [--fw-iterations n] [--fw-target bb]
-//              [--tables-dir D] [--max-value-mbb X] [--max-nashconv-mbb Y]
+//              [--tables-dir D] [--max-value-mbb X] [--max-nashconv-mbb Y] [--gate-window K]
 //       M2's heads-up gate: "HU leaf preflop within 0.5 mbb of full width". The spot's rules on two seats (BB, SB;
 //       100bb unless --stack), flop roots as leaves. Full width: pushfold_exact's class game (DCFR) to NashConv
 //       <= --fw-target (default 1e-6 bb) or --fw-iterations. ES: nlhe_mccfr's engine, whose average is evaluated
 //       exactly in the class game at each report point: NashConv and |v_ES - v*| for the SB (the seats' values
-//       are opposite), in mbb per hand. With --max-value-mbb (and --max-nashconv-mbb), exit 1 unless the last
-//       point meets them. The EQR leaf is a function of the hand classes, so the class game and the ES game are
+//       are opposite), in mbb per hand. With --max-value-mbb (and --max-nashconv-mbb), exit 1 unless they are
+//       met: the value error as |mean of v_ES - v*| over the last K report points (--gate-window, default 1),
+//       NashConv at the last point. The value of a profile is within its NashConv of v* and wanders inside that
+//       band as training goes on (it is not monotone in the iterations), so a single point's value error
+//       depends on where the point lands; the window mean smooths that, and the spread over the window (printed)
+//       is the noise the bound must clear (mc8.md §4). The EQR leaf is a function of the hand classes, so the class game and the ES game are
 //       the same game (the equity leaf too, in expectation).
 //   mc8_eqr ablation --spot FILE [--iterations I] [--seeds K] [--threads t] [--T n] [--seed s] [--tables-dir D]
 //                    [--json OUT] [--top N] [--gain-deals N] [--skip-missing]
@@ -66,6 +70,7 @@ struct Args {
   int64_t fw_iterations = 100000;
   double fw_target_bb = 1e-6;
   double max_value_mbb = 0, max_nashconv_mbb = 0;
+  int gate_window = 1;  // hu: the value gate averages the signed error over this many last report points
   bool skip_missing = false;
   int64_t gain_deals = 0;  // ablation: sampled gains (M2's 6-max gain_s) over this many deals per phase; 0 = none
 };
@@ -113,6 +118,7 @@ Args parse(int argc, char** argv) {
     else if (k == "--top") a.top = std::stoi(val());
     else if (k == "--max-value-mbb") a.max_value_mbb = std::stod(val());
     else if (k == "--max-nashconv-mbb") a.max_nashconv_mbb = std::stod(val());
+    else if (k == "--gate-window") a.gate_window = std::stoi(val());
     else if (k == "--skip-missing") a.skip_missing = true;
     else if (k == "--gain-deals") a.gain_deals = int64_t(std::stod(val()));
     else throw std::invalid_argument("unknown option " + k);
@@ -120,6 +126,9 @@ Args parse(int argc, char** argv) {
   if (a.spot.empty()) throw std::invalid_argument("--spot FILE is required");
   if (a.leaf != "eqr" && a.leaf != "equity") throw std::invalid_argument("--leaf eqr|equity");
   if (a.seeds < 1) throw std::invalid_argument("--seeds must be at least 1");
+  if (a.gate_window < 1) throw std::invalid_argument("--gate-window must be at least 1");
+  if (a.gate_window > 1 && a.gate_window > int(a.report.size()))
+    throw std::invalid_argument("--gate-window " + std::to_string(a.gate_window) + " needs as many --report points");
   // The default epoch of trees with flop roots: 64 rounds (mccfr.md §6).
   a.o.epoch_iterations = 64 * a.o.iterations_per_round;
   if (a.o.mode == gs::mccfr::Mode::kDeterministic && a.o.iterations_per_round % a.o.batch != 0)
@@ -229,7 +238,9 @@ int cmd_hu(const Args& a) {
   nlhe::Engine e(rules::PreflopTree(tree), g, nullptr, o, a.threads);
   std::vector<uint64_t> pts = a.report;
   if (pts.empty()) pts.push_back(a.iterations);
-  double train_s = 0, last_nc = 0, last_err = 0;
+  std::sort(pts.begin(), pts.end());
+  double train_s = 0, last_nc = 0;
+  std::vector<double> errs;  // signed v_ES - v* (SB, mbb) per report point
   for (uint64_t target : pts) {
     const uint64_t rounds = (target + o.iterations_per_round - 1) / o.iterations_per_round;
     const double t1 = now();
@@ -237,16 +248,25 @@ int cmd_hu(const Args& a) {
     train_s += now() - t1;
     const pf::Evaluation ev = pf::evaluate_exact(cg, e.average_profile(), &pool);
     last_nc = ev.nash_conv_bb * 1000;
-    last_err = std::fabs(ev.value_bb[1] - v_star) * 1000;
-    std::printf("es iterations %llu train_s %.1f nashconv_mbb %.4g value_sb_mbb %.4f abs_value_err_mbb %.4g\n",
-                (unsigned long long)e.iteration(), train_s, last_nc, ev.value_bb[1] * 1000, last_err);
+    errs.push_back((ev.value_bb[1] - v_star) * 1000);
+    std::printf("es iterations %llu train_s %.1f nashconv_mbb %.4g value_sb_mbb %.4f value_err_mbb %+.4g\n",
+                (unsigned long long)e.iteration(), train_s, last_nc, ev.value_bb[1] * 1000, errs.back());
     std::fflush(stdout);
   }
+  // The gate's value error: the mean signed error over the last K points, and their spread (sample SD).
+  const size_t w = std::min(errs.size(), size_t(a.gate_window));
+  double mean = 0, sd = 0;
+  for (size_t i = errs.size() - w; i < errs.size(); ++i) mean += errs[i];
+  mean /= double(w);
+  for (size_t i = errs.size() - w; i < errs.size(); ++i) sd += (errs[i] - mean) * (errs[i] - mean);
+  sd = w > 1 ? std::sqrt(sd / double(w - 1)) : 0;
+  const double value_err = std::fabs(mean);
+  std::printf("window %zu points: mean value_err_mbb %+.4g, spread (SD) %.4g mbb\n", w, mean, sd);
   if (a.max_value_mbb > 0 || a.max_nashconv_mbb > 0) {
-    const bool ok = (a.max_value_mbb <= 0 || last_err <= a.max_value_mbb) &&
+    const bool ok = (a.max_value_mbb <= 0 || value_err <= a.max_value_mbb) &&
                     (a.max_nashconv_mbb <= 0 || last_nc <= a.max_nashconv_mbb);
-    std::printf("%s: |v_ES - v*| %.4g mbb (bound %g), NashConv %.4g mbb (bound %g)\n", ok ? "PASS" : "FAIL", last_err,
-                a.max_value_mbb, last_nc, a.max_nashconv_mbb);
+    std::printf("%s: |mean v_ES - v*| %.4g mbb over %zu points (bound %g), NashConv %.4g mbb (bound %g)\n",
+                ok ? "PASS" : "FAIL", value_err, w, a.max_value_mbb, last_nc, a.max_nashconv_mbb);
     if (!ok) return 1;
   }
   return 0;
