@@ -1063,7 +1063,8 @@ class PreflopBackend final : public session::SolveBackend {
       loaded_post_ = std::make_unique<FilePostflopPolicy>(f, *value_game_);
       memory_ += loaded_post_->bytes() + bk_->table_bytes();
     } else if (f.blueprint && no_values_.empty()) {
-      no_values_ = missing_abs_.empty() ? "abstraction file not found" : missing_abs_;  // no values without the postflop (preflop strategies still browse)
+      // No values without the postflop (preflop strategies still browse).
+      no_values_ = missing_abs_.empty() ? "abstraction file not found" : missing_abs_;
     }
     if (!no_values_.empty()) values_iteration_ = 0;
   }
