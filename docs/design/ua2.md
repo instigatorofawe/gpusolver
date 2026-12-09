@@ -196,3 +196,14 @@ flock ~/gpusolver/.measure.lock env GPUSOLVER_ABS_DIR=~/gpusolver/mc9/abs \
 flock ~/gpusolver/.measure.lock env GPUSOLVER_ABS_DIR=~/gpusolver/mc9/abs build/isolver eval \
   ~/gpusolver/wf/mc11/hu_bp.isol --path C/X/DQsJh2h --threads 16 --t2 none --format json -o eval_ua2.json
 ```
+
+## 7. Full suite
+
+`ctest -j4 --output-on-failure` was run in the box's `build/` (Release, CPU). The code was the same as this
+branch's head; only docs changed after it. **102 of 102 passed**; the usual 20 tests skipped (schema
+validation, the v5 ES compatibility runs, the v6 reductions, the full equity and abstraction builds).
+* `gpusolver_app_tests` took 64 s of its 120 s limit. The UA2 tests account for about 34 s of that: the
+  real-engine blueprint, two real exact solves and four stub solves.
+* `build/gpusolver_app_tests app_ua2`: 3 of 3 passed.
+* The GUI gate (`build-gui/isolver-gui --engine hu_postflop_stub --gate gate`, Xvfb 1600x1000) reported
+  **0 failures**, with 266 PASS lines, all 10 `ua2-*` steps among them.
