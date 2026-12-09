@@ -726,6 +726,7 @@ Next items and user decisions (2026-12-06/07):
    decisions in `preflop_scope.md` §9.1.
 6b. **One app for preflop, postflop and later PLO** (`docs/design/unified_app.md`, scoped 2026-12-08 at the user's request, not scheduled): UA1 unified browser, UA2 solve the flop exactly in the GUI, UA3 one way to start; about 3.5-4.25 cycles after MC7b and MC11; its §8 recommendations accepted by the user 2026-12-08 (document window, linked exact window, flop roots first, blueprint by default with exact on demand, root values + Compare Nodes, v0.3, PLO only via neutral-code rules).
 6c. **Preflop node locking (MC18,** `preflop_scope.md` §8; added by the user 2026-12-08, not scheduled): exploitative preflop against pool tendencies (e.g. too few folds to 3-bets), on the E10 lock contract and U11's UI; validated against exact best responses on push/fold.
+6d. **Full-width blueprint trainer (MC11c,** `preflop_scope.md` §8; added by the user 2026-12-09): the blueprint trained full width (vector preflop over hand classes + MC11b's bucket-tied full-width postflop on the GPU) instead of ES sampling. Order agreed 2026-12-09: current set (MC7b, UA1, MC18 engine, MC11b, MC8) -> MC11 + UA2 (exact flop solves from a blueprint) -> MC11c -> UA3 + MC18's GUI.
 7. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
    `plo_scope.md` §8.4, §9.1). The layouts are built to extend to preflop and PLO (ui_layout_plan.md §1.3).
 8. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
