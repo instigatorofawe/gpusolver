@@ -103,6 +103,8 @@ std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json
   secs.push_back({"summary/root", "json", "", json::canonical(json::parse(in.summary_root_json)), true});
   if (!in.summary_preflop_json.empty())
     secs.push_back({"summary/preflop", "json", "", json::canonical(json::parse(in.summary_preflop_json)), false});
+  // MC18: the gs.locks/1 document in effect (normalized by the backend, stored as is: gsol_format.md §4.6).
+  if (!in.locks_json.empty()) secs.push_back({"locks", "json", "", in.locks_json, false});
   if (in.save_mode == "full" && bp && !(in.raw_regrets && in.raw_averages)) {
     if (!bp->regrets || !bp->averages) throw std::invalid_argument("gs.sol: a Full blueprint save needs the store");
     const mccfr::PublicTree& pt = bp->game->tree();
@@ -335,6 +337,7 @@ PreflopFile read_preflop_header(const std::string& path) {
     throw FormatError("gs.sol: a Full save without its state");
   f.summary_root_json = solfile::read_section(f.info, *f.info.find("summary/root"));
   if (const solfile::SectionRef* s = f.info.find("summary/preflop")) f.summary_preflop_json = solfile::read_section(f.info, *s);
+  if (const solfile::SectionRef* s = f.info.find("locks")) f.locks_json = solfile::read_section(f.info, *s);
   return f;
 }
 

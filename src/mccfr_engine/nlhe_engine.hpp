@@ -76,6 +76,18 @@ class Engine {
   const float* regrets(uint32_t node, uint32_t cls) const;
   const double* averages(uint32_t node, uint32_t cls) const;
 
+  // Node locking (MC18; trainer.hpp, gui_contracts.md §4.13): the trainer's locks, preflop decisions only (a
+  // postflop bucket node is refused with std::invalid_argument, like anything Trainer::set_locks refuses; nothing
+  // changes then). Between rounds. A checkpoint does not hold them: re-apply after restore().
+  void set_locks(std::span<const InfosetLock> locks);
+  uint64_t locked_infosets() const;
+  bool locked(uint32_t node, uint32_t cls) const;
+  // E10b's "lock": false at a preflop infoset (gui_contracts.md §4.13): writes the normalized `strategy` (k entries)
+  // into its tables once, averages = strategy and regrets = reg_scale x strategy (reg_scale > 0), so the current
+  // and the average strategy are that row at once and then evolve freely (with the inertia of about one visit).
+  // Between rounds. Throws std::invalid_argument for a node or class out of range.
+  void set_strategy(uint32_t node, uint32_t cls, std::span<const double> strategy, double reg_scale);
+
   // Checkpoint state (gs.sol/2 Full: `state` header and state/regrets, state/averages in store order).
   TrainerState state() const;
   void export_tables(std::vector<float>& regrets, std::vector<double>& averages) const;

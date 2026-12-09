@@ -189,6 +189,32 @@ Profile Engine::average_profile() const {
   return p;
 }
 
+void Engine::set_locks(std::span<const InfosetLock> locks) {
+  for (const InfosetLock& l : locks)
+    if (l.node >= impl_->game.preflop_nodes())
+      throw std::invalid_argument("mccfr: node " + std::to_string(l.node) +
+                                  " is a postflop (bucket) node: only preflop decisions can be locked");
+  impl_->trainer.set_locks(locks);
+}
+uint64_t Engine::locked_infosets() const { return impl_->trainer.locked_infosets(); }
+bool Engine::locked(uint32_t node, uint32_t cls) const { return impl_->trainer.locked(node, cls) != nullptr; }
+
+void Engine::set_strategy(uint32_t node, uint32_t cls, std::span<const double> strategy, double reg_scale) {
+  const PublicTree& pt = impl_->game.tree();
+  if (node >= impl_->game.preflop_nodes() || pt.nodes[node].kind != NodeKind::kDecision)
+    throw std::invalid_argument("mccfr: set_strategy needs a preflop decision node");
+  const PublicNode& n = pt.nodes[node];
+  if (cls >= n.num_classes || strategy.size() != n.num_children || !(reg_scale > 0))
+    throw std::invalid_argument("mccfr: set_strategy: class, strategy size or scale out of range");
+  Store& st = impl_->trainer.store();
+  float* r = st.regrets(node, cls);
+  double* a = st.averages(node, cls);
+  for (uint32_t i = 0; i < n.num_children; ++i) {
+    r[i] = float(reg_scale * strategy[i]);
+    a[i] = strategy[i];
+  }
+}
+
 TrainerState Engine::state() const { return impl_->trainer.state(); }
 void Engine::export_tables(std::vector<float>& regrets, std::vector<double>& averages) const {
   const uint64_t n = impl_->trainer.store().layout().infoset_actions;
