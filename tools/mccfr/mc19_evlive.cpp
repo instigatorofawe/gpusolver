@@ -4,9 +4,13 @@
 // them) and the strategy, flagging classes that mostly play an action that is not their best by more than
 // `flag_se` combined standard errors ("plays non-best").
 //
-//   mc19_evlive live <spot.ispot> <engine options json> <seconds> <threads> [--save file.gsol] path...
+//   mc19_evlive live <spot.ispot> <engine options json> <budget> <threads> [--save file.gsol] path...
 //   mc19_evlive open <file.gsol> path...
-//   mc19_evlive gate <spot.ispot> <engine options json> <seconds> <threads> <max flagged %> <max query ms> path...
+//   mc19_evlive gate <spot.ispot> <engine options json> <budget> <threads> <max flagged %> <max query ms> path...
+//
+// <budget>: seconds ("30"), or iterations with the suffix "it" ("700it"). With options {"mode": "deterministic",
+// "value_seconds": 0} and an iteration budget the run is the same on any machine (ctest's gate): the solve stops
+// at that iteration, and the values spend a fixed deal budget (value_deals) instead of a time cap.
 //
 // Gate (the 6-max smoke of mc19.md §4): over every class of the actor at every listed node, a clearly decided
 // class (one action at least 95% of its strategy, reaching the node with at least 2% of its weight) must not have a best action whose EV beats the played one by
@@ -154,9 +158,9 @@ NodeStats dump(Solution& s, const std::string& path, double flag_se, double bb, 
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::fprintf(stderr,
-                 "usage: mc19_evlive live <spot> <options json> <seconds> <threads> [--save file] path...\n"
+                 "usage: mc19_evlive live <spot> <options json> <seconds | Nit> <threads> [--save file] path...\n"
                  "       mc19_evlive open <file.gsol> path...\n"
-                 "       mc19_evlive gate <spot> <options json> <seconds> <threads> <max flagged %%> <max ms> path...\n");
+                 "       mc19_evlive gate <spot> <options json> <seconds | Nit> <threads> <max flagged %%> <max ms> path...\n");
     return 2;
   }
   const double flag_se = std::getenv("MC19_FLAG_SE") ? std::atof(std::getenv("MC19_FLAG_SE")) : 2.0;
@@ -191,7 +195,11 @@ int main(int argc, char** argv) {
     }
     Targets t;
     t.target_metric = 0;
-    t.max_seconds = std::atof(argv[4]);
+    const std::string budget = argv[4];
+    if (budget.size() > 2 && budget.compare(budget.size() - 2, 2, "it") == 0)
+      t.max_iterations = uint32_t(std::strtoul(budget.c_str(), nullptr, 10));
+    else
+      t.max_seconds = std::atof(argv[4]);
     j->go(t);
     p = wait_for(*j, JobState::kFinished, 3600);
     std::printf("finished: iter=%u values_iter=%u state=%d %s\n", p.iteration, p.values_iteration, int(p.state),
