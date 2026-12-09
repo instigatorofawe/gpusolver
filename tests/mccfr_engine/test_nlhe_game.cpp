@@ -576,8 +576,7 @@ TEST(mc8_class_game_leaves_match_es_game) {
     const gs::pushfold::SampledResult sr = gs::pushfold::evaluate_sampled(tree, prof, so);
     for (int s = 0; s < 2; ++s) {
       const auto& x = sr.seats[size_t(s)];
-      std::printf("  %s leaves, seat %d: sampled evaluator %.5f +- %.5f bb, gain %.4f +- %.4f (exact %.4f) bb
-", kind,
+      std::printf("  %s leaves, seat %d: sampled evaluator %.5f +- %.5f bb, gain %.4f +- %.4f (exact %.4f) bb\n", kind,
                   s, x.value_bb, x.value_se_bb, x.gain_bb, x.gain_se_bb, ev.gain_bb[size_t(s)]);
       CHECK(std::fabs(x.value_bb - ev.value_bb[size_t(s)]) < 5 * x.value_se_bb + 1e-9);
       CHECK(x.gain_bb < ev.gain_bb[size_t(s)] + 5 * x.gain_se_bb + 1e-9);
