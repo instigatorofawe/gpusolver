@@ -95,6 +95,7 @@ class SolutionLoader {
   void abandon_save();
   std::filesystem::path file_;
   Phase phase_ = Phase::kIdle;
+  bool announce_ = false;  // start() with a probe changed the phase itself: the next poll() reports it
   gs::api::SolutionProbe probe_;
   SolutionRef solution_;
   gs::api::Status error_;

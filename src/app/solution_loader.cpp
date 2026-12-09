@@ -1,6 +1,7 @@
 #include "app/solution_loader.hpp"
 
 #include <nlohmann/json.hpp>
+#include <utility>
 
 #include "app/errors.hpp"
 #include "gpusolver/api/threads.hpp"
@@ -65,6 +66,7 @@ gs::api::Status SolutionLoader::start(const std::filesystem::path& file,
   if (probed) {
     probe_ = std::move(*probed);
     after_probe();
+    announce_ = true;  // the next poll() reports this phase (failure, confirmation, opening) to the window
     return {};
   }
   phase_ = Phase::kProbing;
@@ -122,6 +124,7 @@ void SolutionLoader::cancel() {
 
 bool SolutionLoader::poll() {
   const Phase before = phase_;
+  const bool announced = std::exchange(announce_, false);
   const int d = task_->done.load(std::memory_order_acquire);
   if (phase_ == Phase::kProbing && d == 1) {
     finish_thread();
@@ -148,7 +151,7 @@ bool SolutionLoader::poll() {
       phase_ = Phase::kFailed;
     }
   }
-  return phase_ != before;
+  return announced || phase_ != before;
 }
 
 gs::api::Status SolutionLoader::save_as(const std::filesystem::path& file, gs::api::SaveMode mode) {

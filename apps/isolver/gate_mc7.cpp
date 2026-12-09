@@ -30,6 +30,13 @@ void click(slint::Window& w, float x, float y) {
   w.dispatch_pointer_exit_event();  // no hover left behind: a tooltip popup would catch the next click there
 }
 
+int pushfold_row() {  // the heads-up push / fold 10bb preset's row (presets are listed in order)
+  const auto& p = gs::app::preflop_presets();
+  for (size_t i = 0; i < p.size(); ++i)
+    if (p[i].key == "pf_2_10bb") return int(i);
+  return -1;
+}
+
 struct MC7 {
   GateHooks h;
   Document* P = nullptr;
@@ -148,8 +155,8 @@ void add_mc7_steps(const GateHooks& hooks) {
                 u->verdict(std::to_string(MC7::rows(u->ps().get_presets())) + " presets; seats '" +
                            std::string(u->ps().get_seats_line()) + "'; engine " + ws.engine_id()));
     u->h.shot(u->win(), "mc7_setup.png");
-    // A preset by pointer: heads-up push / fold 10bb (row 3).
-    u->click_slot(pf_slot::kPreset0 + 3);
+    // A preset by pointer: heads-up push / fold 10bb (its row in the list).
+    u->click_slot(pf_slot::kPreset0 + pushfold_row());
     return true;
   });
   add("mc7-preset", [u] {
@@ -160,13 +167,14 @@ void add_mc7_steps(const GateHooks& hooks) {
     u->need(u->h.saw("pf-preset:pf_2_10bb"), "the click reached the preset");
     u->need(set.seats == 2 && set.profile == gs::app::PreflopProfile::kPushFold && set.stack_bb == 10,
             "a heads-up push / fold 10bb spot");
-    u->need(u->ps().get_preset_selected() == 3 && u->ps().get_profile() == 1, "the preset marked, push / fold shown");
+    u->need(u->ps().get_preset_selected() == pushfold_row() && u->ps().get_profile() == 1,
+            "the preset marked, push / fold shown");
     u->need(u->P->menus().title("edit.undo") == "Undo Load Preset Heads-up push/fold 10bb, rake-free",
             "one undo step (" + u->P->menus().title("edit.undo") + ")");
     u->h.shot(u->win(), "mc7_preset_pushfold.png");
     const std::string title = set.title();
     u->P->command("edit.undo");
-    u->h.record("mc7-preset", u->ok, u->verdict("row 3 -> " + title));
+    u->h.record("mc7-preset", u->ok, u->verdict("row " + std::to_string(pushfold_row()) + " -> " + title));
     return true;
   });
   // An invalid size blocks Build with its reason; fixing it unblocks. Max iterations for a short stub solve.
