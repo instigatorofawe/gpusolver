@@ -171,7 +171,10 @@ flock ~/gpusolver/.measure.lock build/bench/t0_ladder --backend hybrid --abs-dir
 ```
 
 Collect with `grep -h '^csv\|^RESULT' runs/ladder_*.txt`. The CSV columns are
-`label,rung,backend,flops,m,iter,flop_traversals,train_s,expl_pct,expl_mbb`.
+`label,rung,backend,flops,m,iter,flop_traversals,train_s,expl_pct,expl_mbb`. `flop_traversals` counts
+flop-iterations (both players' traversals of one flop) for every rung, the exact one included. In RESULT,
+`builds` / `build_s` are training builds only; the evaluations' builds under `--resident` are `eval_builds` /
+`eval_build_s`.
 
 ## 5. Open questions and next steps
 
@@ -189,5 +192,30 @@ Collect with `grep -h '^csv\|^RESULT' runs/ladder_*.txt`. The CSV columns are
   That needs new clustering builds, so it is not started here.
 * **Weighted averaging.** A reach-weighted average per bucket (sum over boards of reach × sigma) would be closer
   to MCCFR's. The unweighted engine average was kept for the identity equivalence.
-* **CUDA board memory.** The CUDA hooks keep a CSR of the bucket members per player: 4 bytes per (device board,
-  hand), about 10 MB for an S3 flop. It counts in `buffer_bytes()` but not against the memory budget.
+* **CUDA board memory.** The CUDA hooks keep, per player, the bucket id of every (device board, hand) and a CSR
+  of the bucket members: about 8 bytes per (device board, hand) per player, about 20 MB for an S3 flop. It counts
+  in `buffer_bytes()` but not against the memory budget.
+
+## 6. Review fixes
+
+* **`flop_traversals` units.** `TiedStats::flop_traversals` counted one per (player, flop), twice the exact
+  rung's one per flop-iteration. It now counts flop-iterations (a flop drawn twice in one iteration is trained
+  once and counts one), so the exact and T0 rungs of one CSV compare directly. Tested in
+  `tied_evaluation_leaves_training_alone` and `tied_flop_sampling`.
+* **Evaluation under a resident cap.** `exploitability()` used to acquire every member through the training
+  LRU: the builds landed in `builds` / `build_s` and the evaluation changed which engines were resident at the
+  next `iterate()`. Now resident engines are evaluated in place without touching the LRU order; the others are
+  built one at a time in the least recently used engine's slot, which is rebuilt afterwards (the cap still
+  holds). Those builds are `TiedStats::eval_builds` / `eval_build_s`. The rebuilt engine re-expands its rows at
+  its next use (a small expand cost, no result change). Test `tied_evaluation_leaves_training_alone`: with one
+  engine resident, a run that evaluates every 2 iterations has the same tables, training builds and resident
+  memory as one that never evaluates.
+* **Blocked hands in bucket maps.** The header said `make_tied_buckets` throws for a bucket on a blocked hand;
+  the code sets such hands to `kNoTiedBucket` (bucket functions need not know about blockers). The header now
+  says what the code does. Test `tied_bucket_map_blocked_hands`.
+* **Apply pool threads.** `TiedOptions::num_threads` (default: the hardware threads) sizes the trainer's apply
+  pool; `t0_ladder --threads` sets it with the engines' threads. `tied_thread_count_independent` runs 1 and 5.
+* **Fractional draw weights.** `tied_flop_sampling` now also compares the first iteration of a draw of 4 that
+  hits at least two flops (weights c/4 not equal to 1) against a full-width trainer over the drawn flops with
+  those weights, bit for bit.
+* **CUDA board memory** (§5): about 8 bytes per (device board, hand) per player, not 4.

@@ -287,34 +287,42 @@ struct TiedTrainer::Impl {
     acc.assign(tables.size, 0.0);
     for (uint32_t n = 0; n < tree->size(); ++n)
       if (tables.actions[n]) nodes[tables.actor[n]].push_back(n);
-    pool = std::make_unique<ThreadPool>(ThreadPoolOptions{});
+    ThreadPoolOptions po;
+    po.num_threads = opts.num_threads;
+    pool = std::make_unique<ThreadPool>(po);
     const int cap = resident_cap();
     for (int i = 0; i < int(m.size()) && i < cap; ++i) acquire(i);
   }
 
   int resident_cap() const { return opts.resident > 0 ? opts.resident : int(m.size()); }
 
-  Member& acquire(int f) {
-    Member& x = m[size_t(f)];
-    x.last_use = ++clock;
-    if (x.solver) return x;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (built >= resident_cap()) {  // release the least recently used engine (its rows are scratch)
-      int victim = -1;
-      for (int i = 0; i < int(m.size()); ++i)
-        if (i != f && m[size_t(i)].solver && (victim < 0 || m[size_t(i)].last_use < m[size_t(victim)].last_use))
-          victim = i;
-      if (victim >= 0) {
-        m[size_t(victim)].solver.reset();
-        m[size_t(victim)].access = nullptr;
-        m[size_t(victim)].ver = {-1, -1};
-        if (!m[size_t(victim)].ids_given) {  // recomputed at the next build: memory stays O(resident)
-          m[size_t(victim)].ids = TiedBuckets{};
-          m[size_t(victim)].have_ids = false;
-        }
-        --built;
-      }
+  // Releases member i's engine (its rows are scratch). Bucket maps from fn go with it (recomputed at the next
+  // build: memory stays O(resident)).
+  void release(int i) {
+    Member& x = m[size_t(i)];
+    x.solver.reset();
+    x.access = nullptr;
+    x.ver = {-1, -1};
+    if (!x.ids_given) {
+      x.ids = TiedBuckets{};
+      x.have_ids = false;
     }
+    --built;
+  }
+
+  // The least recently used built engine other than `except` (-1: none).
+  int lru(int except) const {
+    int victim = -1;
+    for (int i = 0; i < int(m.size()); ++i)
+      if (i != except && m[size_t(i)].solver && (victim < 0 || m[size_t(i)].last_use < m[size_t(victim)].last_use))
+        victim = i;
+    return victim;
+  }
+
+  // Builds member f's engine (not built yet): the factory, the checks, its bucket map. Returns the seconds.
+  double build(int f) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Member& x = m[size_t(f)];
     x.solver = make(f);
     if (!x.solver) throw std::invalid_argument("TiedTrainer: the factory returned no solver");
     {  // the same template: node for node the same decisions (any ActionTree object built from one config)
@@ -335,6 +343,20 @@ struct TiedTrainer::Impl {
     check_ids(*x.solver, x.ids);
     x.ver = {-1, -1};
     ++built;
+    return seconds_since(t0);
+  }
+
+  // Member f's engine for training: built if needed (releasing the least recently used one at the cap).
+  Member& acquire(int f) {
+    Member& x = m[size_t(f)];
+    x.last_use = ++clock;
+    if (x.solver) return x;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (built >= resident_cap()) {
+      const int victim = lru(f);
+      if (victim >= 0) release(victim);
+    }
+    build(f);
     ++stats.builds;
     stats.build_s += seconds_since(t0);
     return x;
@@ -442,7 +464,7 @@ struct TiedTrainer::Impl {
         t0 = std::chrono::steady_clock::now();
         x.access->contract(p, tables, x.ids, wt, acc.data());
         stats.contract_s += seconds_since(t0);
-        ++stats.flop_traversals;
+        if (p == 0) ++stats.flop_traversals;  // one per flop-iteration (both players' traversals)
       }
       const auto t0 = std::chrono::steady_clock::now();
       apply(p, d);
@@ -452,10 +474,37 @@ struct TiedTrainer::Impl {
     ++t;
   }
 
-  double member_expl(int f) {
-    Member& x = acquire(f);
+  double member_expl(Member& x) {
     x.access->write_average(tables, C.data(), x.ids);
     return x.solver->exploitability();
+  }
+
+  // Every member's exploitability, leaving training's state as it was: the built engines are evaluated in
+  // place (their rows are scratch; last_use untouched); under a resident cap the others are built one at a
+  // time in the least recently used engine's slot, which is rebuilt at the end. Those builds count as eval_*.
+  std::vector<double> member_expl_all() {
+    std::vector<double> e(m.size(), 0.0);
+    std::vector<int> cold;
+    for (int f = 0; f < int(m.size()); ++f) {
+      if (m[size_t(f)].solver)
+        e[size_t(f)] = member_expl(m[size_t(f)]);
+      else
+        cold.push_back(f);
+    }
+    if (cold.empty()) return e;
+    const int lent = built >= resident_cap() ? lru(-1) : -1;
+    if (lent >= 0) release(lent);
+    for (const int f : cold) {
+      stats.eval_build_s += build(f);
+      ++stats.eval_builds;
+      e[size_t(f)] = member_expl(m[size_t(f)]);
+      release(f);
+    }
+    if (lent >= 0) {
+      stats.eval_build_s += build(lent);
+      ++stats.eval_builds;
+    }
+    return e;
   }
 };
 
@@ -480,9 +529,7 @@ int TiedTrainer::num_members() const { return int(impl_->m.size()); }
 double TiedTrainer::weight(int member) const { return impl_->w.at(size_t(member)); }
 
 std::vector<double> TiedTrainer::member_exploitability() {
-  std::vector<double> e(impl_->m.size(), 0.0);
-  for (int f = 0; f < int(e.size()); ++f) e[size_t(f)] = impl_->member_expl(f);
-  return e;
+  return impl_->member_expl_all();
 }
 double TiedTrainer::exploitability() {
   const std::vector<double> e = member_exploitability();
@@ -520,5 +567,6 @@ size_t TiedTrainer::memory_bytes() const {
   return b;
 }
 Solver& TiedTrainer::solver(int member) { return *impl_->acquire(member).solver; }
+int TiedTrainer::num_threads() const { return impl_->pool->num_threads(); }
 
 }  // namespace gs

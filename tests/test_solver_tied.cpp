@@ -6,8 +6,10 @@
 //     like the engine with suit isomorphism;
 //   * lossy buckets tied across boards (hand-strength classes): converges (the average strategy settles and
 //     the real game's exploitability falls from the uniform profile's);
-//   * thread-count independence, flop sampling (one flop = full width bitwise; unbiased draws by weight;
-//     convergence), engines released and rebuilt (resident cap) change nothing, refusals.
+//   * thread-count independence (engines and the trainer's pool), flop sampling (one flop = full width bitwise;
+//     a draw's count/m weights = full width with those weights, bitwise; unbiased draws by weight; convergence),
+//     engines released and rebuilt (resident cap) change nothing, evaluation under a cap leaves training alone,
+//     the stats' units, bucket maps (blocked hands), refusals.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -19,6 +21,7 @@
 #include "gpusolver/combos.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_tied.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -277,14 +280,21 @@ TEST(tied_lossy_buckets_converge) {
 }
 
 TEST(tied_thread_count_independent) {
-  // The contraction's chunks and the apply step do not depend on the pool size: 1 and 5 threads give the same
-  // tables bit for bit.
+  // The contraction's chunks and the apply step do not depend on the pool sizes: engines and trainer pool with
+  // 1 and with 5 threads give the same tables bit for bit. TiedOptions::num_threads sizes the trainer's pool.
   const auto board = cards("QsJh2h");
   const ActionTree tree(brute_flop_config());
   const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
   const std::array<uint32_t, kNumStreets> nb{kStrengthBuckets, kStrengthBuckets, kStrengthBuckets};
-  TiedTrainer a(tree, {1.0}, cpu_factory(tree, board, hands, 1), nb, strength_buckets);
-  TiedTrainer b(tree, {1.0}, cpu_factory(tree, board, hands, 5), nb, strength_buckets);
+  TiedOptions one, five;
+  one.num_threads = 1;
+  five.num_threads = 5;
+  TiedTrainer a(tree, {1.0}, cpu_factory(tree, board, hands, 1), nb, strength_buckets, one);
+  TiedTrainer b(tree, {1.0}, cpu_factory(tree, board, hands, 5), nb, strength_buckets, five);
+  CHECK_EQ(a.num_threads(), 1);
+  CHECK_EQ(b.num_threads(), 5);
+  CHECK_EQ(TiedTrainer(tree, {1.0}, cpu_factory(tree, board, hands, 1), nb, strength_buckets).num_threads(),
+           default_thread_count());
   a.iterate(12);
   b.iterate(12);
   CHECK(a.regrets() == b.regrets());
@@ -308,6 +318,16 @@ struct ThreeFlops {
   }
   TiedTrainer::Factory factory() {
     return [this](int f) { return std::make_unique<CpuSolver>(tree, boards[size_t(f)], hands[size_t(f)], cpu_opts()); };
+  }
+  // The engines of `members` (flop indices; all three when empty) with these weights, full width.
+  std::unique_ptr<TiedTrainer> subset(std::vector<int> members, std::vector<double> w) {
+    return std::make_unique<TiedTrainer>(
+        tree, std::move(w),
+        [this, members](int i) {
+          const size_t f = size_t(members[size_t(i)]);
+          return std::make_unique<CpuSolver>(tree, boards[f], hands[f], cpu_opts());
+        },
+        std::array<uint32_t, kNumStreets>{kStrengthBuckets, kStrengthBuckets, kStrengthBuckets}, strength_buckets);
   }
   std::unique_ptr<TiedTrainer> trainer(int per_iteration, int resident = 0, uint64_t seed = 3) {
     TiedOptions o;
@@ -337,6 +357,37 @@ TEST(tied_flop_sampling) {
     f.iterate(8);
     CHECK(s.regrets() == f.regrets());
     CHECK(s.cumulative() == f.cumulative());
+  }
+  // Several flops drawn: a flop drawn c of m times enters the update with weight c / m. The first iteration of
+  // a draw of 4 from the three flops with at least two distinct flops (weights 1/4, 2/4 or 3/4, exact in f64)
+  // equals, bit for bit, a full-width iteration over the drawn flops with those weights; a weight of c instead
+  // of c / m (or c / m not renormalized) would scale the update.
+  {
+    int found = 0;
+    for (uint64_t seed = 1; seed <= 64 && found < 2; ++seed) {
+      auto s = g.trainer(4, 0, seed);
+      s->iterate(1);
+      std::vector<int> count(3, 0);
+      for (const int f : s->last_draw()) ++count[size_t(f)];
+      std::vector<int> members;
+      std::vector<double> w;
+      for (int f = 0; f < 3; ++f)
+        if (count[size_t(f)]) {
+          members.push_back(f);
+          w.push_back(count[size_t(f)] / 4.0);
+        }
+      if (members.size() < 2) continue;
+      ++found;
+      std::printf("    seed %llu: draw counts %d %d %d of 4\n", (unsigned long long)seed, count[0], count[1], count[2]);
+      auto ref = g.subset(members, w);
+      for (size_t i = 0; i < w.size(); ++i) CHECK_EQ(ref->weight(int(i)), w[i]);
+      ref->iterate(1);
+      CHECK(s->regrets() == ref->regrets());
+      CHECK(s->cumulative() == ref->cumulative());
+      // One flop-iteration per distinct flop trained.
+      CHECK_EQ(s->stats().flop_traversals, uint64_t(members.size()));
+    }
+    CHECK_EQ(found, 2);
   }
   // Draws follow the weights and the seed.
   {
@@ -393,6 +444,81 @@ TEST(tied_resident_cap_changes_nothing) {
     CHECK(all->cumulative() == one->cumulative());
     CHECK(one->stats().builds > 3);
     CHECK_EQ(all->exploitability(), one->exploitability());
+  }
+}
+
+TEST(tied_evaluation_leaves_training_alone) {
+  // Under a resident cap, exploitability() builds the flops that are not resident in a borrowed slot and puts
+  // the borrowed engine back: training's builds, its resident set and its tables are those of a run that never
+  // evaluates; the evaluation's builds are counted apart. The stats count flop-iterations (an exact engine's
+  // unit): K per full-width iteration.
+  ThreeFlops g;
+  for (const int per : {0, 2}) {
+    auto quiet = g.trainer(per, 1);
+    auto eval = g.trainer(per, 1);
+    double e = 0;
+    for (int i = 0; i < 4; ++i) {
+      quiet->iterate(2);
+      eval->iterate(2);
+      const size_t bytes = eval->memory_bytes();
+      e = eval->exploitability();
+      CHECK_EQ(eval->memory_bytes(), bytes);  // the same engines resident, the same bucket maps kept
+    }
+    CHECK(quiet->regrets() == eval->regrets());
+    CHECK(quiet->cumulative() == eval->cumulative());
+    CHECK_EQ(eval->stats().builds, quiet->stats().builds);
+    CHECK_EQ(quiet->stats().eval_builds, uint64_t(0));
+    CHECK_EQ(eval->stats().eval_builds, uint64_t(4 * 3));  // per evaluation: 2 cold flops + the lent engine
+    CHECK(eval->stats().eval_build_s > 0);
+    CHECK_EQ(e, quiet->exploitability());
+    if (per == 0) CHECK_EQ(quiet->stats().flop_traversals, uint64_t(8 * 3));
+  }
+  // All resident: evaluation builds nothing.
+  auto all = g.trainer(0);
+  all->iterate(1);
+  all->exploitability();
+  CHECK_EQ(all->stats().builds, uint64_t(3));
+  CHECK_EQ(all->stats().eval_builds, uint64_t(0));
+  CHECK_EQ(all->stats().flop_traversals, uint64_t(3));
+}
+
+TEST(tied_bucket_map_blocked_hands) {
+  // make_tied_buckets: a hand its board blocks gets kNoTiedBucket whatever the function returns; an unblocked
+  // hand with an id outside the street's count (kNoTiedBucket included) is refused.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(tied_turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const CpuSolver s(tree, board, hands, cpu_opts());
+  const std::array<uint32_t, kNumStreets> nb{8, 8, 8};
+  const TiedBuckets ids = make_tied_buckets(s, nb, [](Street, std::span<const Card>, std::span<const Hole> hs,
+                                                      uint32_t* out) { std::fill(out, out + hs.size(), 5u); });
+  const TreeLayout& L = s.layout();
+  int64_t blocked = 0, open = 0;
+  for (const Street st : {Street::kTurn, Street::kRiver})
+    for (int b = 0; b < L.num_boards(st); ++b) {
+      const BoardInstance& bi = L.board(st, b);
+      const CardMask bm = mask_of(std::vector<Card>(bi.cards.begin(), bi.cards.begin() + bi.num_cards));
+      for (int p = 0; p < 2; ++p) {
+        const uint32_t* row = ids.row(p, st, b, s.num_hands(p));
+        for (int h = 0; h < s.num_hands(p); ++h) {
+          const bool blk = (s.hands(p)[size_t(h)].mask() & bm) != 0;
+          CHECK_EQ(row[h], blk ? kNoTiedBucket : 5u);
+          (blk ? blocked : open) += 1;
+        }
+      }
+    }
+  CHECK(blocked > 0);
+  CHECK(open > 0);
+  for (const uint32_t bad : {8u, kNoTiedBucket}) {
+    bool threw = false;
+    try {
+      make_tied_buckets(s, nb, [bad](Street, std::span<const Card>, std::span<const Hole> hs, uint32_t* out) {
+        std::fill(out, out + hs.size(), bad);
+      });
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
   }
 }
 

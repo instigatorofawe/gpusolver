@@ -29,7 +29,10 @@
 //   "csv,<label>,<rung>,<backend>,K<flops>,m<flops_per_iter>,<iter>,<flop_traversals>,<train_s>,<expl_pct>,
 //    <expl_mbb>"
 // and per rung "RESULT rung=... buckets=F/T/R table_bytes=... (T0's R and C) final_pct=... stats" with the
-// phase times (build / expand / traverse / contract / apply) and peak_rss_bytes.
+// phase times (build / expand / traverse / contract / apply), the evaluation's own engine builds under a
+// resident cap (eval_builds / eval_build_s: not training) and peak_rss_bytes. flop_traversals counts
+// flop-iterations (one per flop trained in an iteration, both players) for every rung, exact included.
+// --threads sets the engines' threads and T0's apply pool (0: the hardware threads).
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -306,6 +309,7 @@ int main(int argc, char** argv) {
       to.flops_per_iteration = a.flops_per_iter;
       to.seed = a.seed;
       to.resident = a.resident;
+      to.num_threads = a.threads;
       std::unique_ptr<TiedTrainer> t =
           ids.empty() ? std::make_unique<TiedTrainer>(tree, weight, make, nb, fn, to)
                       : std::make_unique<TiedTrainer>(tree, weight, make, nb, std::move(ids), to);
@@ -327,11 +331,13 @@ int main(int argc, char** argv) {
       std::printf(
           "RESULT rung=%s label=%s K=%d m=%d resident=%d buckets=%u/%u/%u iters=%llu flop_traversals=%lld "
           "train_s=%.3f final_pct=%.6g final_mbb=%.6g table_bytes=%zu memory_bytes=%zu builds=%lld build_s=%.3f "
-          "expand_s=%.3f traverse_s=%.3f contract_s=%.3f apply_s=%.3f peak_rss_bytes=%llu\n",
+          "expand_s=%.3f traverse_s=%.3f contract_s=%.3f apply_s=%.3f eval_builds=%lld eval_build_s=%.3f "
+          "peak_rss_bytes=%llu\n",
           name.c_str(), a.label.c_str(), K, a.flops_per_iter, a.resident, nb[0], nb[1], nb[2],
           (unsigned long long)iters, (long long)st.flop_traversals, train, last_pct, last_pct * pot / 100 * 1000 / a.bb,
           size_t(t->tables().size) * 16, t->memory_bytes(), (long long)st.builds, st.build_s, st.expand_s,
-          st.traverse_s, st.contract_s, st.apply_s, (unsigned long long)platform::peak_rss_bytes());
+          st.traverse_s, st.contract_s, st.apply_s, (long long)st.eval_builds, st.eval_build_s,
+          (unsigned long long)platform::peak_rss_bytes());
     }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "t0_ladder: %s\n", e.what());

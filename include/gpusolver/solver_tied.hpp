@@ -70,8 +70,9 @@ struct TiedBuckets {
 using TiedBucketFn = std::function<void(Street street, std::span<const Card> board, std::span<const Hole> hands,
                                         uint32_t* out)>;
 
-// Bucket ids of every instance of `s` (board by board through fn). Throws std::invalid_argument if fn returns
-// an id >= num_buckets of the street for a hand the board does not block, or a bucket for a blocked hand.
+// Bucket ids of every instance of `s` (board by board through fn). A hand the board blocks gets kNoTiedBucket
+// whatever fn returned for it (it is never reached, never trained). Throws std::invalid_argument if fn returns
+// an id >= num_buckets of the street (kNoTiedBucket included) for a hand the board does not block.
 TiedBuckets make_tied_buckets(const Solver& s, const std::array<uint32_t, kNumStreets>& num_buckets,
                               const TiedBucketFn& fn);
 
@@ -123,13 +124,25 @@ struct TiedOptions {
   uint64_t seed = 1;  // the flop draw (counter-based: (seed, iteration))
   // Flop engines kept built at once (0 = all, built at construction). Fewer: built when needed and the least
   // recently used one released (its rows are scratch, so nothing is lost; the time counts as build_s).
+  // Evaluation (exploitability) of a member that is not built borrows the least recently used engine's slot
+  // and rebuilds that engine afterwards: training's residency and stats are left as they were (the evaluation's
+  // builds count as eval_builds / eval_build_s), and no more than `resident` engines exist at once.
   int resident = 0;
+  // Threads of the trainer's own pool (the apply step); <= 0: the hardware threads. The engines' threads are
+  // their own options' (the factory's). Results do not depend on either.
+  int num_threads = 0;
 };
 
 // Timings of the training (seconds, wall clock of the calling thread).
+//   flop_traversals  flop-iterations: one per flop trained in an iteration (both players' traversals of it count
+//                    one, as an exact engine's iteration of one flop; a flop drawn twice in one iteration is
+//                    trained once, with weight 2/m, and counts one);
+//   builds, build_s  engine builds of the construction and the training (resident cap);
+//   eval_builds, eval_build_s  engine builds of exploitability() / member_exploitability() under a resident
+//                    cap (not part of the training).
 struct TiedStats {
-  double build_s = 0, expand_s = 0, traverse_s = 0, contract_s = 0, apply_s = 0;
-  uint64_t flop_traversals = 0, builds = 0;
+  double build_s = 0, expand_s = 0, traverse_s = 0, contract_s = 0, apply_s = 0, eval_build_s = 0;
+  uint64_t flop_traversals = 0, builds = 0, eval_builds = 0;
 };
 
 // Bucket-tied DCFR over one or several flop-root (or turn- / river-root) spots that share one ActionTree:
@@ -172,8 +185,10 @@ class TiedTrainer {
   const TiedStats& stats() const;
   // Host bytes: the tables, the bucket ids and the resident engines' memory_bytes().
   size_t memory_bytes() const;
-  // The member's engine, built if needed (evaluation, tests).
+  // The member's engine, built if needed (tests; a build counts as a training build and may release another).
   Solver& solver(int member);
+  // Threads of the trainer's apply pool (TiedOptions::num_threads resolved).
+  int num_threads() const;
 
  private:
   struct Impl;
