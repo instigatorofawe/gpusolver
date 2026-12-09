@@ -237,3 +237,39 @@ After the independent review (2026-12-09), rebased onto main:
 * **Nits.** The build log for postflop roots without an abstraction names the spot's leaf kind (`eqr leaves`,
   not always `equity leaves`); spot_v2.md §5.6 says the three-way `postflop` refusal applies under every leaf
   model (it does: the check in spot.cpp is not specific to `eqr`).
+
+## 10. Results of the deferred runs (2026-12-09)
+
+Box, built from main 0c3195d, `~/gpusolver/mc8run` (the §8 commands; 6 threads on a shared box, load 20-35).
+
+**Heads-up gate read as exploitability: passes.** `mc8_eqr hu` (EQR leaves, 100bb): full width 14,500 iterations
+to NashConv 0.001 mbb, v* = 92.644 mbb for the SB. ES NashConv 1.37 / 0.82 / 0.63 / **0.35 mbb** at 2.56e8 /
+5.12e8 / 1.02e9 / 2.05e9 iterations (54 s to 451 s); value error +0.096 / +0.066 / +0.008 / +0.027 mbb. So M2's
+"HU leaf preflop within 0.5 mbb of full width" holds in the exploitability sense at about 2e9 iterations.
+
+**Cap ablation (2 seeds x 2e9 iterations per cap, EQR leaves, 6-max 100bb).** Cap 2: 522 decisions, 49 flop
+roots, 30 min per seed. Cap 3: 2,346 decisions, 429 flop roots (140 three-way), 55-58 min per seed. Share of the
+actor's range whose action changes, cap 2 -> cap 3 (seed noise in brackets):
+
+| Category | Nodes | Reach-weighted mean | Examples |
+|---|---:|---:|---|
+| Opens | 5 | 1.3 % (0.3) | UTG 17.4 -> 17.8 % raise, BTN 38.3 -> 38.9 %, CO 28.4 -> 27.9 % |
+| BB / SB facing one open | 6 | 0.3-3.6 % | BB vs BTN 12.7 / 75.7 / 11.6 unchanged |
+| Cold callers facing one open (SB, BTN, CO, HJ) | 10 | 6-14 % | BTN vs CO: call 27.3 -> 15.0 %, 3-bet 6.6 -> 8.2 %; CO vs HJ: call 22.0 -> 9.9 % |
+| Facing an open and a cold call | 20 | 43 % | BB vs BTN open + call: fold 90.6 -> 4.5 %, call 0 -> 83.6 % (cap 2 allows only fold or all-in) |
+| Facing a 3-bet | 36 | 4.5 % (1.4) | |
+| All decisions | 522 | 6.7 % | |
+
+Reading: the strict cap leaves opens and the blinds' defence against a single open almost unchanged (1-4 %). It
+distorts two things: (1) the nodes it removes options from, by construction (a player facing an open and a call
+can only fold or jam; with cap 3 the BB overcalls 50-84 %); (2) cold-calling: with 3-way pots possible, the
+players between the opener and the blinds flat about half as often (squeezes and multiway pots make flatting
+worse) and 3-bet slightly more. With EQR leaves these 3-way values are a model, not a solve; MC14 (3-way
+postflop, now a goal in itself) replaces them with played-out 3-way pots.
+
+**6-max gain_s <= 5 mbb: still not measurable** (§7): the gain estimates at 2e6 deals are -430 +- 13 mbb (lower
+estimate) and 433 mbb (plug-in) NashConv for cap 2, -626 / 663 mbb for cap 3, so the best response overfits the
+deals by hundreds of mbb. Needs the exact per-seat best response on the class abstraction (a new tool) or about
+1e8 deals with a faster leaf evaluation.
+
+Outputs: `~/gpusolver/mc8run/runs/ablation_full.{txt,json}`, `hu_gate.txt`.
