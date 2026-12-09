@@ -161,6 +161,8 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
 // seats in seat order, each with its own chips behind (capped at the largest other stack: chips no one can match
 // are never at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose
 // compile_multiway() tree is the blueprint's three-way template. `ranges` (one per live seat) may be null.
+// Coarse by default: a three-way root whose entry has no `players` predicate plays kCoarseThreeWayTree (the
+// entry's sizes are its heads-up roots'); only an entry with "players": 3 sets a three-way root's sizes.
 std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
                                  int32_t root, const std::string& board,
                                  const std::vector<std::string>* ranges = nullptr);
@@ -175,6 +177,10 @@ CheckResult check_multiway(const std::string& json_text);
 MultiwaySpot compile_multiway(const std::string& json_text);
 // Every hand (1,326 combos), as a range text: the projection's default range.
 extern const char* const kFullRangeText;
+// MC14: the coarse three-way menu (preflop_scope.md §2.5, first row): one bet of 50% pot on every street, raises
+// all-in only, MID plays IP's sizes. The sizes tree of a three-way flop root whose tree.postflop entry has no
+// `players` predicate.
+extern const char* const kCoarseThreeWayTree;
 // The board postflop_root_spot uses when only the tree matters (its cards never change the betting tree).
 inline constexpr const char* kTemplateBoard = "AsKd2c";
 

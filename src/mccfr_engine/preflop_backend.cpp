@@ -2341,6 +2341,14 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
         const api::Street streets[3] = {api::Street::kFlop, api::Street::kTurn, api::Street::kRiver};
         for (int slot = 0; slot < 3; ++slot) est.streets.push_back({streets[slot], dec[size_t(slot)], 0});
         bytes += post_bytes;
+        // MC14, coarse by default: three-way roots matched by an entry without `players` (check_spot warns too).
+        int64_t coarse3 = 0;
+        for (const nlhe::PostflopRoot& root : bp.roots())
+          if (root.players == 3 && cr.tree.spot().postflop[size_t(root.entry)].players == 0) ++coarse3;
+        if (coarse3 > 0)
+          est.warnings.push_back(std::to_string(coarse3) +
+                                 " three-way flop roots match a tree.postflop entry without \"players\": they play "
+                                 "the coarse three-way menu (one bet of 50% pot per street, raises all-in)");
         std::array<uint32_t, 3> syn{};
         if (!nlhe::Bucketing::parse_synthetic(opts.abs_fingerprint, syn))  // the gs.abs/1 tables: u16 per class
           for (int n = 3; n <= 5; ++n) bytes += 2 * hand_indexer(n).total_classes();

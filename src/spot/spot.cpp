@@ -1379,6 +1379,7 @@ CheckResult check_preflop(const std::string& text) {
   {
     const mccfr::rules::PreflopTree& ct = cr.tree;
     std::vector<bool> used(r.postflop.size(), false), failed(r.postflop.size(), false);
+    std::vector<int> coarse3(r.postflop.size(), 0);  // three-way roots an entry without `players` matches
     std::set<std::tuple<int, int64_t, std::vector<int64_t>>> seen;
     for (int32_t id = 0; id < int32_t(ct.size()); ++id) {
       const mccfr::rules::Node& nd = ct.node(id);
@@ -1399,6 +1400,7 @@ CheckResult check_preflop(const std::string& text) {
       for (int q = 0; q < ct.seats(); ++q)
         if (ct.is_live(id, q)) live.push_back(q);
       if (live.size() < 2) continue;
+      if (live.size() == 3 && r.postflop[e].players == 0) ++coarse3[e];
       // The key of a projection: the pot and each live seat's chips at risk (heads-up: the effective stack).
       std::vector<int64_t> risk;
       for (int s : live) {
@@ -1427,8 +1429,16 @@ CheckResult check_preflop(const std::string& text) {
         failed[e] = true;
       }
     }
-    for (size_t e = 0; e < used.size(); ++e)
+    for (size_t e = 0; e < used.size(); ++e) {
       if (!used[e]) c.info(base + "/tree/postflop/" + std::to_string(e), "matches no flop root of this tree");
+      // Coarse by default (mc14.md §3.2): the entry's own sizes are for its heads-up roots.
+      if (coarse3[e] > 0)
+        c.warn(base + "/tree/postflop/" + std::to_string(e),
+               "matches " + std::to_string(coarse3[e]) +
+                   " three-way flop root(s) without \"players\": they play the coarse three-way menu (one bet "
+                   "of 50% pot per street, raises all-in), not this entry's sizes; add an entry with "
+                   "\"players\": 3 to choose their sizes");
+    }
     if (res.first_error()) {
       res.normalized_json.clear();
       res.spot_key.clear();
@@ -1534,9 +1544,19 @@ std::string postflop_root_spot_n(const std::string& normalized_spot_json, const 
     sp["seats"].push_back(std::move(e));
   }
   sp["start"] = {{"street", "flop"}, {"board", board}, {"pot", tree.pot(root)}};
-  sp["tree"] = post[size_t(nd.postflop)]["tree"];
+  // Coarse by default (review fix, mc14.md §3.2): an entry without `players` gives three-way roots the coarse
+  // three-way menu, not its own (heads-up) sizes; an entry with "players": 3 chooses them.
+  const bool any_players =
+      size_t(nd.postflop) < tree.spot().postflop.size() && tree.spot().postflop[size_t(nd.postflop)].players == 0;
+  sp["tree"] = any_players ? json::parse(kCoarseThreeWayTree) : post[size_t(nd.postflop)]["tree"];
   return sp.dump();
 }
+
+const char* const kCoarseThreeWayTree =
+    R"({"kind":"sizes","syntax":"engine","sizes":{)"
+    R"("flop":[{"role":"OOP","bet":"50%","raise":"a"},{"role":"IP","bet":"50%","raise":"a"}],)"
+    R"("turn":[{"role":"OOP","bet":"50%","raise":"a"},{"role":"IP","bet":"50%","raise":"a"}],)"
+    R"("river":[{"role":"OOP","bet":"50%","raise":"a"},{"role":"IP","bet":"50%","raise":"a"}]}})";
 
 namespace {
 

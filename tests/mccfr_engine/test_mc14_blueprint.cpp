@@ -250,6 +250,34 @@ TEST(mc14_blueprint_three_way_roots) {
   }
 }
 
+// Review fix, coarse by default: an entry without `players` gives its sizes to the heads-up roots only; the
+// three-way roots it matches play the coarse three-way menu (the same trees as an explicit coarse entry with
+// "players": 3), never the heads-up menu; check_spot warns at the entry.
+TEST(mc14_coarse_three_way_by_default) {
+  json s = spot3({30, 12, 50});
+  json any = hu_entry();
+  any["when"].erase("players");
+  s["tree"]["postflop"] = json::array({any});
+  const Built a = build(s);                   // one entry, no `players`
+  const Built b = build(spot3({30, 12, 50}));  // heads-up entry + explicit coarse three-way entry
+  CHECK(a.bp->roots().size() == b.bp->roots().size());
+  int three = 0;
+  for (int r = 0; r < int(a.bp->roots().size()) && r < int(b.bp->roots().size()); ++r) {
+    CHECK(a.bp->root(r).players == b.bp->root(r).players);
+    CHECK(same_nodes(a.bp->mw_tree_of(r), b.bp->mw_tree_of(r)));
+    if (a.bp->root(r).players != 3) continue;
+    ++three;
+    CHECK(json::parse(a.bp->root_spot_n(r, "QsJh2h"))["tree"] == json::parse(gs::spot::kCoarseThreeWayTree));
+  }
+  CHECK(three > 0);
+  const gs::spot::CheckResult cr = gs::spot::check_preflop(s.dump());
+  bool warned = false;
+  for (const auto& d : cr.diagnostics)
+    warned = warned || (d.severity == 1 && d.pointer == "/tree/postflop/0" &&
+                        d.message.find("coarse three-way") != std::string::npos);
+  CHECK(cr.ok() && warned);
+}
+
 // Every three-way postflop terminal pays what gs::settle_pots pays on the dealt cards, for every seat: side pots
 // from unequal stacks, a seat folded postflop (its chips dead, never eligible), antes, rake with the three-way cap.
 TEST(mc14_three_way_payoffs_equal_settle_pots) {
