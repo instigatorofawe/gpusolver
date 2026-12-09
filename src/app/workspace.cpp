@@ -235,6 +235,41 @@ bool Workspace::can_continue_solution() const {
   return browse_mode_ && loader_.phase() == SolutionLoader::Phase::kOpen && loader_.resumable() && !loader_.saving();
 }
 
+std::optional<ExactLink> Workspace::exact_link() const {
+  if (exact_link_) return exact_link_;
+  const SolutionRef& s = browser_->source();
+  if (!s) return std::nullopt;
+  if (provenance_source_ != s.get()) {
+    provenance_source_ = s.get();
+    provenance_link_ = derived_from_of(s->provenance_json());
+    if (!parse_exact_link(provenance_link_)) provenance_link_.clear();
+  }
+  if (provenance_link_.empty()) return std::nullopt;
+  ExactLink l;
+  l.derived_from_json = provenance_link_;
+  l.link_json = provenance_link_;
+  if (const auto info = parse_exact_link(provenance_link_)) l.suit_map = info->suit_map;
+  return l;
+}
+
+void Workspace::forget_blueprint(const Workspace* blueprint) {
+  if (exact_link_ && exact_link_->blueprint == blueprint) exact_link_->blueprint = nullptr;
+}
+
+Outcome Workspace::build_and_go() {
+  go_when_ready_ = true;
+  Outcome o = perform("tree.build");
+  if (!o.status.ok() || (o.kind != Outcome::Kind::kDone && o.kind != Outcome::Kind::kPrompt)) go_when_ready_ = false;
+  return o;
+}
+
+Outcome Workspace::continue_and_go() {
+  go_when_ready_ = true;
+  Outcome o = continue_solution();
+  if (!o.status.ok() || (o.kind != Outcome::Kind::kDone && o.kind != Outcome::Kind::kPrompt)) go_when_ready_ = false;
+  return o;
+}
+
 Outcome Workspace::continue_solution() {
   if (!can_continue_solution()) return kind(Outcome::Kind::kDisabled);
   return continue_from_file(solution_file_);
@@ -1640,11 +1675,19 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     after_save_ = Pending::kNone;
   }
 
-  // Autosave a finished solve (Settings ▸ Files, off by default: D25).
+  // UA2: Go once a Build (or Continue) the window started for an exact solve is Ready; a failed build drops it.
+  if (go_when_ready_ && state == JobState::kFailed) go_when_ready_ = false;
+  if (go_when_ready_ && state == JobState::kReady && pending_ == Pending::kNone && !reapply_offer_ &&
+      can("solver.go")) {
+    go_when_ready_ = false;
+    t.next = go();
+  }
+
+  // Autosave a finished solve (Settings ▸ Files, off by default: D25; always for an exact solve, UA2).
   if (state == JobState::kFinished && !finished_seen_) {
     finished_seen_ = true;
-    if (settings_.files.autosave_solution && !job_->solution_saved() && !env_.library_root.empty() &&
-        !job_->saving()) {
+    if ((settings_.files.autosave_solution || exact_autosave_) && !job_->solution_saved() &&
+        !env_.library_root.empty() && !job_->saving()) {
       ensure_library(env_.library_root);
       Status st = job_->save_solution(proposed_solution(), supported_save_mode(settings_.files.default_save_mode));
       t.solution_autosaved = st.ok();

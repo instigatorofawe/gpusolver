@@ -16,7 +16,10 @@
 #include <string>
 #include <vector>
 
+#include "app/exact_solves.hpp"
 #include "app/library.hpp"
+#include "app/library_model.hpp"  // StoreRef
+#include "app/query_worker.hpp"
 #include "app/recent_files.hpp"
 #include "app/settings.hpp"
 #include "app/solver_registry.hpp"
@@ -117,6 +120,72 @@ class AppModel {
 
   const std::string& last_error() const { return error_; }
 
+  // ---- UA2: Solve This Flop Exactly (unified_app.md §3.5, docs/design/ua2.md). A blueprint window at a heads-up
+  // flop node projects it (Solution::project, gui_contracts.md §4.16) and opens the exact solve of the projection in
+  // a heads-up window linked both ways: an open window or a saved solve of the same spot key (this session's table,
+  // then the library by spot_key, a suit-isomorphic flop with its suit map), else a new window that builds and
+  // solves the projection to the default target and saves itself to the library when it finishes. The blocking
+  // parts (the projection, the blueprint's root values, the library query) run on a helper thread; `done` runs on
+  // the UI thread through the poster, after a check that the windows involved are still open.
+  struct ExactResult {
+    gs::api::Status status;
+    Workspace* window = nullptr;  // the window to show: the exact solve's (or, for the back link, the blueprint's)
+    bool created = false;         // a new window: the shell adds its document
+    bool solving = false;         // a new exact solve was started (Build, then Go once Ready)
+    Outcome outcome;              // that Build's outcome (a memory question for the shell to show)
+    std::string path;             // the node the window shows, translated
+    std::string message;          // for the status line of the window the command came from
+  };
+  using ExactDone = std::function<void(const ExactResult&)>;
+  void solve_flop_exactly(Workspace& blueprint, ExactDone done);
+  // From Blueprint: the blueprint at the exact window's node (path translation): its window when open (the one it
+  // was opened from, else one showing the blueprint's solution id), else its file found by solution id.
+  void open_blueprint_of(Workspace& exact, ExactDone done);
+  // Solve Further: a saved exact solve less accurate than the target continues (a Full save, in its window) or is
+  // solved again in a new linked window (a Standard save cannot continue).
+  void solve_further(Workspace& exact, ExactDone done);
+
+  // What the blueprint window's link bar says at its flop: the projection's key and the solve found for it.
+  struct ExactAvailability {
+    gs::api::Status status;  // the projection's (kUnsupported: no postflop tree here, ...)
+    std::string root_path;   // the flop decision it is for
+    std::string spot_key;
+    std::optional<ExactSolveRecord> hit;  // the best open or saved solve
+    bool solving = false;                 // `hit` is a window still building or solving
+  };
+  // Looks up the blueprint window's current flop once per flop: `done` when a new lookup is answered (nothing when
+  // the flop is known or being looked up; availability() reads it).
+  void exact_availability(Workspace& blueprint, std::function<void(const ExactAvailability&)> done = {});
+  // The last known availability at the window's current flop (the session's windows re-checked), nullopt when not
+  // looked up yet.
+  std::optional<ExactAvailability> availability(const Workspace& blueprint) const;
+  // The link bar of `w` (blueprint at a heads-up flop node, or an exact solve's window); `visible` false otherwise.
+  LinkBar link_bar(const Workspace& w) const;
+
+  // Root values side by side: the exact solve's root (and the blueprint's flop decision when the blueprint is open
+  // and the link has none yet), into the window's link. exact_root_due: the link's exact values are older than the
+  // window's solve and no query is out.
+  bool exact_root_due(const Workspace& exact) const;
+  void refresh_exact_root(Workspace& exact, std::function<void()> done = {});
+
+  // Compare Nodes across the two solutions: the blueprint node at the translated path (two-seat form, [OOP, IP]) as
+  // Before, the exact node as After, its combos carried to the blueprint's suits. Needs the blueprint open.
+  struct CrossCompare {
+    gs::api::Status status;
+    gs::api::NodeView before, after;
+    std::string before_label, after_label;
+  };
+  void compare_with_blueprint(Workspace& exact, std::function<void(const CrossCompare&)> done);
+
+  // The session's exact solves (open windows and the ones saved and closed), refreshed from their windows.
+  std::vector<ExactSolveRecord> exact_session() const;
+  // The library the lookups query: the shell's Library window store when it has one (null: AppModel opens its own
+  // under library_root() on the helper thread and scans it once).
+  std::function<StoreRef()> library_store;
+  // The exploitability target an exact solve runs to (Settings ▸ Solver accuracy, launch overrides), % pot.
+  double exact_target_pct() const;
+  bool exact_idle() const { return exact_worker_.idle(); }
+
  private:
   WorkspaceEnv env();
   void used(const std::filesystem::path& p);
@@ -136,6 +205,32 @@ class AppModel {
   std::string error_;
   int settings_token_ = 0;
   bool favorites_loaded_ = false;
+
+  // UA2.
+  struct ExactLookup;
+  void exact_lookup(Workspace& blueprint, const std::string& path, std::function<void(ExactLookup&)> then);
+  bool alive(const Workspace* w) const;
+  Workspace* window_with_solution(const std::string& solution_id) const;
+  ExactSolveRecord synced(const ExactSolveRecord& e) const;
+  std::optional<ExactSolveRecord> session_hit(const std::string& spot_key) const;
+  void note_exact(ExactSolveRecord r);
+  Workspace* start_exact_solve(const std::string& spot_json, const std::string& name, const std::string& path,
+                               ExactLink link, Outcome* outcome);
+  ExactLink link_for(const ExactLookup& l, const ExactSolveRecord* hit, Workspace& blueprint) const;
+  std::vector<ExactSolveRecord> exact_session_;
+  // The files of solutions closed this session by solution id (the back link reopens a closed blueprint without
+  // the library's index).
+  std::vector<std::pair<std::string, std::filesystem::path>> closed_files_;
+  struct Availability {
+    ExactAvailability a;  // hit / solving re-checked against the session on read
+    std::vector<ExactSolveRecord> library;
+  };
+  std::vector<std::pair<const Workspace*, Availability>> availability_;
+  std::vector<const Workspace*> root_queries_;  // refresh_exact_root in flight
+  struct OwnStore;
+  std::shared_ptr<OwnStore> own_store_;
+  std::shared_ptr<bool> exact_alive_ = std::make_shared<bool>(true);
+  QueryWorker exact_worker_;  // last: joined first, while the rest is still alive
 };
 
 }  // namespace gs::app
