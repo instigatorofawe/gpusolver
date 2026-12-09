@@ -585,7 +585,8 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
   };
 
   {
-    const int64_t j0 = std::min<int64_t>(budget, std::max<int64_t>(4096, 8 * int64_t(T)));
+    // Half of a small budget is kept for the stratified deals of the targets the joint deals miss.
+    const int64_t j0 = std::min<int64_t>(std::max<int64_t>(budget / 2, 1), std::max<int64_t>(4096, 8 * int64_t(T)));
     run_round(j0, std::vector<int64_t>(T, 0));
     if (trace) std::fprintf(stderr, "mc19 values: node %u, %zu targets, round 0 J=%lld %.3f s\n", node, T, (long long)j0, elapsed());
   }
@@ -655,6 +656,14 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       const double f = std::max(afford, 0.0) / total;
       J *= f;
       for (int64_t& x : m) x = int64_t(std::floor(double(x) * f));
+      // A target without a deal yet gets one while they last (a value, however rough, rather than none).
+      double sum = J;
+      for (const int64_t x : m) sum += double(x);
+      for (size_t i = 0; i < T && sum + 1 <= afford; ++i)
+        if (m[i] == 0 && tot[i * kStat + 5] == 0 && need[i] > 0) {
+          m[i] = 1;
+          sum += 1;
+        }
       if (!(J >= 1) && std::all_of(m.begin(), m.end(), [](int64_t x) { return x == 0; })) break;
     }
     run_round(int64_t(J), m);
