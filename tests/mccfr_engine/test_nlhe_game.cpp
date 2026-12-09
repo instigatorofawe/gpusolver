@@ -379,7 +379,7 @@ std::vector<double> eqr_by_hand(const PreflopGame& g, const Terminal& t, const D
   }
   const auto& r = g.settings().rake;
   const double rake = t.raked ? std::min(r.rate * double(t.pots.total), t.cap) : 0.0;
-  std::vector<double> u(size_t(n));
+  std::vector<double> u(static_cast<size_t>(n));
   for (int s = 0; s < n; ++s)
     u[size_t(s)] = double(t.pots.returned[size_t(s)]) + won[size_t(s)] * (1 - rake / double(t.pots.total)) -
                    t.paid[size_t(s)];
