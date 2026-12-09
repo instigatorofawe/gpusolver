@@ -23,7 +23,9 @@
 //             engine's unweighted average, restarts at powers of 4 included).
 // Players alternate as in the engine (p = 0's traversals of every flop, apply, then p = 1's). With every
 // (board, hand) its own bucket (identity_tied_buckets) this is the engine's DCFR up to rounding (bitwise on the
-// first iteration); with buckets tied across suit-isomorphic boards only, it is lossless.
+// first iteration; DCFR amplifies last-bit differences after that, as it does between two runs of the engine
+// one ulp apart, so the trajectories part while converging alike); with buckets tied across suit-isomorphic
+// boards only (perfect recall of the card order), it is lossless.
 //
 // Flop sampling (for games whose flops do not all fit in memory): each iteration draws
 // TiedOptions::flops_per_iteration flops in proportion to their weights (with replacement) and trains them
