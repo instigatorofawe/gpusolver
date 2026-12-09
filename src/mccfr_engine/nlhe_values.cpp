@@ -591,6 +591,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
   }
   while (out.rounds < opt.max_rounds && done < budget && !past_deadline()) {
     const int64_t left = budget - done;
+    if (left < std::min<int64_t>(kItem, budget / 64)) break;  // the rest would not move an estimate
     // Deals each target still needs, and what a joint deal yields it.
     std::vector<double> need(T, 0.0), yield(T, 0.0);
     double var_sum = 0;
