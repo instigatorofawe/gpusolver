@@ -28,6 +28,7 @@
 #include "mccfr_engine/node_equity.hpp"
 #include "mccfr_engine/preflop_locks.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
+#include "nav/navigator.hpp"
 #include "session/uuid.hpp"
 #include "spot/spot.hpp"
 
@@ -950,6 +951,22 @@ class PreflopBackend final : public session::SolveBackend {
   }
 
   // ---- MC11: the heads-up projection of a flop root (gui_contracts.md §4.16; preflop_scope.md §5.6)
+  // A path below the projected spot's root (the suffix after the flop step) in that spot's own tree: canonical, or
+  // the error of walking it (as describe_tree reads the spot: no hands are needed to walk a tree).
+  static std::string projected_node(const spot::HuSpot& hs, const std::string& suffix, Status& out) {
+    const ActionTree tree(hs.tree);
+    nav::SpotMeta meta;
+    for (int s = 0; s < 2; ++s) {
+      nav::SeatMeta& m = meta.seats[size_t(s)];
+      m.id = hs.seat_id[size_t(s)];
+      m.role = s == 0 ? "OOP" : "IP";
+      m.stack = tree.config().effective_stack;
+      m.start_committed = hs.start_committed[size_t(s)] / hs.chip_unit;
+    }
+    const nav::Navigator nv(tree, hs.board, std::array<std::vector<Hole>, 2>{}, std::array<std::vector<float>, 2>{},
+                            false, std::move(meta));
+    return nv.canonical_path(suffix, out);
+  }
   api::Projection project(const api::ProjectQuery& q) override {
     api::Projection r;
     std::vector<std::string> steps;
@@ -1003,8 +1020,16 @@ class PreflopBackend final : public session::SolveBackend {
     const std::string board = card_string(f[0]) + card_string(f[1]) + card_string(f[2]);
     r.root_path = fr.path + "/D" + board;
     r.projected_path = "-";
-    // A node below the flop decision: validated by the blueprint's own walk, named by its suffix.
-    if (d + 1 < steps.size()) {
+    r.blueprint_tree = q.tree_json.empty();
+    const rules::Node& rn = spot_.tree->node(id);
+    if (r.blueprint_tree && rn.postflop < 0) {
+      r.status = {Code::kUnsupported,
+                  "no postflop tree at this flop root: give one (a gs.spot/2 sizes tree) to project it", fr.path};
+      return r;
+    }
+    // A node below the flop decision on the blueprint's tree: validated by the blueprint's own walk, named by its
+    // suffix. On a chosen tree it is checked against that tree, once the spot is built (below).
+    if (d + 1 < steps.size() && r.blueprint_tree) {
       Status st;
       const Walk fw = walk(q.path, st);
       if (fw.empty()) {
@@ -1012,13 +1037,6 @@ class PreflopBackend final : public session::SolveBackend {
         return r;
       }
       r.projected_path = fw.paths.back().substr(r.root_path.size() + 1);
-    }
-    const rules::Node& rn = spot_.tree->node(id);
-    r.blueprint_tree = q.tree_json.empty();
-    if (r.blueprint_tree && rn.postflop < 0) {
-      r.status = {Code::kUnsupported,
-                  "no postflop tree at this flop root: give one (a gs.spot/2 sizes tree) to project it", fr.path};
-      return r;
     }
     // The two live seats in seat order (OOP first) and their reach at the root: the spot's ranges times their own
     // average strategy along the line, the board's combos removed.
@@ -1062,6 +1080,16 @@ class PreflopBackend final : public session::SolveBackend {
     }
     r.spot_json = cr.normalized_json;
     r.spot_key = cr.spot_key;
+    if (d + 1 < steps.size() && !r.blueprint_tree) {
+      std::string suffix;
+      for (size_t i = d + 1; i < steps.size(); ++i) suffix += (suffix.empty() ? "" : "/") + steps[i];
+      Status st;
+      r.projected_path = projected_node(*cr.hu, suffix, st);
+      if (!st.ok()) {
+        r.status = st;
+        return r;
+      }
+    }
     r.pot = spot_.tree->pot(id);
     r.stack = std::min(spot_.tree->behind(id, live[0]), spot_.tree->behind(id, live[1]));
     json df;
