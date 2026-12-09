@@ -156,8 +156,12 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   const std::string its = json_raw_value(h.header_json, "iterations");
   if (!its.empty()) it = uint32_t(std::max(1L, std::strtol(its.c_str(), nullptr, 10)));
   const bool full = json_raw_value(h.header_json, "save_mode") == "\"full\"";
+  // UA2: the stub's own saves carry provenance.derived_from; the opened solution reports it again.
+  const std::string prov = json_raw_value(h.header_json, "provenance");
+  const std::string df = prov.empty() || prov.front() != '{' ? std::string() : json_raw_value(prov, "derived_from");
+  const std::string eng = df.empty() || df.front() != '{' ? std::string() : "{\"derived_from\":" + df + "}";
   try {
-    return stub::make_loaded_stub_backend(spot, it, full);
+    return stub::make_loaded_stub_backend(spot, it, full, eng);
   } catch (const std::exception&) {
     return stub::make_loaded_stub_backend(stub::default_stub_spot_json(), it, full);
   }
