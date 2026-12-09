@@ -23,6 +23,7 @@
 #include "gpusolver/range.hpp"
 #include "gpusolver/tree_config.hpp"
 #include "gpusolver/tree_layout.hpp"
+#include "spot/multiway_tree.hpp"
 
 namespace gs::spot {
 
@@ -88,6 +89,22 @@ struct HuSpot {
   std::optional<double> rake_cap;
 };
 
+// MC14: a postflop-rooted spot of three seats (docs/design/mc14.md §3), for nlhe_mccfr: the seats in postflop
+// order (seat 0 acts first), each with its own stack (side pots are played), its range, and the N-seat tree.
+struct MultiwaySpot {
+  int players = 3;
+  std::vector<std::string> seat_id;
+  std::vector<Range> ranges;
+  std::vector<double> stack, committed;  // display units: chips behind at the root; chips put in before it
+  Street street = Street::kFlop;
+  std::vector<Card> board;  // the flop sorted (normalized), then turn and river as given
+  double chip_unit = 1, bb = 1, pot = 0;
+  double rake_pct = 0;
+  std::optional<double> rake_cap;  // display chips; nullopt = no cap
+  bool no_flop_no_drop = true;
+  MultiwayConfig tree;  // engine chips (display / chip_unit)
+};
+
 // The message of the /schema error for a gs.spot/1 or gs.spotdoc/1 (no converter, no back-compat; user
 // decision 2026-12-07, preflop_scope.md §9.1 #8).
 inline constexpr const char* kLegacySpotMessage =
@@ -101,6 +118,10 @@ struct CheckResult {
   bool preflop_rooted = false;     // start.street "preflop": the rule layer's diagnostics and a /start/street
                                    // error (MCCFR engines solve these; MC6 routes them)
   std::optional<HuSpot> hu;     // set when there is no error
+  // MC14: a postflop-rooted spot of three seats. check() reports it with the heads-up engine's /seats error and
+  // sets `multiway`; check_multiway() checks it for nlhe_mccfr (and sets `mw` when there is no error).
+  bool multiway = false;
+  std::optional<MultiwaySpot> mw;
   int64_t template_nodes = 0;   // ActionTree size, when counted (no error before the tree check)
   bool tree_too_large = false;  // the /tree error "tree too large" (more than kMaxTemplateNodes)
   bool ok() const;              // no diagnostic of severity 2
@@ -136,6 +157,22 @@ CheckResult check_preflop(const std::string& json_text);
 std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
                                int32_t root, const std::string& board,
                                const std::array<std::string, 2>* ranges = nullptr);
+// MC14: the same for a root of two or three live seats: heads-up exactly as above; three-way, the three live
+// seats in seat order, each with its own chips behind (capped at the largest other stack: chips no one can match
+// are never at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose
+// compile_multiway() tree is the blueprint's three-way template. `ranges` (one per live seat) may be null.
+std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
+                                 int32_t root, const std::string& board,
+                                 const std::vector<std::string>* ranges = nullptr);
+// MC14: check() for a postflop-rooted spot of three seats (start.street flop, turn or river; tree.kind "sizes"):
+// the game, seats (id, stack, committed, range: required), start, and the multiway sizes tree (spot_v2.md §6 with
+// roles OOP / MID / IP or seat ids; a seat without an entry of its own takes IP's when it is the MID seat, else
+// none; the heads-up-only options dont_3bet, force_flop, min_bet, one_size_after_raise and edits are refused unless
+// at their defaults). Normalizes (every default explicit, ranges compact, flop sorted, sizes per seat id in engine
+// syntax) and keys the spot (version 3 of the normalized text, no suit canonicalization). Never throws.
+CheckResult check_multiway(const std::string& json_text);
+// check_multiway() that throws SpotError on the first error.
+MultiwaySpot compile_multiway(const std::string& json_text);
 // Every hand (1,326 combos), as a range text: the projection's default range.
 extern const char* const kFullRangeText;
 // The board postflop_root_spot uses when only the tree matters (its cards never change the betting tree).
@@ -146,7 +183,7 @@ struct SpotError : std::invalid_argument {
   std::string pointer;
   SpotError(std::string ptr, const std::string& msg) : std::invalid_argument(msg), pointer(std::move(ptr)) {}
 };
-HuSpot compile(const std::string& json_text);
+HuSpot compile(const std::string& json_text);  // a three-seat spot: SpotError at /seats (heads-up engine)
 
 // ---------------------------------------------------------------------------------------------------------
 // HU engine registry entry, engine options and estimate()

@@ -407,7 +407,9 @@ CheckResult check(const std::string& text) {
       seats.push_back(seat);
     }
     if (seats.size() != 2)
-      c.err("/seats", "the HU postflop engine needs exactly 2 seats (got " + std::to_string(seats.size()) + ")");
+      c.err("/seats", "the HU postflop engine needs exactly 2 seats (got " + std::to_string(seats.size()) + ")" +
+                          (seats.size() == 3 ? "; three seats solve with nlhe_mccfr (abstracted)" : ""));
+    res.multiway = seats.size() == 3;  // MC14: check_multiway() takes it (the facade routes on this flag)
     for (size_t i = 0; i < seats.size(); ++i)
       for (size_t k = 0; k < i; ++k)
         if (!seats[i].id.empty() && seats[i].id == seats[k].id)
@@ -1377,38 +1379,46 @@ CheckResult check_preflop(const std::string& text) {
   {
     const mccfr::rules::PreflopTree& ct = cr.tree;
     std::vector<bool> used(r.postflop.size(), false), failed(r.postflop.size(), false);
-    std::set<std::tuple<int, int64_t, int64_t>> seen;
+    std::set<std::tuple<int, int64_t, std::vector<int64_t>>> seen;
     for (int32_t id = 0; id < int32_t(ct.size()); ++id) {
       const mccfr::rules::Node& nd = ct.node(id);
       if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0) continue;
       const size_t e = size_t(nd.postflop);
       used[e] = true;
       if (failed[e]) continue;
-      if (nd.live != 2) {
-        // MC8: with max_postflop_players 3 a flop root may be three-way; the postflop engine plays heads-up pots
-        // only (three-way postflop is MC14), so such a root must stay a leaf.
+      if (nd.live > 3) {
+        // MC8: with max_postflop_players above 3 a flop root may be four-way or more; the postflop engines play
+        // heads-up (MC10) and three-way (MC14) pots only, so such a root must stay a leaf.
         c.err(base + "/tree/postflop/" + std::to_string(e),
               "matches the " + std::to_string(int(nd.live)) + "-way flop root " + ct.path(id) +
-                  "; postflop trees are heads-up only: add \"players\": 2 to this entry's when");
+                  "; postflop trees play two or three players: add \"players\": 2 or 3 to this entry's when");
         failed[e] = true;
         continue;
       }
-      int live[2], nl = 0;
-      for (int q = 0; q < ct.seats() && nl < 2; ++q)
-        if (ct.is_live(id, q)) live[nl++] = q;
-      if (nl != 2) continue;
-      const int64_t eff = std::min(ct.behind(id, live[0]), ct.behind(id, live[1]));
-      if (!seen.insert({int(e), ct.pot(id), eff}).second) continue;
+      std::vector<int> live;
+      for (int q = 0; q < ct.seats(); ++q)
+        if (ct.is_live(id, q)) live.push_back(q);
+      if (live.size() < 2) continue;
+      // The key of a projection: the pot and each live seat's chips at risk (heads-up: the effective stack).
+      std::vector<int64_t> risk;
+      for (int s : live) {
+        int64_t other = 0;
+        for (int o : live)
+          if (o != s) other = std::max(other, ct.behind(id, o));
+        risk.push_back(std::min(ct.behind(id, s), other));
+      }
+      const int64_t eff = *std::min_element(risk.begin(), risk.end());
+      if (!seen.insert({int(e), ct.pot(id), risk}).second) continue;
       const std::string ep = base + "/tree/postflop/" + std::to_string(e);
       std::string proj;
       try {
-        proj = postflop_root_spot(res.normalized_json, ct, id, kTemplateBoard);
+        proj = postflop_root_spot_n(res.normalized_json, ct, id, kTemplateBoard);
       } catch (const std::exception& ex) {
         c.err(ep, ex.what());
         failed[e] = true;
         continue;
       }
-      const CheckResult pr = check(proj);
+      const CheckResult pr = live.size() == 3 ? check_multiway(proj) : check(proj);
       if (const api::Diagnostic* d = pr.first_error()) {
         const std::string where = " (flop root " + ct.path(id) + ", pot " + std::to_string(ct.pot(id)) +
                                   ", stack " + std::to_string(eff) + ")";
@@ -1473,7 +1483,605 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
 HuSpot compile(const std::string& json_text) {
   CheckResult r = check(json_text);
   if (const api::Diagnostic* e = r.first_error()) throw SpotError(e->pointer, e->message);
+  if (!r.hu) throw SpotError("/seats", "the HU postflop engine needs exactly 2 seats");
   return std::move(*r.hu);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// MC14: three-seat postflop spots and three-way flop roots
+
+std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
+                                 int32_t root, const std::string& board, const std::vector<std::string>* ranges) {
+  if (root < 0 || size_t(root) >= tree.size()) throw std::invalid_argument("postflop_root_spot: no such node");
+  const mccfr::rules::Node& nd = tree.node(root);
+  std::vector<int> live;
+  for (int q = 0; q < tree.seats(); ++q)
+    if (tree.is_live(root, q)) live.push_back(q);
+  if (live.size() == 2) {
+    std::array<std::string, 2> r2;
+    if (ranges && ranges->size() == 2) r2 = {(*ranges)[0], (*ranges)[1]};
+    return postflop_root_spot(normalized_spot_json, tree, root, board, ranges ? &r2 : nullptr);
+  }
+  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0)
+    throw std::invalid_argument("postflop_root_spot: " + tree.path(root) + " is not a flop root with a postflop tree");
+  if (live.size() != 3) throw std::invalid_argument("postflop_root_spot: a flop root must have two or three live seats");
+  const json n = json::parse(normalized_spot_json);
+  const json& post = n.at("tree").at("postflop");
+  if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
+      !post[size_t(nd.postflop)].contains("tree"))
+    throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
+                                " has no sizes tree");
+  const auto commit = tree.commit(root);
+  const auto dead = tree.dead();
+  json sp;
+  sp["schema"] = "gs.spot/2";
+  const json& g = n.at("game");
+  sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
+  json rake = g.contains("rake") ? g["rake"] : json::object();
+  rake.erase("cap_tiers");
+  sp["game"]["rake"] = rake;
+  const json& seats = n.at("seats");
+  sp["seats"] = json::array();
+  for (size_t k = 0; k < live.size(); ++k) {
+    const int s = live[k];
+    int64_t other = 0;
+    for (int o : live)
+      if (o != s) other = std::max(other, tree.behind(root, o));
+    const int64_t behind = std::min(tree.behind(root, s), other);
+    json e = {{"id", seats.at(size_t(s)).at("id")}, {"stack", behind},
+              {"committed", commit[size_t(s)] + dead[size_t(s)]}};
+    e["range"] = ranges && k < ranges->size() && !(*ranges)[k].empty() ? (*ranges)[k] : std::string(kFullRangeText);
+    sp["seats"].push_back(std::move(e));
+  }
+  sp["start"] = {{"street", "flop"}, {"board", board}, {"pot", tree.pot(root)}};
+  sp["tree"] = post[size_t(nd.postflop)]["tree"];
+  return sp.dump();
+}
+
+namespace {
+
+// The role names of a pot of `players` seats in postflop order.
+std::vector<std::string> role_names(int players) {
+  if (players == 2) return {"OOP", "IP"};
+  return {"OOP", "MID", "IP"};
+}
+
+// The multiway sizes tree (`t` = the spot's `tree` object) into `cfg` (sizes, thresholds, caps; engine chips) and
+// its normalized form into `out`. `ids` are the seats' ids (entries may name a seat by id or a role); `street` the
+// first street of the tree. Errors at c (pointers relative to "/tree").
+void parse_multiway_tree(Ctx& c, const json& t, const std::vector<std::string>& ids, int street, double chip_unit,
+                         MultiwayConfig& cfg, json& out) {
+  const int players = int(ids.size());
+  unknown_keys(c, t, "/tree",
+               {"kind", "syntax", "sizes", "add_allin_spr", "force_allin_spr", "merging", "allin_threshold_pct_stack",
+                "add_allin", "raise_cap", "cap_mode", "dont_3bet", "force_flop", "min_bet", "one_size_after_raise",
+                "edits"});
+  // Heads-up-only options: refused unless at their defaults (a heads-up tree written out in full carries them).
+  if (const json* v = member(t, "dont_3bet"); v && !(v->is_boolean() && !v->get<bool>()))
+    c.err("/tree/dont_3bet", "not supported in a multiway tree");
+  if (const json* v = member(t, "force_flop"); v && !(v->is_string() && *v == "none"))
+    c.err("/tree/force_flop", "not supported in a multiway tree");
+  if (const json* v = member(t, "min_bet"); v && !(v->is_number() && v->get<double>() == 0))
+    c.err("/tree/min_bet", "not supported in a multiway tree");
+  if (member(t, "one_size_after_raise")) c.err("/tree/one_size_after_raise", "not supported in a multiway tree");
+  if (const json* v = member(t, "edits"); v && !(v->is_array() && v->empty()))
+    c.err("/tree/edits", "tree edits are not supported in a multiway tree");
+  bool pio = true;
+  if (const json* sy = member(t, "syntax")) {
+    if (!sy->is_string() || (*sy != "pio" && *sy != "engine"))
+      c.err("/tree/syntax", "must be \"pio\" or \"engine\"");
+    else
+      pio = *sy == "pio";
+  }
+  auto sizes_of = [&](const json& o, const char* key, const std::string& ptr, bool raise) -> std::vector<SizeExpr> {
+    const json* v = member(o, key);
+    if (!v) return {};
+    if (!v->is_string()) {
+      c.err(ptr, "must be a string of comma-separated sizes");
+      return {};
+    }
+    SizeList l = parse_size_list(v->get_ref<const std::string&>(), raise, pio);
+    if (!l.ok()) c.err(ptr, l.error);
+    return l.items;
+  };
+  const std::vector<std::string> roles = role_names(players);
+  std::array<std::vector<SeatSizesIn>, 3> sz;
+  for (auto& v : sz) v.assign(size_t(players), SeatSizesIn{});
+  std::array<DonkIn, 3> donk;
+  const json* sizes = member(t, "sizes");
+  if (!sizes || !sizes->is_object()) {
+    c.err("/tree/sizes", "missing or not an object");
+  } else {
+    unknown_keys(c, *sizes, "/tree/sizes", {"flop", "turn", "river", "donk"});
+    for (int st = 0; st < 3; ++st) {
+      const std::string sp = std::string("/tree/sizes/") + kStreetNames[st];
+      const json* arr = member(*sizes, kStreetNames[st]);
+      if (!arr) continue;
+      if (!arr->is_array()) {
+        c.err(sp, "must be an array of {seat, bet, raise}");
+        continue;
+      }
+      std::set<int> seen;
+      for (size_t i = 0; i < arr->size(); ++i) {
+        const json& e = (*arr)[i];
+        const std::string ep = sp + "/" + std::to_string(i);
+        if (!e.is_object()) {
+          c.err(ep, "must be an object {seat, bet, raise}");
+          continue;
+        }
+        unknown_keys(c, e, ep, {"seat", "role", "bet", "raise", "add_allin", "dont_3bet"});
+        const json* seat = member(e, "seat");
+        const json* role = member(e, "role");
+        int si = -1;
+        if (seat && role) {
+          c.err(ep, "give \"seat\" or \"role\", not both");
+        } else if (role) {
+          for (size_t r = 0; r < roles.size(); ++r)
+            if (role->is_string() && *role == roles[r]) si = int(r);
+          if (si < 0) {
+            std::string names;
+            for (const auto& r : roles) names += (names.empty() ? "\"" : ", \"") + r + "\"";
+            c.err(ep + "/role", "must be one of " + names + " in a " + std::to_string(players) + "-way pot");
+          }
+        } else {
+          if (seat && seat->is_string())
+            for (size_t k = 0; k < ids.size(); ++k)
+              if (*seat == ids[k]) si = int(k);
+          if (si < 0) c.err(ep + "/seat", "unknown seat id");
+        }
+        if (si >= 0 && !seen.insert(si).second) {
+          c.err(ep + (role ? "/role" : "/seat"), "seat listed twice on the " + std::string(kStreetNames[st]));
+          si = -1;
+        }
+        if (const json* d3 = member(e, "dont_3bet"); d3 && !(d3->is_boolean() && !d3->get<bool>()))
+          c.err(ep + "/dont_3bet", "not supported in a multiway tree");
+        SeatSizesIn in;
+        in.index = int(i);
+        in.bet = sizes_of(e, "bet", ep + "/bet", false);
+        in.raise = sizes_of(e, "raise", ep + "/raise", true);
+        if (const json* b = member(e, "add_allin")) {
+          if (!b->is_boolean())
+            c.err(ep + "/add_allin", "must be true or false");
+          else
+            in.add_allin = b->get<bool>();
+        }
+        if (si >= 0) sz[size_t(st)][size_t(si)] = in;
+      }
+      if (st < street && !arr->empty()) c.warn(sp, "ignored: the spot starts on the " + std::string(kStreetNames[street]));
+    }
+    if (const json* dk = member(*sizes, "donk")) {
+      if (!dk->is_object()) {
+        c.err("/tree/sizes/donk", "must be an object {turn, river}");
+      } else {
+        unknown_keys(c, *dk, "/tree/sizes/donk", {"turn", "river"});
+        for (int st = 1; st < 3; ++st) {
+          const std::string dp = std::string("/tree/sizes/donk/") + kStreetNames[st];
+          const json* v = member(*dk, kStreetNames[st]);
+          if (!v) continue;
+          if (!v->is_string()) {
+            c.err(dp, "must be a string");
+            continue;
+          }
+          const std::string tl = trim_lower(*v);
+          if (tl.empty()) continue;
+          donk[size_t(st)].given = true;
+          if (tl == "none") {
+            donk[size_t(st)].none = true;
+          } else {
+            SizeList l = parse_size_list(v->get_ref<const std::string&>(), false, pio);
+            if (!l.ok()) c.err(dp, l.error);
+            donk[size_t(st)].sizes = l.items;
+          }
+        }
+      }
+    }
+  }
+  // MID without an entry of its own plays IP's sizes (the coarse three-way default: one menu for everyone).
+  if (players == 3)
+    for (int st = 0; st < 3; ++st)
+      if (sz[size_t(st)][1].index < 0 && sz[size_t(st)][2].index >= 0) {
+        sz[size_t(st)][1] = sz[size_t(st)][2];
+      }
+  const double add_spr = number(c, t, "add_allin_spr", "/tree/add_allin_spr", 0, 0, false);
+  const double force_spr = number(c, t, "force_allin_spr", "/tree/force_allin_spr", 0, 0, false);
+  const double merging = number(c, t, "merging", "/tree/merging", 0, 0, false);
+  std::optional<double> thr_pct, add_max_pct;
+  if (member(t, "allin_threshold_pct_stack"))
+    thr_pct = number(c, t, "allin_threshold_pct_stack", "/tree/allin_threshold_pct_stack", 100, 0, false, 100);
+  bool add_allin_on = false;
+  if (const json* aa = member(t, "add_allin")) {
+    if (!aa->is_object()) {
+      c.err("/tree/add_allin", "must be null or an object {max_pot_pct}");
+    } else {
+      unknown_keys(c, *aa, "/tree/add_allin", {"max_pot_pct"});
+      add_allin_on = true;
+      if (member(*aa, "max_pot_pct"))
+        add_max_pct = number(c, *aa, "max_pot_pct", "/tree/add_allin/max_pot_pct", 0, 0, false);
+    }
+  }
+  std::optional<std::array<int, 3>> raise_cap;
+  if (const json* rc = member(t, "raise_cap")) {
+    if (!rc->is_array() || rc->size() != 3) {
+      c.err("/tree/raise_cap", "must be null or three entries [flop, turn, river]");
+    } else {
+      std::array<int, 3> caps{-1, -1, -1};
+      bool ok = true;
+      for (int i = 0; i < 3; ++i) {
+        const json& x = (*rc)[size_t(i)];
+        if (x.is_null()) continue;
+        if (!x.is_number_integer() || x.get<int64_t>() < 0 || x.get<int64_t>() > 1000)
+          ok = false;
+        else
+          caps[size_t(i)] = int(x.get<int64_t>());
+      }
+      if (!ok)
+        c.err("/tree/raise_cap", "entries must be null or integers >= 0");
+      else if (caps != std::array<int, 3>{-1, -1, -1})
+        raise_cap = caps;
+    }
+  }
+  bool cap_nl = true;
+  if (const json* cm = member(t, "cap_mode")) {
+    if (!cm->is_string() || (*cm != "nl" && *cm != "limit"))
+      c.err("/tree/cap_mode", "must be \"nl\" or \"limit\"");
+    else
+      cap_nl = *cm == "nl";
+  }
+  // ---- compile
+  cfg.initial_street = Street(street);
+  cfg.players = players;
+  cfg.add_allin_threshold = add_spr;
+  cfg.force_allin_threshold = force_spr;
+  cfg.merging_threshold = merging;
+  if (raise_cap) cfg.max_raises = *raise_cap;
+  cfg.cap_allin = raise_cap.has_value() && cap_nl;
+  if (thr_pct) cfg.allin_threshold = *thr_pct / 100.0;
+  if (add_max_pct) cfg.add_allin_max_pot = *add_max_pct / 100.0;
+  bool any_add = false;
+  for (int st = street; st < 3; ++st) {
+    for (int p = 0; p < players; ++p) {
+      const SeatSizesIn& in = sz[size_t(st)][size_t(p)];
+      const std::string ep = std::string("/tree/sizes/") + kStreetNames[st] + "/" + std::to_string(std::max(in.index, 0));
+      try {
+        cfg.sizes[size_t(st)][size_t(p)].bet = to_bet_sizes(in.bet, chip_unit);
+      } catch (const std::invalid_argument& e) {
+        c.err(ep + "/bet", e.what());
+      }
+      try {
+        cfg.sizes[size_t(st)][size_t(p)].raise = to_bet_sizes(in.raise, chip_unit);
+      } catch (const std::invalid_argument& e) {
+        c.err(ep + "/raise", e.what());
+      }
+      cfg.add_allin[size_t(st)][size_t(p)] = in.add_allin.value_or(add_allin_on);
+      any_add = any_add || cfg.add_allin[size_t(st)][size_t(p)];
+    }
+    if (st > street && donk[size_t(st)].given) {
+      try {
+        cfg.donk_sizes[size_t(st)] =
+            donk[size_t(st)].none ? std::vector<BetSize>{} : to_bet_sizes(donk[size_t(st)].sizes, chip_unit);
+      } catch (const std::invalid_argument& e) {
+        c.err(std::string("/tree/sizes/donk/") + kStreetNames[st], e.what());
+      }
+    }
+  }
+  // ---- normalized form
+  out = json::object();
+  out["kind"] = "sizes";
+  out["syntax"] = "engine";
+  json sj = json::object();
+  for (int st = street; st < 3; ++st) {
+    json arr = json::array();
+    for (int p = 0; p < players; ++p) {
+      const SeatSizesIn& in = sz[size_t(st)][size_t(p)];
+      json e = {{"seat", ids[size_t(p)]}, {"bet", engine_text(in.bet)}, {"raise", engine_text(in.raise)}};
+      if (any_add && !cfg.add_allin[size_t(st)][size_t(p)]) e["add_allin"] = false;
+      arr.push_back(e);
+    }
+    sj[kStreetNames[st]] = arr;
+  }
+  json dk = json::object();
+  for (int st = street + 1; st < 3; ++st)
+    dk[kStreetNames[st]] = !donk[size_t(st)].given ? "" : donk[size_t(st)].none ? "none" : engine_text(donk[size_t(st)].sizes);
+  if (!dk.empty()) sj["donk"] = dk;
+  out["sizes"] = sj;
+  out["add_allin_spr"] = add_spr;
+  out["force_allin_spr"] = force_spr;
+  out["merging"] = merging;
+  if (thr_pct) out["allin_threshold_pct_stack"] = *thr_pct;
+  if (any_add) {
+    out["add_allin"] = json::object();
+    if (add_max_pct) out["add_allin"]["max_pot_pct"] = *add_max_pct;
+  }
+  if (raise_cap) {
+    json rc = json::array();
+    for (int v : *raise_cap) rc.push_back(v < 0 ? json(nullptr) : json(v));
+    out["raise_cap"] = rc;
+  }
+  out["cap_mode"] = cap_nl ? "nl" : "limit";
+}
+
+}  // namespace
+
+CheckResult check_multiway(const std::string& text) {
+  CheckResult res;
+  Ctx c{res.diagnostics, ""};
+  res.multiway = true;
+  json root;
+  try {
+    root = json::parse(text);
+  } catch (const json::exception& e) {
+    c.err("", std::string("not JSON: ") + e.what());
+    return res;
+  }
+  const json* sp = &root;
+  if (const json* sch = member(root, "schema"); sch && sch->is_string() && *sch == "gs.spotdoc/2") {
+    sp = member(root, "spot");
+    if (!sp || !sp->is_object()) {
+      c.err("/spot", "a gs.spotdoc/2 needs a \"spot\" object");
+      return res;
+    }
+    c.prefix = "/spot";
+  }
+  const json& s = *sp;
+  if (const json* sch = member(s, "schema"); !sch || !sch->is_string() || *sch != "gs.spot/2") {
+    c.err("/schema", "expected \"gs.spot/2\"");
+    return res;
+  }
+  unknown_keys(c, s, "", {"schema", "game", "seats", "start", "tree"});
+  // ---- game (as the heads-up spot's)
+  double bb = 1, chip_unit = 1, rake_pct = 0, sb = -1, ante_amount = 0;
+  std::string ante_mode = "none";
+  bool no_flop_no_drop = true;
+  std::optional<double> rake_cap;
+  const json* game = member(s, "game");
+  if (!game || !game->is_object()) {
+    c.err("/game", "missing or not an object");
+  } else {
+    unknown_keys(c, *game, "/game", {"variant", "chip_unit", "bb", "sb", "ante", "rake"});
+    const json* var = member(*game, "variant");
+    if (!var || !var->is_string() || *var != "nlhe") c.err("/game/variant", "nlhe_mccfr supports \"nlhe\" only");
+    if (!member(*game, "bb")) c.err("/game/bb", "missing");
+    bb = number(c, *game, "bb", "/game/bb", 1, 0, true);
+    chip_unit = number(c, *game, "chip_unit", "/game/chip_unit", 1, 0, true);
+    if (member(*game, "sb")) sb = number(c, *game, "sb", "/game/sb", -1, 0, false);
+    if (const json* an = member(*game, "ante"); an && an->is_object()) {
+      unknown_keys(c, *an, "/game/ante", {"mode", "amount"});
+      if (const json* md = member(*an, "mode"); md && md->is_string() && (*md == "none" || *md == "each" || *md == "bb"))
+        ante_mode = *md;
+      else
+        c.err("/game/ante/mode", "must be \"none\", \"each\" or \"bb\"");
+      ante_amount = number(c, *an, "amount", "/game/ante/amount", 0, 0, false);
+    } else if (member(*game, "ante")) {
+      c.err("/game/ante", "must be an object {mode, amount}");
+    }
+    if (const json* rake = member(*game, "rake")) {
+      if (!rake->is_object()) {
+        c.err("/game/rake", "must be an object {pct, cap, no_flop_no_drop}");
+      } else {
+        unknown_keys(c, *rake, "/game/rake", {"pct", "cap", "no_flop_no_drop", "cap_tiers"});
+        rake_pct = number(c, *rake, "pct", "/game/rake/pct", 0, 0, false, 100);
+        if (member(*rake, "cap")) rake_cap = number(c, *rake, "cap", "/game/rake/cap", 0, 0, false);
+        if (const json* nf = member(*rake, "no_flop_no_drop")) {
+          if (!nf->is_boolean()) c.err("/game/rake/no_flop_no_drop", "must be true or false");
+          else no_flop_no_drop = nf->get<bool>();
+        }
+        if (member(*rake, "cap_tiers")) c.err("/game/rake/cap_tiers", "reserved: rake cap tiers are not supported yet");
+      }
+    }
+  }
+  if (sb < 0) sb = std::floor(bb / 2 / chip_unit + 1e-9) * chip_unit;
+  // ---- seats
+  std::vector<SeatIn> seats;
+  std::vector<Range> ranges;
+  const json* seats_j = member(s, "seats");
+  if (!seats_j || !seats_j->is_array()) {
+    c.err("/seats", "missing or not an array");
+    return res;
+  }
+  for (size_t i = 0; i < seats_j->size(); ++i) {
+    const json& p = (*seats_j)[i];
+    const std::string ptr = "/seats/" + std::to_string(i);
+    SeatIn seat;
+    if (!p.is_object()) {
+      c.err(ptr, "must be an object {id, stack, range, committed}");
+      seats.push_back(seat);
+      ranges.emplace_back();
+      continue;
+    }
+    unknown_keys(c, p, ptr, {"id", "stack", "range", "committed"});
+    const json* id = member(p, "id");
+    if (!id || !id->is_string() || id->get_ref<const std::string&>().size() > 16 ||
+        !valid_seat_id_chars(id->get_ref<const std::string&>()))
+      c.err(ptr + "/id", "seat id must be 1-16 letters, digits, '_' or '+', starting with a letter");
+    else
+      seat.id = *id;
+    if (!member(p, "stack")) c.err(ptr + "/stack", "missing");
+    seat.stack = number(c, p, "stack", ptr + "/stack", 0, 0, true);
+    if (const json* cm = member(p, "committed")) {
+      if (!cm->is_number() || !(cm->get<double>() >= 0) || !std::isfinite(cm->get<double>()))
+        c.err(ptr + "/committed", "must be a number >= 0");
+      else
+        seat.committed = cm->get<double>();
+    }
+    Range r;
+    const json* rg = member(p, "range");
+    if (!rg || !rg->is_string()) {
+      c.err(ptr + "/range", "missing range for seat " + seat.id);
+    } else {
+      try {
+        r = Range::parse(rg->get_ref<const std::string&>());
+        if (r.empty()) c.err(ptr + "/range", "empty range");
+      } catch (const RangeParseError& e) {
+        c.err(ptr + "/range", e.what());
+      }
+    }
+    seats.push_back(seat);
+    ranges.push_back(r);
+  }
+  if (seats.size() != 3)
+    c.err("/seats", "nlhe_mccfr solves postflop-rooted spots of exactly 3 seats (got " + std::to_string(seats.size()) +
+                        "); heads-up spots belong to hu_postflop");
+  for (size_t i = 0; i < seats.size(); ++i)
+    for (size_t k = 0; k < i; ++k)
+      if (!seats[i].id.empty() && seats[i].id == seats[k].id)
+        c.err("/seats/" + std::to_string(i) + "/id", "duplicate seat id \"" + seats[i].id + "\"");
+  // ---- start
+  int street = -1;
+  std::vector<Card> board;
+  double pot = 0;
+  const json* start = member(s, "start");
+  if (!start || !start->is_object()) {
+    c.err("/start", "missing or not an object");
+  } else {
+    unknown_keys(c, *start, "/start", {"street", "board", "pot"});
+    const json* st = member(*start, "street");
+    if (!st || !st->is_string() || (street = street_of(*st)) < 0)
+      c.err("/start/street", "must be \"flop\", \"turn\" or \"river\" (a preflop start is a rules tree)");
+    const json* bd = member(*start, "board");
+    std::optional<std::vector<Card>> cards;
+    if (bd && bd->is_string()) {
+      const std::string& b = bd->get_ref<const std::string&>();
+      std::vector<Card> v;
+      bool ok = b.size() % 2 == 0 && b.size() <= 10;
+      for (size_t i = 0; ok && i < b.size(); i += 2) {
+        ok = std::string("23456789TJQKA").find(b[i]) != std::string::npos &&
+             std::string("cdhs").find(b[i + 1]) != std::string::npos;
+        if (ok) v.push_back(*parse_card(b.substr(i, 2)));
+      }
+      if (ok) cards = std::move(v);
+    }
+    if (!cards) {
+      c.err("/start/board", "missing or malformed (cards like Qs, Th, 2c)");
+    } else {
+      board = *cards;
+      std::set<Card> u(board.begin(), board.end());
+      if (u.size() != board.size()) {
+        c.err("/start/board", "duplicate card on the board");
+        board.clear();
+      } else if (street >= 0 && int(board.size()) != 3 + street) {
+        c.err("/start/board", "a " + std::string(kStreetNames[street]) + " spot needs " + std::to_string(3 + street) +
+                                  " board cards, got " + std::to_string(board.size()));
+        board.clear();
+      }
+    }
+    if (!member(*start, "pot")) c.err("/start/pot", "missing");
+    pot = number(c, *start, "pot", "/start/pot", 0, 0, true);
+  }
+  // Chips: every amount a multiple of the chip unit.
+  for (size_t i = 0; i < seats.size(); ++i)
+    if (seats[i].stack > 0 && !multiple_of(seats[i].stack, chip_unit))
+      c.err("/game/chip_unit", "stack " + fmt(seats[i].stack) + " is not a multiple of the chip unit " + fmt(chip_unit));
+  if (pot > 0 && !multiple_of(pot, chip_unit))
+    c.err("/game/chip_unit", "pot " + fmt(pot) + " is not a multiple of the chip unit " + fmt(chip_unit));
+  double total = pot;
+  for (const SeatIn& si : seats) total += si.stack;
+  if (total / chip_unit > double(1 << 30)) c.err("/start/pot", "pot + stacks exceed the engine's limit of 2^30 chip units");
+  bool any_committed = false;
+  double committed_sum = 0;
+  for (const SeatIn& si : seats)
+    if (si.committed) {
+      any_committed = true;
+      committed_sum += *si.committed;
+      if (!multiple_of(*si.committed, chip_unit))
+        c.err("/game/chip_unit", "committed " + fmt(*si.committed) + " is not a multiple of the chip unit");
+    }
+  if (any_committed && committed_sum > pot * (1 + 1e-12))
+    c.err("/seats", "committed amounts sum to " + fmt(committed_sum) + ", more than the pot " + fmt(pot));
+  // Ranges against the board, and one deal of the three hands together (true card removal).
+  if (!board.empty() && c.errors == 0) {
+    std::vector<std::array<float, kNumCombos>> w;
+    const CardMask bm = mask_of(board);
+    for (size_t i = 0; i < ranges.size(); ++i) {
+      std::array<float, kNumCombos> x = ranges[i].weights();
+      for (int k = 0; k < kNumCombos; ++k)
+        if (combo_mask(k) & bm) x[size_t(k)] = 0;
+      if (std::all_of(x.begin(), x.end(), [](float v) { return !(v > 0); }))
+        c.err("/seats/" + std::to_string(i) + "/range", "every combo of the range conflicts with the board");
+      w.push_back(x);
+    }
+    if (c.errors == 0) {
+      const Dealable d = ranges_dealable(w);
+      if (d == Dealable::kNo)
+        c.err("/seats", "the seats' ranges cannot be dealt together with the board: every choice of one hand per "
+                        "seat shares a card");
+      else if (d == Dealable::kUnknown)
+        c.warn("/seats", "could not confirm that the seats' ranges can be dealt together; the engine checks again");
+    }
+  }
+  // ---- tree
+  MultiwayConfig cfg;
+  json tree_norm;
+  const json* tree = member(s, "tree");
+  std::vector<std::string> ids;
+  for (const SeatIn& si : seats) ids.push_back(si.id);
+  if (!tree || !tree->is_object()) {
+    c.err("/tree", "missing or not an object");
+  } else if (const json* kd = member(*tree, "kind"); !kd || !kd->is_string() || *kd != "sizes") {
+    c.err("/tree/kind", "a postflop-rooted spot needs tree.kind \"sizes\"");
+  } else if (seats.size() == 3 && street >= 0) {
+    parse_multiway_tree(c, *tree, ids, street, chip_unit, cfg, tree_norm);
+  }
+  if (c.errors > 0) return res;
+  if (any_committed == false) committed_sum = pot;
+  cfg.starting_pot = int32_t(std::llround(pot / chip_unit));
+  for (size_t i = 0; i < seats.size(); ++i) cfg.stack[i] = int32_t(std::llround(seats[i].stack / chip_unit));
+  try {
+    const MwTreeCount cnt = count_multiway_nodes(cfg, kMaxTemplateNodes);
+    if (cnt.exceeded) {
+      res.tree_too_large = true;
+      c.err("/tree", "tree too large: more than " + std::to_string(kMaxTemplateNodes) +
+                         " betting nodes (use fewer sizes or a raise cap)");
+    } else {
+      res.template_nodes = cnt.nodes;
+    }
+  } catch (const std::invalid_argument& e) {
+    c.err("/tree", e.what());
+  }
+  if (c.errors > 0) return res;
+  // ---- normalized form
+  std::sort(board.begin(), board.begin() + 3, [](Card a, Card b) { return a > b; });
+  MultiwaySpot mw;
+  mw.players = int(seats.size());
+  mw.street = Street(street);
+  mw.board = board;
+  mw.chip_unit = chip_unit;
+  mw.bb = bb;
+  mw.pot = pot;
+  mw.rake_pct = rake_pct;
+  mw.rake_cap = rake_cap;
+  mw.no_flop_no_drop = no_flop_no_drop;
+  mw.tree = cfg;
+  json n;
+  n["schema"] = "gs.spot/2";
+  n["game"] = {{"variant", "nlhe"}, {"bb", bb}, {"sb", sb}, {"chip_unit", chip_unit}};
+  n["game"]["ante"] = {{"mode", ante_mode}};
+  if (ante_mode != "none") n["game"]["ante"]["amount"] = ante_amount;
+  n["game"]["rake"] = {{"pct", rake_pct}, {"no_flop_no_drop", no_flop_no_drop}};
+  if (rake_cap) n["game"]["rake"]["cap"] = *rake_cap;
+  n["seats"] = json::array();
+  for (size_t i = 0; i < seats.size(); ++i) {
+    const double committed = !any_committed ? pot / double(seats.size()) : seats[i].committed.value_or(0.0);
+    mw.seat_id.push_back(seats[i].id);
+    mw.ranges.push_back(ranges[i]);
+    mw.stack.push_back(seats[i].stack);
+    mw.committed.push_back(committed);
+    n["seats"].push_back({{"id", seats[i].id}, {"stack", seats[i].stack}, {"committed", committed},
+                          {"range", ranges[i].to_string()}});
+  }
+  std::string bstr;
+  for (Card cd : board) bstr += card_string(cd);
+  n["start"] = {{"street", kStreetNames[street]}, {"board", bstr}, {"pot", pot}};
+  n["tree"] = tree_norm;
+  res.normalized_json = canonical(n);
+  res.spot_key = "3:" + sha256_hex(res.normalized_json).substr(0, 32);
+  res.mw = std::move(mw);
+  return res;
+}
+
+MultiwaySpot compile_multiway(const std::string& json_text) {
+  CheckResult r = check_multiway(json_text);
+  if (const api::Diagnostic* e = r.first_error()) throw SpotError(e->pointer, e->message);
+  return std::move(*r.mw);
 }
 
 }  // namespace gs::spot
