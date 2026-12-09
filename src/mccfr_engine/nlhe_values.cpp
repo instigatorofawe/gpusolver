@@ -21,6 +21,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -476,6 +478,10 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
   uint64_t next_id = 0;
   const int64_t budget = std::max<int64_t>(opt.max_deals, 1);
   std::atomic<bool> late{false};
+  const auto elapsed = [&]() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+  };
+  const bool trace = std::getenv("GS_MC19_TRACE") != nullptr;  // diagnostics: rounds, deals and times on stderr
   const auto past_deadline = [&]() {
     if (!(opt.max_seconds > 0)) return false;
     if (late.load(std::memory_order_relaxed)) return true;
@@ -574,6 +580,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
   {
     const int64_t j0 = std::min<int64_t>(budget, std::max<int64_t>(4096, 8 * int64_t(T)));
     run_round(j0, std::vector<int64_t>(T, 0));
+    if (trace) std::fprintf(stderr, "mc19 values: node %u, %zu targets, round 0 J=%lld %.3f s\n", node, T, (long long)j0, elapsed());
   }
   while (out.rounds < opt.max_rounds && done < budget && !past_deadline()) {
     const int64_t left = budget - done;
@@ -626,15 +633,31 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       total += double(m[i]);
     }
     if (!(total >= 1)) break;
-    if (total > double(left)) {
-      const double f = double(left) / total;
+    // Under a time cap, a round no larger than the deals the time left affords at the rate so far (a round cut
+    // by the deadline leaves the targets of its last items short).
+    double afford = double(left);
+    if (opt.max_seconds > 0) {
+      const double el = elapsed();
+      if (el > 0) afford = std::min(afford, 0.9 * double(done) / el * (opt.max_seconds - el));
+    }
+    if (total > afford) {
+      const double f = std::max(afford, 0.0) / total;
       J *= f;
       for (int64_t& x : m) x = int64_t(std::floor(double(x) * f));
+      if (!(J >= 1) && std::all_of(m.begin(), m.end(), [](int64_t x) { return x == 0; })) break;
     }
     run_round(int64_t(J), m);
+    if (trace) std::fprintf(stderr, "mc19 values: round %d J=%.0f strat=%.0f done=%lld %.3f s\n", out.rounds, J,
+                            total - J, (long long)done, elapsed());
   }
   out.deals = done;
   out.timed_out = late.load();
+  if (trace) {
+    double worst = 0;
+    for (size_t i = 0; i < T; ++i) worst = std::max(worst, target_se(i));
+    std::fprintf(stderr, "mc19 values: %d rounds, %lld deals, %.3f s%s, worst se %.3g\n", out.rounds, (long long)done,
+                 elapsed(), out.timed_out ? " (time cap)" : "", worst);
+  }
 
   // ---- Results
   for (size_t i = 0; i < T; ++i) {
