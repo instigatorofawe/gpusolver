@@ -112,6 +112,9 @@ class CudaDevice {
   void tied_write(int p, std::span<const hybrid::TiedNode> nodes, std::span<const float> table, bool cum, float none);
   void tied_contract(int p, std::span<const hybrid::TiedNode> nodes, std::span<double> out);
   static inline std::atomic<int64_t> tied_writes{0}, tied_contracts{0};  // calls (tests)
+  // Test hook: off, HybridSolver takes the generic path (shard syncs around host operations) instead.
+  static inline std::atomic<bool> test_tied_hooks_off{false};
+  bool tied_hooks_enabled() const { return !test_tied_hooks_off.load(); }
 
   size_t buffer_bytes() const { return bytes_; }            // device memory (cudaMalloc)
   size_t host_buffer_bytes() const { return host_bytes_; }  // pinned host memory: staging and output buffers

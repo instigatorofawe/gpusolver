@@ -262,6 +262,7 @@ concept GpuDevice =
 //                            out[node.table + b * k + a] = the sum over offloaded boards and hands h in bucket b of
 //                            the regret rows' entry [a][h] (f64, in a fixed order: deterministic). Synchronous,
 //                            after every part of the last traversal has completed.
+//   d.tied_hooks_enabled()   false: HybridSolver ignores the hooks (the generic path; tests).
 
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]

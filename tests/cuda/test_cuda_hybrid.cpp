@@ -100,6 +100,42 @@ TEST(cuda_hybrid_tied_matches_cpu) {
   CHECK(cuda::CudaDevice::tied_contracts.load() > c0);
   CHECK_EQ(cuda::CudaDevice::shard_syncs_to_device.load(), s0);
 }
+TEST(cuda_hybrid_tied_hooks_match_generic_path) {
+  // The hooks against the generic path (regret half synced to the host and back around the host operations)
+  // on the same device: the same traversals, only the contraction's f64 summation order differs (device boards
+  // summed on the device, then added to the host's), so the tables agree to f64 rounding.
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const std::array<uint32_t, kNumStreets> nb{1024, 1024, 1024};
+  auto run = [&](bool hooks, int iters) {
+    cuda::CudaDevice::test_tied_hooks_off = !hooks;
+    TiedTrainer t(
+        tree, {1.0}, [&](int) { return MakeCuda{}(tree, board, hands, hyb_opts(false, 1.0)); }, nb,
+        tied_rank_buckets);
+    t.iterate(iters);
+    cuda::CudaDevice::test_tied_hooks_off = false;
+    return std::make_tuple(t.regrets(), t.cumulative(), t.exploitability());
+  };
+  for (const int n : {1, 2}) {
+    const int64_t s0 = cuda::CudaDevice::shard_syncs_to_device.load();
+    const auto [r0, c0, e0] = run(false, n);
+    CHECK(cuda::CudaDevice::shard_syncs_to_device.load() > s0);  // the generic path ran
+    const auto [r1, c1, e1] = run(true, n);
+    double dr = 0, mr = 0, dc = 0;
+    for (size_t i = 0; i < r0.size(); ++i) {
+      dr = std::max(dr, std::fabs(r0[i] - r1[i]));
+      mr = std::max(mr, std::fabs(r0[i]));
+      dc = std::max(dc, std::fabs(c0[i] - c1[i]));
+    }
+    std::printf("    %d iterations: hooks vs generic: regrets %.3g (of max %.3g), cumulative %.3g, exploitability "
+                "%.9g vs %.9g\n",
+                n, dr, mr, dc, e1, e0);
+    CHECK(dr <= 1e-9 * mr);
+    CHECK(dc <= 1e-9);
+    CHECK_NEAR(e1, e0, 1e-9 * e0);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Evaluations on the device (gpu_evaluation; docs/design/eng_gpu_br.md)

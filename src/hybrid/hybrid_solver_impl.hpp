@@ -445,6 +445,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
     d.tied_set_buckets(0, ids, ids, uint32_t(), uint32_t());
     d.tied_write(0, nodes, table, true, 0.f);
     d.tied_contract(0, nodes, out);
+    bool(d.tied_hooks_enabled());
   };
   struct Tied final : TiedAccess {
     Impl& m;
@@ -459,7 +460,7 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
 
     bool hooks() const {
       if constexpr (kTiedHooks)
-        return m.dev.has_value();
+        return m.dev.has_value() && m.dev->tied_hooks_enabled();
       else
         return false;
     }

@@ -1485,10 +1485,11 @@ inline void tied_rank_buckets(Street, std::span<const Card> board, std::span<con
 // average (on the device or the CPU) after every checkpoint:
 //   bitwise (the host devices, which round as the CPU): equal tables and exploitability at 1, 2, 12 and 40
 //     iterations;
-//   else (a device whose terminal sums round differently): the regret tables within tol (max |x - y| over
-//     max |y|) and the exploitability within rounding after 1 and 2 iterations; from there DCFR amplifies
-//     last-bit differences (test_solver_tied.cpp, tied_identity_matches_the_engine), so at 40 iterations only
-//     the convergence is compared.
+//   else (a device whose terminal sums round differently): the tables within tol (max |x - y| over max |y|)
+//     after iteration 1 and the exploitability within rounding after 1 and 2 iterations. From iteration 2 DCFR
+//     amplifies last-bit differences (test_solver_tied.cpp, tied_identity_matches_the_engine: a bucket sum
+//     that is +-1e-7 in one and -+1e-7 in the other plays pure in one and uniform in the other), so at 40
+//     iterations only the convergence is compared.
 template <class H, class Make = Construct<H>>
 void tied_matches_cpu(bool bitwise, double tol, Make make = {}) {
   const auto board = cards("Ks7s2s5h");
@@ -1510,10 +1511,12 @@ void tied_matches_cpu(bool bitwise, double tol, Make make = {}) {
     TiedTrainer g(
         tree, {1.0}, [&](int) { return make(tree, board, hands, hyb_opts(false, fraction)); }, nb,
         tied_rank_buckets);
+    double eg12 = 0;
     for (const int n : {1, 2, 12, 40}) {
       c.iterate(n - int(c.iterations()));
       g.iterate(n - int(g.iterations()));
       const double ec = c.exploitability_pct(), eg = g.exploitability_pct();
+      if (n == 12) eg12 = eg;
       const double dr = norm_diff(g.regrets(), c.regrets()), dc = norm_diff(g.cumulative(), c.cumulative());
       std::printf("    gpu_fraction %.1f, %d iterations: T0 exploitability CPU %.6f%%, hybrid %.6f%% pot; table "
                   "differences regrets %.3g, cumulative %.3g\n",
@@ -1523,11 +1526,12 @@ void tied_matches_cpu(bool bitwise, double tol, Make make = {}) {
         CHECK(g.cumulative() == c.cumulative());
         CHECK_EQ(eg, ec);
       } else if (n <= 2) {
-        CHECK(dr < tol);
+        if (n == 1) CHECK(dr < tol);
         CHECK(dc < tol);
-        CHECK_NEAR(eg, ec, 1e-4 * ec);
+        CHECK_NEAR(eg, ec, 1e-5 * ec);
       } else if (n == 40) {
-        CHECK_NEAR(eg, ec, 0.25 * ec);
+        CHECK(eg < 1.5 * ec);
+        CHECK(eg < 0.75 * eg12);
       }
     }
   }
