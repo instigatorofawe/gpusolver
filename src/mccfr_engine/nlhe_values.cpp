@@ -709,7 +709,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
                  elapsed(), out.timed_out ? " (time cap)" : "", worst);
   }
 
-  // ---- Results. An error from fewer than min_se_samples samples is not reported (+inf: the value has no usable
+  // ---- Results. An error from fewer than max(min_samples, kMinSeSamples) samples is not reported (+inf: no usable
   // error yet): the delta method gives 0 from one sample and badly understates from a few (review fix).
   const double min_n = double(std::max<int64_t>(opt.min_samples, kMinSeSamples));
   const double inf = std::numeric_limits<double>::infinity();
