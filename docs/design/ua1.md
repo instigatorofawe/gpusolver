@@ -322,11 +322,13 @@ open). Left: gsol_format.md's `derived_from` (UA2 defines it with the code that 
 ### 2.7 Open questions
 
 1. Should Find abstraction file… also remember the chosen file per solution (UI state), so the next open finds
-   it without asking? Not done: the file is used for this window only.
+   it without asking? Not done: the file is used for this window only (its reloads after parking and Continue
+   Solving included, §2.9).
 2. Random Flop deals class representatives (spade-high). Should it deal a uniformly random actual flop instead
    (same distribution over classes, random suits)?
-3. Heads-up documents gate runouts and locks by capabilities, preflop documents by node flags. Should every
-   document switch to the node flags (they agree today)?
+3. Heads-up documents gate runouts and locks by capabilities, preflop documents by node flags; tree editing
+   follows the capability everywhere. Should every document switch to the node flags? They differ for a heads-up
+   river-start spot (Runouts offered, no node with `flags.runouts`) and an opened heads-up file (no `flags.locks`).
 4. Should the flop picker (like the turn picker) colour cards by a runout metric? A flop "runout report" is out
    of scope (Study), so the colouring is off for flops.
 5. Build abstraction (§2.4): a background MC9 build from the app, or a command-line step the panel explains?

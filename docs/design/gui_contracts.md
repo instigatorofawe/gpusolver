@@ -1120,9 +1120,14 @@ and for the template node, and refuses a flop deal (`kUnsupported`: reports deal
 
 **UI rules.** Show the flop picker only where `flags.postflop_available`; otherwise show `postflop_reason` at the
 flop root (and, for `kAbstractionMissing`, the find / build actions of unified_app.md §3.4). Badge
-`flags.abstracted` nodes. Enable Analysis ▸ Runouts, the lock editor and tree editing by the node's flags
-within the capabilities. Hand math, runout panels and Compare Nodes take `live_seat_view(node)` at postflop
-nodes of N-seat solutions.
+`flags.abstracted` nodes. A UI may enable Analysis ▸ Runouts, the lock editor and tree editing by the node's
+flags within the capabilities. The app (UA1 stage 2) does so for runouts and locks in preflop documents only:
+heads-up documents keep the capability gate (`Capabilities.runouts`, `node_locking`; a river-start spot still
+offers Runouts though no node there has `flags.runouts`), and tree editing follows `Capabilities.tree_editing`
+in every document (`flags.tree_edit` is filled but not read yet; ua1.md §2.7, question 3). Hand math, runout
+panels and Compare Nodes take `live_seat_view(node)` at postflop nodes of N-seat solutions; so do the seat ids of
+runout metrics (`ev:r` is row r of the report, the live pair [OOP, IP]), including the card picker's list
+before its report arrives (`runout_seat_choices`).
 
 **Open options (UA1 stage 2).** `struct OpenOptions { int32_t load_mode = kLoadDefault; std::string
 abstraction_file; }` and the overload `solution_open(file, const OpenOptions&, Status&)`; the old
