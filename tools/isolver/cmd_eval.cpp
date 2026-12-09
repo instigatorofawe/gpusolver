@@ -36,7 +36,8 @@ const char* const kHelp =
     "Options:\n"
     "  --path P             a flop decision, e.g. 'C/X/DQsJh2h' (repeatable)\n"
     "  --root R             a heads-up flop root (a preflop path) for --random-flops\n"
-    "  --random-flops N     evaluate N flops drawn uniformly at random at --root\n"
+    "  --random-flops N     evaluate N distinct flops drawn uniformly at random at --root\n"
+    "                       (N at most 22100, the number of distinct flops)\n"
     "  --seed S             seed of the flop draw (default 1)\n"
     "  --target PCT         the exact solve stops at this exploitability, % of the pot (default 0.5)\n"
     "  --max-iters N        ... or after N iterations (default 500)\n"
@@ -65,13 +66,17 @@ std::string fmt(const char* f, double v) {
   return b;
 }
 
-// N distinct flops drawn uniformly (seeded), as "D<cards>" steps in the canonical order (descending cards).
+// There are C(52, 3) distinct flops.
+constexpr uint32_t kDistinctFlops = 22100;
+
+// N distinct flops drawn uniformly (seeded), as "D<cards>" steps in the canonical order (descending cards);
+// n <= kDistinctFlops.
 std::vector<std::string> random_flops(int n, uint64_t seed) {
   static constexpr const char* kRanks = "23456789TJQKA";
   static constexpr const char* kSuits = "cdhs";
   std::mt19937_64 rng(seed);
   std::vector<std::string> out;
-  std::vector<int> seen;
+  std::vector<char> seen(size_t(52 * 52 * 52), 0);
   while (int(out.size()) < n) {
     std::vector<int> deck(52);
     for (int i = 0; i < 52; ++i) deck[size_t(i)] = i;
@@ -79,8 +84,8 @@ std::vector<std::string> random_flops(int n, uint64_t seed) {
     std::vector<int> f(deck.begin(), deck.begin() + 3);
     std::sort(f.begin(), f.end(), std::greater<int>());
     const int key = (f[0] * 52 + f[1]) * 52 + f[2];
-    if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
-    seen.push_back(key);
+    if (seen[size_t(key)]) continue;
+    seen[size_t(key)] = 1;
     std::string s = "D";
     for (int c : f) (s += kRanks[c / 4]) += kSuits[c % 4];
     out.push_back(s);
@@ -125,6 +130,9 @@ int cmd_eval(int argc, char** argv, int first) {
     const auto root = a.get("root");
     if (!root) throw UsageError("eval", "--random-flops needs --root (a heads-up flop root)");
     const uint32_t count = parse_count("eval", "--random-flops", *n);
+    if (count > kDistinctFlops)
+      throw UsageError("eval", "--random-flops: at most " + std::to_string(kDistinctFlops) + " (the distinct flops), got " +
+                                   std::to_string(count));
     const uint64_t seed = a.get("seed") ? parse_count("eval", "--seed", *a.get("seed")) : 1;
     for (const std::string& f : random_flops(int(count), seed)) paths.push_back((*root == "-" ? std::string() : *root + "/") + f);
   } else if (a.get("root")) {

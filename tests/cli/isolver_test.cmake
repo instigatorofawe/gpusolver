@@ -554,6 +554,9 @@ elseif(CASE STREQUAL "eval")
   # Errors: no path (usage), a preflop node, a multiway or missing root, a heads-up engine's file.
   run(2 eval bp.isol)
   run(2 eval bp.isol --root C/X)
+  # More random flops than there are distinct flops: refused at once (it looped forever before).
+  run(2 eval bp.isol --root C/X --random-flops 22101)
+  expect_contains("${ERR}" "at most 22100" "eval --random-flops above the distinct flops")
   run(1 eval bp.isol --path C/X --max-iters 2)
   run(1 eval bp.isol --path C/X/DQsJh2h/X --max-iters 2)
   run(1 eval exact.isol --path C/X/DQsJh2h)
