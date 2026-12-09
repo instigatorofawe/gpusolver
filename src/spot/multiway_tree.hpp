@@ -111,6 +111,11 @@ class MultiwayTree {
     return nodes_[i].kind == NodeKind::kFold || nodes_[i].kind == NodeKind::kShowdown;
   }
   int64_t pot(uint32_t i) const;  // starting pot + every player's commitment since the root
+  // Chips of node i's largest commitment that no other player can match any more: a bet capped at a stack that
+  // then folded, called all-in for less by a shorter stack (settle_pots returns them). 0 at fold terminals (the
+  // heads-up convention: the uncontested pot shows the bet) and wherever a live player could still match it, so
+  // always 0 heads-up. pot(i) - uncalled(i) is the pot as contested (display, tree/v2).
+  int64_t uncalled(uint32_t i) const;
   // Live players (not folded) at node i, as a bit mask.
   uint32_t live(uint32_t i) const { return ((1u << config_.players) - 1) & ~uint32_t(nodes_[i].folded); }
   // Street commitment of each player at node i (commit minus the commitment at the street's first node).

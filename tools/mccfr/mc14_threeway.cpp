@@ -10,8 +10,9 @@
 //       A flop / turn / river spot over card buckets (FP "sha256:<hex>" of a gs.abs/1 file in --abs-dir or the
 //       cache, or "synthetic:mod:F,T,R"): ES-MCCFR to each report point, then each seat's value and best
 //       response on a fixed sample of n deals (SampledFlopGame: an upward-biased estimate of the abstraction's
-//       best response; the bias shrinks with n). With several seeds: value differences and the average L1
-//       distance between the seeds' root strategies (per bucket, weighted by the bucket's share of the sample).
+//       best response; the bias shrinks with n). With several seeds: value differences and the L1 distance
+//       between the seeds' root strategies, a plain mean over every class of the root (unweighted; classes the
+//       spot never reaches count too, which dilutes it; mc14.md §7).
 //   mc14_threeway size --spot FILE [--buckets F,T,R]
 //       The N-seat tree: nodes, decisions and actions per street, store bytes at B buckets per street.
 #include <algorithm>

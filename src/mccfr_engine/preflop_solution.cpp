@@ -242,7 +242,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       put_u8(b, tn.runout ? 1u : 0u);
       put_u8(b, 0);
       put_u32(b, uint32_t(tn.action.amount));
-      put_u32(b, uint32_t(int32_t(r.pot + at.pot(i) - at.config().starting_pot)));
+      put_u32(b, uint32_t(int32_t(r.pot + at.pot(i) - at.config().starting_pot - at.uncalled(i))));  // contested
       put_u32(b, 0);
       if (tn.kind == gs::NodeKind::kDecision) {
         const int slot = street_index(tn.street);

@@ -524,6 +524,22 @@ int64_t MultiwayTree::pot(uint32_t i) const {
   return p;
 }
 
+int64_t MultiwayTree::uncalled(uint32_t i) const {
+  const MwNode& n = nodes_[i];
+  if (n.kind == NodeKind::kFold) return 0;
+  int top = 0;
+  for (int q = 1; q < config_.players; ++q)
+    if (n.commit[size_t(q)] > n.commit[size_t(top)]) top = q;
+  // The most any other player can have in: a live one its whole stack, a folded one what it put in.
+  int64_t reach = 0;
+  for (int q = 0; q < config_.players; ++q) {
+    if (q == top) continue;
+    const bool folded = (n.folded >> q) & 1;
+    reach = std::max<int64_t>(reach, folded ? n.commit[size_t(q)] : config_.stack[size_t(q)]);
+  }
+  return std::max<int64_t>(0, int64_t(n.commit[size_t(top)]) - reach);
+}
+
 std::array<int32_t, kMwMaxPlayers> MultiwayTree::street_commit(uint32_t i) const {
   // The street's first node: walk up to the node below a chance node (or the root).
   uint32_t a = i;

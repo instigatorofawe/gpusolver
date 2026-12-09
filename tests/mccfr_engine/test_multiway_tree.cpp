@@ -246,3 +246,33 @@ TEST(mc14_multiway_tree_three_way_lines) {
   // Nobody acts after the only other player with chips folds when a third is all-in.
   for (const std::string& l : lines) CHECK(l.find("F F F") == std::string::npos);
 }
+
+// Review nit: uncalled chips. River, stacks 1000 / 1000 / 100, pot 800: the first player bets 400 (capped at the
+// second's stack), the second folds, the short stack calls all-in for 100: 300 of the bet are uncalled (settle_pots
+// returns them), so the contested pot is 800 + 100 + 100 + 0 = 1000. Nothing is uncalled while a player who could
+// match the bet is live, nor at fold terminals (the heads-up convention), nor anywhere heads-up.
+TEST(mc14_multiway_tree_uncalled) {
+  MultiwayConfig c = coarse3(800, {1000, 1000, 100});
+  c.initial_street = gs::Street::kRiver;
+  const MultiwayTree t(c);
+  int found = 0;
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    const std::string l = t.line(i);
+    if (l == "B400 F C") {
+      ++found;
+      CHECK(t.node(i).kind == gs::NodeKind::kShowdown);
+      CHECK(t.pot(i) == 1300 && t.uncalled(i) == 300);
+    } else if (l == "B400 F") {  // the short stack to act: it can match 100 of the 400 at most
+      ++found;
+      CHECK(t.node(i).kind == gs::NodeKind::kDecision && t.uncalled(i) == 300);
+    } else if (l == "B400 C C" || l == "B400" || l == "B400 F F" || l == "X X X") {
+      ++found;
+      CHECK(t.uncalled(i) == 0);
+    }
+  }
+  CHECK(found == 6);
+  MultiwayConfig h = coarse3(800, {1000, 1000, 0});
+  h.players = 2;
+  const MultiwayTree hu(h);
+  for (uint32_t i = 0; i < hu.size(); ++i) CHECK(hu.uncalled(i) == 0);
+}

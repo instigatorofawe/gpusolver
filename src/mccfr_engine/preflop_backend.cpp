@@ -1745,7 +1745,8 @@ class PreflopBackend final : public session::SolveBackend {
       h.street = api::Street(street_index(tn.street) + 1);
       h.actor = actor_of(w, i);
       for (size_t b = 0; b < w.nboard[w.pj(i)]; ++b) h.board.push_back(w.board[b]);
-      h.pot = root.pot + (mt.pot(w.post[w.pj(i)]) - mt.config().starting_pot);
+      // The contested pot: uncalled chips (a bet capped at a stack that then folded) are not in it (review nit).
+      h.pot = root.pot + (mt.pot(w.post[w.pj(i)]) - mt.config().starting_pot - mt.uncalled(w.post[w.pj(i)]));
       for (size_t s = 0; s < fr.commit.size(); ++s) {
         const int k = root.player_of(int(s));
         const int64_t post = k >= 0 ? tn.commit[size_t(k)] : 0;
