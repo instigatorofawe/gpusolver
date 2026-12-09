@@ -704,7 +704,7 @@ TEST(abs_ladder_presets) {
       {"b5000", 5000},  {"b10000", 10000}, {"b20000", 20000}};
   for (const auto& [name, k] : ladder) {
     const BuildConfig c = preset_config(name);
-    CHECK_EQ(c.preset, name);
+    CHECK(c.preset == name);
     for (int s = 0; s < 3; ++s) CHECK_EQ(c.buckets[size_t(s)], k);
     CHECK(c.max_iters == base.max_iters);
     CHECK_EQ(c.seed, base.seed);
