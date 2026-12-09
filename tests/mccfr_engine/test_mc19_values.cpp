@@ -3,12 +3,14 @@
 // every decision node, every class and action, within a few standard errors of the exact Pio-convention values.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <vector>
@@ -154,6 +156,200 @@ std::vector<double> mixed_with_uniform(const rules::PreflopTree& tree, std::vect
   return prof;
 }
 
+
+// A class's heads-up equity against a random hand (the committed class table): a strength order for synthetic
+// profiles.
+std::vector<double> class_strength() {
+  const pf::ClassTables t = pf::load_equity_tables_from_dir(2, pf::TerminalModel::kTrueGame, kTables);
+  std::vector<double> s(K);
+  for (int c = 0; c < K; ++c) {
+    double num = 0, den = 0;
+    for (int j = 0; j < K; ++j) {
+      num += t.w2[size_t(c * K + j)] * t.eq2[size_t(c * K + j)];
+      den += t.w2[size_t(c * K + j)];
+    }
+    s[size_t(c)] = num / den;
+  }
+  return s;
+}
+
+// A tight synthetic profile: classes below `fold_below` mostly fold, those above `jam_above` mostly take the last
+// (largest) action, the rest mostly the passive one; every action keeps some weight so every line is played. Weak
+// classes fold, so a folded seat's cards are biased toward low ranks: the dead-card effect is visible.
+std::vector<double> tight_profile(const rules::PreflopTree& tree, double fold_below, double jam_above) {
+  const std::vector<double> s = class_strength();
+  std::vector<double> p(size_t(K) * size_t(tree.counts().actions), 0.0);
+  for (int32_t id : tree.decision_nodes()) {
+    const rules::Node& nd = tree.node(id);
+    const auto e = tree.edges(id);
+    const size_t k = e.size();
+    double* base = p.data() + size_t(K) * size_t(tree.action_offset(nd.decision));
+    int fold = -1, passive = -1;
+    for (size_t a = 0; a < k; ++a) {
+      if (e[a].kind == rules::ActKind::kFold) fold = int(a);
+      if ((e[a].kind == rules::ActKind::kCall || e[a].kind == rules::ActKind::kCheck) && passive < 0) passive = int(a);
+    }
+    const double nonfold = double(k) - (fold >= 0 ? 1 : 0);
+    for (int c = 0; c < K; ++c) {
+      double* r = base + size_t(c) * k;
+      if (s[size_t(c)] > jam_above || (fold >= 0 && s[size_t(c)] > fold_below)) {
+        r[s[size_t(c)] > jam_above || passive < 0 ? k - 1 : size_t(passive)] += 0.7;
+        for (size_t a = 0; a < k; ++a)
+          if (int(a) != fold) r[a] += 0.3 / nonfold;
+      } else if (fold < 0) {
+        for (size_t a = 0; a < k; ++a) r[a] += 1.0 / double(k);
+      } else {
+        r[size_t(fold)] += 0.95;
+        for (size_t a = 0; a < k; ++a) r[a] += 0.05 / double(k);
+      }
+    }
+  }
+  return p;
+}
+
+// The policy below a preflop node on a dealt hand, every branch enumerated, terminals paid by the game itself
+// (the dealt board, every seat's cards removed).
+void enumerate_below(const PreflopGame& g, const std::vector<double>& prof, int32_t id, Deal& d, double* u) {
+  const rules::PreflopTree& t = g.rules_tree();
+  const rules::Node& nd = t.node(id);
+  const int n = g.num_players();
+  if (nd.kind != rules::NodeKind::kDecision) {
+    g.utilities(uint32_t(id), d, u);
+    return;
+  }
+  const auto e = t.edges(id);
+  const double* row =
+      prof.data() + size_t(K) * size_t(t.action_offset(nd.decision)) + size_t(d.cls[size_t(nd.actor)]) * e.size();
+  std::fill(u, u + n, 0.0);
+  double tmp[gs::kMaxSeats];
+  for (size_t a = 0; a < e.size(); ++a) {
+    if (!(row[a] > 0)) continue;
+    enumerate_below(g, prof, e[a].child, d, tmp);
+    for (int s = 0; s < n; ++s) u[s] += row[a] * tmp[s];
+  }
+}
+
+// A brute-force reference for any seat count: the game's own deals (uniform, true card removal between every seat,
+// folded ones included), each seat's sample weighted by the other seats' reach to the node, the policy below it
+// enumerated on the dealt board. Same layout as NodeValues (preflop: classes), with delta-method errors. Nothing
+// in it is shared with the estimator but the game's deal and utilities.
+struct BruteValues {
+  std::vector<double> ev, se, action_ev, action_se;
+};
+BruteValues brute_force_values(const PreflopGame& g, const std::vector<double>& prof, const std::vector<int32_t>& line,
+                               int64_t deals, uint64_t seed, gs::ThreadPool& pool) {
+  const rules::PreflopTree& t = g.rules_tree();
+  const int n = g.num_players();
+  const int32_t node = line.back();
+  const rules::Node& nd = t.node(node);
+  const int actor = nd.kind == rules::NodeKind::kDecision ? int(nd.actor) : -1;
+  const auto kids = t.edges(node);
+  const int k = actor >= 0 ? int(kids.size()) : 0;
+  std::vector<size_t> taken(line.size(), 0);
+  for (size_t j = 0; j + 1 < line.size(); ++j) {
+    const auto e = t.edges(line[j]);
+    while (e[taken[j]].child != line[j + 1]) ++taken[j];
+  }
+  // Per (seat, class): S0, S1, Q0, Q1, Q2; then per (actor class, action): A1, AQ1, AQ2.
+  const size_t stride = size_t(n * K) * 5 + size_t(K * k) * 3;
+  constexpr int64_t kChunk = 1 << 14;
+  const size_t chunks = size_t((deals + kChunk - 1) / kChunk);
+  std::vector<std::vector<double>> acc(chunks);
+  pool.parallel_for(0, chunks, 1, [&](size_t ci, int) {
+    std::vector<double>& a = acc[ci];
+    a.assign(stride, 0.0);
+    Deal d{};
+    double u[gs::kMaxSeats], ua[gs::mccfr::kMaxActions][gs::kMaxSeats], reach[gs::kMaxSeats];
+    for (int64_t i = int64_t(ci) * kChunk; i < std::min<int64_t>(deals, int64_t(ci + 1) * kChunk); ++i) {
+      gs::mccfr::RngStream rng(seed, uint64_t(i), 0, gs::mccfr::RngPurpose::kValuePass);
+      g.deal(rng, d);
+      std::fill(reach, reach + n, 1.0);
+      for (size_t j = 0; j + 1 < line.size(); ++j) {
+        const rules::Node& p = t.node(line[j]);
+        reach[p.actor] *= prof[size_t(K) * size_t(t.action_offset(p.decision)) +
+                               size_t(d.cls[size_t(p.actor)]) * p.num_edges + taken[j]];
+      }
+      if (actor >= 0) {
+        const double* row = prof.data() + size_t(K) * size_t(t.action_offset(nd.decision)) +
+                            size_t(d.cls[size_t(actor)]) * size_t(k);
+        std::fill(u, u + n, 0.0);
+        for (int x = 0; x < k; ++x) {
+          enumerate_below(g, prof, kids[size_t(x)].child, d, ua[x]);
+          for (int s = 0; s < n; ++s) u[s] += row[x] * ua[x][s];
+        }
+      } else {
+        enumerate_below(g, prof, node, d, u);
+      }
+      for (int s = 0; s < n; ++s) {
+        if (!((nd.live_mask >> s) & 1)) continue;
+        double w = 1;
+        for (int q = 0; q < n; ++q)
+          if (q != s) w *= reach[q];
+        if (!(w > 0)) continue;
+        const double paid = g.paid_at(uint32_t(node), s), v = u[s] + paid, w2 = w * w;
+        double* st = a.data() + size_t(s * K + d.cls[size_t(s)]) * 5;
+        st[0] += w;
+        st[1] += w * v;
+        st[2] += w2;
+        st[3] += w2 * v;
+        st[4] += w2 * v * v;
+        if (s == actor)
+          for (int x = 0; x < k; ++x) {
+            const double va = ua[x][s] + paid;
+            double* as = a.data() + size_t(n * K) * 5 + (size_t(d.cls[size_t(s)]) * size_t(k) + size_t(x)) * 3;
+            as[0] += w * va;
+            as[1] += w2 * va;
+            as[2] += w2 * va * va;
+          }
+      }
+    }
+  });
+  std::vector<double> tot(stride, 0.0);
+  for (const auto& a : acc)
+    for (size_t j = 0; j < stride; ++j) tot[j] += a[j];
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  BruteValues out;
+  out.ev.assign(size_t(n * K), nan);
+  out.se.assign(size_t(n * K), nan);
+  out.action_ev.assign(size_t(k * K), nan);
+  out.action_se.assign(size_t(k * K), nan);
+  const auto se_of = [](double s0, double s1, double q0, double q1, double q2) {
+    const double m = s1 / s0;
+    return std::sqrt(std::max(0.0, q2 - 2 * m * q1 + m * m * q0)) / s0;
+  };
+  for (int i = 0; i < n * K; ++i) {
+    const double* st = tot.data() + size_t(i) * 5;
+    if (!(st[0] > 0)) continue;
+    out.ev[size_t(i)] = st[1] / st[0];
+    out.se[size_t(i)] = se_of(st[0], st[1], st[2], st[3], st[4]);
+    if (i / K != actor) continue;
+    const int c = i % K;
+    for (int x = 0; x < k; ++x) {
+      const double* as = tot.data() + size_t(n * K) * 5 + (size_t(c) * size_t(k) + size_t(x)) * 3;
+      out.action_ev[size_t(x * K + c)] = as[0] / st[0];
+      out.action_se[size_t(x * K + c)] = se_of(st[0], as[0], st[2], as[1], as[2]);
+    }
+  }
+  return out;
+}
+
+// z-scores of the estimator against the brute force over every cell both have (finite values and errors).
+struct ZStats {
+  int cells = 0, over4 = 0;
+  double worst_z = 0, worst_bb = 0, sum_z = 0;
+  void add(double est, double est_se, double ref, double ref_se, double bb) {
+    if (!std::isfinite(est) || !std::isfinite(ref) || !std::isfinite(est_se) || !std::isfinite(ref_se)) return;
+    const double se = std::hypot(est_se, ref_se);
+    if (!(se > 0)) return;
+    const double z = (est - ref) / se;
+    ++cells;
+    over4 += std::fabs(z) > 4;
+    sum_z += z;
+    worst_z = std::max(worst_z, std::fabs(z));
+    worst_bb = std::max(worst_bb, std::fabs(est - ref) / bb);
+  }
+  double mean_z() const { return cells ? sum_z / cells : 0.0; }
+};
 }  // namespace
 
 // Heads-up push/fold 10 bb: pushfold_exact's equilibrium, both decisions, every class and action. With the combo
@@ -304,5 +500,103 @@ TEST(mc19_values_time_cap) {
   for (int c = 0; c < 2 * K; ++c) {
     CHECK(std::isfinite(v.ev[size_t(c)]));
     CHECK(std::isfinite(v.ev_se[size_t(c)]));
+  }
+}
+
+// Three-way push/fold 10 bb (review fix): the multiway paths against the brute force, at every decision node: the
+// seat-ordered sequential importance sampling with inclusion-exclusion over the used cards, multiway showdowns,
+// and the heads-up showdowns with a folded seat whose cards are dead. A tight profile makes the folded seats'
+// hands weak (the dead-card effect the heads-up combo table ignores: measured +1 mean z and 27 of 169 classes
+// beyond 3 SE when the table was used here). The combo table is passed as the backend passes it: node_values must
+// not use it with three seats. Every cell within 5 combined errors, few beyond 4, and no systematic shift.
+TEST(mc19_values_3way_pushfold_vs_brute_force) {
+  const std::array<double, 3> st{10, 10, 10};
+  const rules::PreflopTree tree = pf::compile_or_throw(pf::pushfold_spot(3, st, 0.0));
+  const std::vector<double> prof = tight_profile(tree, 0.5, 0.62);
+  const PreflopGame game(tree, {});
+  const double bb = double(tree.spot().bb);
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
+  const auto lines = lines_of(tree);
+  ValueOptions vo;
+  vo.max_deals = int64_t(1) << 20;
+  vo.combo = &combo_table();
+  vo.reached_only = true;
+  ZStats all, folded;  // every node; the nodes with a folded seat
+  int nodes = 0;
+  for (const int32_t id : tree.decision_nodes()) {
+    const std::vector<int32_t>& line = lines[size_t(id)];
+    const NodeValues v = node_values(game, Policy{prof, nullptr}, line, {}, vo, seed_base() + uint64_t(id), &pool);
+    const BruteValues b = brute_force_values(game, prof, line, int64_t(1) << 21, 7919 + seed_base() + uint64_t(id), pool);
+    const bool any_folded = std::popcount(uint32_t(tree.node(id).live_mask)) < 3;
+    ZStats z;
+    for (size_t i = 0; i < b.ev.size(); ++i) z.add(v.ev[i], v.ev_se[i], b.ev[i], b.se[i], bb);
+    for (size_t i = 0; i < b.action_ev.size(); ++i) z.add(v.action_ev[i], v.action_se[i], b.action_ev[i], b.action_se[i], bb);
+    std::printf("  3-way %-6s (%d live): %d cells, worst |z| %.2f, |z|>4 %d, mean z %+.3f, worst %.3f bb\n",
+                tree.path(id).c_str(), std::popcount(uint32_t(tree.node(id).live_mask)), z.cells, z.worst_z, z.over4,
+                z.mean_z(), z.worst_bb);
+    for (ZStats* t : {&all, any_folded ? &folded : nullptr}) {
+      if (!t) continue;
+      t->cells += z.cells;
+      t->over4 += z.over4;
+      t->sum_z += z.sum_z;
+      t->worst_z = std::max(t->worst_z, z.worst_z);
+      t->worst_bb = std::max(t->worst_bb, z.worst_bb);
+    }
+    ++nodes;
+  }
+  std::printf("  3-way push/fold: %d nodes, %d cells, worst |z| %.2f, |z|>4 %d, mean z %+.3f (folded-seat nodes %+.3f "
+              "over %d cells)\n",
+              nodes, all.cells, all.worst_z, all.over4, all.mean_z(), folded.mean_z(), folded.cells);
+  CHECK_EQ(nodes, 6);
+  CHECK(all.cells > 1500);
+  CHECK(folded.cells > 500);
+  CHECK(all.worst_z < 5);
+  CHECK(all.over4 <= 3);
+  CHECK(std::fabs(all.mean_z()) < 0.15);
+  CHECK(std::fabs(folded.mean_z()) < 0.2);
+}
+
+// No standard error from a handful of samples (review fix): with 64 deals at a deep 6-max node, a value is served
+// but its error is +inf (unknown, "±?") unless it rests on enough samples; never 0. max_deals is a hard cap.
+TEST(mc19_values_few_samples_no_error) {
+  std::ifstream f(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2" / "6max_100bb.ispot");
+  std::stringstream ss;
+  ss << f.rdbuf();
+  const rules::PreflopTree tree = compile_spot(json::parse(ss.str())["spot"].dump());
+  const std::vector<double> prof = tight_profile(tree, 0.5, 0.62);
+  const PreflopGame game(tree, {});
+  const auto w = tree.walk("F/F/F/R250/F");
+  CHECK(w.error == rules::PathWalk::kOk);
+  if (w.error != rules::PathWalk::kOk) return;
+  for (const int64_t deals : {int64_t(1), int64_t(64), int64_t(2048)}) {
+    ValueOptions vo;
+    vo.max_deals = deals;
+    vo.combo = &combo_table();
+    vo.reached_only = true;
+    const NodeValues v = node_values(game, Policy{prof, nullptr}, w.line, {}, vo, 7, nullptr);
+    int estimated = 0, unknown = 0, zero = 0;
+    for (size_t i = 0; i < v.ev.size(); ++i) {
+      if (!std::isfinite(v.ev[i]) || v.weight[i] == 1) continue;  // not estimated, or folded (exact 0)
+      ++estimated;
+      unknown += !std::isfinite(v.ev_se[i]);
+      zero += v.ev_se[i] == 0;
+    }
+    int azero = 0, aunknown = 0, afinite = 0;
+    for (size_t i = 0; i < v.action_ev.size(); ++i)
+      if (std::isfinite(v.action_ev[i])) {
+        ++afinite;
+        azero += v.action_se[i] == 0;
+        aunknown += !std::isfinite(v.action_se[i]);
+      }
+    std::printf("  max_deals %lld: %lld deals, %d estimated values (%d without an error, %d with 0), actions %d (%d "
+                "without, %d with 0)\n",
+                (long long)deals, (long long)v.deals, estimated, unknown, zero, afinite, aunknown, azero);
+    CHECK(v.deals <= deals);
+    CHECK_EQ(zero, 0);
+    CHECK_EQ(azero, 0);
+    if (deals <= 64) {
+      CHECK(estimated > 0);
+      CHECK(unknown == estimated);  // no target reaches 8 samples in 64 deals over 5 seats and 169 classes
+    }
   }
 }
