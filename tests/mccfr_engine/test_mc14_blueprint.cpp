@@ -399,6 +399,7 @@ TEST(mc14_api_three_way_browse_save_open) {
   CHECK(fr.node.live_seats.size() == 3);
   // A three-way flop decision.
   const std::string flop = root_path + "/DQsJh2h";
+  constexpr uint32_t kAll = kStrategy | kReach | kValues | kActionValues | kEquity | kMatchups | kCategories;
   const NavResult f = nav3(*live.p, flop, kAll);
   if (!f.status.ok()) std::fprintf(stderr, "flop: %s\n", f.status.message.c_str());
   CHECK(f.status.ok() && f.node.header.street == Street::kFlop && f.node.header.kind == NodeKind::kDecision);
