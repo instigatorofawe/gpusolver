@@ -215,7 +215,12 @@ TEST(spot_check_pointers) {
       {[](json& s) { s["seats"][1]["stack"] = 0; }, "/seats/1/stack", 2},
       {[](json& s) { s["seats"][1]["stack"] = 900; }, "/seats/0/stack", 1},
       {[](json& s) { s["seats"][1]["role"] = "OOP"; }, "/seats/1/role", 2},
-      {[](json& s) { s["seats"].push_back({{"id", "CO"}, {"stack", 975}, {"range", "AA"}}); }, "/seats", 2},
+      // Three seats are nlhe_mccfr's (MC14, check_multiway); four are refused.
+      {[](json& s) {
+         s["seats"].push_back({{"id", "CO"}, {"stack", 975}, {"range", "AA"}});
+         s["seats"].push_back({{"id", "HJ"}, {"stack", 975}, {"range", "KK"}});
+       },
+       "/seats", 2},
       {[](json& s) { s["start"]["street"] = "preflop"; }, "/start/street", 2},
       {[](json& s) { s["start"]["board"] = "QsJh2"; }, "/start/board", 2},
       {[](json& s) { s["start"]["board"] = "QsQs2h"; }, "/start/board", 2},

@@ -1976,17 +1976,16 @@ CheckResult check_multiway(const std::string& text) {
   double total = pot;
   for (const SeatIn& si : seats) total += si.stack;
   if (total / chip_unit > double(1 << 30)) c.err("/start/pot", "pot + stacks exceed the engine's limit of 2^30 chip units");
+  // seats[].committed: display only, as in a heads-up spot (dead money = pot - sum).
   bool any_committed = false;
   double committed_sum = 0;
   for (const SeatIn& si : seats)
     if (si.committed) {
       any_committed = true;
       committed_sum += *si.committed;
-      if (!multiple_of(*si.committed, chip_unit))
-        c.err("/game/chip_unit", "committed " + fmt(*si.committed) + " is not a multiple of the chip unit");
     }
   if (any_committed && committed_sum > pot * (1 + 1e-12))
-    c.err("/seats", "committed amounts sum to " + fmt(committed_sum) + ", more than the pot " + fmt(pot));
+    c.warn("/seats", "committed amounts sum to " + fmt(committed_sum) + ", more than the pot " + fmt(pot));
   // Ranges against the board, and one deal of the three hands together (true card removal).
   if (!board.empty() && c.errors == 0) {
     std::vector<std::array<float, kNumCombos>> w;
@@ -2022,7 +2021,6 @@ CheckResult check_multiway(const std::string& text) {
     parse_multiway_tree(c, *tree, ids, street, chip_unit, cfg, tree_norm);
   }
   if (c.errors > 0) return res;
-  if (any_committed == false) committed_sum = pot;
   cfg.starting_pot = int32_t(std::llround(pot / chip_unit));
   for (size_t i = 0; i < seats.size(); ++i) cfg.stack[i] = int32_t(std::llround(seats[i].stack / chip_unit));
   try {

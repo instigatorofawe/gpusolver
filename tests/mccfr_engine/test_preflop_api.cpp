@@ -548,6 +548,7 @@ TEST(mc8_check_spot_leaf_model) {
   CHECK(!check_spot(bp.dump()).status.ok() || bp["tree"]["postflop"][0]["when"].contains("players"));
   bp["tree"]["postflop"][0]["when"].erase("players");
   const SpotCheck cp = check_spot(bp.dump());
+  std::printf("  cp: %d %s %s\n", int(cp.status.code), cp.status.location.c_str(), cp.status.message.c_str());
   CHECK(!cp.status.ok() && cp.status.location == "/tree/postflop/0");
   CHECK(cp.status.message.find("heads-up") != std::string::npos);
   bp["tree"]["postflop"][0]["when"]["players"] = 2;
