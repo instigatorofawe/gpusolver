@@ -2,16 +2,24 @@
 // tool evlive: runs a live nlhe_mccfr job for some seconds (or opens a saved solution), then queries nodes and
 // prints, per class of the actor, the EV, the action EVs (with their standard errors when the engine serves
 // them) and the strategy, flagging classes that mostly play an action that is not their best by more than
-// `flag_se` standard errors (2 by default; "plays non-best").
+// `flag_se` combined standard errors ("plays non-best").
 //
 //   mc19_evlive live <spot.ispot> <engine options json> <seconds> <threads> [--save file.gsol] path...
 //   mc19_evlive open <file.gsol> path...
+//   mc19_evlive gate <spot.ispot> <engine options json> <seconds> <threads> <max flagged %> <max query ms> path...
 //
-// Environment: MC19_FLAG_SE (the flag threshold in standard errors; 0 = flag any non-best action).
+// Gate (the 6-max smoke of mc19.md §4): over every class of the actor at every listed node, a clearly decided
+// class (one action at least 95% of its strategy) must not have a best action whose EV beats the played one by
+// more than 3 combined standard errors + 0.02 bb; the share of decided classes that do must stay at or under
+// `max flagged %`, and every query must answer within `max query ms` (0 = no limit). Exit 1 when the gate fails.
+//
+// Environment: MC19_FLAG_SE (live / open: the flag threshold in standard errors, default 2; 0 = flag any
+// non-best action played more than 60% of the time).
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
@@ -39,19 +47,32 @@ const char* kShow[] = {"AA",  "KK",  "QQ",  "JJ",  "TT",  "99",  "77",  "55",  "
                        "AQo", "AJo", "ATs", "A5s", "A2s", "KQs", "KJo", "K9s", "QJs", "JTs", "T9s", "98s",
                        "76s", "54s", "K7o", "Q8o", "J7o", "T6o", "Q4s", "J5o", "94o", "72o", "32o"};
 
-void dump(Solution& s, const std::string& path, double flag_se, double bb) {
+bool shown(const std::string& name) {
+  for (const char* s : kShow)
+    if (name == s) return true;
+  return false;
+}
+
+struct NodeStats {
+  double ms = 0;
+  int decided = 0, decided_flagged = 0, flagged = 0;
+  bool ok = false;
+};
+
+NodeStats dump(Solution& s, const std::string& path, double flag_se, double bb, bool gate) {
+  NodeStats out;
   NodeQuery q;
   q.path = path;
   q.fields = kStrategy | kReach | kValues | kActionValues;
   q.allow_stale_values = false;
   const auto tq = std::chrono::steady_clock::now();
   NavResult r = s.navigate(q);
-  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tq).count();
-  std::printf("query %s: %.0f ms\n", path.c_str(), ms);
+  out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tq).count();
+  std::printf("query %s: %.0f ms\n", path.c_str(), out.ms);
   const NodeView& v = r.node;
   if (!v.status.ok()) {
     std::printf("%s: %s\n", path.c_str(), v.status.message.c_str());
-    return;
+    return out;
   }
   const int n = int(v.seats.size());
   std::printf("\n== %s  actor=%s pot=%.1fbb values_iter=%u iter=%u (EVs in bb)\n   seat_ev:", path.c_str(),
@@ -66,18 +87,22 @@ void dump(Solution& s, const std::string& path, double flag_se, double bb) {
   std::printf("\n");
   if (v.ev.empty()) {
     std::printf("   (no values)\n");
-    return;
+    return out;
   }
   const int actor = v.header.actor, A = int(v.header.actions.size());
-  if (actor < 0) return;
+  if (actor < 0) {
+    out.ok = true;
+    return out;
+  }
   const bool se = !v.action_ev_se.empty();
-  int flagged = 0, shown = 0;
-  for (const char* nm : kShow) {
+  out.ok = !gate || se;
+  for (int cls = 0; cls < gs::kNumHandClasses; ++cls) {
+    const std::string nm = gs::hand_class_name(cls);
     double ev = 0, ev_se = 0;
     std::vector<double> aev(size_t(A), 0), ase(size_t(A), 0), sg(size_t(A), 0);
     int cnt = 0;
     for (int c = 0; c < gs::kNumCombos; ++c) {
-      if (gs::hand_class_name(gs::hand_class_of_combo(c)) != nm) continue;
+      if (gs::hand_class_of_combo(c) != cls) continue;
       const size_t ix = size_t(actor) * gs::kNumCombos + size_t(c);
       if (!v.present[ix]) continue;
       ++cnt;
@@ -91,7 +116,6 @@ void dump(Solution& s, const std::string& path, double flag_se, double bb) {
       }
     }
     if (!cnt) continue;
-    ++shown;
     int best = 0, most = 0;
     for (int a = 1; a < A; ++a) {
       if (aev[size_t(a)] > aev[size_t(best)]) best = a;
@@ -101,17 +125,26 @@ void dump(Solution& s, const std::string& path, double flag_se, double bb) {
     const double gap = (aev[size_t(best)] - aev[size_t(most)]) / cnt;
     const double gse = std::hypot(ase[size_t(best)], ase[size_t(most)]) / cnt;
     const bool flag = best != most && sg[size_t(most)] / cnt > 0.6 && gap > flag_se * gse;
-    flagged += flag;
-    std::printf("   %-4s ev=%7.2f", nm, ev / cnt / bb);
+    out.flagged += flag;
+    // The gate's rule: a clearly decided class whose played action is clearly worse than the best.
+    const bool decided = sg[size_t(most)] / cnt >= 0.95;
+    const bool bad = decided && best != most && gap > 3 * gse + 0.02 * bb;
+    out.decided += decided;
+    out.decided_flagged += bad;
+    if (!shown(nm) && !bad) continue;
+    std::printf("   %-4s ev=%7.2f", nm.c_str(), ev / cnt / bb);
     if (!v.ev_se.empty()) std::printf("±%.2f", ev_se / cnt / bb);
     std::printf(" |");
     for (int a = 0; a < A; ++a) {
-      std::printf(" %s %4.2f @%7.2f", v.header.actions[size_t(a)].token.c_str(), sg[size_t(a)] / cnt, aev[size_t(a)] / cnt / bb);
+      std::printf(" %s %4.2f @%7.2f", v.header.actions[size_t(a)].token.c_str(), sg[size_t(a)] / cnt,
+                  aev[size_t(a)] / cnt / bb);
       if (se) std::printf("±%.2f", ase[size_t(a)] / cnt / bb);
     }
-    std::printf("%s\n", flag ? "   <-- plays non-best" : "");
+    std::printf("%s\n", bad ? "   <-- decided on a worse action" : flag ? "   <-- plays non-best" : "");
   }
-  std::printf("   flagged %d of %d classes shown\n", flagged, shown);
+  std::printf("   %d classes flagged (non-best by %.1f se); %d decided, %d of them on a clearly worse action\n",
+              out.flagged, flag_se, out.decided, out.decided_flagged);
+  return out;
 }
 }  // namespace
 
@@ -119,7 +152,8 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::fprintf(stderr,
                  "usage: mc19_evlive live <spot> <options json> <seconds> <threads> [--save file] path...\n"
-                 "       mc19_evlive open <file.gsol> path...\n");
+                 "       mc19_evlive open <file.gsol> path...\n"
+                 "       mc19_evlive gate <spot> <options json> <seconds> <threads> <max flagged %%> <max ms> path...\n");
     return 2;
   }
   const double flag_se = std::getenv("MC19_FLAG_SE") ? std::atof(std::getenv("MC19_FLAG_SE")) : 2.0;
@@ -128,8 +162,9 @@ int main(int argc, char** argv) {
   Solution* s = nullptr;
   Job* j = nullptr;
   int first = 3;
-  if (mode == "live") {
-    if (argc < 6) return 2;
+  double max_pct = 100, max_ms = 0;
+  if (mode == "live" || mode == "gate") {
+    if (argc < (mode == "gate" ? 8 : 6)) return 2;
     std::ifstream f(argv[2]);
     std::stringstream ss;
     ss << f.rdbuf();
@@ -159,7 +194,11 @@ int main(int argc, char** argv) {
     std::printf("finished: iter=%u values_iter=%u state=%d %s\n", p.iteration, p.values_iteration, int(p.state),
                 p.error.message.c_str());
     first = 6;
-    if (argc > 7 && std::string(argv[6]) == "--save") {
+    if (mode == "gate") {
+      max_pct = std::atof(argv[6]);
+      max_ms = std::atof(argv[7]);
+      first = 8;
+    } else if (argc > 7 && std::string(argv[6]) == "--save") {
       const SaveResult sr = j->save(argv[7], SaveMode::kStandard);
       std::printf("save %s: %s\n", argv[7], sr.status.ok() ? "ok" : sr.status.message.c_str());
       first = 8;
@@ -178,9 +217,30 @@ int main(int argc, char** argv) {
     q.fields = 0;
     return s->node(q);
   }();
-  double bb = 100;  // chips per bb: the spot's; the root's SB+BB blinds are 1.5 bb in every example spot
-  if (root.status.ok() && root.header.committed.size() >= 2)
-    bb = double(root.header.committed[1]) > 0 ? double(root.header.committed[1]) : bb;
-  for (int i = first; i < argc; ++i) dump(*s, argv[i], flag_se, bb);
+  double bb = 100;  // chips per bb: the big blind's commitment at the root
+  if (root.status.ok() && root.header.committed.size() >= 2 && root.header.committed[1] > 0)
+    bb = double(root.header.committed[1]);
+  int decided = 0, bad = 0;
+  bool ok = true;
+  for (int i = first; i < argc; ++i) {
+    const NodeStats ns = dump(*s, argv[i], flag_se, bb, mode == "gate");
+    decided += ns.decided;
+    bad += ns.decided_flagged;
+    ok = ok && ns.ok;
+    if (max_ms > 0 && ns.ms > max_ms) {
+      std::printf("GATE: query %s took %.0f ms (limit %.0f)\n", argv[i], ns.ms, max_ms);
+      ok = false;
+    }
+  }
+  const double pct = decided ? 100.0 * bad / decided : 0.0;
+  std::printf("\nsummary: %d decided classes, %d on a clearly worse action (%.2f%%)\n", decided, bad, pct);
+  if (mode == "gate") {
+    if (pct > max_pct) {
+      std::printf("GATE: %.2f%% of decided classes play a clearly worse action (limit %.2f%%)\n", pct, max_pct);
+      ok = false;
+    }
+    std::printf("gate %s\n", ok ? "passed" : "FAILED");
+    return ok ? 0 : 1;
+  }
   return 0;
 }
