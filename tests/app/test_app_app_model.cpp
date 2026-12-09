@@ -2,6 +2,7 @@
 // pushed to every window (U1-8), session restore, crash recovery, favorites.
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 
 #include "app/app_model.hpp"
 #include "app/file_io.hpp"
@@ -214,7 +215,8 @@ TEST(app_model_recovery_and_favorites) {
 
 // MC7b: a saved preflop solution opens as a preflop window. The window's kind (preflop or heads-up tabs, the
 // seat count) is fixed when the UI creates it, right after AppModel::open returns, so the header must be read
-// by then: no tick, no helper-thread probe in between. Real engines (pushfold_exact saves 3-seat .isol files).
+// by then: no tick, no helper-thread probe in between. Real engines: pushfold_exact on the HU class table in
+// tests/data/equity.
 TEST(app_model_opens_a_saved_preflop_solution) {
   if (!engine_listed("pushfold_exact")) return;
   test::TempDir tmp("appmodel_pf");
@@ -222,17 +224,19 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   CHECK(save_settings(with_library(tmp), tmp / "config/settings.json"));
   AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
   app.load();
-  SpotDocument doc = preflop_document(find_preflop_preset("pf_3_10bb")->setup);
+  SpotDocument doc = preflop_document(find_preflop_preset("pf_2_10bb")->setup);
+  CHECK(doc.engine && doc.engine->engine_id == "pushfold_exact");
+  doc.engine->options_json = nlohmann::json{{"tables_dir", test::source_path("tests/data/equity").string()}}.dump();
   doc.targets->max_iterations = 32;
   doc.targets->max_seconds = 0;
   doc.targets->target_metric = 0;
   Workspace* w = app.new_window(doc);
-  CHECK(w->preflop() && w->seat_count() == 3);
+  CHECK(w->preflop() && w->seat_count() == 2);
   CHECK(w->perform("tree.build").ok());
   CHECK(tick_until(*w, ui, 20, [&] { return w->job().state() == api::JobState::kReady; }));
   CHECK(w->perform("solver.go").ok());
   CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kFinished; }));
-  const fs::path file = tmp / "lib/Solutions/pf3.isol";
+  const fs::path file = tmp / "lib/Solutions/pf2.isol";
   CHECK(w->save_to(file).ok());
   CHECK(tick_until(*w, ui, 20, [&] { return w->job().solution_saved(); }));
   app.close_window(w);
@@ -242,13 +246,13 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   CHECK(b != nullptr && err.ok());
   if (!b) return;
   // Before any tick: the spot comes from the header the open read.
-  CHECK(b->browse_mode() && b->preflop() && b->seat_count() == 3);
+  CHECK(b->browse_mode() && b->preflop() && b->seat_count() == 2);
   CHECK(b->loader().phase() != SolutionLoader::Phase::kProbing);
   CHECK(!b->active_spot_json().empty());
   CHECK(tick_until(*b, ui, 20, [&] { return b->loader().phase() == SolutionLoader::Phase::kOpen; }));
   CHECK(tick_until(*b, ui, 20, [&] { return b->browser().snapshot() && !b->browser().loading(); }));
   const auto* s = b->browser().snapshot();
-  CHECK(s && s->node().seats.size() == 3);
+  CHECK(s && s->node().seats.size() == 2);
   // The next decision browses like a solved window: the first action of the root, then the node after it.
   if (s && !s->node().header.actions.empty()) {
     b->browser().go_to(s->node().header.actions[0].token);
