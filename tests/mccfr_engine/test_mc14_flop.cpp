@@ -4,7 +4,9 @@
 // flop spot.
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <nlohmann/json.hpp>
 
 #include "gpusolver/api/engine.hpp"
@@ -201,4 +203,36 @@ TEST(mc14_flop_sampled_best_response) {
   std::printf(" chips (pot 900)\n");
   for (int p = 0; p < 3; ++p) CHECK(late.best_response[size_t(p)] >= late.value[size_t(p)] - 1e-9);
   CHECK(late.nash_conv < early.nash_conv);
+}
+
+// The API: nlhe_mccfr estimates a three-way postflop spot (decisions per street, the bucket store); the build
+// refuses it cleanly (kUnsupported) until a backend serves these spots; hu_postflop refuses three seats.
+TEST(mc14_api_three_way_spot_estimate_and_build) {
+  const std::string s = flop_spot().dump();
+  const gs::api::Estimate e = gs::api::estimate(
+      s, {"nlhe_mccfr", 0, gs::api::Performance::kBalanced, R"({"buckets":{"flop":200,"turn":200,"river":200}})"});
+  if (!e.status.ok()) std::fprintf(stderr, "estimate: %s\n", e.status.message.c_str());
+  CHECK(e.status.ok() && e.streets.size() == 3 && e.streets[0].decisions > 0 && e.bytes > 0);
+  if (!e.status.ok()) return;
+  const json d = json::parse(e.details_json);
+  CHECK(d["seats"] == 3 && d["buckets"][0] == 200);
+  std::printf("  coarse three-way flop spot: %s, store %.2f MB at 200 buckets\n", e.details_json.c_str(),
+              double(e.bytes) / 1e6);
+  gs::api::Status cs;
+  gs::api::Job* job = gs::api::job_create("nlhe_mccfr", cs);
+  CHECK(job != nullptr);
+  if (job) {
+    const gs::api::Status b = job->build(s, {"nlhe_mccfr", 2, gs::api::Performance::kBalanced, "{}"});
+    bool refused = b.code == gs::api::Code::kUnsupported;
+    for (int i = 0; i < 5000 && b.ok() && !refused; ++i) {  // an asynchronous build reports through progress
+      const gs::api::Progress p = job->progress(0);
+      if (p.state == gs::api::JobState::kFailed) refused = p.error.code == gs::api::Code::kUnsupported;
+      if (p.state == gs::api::JobState::kFailed || p.state == gs::api::JobState::kReady) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(refused);
+    gs_api_job_release(job);
+  }
+  const gs::api::Estimate hu = gs::api::estimate(s, {"hu_postflop", 0, gs::api::Performance::kBalanced, ""});
+  CHECK(!hu.status.ok() && hu.status.location == "/seats");
 }

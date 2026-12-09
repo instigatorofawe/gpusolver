@@ -382,6 +382,11 @@ Spot load_spot(const std::string& text) {
   const spot::CheckResult r = spot::check_preflop(text);
   if (const api::Diagnostic* e = r.first_error()) {
     if (r.legacy) throw BuildError(Code::kFormat, spot::kLegacySpotMessage);
+    // MC14: a standalone three-way postflop spot checks (check_spot, estimate) but is not built here yet.
+    if (spot::CheckResult m = spot::check(text); m.multiway && !m.preflop_rooted && spot::check_multiway(text).ok())
+      throw BuildError(Code::kUnsupported,
+                       "three-way postflop spots are not solved through the API yet (MC14: estimate only; the "
+                       "mc14_threeway tool solves them)");
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
   }
   Spot s;
@@ -2168,7 +2173,58 @@ bool abstraction_available(const std::string& header_json, const std::string& so
   }
 }
 
+namespace {
+// MC14 (mc14.md §6): a standalone three-way postflop spot: the N-seat tree's decisions per street and the
+// (node, bucket) store of FlopGame training (B buckets per street, as a blueprint). The API does not build these
+// spots yet (the build refuses them); the estimate tells what a solve would hold.
+api::Estimate estimate_multiway(const spot::CheckResult& r, const api::EngineOptions& o) {
+  api::Estimate est;
+  if (o.engine_id != kNlheMccfrId) {
+    est.status = {Code::kUnsupported, "three-way postflop spots are solved by nlhe_mccfr only", "/seats"};
+    return est;
+  }
+  Options opts;
+  try {
+    opts = parse_options(o.engine_json, false, true);
+  } catch (const std::exception& e) {
+    est.status = {Code::kInvalidArgument, e.what(), "/engine/options"};
+    return est;
+  }
+  const spot::MultiwayTree t(r.mw->tree);
+  std::array<int64_t, 3> dec{};
+  uint64_t bytes = 0;
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    const spot::MwNode& n = t.node(i);
+    if (n.kind != gs::NodeKind::kDecision) continue;
+    const int slot = street_index(n.street);
+    ++dec[size_t(slot)];
+    bytes += uint64_t(opts.buckets[size_t(slot)]) * mccfr::infoset_stride(n.num_children);
+  }
+  const api::Street streets[3] = {api::Street::kFlop, api::Street::kTurn, api::Street::kRiver};
+  for (int slot = street_index(r.mw->street); slot < 3; ++slot)
+    est.streets.push_back({streets[slot], dec[size_t(slot)], 0});
+  est.bytes = bytes;
+  est.bytes_available = platform::available_memory_bytes();
+  est.fits_ram = est.bytes < uint64_t(0.7 * double(est.bytes_available));
+  est.warnings.push_back("three-way postflop spots: estimate only; the API build is not available yet (MC14: "
+                         "solve with the mc14_threeway tool)");
+  est.details_json = json{{"seats", 3}, {"nodes", t.size()}, {"decisions", {dec[0], dec[1], dec[2]}},
+                          {"buckets", {opts.buckets[0], opts.buckets[1], opts.buckets[2]}}, {"store_bytes", bytes}}
+                         .dump();
+  return est;
+}
+}  // namespace
+
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o) {
+  if (spot::CheckResult m = spot::check(spot_json); m.multiway && !m.legacy && !m.preflop_rooted) {
+    m = spot::check_multiway(spot_json);
+    if (const api::Diagnostic* e = m.first_error()) {
+      api::Estimate est;
+      est.status = {Code::kInvalidArgument, e->message, e->pointer};
+      return est;
+    }
+    return estimate_multiway(m, o);
+  }
   api::Estimate est;
   const spot::CheckResult r = spot::check_preflop(spot_json);
   if (const api::Diagnostic* e = r.first_error()) {
