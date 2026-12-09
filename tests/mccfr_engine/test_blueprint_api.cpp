@@ -379,7 +379,7 @@ void check_live_values(const NodeView& v, int s0, int s1, int step) {
     double sum = 0;
     for (double f : v.action_freq_real) sum += f;
     CHECK(v.action_freq_real.size() == v.header.actions.size());
-    CHECK_NEAR(sum, 1.0, 1e-9);
+    CHECK_NEAR(sum, 1.0, 1e-5);  // f32 strategies
   }
 }
 
