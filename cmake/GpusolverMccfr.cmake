@@ -40,3 +40,8 @@ target_link_libraries(mc8_eqr PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options
 add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
 target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC19 (docs/design/mc19.md): per-class preflop EVs against the strategy of a live job or a saved solution.
+add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
+target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
