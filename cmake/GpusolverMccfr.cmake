@@ -41,3 +41,8 @@ target_link_libraries(mc8_eqr PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options
 add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
 target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC14 (docs/design/mc14.md §7): three-way postflop quality measures (exact river best responses, sampled
+# best responses over buckets, seed stability) and tree sizes of standalone three-seat spots.
+add_executable(mc14_threeway tools/mccfr/mc14_threeway.cpp)
+target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
