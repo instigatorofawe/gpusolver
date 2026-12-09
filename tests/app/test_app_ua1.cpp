@@ -19,6 +19,8 @@
 #include "app/file_io.hpp"
 #include "app/live_seats.hpp"
 #include "app/pk_combo.hpp"
+#include "app/range_explorer.hpp"
+#include "app/range_graph.hpp"
 #include "app/runouts_model.hpp"
 #include "app/spot_document.hpp"
 #include "app/spot_selector.hpp"
@@ -227,6 +229,15 @@ TEST(app_ua1_live_seat_adapter) {
   cmp.set_nodes(v, v, "Before", "After");
   CHECK(cmp.valid() && cmp.seat_labels().size() == 2 && cmp.seat_deltas().size() == 2);
   CHECK(cmp.before().header.actor == 0 && cmp.after().seats[1].index == 5);
+  // The Range Explorer and the graph list the two live seats; per-seat filter masks of all six are narrowed.
+  const RangeExplorer x = range_explorer(&v, ExplorerInput{});
+  CHECK(x.seat_names == (std::vector<std::string>{"BB", "BTN"}));
+  GraphInput gi;
+  std::vector<std::vector<uint8_t>> masks(6, std::vector<uint8_t>(N, 1));
+  masks[5].assign(N, 0);  // BTN filtered out entirely
+  gi.filter = &masks;
+  const RangeGraph g = range_graph(&v, gi);
+  CHECK(g.seats.size() == 2 && g.seats[0].name == "BB" && g.seats[1].name == "BTN");
 }
 
 // §3.4: the bucket id in the combo detail at a blueprint postflop decision.

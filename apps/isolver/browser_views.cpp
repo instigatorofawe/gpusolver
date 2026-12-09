@@ -1425,7 +1425,7 @@ std::vector<std::vector<uint8_t>> BrowserViews::hover_masks(const std::vector<st
   const auto* s = snapshot();
   if (!s || hovered_row_.empty()) return hover;
   const gs::api::NodeView& node = s->node();
-  for (int seat = 0; seat < int(node.seats.size()); ++seat) {
+  for (const int seat : gs::app::panel_seats(node)) {  // UA1: the graph's seats (the two live ones postflop)
     std::vector<uint8_t> m = gs::app::explorer_row_mask(node, seat, hovered_row_, ws_->browser().custom_groups());
     if (m.empty()) return {};
     if (size_t(seat) < masks.size())

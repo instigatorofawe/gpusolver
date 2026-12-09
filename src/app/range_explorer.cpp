@@ -7,6 +7,7 @@
 
 #include "app/hand_math.hpp"
 #include "app/line_view.hpp"
+#include "app/live_seats.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -86,6 +87,11 @@ size_t RangeExplorer::row_count() const {
 }
 
 RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput& in) {
+  // UA1 (unified_app.md §3.2): a postflop node of an N-seat solution lists its two live seats.
+  if (node && has_live_pair(*node)) {
+    const gs::api::NodeView v = two_seat_view(*node);
+    return range_explorer(&v, in);
+  }
   RangeExplorer x;
   if (!node || node->seats.empty()) {
     x.empty_text = "No node";
