@@ -12,8 +12,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "api/node_flags.hpp"
 #include "api/stub/mccfr_stub.hpp"
 #include "gpusolver/equity/tables.hpp"
+#include "gpusolver/hand_categories.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/platform.hpp"
@@ -22,6 +24,7 @@
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/node_equity.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/uuid.hpp"
 #include "spot/spot.hpp"
@@ -619,6 +622,9 @@ class PreflopBackend final : public session::SolveBackend {
     const bool pf = kind_ == Kind::kPushfold || (kind_ == Kind::kLoaded && loaded_engine_ == kPushfoldExactId);
     Capabilities c = pf ? pushfold_exact_info().caps : nlhe_mccfr_info().caps;
     c.card_abstraction = bool(bp_);  // MC10: a blueprint's postflop is bucketed
+    // UA1 (gui_contracts.md §4.15): a blueprint's postflop nodes serve runout reports (one-card deals, through
+    // live_seat_view); NodeFlags::runouts says where. Preflop nodes and the flop deal never do.
+    c.runouts = bool(bp_);
     if (kind_ == Kind::kLoaded) {
       c.resumable = !pf && loaded_mode_ == "full";
       c.save_modes = save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly) |
@@ -784,9 +790,8 @@ class PreflopBackend final : public session::SolveBackend {
       v.status = {Code::kInvalidArgument, "not a chance node", v.path};
       return v;
     }
-    v.street = api::Street::kFlop;
-    v.cards_per_deal = 3;
-    for (int c = 0; c < 52; ++c) v.cards.push_back({c, api::CardState::kDealt, c});
+    // UA1 (unified_app.md §3.3): a flop is offered only where the line goes on into postflop.
+    api::detail::flop_chance(v, flop_state(w.pre.back()));
     return v;
   }
   std::string canonical_path(const std::string& any_form, Status& out) override {
@@ -1300,6 +1305,14 @@ class PreflopBackend final : public session::SolveBackend {
     }
     return w;
   }
+  // UA1 (gui_contracts.md §4.15): what a flop root of this solution leads to (kNone for any other preflop node).
+  api::PostflopState flop_state(int32_t pre) const {
+    const McNode& nd = spot_.view->node(pre);
+    if (nd.kind != McKind::kFlop) return api::PostflopState::kNone;
+    if (nd.live() > 2) return api::PostflopState::kMultiway;
+    if (!bp_ || bp_->root_of_pre(pre) < 0) return api::PostflopState::kNoPostflop;
+    return bk_ ? api::PostflopState::kAvailable : api::PostflopState::kAbstractionMissing;
+  }
   std::string path_of(const Walk& w, size_t i) const {
     return w.is_post(i) ? w.paths[w.pj(i)] : spot_.view->node(w.pre[i]).path;
   }
@@ -1557,6 +1570,21 @@ class PreflopBackend final : public session::SolveBackend {
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < v.iteration;
     v.values_estimated = true;  // sampled values (mccfr.md §7), for pushfold_exact too
+    // UA1 (gui_contracts.md §4.15): the node's flags and the seats that play on. Postflop: the root's two seats,
+    // bucket strategies, runouts through the turn and river deals (the facade bounds every flag by the
+    // capabilities). A flop root: every seat still in, and what the root leads to.
+    if (post) {
+      const nlhe::PostflopRoot& root = bp_->root(w.root);
+      v.live_seats = {int32_t(root.oop), int32_t(root.ip)};
+      v.flags.abstracted = true;
+      v.flags.runouts = true;
+    } else if (const McNode& nd = spot_.view->node(w.pre.back()); nd.kind == McKind::kFlop) {
+      for (int s = 0; s < n; ++s)
+        if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);
+      api::detail::set_postflop(v.flags, flop_state(w.pre.back()));
+    }
+    // kCategories: per combo on the node's board (none before the flop: classify_into leaves both empty).
+    if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
     std::vector<float> rch(size_t(n) * kNumCombos);
     v.present.assign(size_t(n) * kNumCombos, 0);
     for (int s = 0; s < n; ++s) {
@@ -1565,6 +1593,26 @@ class PreflopBackend final : public session::SolveBackend {
       for (int c = 0; c < kNumCombos; ++c) v.present[size_t(s) * kNumCombos + size_t(c)] = r[size_t(c)] > 0;
     }
     if (q.fields & api::kReach) v.reach = rch;
+    // Range-level weights (nodeview.md §5): at a postflop node the two live seats' reach x matchups (UA1: the
+    // heads-up definition, so their aggregates describe one joint distribution); elsewhere, and for folded seats,
+    // reach alone (mccfr.md §7: no joint matchup weights multiway).
+    std::vector<double> wgt(rch.begin(), rch.end());
+    if (post) {
+      std::vector<float> match(size_t(n) * kNumCombos, 0.f);
+      const std::span<const Card> board(w.board.data(), w.nboard[w.pj(last)]);
+      for (int k = 0; k < 2; ++k) {
+        const int s = v.live_seats[size_t(k)], o = v.live_seats[size_t(1 - k)];
+        const size_t so = size_t(s) * kNumCombos;
+        board_matchups(board, std::span<const float, kNumCombos>(rch.data() + size_t(o) * kNumCombos, kNumCombos),
+                       std::span<float, kNumCombos>(match.data() + so, kNumCombos));
+        const auto& start = sp.weights[size_t(s)];
+        for (int c = 0; c < kNumCombos; ++c) {
+          if (!(start[size_t(c)] > 0)) match[so + size_t(c)] = 0.f;  // outside the seat's starting range
+          wgt[so + size_t(c)] = double(rch[so + size_t(c)]) * match[so + size_t(c)];
+        }
+      }
+      if (q.fields & api::kMatchups) v.matchups = std::move(match);
+    }
     const int A = num_actions(w, last);
     const int actor = actor_of(w, last);
     std::vector<float> strat;
@@ -1603,31 +1651,77 @@ class PreflopBackend final : public session::SolveBackend {
         if (q.fields & api::kActionValues) v.action_ev = aev;
       }
     }
+    // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
+    const bool want_equity = post && (q.fields & api::kEquity) != 0;
+    if (want_equity) {
+      const std::array<std::vector<float>, 2>& eq = equity_at(w, rch, v.live_seats);
+      v.equity.assign(size_t(n) * kNumCombos, 0.f);
+      for (int k = 0; k < 2; ++k)
+        std::copy(eq[size_t(k)].begin(), eq[size_t(k)].end(),
+                  v.equity.begin() + std::ptrdiff_t(v.live_seats[size_t(k)]) * kNumCombos);
+    }
+    const double pot = double(v.header.pot);
+    const bool fresh_eqr =
+        want_equity && want_values && (q.fields & api::kValues) != 0 && !v.values_stale && pot > 0;
+    if (fresh_eqr) {  // nodeview.md §5: ev / (equity x pot), 0 where the equity is 0
+      v.eqr.assign(size_t(n) * kNumCombos, 0.f);
+      for (size_t i = 0; i < v.eqr.size(); ++i)
+        v.eqr[i] = v.equity[i] > 0 ? float(double(ev[i]) / (double(v.equity[i]) * pot)) : 0.f;
+    }
     for (int s = 0; s < n; ++s) {
-      double combos = 0, evs = 0;
+      double combos = 0, wsum = 0, evs = 0, eqs = 0;
       for (int c = 0; c < kNumCombos; ++c) {
         const size_t i = size_t(s) * kNumCombos + size_t(c);
         combos += rch[i];
-        evs += double(rch[i]) * ev[i];
+        wsum += wgt[i];
+        evs += wgt[i] * ev[i];
+        if (want_equity) eqs += wgt[i] * v.equity[i];
       }
       v.seat_combos.push_back(combos);
-      if (want_values) v.seat_ev.push_back(combos > 0 ? evs / combos : 0);
+      if (want_values) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
+      if (want_equity) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
+      if (fresh_eqr) v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
     }
     if (A > 0) {
       const double tot = v.seat_combos[size_t(actor)];
+      double wtot = 0;
+      for (int c = 0; c < kNumCombos; ++c) wtot += wgt[size_t(actor) * kNumCombos + size_t(c)];
       for (int a = 0; a < A; ++a) {
-        double cmb = 0, evsum = 0;
+        double cmb = 0, wcmb = 0, evsum = 0;
         for (int c = 0; c < kNumCombos; ++c) {
           const size_t i = size_t(actor) * kNumCombos + size_t(c);
-          const double wgt = double(rch[i]) * strat[size_t(a) * kNumCombos + size_t(c)];
-          cmb += wgt;
-          if (!aev.empty()) evsum += wgt * aev[size_t(a) * kNumCombos + size_t(c)];
+          const double st = strat[size_t(a) * kNumCombos + size_t(c)];
+          cmb += double(rch[i]) * st;
+          wcmb += wgt[i] * st;
+          if (!aev.empty()) evsum += wgt[i] * st * aev[size_t(a) * kNumCombos + size_t(c)];
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-        if (want_values) v.action_ev_avg.push_back(cmb > 0 ? evsum / cmb : 0);
+        if (post) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
+        if (want_values) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
       }
     }
+  }
+  // UA1: the two live seats' showdown equity rows at a postflop node, against each other's reach, cached by
+  // path for the current strategy snapshot (a flop node sweeps 1,176 runouts: tens of milliseconds).
+  const std::array<std::vector<float>, 2>& equity_at(const Walk& w, const std::vector<float>& rch,
+                                                     const api::I32Vec& live) {
+    const std::string key = path_of(w, w.size() - 1);
+    if (equity_iteration_ != iteration() || equity_cache_.size() >= 1024) {
+      equity_cache_.clear();
+      equity_iteration_ = iteration();
+    }
+    auto it = equity_cache_.find(key);
+    if (it != equity_cache_.end()) return it->second;
+    std::array<std::vector<float>, 2> eq;
+    const std::span<const Card> board(w.board.data(), w.nboard[w.pj(w.size() - 1)]);
+    for (int k = 0; k < 2; ++k) {
+      eq[size_t(k)].assign(kNumCombos, 0.f);
+      const size_t o = size_t(live[size_t(1 - k)]) * kNumCombos;
+      showdown_equity(board, std::span<const float, kNumCombos>(rch.data() + o, kNumCombos),
+                      std::span<float, kNumCombos>(eq[size_t(k)].data(), kNumCombos));
+    }
+    return equity_cache_.emplace(key, std::move(eq)).first->second;
   }
 
   // summary/preflop (gsol_format.md §8.3): per decision node path, actor, action tokens, range action_freq and
@@ -1704,6 +1798,9 @@ class PreflopBackend final : public session::SolveBackend {
   bool profile_valid_ = false;
   uint32_t values_iteration_ = 0;
   std::map<std::string, nlhe::NodeValues> value_cache_;  // by canonical path
+  // UA1: the live seats' equity rows per postflop node (canonical path), for the strategy at equity_iteration_
+  std::map<std::string, std::array<std::vector<float>, 2>> equity_cache_;
+  uint32_t equity_iteration_ = 0;
   // MC10
   std::shared_ptr<const nlhe::Blueprint> bp_;
   std::shared_ptr<const nlhe::Bucketing> bk_;

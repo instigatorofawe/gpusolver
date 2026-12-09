@@ -535,6 +535,12 @@ class StubBackend final : public session::SolveBackend {
     v.iteration = iteration_;
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < iteration_;
+    // UA1 (gui_contracts.md §4.15): as the HU navigator (the facade bounds them by the capabilities).
+    v.live_seats = {0, 1};
+    bool dealt = false;
+    for (const Step& st : w.steps) dealt = dealt || st.card >= 0;
+    v.flags.runouts = dealt || s.street != Street::kRiver;
+    v.flags.locks = v.flags.tree_edit = s.kind == NodeKind::kDecision;
     if (q.fields & kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);  // E6
     const int A = int(v.header.actions.size());
     std::vector<float> rch(2 * kNumCombos);

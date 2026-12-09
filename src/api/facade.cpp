@@ -42,6 +42,14 @@ std::string code_message(Code c) {
     default: return std::string(session::code_name(c));
   }
 }
+// UA1 (gui_contracts.md §4.15): the solution's capabilities bound every per-node flag, so a backend reports what
+// the node itself allows and the instance's capabilities decide in one place.
+void bound_flags(NodeFlags& f, const Capabilities& c) {
+  f.abstracted = f.abstracted && c.card_abstraction;
+  f.runouts = f.runouts && c.runouts;
+  f.locks = f.locks && c.node_locking;
+  f.tree_edit = f.tree_edit && c.tree_editing;
+}
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -288,6 +296,7 @@ NavResult Solution::navigate(const NodeQuery& q) noexcept {
     });
     if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
     r.node.status = r.status;
+    if (r.status.ok()) bound_flags(r.node.flags, capabilities());
   } catch (...) {
     r.status = {Code::kInternal, "navigate failed", q.path};
   }
@@ -316,6 +325,7 @@ NodeView Solution::node(const NodeQuery& q) noexcept {
       r = NodeView{};
       r.status = {c, code_message(c), q.path};
     }
+    if (r.status.ok()) bound_flags(r.flags, capabilities());
   } catch (...) {
     r.status = {Code::kInternal, "node failed", q.path};
   }
