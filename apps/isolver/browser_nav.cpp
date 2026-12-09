@@ -127,7 +127,10 @@ std::string NavController::card_hint() const {
   if (!ws || !ws->browser().source()) return {};
   const auto& b = ws->browser();
   if (b.chance_pick()) return {};
-  if (b.at_flop_root()) return "Flop: type three cards (Qs Jh 2h) or click the box";
+  if (b.at_flop_root()) {  // UA1: only where the flop can be dealt (the strip says why not)
+    const auto* s = b.snapshot();
+    return s && s->node().flags.postflop_available ? "Flop: type three cards (Qs Jh 2h) or click the box" : "";
+  }
   if (b.at_chance_node()) return "Chance node: type a card (8d) or click the box";
   const auto deals = gs::app::deal_steps(b.path());
   if (deals.empty()) return {};
