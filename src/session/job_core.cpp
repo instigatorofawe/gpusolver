@@ -28,10 +28,11 @@ const api::Metric* find_metric(const api::MetricVec& v, const std::string& id) {
     if (m.id == id) return &m;
   return nullptr;
 }
-// The metric checked against Targets::target_metric: seat N's best-response gain when target_seat is 0 / 1 and
-// reported by the backend, otherwise the primary metric.
+// The metric checked against Targets::target_metric: seat N's best-response gain ("gain_pct_seat<N>") when
+// target_seat is a seat (>= 0; 0 / 1 heads-up, up to n_seats - 1 for an N-seat engine, MC18) and the backend
+// reports it, otherwise the primary metric.
 const api::Metric* stop_metric(const api::MetricVec& v, const std::string& primary, int32_t target_seat) {
-  if (target_seat == 0 || target_seat == 1)
+  if (target_seat >= 0)
     if (const api::Metric* m = find_metric(v, "gain_pct_seat" + std::to_string(target_seat))) return m;
   return find_metric(v, primary);
 }
@@ -199,7 +200,7 @@ api::Status JobCore::go(api::Targets targets) noexcept {
       n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %u iterations", targets.max_iterations);
     if (targets.max_seconds > 0 && n > 0)
       n += std::snprintf(buf + n, sizeof buf - size_t(n), ", max %g s", targets.max_seconds);
-    if ((targets.target_seat == 0 || targets.target_seat == 1) && n > 0 && n < int(sizeof buf))
+    if (targets.target_seat >= 0 && n > 0 && n < int(sizeof buf))
       std::snprintf(buf + n, sizeof buf - size_t(n), ", seat %d's gain", int(targets.target_seat));
     go_log_ = buf;
   });

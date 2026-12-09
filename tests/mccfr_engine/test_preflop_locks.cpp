@@ -131,7 +131,7 @@ std::vector<std::string> tokens(const NodeView& v) {
 
 }  // namespace
 
-// The capability, check_locks without side effects, and every refusal: document errors (all reported, in order),
+// The (unadvertised) capability, check_locks without side effects, and every refusal: document errors (all reported, in order),
 // paths that are not lockable, rows and action guards, class conflicts (no rebuild offer), engines and files
 // without node locking.
 TEST(mc18_locks_checks_and_refusals) {
@@ -140,7 +140,11 @@ TEST(mc18_locks_checks_and_refusals) {
   CHECK(job && build(*job.p, hu_pushfold(10)));
   if (!job) return;
   SolRef live(job->solution());
-  CHECK(live && live->capabilities().node_locking);
+  // The capability is not advertised until MC18's GUI part (the app keys its lock editor on it), in the registry
+  // nor on the live solution, while the calls below work.
+  CHECK(live && !live->capabilities().node_locking);
+  for (const EngineInfo& e : engines())
+    if (e.id == "nlhe_mccfr") CHECK(!e.caps.node_locking);
   const NodeView root = node(*live.p, "-");
   const std::vector<std::string> acts = tokens(root);
   CHECK_EQ(acts.size(), size_t(2));
@@ -497,4 +501,114 @@ TEST(mc18_frequency_lock) {
   CHECK(go(*job.p, 10).state == JobState::kFinished);
   const NodeView after = node(*live.p, facing);
   CHECK(after.header.action_freq.size() == 2 && std::fabs(after.header.action_freq[0] - 0.4) < 1e-3);
+}
+
+namespace {
+// Mean over the 169 classes of |p - q| for the last action's probability at `path` (class representatives).
+double class_diff(Solution& a, Solution& b, const std::string& path) {
+  const NodeView va = node(a, path), vb = node(b, path);
+  const size_t k = va.header.actions.size();
+  if (k == 0 || va.strategy.size() != k * gs::kNumCombos || vb.strategy.size() != va.strategy.size()) return 1e9;
+  double sum = 0;
+  for (int c = 0; c < 169; ++c) {
+    std::array<int, 12> cc{};
+    gs::hand_class_combos(c, cc);
+    const size_t i = (k - 1) * gs::kNumCombos + size_t(cc[0]);
+    sum += std::fabs(double(va.strategy[i]) - double(vb.strategy[i]));
+  }
+  return sum / 169.0;
+}
+}  // namespace
+
+// Lock, train under the lock, clear, train on: the solve returns to the unlocked one. Heads-up push/fold 10 bb,
+// 8 unlocked rounds, 16 rounds with the small blind locked to a non-equilibrium range (the big blind's tables
+// learn to exploit it; the small blind's keep what they held), then the locks are cleared and both jobs run on to
+// 128 and 512 rounds. The locked phase moves the big blind far from the unlocked solve; afterwards both seats'
+// strategies, the exact NashConv and the seat values converge back to the never-locked solve's.
+TEST(mc18_lock_train_clear_converges_back) {
+  Status st;
+  const std::string spot = hu_pushfold(10);
+  JobRef a(job_create("nlhe_mccfr", st)), b(job_create("nlhe_mccfr", st));
+  CHECK(a && build(*a.p, spot) && b && build(*b.p, spot));
+  if (!a || !b) return;
+  SolRef la(a->solution()), lb(b->solution());
+  const std::vector<std::string> acts = tokens(node(*la.p, "-"));
+  const std::string facing = acts.back();
+  CHECK(go(*a.p, 8).iteration == 8u && go(*b.p, 8).iteration == 8u);
+  const LockResult r = a->apply_locks(doc(json::array({lock_entry("-", acts, push_prob)})));
+  CHECK(r.status.ok() && r.applied);
+  CHECK(go(*a.p, 24).iteration == 24u && go(*b.p, 24).iteration == 24u);
+  const double bb_locked = class_diff(*la.p, *lb.p, facing);
+  CHECK(a->clear_locks().ok());
+  CHECK(a->get_locks().empty());
+  // Right after clearing, the small blind reports its own (pre-lock) average again, not the lock.
+  const double sb_cleared = class_diff(*la.p, *lb.p, "-");
+  {
+    const NodeView v = node(*la.p, "-");
+    double off_lock = 0;
+    for (int c = 0; c < 169; ++c) {
+      std::array<int, 12> cc{};
+      gs::hand_class_combos(c, cc);
+      off_lock += std::fabs(double(v.strategy[size_t(gs::kNumCombos) + size_t(cc[0])]) - push_prob(c)) / 169.0;
+    }
+    std::printf("    SB right after clearing: %.3g from the lock\n", off_lock);
+    CHECK(off_lock > 0.1);
+  }
+  // Train on, unlocked, to 128 and 512 rounds: the gaps to the never-locked solve shrink (the stale locked-phase
+  // contributions to the linear averages weigh about (24 / t)^2) and end within tolerance.
+  struct Gap {
+    double bb, sb, nc_a, nc_b, ev_a, ev_b;
+  };
+  const auto gap_at = [&](uint32_t end) {
+    const Progress qa = go(*a.p, end), qb = go(*b.p, end);
+    CHECK(qa.iteration == end && qb.iteration == end);
+    CHECK(!metric(qa.metrics, "gain_pct_seat0"));  // the cleared job's metrics are the unlocked game's
+    const Metric* na = metric(qa.metrics, "nashconv_mbb");
+    const Metric* nb = metric(qb.metrics, "nashconv_mbb");
+    const Metric* ea = metric(qa.metrics, "ev_seat0");
+    const Metric* eb = metric(qb.metrics, "ev_seat0");
+    CHECK(na && nb && ea && eb);
+    Gap g{class_diff(*la.p, *lb.p, facing), class_diff(*la.p, *lb.p, "-"), na ? na->value : 1e9,
+          nb ? nb->value : 0.0, ea ? ea->value : 1e9, eb ? eb->value : 0.0};
+    std::printf("    %4u rounds: class diff BB %.3g SB %.3g; NashConv %.3g vs %.3g mbb; EV seat 0 %.2f vs %.2f\n", end,
+                g.bb, g.sb, g.nc_a, g.nc_b, g.ev_a, g.ev_b);
+    return g;
+  };
+  std::printf("    after the locked phase: class diff BB %.3g; SB right after clearing %.3g\n", bb_locked, sb_cleared);
+  CHECK(bb_locked > 0.1);  // the lock moved the unlocked seat (measured 0.17)
+  const Gap g128 = gap_at(128), g512 = gap_at(512);
+  // Measured: 128 rounds BB 0.021, SB 0.035, NashConv 9.4 vs 2.0; 512 rounds BB 0.0021, SB 0.0051, NashConv 1.31
+  // vs 0.88, EV seat 0 0.21 mbb apart.
+  CHECK(g512.bb < g128.bb / 3 && g512.sb < g128.sb / 3);
+  CHECK(g512.nc_a - g512.nc_b < (g128.nc_a - g128.nc_b) / 3);
+  CHECK(g512.bb < 0.01 && g512.sb < 0.015);
+  CHECK(g512.nc_a < 2 * g512.nc_b + 0.5);
+  CHECK(std::fabs(g512.ev_a - g512.ev_b) < 2.0);
+}
+
+// Targets::target_seat on a preflop job: the locked solve stops on the chosen seat's lock-aware gain
+// (gain_pct_seat<s>), not on the primary metric (avg_pos_regret_mbb, mbb/hand, far above 0.3 here).
+TEST(mc18_target_seat_stops_on_gain) {
+  Status st;
+  JobRef job(job_create("nlhe_mccfr", st));
+  CHECK(job && build(*job.p, hu_pushfold(10)));
+  if (!job) return;
+  SolRef live(job->solution());
+  const NodeView root = node(*live.p, "-");
+  const int bb = 1 - root.header.actor;
+  CHECK(job->apply_locks(doc(json::array({lock_entry("-", tokens(root), push_prob)}))).applied);
+  Targets t;
+  t.target_metric = 0.3;  // % pot
+  t.target_seat = bb;
+  t.max_iterations = 400;
+  CHECK(job->go(t).ok());
+  const Progress p = wait_for(*job.p, JobState::kFinished);
+  const Metric* g = metric(p.metrics, "gain_pct_seat" + std::to_string(bb));
+  const Metric* apr = metric(p.metrics, "avg_pos_regret_mbb");
+  std::printf("    stopped at %u (%s); BB gain %.3g %% pot, avg_pos_regret %.3g mbb\n", p.iteration,
+              p.stop_reason.c_str(), g ? g->value : -1.0, apr ? apr->value : -1.0);
+  CHECK(p.stop_reason == "accuracy reached");
+  CHECK(p.iteration < 400u);
+  CHECK(g && g->value <= 0.3);
+  CHECK(apr && apr->value > 0.3);  // the primary metric alone would not have stopped the run
 }

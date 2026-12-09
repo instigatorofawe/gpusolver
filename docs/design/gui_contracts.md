@@ -1012,7 +1012,8 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
     starting pot). They are reported when the solve has locks, or rake (one average-strategy traversal), and
     are absent otherwise. The registry lists them in `EngineInfo::metrics`.
   - **`Targets::target_seat`** (new field, default −1) is the stop metric: 0 / 1 stops on that seat's gain,
-    e.g. the unlocked seat. The trace then shows that metric.
+    e.g. the unlocked seat. The trace then shows that metric. (MC18: any seat s ≥ 0 whose `gain_pct_seat<s>`
+    the engine reports; otherwise the primary metric.)
   - The iteration and time caps (`max_iterations`, `max_seconds`) are unchanged.
 * **`Solution::locks_json()`** returns the document in effect: the live job's, or the file's `locks` section.
   It is empty when there are no locks.
@@ -1046,8 +1047,11 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 
 #### 4.13.1 MC18 addition: node locking on `nlhe_mccfr` (2026-12-09)
 
-`nlhe_mccfr` implements the same calls on preflop decision nodes (mc18.md); `Capabilities.node_locking` is
-**true** for its jobs and false for opened files and for `pushfold_exact`. What differs from the heads-up engine:
+`nlhe_mccfr` implements the same calls on preflop decision nodes of live jobs (mc18.md); opened files and
+`pushfold_exact` answer `kUnsupported`. `Capabilities.node_locking` stays **false** for `nlhe_mccfr` (registry
+and live solutions) until MC18's GUI part lands (after UA1 / UA3): the app keys its lock editor, the grid's
+Lock Strategy entry and the save sheet's wording on that flag, and has no seat-aware preflop editor yet. The GUI
+part flips it. What differs from the heads-up engine:
 
 * **Hand classes.** The engine's infoset is (node, the actor's hand class of 169), so a lock is a class lock. The
   document still gives 1,326 combos per action. Within each class the combos in the actor's range must be all
@@ -1066,7 +1070,8 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
   two near pot / 1024, clamped to [2^-24, 1]); the strategy equals the row to float rounding (not bit for bit).
 * **Metrics.** With locks, on games with the exact evaluator (2-3 seat push/fold, full ranges, no rake),
   `nashconv_mbb` is the locked game's (best responses play the lock at locked infosets) and
-  `gain_pct_seat<s>` (% of the starting pot) are reported, so `Targets::target_seat` works. Elsewhere the metrics
+  `gain_pct_seat<s>` (% of the starting pot) are reported for every seat s, so `Targets::target_seat` stops on any
+  of the 2-3 seats (JobCore looks up `gain_pct_seat<target_seat>` for any seat ≥ 0). Elsewhere the metrics
   are the sampled ones (`avg_pos_regret_mbb` leaves locked infosets out).
 * **Files.** The `locks` section (gsol_format.md §8.3) is written by every save of a locked job; a continued
   Full save re-applies it (bit for bit in deterministic mode); `Solution::locks_json()` reads it from opened files.

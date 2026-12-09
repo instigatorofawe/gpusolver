@@ -1838,7 +1838,11 @@ api::EngineInfo nlhe_mccfr_info() {
   e.version = "0.6.0";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
-  e.caps.node_locking = true;  // MC18: preflop decisions (hand classes); not blueprint postflop nodes
+  // MC18: the lock calls (check_locks / apply_locks / clear_locks / get_locks) work on live jobs at preflop
+  // decisions (hand classes; not blueprint postflop nodes), but the capability stays unadvertised until the GUI
+  // part of MC18 lands (after UA1 / UA3; mc18.md §6-7): the app keys its lock editor, the grid's Lock Strategy
+  // entry and the save sheet's wording on it, and has no seat-aware preflop editor yet.
+  e.caps.node_locking = false;
   e.caps.tree_editing = false;
   e.caps.resumable = true;
   e.caps.isomorphism = true;  // 169 preflop classes, lossless

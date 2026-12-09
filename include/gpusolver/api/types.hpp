@@ -108,9 +108,10 @@ struct Targets {
   double target_metric = 0.3;   // primary metric target (HU: exploitability, % of the starting pot)
   uint32_t max_iterations = 0;  // 0 = none
   double max_seconds = 0;       // 0 = none
-  // v0.2 (E10, node locking; gui_contracts.md §4.13): -1 = stop on the primary metric; 0 / 1 = stop when that
-  // seat's best-response gain (metric "gain_pct_seat<i>", % of the starting pot) reaches target_metric, e.g.
-  // the unlocked seat of a locked solve. An engine without per-seat gains stops on the primary metric.
+  // v0.2 (E10, node locking; gui_contracts.md §4.13): -1 = stop on the primary metric; a seat s >= 0 (0 / 1
+  // heads-up, < max_seats for an N-seat engine, MC18) = stop when that seat's best-response gain (metric
+  // "gain_pct_seat<s>", % of the starting pot) reaches target_metric, e.g. the unlocked seat of a locked solve.
+  // An engine (or a measurement) without that seat's gain stops on the primary metric.
   int32_t target_seat = -1;
 };
 

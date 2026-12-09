@@ -408,7 +408,7 @@ EngineInfo mccfr_stub_engine_info() {
   e.version = "0.0.0-stub";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
-  e.caps.node_locking = false;
+  e.caps.node_locking = false;  // as the real nlhe_mccfr: not advertised until MC18's GUI part
   e.caps.tree_editing = false;
   e.caps.resumable = true;
   e.caps.isomorphism = true;  // 169 preflop classes, lossless
@@ -425,6 +425,9 @@ EngineInfo mccfr_stub_engine_info() {
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});
   e.metrics.push_back({"nashconv_mbb", "NashConv (exact games only)", "mbb/hand", true});
+  // MC18 (the real registry's list): with locks, on exact games (2-3 seats), each seat's best-response gain.
+  for (int s = 0; s < 3; ++s)
+    e.metrics.push_back({"gain_pct_seat" + std::to_string(s), "Best-response gain seat " + std::to_string(s), "% pot", true});
   for (int s = 0; s < 10; ++s)
     e.metrics.push_back({"ev_seat" + std::to_string(s), "EV seat " + std::to_string(s) + " (estimate)", "mbb/hand", false});
   e.primary_metric = "avg_pos_regret_mbb";

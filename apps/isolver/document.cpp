@@ -525,7 +525,8 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "analysis.node_locking") {
-    // Not for preflop spots: their engines cannot lock (an opened HU file still shows its locks read-only).
+    // Not for preflop spots: their engines do not offer node locking to the app yet (nlhe_mccfr's lock calls
+    // wait for MC18's GUI part; an opened HU file still shows its locks read-only).
     const auto* snap = w.browser().snapshot();
     m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision && !w.preflop();
   } else if (id == "analysis.compare_nodes") {
