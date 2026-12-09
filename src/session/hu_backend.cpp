@@ -42,13 +42,14 @@ bool backend_given(const std::string& engine_json) {
 #endif
 
 namespace {
-// MC11: the engine option "derived_from" (an object) as canonical JSON, "" when absent. A value that is not an object
-// is an error (it would be lost silently otherwise).
+// MC11: the engine option "derived_from" (an object) as canonical JSON, "" when absent or null (as every engine
+// option: spot::parse_engine_json). Any other value that is not an object is an error (it would be lost silently
+// otherwise).
 std::string derived_from_option(const std::string& engine_json) {
   if (engine_json.find("derived_from") == std::string::npos) return {};
   const solfile::json::Value v = solfile::json::parse(engine_json);
   const solfile::json::Value* d = v.is_object() ? v.find("derived_from") : nullptr;
-  if (!d) return {};
+  if (!d || d->is_null()) return {};
   if (!d->is_object()) throw std::invalid_argument("engine options: derived_from must be a JSON object");
   return solfile::json::canonical(*d);
 }

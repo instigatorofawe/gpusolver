@@ -62,7 +62,7 @@ class StubBackend final : public session::SolveBackend {
     derived_from_.clear();
     if (req.options.engine_json.find("\"derived_from\"") != std::string::npos) {
       const nlohmann::json o = nlohmann::json::parse(req.options.engine_json, nullptr, false);
-      if (o.is_object() && o.contains("derived_from")) {
+      if (o.is_object() && o.contains("derived_from") && !o["derived_from"].is_null()) {  // null = not given
         if (!o["derived_from"].is_object()) throw std::invalid_argument("derived_from must be an object");
         derived_from_ = o["derived_from"].dump();
       }
