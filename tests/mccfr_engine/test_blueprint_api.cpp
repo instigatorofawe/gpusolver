@@ -413,7 +413,11 @@ TEST(ua1_blueprint_flags_and_live_values) {
   for (const CardOutcome& o : ch.cards) CHECK(o.state == CardState::kDealt && o.representative == o.card);
 
   // A flop decision: abstracted, runouts, the two live seats; matchups, equity and categories against brute force.
+  using Clock = std::chrono::steady_clock;
+  const auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+  auto t0 = Clock::now();
   const NavResult f = nav(*live.p, kFlop, kAll);
+  const double first_ms = ms(t0);
   CHECK(f.status.ok() && f.node.header.street == Street::kFlop);
   const NodeFlags& ff = f.node.flags;
   CHECK(ff.abstracted && ff.runouts && !ff.locks && !ff.tree_edit && ff.postflop == PostflopState::kNone);
@@ -422,7 +426,9 @@ TEST(ua1_blueprint_flags_and_live_values) {
   CHECK(!f.node.values_stale && f.node.eqr.size() == 2 * size_t(gs::kNumCombos) && f.node.seat_eqr.size() == 2);
   CHECK(live_seat_view(f.node).seats.size() == 2);  // heads-up already: unchanged
   // The equity is cached per node: a second query answers the same rows.
+  t0 = Clock::now();
   CHECK(nav(*live.p, kFlop, kReach | kEquity).node.equity == f.node.equity);
+  const double cached_ms = ms(t0);
   // Turn and river nodes (more combos checked: the brute force is cheap there).
   const NavResult t = nav(*live.p, kFlop + "/X/X/D3c", kAll);
   CHECK(t.status.ok() && t.node.flags.abstracted && t.node.flags.runouts);
@@ -436,7 +442,10 @@ TEST(ua1_blueprint_flags_and_live_values) {
   CHECK(plain.node.action_freq_real.size() == plain.node.header.actions.size());
 
   // Runouts: a turn template is served (one row per card); the flop deal is not a runout row.
+  t0 = Clock::now();
   const RunoutReport rr = live->runouts(kFlop + "/X/X/D*", kStrategy | kEquity);
+  std::printf("  flop node, all fields: %.1f ms (equity cached: %.1f ms); turn runout report: %.1f ms\n", first_ms,
+              cached_ms, ms(t0));
   CHECK(rr.status.ok() && rr.rows.size() == 52 && rr.street == Street::kTurn && rr.seats.size() == 2);
   int avail = 0;
   double wsum = 0;

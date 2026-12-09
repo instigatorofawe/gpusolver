@@ -340,7 +340,7 @@ underneath, where they are invisible to a Pio user.
 
 ### 1.1 Goals
 
-1. A native macOS app (SwiftUI, AppKit where needed) that sets up, solves and studies one heads-up postflop
+1. A desktop app (Slint since R3.2, which replaced the first SwiftUI plan; macOS and Linux, Windows later) that sets up, solves and studies one heads-up postflop
    spot with the `hybrid` or `cpu` backend.
 2. **A PioSolver user can sit down and work without retraining**: same workflow (Build tree → Go → Stop →
    browse), same layout conventions (line view on top, grid in the centre, view buttons on the right,

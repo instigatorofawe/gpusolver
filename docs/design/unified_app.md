@@ -111,7 +111,7 @@ One window takes a hand from preflop to the river:
 
 ### 3.2 Node flags and the two live seats
 
-- **A contract addition** (gui_contracts.md §4.14, with fixtures for the real backends and the stubs).
+- **A contract addition** (gui_contracts.md §4.15 since UA1 stage 1, with fixtures for the real backends and the stubs).
   `NavResult`/`NodeView` carry:
   - the node's street;
   - `abstracted`: bucket strategies;
@@ -309,6 +309,10 @@ parallel with the contract change landing first, and MC11 rebasing onto it.
   not optional.
 
 ## 7. Stale text found while scoping (fix with UA1's doc pass)
+
+UA1 stage 1 (ua1.md §1.7) fixed gui.md §1.1, node_paths.md lines 141 and 149, and preflop_scope.md's E7b
+mentions; the MC11 row had been fixed already. Left for a later pass: gui.md §1.3 and §2.2, plo_scope.md, and
+gsol_format.md's `derived_from` (UA2).
 
 - **gui.md:**
   - §1.1 (line 343) still says "SwiftUI".

@@ -138,7 +138,7 @@ flagged), plus a combo-weighted average row. At most one `D*` per template in v0
 
 **Template paths** (W1): a path in which **every** chance step is `D*` names a node of the template tree
 (one node for all cards; amounts do not depend on cards). The tree outline (`Solution::outline`,
-`spot_outline`) and the tree edits of gs.spot/1 (`tree.edits[].at`) use them; a concrete path maps to its
+`spot_outline`) and the tree edits of gs.spot/2 (`tree.edits[].at`) use them; a concrete path maps to its
 template by replacing each `D<cards>` step with `D*`. Semantics of runout reports, line frequency and outlines:
 docs/design/gui_contracts.md §4.3–§4.4.
 
@@ -146,7 +146,7 @@ docs/design/gui_contracts.md §4.3–§4.4.
 
 ```
 isolver://open?sol=<solution_id>&file=<hint>&path=<canonical>&v=<ViewState>
-isolver://solve?spec=<base64url of gs.spot/1 canonical JSON>
+isolver://solve?spec=<base64url of gs.spot/2 canonical JSON>
 ```
 
 - `sol` is the UUIDv7 `solution_id` (gs.sol/1 header); `file` an optional percent-encoded path hint; `path`
