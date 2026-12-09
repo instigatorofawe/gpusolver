@@ -1,21 +1,23 @@
 // Node values of nlhe_mccfr (MC6 interface, MC19 estimator; nlhe_engine.hpp, docs/design/mc19.md).
 //
-// The value of a target (seat s, class c) at node n is a ratio of two sums over the deals that reach n,
-//   ev = sum_h pi(h) (u_s(h) + paid_s) / sum_h pi(h),   pi(h) = init_s(h_s) prod_{q != s} R_q(h_q) [cards disjoint],
-// h_s in class c, R_q = init_q x q's reach to n (its own strategy along the line), u_s(h) the expectation of the
-// policy below n on deal h. The estimator draws h sequentially, one seat after the other, each seat's hand from
-// its R restricted to the cards still free; the importance weight of such a draw is the product of the
-// normalizers Z_q(cards used before q) (sequential importance sampling), and the ratio of weighted sums is
-// consistent with a delta-method standard error. Two proposals feed the same sums:
-//  * joint: every seat by its R. A sample with h_t in class c is a draw for (t, c) with weight
-//    prod_q Z_q / reach_t(h_t) (reach_t is constant over a class, so the class's ratio is unbiased by it);
-//    one deal serves every seat;
-//  * stratified per target (s, c): h_s from class c by its initial weight (normalizer Z_c), then the others by R;
-//    weight Z_c prod_{q != s} Z_q. Used for the targets the joint pass leaves short (classes with little reach).
-// Both weights are divided by prod_q T_q (the seats' total masses), so the sums of both passes share one scale.
+// The value of a target (seat t, class c) at node n is a ratio of two sums over the deals that reach n,
+//   ev = sum_h pi(h) (u_t(h) + paid_t) / sum_h pi(h),   pi(h) = init_t(h_t) prod_{q != t} R_q(h_q) [cards disjoint],
+// h_t in class c, R_q = init_q x q's reach to n (its own strategy along the line), u_t(h) the expectation of the
+// policy below n on deal h (eval()). A deal is drawn seat by seat in seat order, each seat's hand from a
+// distribution over the cards still free; the importance weight of such a draw is the product of the seats'
+// normalizers (sequential importance sampling), and the ratio of weighted sums is consistent, with a delta-method
+// standard error. Two proposals:
+//  * joint: every seat q from R_q (normalizer Z_q(free cards)). A deal whose h_t lands in class c is a draw for
+//    (t, c) with weight prod_q Z_q / reach_t(h_t) up to constants; reach_t is constant over a class (a combo at
+//    a postflop node), so within (t, c) the weight is prod_q Z_q. One deal serves every seat;
+//  * stratified per target (t, c): seat t from class c by initial weight (normalizer Zc(free cards)), the
+//    others from R_q: weight Zc prod_{q != t} Z_q. Serves the targets the joint deals leave short (little reach).
+// The weights are divided by prod_q T_q (the seats' total masses) and a joint deal's by T_t / Zc(all) as well,
+// so a deal of either kind weighs about the same in (t, c)'s sums (equal up to card removal): the pooled ratio
+// is the two passes' self-normalized estimates averaged in proportion to their weights, consistent either way.
 // Rounds: a joint pass first; then, from the measured errors, the deals each target still needs to reach the
 // standard-error target, served by the cheapest mix of joint and stratified deals, until no target needs more,
-// the deals run out or the time cap passes.
+// the deals run out or the time cap passes (rounds are sized to the time left).
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -110,7 +112,7 @@ struct HuLeaf {
 struct Target {
   int seat = 0, idx = 0;
   std::array<uint16_t, 16> combo{};
-  std::array<double, 16> cw{};  // cumulative initial weight
+  std::array<double, 16> iw{};  // their initial weights
   int ncombo = 0;
   double zc = 0;  // initial mass of the stratum (off the board) / T_seat
 };
@@ -324,7 +326,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       Target& t = per[size_t(index_of(i))];
       t.zc += sr.init[size_t(i)];
       t.combo[size_t(t.ncombo)] = uint16_t(i);
-      t.cw[size_t(t.ncombo)] = t.zc;
+      t.iw[size_t(t.ncombo)] = sr.init[size_t(i)];
       ++t.ncombo;
       reach_mass[size_t(index_of(i))] += sr.r[size_t(i)];
     }
@@ -380,20 +382,27 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       used[nu++] = h.c2;
       um |= h.mask();
     };
-    int first = -1;
-    if (tgt >= 0) {
-      const Target& t = targets[size_t(tgt)];
-      first = t.seat;
-      int pick = 0;
-      if (t.ncombo > 1) {
-        const double x = rng.uniform() * t.cw[size_t(t.ncombo - 1)];
-        while (pick + 1 < t.ncombo && !(x < t.cw[size_t(pick)])) ++pick;
-      }
-      place(t.seat, t.combo[size_t(pick)]);
-      w = t.zc;
-    }
+    const Target* tg = tgt >= 0 ? &targets[size_t(tgt)] : nullptr;
     for (int s = 0; s < n; ++s) {
-      if (s == first) continue;
+      if (tg && s == tg->seat) {
+        // The target's seat in its turn: a hand of its stratum by initial weight, among the free cards.
+        double cw[16], z = 0;
+        for (int i = 0; i < tg->ncombo; ++i) {
+          if (!(combo_mask(tg->combo[size_t(i)]) & um)) z += tg->iw[size_t(i)];
+          cw[i] = z;
+        }
+        if (!(z > 0)) return 0.0;
+        const double x = rng.uniform() * z;
+        int pick = -1;
+        for (int i = 0; i < tg->ncombo; ++i) {
+          if (combo_mask(tg->combo[size_t(i)]) & um) continue;
+          pick = i;
+          if (x < cw[i]) break;
+        }
+        w *= z / R[size_t(s)].total;
+        place(s, tg->combo[size_t(pick)]);
+        continue;
+      }
       const SeatRange& sr = R[size_t(s)];
       const double z = sr.free_mass(used, nu);
       if (!(z > 0)) return 0.0;
@@ -464,10 +473,8 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       const int c = index_of(combo);
       const int32_t ti = target_of[size_t(s * C + c)];
       if (ti < 0) continue;
-      const double rs = R[size_t(s)].reach[size_t(combo)];
-      if (!(rs > 0)) continue;
       double* abase = s == actor ? acc + T * kStat + size_t(c) * size_t(k) * kAStat : nullptr;
-      add(size_t(ti), w0 / rs, s, acc, abase);
+      add(size_t(ti), w0 * targets[size_t(ti)].zc, s, acc, abase);
     }
   };
 
