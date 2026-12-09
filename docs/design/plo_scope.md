@@ -573,6 +573,24 @@ numbers.
 ES traversal: **no** (branchy, single-sample, trivial terminals). The GPU helps Engine A only through PCS
 over hands (option PL14, HU only) and offline: clustering at k ≥ 10k and PLO5 features (MC9g).
 
+**Update (user, 2026-12-09): full width over buckets is the planned GPU path for abstracted PLO.** Since this
+section was written, NLHE measured and built the pieces: MC15a/b measured full width on the GPU at about
+**4.6×** the CPU on exact HU NLHE (this supersedes the "about 1.5× analysed for NLHE" of §4.2.5);
+MC11b built the bucket-tied T0 mode on CPU and CUDA; MC11c (preflop_scope.md §8) trains the whole NLHE
+blueprint full width on the GPU. PLO is a better fit than NLHE for the same design: about 150× more hands
+per board keep the GPU busy, terminals are 82-96% of the time, and the tied strategies (MBs to a few GB,
+§4.1.2) plus the 2.64 GB tables fit the RTX 5070's 12 GB; one sampled board's working set (about 2e5 hands
+× the tree) is the tight part, so coarse trees run full width and rich ones sample flops (MC11b's option).
+Full width still evaluates the real hands on each board, so it needs the same Omaha terminal kernel as
+exact PLO (PL4g): one CUDA kernel serves both. Metal cannot hold that kernel's subset table (§4.2.5), so the
+path is CUDA first. The cheaper variant, bucket-vs-bucket showdowns from precomputed equity tables, is dense
+matrix work but gives up card removal inside a bucket: a fallback, not the default.
+
+**Order (user, 2026-12-09):** PL4 (Engine B, CPU) → **PL4g** (the CUDA Omaha terminal kernel, now planned
+rather than optional) → **PL14** (full width over buckets for the HU PLO blueprint on that kernel, after
+MC11c proves the design on NLHE) → ES over buckets stays as the fallback and the multiway engine (PLO-D).
+PLO itself still starts after NLHE M5 (§8.4).
+
 ### 4.2 Engine B: exact vector-form for HU subgames (supporting)
 
 #### 4.2.1 Layout and memory
@@ -645,7 +663,8 @@ two-tone suit isomorphism.
 #### 4.2.5 GPU for Engine B
 
 Terminals are 82-96% of the time, so the hybrid's Amdahl ceiling is 5-25×, against about 1.5× analysed for
-NLHE (m4.md §8). But the NLHE GPU kernel does not port: its (3·n_opp + 1)-entry prefix array in shared
+NLHE (m4.md §8; since measured at about 4.6× for full width on the GPU, MC15a/b, which makes a PLO GPU path
+more promising, §4.1.4). But the NLHE GPU kernel does not port: its (3·n_opp + 1)-entry prefix array in shared
 memory (23 KB at 483 hands with 4 f32 lanes) would be 8.6 MB at 178k hands (2.1 MB with one lane), and the
 current prefix-scan layout (global list plus 52 per-card lists) would hold each opponent hand 15 times:
 about 124 B per hand per board per direction, 22-23 MB per full-range board (about 800× NLHE), 2.2 GB of
@@ -1127,8 +1146,8 @@ abstraction scouts.
 | PL11 | HU PLO blueprint run and report (ladders, T1 panel) | 0.5 | PL10 | |
 | *PL12* | *Option, PLO-D: 6-max PLO with 3-way postflop (texture-merged flop buckets, 3-way menus, V8-style report)* | *1.0* | *MC14, PL11, M4* | |
 | *PL13* | *Option, PLO-E: PLO5 / PLO6 (evaluators, sizes, paged views; PLO5 features on MC9g; PLO6 preflop buckets)* | *0.75+* | *PL11, MC9g* | |
-| *PL4g* | *Option: CUDA exact-PLO terminal kernel prototype (fixed-point), then hybrid integration* | *0.75* | *PL4; Linux box OK* | |
-| *PL14* | *Option: HU PCS-over-hands trainer (A/B vs ES on turn-root T1), with MC15* | *1.25* | *PL10, MC15* | |
+| PL4g | CUDA Omaha terminal kernel (fixed-point; subset table in shared memory, §4.2.5), prototype then hybrid integration; serves both exact PLO (Engine B) and full-width abstracted PLO (PL14). Planned (user, 2026-12-09), no longer an option | 0.75 | PL4 | right after PL4 |
+| PL14 | Full width over buckets for the HU PLO blueprint on the GPU (MC11b/MC11c's design: one sampled board at a time, all hands, strategies tied by bucket; flop sampling when memory forces it), on PL4g's kernel; A/B vs ES on turn-root T1. Planned (user, 2026-12-09), no longer an option; ES over buckets stays the fallback | 1.25 | PL4g, PL10, MC11c | after MC11c |
 | *PL15* | *Option: hand-history parser in `tools/` measuring the multiway flop rate and size menus (input to the PLO-D decision)* | *0.25* | *– (needs user's HH exports)* | *any time* |
 
 Core total: PL0 0.5 + PL1 1.0 + PL1m 0.75 + PL2 1.0 + PL3 0.5 + PL3r 0.5 + PL4 2.0 + PL4v 0.75 + PL4k
