@@ -237,7 +237,7 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   CHECK(tick_until(*w, ui, 20, [&] { return w->job().solution_saved(); }));
   app.close_window(w);
 
-  Status err;
+  api::Status err;
   Workspace* b = app.open(file, &err);
   CHECK(b != nullptr && err.ok());
   if (!b) return;
@@ -250,8 +250,8 @@ TEST(app_model_opens_a_saved_preflop_solution) {
   const auto* s = b->browser().snapshot();
   CHECK(s && s->node().seats.size() == 3);
   // The next decision browses like a solved window: the first action of the root, then the node after it.
-  if (s && !s->node().actions.empty()) {
-    b->browser().go_to(s->node().actions[0].token);
+  if (s && !s->node().header.actions.empty()) {
+    b->browser().go_to(s->node().header.actions[0].token);
     CHECK(tick_until(*b, ui, 20, [&] { return b->browser().snapshot() && !b->browser().loading(); }));
     CHECK(b->browser().path() != "-");
   }
