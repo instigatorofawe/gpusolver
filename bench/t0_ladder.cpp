@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
       o.dcfr = a.dcfr;
       return std::make_unique<CpuSolver>(tree, boards[size_t(f)], hands[size_t(f)], o);
     };
-    std::vector<double> weight(size_t(K));
+    std::vector<double> weight(static_cast<size_t>(K));
     for (int f = 0; f < K; ++f) weight[size_t(f)] = double(mult[size_t(f)]) * make(f)->num_combinations();
     const double wsum = std::accumulate(weight.begin(), weight.end(), 0.0);
     for (double& w : weight) w /= wsum;
