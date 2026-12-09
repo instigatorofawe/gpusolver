@@ -6,6 +6,12 @@
 // EQR, per-action EV) weight combo c of seat s by reach[s][c] x matchups[s][c], where matchups is the
 // opponent's reach over the combos compatible with c and the board. When the NodeView carries no
 // `matchups`, they are computed here (inclusion-exclusion, O(1326)).
+//
+// Standard errors (MC19, gui_contracts.md §4.17): when the NodeView carries ev_se / action_ev_se, an
+// aggregate's error is the same weighted mean of its combos' errors. The combos' errors are correlated (one
+// estimate serves them all), so this is an upper bound of the aggregate's error (a standard deviation of a
+// weighted mean is at most the weighted mean of the standard deviations), never an understatement. A combo
+// without an estimate (infinite error) makes its aggregate's error infinite.
 #pragma once
 
 #include <optional>
@@ -32,8 +38,12 @@ struct ClassAggregate {
   double combos = 0;              // weighted combos at the node (sum of reach)
   double weight = 0;              // 0..1: combos / initial weight of the live combos (or / live_combos)
   std::vector<double> mix;        // actor only: reach-weighted strategy per action (engine order)
-  std::vector<double> action_ev;  // actor only, with action values
+  // Actor only, with action values: the value-weighted EV of the combos that play the action (weights x
+  // strategy); an action the class never plays, of all its combos (weights alone).
+  std::vector<double> action_ev;
   std::optional<double> ev, equity, eqr;
+  std::optional<double> ev_se;       // with `ev`, when the node serves ev_se
+  std::vector<double> action_ev_se;  // with `action_ev`, when the node serves action_ev_se
   bool blocked() const { return live_combos == 0; }
   bool in_range() const { return present_combos > 0 && combos > 0; }
 };
@@ -56,7 +66,9 @@ std::vector<std::optional<double>> class_compare_ev(const gs::api::NodeView& n, 
 struct RangeSummary {
   double combos = 0;
   std::optional<double> ev, equity, eqr;
+  std::optional<double> ev_se;  // with `ev`, when the node serves ev_se (an upper bound, see above)
   std::vector<double> action_freq, action_freq_real, action_combos, action_ev;  // actor only (engine order)
+  std::vector<double> action_ev_se;  // with `action_ev`, when the node serves action_ev_se
 };
 // `mask` (1326 bytes, non-zero = keep) restricts the summary (U7: the hand filter); nullptr = all. `weights`
 // (1326, U7: an action selection's per-combo frequency) scale each combo's reach; nullptr = 1.
@@ -79,6 +91,8 @@ struct ComboRow {
   double reach = 0;
   std::vector<double> strategy, action_ev;  // actor only
   std::optional<double> ev, equity, eqr;
+  std::optional<double> ev_se;       // MC19: with `ev`, when the node serves ev_se
+  std::vector<double> action_ev_se;  // with `action_ev`, when the node serves action_ev_se
 };
 struct ClassDetail {
   int cls = 0, seat = 0;

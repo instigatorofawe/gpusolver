@@ -6,7 +6,8 @@ add_executable(gpusolver_mccfr_tests
   test_preflop_locks.cpp
   test_blueprint.cpp
   test_blueprint_api.cpp
-  test_bridge_api.cpp)  # MC11
+  test_bridge_api.cpp  # MC11
+  test_mc19_values.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
@@ -100,3 +101,15 @@ add_test(NAME gpusolver_mccfr_mc8_ablation_smoke
   COMMAND mc8_eqr ablation --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot --iterations 1.5e5
           --seeds 2 --T 16384 --threads 4 --skip-missing --json ${CMAKE_CURRENT_BINARY_DIR}/mc8_ablation_smoke.json)
 set_tests_properties(gpusolver_mccfr_mc8_ablation_smoke PROPERTIES SKIP_RETURN_CODE 77)
+# MC19 (docs/design/mc19.md §4, §6): the 6-max smoke of trustworthy preflop EVs. A live solve of the 6-max example
+# for 500 iterations on 4 threads in deterministic mode, then six nodes from the root to a 4-bet, valued without a
+# time cap on at most 2^20 deals each: the result does not depend on the machine's speed or load (no wall-clock
+# input). Over every class that reaches a node and plays one action at least 95% of the time, the best action's EV
+# may beat the played one's by more than 3 combined standard errors + 0.02 bb in at most 3% of them (measured on
+# the box: 0 of 536 at 500 iterations; 0 of 513 at 400, 0 of 569 at 700; about 35 s on 4 loaded threads, 110 s of
+# CPU). Query times are printed, not gated: ctest shares the machine.
+add_test(NAME gpusolver_mccfr_mc19_ev_gate_6max
+  COMMAND mc19_evlive gate ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot
+          [=[{"mode":"deterministic","value_seconds":0,"value_deals":1048576}]=] 500it 4 3 0 -
+          F/F/F/R250 F/F/F/R250/F F/F/F/R250/F/R1000 F/F/R250 F/F/R250/F/F/R1000)
+set_tests_properties(gpusolver_mccfr_mc19_ev_gate_6max PROPERTIES TIMEOUT 600)

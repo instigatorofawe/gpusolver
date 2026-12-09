@@ -310,7 +310,8 @@ NodePanel build_node_panel(const gs::api::NodeView& n, const NumberFormat& f, No
     const std::optional<double> eq =
         s < n.seat_equity.size() ? std::optional<double>(n.seat_equity[s]) : sum.equity;
     const std::optional<double> eqr = s < n.seat_eqr.size() ? std::optional<double>(n.seat_eqr[s]) : sum.eqr;
-    if (ev && std::isfinite(*ev)) v.ev = "EV " + f.ev(*ev, double(h.pot));
+    // MC19: with the range's standard error (an upper bound, hand_math.hpp) when the node serves errors.
+    if (ev && std::isfinite(*ev)) v.ev = "EV " + f.ev_pm(*ev, sum.ev_se, double(h.pot));
     if (eq && std::isfinite(*eq)) v.equity = "Eq " + NumberFormat::percent(*eq);
     if (eqr && std::isfinite(*eqr)) v.eqr = "EQR " + NumberFormat::percent(*eqr, 0);
     p.seats.push_back(std::move(v));

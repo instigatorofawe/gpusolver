@@ -158,6 +158,10 @@ TEST(mc10_api_build_browse_save_open) {
   }
   CHECK(present > 100);
   CHECK(v.ev.size() == 2 * size_t(gs::kNumCombos) && v.action_ev.size() == A * gs::kNumCombos);
+  // MC19: per combo standard errors with the values (present combos: finite, >= 0).
+  CHECK(v.ev_se.size() == v.ev.size() && v.action_ev_se.size() == v.action_ev.size());
+  for (int c = 0; c < gs::kNumCombos; ++c)
+    if (v.present[size_t(c)]) CHECK(v.ev_se[size_t(c)] >= 0.f);
   CHECK(v.action_freq.size() == A);
   // Two combos in one bucket play the same strategy.
   for (int c = 0, d = 1; d < gs::kNumCombos; ++d) {
@@ -524,6 +528,18 @@ TEST(ua1_blueprint_abstraction_missing) {
   CHECK(os.ok() && bool(opened));
   if (!opened) return;
   CHECK(nav(*opened.p, "-").status.ok());  // preflop browses
+  {
+    // MC19: and values, its flop roots paid at the spot's leaf model (the postflop strategy cannot be read).
+    const NavResult rv = nav(*opened.p, "-", kStrategy | kReach | kValues | kActionValues);
+    CHECK(rv.status.ok() && rv.node.values_iteration > 0 && rv.node.values_estimated);
+    const size_t A = rv.node.header.actions.size();
+    CHECK(rv.node.ev.size() == 2 * size_t(gs::kNumCombos) && rv.node.ev_se.size() == rv.node.ev.size());
+    CHECK(rv.node.action_ev.size() == A * gs::kNumCombos && rv.node.action_ev_se.size() == rv.node.action_ev.size());
+    int finite = 0;
+    for (int c = 0; c < gs::kNumCombos; ++c)
+      if (rv.node.present[size_t(c)]) finite += std::isfinite(rv.node.ev_se[size_t(c)]) && rv.node.ev_se[size_t(c)] >= 0.f;
+    CHECK(finite > 1000);
+  }
   const NavResult fr = nav(*opened.p, "C/X", kReach);
   CHECK(fr.status.ok() && fr.node.live_seats == (I32Vec{0, 1}));
   CHECK(fr.node.flags.postflop == PostflopState::kAbstractionMissing && !fr.node.flags.postflop_available);

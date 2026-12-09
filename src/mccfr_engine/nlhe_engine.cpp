@@ -67,20 +67,6 @@ void walk(const PreflopGame& g, const Policy& pol, uint32_t node, Deal& d, RngSt
   }
 }
 
-// The actor's strategy row at a decision node of the public tree.
-void policy_row(const PreflopGame& g, const Policy& pol, uint32_t node, Deal& d, double* out) {
-  const PublicNode& pn = g.tree().nodes[node];
-  if (node >= g.preflop_nodes()) {
-    pol.postflop->row(node, g.infoset_class(node, d), out);
-    return;
-  }
-  const rules::PreflopTree& t = g.rules_tree();
-  const rules::Node& nd = t.node(int32_t(node));
-  const double* row = pol.preflop.data() + size_t(K) * size_t(t.action_offset(nd.decision)) +
-                      size_t(d.cls[size_t(pn.actor)]) * nd.num_edges;
-  std::copy(row, row + nd.num_edges, out);
-}
-
 void check_profile(const PreflopGame& g, std::span<const double> profile) {
   const auto& t = g.rules_tree();
   const size_t want = size_t(K) * size_t(t.counts().actions);
@@ -285,114 +271,6 @@ SampledValues root_values(const PreflopGame& g, const Policy& pol, int64_t deals
     const double var = std::max(0.0, sq[size_t(s)] / D - r.mean[size_t(s)] * r.mean[size_t(s)]);
     r.se[size_t(s)] = deals > 1 ? std::sqrt(var / (D - 1)) : 0.0;
   }
-  return r;
-}
-
-NodeValues node_values(const PreflopGame& g, std::span<const double> profile, std::span<const int32_t> line,
-                       int64_t deals, uint64_t seed, ThreadPool* pool) {
-  return node_values(g, Policy{profile, nullptr}, line, {}, deals, seed, pool);
-}
-
-NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const int32_t> line,
-                       std::span<const Card> board, int64_t deals, uint64_t seed, ThreadPool* pool) {
-  check_policy(g, pol);
-  if (line.empty() || line.front() != 0) throw std::invalid_argument("node_values: the line starts at the root");
-  const PublicTree& pt = g.tree();
-  const int n = g.num_players();
-  const uint32_t node = uint32_t(line.back());
-  const PublicNode& nd = pt.nodes[node];
-  const bool decision = nd.kind == NodeKind::kDecision;
-  const size_t k = decision ? nd.num_children : 0;
-  const bool post = node >= g.preflop_nodes();
-  const int C = post ? kNumCombos : K;  // per combo at a postflop node (the board is fixed), else per class
-  double paid[kMaxSeats];
-  for (int s = 0; s < n; ++s) paid[s] = g.paid_at(node, s);
-  // The child index taken at each line step.
-  std::vector<uint32_t> taken(line.size(), 0);
-  for (size_t j = 0; j + 1 < line.size(); ++j) {
-    const auto kids = pt.child_ids(uint32_t(line[j]));
-    const auto it = std::find(kids.begin(), kids.end(), uint32_t(line[j + 1]));
-    if (it == kids.end()) throw std::invalid_argument("node_values: the line is not a path of the tree");
-    taken[j] = uint32_t(it - kids.begin());
-  }
-  // Per chunk: ev sums and weights per seat x class, then the actor's action sums per action x class.
-  const size_t stride = size_t(2 * n * C) + 2 * k * size_t(C);
-  const int64_t chunks = (std::max<int64_t>(deals, 1) + kChunk - 1) / kChunk;
-  std::vector<double> part(size_t(chunks) * stride, 0.0);
-  auto body = [&](size_t ch, int) {
-    double* acc = part.data() + ch * stride;
-    double* aev = acc + size_t(2 * n * C);
-    const int64_t b = int64_t(ch) * kChunk, e = std::min<int64_t>(b + kChunk, deals);
-    Deal d{};
-    double u[kMaxSeats], uc[kMaxSeats], row[kMaxActions];
-    for (int64_t i = b; i < e; ++i) {
-      RngStream rng(seed, uint64_t(i), 0, RngPurpose::kValuePass);
-      if (board.empty()) g.deal(rng, d);
-      else g.deal_fixed(rng, d, board);
-      // Each seat's own reach along the line.
-      double reach[kMaxSeats];
-      std::fill(reach, reach + n, 1.0);
-      for (size_t j = 0; j + 1 < line.size(); ++j) {
-        const PublicNode& p = pt.nodes[uint32_t(line[j])];
-        if (p.kind != NodeKind::kDecision) continue;
-        policy_row(g, pol, uint32_t(line[j]), d, row);
-        reach[p.actor] *= row[taken[j]];
-      }
-      bool any = false;
-      double w[kMaxSeats];
-      for (int s = 0; s < n; ++s) {
-        double x = 1;
-        for (int q = 0; q < n; ++q)
-          if (q != s) x *= reach[q];
-        w[s] = x;
-        any = any || x > 0;
-      }
-      if (!any) continue;
-      walk(g, pol, node, d, rng, u);
-      const auto index = [&](int s) -> size_t {
-        return post ? size_t(combo_index(d.hole[size_t(s)])) : size_t(d.cls[size_t(s)]);
-      };
-      for (int s = 0; s < n; ++s) {
-        if (!(w[s] > 0)) continue;
-        const size_t c = index(s);
-        acc[size_t(s * C) + c] += w[s] * (u[s] + paid[s]);
-        acc[size_t(n * C + s * C) + c] += w[s];
-      }
-      if (decision && w[nd.actor] > 0) {
-        const int a0 = nd.actor;
-        const size_t c = index(a0);
-        for (size_t a = 0; a < k; ++a) {
-          walk(g, pol, pt.child(node, uint32_t(a)), d, rng, uc);
-          aev[a * size_t(C) + c] += w[a0] * (uc[a0] + paid[a0]);
-        }
-      }
-    }
-  };
-  if (pool) pool->parallel_for(0, size_t(chunks), 1, body);
-  else
-    for (size_t ch = 0; ch < size_t(chunks); ++ch) body(ch, 0);
-  std::vector<double> tot(stride, 0.0);
-  for (int64_t ch = 0; ch < chunks; ++ch)
-    for (size_t j = 0; j < stride; ++j) tot[j] += part[size_t(ch) * stride + j];
-  NodeValues r;
-  r.deals = deals;
-  r.classes = C;
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  r.ev.assign(size_t(n * C), nan);
-  r.weight.assign(size_t(n * C), 0.0);
-  r.action_ev.assign(k * size_t(C), nan);
-  for (int s = 0; s < n; ++s)
-    for (int c = 0; c < C; ++c) {
-      const double w = tot[size_t(n * C + s * C + c)];
-      r.weight[size_t(s * C + c)] = w;
-      if (w > 0) r.ev[size_t(s * C + c)] = tot[size_t(s * C + c)] / w;
-    }
-  if (decision)
-    for (size_t a = 0; a < k; ++a)
-      for (int c = 0; c < C; ++c) {
-        const double w = tot[size_t(n * C + nd.actor * C + c)];
-        if (w > 0) r.action_ev[a * size_t(C) + size_t(c)] = tot[size_t(2 * n * C) + a * size_t(C) + size_t(c)] / w;
-      }
   return r;
 }
 

@@ -96,6 +96,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_cards.cpp
     tests/app/test_app_commands.cpp
     tests/app/test_app_format.cpp
+    tests/app/test_app_ev_se.cpp
     tests/app/test_app_grid.cpp
     tests/app/test_app_job_model.cpp
     tests/app/test_app_browser_model.cpp

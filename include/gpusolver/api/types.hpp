@@ -242,7 +242,15 @@ struct NodeView {
   FloatVec strategy;  // actions x 1326 (actor)
   FloatVec ev, equity, eqr;  // seats x 1326, empty unless requested
   FloatVec action_ev;        // actions x 1326 (actor)
-  FloatVec matchups;         // seats x 1326, opponent reach compatible with the hand ("real" freq)
+  // MC19 (mccfr.md §7, gui_contracts.md §4.17): the standard errors of sampled values, in ev's unit; filled
+  // with ev (kValues) and action_ev (kActionValues) when values_estimated and the engine measures them, else
+  // empty (exact values, or an engine that does not). Same layout as ev / action_ev; 0 where a value is exact or
+  // not present, +infinity where a present combo has no estimate (its class never reached the node in the
+  // deals). live_seat_view() moves ev_se's rows with ev's. The UI shows "±se" with a value and marks values
+  // whose se exceeds its threshold as uncertain.
+  FloatVec ev_se;            // seats x 1326
+  FloatVec action_ev_se;     // actions x 1326 (actor)
+  FloatVec matchups;       // seats x 1326, opponent reach compatible with the hand ("real" freq)
   DoubleVec seat_combos, seat_ev, seat_equity, seat_eqr;                 // range level, per seat
   DoubleVec action_freq, action_freq_real, action_combos, action_ev_avg;  // range level, per action
   // kCategories (v0.2, E6): per combo at the node's board, the same for every seat; ids and bits are
