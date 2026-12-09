@@ -1759,15 +1759,17 @@ class PreflopBackend final : public session::SolveBackend {
   }
   const nlhe::PreflopGame& game() const { return engine_ ? engine_->game() : *value_game_; }
   ThreadPool* value_pool() { return engine_ ? &engine_->pool() : pool_.get(); }
-  // MC19: the exact heads-up combo equities for values at any seat count (showdowns in expectation, the
-  // engine option `showdown`; a file: its provenance), loaded on the first value query: the gs_equity cache,
-  // generated there when missing (the heads-up sweep takes seconds). Null: those showdowns on a sampled board.
+  // MC19: the exact heads-up combo equities for values at any seat count (heads-up showdowns in expectation
+  // unless the engine option `showdown` is "dealt"), loaded on the first value query: a job's tables_dir or the
+  // gs_equity cache, where a job generates it when missing (the heads-up sweep takes seconds); an opened file
+  // reads the cache only (nothing is generated on open, as for its leaf equities). Null: those showdowns on a
+  // sampled board (unbiased, noisier).
   const equity::HuComboTable* value_combo() {
     if (hu_combo_) return hu_combo_.get();
     if (!value_combo_tried_) {
       value_combo_tried_ = true;
       if (opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
-        value_combo_ = load_hu_combo(kind_ == Kind::kLoaded ? std::string() : opts_.tables_dir, true, {});
+        value_combo_ = kind_ == Kind::kLoaded ? load_hu_combo("", false, {}) : load_hu_combo(opts_.tables_dir, true, {});
     }
     return value_combo_.get();
   }
