@@ -17,6 +17,7 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
+#include "gpusolver/isomorphism.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "spot/spot.hpp"
@@ -317,6 +318,78 @@ RichMap map_rich(const ActionTree& rich, const ActionTree& tmpl, int br) {
   return m;
 }
 
+// Suit isomorphism solves one representative board per class and stands it in for the boards a suit swap carries
+// onto it (isomorphism.hpp); T1 lifts the blueprint's rows onto the representatives only. That is valid only if the
+// bucket map gives a swapped hand on the swapped board the bucket of the hand on the representative. Checks exactly
+// the swaps the exact engine will use (next_card_outcomes on the spot's board and on each dealt turn, as the engine
+// computes them), over every hand of both ranges. Returns "" when they all hold, else the first board that fails.
+std::string iso_bucket_mismatch(const session::AbstractRootPolicy& pol, const spot::HuSpot& hs) {
+  const int rbs = int(hs.board.size());
+  if (rbs >= 5) return {};
+  const std::array<std::vector<Hole>, 2> hands{hs.hands[0].hands, hs.hands[1].hands};
+  const std::array<std::vector<float>, 2> weights{hs.hands[0].weights, hs.hands[1].weights};
+  std::vector<int> combos;
+  {
+    std::vector<char> in(static_cast<size_t>(kNumCombos), 0);
+    for (int p = 0; p < 2; ++p)
+      for (const Hole& h : hands[size_t(p)]) in[size_t(combo_index(h))] = 1;
+    for (int c = 0; c < kNumCombos; ++c)
+      if (in[size_t(c)]) combos.push_back(c);
+  }
+  std::vector<uint16_t> vr(static_cast<size_t>(kNumCombos)), vc(static_cast<size_t>(kNumCombos));
+  // Buckets on `rep` against buckets on `child` (= rep with suits a and b swapped), hand by hand.
+  auto same = [&](const std::vector<Card>& rep, const std::vector<Card>& child, int a, int b) {
+    pol.board_buckets(std::span<const Card>(rep.data(), rep.size()), vr);
+    pol.board_buckets(std::span<const Card>(child.data(), child.size()), vc);
+    auto sw = [&](Card c) {
+      const int s = suit_of(c);
+      return make_card(rank_of(c), s == a ? b : s == b ? a : s);
+    };
+    for (int c : combos) {
+      if (vr[size_t(c)] == kNoBucket) continue;
+      const Hole h = combo_hole(c);
+      if (vc[size_t(combo_index(sw(h.c1), sw(h.c2)))] != vr[size_t(c)]) return false;
+    }
+    return true;
+  };
+  auto text = [](const std::vector<Card>& b) {
+    std::string s;
+    for (Card c : b) s += card_string(c);
+    return s;
+  };
+  auto plus = [](std::vector<Card> b, Card c) {
+    b.push_back(c);
+    return b;
+  };
+  const ChanceOutcomes oc = next_card_outcomes(hs.board, hands, weights, true, rbs);
+  for (const IsoChild& ic : oc.iso) {
+    const Card r = oc.dealt[ic.rep];
+    const int a = suit_of(r), b = suit_of(ic.card);
+    const std::vector<Card> rb = plus(hs.board, r), cb = plus(hs.board, ic.card);
+    if (!same(rb, cb, a, b)) return text(cb) + " against " + text(rb);
+    if (rbs + 1 >= 5) continue;
+    // Every river below the skipped card is its representative's river through the same swap.
+    const CardMask used = mask_of(rb);
+    for (int x = 0; x < 52; ++x) {
+      if (used & card_bit(Card(x))) continue;
+      const int sx = suit_of(Card(x));
+      const Card y = make_card(rank_of(Card(x)), sx == a ? b : sx == b ? a : sx);
+      if (!same(plus(rb, Card(x)), plus(cb, y), a, b)) return text(plus(cb, y)) + " against " + text(plus(rb, Card(x)));
+    }
+  }
+  if (rbs + 1 < 5)
+    for (const Card t : oc.dealt) {
+      const std::vector<Card> tb = plus(hs.board, t);
+      const ChanceOutcomes o2 = next_card_outcomes(tb, hands, weights, true, rbs);
+      for (const IsoChild& ic : o2.iso) {
+        const Card r = o2.dealt[ic.rep];
+        const std::vector<Card> rb = plus(tb, r), cb = plus(tb, ic.card);
+        if (!same(rb, cb, suit_of(r), suit_of(ic.card))) return text(cb) + " against " + text(rb);
+      }
+    }
+  return {};
+}
+
 json vec2(const std::array<double, 2>& v) { return json::array({v[0], v[1]}); }
 
 void split_trim(const std::string& s, std::vector<std::string>& out) {
@@ -339,12 +412,15 @@ double pseudo_harmonic_low(double a, double b, double x) {
   return ((b - x) * (1 + a)) / ((b - a) * (1 + x));
 }
 
-std::string richer_spot(const std::string& spot_json, int player, const std::string& extra_bets) {
+std::string richer_spot(const std::string& spot_json, int player, const std::string& extra_bets,
+                        std::vector<std::string>* not_extended) {
   json s = json::parse(spot_json);
   json& t = s.at("tree");
   if (t.value("kind", "") != "sizes") throw std::invalid_argument("T2 needs a sizes tree");
   const bool pio = t.value("syntax", "engine") == "pio";
-  const std::string sid = s.at("seats").at(size_t(player)).at("id").get<std::string>();
+  const json& seats = s.at("seats");
+  const std::string sid = seats.at(size_t(player)).at("id").get<std::string>();
+  const std::string other = seats.at(size_t(1 - player)).at("id").get<std::string>();
   const std::string role = player == 0 ? "OOP" : "IP";
   std::vector<std::string> extra;
   split_trim(extra_bets, extra);
@@ -354,35 +430,115 @@ std::string richer_spot(const std::string& spot_json, int player, const std::str
     if (end == e.c_str() || !(*end == 0 || (*end == '%' && end[1] == 0)) || !(v > 0))
       throw std::invalid_argument("T2 sizes: \"" + e + "\" is not a pot percentage");
   }
+  if (not_extended) not_extended->clear();
+  auto skip = [&](const std::string& ptr) {
+    if (not_extended) not_extended->push_back(ptr);
+  };
+  // A size list ("33,75" or "33%,75%") with the extra sizes appended, those it already has left out.
+  auto extend = [&](const std::string& list) {
+    std::vector<std::string> toks;
+    split_trim(list, toks);
+    std::vector<double> have;
+    for (const std::string& k : toks) {
+      char* end = nullptr;
+      const double v = std::strtod(k.c_str(), &end);
+      if (end != k.c_str() && (*end == 0 || (*end == '%' && end[1] == 0))) have.push_back(v);
+    }
+    for (const std::string& x : extra) {
+      const double v = std::strtod(x.c_str(), nullptr);
+      if (std::any_of(have.begin(), have.end(), [&](double h) { return std::abs(h - v) < 1e-9; })) continue;
+      std::ostringstream os;
+      os << v;
+      toks.push_back(os.str() + (pio ? "" : "%"));
+      have.push_back(v);
+    }
+    std::string joined;
+    for (const std::string& k : toks) joined += (joined.empty() ? "" : ",") + k;
+    return joined;
+  };
   bool any = false;
+  // 1. The seat's regular bet sizes per street.
   for (const char* st : {"flop", "turn", "river"}) {
     if (!t["sizes"].contains(st)) continue;
     for (json& e : t["sizes"][st]) {
       const bool mine = (e.contains("seat") && e["seat"] == sid) || (e.contains("role") && e["role"] == role);
       if (!mine) continue;
       any = true;
-      std::vector<std::string> toks;
-      split_trim(e.value("bet", std::string()), toks);
-      std::vector<double> have;
-      for (const std::string& k : toks) {
-        char* end = nullptr;
-        const double v = std::strtod(k.c_str(), &end);
-        if (end != k.c_str() && (*end == 0 || (*end == '%' && end[1] == 0))) have.push_back(v);
-      }
-      for (const std::string& x : extra) {
-        const double v = std::strtod(x.c_str(), nullptr);
-        if (std::any_of(have.begin(), have.end(), [&](double h) { return std::abs(h - v) < 1e-9; })) continue;
-        std::ostringstream os;
-        os << v;
-        toks.push_back(os.str() + (pio ? "" : "%"));
-        have.push_back(v);
-      }
-      std::string joined;
-      for (const std::string& k : toks) joined += (joined.empty() ? "" : ",") + k;
-      e["bet"] = joined;
+      e["bet"] = extend(e.value("bet", std::string()));
     }
   }
   if (!any) throw std::invalid_argument("T2: the sizes tree names no entry for seat " + sid);
+  // 2. OOP's donk sizes (turn, river): "" means the regular sizes (extended above); "none" means no donk bet at all,
+  // which stays so (an extra size there would be a bet the blueprint has no node for).
+  if (player == 0 && t["sizes"].contains("donk") && t["sizes"]["donk"].is_object())
+    for (const char* st : {"turn", "river"}) {
+      json& dk = t["sizes"]["donk"];
+      if (!dk.contains(st) || !dk[st].is_string()) continue;
+      std::string v = dk[st].get<std::string>();
+      std::string low;
+      for (char ch : v)
+        if (!std::isspace(static_cast<unsigned char>(ch))) low += char(std::tolower(static_cast<unsigned char>(ch)));
+      if (low.empty()) continue;
+      if (low == "none") {
+        skip(std::string("/tree/sizes/donk/") + st);
+        continue;
+      }
+      dk[st] = extend(v);
+    }
+  // 3. Edits that set bet sizes (replace_sizes with "bet"): the seat's own get the sizes; one for both seats is split
+  // into one per seat (subtree scope), or given to the seat when it acts at the node (node scope).
+  if (t.contains("edits") && t["edits"].is_array()) {
+    json out = json::array();
+    const json edits = t["edits"];
+    for (size_t i = 0; i < edits.size(); ++i) {
+      const json& e = edits[i];
+      if (!e.is_object() || e.value("op", "") != "replace_sizes" || !e.contains("bet") || !e["bet"].is_string()) {
+        out.push_back(e);
+        continue;
+      }
+      const std::string ptr = "/tree/edits/" + std::to_string(i) + "/bet";
+      if (e.contains("seat")) {
+        json c = e;
+        if (e["seat"] == sid) c["bet"] = extend(e["bet"].get<std::string>());
+        out.push_back(c);
+        continue;
+      }
+      if (e.value("scope", "subtree") == "node") {
+        // The actor at `at`: heads-up postflop, OOP first on each street, so the parity of the actions since the
+        // last deal.
+        const std::string at = e.value("at", "-");
+        int k = 0;
+        if (at != "-") {
+          size_t pos = 0;
+          for (;;) {
+            const size_t sl = at.find('/', pos);
+            const std::string step = at.substr(pos, sl == std::string::npos ? std::string::npos : sl - pos);
+            k = step == "D*" ? 0 : k + 1;
+            if (sl == std::string::npos) break;
+            pos = sl + 1;
+          }
+        }
+        json c = e;
+        if (k % 2 == player) {
+          c["seat"] = sid;
+          c["bet"] = extend(e["bet"].get<std::string>());
+        }
+        out.push_back(c);
+        continue;
+      }
+      json mine = e, theirs = e;
+      mine["seat"] = sid;
+      mine["bet"] = extend(e["bet"].get<std::string>());
+      theirs["seat"] = other;
+      out.push_back(mine);
+      out.push_back(theirs);
+    }
+    t["edits"] = out;
+  }
+  // 4. One size after a raise applies to both seats alike: left as it is.
+  if (t.contains("one_size_after_raise") && t["one_size_after_raise"].is_object() &&
+      t["one_size_after_raise"].contains("bet"))
+    skip("/tree/one_size_after_raise/bet");
   return s.dump();
 }
 
@@ -393,12 +549,21 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
   const spot::HuSpot hs = spot::compile(proj.spot_json);
   ActionTree tree(hs.tree);
   check_parity(tree, *pol.tree);
-  CpuSolverOptions so;
-  so.use_isomorphism = q.isomorphism;
-  so.num_threads = q.threads;
+  // Isomorphism only where the bucket map allows it (iso_bucket_mismatch); otherwise every board is solved.
   auto t0 = clock::now();
-  CpuSolver s(tree, hs.board, hs.hands, so);
+  std::string iso_mismatch;
+  if (q.isomorphism) iso_mismatch = iso_bucket_mismatch(pol, hs);
+  const double iso_check_s = q.isomorphism ? seconds_since(t0) : 0.0;
+  CpuSolverOptions so;
+  so.use_isomorphism = q.isomorphism && iso_mismatch.empty();
+  so.num_threads = q.threads;
+  t0 = clock::now();
+  // Released after T3: T2's richer solvers need only the numbers copied out of it (peak memory = the larger arena).
+  auto sp = std::make_unique<CpuSolver>(tree, hs.board, hs.hands, so);
+  CpuSolver& s = *sp;
   const double build_s = seconds_since(t0);
+  const uint64_t exact_bytes = s.memory_bytes();
+  uint64_t peak_bytes = exact_bytes;
   const double pot = double(tree.config().starting_pot);  // engine chips
   const double bb = hs.bb / hs.chip_unit;                   // engine chips per big blind
   auto pct = [&](double chips) { return 100.0 * chips / pot; };
@@ -406,15 +571,15 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
 
   // ---- Exact solve
   t0 = clock::now();
-  json trace = json::array();
+  json trace = json::array();  // [iteration, seconds, pct], as gs.sol/2 provenance.trace
   double expl = s.exploitability_pct();
-  trace.push_back({0, expl});
+  trace.push_back({0, seconds_since(t0), expl});
   const uint32_t max_it = std::max<uint32_t>(1, q.max_iterations);
   while (s.iterations() < max_it && expl > q.target_pct) {
     const uint32_t step = std::min<uint32_t>(max_it - s.iterations(), std::clamp<uint32_t>(s.iterations() / 4, 5, 50));
     s.iterate(int(step));
     expl = s.exploitability_pct();
-    trace.push_back({s.iterations(), expl});
+    trace.push_back({s.iterations(), seconds_since(t0), expl});
   }
   const double solve_s = seconds_since(t0);
   const std::array<double, 2> ex_br = s.best_response_values();
@@ -453,10 +618,16 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
                        {"combos", proj.combos},
                        {"hands", {s.num_hands(0), s.num_hands(1)}},
                        {"nodes", tree.size()},
-                       {"isomorphism", q.isomorphism},
+                       {"isomorphism", so.use_isomorphism},
+                       {"isomorphism_requested", q.isomorphism},
+                       {"buckets_suit_invariant", q.isomorphism ? json(iso_mismatch.empty()) : json(nullptr)},
+                       {"iso_check_s", iso_check_s},
                        {"abstraction", pol.fingerprint},
                        {"buckets", {pol.buckets[0], pol.buckets[1], pol.buckets[2]}},
-                       {"memory_bytes", s.memory_bytes()}};
+                       {"memory_bytes", exact_bytes}};
+  if (!iso_mismatch.empty())
+    rep["projection"]["isomorphism_note"] =
+        "off: the bucket map is not invariant under the suit swaps isomorphism uses (" + iso_mismatch + ")";
   rep["exact"] = {{"iterations", s.iterations()},
                   {"target_pct", q.target_pct},
                   {"exploitability_chips", ex_expl},
@@ -556,6 +727,7 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
   rep["t3"] = {{"seats", t3},
                {"preflop_shift", nullptr},
                {"note", "per-class root EVs only; the preflop re-solve with exact flop values is not part of MC11"}};
+  sp.reset();  // T2 below uses bp_br and ex_cur only
 
   // ---- T2: a richer best responder per seat.
   if (!q.t2_sizes.empty()) {
@@ -563,14 +735,19 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
     json t2;
     t2["sizes"] = q.t2_sizes;
     t2["translation"] = "pseudo-harmonic, rounded to the likelier size";
-    json br = json::array(), gvt1 = json::array(), vse = json::array(), unm = json::array(), nodes = json::array();
+    json br = json::array(), gvt1 = json::array(), vse = json::array(), unm = json::array(), nodes = json::array(),
+         mem = json::array(), kept = json::array();
     try {
       for (int p = 0; p < 2; ++p) {
-        const spot::HuSpot rs = spot::compile(richer_spot(proj.spot_json, p, q.t2_sizes));
+        std::vector<std::string> not_extended;
+        const spot::HuSpot rs = spot::compile(richer_spot(proj.spot_json, p, q.t2_sizes, &not_extended));
         ActionTree rt(rs.tree);
         const RichMap m = map_rich(rt, *pol.tree, p);
         CpuSolverOptions ro = so;
         CpuSolver r(rt, rs.board, rs.hands, ro);
+        mem.push_back(r.memory_bytes());
+        kept.push_back(not_extended);
+        peak_bytes = std::max<uint64_t>(peak_bytes, (sp ? sp->memory_bytes() : 0) + r.memory_bytes());
         Lift rl(pol, r);
         std::vector<float> row, bpr;
         for (const NodeRef& at : r.decision_instances()) {
@@ -602,6 +779,8 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
       t2["br_vs_exact_pct"] = vse;
       t2["unmapped_decisions"] = unm;
       t2["nodes"] = nodes;
+      t2["memory_bytes"] = mem;
+      t2["not_extended"] = kept;
     } catch (const std::bad_alloc&) {
       throw;
     } catch (const std::exception& e) {
@@ -612,6 +791,7 @@ FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy
   } else {
     rep["t2"] = nullptr;
   }
+  rep["peak_memory_bytes"] = peak_bytes;  // the largest sum of solver arenas alive at once
   rep["seconds"] = seconds_since(t_all);
   out.report_json = rep.dump();
   out.exact_exploitability_pct = pct(ex_expl);

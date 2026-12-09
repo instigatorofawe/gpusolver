@@ -12,6 +12,9 @@
 //  * T3: per hand class, each seat's root EV under the blueprint's strategy against the exact EV.
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include "gpusolver/api/types.hpp"
 #include "session/solve_backend.hpp"
 
@@ -23,9 +26,13 @@ FlopEval evaluate_flop(const Projection& projection, const session::AbstractRoot
                        const FlopEvalQuery& q);
 
 // T2's sizes tree: `spot_json`'s (a heads-up gs.spot/2 with a "sizes" tree) with `extra_bets` (pot percentages,
-// comma separated) added to seat `player`'s bet sizes on every street. Throws std::invalid_argument when the tree
-// is not a sizes tree. Exposed for tests.
-std::string richer_spot(const std::string& spot_json, int player, const std::string& extra_bets);
+// comma separated) added to every bet size list of seat `player`: its per-street `bet` entries, OOP's donk sizes
+// (tree.sizes.donk) and the `bet` of tree.edits' replace_sizes (an edit for both seats is split into one per seat,
+// or, with scope "node", goes to the seat acting there). Lists left as they are go to `not_extended` as JSON
+// pointers: a donk street set to "none" (no donk bet to add to) and tree.one_size_after_raise.bet (shared by both
+// seats). Throws std::invalid_argument when the tree is not a sizes tree. Exposed for tests.
+std::string richer_spot(const std::string& spot_json, int player, const std::string& extra_bets,
+                        std::vector<std::string>* not_extended = nullptr);
 
 // Pseudo-harmonic action translation (Ganzfried & Sandholm 2013): the probability of mapping a bet of relative
 // size x (fraction of the pot) to the smaller size a rather than to b, for a <= x <= b. Exposed for tests.
