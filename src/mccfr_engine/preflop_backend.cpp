@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -170,6 +171,14 @@ void parse_value_options(const json& j, Options& o) {
         throw std::invalid_argument(std::string("engine options: ") + k + " must be a number >= 0");
       (std::string(k) == "value_se_bb" ? o.value_se_bb : o.value_seconds) = j[k].get<double>();
     }
+}
+
+// set_open_value_options: the value options of files opened from now on (defaults unless a test set them).
+std::mutex g_open_values_mu;
+Options g_open_values;
+Options open_value_options() {
+  std::lock_guard lk(g_open_values_mu);
+  return g_open_values;
 }
 
 Options parse_options(const std::string& text, bool pushfold_engine, bool has_flop_roots) {
@@ -1347,9 +1356,10 @@ class PreflopBackend final : public session::SolveBackend {
       } catch (const std::exception&) {
       }
     }
-    // MC19: an opened file values with the default value options (they are not saved).
+    // MC19: an opened file values with the default value options (they are not saved), or the tests' budget
+    // (set_open_value_options).
     {
-      const Options d;
+      const Options d = open_value_options();
       opts_.value_deals = d.value_deals;
       opts_.value_se_bb = d.value_se_bb;
       opts_.value_seconds = d.value_seconds;
@@ -2340,6 +2350,23 @@ api::EngineInfo pushfold_exact_info() {
 std::unique_ptr<session::SolveBackend> make_mccfr_backend() { return std::make_unique<PreflopBackend>(Kind::kMccfr); }
 std::unique_ptr<session::SolveBackend> make_pushfold_backend() {
   return std::make_unique<PreflopBackend>(Kind::kPushfold);
+}
+
+bool set_open_value_options(const std::string& json_text) {
+  Options o;
+  if (!json_text.empty()) {
+    const json j = json::parse(json_text, nullptr, false);
+    if (!j.is_object()) return false;
+    try {
+      check_keys(j, {"value_deals", "value_se_bb", "value_seconds"}, "");
+      parse_value_options(j, o);
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  std::lock_guard lk(g_open_values_mu);
+  g_open_values = std::move(o);
+  return true;
 }
 
 std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out,

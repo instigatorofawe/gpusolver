@@ -35,6 +35,11 @@ std::unique_ptr<session::SolveBackend> make_pushfold_backend();
 // instead of the header's file_hint.
 std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out,
                                                              const std::string& abstraction_file = {});
+// MC19, for tests: the value options of the files opened from now on (value_deals, value_se_bb and
+// value_seconds only; engine_json syntax), in place of the defaults opened files use (mc19.md §2). The app
+// never calls it. Process-wide; empty restores the defaults. False, and nothing changes, for any other member
+// or a bad value.
+bool set_open_value_options(const std::string& json_text);
 // A push/fold reference (.pfref, gs.pfref/1: MC5's exact charts) opened like a pushfold_exact solution: its
 // spot, strategy and values (summary/root), browsable and savable as gs.sol/2. Never throws (kFormat / kIo).
 std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& path, api::Status& out);

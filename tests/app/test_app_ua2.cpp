@@ -263,6 +263,7 @@ TEST(app_ua2_helpers) {
 // session table after closing, a suit-isomorphic flop, Solve Further from a Standard save, and the back link of a
 // closed blueprint by its solution id.
 TEST(app_ua2_solve_flop_exactly) {
+  const test::SmallOpenValueBudget values;  // the blueprint's values: 16,384 deals a node, no time cap
   CHECK(!blueprint_file().empty());
   if (blueprint_file().empty()) return;
   test::TempDir tmp("ua2_stub");
@@ -455,6 +456,7 @@ TEST(app_ua2_solve_flop_exactly) {
 // The real heads-up engine: the saved exact solve carries derived_from, the spot is the projection, the trees match
 // node for node at a translated turn node, and a less accurate Full save offers Solve Further, which continues it.
 TEST(app_ua2_real_engine) {
+  const test::SmallOpenValueBudget values;  // the blueprint's values: 16,384 deals a node, no time cap
   CHECK(!blueprint_file().empty());
   if (blueprint_file().empty()) return;
   test::TempDir tmp("ua2_real");
