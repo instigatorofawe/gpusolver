@@ -89,8 +89,8 @@ says whether its flop can be dealt and, if not, why. Contract: gui_contracts.md 
 | `ua1_preflop_flop_roots_and_pushfold_flags` | tests/mccfr_engine/test_preflop_api.cpp | the real `nlhe_mccfr` (6-max, `max_postflop_players` 3): three-way root `kMultiway` with no values, heads-up root `kNoPostflop`; `pushfold_exact` nodes without flags |
 | `ua1_blueprint_query_times` | test_blueprint_api.cpp | opt-in timing (§1.6); does nothing without `GPUSOLVER_UA1_BLUEPRINT` |
 
-Box (Release, CPU build, `-j6`): `gpusolver_tests api_` and `gpusolver_mccfr_tests` pass. Results of the full
-`ctest -j4 --output-on-failure` are given in §1.8. Measured once inside `ua1_blueprint_flags_and_live_values`
+Box (Release, CPU build, `-j6`): `gpusolver_tests api_` and `gpusolver_mccfr_tests` pass; the full suite is in
+§1.8. Measured once inside `ua1_blueprint_flags_and_live_values`
 (synthetic 8/8/8 buckets, HU 20bb):
 * the first all-fields query of a flop node takes 111 ms (equity plus the sampled values of a new path);
 * the same node with equity cached takes 3.6 ms;
@@ -160,4 +160,17 @@ E7b mentions (done). Already fixed: the MC11 row. Left: gui.md §1.3 and §2.2, 
 
 ### 1.8 Full suite
 
-See the end of this section after the run.
+`ctest -j4 --output-on-failure` in the box's `build/` (Release, CPU, at `a06a8e0`; the box was shared with other
+16-thread jobs, load average 28–41): **92 of 94 passed**, 4 skipped as usual (schema validation, the three v5 ES
+compatibility runs). The two failures are not UA1's:
+
+* `gpusolver_app_tests`: `app_error_corrupt_and_unsupported_isol` (tests/app/test_app_errors.cpp:516–517, the
+  status line lacks "Cannot open" after a corrupt `.isol` fails to open). It fails the same way on the base
+  `172889b`, built separately (`~/gpusolver/wf/ua1/base`). This is likely MC7b's header-first open
+  (`2431517`), and it is left for its owner.
+* `gpusolver_tests`: `api_e2b_job_core_fix_round_fake_clock` (`q_done >= 40`, a query-thread throughput floor
+  in a fake-clock test that never reaches UA1's code). Alternating runs under the same load failed 1 of 3 on
+  this branch and 3 of 3 on the base: a flake under load.
+
+Every other test in `gpusolver_tests`, `gpusolver_app_tests` and `gpusolver_mccfr_tests` passed, the UA1 ones
+included.
