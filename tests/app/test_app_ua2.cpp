@@ -6,9 +6,10 @@
 //   gate's), saves itself to the library with provenance.derived_from, links back (path translation both ways),
 //   compares root values and nodes across the two solutions; the in-session table finds the closed solve again,
 //   a suit-isomorphic flop finds it with its suit map (combos mapped).
-// * The real heads-up engine on the same projection: the saved file's derived_from, the spot against the
-//   projection, a node compared at a translated turn node (same tree); a new session finds the save in the library
-//   by spot key, and Solve Further continues the less accurate Full save.
+// * The real heads-up engine on the same blueprint (at a monotone flop: a smaller projection): the saved
+//   file's derived_from, the spot against the projection, a node compared at a translated turn node (same
+//   tree); a new session finds the save in the library by spot key, and Solve Further continues the less
+//   accurate Full save.
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -273,7 +274,7 @@ TEST(app_ua2_solve_flop_exactly) {
   {
     AppModel app(paths_in(tmp), ui.poster(), "hu_postflop_stub");
     app.load();
-    configure(app, tmp, 0.3, 2000);
+    configure(app, tmp, 1.0, 2000);  // the stub reaches 1% in about 70 iterations (8 ms each)
     Workspace* bp = open_blueprint(app, ui);
     CHECK(bp != nullptr);
     if (!bp) return;
@@ -461,6 +462,9 @@ TEST(app_ua2_real_engine) {
   if (blueprint_file().empty()) return;
   test::TempDir tmp("ua2_real");
   std::string exact_file;
+  // A monotone flop: with suit isomorphism its projection has half the river boards of Q♠J♥2♥ (675, not
+  // 1,429), so the Full save this test writes and reads back is half the size (about 0.5 GB).
+  const std::string flop = "C/X/DQsJs2s";
   {
     ManualPoster ui;
     AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
@@ -469,9 +473,9 @@ TEST(app_ua2_real_engine) {
     Workspace* bp = open_blueprint(app, ui);
     CHECK(bp != nullptr);
     if (!bp) return;
-    bp->browser().go_to("C/X/DQsJh2h");
-    CHECK(at(app, ui, *bp, "C/X/DQsJh2h"));
-    const api::Projection proj = bp->browser().source()->project("C/X/DQsJh2h");
+    bp->browser().go_to(flop);
+    CHECK(at(app, ui, *bp, flop));
+    const api::Projection proj = bp->browser().source()->project(flop);
     CHECK(proj.status.ok());
     Done d;
     app.solve_flop_exactly(*bp, d.fn());
@@ -525,11 +529,14 @@ TEST(app_ua2_real_engine) {
     ManualPoster ui;
     AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
     app.load();
+    // The continued solve saves itself again in the default save mode: Standard here (tens of MB, not another
+    // Full save of 0.5 GB that nothing reads).
+    configure(app, tmp, 0.3, 3, api::SaveMode::kStandard);
     Workspace* bp = open_blueprint(app, ui);
     CHECK(bp != nullptr);
     if (!bp) return;
-    bp->browser().go_to("C/X/DQsJh2h");
-    CHECK(at(app, ui, *bp, "C/X/DQsJh2h"));
+    bp->browser().go_to(flop);
+    CHECK(at(app, ui, *bp, flop));
     Done d;
     app.solve_flop_exactly(*bp, d.fn());
     CHECK(until(app, ui, 30, [&] { return d.called; }));
