@@ -122,7 +122,10 @@ class Workspace {
 
   // ---- Browse mode (gui.md §2.2): the window shows a saved .isol; no Build / Go until Edit Spot as New
   // or (for a Full save, U5) Continue Solving.
-  gs::api::Status open_solution(const std::filesystem::path& file);
+  // Browse `file`. `probed`: its header, already read (AppModel::open reads it before the window exists, so
+  // preflop() and seat_count() are right from the first frame; MC7b).
+  gs::api::Status open_solution(const std::filesystem::path& file,
+                                std::optional<gs::api::SolutionProbe> probed = std::nullopt);
   bool browse_mode() const { return browse_mode_; }
   const std::filesystem::path& solution_file() const { return solution_file_; }
   std::string solution_id() const;  // of the shown solution: the opened .isol's, else the last save's

@@ -155,10 +155,13 @@ Workspace* AppModel::open(const fs::path& file, Status* error) {
     return w;
   }
   if (is_solution_file(file)) {
+    // The header first (milliseconds, MC7b): the window's kind (preflop or heads-up tabs, its seat count)
+    // is fixed when the UI creates it, which happens before a helper thread's probe could answer.
+    gs::api::SolutionProbe probe = gs::api::probe_solution(file.string());
     windows_.push_back(std::make_unique<Workspace>(env(), settings_.current(), SpotDocument{}, fs::path{}));
     Workspace* w = windows_.back().get();
     restore_ui_state(*w, normal(file));  // the last node / view of this .isol (used when it opens)
-    Status st = w->open_solution(file);
+    Status st = w->open_solution(file, std::move(probe));
     if (!st.ok()) {
       if (error) *error = st;
       windows_.pop_back();
