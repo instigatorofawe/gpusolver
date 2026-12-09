@@ -178,6 +178,7 @@ TEST(mc19_values_hu_pushfold_exact) {
   CHECK(a.worst_z < 5);
   CHECK(a.worst_bb < 0.15);
   vo.combo = nullptr;  // the dealt board: unbiased, noisier
+  vo.roulette = 0;     // and every branch walked (push/fold has no deep subtree: the same either way)
   const Compare b = compare_exact(tree, cg, prof, game, vo, &pool, true);
   std::printf("  HU push/fold, dealt boards: %d cells, worst |z| %.2f, worst %.4f bb, worst se %.4f bb\n", b.cells,
               b.worst_z, b.worst_bb, b.worst_se_bb);
@@ -207,6 +208,13 @@ TEST(mc19_values_hu_equity_leaves_exact) {
   CHECK(a.cells > 2000);
   CHECK(a.worst_z < 5.5);
   CHECK(a.worst_bb < 1.0);
+  // Without Russian roulette (the default plays branches under 1% by it): the same agreement.
+  vo.roulette = 0;
+  const Compare b = compare_exact(tree, cg, prof, game, vo, &pool, true);
+  std::printf("  ... every branch walked: worst |z| %.2f, worst %.4f bb, worst se %.4f bb\n", b.worst_z, b.worst_bb,
+              b.worst_se_bb);
+  CHECK(b.worst_z < 5.5);
+  CHECK(b.worst_bb < 1.0);
 }
 
 // The adaptive rounds: a standard-error target stops early once every target meets it (fewer deals than the cap),

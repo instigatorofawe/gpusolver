@@ -377,9 +377,7 @@ NodeValues node_values(const PreflopGame& g, const Policy& pol, std::span<const 
       l.b = int8_t(b);
     }
   }
-  double roulette = opt.roulette;
-  if (const char* e = std::getenv("GS_MC19_RR")) roulette = std::atof(e);  // experiments
-  const Ctx ctx{g, pol, pt, hu, opt.combo, post, roulette};
+  const Ctx ctx{g, pol, pt, hu, opt.combo, post, opt.roulette};
 
   // ---- One sample: the deal (joint: target < 0) and its weighted values
   const size_t stride = T * kStat + size_t(k) * size_t(C) * kAStat;

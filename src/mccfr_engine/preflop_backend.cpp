@@ -89,7 +89,7 @@ const char* kMccfrOptionsSchema =
     R"J("checkpoint_file":{"type":"string","description":"autosave target while running (a Full gs.sol/2 save); empty = no autosave"},)J"
     R"J("value_deals":{"type":"integer","minimum":1,"default":4194304,"description":"at most this many deals per sampled node-value query"},)J"
     R"J("value_se_bb":{"type":"number","minimum":0,"default":0.05,"description":"node values: sample until every shown value's standard error is below this (bb); 0 = use every deal"},)J"
-    R"J("value_seconds":{"type":"number","minimum":0,"default":1,"description":"node values: time cap per query (s); 0 = none"},)J"
+    R"J("value_seconds":{"type":"number","minimum":0,"default":0.75,"description":"node values: time cap per query (s); 0 = none"},)J"
     R"J("metric_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled ev_seat estimate (the standard errors are saved with it)"},)J"
     R"J("showdown":{"enum":["expected","dealt"],"default":"expected","description":"heads-up all-in showdowns and equity leaves: the exact expectation over boards (combo equity) or the dealt board"},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
@@ -101,7 +101,7 @@ const char* kPushfoldOptionsSchema =
     R"J("beta":{"type":"number","default":0},"gamma":{"type":"number","default":2},)J"
     R"J("terminal_model":{"enum":["true_game","independent_classes"],"default":"true_game"},)J"
     R"J("value_deals":{"type":"integer","minimum":1,"default":4194304},)J"
-    R"J("value_se_bb":{"type":"number","minimum":0,"default":0.05},"value_seconds":{"type":"number","minimum":0,"default":1},)J"
+    R"J("value_se_bb":{"type":"number","minimum":0,"default":0.05},"value_seconds":{"type":"number","minimum":0,"default":0.75},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
 
 void add_common_metrics(api::EngineInfo& e) {
@@ -122,7 +122,8 @@ struct Options {
   // MC19: node values (nlhe_engine.hpp ValueOptions): at most value_deals deals, until every shown value's standard
   // error is under value_se_bb, within value_seconds.
   int64_t value_deals = int64_t(1) << 22;
-  double value_se_bb = 0.05, value_seconds = 1.0;
+  // value_seconds leaves room under 1 s for the rest of a query (MC19's target: a root query under 1 s).
+  double value_se_bb = 0.05, value_seconds = 0.75;
   std::string tables_dir;
   bool expected_showdown = true;  // nlhe_game.hpp: heads-up showdowns in expectation
   std::string resume_file;

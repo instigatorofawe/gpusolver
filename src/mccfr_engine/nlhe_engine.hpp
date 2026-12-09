@@ -152,8 +152,9 @@ struct ValueOptions {
   bool reached_only = false;
   int64_t min_samples = 32;  // per target before its standard error is trusted
   // Below the node, a branch played with probability under this (its whole path below the node) is walked by
-  // Russian roulette (unbiased; nlhe_values.cpp eval()). 0 = every branch, always.
-  double roulette = 0;
+  // Russian roulette (unbiased; nlhe_values.cpp eval()). 0 = every branch, always. Measured on a 6-max
+  // root (mc19.md §3): 0.01 walks 15x more deals per second than 0 for the same per-deal variance.
+  double roulette = 0.01;
   int max_rounds = 12;
 };
 // `line` = node ids from the root to the node (inclusive).
