@@ -622,6 +622,7 @@ TEST(app_ua1_missing_abstraction) {
 // Review fix: the abstraction file found for a blueprint goes on with Continue Solving (the engine options name it as
 // abstraction.file_hint with the file's own fingerprint). Here the found file is not a gs.abs/1 file, so the restore
 // fails reading it; before the fix the trainer never saw it and failed on the saved options' abstraction instead.
+// The continue also runs on the preflop engine (it used to restore on the window's HU job).
 TEST(app_ua1_found_abstraction_continues) {
   test::TempDir tmp("ua1_found_continue");
   const fs::path bp = tmp / "hu_bp_full.isol", moved = tmp / "hu_bp_full_missing.isol";
@@ -631,7 +632,7 @@ TEST(app_ua1_found_abstraction_continues) {
   if (!made.empty()) return;
   rewrite_abstraction(bp, moved);
   ManualPoster ui;
-  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop_stub");
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");  // the preflop engine: nlhe_mccfr
   app.load();
   api::Status err;
   Workspace* w = app.open(moved, &err);
@@ -647,6 +648,7 @@ TEST(app_ua1_found_abstraction_continues) {
   CHECK(o.ok());
   if (!o.ok()) std::fprintf(stderr, "continue: kind %d, %s\n", int(o.kind), o.status.message.c_str());
   CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kFailed; }));
+  CHECK(w->job().engine_id() == "nlhe_mccfr");  // the file's spot picks the engine
   const std::string why = w->job().progress().error.message;
   if (why.find("not a gs.abs file") == std::string::npos) std::fprintf(stderr, "continue failed with: %s\n", why.c_str());
   CHECK(why.find("not a gs.abs file") != std::string::npos);

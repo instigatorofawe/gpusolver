@@ -325,6 +325,7 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
   solution_file_.clear();
   continued_from_ = file;
   if (!same_solution) abstraction_file_.clear();
+  const bool spot_known = !spot_json.empty();
   if (!spot_json.empty()) {
     sync_spot_from_solution_ = false;
     SpotDocument d;
@@ -336,6 +337,13 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
   } else {
     sync_spot_from_solution_ = true;
     document_.set_ui_state(keep_path.empty() ? "-" : keep_path, keep_view);
+  }
+  // The continued file's spot picks the engine, as for Build (MC7: a saved preflop or blueprint Full file continues
+  // on the preflop engine; the window's job was made for the spot it showed before).
+  if (const std::string eng = job_engine_id(); spot_known && job_->engine_id() != eng) {
+    job_->close();
+    job_ = std::make_unique<JobModel>(eng);
+    sync_value_refresh();
   }
   gs::api::EngineOptions opts = engine_options();
   if (!found_abs.empty()) opts.engine_json = with_abstraction_file(opts.engine_json, found_header, found_abs);
