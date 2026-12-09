@@ -1188,11 +1188,12 @@ poker.hpp, one `hu_postflop` engine option, one optional provenance key (gsol_fo
 | `PathTranslation`, `to_projected_path`, `to_blueprint_path` | types.hpp, poker.hpp, `src/api/bridge.cpp` | paths both ways through `derived_from` and a suit map (pure string work) |
 | `SuitMap`, `spot_suit_map(from, to)` | types.hpp, poker.hpp | the suit permutation between two spots with one `spot_key` (a cache hit on an isomorphic flop) |
 | `FlopEvalQuery`, `FlopEval`, `Solution::evaluate_flop(q)` | types.hpp, engine.hpp, `src/api/flop_eval.cpp` | T1-T3 at one flop decision: blocking, CPU, the caller's thread |
-| engine option `derived_from` | `hu_postflop` options schema | an object, recorded as `provenance.derived_from` (live and saved); not read by the solve |
+| engine option `derived_from` | `hu_postflop` options schema | an object, recorded as `provenance.derived_from` (live and saved); not read by the solve; `null` = not given, as for every engine option |
 
 **Projection.** `path` is a flop decision `<preflop line>/D<flop>` (any card order; the answer's `root_path` is
 canonical) or a node below it (`projected_path` then names that node in the projected spot; the spot is the
-same). Seats are `[OOP, IP]` of the pot (the projected spot's seats 0 and 1; `seats` / `seat_ids` name them in the
+same). The node is looked up in the projected spot's tree: the blueprint's, or the chosen `tree_json` (also at a
+root without a `tree.postflop` entry). Seats are `[OOP, IP]` of the pot (the projected spot's seats 0 and 1; `seats` / `seat_ids` name them in the
 source). Ranges are each seat's reach at the flop root, per combo, with the board's combos removed (`Range` text;
 `combos` = their sums). Pot = the line's pot (antes and dead money included); stacks = the effective stack behind
 for both; the tree is the root's `tree.postflop` sizes entry, or `tree_json` (a gs.spot/2 `tree` object;
@@ -1222,22 +1223,28 @@ ranges onto `to`'s. Different keys: `kInvalidArgument`.
 blueprint's abstract postflop (an `nlhe_mccfr` blueprint whose abstraction is loaded; `kUnsupported` otherwise). It
 solves the projection on the CPU engine (DCFR defaults, `threads`, `isomorphism`) until `target_pct` or
 `max_iterations`, then sets the blueprint's strategy on every node instance (each combo plays its bucket's row on
-that instance's board: valid under isomorphism because the buckets are suit-invariant) and measures it. The report:
+that instance's board) and measures it. That is valid under isomorphism only if the bucket map is invariant under
+the suit swaps the engine uses: before solving, every swap the engine will use on this flop and these ranges is
+checked against the bucket map, hand by hand, and isomorphism is turned off when one fails
+(`projection.isomorphism` false, `buckets_suit_invariant` false, `isomorphism_note` names the board). The report:
 
 | Key | Content |
 |---|---|
 | `schema`, `units` | `"gs.flop_eval/1"`; the units used below |
 | `source` | the projection's `derived_from` |
-| `projection` | `spot_key`, `root_path`, `seats` (ids), `pot`, `stack`, `combos`, `hands`, `nodes` (template), `isomorphism`, `abstraction`, `buckets`, `memory_bytes` |
+| `projection` | `spot_key`, `root_path`, `seats` (ids), `pot`, `stack`, `combos`, `hands`, `nodes` (template), `isomorphism` (in effect), `isomorphism_requested`, `buckets_suit_invariant` (`null` when isomorphism was not requested), `iso_check_s`, `isomorphism_note` (only when the check turned it off), `abstraction`, `buckets`, `memory_bytes` (the exact solver) |
 | `exact` | `iterations`, `target_pct`, `exploitability_chips` / `_pct` / `_mbb`, `br`, `value` (per seat), `game_value`, `trace` (`[iteration, seconds, pct]`), `build_s`, `solve_s` |
 | `t1` | the blueprint in the same game: `exploitability_*`, `br`, `value`, `game_value`, `gain_chips` / `gain_pct` (each seat's best response minus its value against the blueprint), `br_vs_exact_pct` (that best response minus the exact value), `value_diff_chips`, `l1` (`flop`, `turn`, `river`, `all`: reach-weighted Σ\|blueprint − exact\| over actions, 0 to 2, weighted by the hand's reach, the opponent's compatible reach and the chance probability under the exact profile), `seconds` |
-| `t2` | `null` without sizes; else `sizes`, `translation`, `br` (each seat's best response on its richer tree), `gain_vs_t1_pct`, `br_vs_exact_pct`, `unmapped_decisions`, `nodes`, `seconds`, or `error` |
+| `t2` | `null` without sizes; else `sizes`, `translation`, `br` (each seat's best response on its richer tree), `gain_vs_t1_pct`, `br_vs_exact_pct`, `unmapped_decisions`, `nodes`, `memory_bytes`, `not_extended` (per seat: JSON pointers of the bet size lists left as they were), `seconds`, or `error` |
 | `t3` | `seats`: per seat `mean_diff_bb`, `mean_abs_diff_bb`, `max_abs_diff_bb`, `max_class`, `classes` (`class`, `combos`, `ev_exact_bb`, `ev_blueprint_bb`, `diff_bb`; weights = range weight × the opponent's compatible weight); `preflop_shift` `null` (not built, mc11.md §5) |
+| `peak_memory_bytes` | the largest sum of solver arenas alive at once (the exact solver is released before T2, so this is the largest single arena) |
 | `seconds` | wall time |
 
 Values are the engine's best-response convention (chips relative to half the starting pot), so `br` and `value`
-compare within one report; percentages divide by the starting pot. T2 adds the sizes to the best responder's bet
-sizes on every street (its raises unchanged); the blueprint seat plays its own strategy, mapping each of its
+compare within one report; percentages divide by the starting pot. T2 adds the sizes to every bet size list of the
+best responder: its per-street `bet` entries, OOP's donk sizes and the `bet` of `tree.edits`' replace_sizes (one for
+both seats is split per seat; its raises unchanged). A donk street set to `"none"` and
+`tree.one_size_after_raise.bet` (shared by both seats) stay as they are and are listed in `not_extended`. The blueprint seat plays its own strategy, mapping each of its
 actions to the richer tree's same-kind action nearest in pot-relative size, and maps the responder's off-tree
 bets to the blueprint's two neighbouring sizes by the pseudo-harmonic rule (Ganzfried & Sandholm 2013), rounded
 to the likelier one (deterministic, so the number is a best response to one fixed strategy). `isolver eval` runs
