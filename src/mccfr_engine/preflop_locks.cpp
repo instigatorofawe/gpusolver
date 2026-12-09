@@ -146,7 +146,7 @@ PreflopLockPlan plan_preflop_locks(const std::string& doc_text, const LockResolv
         for (int a = 0; a < k && exact; ++a)
           exact = pl.rows[size_t(a)][size_t(combos[j])] == pl.rows[size_t(a)][size_t(combos[0])];
       if (exact) {
-        // Normalized as the trainer normalizes it (double), from the float row as given.
+        // The float row as given (the trainer and Engine::set_strategy normalize it in double).
         for (int a = 0; a < k; ++a) sym[size_t(a)] = pl.rows[size_t(a)][size_t(combos[0])];
       } else {
         std::fill(avg.begin(), avg.end(), 0.0);
