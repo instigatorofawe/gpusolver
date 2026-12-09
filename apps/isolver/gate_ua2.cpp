@@ -80,6 +80,19 @@ struct UA2 {
     click(d->window()->window(), g->x + g->width / 2, g->y + g->height / 2);
     return true;
   }
+  // The bar on screen is the model's current one. Document::sync_link_bar runs once per tick, so the shown
+  // bar can lag a lookup (or a root-value query) that has just finished: a step that checks the bar waits.
+  bool bar_current(Document* d) const {
+    if (!alive(d) || !d->workspace()) return false;
+    const gs::app::LinkBar m = h.app->model().link_bar(*d->workspace());
+    const gs::app::LinkBar& b = d->link_bar();
+    if (m.visible != b.visible || m.text != b.text || m.detail != b.detail ||
+        m.buttons.size() != b.buttons.size())
+      return false;
+    for (size_t i = 0; i < m.buttons.size(); ++i)
+      if (m.buttons[i].id != b.buttons[i].id || m.buttons[i].title != b.buttons[i].title) return false;
+    return true;
+  }
   // The document of an exact solve other than `not_this` (the newest).
   Document* exact_doc(const Document* not_this = nullptr) {
     Document* found = nullptr;
@@ -169,7 +182,8 @@ void add_ua2_steps(const GateHooks& hooks) {
     if (!u->at(u->bp, flop) || u->h.waited() < 2) return false;
     const gs::app::LinkBar& b = u->bp->link_bar();
     const auto a = u->h.app->model().availability(*u->bp->workspace());
-    if (!a || !b.visible || !u->bp->link_button_geometry("analysis.solve_exact")) {
+    // The lookup's answer, then the bar synced from it (a tick later): wait for both.
+    if (!a || !u->bar_current(u->bp) || !b.visible || !u->bp->link_button_geometry("analysis.solve_exact")) {
       if (u->h.waited() < 200) {
         u->h.grab(u->bp->window()->window(), 991);
         return false;
@@ -244,9 +258,10 @@ void add_ua2_steps(const GateHooks& hooks) {
     if (!u->alive(u->ex)) return true;
     const gs::app::LinkBar& b = u->ex->link_bar();
     const gs::app::ExactLink* l = u->ex->workspace()->exact_link_state();
-    const bool ready = l && l->root.has_exact() && l->root.has_blueprint() && b.detail.find("→") != std::string::npos &&
-                       u->ex->link_button_geometry("analysis.from_blueprint") && u->ex->browser().snapshot() &&
-                       !u->ex->browser().loading();
+    const bool ready = l && l->root.has_exact() && l->root.has_blueprint() && u->bar_current(u->ex) &&
+                       b.detail.find("→") != std::string::npos &&
+                       u->ex->link_button_geometry("analysis.from_blueprint") &&
+                       u->ex->browser().snapshot() && !u->ex->browser().loading();
     if (!ready && u->h.waited() < 300) {
       u->h.grab(u->ex->window()->window(), 991);
       return false;
@@ -326,8 +341,7 @@ void add_ua2_steps(const GateHooks& hooks) {
     if (!u->at(u->bp, iso) || u->h.waited() < 2) return false;
     const auto a = u->h.app->model().availability(*u->bp->workspace());
     // The bar is synced from the model once per tick, so it can lag the availability by a tick: wait for both.
-    const bool bar_has_hit = u->bp->link_bar().text.find("Exact solution available") != std::string::npos;
-    if ((!a || !a->hit || !bar_has_hit || !u->bp->link_button_geometry("analysis.solve_exact")) &&
+    if ((!a || !a->hit || !u->bar_current(u->bp) || !u->bp->link_button_geometry("analysis.solve_exact")) &&
         u->h.waited() < 200) {
       u->h.grab(u->bp->window()->window(), 991);
       return false;
