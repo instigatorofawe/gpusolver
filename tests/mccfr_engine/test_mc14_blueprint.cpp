@@ -327,3 +327,122 @@ TEST(mc14_heads_up_builder_reproduces_blueprint) {
   eb->run_rounds(3);
   CHECK(ea->store_hash() == eb->store_hash());
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// The API at three-way nodes: build with synthetic buckets, browse (three live seats, per-seat values, the
+// heads-up-only fields left out), runout reports refused, the gs.sol/2 blueprint save reopens the same strategy.
+
+namespace {
+template <class T, void (*Release)(T*)>
+struct Ref {
+  T* p = nullptr;
+  explicit Ref(T* x = nullptr) : p(x) {}
+  Ref(const Ref&) = delete;
+  ~Ref() {
+    if (p) Release(p);
+  }
+  T* operator->() const { return p; }
+  explicit operator bool() const { return p != nullptr; }
+};
+using JobRef = Ref<gs::api::Job, gs_api_job_release>;
+using SolRef = Ref<gs::api::Solution, gs_api_solution_release>;
+
+gs::api::Progress wait_for(gs::api::Job& j, gs::api::JobState s, double seconds = 300) {
+  const auto t0 = std::chrono::steady_clock::now();
+  gs::api::Progress p;
+  for (;;) {
+    p = j.progress(0);
+    if (p.state == s || p.state == gs::api::JobState::kFailed) return p;
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > seconds) return p;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+const std::string kOpts3 =
+    R"({"mode":"deterministic","traversals_per_iteration":2048,"batch":128,"seed":5,)"
+    R"("abstraction":{"fingerprint":"synthetic:mod:8,8,8"},"buckets":{"flop":8,"turn":8,"river":8},)"
+    R"("value_deals":1024,"metric_deals":1024,"showdown":"dealt"})";
+
+gs::api::NavResult nav3(gs::api::Solution& s, const std::string& path, uint32_t fields) {
+  gs::api::NodeQuery q;
+  q.path = path;
+  q.fields = fields;
+  q.with_line = true;
+  return s.navigate(q);
+}
+}  // namespace
+
+TEST(mc14_api_three_way_browse_save_open) {
+  using namespace gs::api;
+  const json sp = spot3({20, 20, 20});
+  const Built b = build(sp);
+  std::string root_path;
+  for (const auto& r : b.bp->roots())
+    if (r.players == 3 && root_path.empty()) root_path = b.tree->path(r.pre);
+  CHECK(!root_path.empty());
+  if (root_path.empty()) return;
+  Status cs;
+  JobRef job(job_create("nlhe_mccfr", cs));
+  CHECK(bool(job));
+  CHECK(job->build(sp.dump(), {"nlhe_mccfr", 2, Performance::kBalanced, kOpts3}).ok());
+  CHECK(wait_for(*job.p, JobState::kReady).state == JobState::kReady);
+  Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 2;
+  job->go(t);
+  CHECK(wait_for(*job.p, JobState::kFinished).state == JobState::kFinished);
+  SolRef live(job->solution());
+
+  // The three-way flop root: postflop goes on, every seat is live.
+  const NavResult fr = nav3(*live.p, root_path, kReach);
+  CHECK(fr.status.ok() && fr.node.flags.postflop == PostflopState::kAvailable);
+  CHECK(fr.node.live_seats.size() == 3);
+  // A three-way flop decision.
+  const std::string flop = root_path + "/DQsJh2h";
+  const NavResult f = nav3(*live.p, flop, kAll);
+  if (!f.status.ok()) std::fprintf(stderr, "flop: %s\n", f.status.message.c_str());
+  CHECK(f.status.ok() && f.node.header.street == Street::kFlop && f.node.header.kind == NodeKind::kDecision);
+  const NodeView& v = f.node;
+  const nlhe::PostflopRoot* root = nullptr;
+  for (const auto& r : b.bp->roots())
+    if (b.tree->path(r.pre) == root_path) root = &r;
+  CHECK(v.live_seats == (I32Vec{root->seat[0], root->seat[1], root->seat[2]}));
+  CHECK(v.header.actor == root->seat[0]);
+  CHECK(v.flags.abstracted && !v.flags.runouts);
+  CHECK(v.matchups.empty() && v.equity.empty() && v.eqr.empty() && v.action_freq_real.empty());
+  const size_t A = v.header.actions.size();
+  CHECK(A >= 2 && v.strategy.size() == A * gs::kNumCombos && v.bucket.size() == size_t(gs::kNumCombos));
+  CHECK(v.ev.size() == 3 * size_t(gs::kNumCombos) && v.seat_ev.size() == 3 && v.values_estimated);
+  CHECK(v.header.stacks.size() == 3 && v.header.pot == fr.node.header.pot);
+  CHECK(live_seat_view(v).seats.size() == 3);  // no two-seat form
+  // Lines through a fold: after the first seat checks and the second bets, the third folds and the hand goes on
+  // between the other two (live seats shrink; the folded seat's chips stay in the pot).
+  const std::string bet = flop + "/X/" + v.header.actions.back().token;
+  const NavResult afterbet = nav3(*live.p, bet, kStrategy | kReach);
+  CHECK(afterbet.status.ok() && afterbet.node.header.actor == root->seat[2]);
+  const NavResult fold = nav3(*live.p, bet + "/F", kStrategy | kReach | kValues);
+  CHECK(fold.status.ok() && fold.node.header.kind == NodeKind::kDecision);
+  CHECK(fold.node.live_seats == (I32Vec{root->seat[0], root->seat[1]}));
+  CHECK(!fold.node.flags.runouts && fold.node.matchups.empty());
+  // Runout reports refuse three-way pots (and two-way ones inside them).
+  const RunoutReport rr = live->runouts(flop + "/X/X/X/D*", kStrategy);
+  CHECK(rr.status.code == Code::kUnsupported);
+  const ChanceView ch = live->chance(flop + "/X/X/X");
+  CHECK(ch.status.ok() && ch.cards_per_deal == 1 && ch.street == Street::kTurn);
+  // Save and reopen.
+  const fs::path dir = fs::temp_directory_path() / "gpusolver_mc14_tests";
+  fs::create_directories(dir);
+  const std::string file = (dir / "bp3.gsol").string();
+  CHECK(job->save(file, SaveMode::kStandard).status.ok());
+  Status os;
+  SolRef opened(solution_open(file, kLoadDefault, os));
+  CHECK(os.ok() && bool(opened));
+  if (!opened) return;
+  const NavResult g = nav3(*opened.p, flop, kStrategy | kReach);
+  CHECK(g.status.ok() && g.node.live_seats == v.live_seats);
+  double maxd = 0;
+  for (size_t i = 0; i < v.strategy.size() && i < g.node.strategy.size(); ++i)
+    maxd = std::max(maxd, double(std::abs(v.strategy[i] - g.node.strategy[i])));
+  CHECK(g.node.strategy.size() == v.strategy.size() && maxd < 1e-6);
+  CHECK(nav3(*opened.p, bet + "/F", kStrategy).node.live_seats == fold.node.live_seats);
+}

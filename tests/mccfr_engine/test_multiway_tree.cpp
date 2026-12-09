@@ -239,7 +239,8 @@ TEST(mc14_multiway_tree_three_way_lines) {
   CHECK(has("X X B150 F F"));
   // The short stack bets all-in: 150 is its whole stack (A150); the third player's raise is a full raise.
   CHECK(has("X A150 C C"));
-  CHECK(has("X A150 A1000 C C") || has("X A150 A1000 C"));
+  CHECK(has("X A150 A1000 C"));  // the short stack is all-in: only the first player answers the raise
+  CHECK(has("X A150 A1000 F"));
   // After the short stack's all-in is called by one player and the other folds: the showdown ends the river.
   CHECK(has("X A150 F C"));
   // Nobody acts after the only other player with chips folds when a third is all-in.
