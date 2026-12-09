@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/browser_model.hpp"
+#include "app/file_io.hpp"
 #include "app/line_view.hpp"
 #include "app/node_path.hpp"
 #include "app/preflop.hpp"
@@ -541,4 +542,67 @@ TEST(app_preflop_open_limps_iso_raise) {
   // The pot breakdown at a preflop node counts the blinds as chips in front (no root baseline).
   const auto* snap = w.browser().snapshot();
   CHECK(snap && street_chips(snap->nav->line) == (std::vector<int64_t>{50, 100, 0, 0, 0, 0}));
+}
+
+// MC7b: "Play postflop" — the blueprint presets and the setup tab's flag write tree.postflop (the default menu)
+// and the engine's default card abstraction; off pays flops at equity again; Undo takes either back.
+TEST(app_preflop_postflop_option) {
+  const PreflopPreset* bp = find_preflop_preset("6max_100bb_blueprint");
+  CHECK(bp && bp->setup.postflop && bp->title == "6-max 100bb, with postflop, rake-free");
+  CHECK(find_preflop_preset("hu_100bb_blueprint") != nullptr);
+  if (!bp) return;
+  const SpotDocument d = preflop_document(bp->setup);
+  const json spot = spot_of(d.spot_json);
+  CHECK(spot["tree"]["postflop"] == json::parse(default_postflop_json()));
+  const json o = json::parse(d.engine->options_json);
+  CHECK(o["abstraction"]["fingerprint"] == kDefaultAbstraction && o["buckets"]["river"] == 1000);
+  CHECK(d.targets->max_seconds == 3600);
+  // The shipped 6-max blueprint example has the same menu and abstraction.
+  const json ex = json::parse(gs::app::read_file(test::source_path("schemas/examples/v2/6max_100bb_blueprint.ispot")).value());
+  CHECK(ex["spot"]["tree"]["postflop"] == spot["tree"]["postflop"]);
+  CHECK(ex["engine"]["options"]["abstraction"]["fingerprint"] == kDefaultAbstraction);
+  // Read back: the default menu is not "custom"; another menu is kept verbatim through edits.
+  auto back = preflop_setup_from_spot(d.spot_json);
+  CHECK(back && back->postflop && back->custom_postflop_json.empty() && *back == bp->setup);
+  json other = spot;
+  other["tree"]["postflop"][0]["tree"]["sizes"]["flop"][0]["bet"] = "25";
+  back = preflop_setup_from_spot(other.dump());
+  CHECK(back && back->postflop && !back->custom_postflop_json.empty());
+  PreflopSetup to = *back;
+  to.rake = RakePreset::kLow;
+  const auto patched = patch_preflop_spot(other.dump(), to);
+  CHECK(patched && spot_of(*patched)["tree"]["postflop"] == other["tree"]["postflop"]);
+  // Push/fold has no postflop: the profile change drops it.
+  PreflopSetup pf = *back;
+  pf.profile = PreflopProfile::kPushFold;
+  const auto dropped = patch_preflop_spot(other.dump(), pf);
+  CHECK(dropped && !spot_of(*dropped)["tree"].contains("postflop"));
+
+  // The tab's flag.
+  test::TempDir tmp("pf_post");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, preflop_doc("6max_100bb", 10));
+  PreflopTabModel m(w);
+  CHECK(!m.flag("pf.postflop") && m.choice_enabled("pf.postflop"));
+  CHECK(m.cap_line().find("paid at its equity") != std::string::npos);
+  m.set_flag("pf.postflop", true);
+  CHECK(m.flag("pf.postflop"));
+  CHECK(spot_of(w.document().doc().spot_json)["tree"]["postflop"] == json::parse(default_postflop_json()));
+  CHECK(json::parse(w.document().doc().engine->options_json)["abstraction"]["fingerprint"] == kDefaultAbstraction);
+  CHECK(w.document().doc().name == "6-max 100bb, with postflop, rake-free");
+  CHECK(m.preset_selected() >= 0 && preflop_presets()[size_t(m.preset_selected())].key == "6max_100bb_blueprint");
+  CHECK(m.cap_line().find("card buckets") != std::string::npos);
+  CHECK(w.document().undo_stack().undo_title() == "Undo Play Postflop");
+  CHECK(w.perform("edit.undo").ok());
+  m.sync();
+  CHECK(!m.flag("pf.postflop") && !spot_of(w.document().doc().spot_json)["tree"].contains("postflop"));
+  CHECK(!json::parse(w.document().doc().engine->options_json).contains("abstraction"));
+  // A blueprint preset over a plain document brings its engine options; push/fold turns the flag off.
+  m.load_preset(size_t(std::find_if(preflop_presets().begin(), preflop_presets().end(),
+                                    [](const PreflopPreset& p) { return p.key == "6max_100bb_blueprint"; }) -
+                       preflop_presets().begin()));
+  CHECK(m.flag("pf.postflop") && json::parse(w.document().doc().engine->options_json).contains("abstraction"));
+  m.set_choice("pf.profile", 1);
+  CHECK(!m.flag("pf.postflop") && !m.choice_enabled("pf.postflop"));
+  CHECK(!json::parse(w.document().doc().engine->options_json).contains("abstraction"));
 }

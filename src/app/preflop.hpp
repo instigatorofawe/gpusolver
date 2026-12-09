@@ -79,6 +79,10 @@ struct PreflopSetup {
   RakePreset rake = RakePreset::kNone;
   bool open_limps = false;          // tree.open_limps (spot_v2.md §5.3 rule 4a); off: only the SB completes
   int max_postflop_players = 2;     // tree.max_postflop_players (the heads-up cap); shown, not edited
+  // MC7b: heads-up pots play an abstracted postflop (an MC10 blueprint: tree.postflop, the default menu
+  // default_postflop_json, and the engine's default abstraction) instead of being paid at equity on the flop.
+  bool postflop = false;
+  std::string custom_postflop_json;  // tree.postflop as found when it is not the default menu (kept verbatim)
   PreflopSizes sizes;
   // Read back from a spot: what the setup cannot express is kept verbatim (patch_preflop_spot edits only the
   // keys a change touches).
@@ -98,6 +102,16 @@ struct PreflopSetup {
 // gs.spot/2 text (compact) for a setup: bb = 100 chips, sb 50, integer chips, seats named by position.
 // A new spot (presets, new documents): an edit of an existing spot goes through patch_preflop_spot.
 std::string preflop_spot_json(const PreflopSetup& s);
+// MC7b: the blueprint's default heads-up postflop menu (tree.postflop, a gs.spot/2 rules list: flop 33/75 %,
+// turn and river 50/100 %, raises 3x, three bets a street with the last all-in, all-in at 67 % of the stack;
+// schemas/examples/v2/6max_100bb_blueprint.ispot) and the engine options a blueprint adds: the MC9 default
+// abstraction (B = 1,000 a street, kDefaultAbstraction) and its bucket counts.
+std::string default_postflop_json();
+inline constexpr const char* kDefaultAbstraction =
+    "sha256:83302f478e69102d490a5a33c2ce6781d8d46fc83fee033336696f384409fed3";
+// `options_json` (an engine_json object) with the blueprint keys set (on) or removed (off). Keys the options
+// already have (another abstraction, other bucket counts) are kept when turning on.
+std::string with_blueprint_options(std::string_view options_json, bool on);
 // The setup tab's edit of an existing spot (or of the spot in a gs.spotdoc/2): `to` is the spot's setup
 // (preflop_setup_from_spot) with the user's change. Only the keys that change are rewritten, in the spot's
 // own chip scale (game.bb): game.rake for the rake; tree.preflop and tree.open_limps for the profile, sizes
@@ -130,7 +144,8 @@ struct PreflopPreset {
   std::string tip;
   PreflopSetup setup;
 };
-// The user's 6-max 100bb game first (the default), then heads-up and 3-handed 100bb, then push/fold depths.
+// The user's 6-max 100bb game first (the default), then heads-up and 3-handed 100bb, the 6-max and heads-up
+// games with postflop play (MC7b blueprints), then push/fold depths.
 const std::vector<PreflopPreset>& preflop_presets();
 const PreflopPreset* find_preflop_preset(std::string_view key);
 

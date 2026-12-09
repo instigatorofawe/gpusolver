@@ -225,11 +225,45 @@ std::string PreflopSetup::title() const {
   if (profile == PreflopProfile::kPushFold) t += " push/fold";
   t += " " + (equal_stacks ? trim_number(stack_bb) + "bb" : std::string("mixed stacks"));
   if (profile == PreflopProfile::kCustom) t += ", custom rules";
+  if (postflop) t += ", with postflop";
   if (rake == RakePreset::kNone)
     t += ", rake-free";
   else
     t += ", rake " + std::string(rake_preset_title(rake));
   return t;
+}
+
+std::string default_postflop_json() {
+  static const std::string kMenu = [] {
+    auto sizes = [](const char* bet) {
+      return json::array({{{"role", "OOP"}, {"bet", bet}, {"raise", "3x"}}, {{"role", "IP"}, {"bet", bet}, {"raise", "3x"}}});
+    };
+    json tree = {{"kind", "sizes"},
+                 {"syntax", "pio"},
+                 {"sizes", {{"flop", sizes("33,75")}, {"turn", sizes("50,100")}, {"river", sizes("50,100")}}},
+                 {"allin_threshold_pct_stack", 67},
+                 {"add_allin", {{"max_pot_pct", nullptr}}},
+                 {"raise_cap", {2, 2, 2}},
+                 {"cap_mode", "nl"}};
+    json rule = {{"when", {{"pot_type", {"limped", "srp", "3bp", "4bp"}}, {"players", 2}}}, {"tree", std::move(tree)}};
+    return json::array({std::move(rule)}).dump();
+  }();
+  return kMenu;
+}
+
+std::string with_blueprint_options(std::string_view options_json, bool on) {
+  json o = json::parse(options_json.empty() ? std::string_view("{}") : options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  if (on) {
+    if (!o.contains("abstraction"))
+      o["abstraction"] = {{"fingerprint", kDefaultAbstraction},
+                          {"file_hint", std::string(kDefaultAbstraction).substr(7) + ".gsabs"}};
+    if (!o.contains("buckets")) o["buckets"] = {{"flop", 1000}, {"turn", 1000}, {"river", 1000}};
+  } else {
+    o.erase("abstraction");
+    o.erase("buckets");
+  }
+  return o.dump();
 }
 
 std::string preflop_spot_json(const PreflopSetup& s) {
@@ -253,6 +287,10 @@ std::string preflop_spot_json(const PreflopSetup& s) {
     if (r.is_array()) rules = r;
   }
   tree["preflop"] = std::move(rules);
+  if (s.postflop && s.profile != PreflopProfile::kPushFold) {
+    json pf = json::parse(s.custom_postflop_json.empty() ? default_postflop_json() : s.custom_postflop_json, nullptr, false);
+    tree["postflop"] = pf.is_array() ? pf : json::parse(default_postflop_json());
+  }
   json spot = {{"schema", "gs.spot/2"}, {"game", std::move(game)}, {"seats", std::move(seats)},
                {"start", {{"street", "preflop"}}}, {"tree", std::move(tree)}};
   return spot.dump();
@@ -292,6 +330,15 @@ std::optional<std::string> patch_preflop_spot(std::string_view text, const Prefl
       tree["open_limps"] = true;
     else
       tree.erase("open_limps");
+  }
+  // The abstracted postflop (MC7b): on adds the default menu, off removes tree.postflop (a push/fold tree has
+  // none); a menu from the file stays as it is while it stays on.
+  const bool postflop = to.postflop && to.profile != PreflopProfile::kPushFold;
+  if (postflop != from->postflop) {
+    if (postflop)
+      tree["postflop"] = ojson::parse(default_postflop_json());
+    else
+      tree.erase("postflop");
   }
   const bool rules_change =
       to.profile != from->profile || to.sizes != from->sizes || to.open_limps != from->open_limps;
@@ -346,6 +393,10 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
   const json tree = s.value("tree", json::object());
   p.max_postflop_players = tree.value("max_postflop_players", 2);
   p.open_limps = tree.value("open_limps", false);
+  if (const auto pf = tree.find("postflop"); pf != tree.end() && pf->is_array() && !pf->empty()) {
+    p.postflop = true;
+    if (*pf != json::parse(default_postflop_json())) p.custom_postflop_json = pf->dump();
+  }
   const json rules = tree.value("preflop", json::array());
   // Which profile: push/fold, the standard list with its sizes read back, else custom (kept verbatim). Sizes
   // the tab cannot edit (chip sizes "250c", per-caller terms) make the list custom.
@@ -384,11 +435,13 @@ SpotDocument preflop_document(const PreflopSetup& s) {
   SpotDocument::Engine e;
   e.engine_id = preferred_preflop_engine(s);
   e.options_json = "{}";  // the engine's defaults (mccfr.md §6: deterministic mode for push/fold trees)
+  const bool blueprint = s.postflop && s.profile != PreflopProfile::kPushFold;
+  if (blueprint) e.options_json = with_blueprint_options(e.options_json, true);
   d.engine = e;
   gs::api::Targets t;
   t.target_metric = 0;  // nlhe_mccfr: stop by time or iterations (mccfr.md §7)
   t.max_iterations = 0;
-  t.max_seconds = s.profile == PreflopProfile::kPushFold ? 120 : 600;
+  t.max_seconds = s.profile == PreflopProfile::kPushFold ? 120 : blueprint ? 3600 : 600;
   d.targets = t;
   return d;
 }
@@ -440,6 +493,14 @@ std::string check_size(std::string_view text) {
   return {};
 }
 
+namespace {
+const PreflopPreset* find_in(const std::vector<PreflopPreset>& v, std::string_view key) {
+  for (const auto& p : v)
+    if (p.key == key) return &p;
+  return nullptr;
+}
+}  // namespace
+
 const std::vector<PreflopPreset>& preflop_presets() {
   static const std::vector<PreflopPreset> kPresets = [] {
     std::vector<PreflopPreset> v;
@@ -456,6 +517,17 @@ const std::vector<PreflopPreset>& preflop_presets() {
     standard("hu_100bb", 2, "Heads-up, 100bb, blinds 0.5/1, the button (SB) opens 2.5bb, the other sizes as 6-max",
              "2.5bb");
     standard("3max_100bb", 3, "Three-handed, 100bb, the same sizes as 6-max");
+    // MC7b: the same games with an abstracted heads-up postflop (an MC10 blueprint; the MC9 default abstraction).
+    auto with_postflop = [&](std::string key, std::string base, std::string tip) {
+      PreflopSetup s = find_in(v, base)->setup;
+      s.postflop = true;
+      v.push_back({std::move(key), s.title(), std::move(tip), s});
+    };
+    with_postflop("6max_100bb_blueprint", "6max_100bb",
+                  "The default game with postflop play: heads-up pots play the flop, turn and river over card "
+                  "buckets (2 sizes a street, raises 3x) instead of being paid at equity; needs the default card "
+                  "abstraction");
+    with_postflop("hu_100bb_blueprint", "hu_100bb", "Heads-up 100bb with postflop play over card buckets");
     auto pushfold = [&](int seats, double bb) {
       PreflopSetup s;
       s.profile = PreflopProfile::kPushFold;

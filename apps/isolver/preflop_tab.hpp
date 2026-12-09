@@ -31,6 +31,7 @@ enum : int {
   kPreset0 = 310,  // + preset row (< 40)
   kRunDetails = 342,
   kSpots = 390,    // Spots ▾
+  kPostflop = 391,  // MC7b: the "Play postflop" flag
   kChip0 = 400,    // + chip
   kSpot0 = 440,    // + Spots row (< 60)
 };

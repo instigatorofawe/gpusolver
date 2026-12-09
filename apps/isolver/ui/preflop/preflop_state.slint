@@ -38,6 +38,8 @@ export global PreflopState {
     in property <int> mode;                  // 0 engine default, 1 Hogwild, 2 deterministic
     in property <int> perf;                  // 0 balanced, 1 background, 2 max
     in property <bool> open-limps;
+    in property <bool> postflop;                   // MC7b: heads-up pots play an abstracted postflop
+    in property <bool> postflop-enabled: true;
     in property <bool> seats-enabled: true;
     in property <bool> game-enabled: true;   // false: the window's spot is not one the tab reads (profile, rake, limps off)
     in property <[string]> profile-items;

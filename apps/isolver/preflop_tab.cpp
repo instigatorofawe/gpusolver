@@ -249,6 +249,8 @@ void PreflopTabController::push() {
   p.set_mode(model_->choice("pf.mode"));
   p.set_perf(model_->choice("pf.perf"));
   p.set_open_limps(model_->flag("pf.open_limps"));
+  p.set_postflop(model_->flag("pf.postflop"));
+  p.set_postflop_enabled(model_->choice_enabled("pf.postflop"));
   p.set_seats_enabled(model_->choice_enabled("pf.seats"));
   p.set_game_enabled(model_->choice_enabled("pf.rake"));
   p.set_seats_line(ss(model_->seats_line()));

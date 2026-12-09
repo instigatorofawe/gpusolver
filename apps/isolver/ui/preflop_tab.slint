@@ -150,6 +150,7 @@ export component PreflopTab inherits Rectangle {
                         }
                         ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
                         FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
+                        FlagBox { id: "pf.postflop"; value: PreflopState.postflop; text: "Play postflop (card buckets)"; allowed: PreflopState.postflop-enabled; slot: 391; }
                         Caption { text: PreflopState.cap-line; wrap: word-wrap; }
                         if PreflopState.custom-note != "": Caption { text: PreflopState.custom-note; tone: Tone.muted; wrap: word-wrap; }
                         Rectangle { height: Space.xs; }
