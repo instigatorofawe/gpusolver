@@ -119,6 +119,7 @@ constexpr std::array kLayout = {
     MenuSlot{"file.revert", M::kFile, "s2"},
     MenuSlot{"file.save_solution", M::kFile, "s3"},
     MenuSlot{"file.edit_as_new", M::kFile, "s3"},
+    MenuSlot{"file.find_abstraction", M::kFile, "s3"},
     MenuSlot{"file.ranges_folder", M::kFile,
              "sub:load_range"},  // after the range files (file.load_range: anchor)
     MenuSlot{"file.save_range_as", M::kFile, "s4"},
@@ -185,6 +186,8 @@ constexpr std::array kLayout = {
     MenuSlot{"nav.outer_suit_next", M::kNavigate, "s3"},
     MenuSlot{"nav.outer_suit_prev", M::kNavigate, "s3"},
     MenuSlot{"nav.choose_card", M::kNavigate, "s4"},
+    MenuSlot{"nav.random_flop", M::kNavigate, "s4"},
+    MenuSlot{"nav.last_flop", M::kNavigate, "s4"},
     MenuSlot{"nav.go_to_node", M::kNavigate, "s4"},
     MenuSlot{"nav.refresh", M::kNavigate, "s4"},
     // Tree

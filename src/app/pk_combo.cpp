@@ -88,6 +88,15 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
   t.columns.push_back("Eq");
   t.columns.push_back("EQR");
   t.columns.push_back("Weight");
+  // UA1 (unified_app.md §3.4, preflop_scope.md §5.7(b)): at a blueprint's postflop decision each combo plays its
+  // card bucket's strategy; the bucket id is the last column.
+  const bool has_bucket = node.bucket.size() == size_t(kNumCombos);
+  if (has_bucket) t.columns.push_back("Bucket");
+  auto bucket_text = [&](int combo) {
+    if (!has_bucket || combo < 0) return std::string();
+    const uint16_t b = node.bucket[size_t(combo)];
+    return b == 0xFFFF ? std::string() : std::to_string(b);
+  };
 
   t.title = info.name;
   const auto& s = node.seats[size_t(seat)];
@@ -138,6 +147,10 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
                         present ? NumberFormat::fixed(r.reach, 2) : "", present);
     row.description = describe(row.name, present ? r.strategy : std::vector<double>{}, present ? r.ev : std::nullopt,
                                row.status);
+    if (has_bucket) {
+      row.values.push_back(bucket_text(r.combo));
+      if (!row.values.back().empty()) row.description += ", bucket " + row.values.back();
+    }
     row.has_ev = present && r.ev.has_value();
     row.ev = row.has_ev ? *r.ev : 0;
     row.weight = present ? r.reach : 0;
@@ -152,6 +165,7 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
       values(a.mix, a.action_ev, a.ev, a.equity, a.eqr, NumberFormat::fixed(a.combos, 2), a.in_range());
   t.class_row.description = describe(info.name, a.in_range() ? a.mix : std::vector<double>{}, a.ev,
                                      a.in_range() ? "" : a.blocked() ? "blocked by the board" : "not in range");
+  if (has_bucket) t.class_row.values.push_back("");
 
   const char hi = rank_char(12 - std::min(info.row, info.col)), lo = rank_char(12 - std::max(info.row, info.col));
   for (int i = 0; i < 4; ++i) {
@@ -382,6 +396,10 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
     }
     if (o.mode == ViewMode::kRange)
       tile.lines.push_back({"Weight", NumberFormat::fixed(r.reach, 2), false, {}, "W"});
+    // UA1 (unified_app.md §3.4): a blueprint's postflop decision plays per card bucket; the tile names it.
+    if (node.bucket.size() == size_t(kNumCombos) && r.state == ComboRow::State::kPresent &&
+        node.bucket[size_t(r.combo)] != 0xFFFF)
+      tile.lines.push_back({"Bucket", std::to_string(node.bucket[size_t(r.combo)]), false, {}, "Bk"});
     tile.description = name;
     for (size_t k = 0; k < tile.lines.size(); ++k)
       tile.description += (k ? ", " : ": ") + tile.lines[k].label + " " + tile.lines[k].value;

@@ -57,6 +57,24 @@ Outcome kind(Outcome::Kind k) {
   return o;
 }
 
+// UA1: the engine options that continue a blueprint whose gs.abs/1 file the user found (Find Abstraction File): the
+// file's own abstraction block (id, fingerprint) with that file as its file_hint. Continuing replaces the saved
+// options' whole "abstraction" object with a given one, so the block is complete. Unchanged without a block.
+std::string with_abstraction_file(const std::string& engine_json, const std::string& header_json,
+                                  const std::string& file) {
+  json eo = json::parse(engine_json.empty() ? "{}" : engine_json, nullptr, false);
+  const json h = json::parse(header_json, nullptr, false);
+  if (!eo.is_object() || !h.is_object()) return engine_json;
+  const auto hab = h.find("abstraction");
+  if (hab == h.end() || !hab->is_object()) return engine_json;
+  json ab = json::object();
+  for (const char* k : {"id", "fingerprint"})
+    if (const auto it = hab->find(k); it != hab->end() && it->is_string()) ab[k] = *it;
+  ab["file_hint"] = file;
+  eo["abstraction"] = std::move(ab);
+  return eo.dump();
+}
+
 constexpr const char* kIsoEditLabel = "Disable Isomorphism for Node Lock";
 
 bool has_solve(JobState s) { return s == JobState::kStopped || s == JobState::kFinished; }
@@ -200,6 +218,7 @@ Status Workspace::open_solution(const std::filesystem::path& file, std::optional
   }
   browse_mode_ = true;
   solution_file_ = file;
+  abstraction_file_.clear();  // a found abstraction file belongs to the solution it was found for
   set_tab(Tab::kBrowser);  // show the open progress / failure panel right away (gui.md §2.2)
   return st;
 }
@@ -236,6 +255,12 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
   std::string spot_json = !known_spot_json.empty() ? std::move(known_spot_json)
                           : browse_mode_           ? loader_.spot_json()
                                                    : std::string();
+  // UA1: the abstraction file found for the browsed blueprint goes on with it (empty for any other file).
+  const bool same_solution = browse_mode_ && file == solution_file_;
+  const std::string found_abs = same_solution ? abstraction_file_.string() : std::string();
+  const std::string found_header = found_abs.empty()                   ? std::string()
+                                   : !loader_.probe().header_json.empty() ? loader_.probe().header_json
+                                                                        : gs::api::probe_solution(file.string()).header_json;
   // Memory preflight (gui.md §3.7: "the same preflight thresholds as Build apply"), before anything is
   // unloaded so a refusal or Cancel keeps the browse view. The browse arena is freed before the training arena
   // is allocated, so it counts as available.
@@ -299,6 +324,8 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
   browse_mode_ = false;
   solution_file_.clear();
   continued_from_ = file;
+  if (!same_solution) abstraction_file_.clear();
+  const bool spot_known = !spot_json.empty();
   if (!spot_json.empty()) {
     sync_spot_from_solution_ = false;
     SpotDocument d;
@@ -311,7 +338,15 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
     sync_spot_from_solution_ = true;
     document_.set_ui_state(keep_path.empty() ? "-" : keep_path, keep_view);
   }
-  const gs::api::EngineOptions opts = engine_options();
+  // The continued file's spot picks the engine, as for Build (MC7: a saved preflop or blueprint Full file continues
+  // on the preflop engine; the window's job was made for the spot it showed before).
+  if (const std::string eng = job_engine_id(); spot_known && job_->engine_id() != eng) {
+    job_->close();
+    job_ = std::make_unique<JobModel>(eng);
+    sync_value_refresh();
+  }
+  gs::api::EngineOptions opts = engine_options();
+  if (!found_abs.empty()) opts.engine_json = with_abstraction_file(opts.engine_json, found_header, found_abs);
   requested_backend_ = "hybrid";
   if (const json eo = json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false); eo.is_object())
     if (const auto it = eo.find("backend"); it != eo.end() && it->is_string()) requested_backend_ = *it;
@@ -446,7 +481,8 @@ Status Workspace::unpark() {
     parked_ = false;
     return {Code::kNotFound, "no parked file to reload", ""};
   }
-  Status st = loader_.start(parked_file_);
+  // UA1: the abstraction file found for this window's blueprint (else the reload would lose its postflop again).
+  Status st = loader_.start(parked_file_, std::nullopt, abstraction_file_.string());
   if (!st.ok()) {
     set_status(st, "Reload");
     return st;
@@ -563,8 +599,21 @@ bool Workspace::can(std::string_view id) const {
   // ---- S2 U4a: card navigation (BrowserModel; card_nav.hpp).
   if (const auto mv = card_move_for(id)) return source && browser_->can_move_card(mv->first, mv->second);
   if (id == "nav.choose_card") return browser_->can_choose_card();  // the shell opens the picker
+  // UA1: the flop of a preflop-rooted tree (unified_app.md §3.3, §3.4).
+  if (id == "nav.random_flop" || id == "nav.last_flop") {
+    const BrowserSnapshot* s = browser_->snapshot();
+    const bool flop_here = source && browser_->flop_root().has_value() && s &&
+                           (!browser_->at_flop_root() || s->node().flags.postflop_available);
+    return flop_here && (id == "nav.random_flop" || browser_->last_flop().has_value());
+  }
   // ---- end U4a
   if (id.starts_with("nav.")) return false;
+  if (id == "file.find_abstraction") {  // UA1: a browsed blueprint whose abstraction file was not found
+    const BrowserSnapshot* s = browser_->snapshot();
+    return browse_mode_ && source && !loader_.busy() &&
+           (!loader_.probe().abstraction_available ||
+            (s && s->node().flags.postflop == gs::api::PostflopState::kAbstractionMissing));
+  }
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
   if (id == "tree.copy_config") return true;
   if (id == "tree.paste_config") return !browse_mode_;
@@ -703,6 +752,14 @@ Outcome Workspace::perform(std::string_view id) {
   if (id == "nav.refresh") return browser_->refresh(true), done();
   if (id == "nav.action") return take_action_key(1);
   if (const auto mv = card_move_for(id)) return browser_->move_card(mv->first, mv->second), done();  // S2 U4a
+  if (id == "nav.random_flop") {  // UA1: a new draw each time (the seed only makes tests repeatable)
+    if (!browser_->deal_random_flop(flop_seed_++)) return done(Status{Code::kNotFound, "no flop to deal here", ""});
+    return done();
+  }
+  if (id == "nav.last_flop") {
+    if (!browser_->deal_last_flop()) return done(Status{Code::kNotFound, "no last flop to deal here", ""});
+    return done();
+  }
 
   if (id == "tree.build" || id == "solver.reset") {
     pending_ = id == "tree.build" ? Pending::kRebuild : Pending::kReset;
@@ -771,7 +828,27 @@ bool Workspace::supports_tree_editing() const {
 }
 
 bool Workspace::supports_runouts() const {
-  return browser_ && browser_->source() && browser_->source()->capabilities().runouts;
+  if (!browser_ || !browser_->source() || !browser_->source()->capabilities().runouts) return false;
+  if (!preflop()) return true;  // heads-up documents: the capability, as before UA1
+  const BrowserSnapshot* s = browser_->snapshot();
+  return s && s->node().flags.runouts;
+}
+
+Status Workspace::reopen_with_abstraction(const std::filesystem::path& file) {
+  if (!browse_mode_ || solution_file_.empty()) return {Code::kInvalidArgument, "no opened solution", ""};
+  if (loader_.busy()) return {Code::kBusy, "the solution is still opening", ""};
+  if (parked_ || parking_) return {Code::kBusy, "the window is parked: focus it to reload the solution first", ""};
+  // The node shown now is where the reopened solution comes back (UiStateStore's last path, kOpen below).
+  remember_ui_state();
+  abstraction_file_ = file;
+  const gs::api::SolutionProbe probe = loader_.probe();
+  // Free the browse arena before the reopen allocates another (no double memory; the loader's memory check counts
+  // it as free), and leave nothing to browse meanwhile.
+  browser_->set_source(nullptr);
+  loader_.unload();
+  Status st = loader_.start(solution_file_, probe.status.ok() ? std::optional(probe) : std::nullopt, file.string());
+  if (!st.ok()) set_status(st, "Find Abstraction File");
+  return st;
 }
 
 std::string Workspace::active_spot_json() const {
@@ -1007,6 +1084,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   parked_status_line_.clear();
   parked_solution_id_.clear();
   continued_from_.clear();
+  abstraction_file_.clear();  // a new build takes its abstraction from the document's engine options
   sync_spot_from_solution_ = false;
   // MC7: the spot's shape picks the engine; a document whose engine changed gets a new job (the old one, its
   // arena and its Solution go; the browser keeps showing the old solution until the new build is Ready).

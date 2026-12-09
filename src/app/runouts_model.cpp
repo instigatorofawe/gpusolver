@@ -11,6 +11,7 @@
 #include "app/card_nav.hpp"
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_cards.hpp"
 
@@ -256,6 +257,8 @@ std::optional<RunoutTemplate> runout_template_for(std::string_view path, NodeKin
   const auto deals = deal_steps(path);
   if (deals.empty()) return std::nullopt;
   const auto& last = deals.back();
+  // UA1: the flop of a preflop-rooted tree is a 3-card deal; runout reports serve one-card deals only.
+  if (last.flop()) return std::nullopt;
   RunoutTemplate t;
   t.deal_step = last.step;
   t.current_card = last.card;
@@ -278,8 +281,13 @@ std::string format_line_freq(double f) {
 // Browser top-right boxes
 // ---------------------------------------------------------------------------------------------------------
 
-FreqBoxModel combo_vs_frequencies(const gs::api::NodeView& node, int hand_class, int combo_index,
+FreqBoxModel combo_vs_frequencies(const gs::api::NodeView& node_in, int hand_class, int combo_index,
                                   const NumberFormat& fmt, const ActionPalette& pal, BandOrder order) {
+  // UA1 (unified_app.md §3.2): the opponents are the live seats only; at a postflop node of an N-seat solution the
+  // folded seats' rows would count as opponents, so the two-seat view is used.
+  gs::api::NodeView mapped;
+  if (has_live_pair(node_in)) mapped = two_seat_view(node_in);
+  const gs::api::NodeView& node = has_live_pair(node_in) ? mapped : node_in;
   FreqBoxModel m;
   const auto& h = node.header;
   if (h.kind != NodeKind::kDecision || h.actions.empty() || h.actor < 0 || size_t(h.actor) >= node.seats.size()) {
@@ -440,6 +448,20 @@ FreqBoxModel runout_avg_frequencies(const RunoutReport& report, const NumberForm
 // Runout metrics & filters
 // ---------------------------------------------------------------------------------------------------------
 
+namespace {
+// The seat metrics of report rows `seats` (row r: "eq:r", "ev:r", "combos:r").
+void append_seat_choices(std::vector<RunoutMetricChoice>& out, const gs::api::SeatVec& seats) {
+  for (size_t s = 0; s < seats.size(); ++s) {
+    const std::string sn = seat_name(seats, int(s));
+    out.push_back({"eq:" + std::to_string(s), "Eq " + sn, "Eq " + sn, RunoutMetricKind::kSeatEquity, int(s), false,
+                   true});
+    out.push_back({"ev:" + std::to_string(s), "EV " + sn, "EV " + sn, RunoutMetricKind::kSeatEv, int(s), true, false});
+    out.push_back({"combos:" + std::to_string(s), "Range " + sn, "Rng " + sn, RunoutMetricKind::kSeatCombos, int(s),
+                   false, false});
+  }
+}
+}  // namespace
+
 std::vector<RunoutMetricChoice> runout_metric_choices(const RunoutReport& report, const NumberFormat& fmt,
                                                       BandOrder order) {
   std::vector<RunoutMetricChoice> out;
@@ -453,14 +475,16 @@ std::vector<RunoutMetricChoice> runout_metric_choices(const RunoutReport& report
                      false, false});
     }
   }
-  for (size_t s = 0; s < report.seats.size(); ++s) {
-    const std::string sn = seat_name(report.seats, int(s));
-    out.push_back({"eq:" + std::to_string(s), "Eq " + sn, "Eq " + sn, RunoutMetricKind::kSeatEquity, int(s), false,
-                   true});
-    out.push_back({"ev:" + std::to_string(s), "EV " + sn, "EV " + sn, RunoutMetricKind::kSeatEv, int(s), true, false});
-    out.push_back({"combos:" + std::to_string(s), "Range " + sn, "Rng " + sn, RunoutMetricKind::kSeatCombos, int(s),
-                   false, false});
-  }
+  append_seat_choices(out, report.seats);
+  return out;
+}
+
+std::vector<RunoutMetricChoice> runout_seat_choices(const gs::api::NodeView& node) {
+  gs::api::SeatVec seats;  // the report's rows: panel_seats gives the live pair [OOP, IP] where reports map it
+  for (const int s : panel_seats(node))
+    if (s >= 0 && size_t(s) < node.seats.size()) seats.push_back(node.seats[size_t(s)]);
+  std::vector<RunoutMetricChoice> out;
+  append_seat_choices(out, seats);
   return out;
 }
 

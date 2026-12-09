@@ -7,6 +7,7 @@ import { ComboBox } from "std-widgets.slint";
 import { Surface, Ink, Border, Accent, Radius, Space, Stroke, Size, Type, Body, Caption, Tone } from "../tokens/tokens.slint";
 import { CardPicker } from "../components/card_picker.slint";
 import { BrowserNav } from "nav_state.slint";
+import { LinkButton } from "../tree/tree_widgets.slint";
 
 export component NavCardPicker inherits Rectangle {
     out property <length> picker-x: picker.absolute-position.x;
@@ -15,7 +16,8 @@ export component NavCardPicker inherits Rectangle {
     out property <length> picker-height: picker.height;
     public function focus-picker() { picker.focus-picker(); }
     width: Size.control-h * 22;
-    height: BrowserNav.pick-metric-available ? Size.control-h * 12 : Size.control-h * 10 + Space.md;
+    height: (BrowserNav.pick-metric-available ? Size.control-h * 12 : Size.control-h * 10 + Space.md)
+        + (BrowserNav.pick-flop ? Size.control-h + Space.xs : 0);
     background: Surface.raised;
     border-width: Stroke.hairline;
     border-color: Accent.base;
@@ -41,9 +43,29 @@ export component NavCardPicker inherits Rectangle {
                 metric-colors: BrowserNav.pick-metric-colors;
                 metric-text-colors: BrowserNav.pick-metric-text-colors;
                 metric-values: BrowserNav.pick-metric-values;
-                hint: "Type a card (8d) · Escape closes";
+                hint: BrowserNav.pick-hint;
                 picked(c) => { BrowserNav.pick(c); }
                 typed(t) => { BrowserNav.typed(t); }
+            }
+            // UA1: the flop's shortcuts (unified_app.md §3.3).
+            if BrowserNav.pick-flop: HorizontalLayout {
+                padding-left: Space.sm;
+                padding-right: Space.sm;
+                spacing: Space.sm;
+                height: Size.control-h + Space.xxs;
+                if BrowserNav.pick-can-random-flop: LinkButton {
+                    text: "Random flop";
+                    tip: "A random flop: each of the 1,755 kinds of flop as often as it is dealt";
+                    slot: 392;
+                    clicked => { BrowserNav.flop-action("nav.random_flop"); }
+                }
+                if BrowserNav.pick-can-last-flop: LinkButton {
+                    text: BrowserNav.pick-last-flop-text;
+                    tip: "The last flop dealt in this window";
+                    slot: 393;
+                    clicked => { BrowserNav.flop-action("nav.last_flop"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
             if BrowserNav.pick-metric-available: HorizontalLayout {
                 padding-left: Space.sm;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <functional>
 
 #include "app/cards.hpp"
 
@@ -257,7 +258,30 @@ std::optional<std::string> path_from_pio(std::string_view pio, const std::vector
 std::optional<std::string> parse_node_input(std::string_view text, const std::vector<int64_t>* stacks) {
   const std::string_view t = trim(text);
   if (t.empty()) return std::nullopt;
-  if (is_valid_path(t)) return std::string(t);
+  if (is_valid_path(t)) {
+    // UA1: a typed flop ("D2c3c4c") is written in the engine's canonical order (descending card index), as the
+    // flop picker writes it, so the requested path is the answered one; the user's suits are kept.
+    std::string out(t);
+    size_t pos = 0;
+    while (pos <= out.size()) {
+      const size_t end = std::min(out.find('/', pos), out.size());
+      if (end - pos == 7 && out[pos] == 'D') {
+        std::array<int, 3> c{};
+        bool ok = true;
+        for (size_t k = 0; k < 3 && ok; ++k) {
+          const auto card = parse_card(std::string_view(out).substr(pos + 1 + 2 * k, 2));
+          ok = card.has_value();
+          if (ok) c[k] = *card;
+        }
+        if (ok) {
+          std::sort(c.begin(), c.end(), std::greater<int>());
+          out.replace(pos + 1, 6, card_name(c[0]) + card_name(c[1]) + card_name(c[2]));
+        }
+      }
+      pos = end + 1;
+    }
+    return out;
+  }
   return path_from_pio(t, stacks);
 }
 

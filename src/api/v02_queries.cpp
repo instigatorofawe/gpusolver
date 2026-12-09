@@ -8,6 +8,7 @@
 #include <cmath>
 #include <vector>
 
+#include "gpusolver/api/poker.hpp"  // live_seat_view (UA1)
 #include "gsol/gsol.hpp"
 #include "nav/reach_mass.hpp"
 #include "spot/spot.hpp"
@@ -103,7 +104,13 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
 
   const ChanceView cv = b.chance(prefix);  // kNotFound (token), kInvalidArgument (not a chance node)
   if (!cv.status.ok()) return failed(t, cv.status);
-  const NodeView cn = b.node(reach_query(prefix));
+  // UA1: one row per card. A flop dealt inside a preflop-rooted tree (3 cards per step) is not a runout row.
+  if (cv.cards_per_deal != 1)
+    return failed(t, {Code::kUnsupported, "runout reports deal one card (the turn or the river), not a flop",
+                      steps[at]});
+  // UA1: an N-seat postflop node in its two-seat form (live_seat_view; heads-up views are unchanged), so
+  // the weights, seat_combos, values and seats below are the two live seats'.
+  const NodeView cn = live_seat_view(b.node(reach_query(prefix)));
   if (!cn.status.ok()) return failed(t, cn.status);
   const std::array<std::vector<float>, 2> chance_reach = present_reach(cn);
 
@@ -132,8 +139,9 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
       nq.fields = qf;
       nq.allow_stale_values = q.allow_stale_values;
       nq.with_line = false;
-      const NavResult n = b.navigate(nq);
+      NavResult n = b.navigate(nq);
       if (!n.status.ok()) return failed(t, n.status);
+      n.node = live_seat_view(n.node);
       // M(chance path + D<c>): the chance node's reach without the combos holding c (a deal adds no factor
       // to reach, nodeview.md §3), so one chance-node query serves every card.
       const CardMask cm = card_bit(Card(o.card));

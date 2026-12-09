@@ -116,3 +116,63 @@ TEST(app_card_nav_deal_and_choose) {
   CHECK(!cut_at_token("X/B18/C/D9d", 3, "B999"));
   CHECK(!cut_at_token("B999/C/D9d", 2, "B999"));  // only after the changed step
 }
+
+// UA1 (unified_app.md §3.3): the 3-card flop step of a preflop-rooted tree ("DQsJh2h", node_paths.md §8).
+TEST(app_card_nav_flop_steps) {
+  const std::array<int32_t, 0> none{};
+  const char* root = "F/F/F/R250/F/C";  // BTN opens, BB calls: the flop root
+  // Deal steps: a flop has three cards (card = the last), turn and river one.
+  const auto deals = deal_steps("C/X/DQsJh2h/X/X/D8d/B30");
+  CHECK_EQ(deals.size(), size_t(2));
+  CHECK(deals[0].step == 2 && deals[0].flop() && deals[0].card == C("2h"));
+  CHECK(deals[0].cards == (std::vector<int>{C("Qs"), C("Jh"), C("2h")}));
+  CHECK(deals[1].step == 5 && !deals[1].flop() && deals[1].cards == std::vector<int>{C("8d")});
+  CHECK(!deal_step_cards("DQsJh"));    // two cards: not a deal step here
+  CHECK(!deal_step_cards("DQsJhxx"));  // malformed
+  CHECK(!deal_step_cards("B30"));
+  CHECK(dead_before("C/X/DQsJh2h/X/X/D8d", 5, none) ==
+        ((CardMask{1} << C("Qs")) | (CardMask{1} << C("Jh")) | (CardMask{1} << C("2h"))));
+  // The flop step is written in canonical order (descending), whatever order the cards were picked in.
+  CHECK(flop_step({C("2h"), C("Qs"), C("Jh")}) == std::optional<std::string>("DQsJh2h"));
+  CHECK(flop_step({C("Ah"), C("Ac"), C("As")}) == std::optional<std::string>("DAsAhAc"));
+  CHECK(!flop_step({C("2h"), C("2h"), C("Jh")}));
+  CHECK(!flop_step({C("2h"), 52, C("Jh")}));
+
+  // Deal a flop at the root; replace it on a longer line, keeping the line below.
+  auto r = deal_flop_path(root, root, none, {C("2h"), C("Qs"), C("Jh")});
+  CHECK(r && r->path == std::string(root) + "/DQsJh2h" && r->step == 6 && !r->truncated);
+  r = deal_flop_path("C/X/DQsJh2h/X/B30", "C/X", none, {C("Kd"), C("7c"), C("7h")});
+  CHECK(r && r->path == "C/X/DKd7h7c/X/B30");
+  // The new flop holds the turn card: the line stops at the turn chance node.
+  r = deal_flop_path("C/X/DQsJh2h/X/X/D8d/X", "C/X", none, {C("8d"), C("7c"), C("7h")});
+  CHECK(r && r->path == "C/X/D8d7h7c/X/X" && r->truncated && !r->note.empty());
+  // Repeated or dead cards; a one-card step is not a flop; a one-card deal never replaces a flop.
+  CHECK(!deal_flop_path(root, root, none, {C("2h"), C("2h"), C("Jh")}));
+  CHECK(!deal_flop_path("X/B18/C", "X/B18/C", kFlop, {C("Qs"), C("7c"), C("7h")}));
+  CHECK(!deal_flop_path("X/B18/C/D8d", "X/B18/C", kFlop, {C("Ks"), C("7c"), C("7h")}));
+  CHECK(!deal_path("C/X/DQsJh2h/X", "C/X", none, C("8d")));
+
+  // Vertical browsing moves one card of the flop (slot 0-2 in canonical order; default the last), keeping the line.
+  r = vertical_path("C/X/DQsJh2h/X", none, CardMove::kRankUp, false);
+  CHECK(r && r->path == "C/X/DQsJh3h/X" && r->card == C("3h") && r->step == 2);
+  r = vertical_path("C/X/DQsJh2h/X", none, CardMove::kRankUp, false, 0);
+  CHECK(r && r->path == "C/X/DKsJh2h/X" && r->card == C("Ks"));
+  r = vertical_path("C/X/DQsJh2h/X", none, CardMove::kRankDown, false, 1);  // Jh -> Th
+  CHECK(r && r->path == "C/X/DQsTh2h/X");
+  // The moved card is re-sorted: 2h down wraps to Ah, which becomes the first card.
+  r = vertical_path("C/X/DQsJh2h", none, CardMove::kRankDown, false, 2);
+  CHECK(r && r->path == "C/X/DAhQsJh" && r->card == C("Ah"));
+  r = vertical_path("C/X/DQsJh2h", none, CardMove::kSuitNext, false, 0);  // Qs -> Qc (wraps)
+  CHECK(r && r->path == "C/X/DQcJh2h");
+  r = vertical_path("C/X/DQsJh2h", none, CardMove::kRankUp, false, 1);  // Jh -> Qh (Qs is another suit)
+  CHECK(r && r->path == "C/X/DQsQh2h");
+  r = vertical_path("C/X/DQhJh2h", none, CardMove::kRankUp, false, 1);  // the other flop cards are dead: Kh
+  CHECK(r && r->path == "C/X/DKhQh2h");
+  // On the turn the inner card is the turn, the outer (⇧⌘) the flop.
+  r = vertical_path("C/X/DQsJh2h/X/X/D8d", none, CardMove::kRankUp, false);
+  CHECK(r && r->path == "C/X/DQsJh2h/X/X/D9d");
+  r = vertical_path("C/X/DQsJh2h/X/X/D8d", none, CardMove::kRankUp, true, 2);
+  CHECK(r && r->path == "C/X/DQsJh3h/X/X/D8d");
+  // ⌘K at a flop node picks the flop root.
+  CHECK(choose_card_target("C/X/DQsJh2h/X", false) == std::optional<std::string>("C/X"));
+}

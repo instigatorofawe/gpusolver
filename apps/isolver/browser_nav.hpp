@@ -31,6 +31,8 @@ class NavController {
   // From Document::apply_browser: refreshes the global; returns whether the grid is dimmed.
   bool apply();
   void chance_clicked(int box);   // a chance box of the line view
+  // UA1: a flop card of the board strip: the flop's picker with that card's slot open (the other two kept).
+  void flop_card_clicked(int box, int slot);
   void choose_card();             // ⌘K, Navigate ▸ Choose Card…
   // A take-action key (display index 0..8): consumed as a card digit while typing is active.
   bool take_digit(int display);
@@ -39,7 +41,7 @@ class NavController {
   void set_pick_description_suffixes(const std::vector<std::string>& suffixes);  // U10: metric hover values
 
  private:
-  void open_pick(const std::string& chance_path, int box);
+  void open_pick(const std::string& chance_path, int box, int flop_slot = -1);
   void apply_pick();
   std::string card_hint() const;
 
@@ -53,6 +55,7 @@ class NavController {
   bool pick_was_open_ = false;
   const void* pick_applied_ = nullptr;
   bool pick_loading_applied_ = false;
+  std::vector<int> pick_slots_applied_;  // UA1: the flop's picked cards last shown
   bool was_busy_ = false;
   std::string shown_notice_;
 };

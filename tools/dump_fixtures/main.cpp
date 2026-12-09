@@ -85,8 +85,28 @@ int dump_mccfr(const std::string& dir) {
   write(dir, "line_F_F_F_R250_F_R1000_C.json", json::to_json(sol->line("F/F/F/R250/F/R1000/C")));
   q.path = "F/F/F/R250/F/C/DQsJh2h";  // past the flop root: postflop is not part of a preflop solution
   write(dir, "nav_error_postflop.json", json::to_json(sol->navigate(q)));
+  // UA1 (gui_contracts.md §4.15): the heads-up flop root's node flags (no postflop in this solution; live seats).
+  q.path = "F/F/F/R250/F/C";
+  write(dir, "nav_F_F_F_R250_F_C.json", json::to_json(sol->navigate(q)));
   gs_api_solution_release(sol);
   gs_api_job_release(job);
+  // UA1: a three-way flop root (the default spot with max_postflop_players 3): it ends at equity.
+  std::string spot3 = gs::api::stub::default_mc_spot_json();
+  const std::string cap2 = "\"max_postflop_players\":2";
+  spot3.replace(spot3.find(cap2), cap2.size(), "\"max_postflop_players\":3");
+  Job* job3 = job_create("nlhe_mccfr_fixtures", st);
+  if (!job3) return 1;
+  job3->build(spot3, {"nlhe_mccfr_fixtures", 0, Performance::kBalanced, R"({"mode":"deterministic","seed":1})"});
+  if (wait_for(*job3, JobState::kReady).state != JobState::kReady) {
+    std::fprintf(stderr, "dump_fixtures: the three-way build failed\n");
+    return 1;
+  }
+  Solution* sol3 = job3->solution();
+  q.path = "F/F/F/R250/C/C";  // BTN opens, SB and BB call
+  write(dir, "nav_3way_F_F_F_R250_C_C.json", json::to_json(sol3->navigate(q)));
+  write(dir, "chance_3way_F_F_F_R250_C_C.json", json::to_json(sol3->chance(q.path)));
+  gs_api_solution_release(sol3);
+  gs_api_job_release(job3);
   return 0;
 }
 }  // namespace

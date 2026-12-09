@@ -42,6 +42,14 @@ std::string code_message(Code c) {
     default: return std::string(session::code_name(c));
   }
 }
+// UA1 (gui_contracts.md §4.15): the solution's capabilities bound every per-node flag, so a backend reports what
+// the node itself allows and the instance's capabilities decide in one place.
+void bound_flags(NodeFlags& f, const Capabilities& c) {
+  f.abstracted = f.abstracted && c.card_abstraction;
+  f.runouts = f.runouts && c.runouts;
+  f.locks = f.locks && c.node_locking;
+  f.tree_edit = f.tree_edit && c.tree_editing;
+}
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -288,6 +296,7 @@ NavResult Solution::navigate(const NodeQuery& q) noexcept {
     });
     if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
     r.node.status = r.status;
+    if (r.status.ok()) bound_flags(r.node.flags, capabilities());
   } catch (...) {
     r.status = {Code::kInternal, "navigate failed", q.path};
   }
@@ -316,6 +325,7 @@ NodeView Solution::node(const NodeQuery& q) noexcept {
       r = NodeView{};
       r.status = {c, code_message(c), q.path};
     }
+    if (r.status.ok()) bound_flags(r.flags, capabilities());
   } catch (...) {
     r.status = {Code::kInternal, "node failed", q.path};
   }
@@ -562,6 +572,13 @@ uint64_t Solution::memory_bytes() const noexcept {
 }
 
 Solution* solution_open(const std::string& file, int32_t load_mode, Status& out) noexcept {
+  OpenOptions o;
+  o.load_mode = load_mode;
+  return solution_open(file, o, out);
+}
+
+Solution* solution_open(const std::string& file, const OpenOptions& options, Status& out) noexcept {
+  const int32_t load_mode = options.load_mode;
   out = {};
   try {
     if (mccfr_engine::is_pfref_file(file)) {  // MC6: an exact push/fold reference opens like a solution
@@ -586,7 +603,7 @@ Solution* solution_open(const std::string& file, int32_t load_mode, Status& out)
       out = {Code::kUnsupported, "load_mode " + std::to_string(load_mode) + " is not supported", ""};
       return nullptr;
     }
-    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly);
+    auto backend = detail::open_backend(h, out, load_mode == kLoadBrowseOnly, options.abstraction_file);
     if (!backend) return nullptr;
     const bool use_spot_tree = !detail::is_stub_file(h) && !detail::is_preflop_file(h);
     Solution* s = new Solution();

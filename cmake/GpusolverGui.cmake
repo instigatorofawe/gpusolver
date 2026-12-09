@@ -79,6 +79,7 @@ add_library(gpusolver_app STATIC
   src/app/node_lock.cpp src/app/compare_nodes.cpp  # U11
   src/app/node_cache.cpp src/app/size_group.cpp src/app/strategy_react.cpp  # U15
   src/app/preflop.cpp src/app/preflop_tab_model.cpp src/app/spot_selector.cpp  # MC7: the preflop browser
+  src/app/live_seats.cpp  # UA1: the node street and the two live seats
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -118,6 +119,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_node_lock.cpp  # U11
     tests/app/test_app_u15.cpp  # U15
     tests/app/test_app_preflop.cpp  # MC7
+    tests/app/test_app_ua1.cpp  # UA1: the unified browser
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

@@ -35,6 +35,7 @@ struct SeatChip {
   std::string action;    // the seat's last action on the line ("Raise 2.5", "Call", "Fold"); "" = none yet
   State state = State::kWaiting;
   bool selected = false;  // the grid shows this seat
+  bool live = false;      // UA1: one of the two seats still in at a postflop node (NodeView::live_seats)
   std::string command;    // the click: "view.data:strategy" (the actor) or "view.data:range:<seat>"
   std::string tip;
 };
@@ -43,13 +44,25 @@ struct SeatStrip {
   std::vector<SeatChip> seats;  // preflop action order
   std::string summary;          // "UTG raises to 2.5bb, HJ folds; CO to act" (accessibility, gate)
   std::string pot;              // "Pot 4bb"
-  std::string state;            // "CO to act", "Hand over: folds", "Flop: BTN vs BB", "All-in: 3 players"
+  std::string state;            // "CO to act", "Hand over: folds", "Flop: BTN vs BB", "All-in: 3 players";
+                                // postflop (UA1) with the street: "Turn: BB to act", "River: BB vs BTN"
 };
 
 // `line` is the navigation line (root .. node, as BrowserModel's snapshot has it), `node` the shown node.
 // Amounts in bb (`big_blind` chips per bb).
 SeatStrip build_seat_strip(const gs::api::NodeHeaderVec& line, const gs::api::NodeView& node, const ViewState& view,
                            double big_blind);
+
+// UA1 (unified_app.md §3.3, §3.4): what the strip offers at a flop root (NodeFlags::postflop). kDeal: the flop can
+// be dealt (Choose Flop…, Random Flop, Last Flop); kNoFlop: why the line ends here ("Multiway: ends at equity",
+// "This solution has no postflop"); kAbstractionMissing: the blueprint's card abstraction file was not found
+// ("Find Abstraction File…" reopens the solution with one). kNone anywhere else.
+struct FlopRootPanel {
+  enum class Kind : uint8_t { kNone, kDeal, kNoFlop, kAbstractionMissing };
+  Kind kind = Kind::kNone;
+  std::string text;
+};
+FlopRootPanel flop_root_panel(const gs::api::NodeView& node);
 
 // Short preflop action text: "Fold", "Check", "Call", "Limp", "Raise 2.5", "All-in 100" (amounts in bb).
 std::string preflop_action_text(const gs::api::Action& a, double big_blind);

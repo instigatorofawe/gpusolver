@@ -5,6 +5,7 @@
 
 #include "app.hpp"
 #include "app/format.hpp"
+#include "app/live_seats.hpp"
 #include "component_adapters.hpp"
 #include "tree_tab.hpp"
 
@@ -162,6 +163,11 @@ void PreflopTabController::bind() {
   });
   p.on_spots_toggled([this, live] {
     if (live()) open_spots(!spots_open_);
+  });
+  p.on_flop_action([this, live](slint::SharedString id) {  // UA1: the flop root row
+    if (!live() || !host_.command) return;
+    event("pf-flop:" + std::string(id));
+    host_.command(std::string(id));
   });
   p.on_spot_chosen([this, live](int row) {
     if (!live() || row < 0) return;
@@ -342,6 +348,7 @@ void PreflopTabController::apply_browser() {
     x.state = int(c.state);
     x.selected = c.selected;
     x.tip = ss(c.tip);
+    x.live = c.live;
     chips.push_back(x);
   }
   auto cur = p.get_chips();
@@ -351,13 +358,17 @@ void PreflopTabController::apply_browser() {
   p.set_pot_text(ss(strip_.pot));
   p.set_state_text(ss(strip_.state));
   p.set_summary(ss(strip_.summary));
-  // gui_contracts.md §4.14: sampled values are estimates, abstracted solutions say so (from the capabilities).
-  std::string badge;
-  if (const auto caps = ws_->capabilities()) {
-    if (caps->sampled) badge = "≈ estimates (sampled)";
-    if (caps->card_abstraction) badge += std::string(badge.empty() ? "" : " · ") + "≈ abstracted";
-  }
+  // gui_contracts.md §4.14: sampled values are estimates (the capabilities). UA1 (unified_app.md §3.1): per node,
+  // "≈ abstracted" where strategies are per card bucket (a blueprint's flop, turn and river).
+  std::string badge = gs::app::node_badge(s->node());
+  if (badge.empty())
+    if (const auto caps = ws_->capabilities(); caps && caps->sampled) badge = "≈ estimates (sampled)";
   p.set_badge_text(ss(badge));
+  // UA1: the flop root row.
+  const gs::app::FlopRootPanel fp = gs::app::flop_root_panel(s->node());
+  flop_panel_ = fp;
+  p.set_flop_kind(int(fp.kind));
+  p.set_flop_text(ss(fp.text));
   push_spots();
 }
 

@@ -109,6 +109,10 @@ struct RunoutMetricChoice {
 // Dynamic metric list for a report (seats and actions from the model; never assumes 2 seats).
 std::vector<RunoutMetricChoice> runout_metric_choices(const gs::api::RunoutReport& report,
                                                       const NumberFormat& fmt, BandOrder order);
+// The seat metrics (eq, ev, combos) a report on `node` will offer, before it arrives: the same ids and labels as
+// runout_metric_choices gives them. A report lists the seats in its own rows: the two live seats [OOP, IP] at a
+// postflop node of an N-seat solution (gs::api::live_seat_view, UA1), so "ev:0" there is OOP, not solution seat 0.
+std::vector<RunoutMetricChoice> runout_seat_choices(const gs::api::NodeView& node);
 
 // Board-relative card tags for quick runout filters.
 enum RunoutCardTag : uint8_t {

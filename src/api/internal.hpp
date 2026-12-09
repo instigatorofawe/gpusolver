@@ -33,7 +33,9 @@ bool is_stub_file(const SolHeader& h);
 bool is_preflop_file(const SolHeader& h);
 // Backend serving a loaded solution (W0: the stub over the stored spot).
 // browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.
-std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only = false);
+// `abstraction_file` (UA1, OpenOptions): a blueprint's gs.abs/1 file instead of its header's file_hint.
+std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only = false,
+                                                    const std::string& abstraction_file = {});
 uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only = false);
 
 uint64_t physical_memory();

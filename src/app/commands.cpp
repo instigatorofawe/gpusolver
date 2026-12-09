@@ -63,6 +63,7 @@ constexpr std::array kCommands = {
     C("file.save_as", M::kFile, "Save Spot As...", PS("S"), 1),
     C("file.save_solution", M::kFile, "Save Solution...", PA("S"), 1),
     C("file.edit_as_new", M::kFile, "Edit Spot as New...", {}, 2),
+    C("file.find_abstraction", M::kFile, "Find Abstraction File...", {}, 2),  // UA1 (unified_app.md §3.4)
     C("file.load_range", M::kFile, "Load Range", {}, 3),
     C("file.save_range_as", M::kFile, "Save Range As...", {}, 3),
 
@@ -116,6 +117,8 @@ constexpr std::array kCommands = {
     C("nav.outer_suit_next", M::kNavigate, "Outer Card: Next Suit", PS("RightArrow"), 2),
     C("nav.outer_suit_prev", M::kNavigate, "Outer Card: Previous Suit", PS("LeftArrow"), 2),
     C("nav.choose_card", M::kNavigate, "Choose Card...", P("K"), 3),
+    C("nav.random_flop", M::kNavigate, "Random Flop", PA("K"), 3),  // UA1 (unified_app.md §3.3)
+    C("nav.last_flop", M::kNavigate, "Last Flop", {}, 3),
     C("nav.go_to_node", M::kNavigate, "Go to Node...", P("L"), 3),
     C("nav.refresh", M::kNavigate, "Refresh Values", PS("R"), 3),
 

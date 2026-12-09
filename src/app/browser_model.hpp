@@ -158,23 +158,49 @@ class BrowserModel {
   // is queried on the QueryWorker; the pick stays open until close_chance_pick(), a pick, or a navigation.
   struct ChancePick {
     std::string chance_path;   // the chance node
-    int current = -1;          // the card dealt there on the current line, -1 = none yet
+    int current = -1;          // the card dealt there on the current line, -1 = none yet (a flop: its last)
     bool loading = true;       // the ChanceView query is in flight
     gs::api::ChanceView view;  // 52 cards (dealt / isomorphic / dead) once loaded
-    std::string title;         // "Turn card" / "River card", then "after X B18 C" once loaded
+    std::string title;         // "Turn card" / "River card", then "after X B18 C" once loaded; "Flop"
+    // UA1 (unified_app.md §3.3): a flop root deals three cards in one step. The picker fills three slots: a
+    // pick adds a card (a picked card again removes it) and the third pick deals the flop.
+    int cards_per_deal = 1;          // from the line until the view is loaded, then ChanceView::cards_per_deal
+    std::vector<int> current_cards;  // the cards dealt there on the current line (empty = none yet)
+    std::vector<int> slots;          // the flop cards picked so far (in pick order)
+    bool flop() const { return cards_per_deal == 3; }
   };
   std::optional<std::string> choose_card_target() const;  // ⌘K's chance node (card_nav.hpp)
   bool can_choose_card() const { return source_ && choose_card_target().has_value(); }
-  void open_chance_pick(const std::string& chance_path);
+  // `flop_slot` (UA1, a flop's chance node with a flop on the line): that card (0-2, canonical order) is left out
+  // of the slots, the other two are kept, so one pick replaces it (a click on a flop card of the board).
+  void open_chance_pick(const std::string& chance_path, int flop_slot = -1);
   const ChancePick* chance_pick() const { return chance_.get(); }
   void close_chance_pick();
   // Deals `card` at the open pick's chance node, keeping the line below (card_nav.hpp deal_path); false (and
-  // nothing sent) when the card is dead there or no pick is open.
+  // nothing sent) when the card is dead there or no pick is open. A flop pick adds (or removes) the card in its
+  // slots and deals the flop with the third.
   bool pick_card(int card);
   // Typing a card in the browser ("8d"): with a picker open it picks there (perhaps an earlier chance box);
-  // else at a chance node it deals the card. False when the card cannot be dealt.
+  // else at a chance node it deals the card (at a flop root: opens the picker with that card in its first slot).
+  // False when the card cannot be dealt.
   bool deal_typed_card(int card);
   bool at_chance_node() const;  // the shown node is path() and a chance node
+
+  // ---- UA1: the flop of a preflop-rooted tree (unified_app.md §3.3).
+  // The flop root on the current line: path() itself when the shown node is a flop root (a chance node that ends
+  // the preflop), else the node before the path's flop step; nullopt when there is none.
+  std::optional<std::string> flop_root() const;
+  bool at_flop_root() const;  // the shown node is path() and a flop root
+  // Deals `cards` at the flop root `root` (keeping the line below a replaced flop); false when it cannot.
+  bool deal_flop(const std::string& root, std::array<int, 3> cards);
+  // A random flop at flop_root(), weighted over the 1,755 classes (card_nav.hpp random_flop); the last flop dealt
+  // in this window (nullopt before one).
+  bool deal_random_flop(uint64_t seed);
+  const std::optional<std::array<int, 3>>& last_flop() const { return last_flop_; }
+  bool deal_last_flop();
+  // The flop card ⌘ arrows move (0-2, canonical order): the last card moved or picked, else the lowest.
+  int flop_slot() const { return flop_slot_; }
+  void set_flop_slot(int slot) { flop_slot_ = slot >= 0 && slot < 3 ? slot : 2; }
   const std::string& notice() const { return notice_; }  // the last card navigation's note ("" none)
   std::vector<int32_t> root_board() const;               // the spot board (from the line's root header)
 
@@ -241,6 +267,8 @@ class BrowserModel {
   size_t pos_ = 0;
   std::unique_ptr<ChancePick> chance_;
   uint64_t chance_ticket_ = 0;
+  std::optional<std::array<int, 3>> last_flop_;  // UA1
+  int flop_slot_ = 2;
   std::string notice_;
   std::chrono::steady_clock::time_point pending_since_{};  // when the newest request was sent
   ViewState view_;

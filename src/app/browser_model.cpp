@@ -1,5 +1,6 @@
 #include "app/browser_model.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <limits>
 #include <mutex>
@@ -541,13 +542,18 @@ bool BrowserModel::at_chance_node() const {
 }
 
 bool BrowserModel::can_move_card(CardMove m, bool outer) const {
-  return source_ && vertical_path(path(), root_board(), m, outer).has_value();
+  return source_ && vertical_path(path(), root_board(), m, outer, flop_slot_).has_value();
 }
 
 void BrowserModel::move_card(CardMove m, bool outer) {
   if (!source_) return;
-  const auto r = vertical_path(path(), root_board(), m, outer);
+  const auto r = vertical_path(path(), root_board(), m, outer, flop_slot_);
   if (!r) return;
+  // UA1: a flop card keeps moving with the next ⌘ arrow, wherever the canonical order puts it.
+  for (const DealStep& d : deal_steps(r->path))
+    if (d.step == r->step && d.flop())
+      for (int k = 0; k < 3; ++k)
+        if (d.cards[size_t(k)] == r->card) flop_slot_ = k;
   navigate_to(r->path, int(r->step), r->note);
 }
 
@@ -555,19 +561,37 @@ std::optional<std::string> BrowserModel::choose_card_target() const {
   return gs::app::choose_card_target(path(), at_chance_node());
 }
 
-void BrowserModel::open_chance_pick(const std::string& chance_path) {
+namespace {
+// A flop root: a chance node that ends the preflop (its header carries the street it ends, gui_contracts.md §4.15).
+bool is_flop_root(const gs::api::NodeHeader& h) {
+  return h.kind == gs::api::NodeKind::kChance && h.street == gs::api::Street::kPreflop;
+}
+}  // namespace
+
+void BrowserModel::open_chance_pick(const std::string& chance_path, int flop_slot) {
   if (!source_) return;
   auto pick = std::make_unique<ChancePick>();
   pick->chance_path = chance_path.empty() ? "-" : chance_path;
   const size_t at = path_steps(pick->chance_path).size();
   for (const DealStep& d : deal_steps(path()))
-    if (d.step == at) pick->current = d.card;
+    if (d.step == at) {
+      pick->current = d.card;
+      pick->current_cards = d.cards;
+    }
   // The street from the line, when the chance node is on it (the view's street replaces it when loaded).
   pick->title = "Card";
   if (snapshot_)
     for (const auto& h : snapshot_->nav->line)
       if (h.path == pick->chance_path && h.kind == gs::api::NodeKind::kChance)
-        pick->title = h.board.size() <= 3 ? "Turn card" : "River card";
+        pick->title = is_flop_root(h) ? "Flop" : h.board.size() <= 3 ? "Turn card" : "River card";
+  if (pick->current_cards.size() == 3 || pick->title == "Flop") {
+    pick->cards_per_deal = 3;
+    pick->title = "Flop";
+    // A click on one flop card of the board: the other two stay picked, so the next pick replaces that card.
+    if (pick->current_cards.size() == 3 && flop_slot >= 0 && flop_slot < 3)
+      for (int k = 0; k < 3; ++k)
+        if (k != flop_slot) pick->slots.push_back(pick->current_cards[size_t(k)]);
+  }
   chance_ = std::move(pick);
   const uint64_t ticket = ++chance_ticket_;
   worker_->submit([src = source_, sh = shared_, post = post_, p = chance_->chance_path, ticket] {
@@ -579,8 +603,11 @@ void BrowserModel::open_chance_pick(const std::string& chance_path) {
       m.chance_->view = std::move(*view);
       m.chance_->loading = false;
       const auto& v = m.chance_->view;
+      if (v.cards_per_deal == 3 || v.postflop != gs::api::PostflopState::kNone) m.chance_->cards_per_deal = 3;
       if (v.status.ok()) {
-        m.chance_->title = v.street == gs::api::Street::kRiver ? "River card" : "Turn card";
+        m.chance_->title = m.chance_->flop()                     ? "Flop"
+                           : v.street == gs::api::Street::kRiver ? "River card"
+                                                                 : "Turn card";
         // "after X B18 C": the actions since the last deal (or the root).
         const auto steps = path_steps(m.chance_->chance_path);
         std::string after;
@@ -588,7 +615,11 @@ void BrowserModel::open_chance_pick(const std::string& chance_path) {
           if (!steps[i].empty() && steps[i][0] == 'D') break;
           after = steps[i] + (after.empty() ? "" : " " + after);
         }
-        if (!after.empty()) m.chance_->title += " (after " + after + ")";
+        if (!after.empty() && !m.chance_->flop()) m.chance_->title += " (after " + after + ")";
+      } else if (v.postflop != gs::api::PostflopState::kNone) {
+        // UA1: a flop root without postflop says why in the picker (every card is dead); not a navigation error.
+        m.chance_->title = "Flop: " + (v.postflop_reason.empty() ? v.status.message : v.postflop_reason);
+        m.chance_->slots.clear();
       } else {
         m.error_ = v.status;
       }
@@ -606,9 +637,31 @@ void BrowserModel::close_chance_pick() {
 
 bool BrowserModel::pick_card(int card) {
   if (!chance_ || !source_) return false;
-  if (!chance_->loading && chance_->view.status.ok() && card >= 0 && size_t(card) < chance_->view.cards.size() &&
+  if (!chance_->loading && card >= 0 && size_t(card) < chance_->view.cards.size() &&
       chance_->view.cards[size_t(card)].state == gs::api::CardState::kDead)
     return false;
+  if (chance_->flop()) {
+    if (card < 0 || card >= kNumCards) return false;
+    if (dead_before(path(), path_steps(chance_->chance_path).size(), root_board()) & (CardMask{1} << card))
+      return false;
+    auto& s = chance_->slots;
+    if (const auto it = std::find(s.begin(), s.end(), card); it != s.end()) {
+      s.erase(it);  // a picked card again: out of its slot
+      notify();
+      return true;
+    }
+    s.push_back(card);
+    if (s.size() < 3) {
+      notify();
+      return true;
+    }
+    const std::array<int, 3> f = {s[0], s[1], s[2]};
+    const std::string root = chance_->chance_path;
+    if (deal_flop(root, f)) return true;
+    s.pop_back();
+    notify();
+    return false;
+  }
   const auto r = deal_path(path(), chance_->chance_path, root_board(), card);
   if (!r) return false;
   navigate_to(r->path, int(r->step), r->note);
@@ -618,6 +671,10 @@ bool BrowserModel::pick_card(int card) {
 bool BrowserModel::deal_typed_card(int card) {
   if (!source_) return false;
   if (chance_) return pick_card(card);  // an open picker (perhaps of an earlier chance box) takes it
+  if (at_flop_root()) {                 // UA1: the flop's three cards are typed into the picker's slots
+    open_chance_pick(path());
+    return pick_card(card);
+  }
   if (at_chance_node()) {
     const auto r = deal_path(path(), path(), root_board(), card);
     if (!r) return false;
@@ -625,6 +682,39 @@ bool BrowserModel::deal_typed_card(int card) {
     return true;
   }
   return false;
+}
+
+// ---- UA1: the flop of a preflop-rooted tree ----------------------------------------------------------------
+
+bool BrowserModel::at_flop_root() const { return at_chance_node() && is_flop_root(snapshot_->node().header); }
+
+std::optional<std::string> BrowserModel::flop_root() const {
+  if (at_flop_root()) return path();
+  for (const DealStep& d : deal_steps(path()))
+    if (d.flop()) return join_steps(path_steps(path()), d.step);
+  return std::nullopt;
+}
+
+bool BrowserModel::deal_flop(const std::string& root, std::array<int, 3> cards) {
+  if (!source_) return false;
+  const auto r = deal_flop_path(path(), root, root_board(), cards);
+  if (!r) return false;
+  last_flop_ = cards;
+  flop_slot_ = 2;
+  navigate_to(r->path, int(r->step), r->note);
+  return true;
+}
+
+bool BrowserModel::deal_random_flop(uint64_t seed) {
+  const auto root = flop_root();
+  if (!root) return false;
+  const auto f = random_flop(seed, dead_before(path(), path_steps(*root).size(), root_board()));
+  return f && deal_flop(*root, *f);
+}
+
+bool BrowserModel::deal_last_flop() {
+  const auto root = flop_root();
+  return root && last_flop_ && deal_flop(*root, *last_flop_);
 }
 
 BrowserModel::Busy BrowserModel::busy(Clock::time_point now) const {

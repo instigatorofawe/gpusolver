@@ -393,10 +393,12 @@ tests, as for C1–C9 (gui.md §6).
 | `Fields::kMatchups`, `action_freq_real`, EQR fields; `ValueRefreshOptions`, `Job::set_value_refresh`, `Progress::auto_value_pass*` | types.hpp, engine.hpp | **implemented (E2b)** (`v02_e2b.md`, §4.12) | E2b | U15 |
 | Node locking: `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `LockResult`, `LockError`, `adjust_lock_strategy`, `Targets::target_seat`, gs.sol `locks` | engine.hpp, types.hpp, `schemas/gs.locks.v1.json` | **implemented (E10, E10b)** (`v02_e10_integration.md`, `v02_e8b_e10b.md`, §4.13) | E10, E10b | U11 |
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
+| `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
+| `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
-`Capabilities.runouts` is **true** for heads-up postflop solutions (since E9; preflop engines report false,
-mccfr.md §7, mc7.md §8 merge note 10), `tree_editing` **true** (since E8) and `node_locking` **true**
+`Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
+preflop solutions report false, mccfr.md §7, mc7.md §8 merge note 10; per node see `NodeFlags::runouts`, §4.15), `tree_editing` **true** (since E8) and `node_locking` **true**
 for solves (since E10; false on opened files, which refuse lock changes). The UI enables
 Analysis ▸ Runouts, View ▸ Line Frequency Overlay and Tree ▸ Tree Editor… by capability, never by engine id
 (gui.md §5.3).
@@ -1063,3 +1065,73 @@ id; it shows `Seat::role`; it badges `caps.sampled` values as estimates and `cap
 abstracted; it does not offer runouts, locks, tree editing or Pio paths when the capabilities say so.
 MC7 (docs/design/mc7.md) implements these rules in the document window: a preflop spot's Tab 1 is "Preflop Setup
 and Calculations" and the Browser gains the SpotSelector strip; mc7.md §8 lists the engine-side gaps it found.
+
+### 4.15 UA1 additions: node flags, live seats, flop roots (C1, C7; 2026-12-09)
+
+Contract for the unified browser (unified_app.md §3.2–§3.4); engine side built in UA1 stage 1 (`ua1.md`), the
+GUI side in stage 2. All additive: new types and fields at the end of their structs, one new free function.
+
+| Addition | Where | What |
+|---|---|---|
+| `PostflopState`, `NodeFlags` | types.hpp | per-node flags: `abstracted`, `runouts`, `locks`, `tree_edit`, `postflop_available`, `postflop`, `postflop_reason` |
+| `NodeView::flags`, `NodeView::live_seats` | types.hpp | filled by every backend whenever `status` is ok (`navigate` and `node`) |
+| `ChanceView::postflop`, `ChanceView::postflop_reason` | types.hpp | the flop root's state; only `kAvailable` deals |
+| `live_seat_view(const NodeView&)` | poker.hpp, `src/api/live_seats.cpp` | the two-seat form of a node with two live seats |
+| C7 | `tests/fixtures/api/*.json`, `tests/fixtures/mccfr/api/*.json` | `flags` and `live_seats` in every node, `postflop` / `postflop_reason` in every chance view; new seeds `nav_F_F_F_R250_F_C.json` (a heads-up flop root), `nav_3way_F_F_F_R250_C_C.json` and `chance_3way_F_F_F_R250_C_C.json` (a three-way one); `chance_F_F_F_R250_F_C.json` is now the `kNotFound` answer |
+
+**The node's street** is `NodeHeader::street` (no new field): a chance node carries the street it ends,
+`ChanceView::street` the one it deals.
+
+**Flags.** Each backend sets what the node allows; `Solution::navigate` and `Solution::node` then clear any flag
+the solution's `Capabilities` rule out (`abstracted` needs `card_abstraction`, `runouts` needs `runouts`, `locks`
+needs `node_locking`, `tree_edit` needs `tree_editing`), so the capabilities stay the upper bound and a UI may
+gate by the node alone.
+
+| Backend | `abstracted` | `runouts` | `locks` / `tree_edit` | `live_seats` | `postflop` |
+|---|---|---|---|---|---|
+| `hu_postflop` / hybrid (live and opened), `hu_postflop_stub` | false | a turn or river deal on the node's line, or the node is before the river | decisions (bounded: an opened file cannot lock; the stub cannot edit) | `{0, 1}` everywhere | `kNone` |
+| `nlhe_mccfr`, preflop nodes | false | false | false | empty; at a flop root the seats still in | at a flop root: `kAvailable`, `kMultiway`, `kNoPostflop` or `kAbstractionMissing` |
+| `nlhe_mccfr`, blueprint postflop nodes | true | true | false | `[OOP, IP]` of the pot | `kNone` |
+| `pushfold_exact`, `nlhe_mccfr_stub` | false | false | false | as `nlhe_mccfr` (the stub has no postflop: `kMultiway` / `kNoPostflop` at flop roots) | as left |
+
+**Flop roots.** `postflop_available` equals `postflop == kAvailable`. `postflop_reason` is English and short:
+"multiway: ends at equity", "this solution has no postflop", "abstraction missing"; empty when available.
+`chance()` at a flop root answers `cards_per_deal` 3 and `street` kFlop in every case; when not available its
+status is `kNotFound` (multiway, no postflop) or `kUnsupported` (abstraction missing) with the reason as message
+and the flop root as `location`, and all 52 cards are `kDead` with `representative` −1. Navigating past such a
+root keeps the MC6 answer (`kNotFound`, "postflop is not part of this solution"; `kUnsupported` naming the
+missing abstraction file).
+
+**Live seats and values.** At a blueprint postflop node the engine fills, for the two live seats only:
+`matchups` (kMatchups: the opponent's reach disjoint from combo and board), `equity` / `seat_equity` (kEquity:
+showdown equity over the remaining runouts against the opponent's reach, nodeview.md §5; computed on the query
+thread and cached per node and iteration), `action_freq_real` at decisions, and with fresh values `eqr` /
+`seat_eqr`. The aggregates `seat_ev`, `seat_equity` and `action_ev_avg` of those seats are matchup-weighted as in
+heads-up; other seats' rows and entries are 0. `kCategories` is filled at every node with a board
+(`classify_into`).
+
+**`live_seat_view`** keeps rows and entries of the two live seats in [OOP, IP] order (`present`, `reach`, `ev`,
+`equity`, `eqr`, `matchups`; `seat_combos`, `seat_ev`, `seat_equity`, `seat_eqr`; `header.stacks` /
+`committed`), keeps those two `seats` with their solution indices (`seats[r].index == live_seats[r]`, so the
+strip can still name them), and turns `header.actor` and every action's `seat` into the row (0 or 1). Per-actor
+data, board, categories, buckets, flags and `live_seats` are unchanged. Any other view is returned as it is
+(no live seats, three or more, an error, or a view already in two-seat form). `runouts()` uses it for every row
+and for the template node, and refuses a flop deal (`kUnsupported`: reports deal one card).
+
+**UI rules.** Show the flop picker only where `flags.postflop_available`; otherwise show `postflop_reason` at the
+flop root (and, for `kAbstractionMissing`, the find / build actions of unified_app.md §3.4). Badge
+`flags.abstracted` nodes. A UI may enable Analysis ▸ Runouts, the lock editor and tree editing by the node's
+flags within the capabilities. The app (UA1 stage 2) does so for runouts and locks in preflop documents only:
+heads-up documents keep the capability gate (`Capabilities.runouts`, `node_locking`; a river-start spot still
+offers Runouts though no node there has `flags.runouts`), and tree editing follows `Capabilities.tree_editing`
+in every document (`flags.tree_edit` is filled but not read yet; ua1.md §2.7, question 3). Hand math, runout
+panels and Compare Nodes take `live_seat_view(node)` at postflop nodes of N-seat solutions; so do the seat ids of
+runout metrics (`ev:r` is row r of the report, the live pair [OOP, IP]), including the card picker's list
+before its report arrives (`runout_seat_choices`).
+
+**Open options (UA1 stage 2).** `struct OpenOptions { int32_t load_mode = kLoadDefault; std::string
+abstraction_file; }` and the overload `solution_open(file, const OpenOptions&, Status&)`; the old
+`solution_open(file, load_mode, out)` is `OpenOptions{load_mode}`. A non-empty `abstraction_file` is the gs.abs/1
+file a blueprint (`nlhe_mccfr`) loads instead of the one its header's `file_hint` and the cache would give; the
+fingerprint is still checked. A missing or wrong file is not an open error: the solution opens, preflop browses,
+and flop roots answer `kAbstractionMissing` with the message naming the file. Other engines ignore the field.

@@ -34,6 +34,13 @@ export global BrowserNav {
     in property <[CardData]> pick-cards;
     in property <[string]> pick-descriptions;
     in property <[color]> pick-suit-colors: DataColors.suits;  // C++ sets the deck's colours
+    // UA1 (unified_app.md §3.3): the flop of a preflop-rooted tree: three slots (shown in the title), Random Flop and
+    // Last Flop beside the cards.
+    in property <bool> pick-flop;
+    in property <bool> pick-can-random-flop;
+    in property <bool> pick-can-last-flop;
+    in property <string> pick-last-flop-text;  // "Last flop: K♦ J♥ 4♥"
+    in property <string> pick-hint: "Type a card (8d) · Escape closes";
     // U10: card-picker colouring by a runout metric (off by default).
     in property <bool> pick-metric-available: false;
     in property <bool> pick-show-metric: false;
@@ -72,6 +79,7 @@ export global BrowserNav {
     callback typed(string);
     callback close-pick();
     callback pick-metric-changed(int);  // U10: Colour by dropdown index (0 = Off)
+    callback flop-action(string);       // UA1: nav.random_flop or nav.last_flop
     callback edit-as-new();
     callback continue-solving();
     callback panel-clicked();

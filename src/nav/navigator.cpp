@@ -635,6 +635,13 @@ void Navigator::fill_node(const Walk& w, const api::NodeQuery& q, uint32_t itera
   for (int s = 0; s < 2; ++s) v.seats.push_back({s, meta_.seats[s].id, meta_.seats[s].role});
   v.resolved_path = resolved_path(w, w.steps.size());
   v.iteration = iteration;
+  // UA1 (gui_contracts.md §4.15): both seats play every node; what the node allows (the facade bounds it by the
+  // solution's capabilities). Runouts: a turn or river deal on the line or still to come (a river spot has none).
+  v.live_seats = {0, 1};
+  bool dealt = false;
+  for (const Step& st : w.steps) dealt = dealt || st.deal;
+  v.flags.runouts = dealt || n.street != Street::kRiver;
+  v.flags.locks = v.flags.tree_edit = n.kind == NodeKind::kDecision;
   // kCategories (E6): per combo at the node's board in display suits; needs no solver.
   if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
   if (!solver_) return;

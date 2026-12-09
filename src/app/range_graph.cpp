@@ -6,6 +6,7 @@
 #include <numeric>
 
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 
 namespace gs::app {
 
@@ -100,6 +101,21 @@ RangeGraph range_graph(const gs::api::NodeView* node, const GraphInput& in) {
   // x ticks: every 10 on a wide plot, every 25 on a narrow one.
   const int xstep = pw < 320 ? 25 : 10;
   for (int x = 0; x <= 100; x += xstep) g.x_ticks.push_back({std::to_string(x), float(x) / 100.0f});
+  // UA1 (unified_app.md §3.2): a postflop node of an N-seat solution draws its two live seats; per-seat masks
+  // given for every seat are narrowed to theirs.
+  if (node && has_live_pair(*node)) {
+    const gs::api::NodeView v = two_seat_view(*node);
+    auto narrow = [&](const std::vector<std::vector<uint8_t>>* m, std::vector<std::vector<uint8_t>>& out) {
+      if (!m || m->size() != node->seats.size()) return m;
+      for (const int s : node->live_seats) out.push_back((*m)[size_t(s)]);
+      return const_cast<const std::vector<std::vector<uint8_t>>*>(&out);
+    };
+    std::vector<std::vector<uint8_t>> f, h;
+    GraphInput two = in;
+    two.filter = narrow(in.filter, f);
+    two.hover = narrow(in.hover, h);
+    return range_graph(&v, two);
+  }
   if (!node || node->seats.empty()) {
     g.note = "No node";
     for (int y = 0; y <= 100; y += 10) g.y_ticks.push_back({std::to_string(y), float(y) / 100.0f});

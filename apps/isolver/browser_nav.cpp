@@ -1,5 +1,6 @@
 #include "browser_nav.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 #include "app.hpp"
@@ -29,6 +30,9 @@ NavController::NavController(Document& doc) : doc_(doc) {
       doc_.set_status(gs::app::card_face(card) + " cannot be dealt at this chance node (dead)");
   });
   g.on_typed([this](slint::SharedString t) { typed(std::string(t)); });
+  g.on_flop_action([this](slint::SharedString id) {  // UA1: Random flop / Last flop in the flop picker
+    doc_.command(std::string(id));
+  });
   g.on_close_pick([this] {
     if (gs::app::Workspace* ws = doc_.workspace()) ws->browser().close_chance_pick();
     typing_.reset();
@@ -45,16 +49,17 @@ NavController::~NavController() {
   g.on_forward([] {});
   g.on_pick([](int) {});
   g.on_typed([](slint::SharedString) {});
+  g.on_flop_action([](slint::SharedString) {});
   g.on_close_pick([] {});
 }
 
-void NavController::open_pick(const std::string& chance_path, int box) {
+void NavController::open_pick(const std::string& chance_path, int box, int flop_slot) {
   gs::app::Workspace* ws = doc_.workspace();
   if (!ws || !ws->browser().source()) return;
   pick_box_ = box;
   typing_.reset();
   doc_.emit("nav-picker-open:" + chance_path);
-  ws->browser().open_chance_pick(chance_path);
+  ws->browser().open_chance_pick(chance_path, flop_slot);
   doc_.window()->invoke_focus_card_picker();
 }
 
@@ -64,6 +69,15 @@ void NavController::chance_clicked(int box) {
   const auto boxes = ws->browser().line_boxes();
   if (box < 0 || size_t(box) >= boxes.size() || boxes[size_t(box)].kind != gs::app::LineBox::Kind::kChance) return;
   open_pick(boxes[size_t(box)].path, box);
+}
+
+void NavController::flop_card_clicked(int box, int slot) {
+  gs::app::Workspace* ws = doc_.workspace();
+  if (!ws) return;
+  const auto boxes = ws->browser().line_boxes();
+  if (box < 0 || size_t(box) >= boxes.size() || boxes[size_t(box)].kind != gs::app::LineBox::Kind::kChance) return;
+  ws->browser().set_flop_slot(slot);  // ⌘ arrows move this card from now on
+  open_pick(boxes[size_t(box)].path, box, slot);
 }
 
 void NavController::choose_card() {
@@ -113,6 +127,10 @@ std::string NavController::card_hint() const {
   if (!ws || !ws->browser().source()) return {};
   const auto& b = ws->browser();
   if (b.chance_pick()) return {};
+  if (b.at_flop_root()) {  // UA1: only where the flop can be dealt (the strip says why not)
+    const auto* s = b.snapshot();
+    return s && s->node().flags.postflop_available ? "Flop: type three cards (Qs Jh 2h) or click the box" : "";
+  }
   if (b.at_chance_node()) return "Chance node: type a card (8d) or click the box";
   const auto deals = gs::app::deal_steps(b.path());
   if (deals.empty()) return {};
@@ -124,11 +142,16 @@ std::string NavController::card_hint() const {
     };
     return text(a) + " " + text(b);
   };
+  // UA1: on a flop deal the keys move one of its cards (the last one moved or picked).
+  const auto face = [&](const gs::app::DealStep& d) {
+    if (!d.flop()) return gs::app::card_face(d.card);
+    const int slot = b.flop_slot();
+    return "flop card " + gs::app::card_face(d.cards[size_t(slot >= 0 && slot < 3 ? slot : 2)]);
+  };
   std::string h = keys("nav.rank_next", "nav.rank_prev") + " rank, " + keys("nav.suit_next", "nav.suit_prev") +
-                  " suit: " + gs::app::card_face(deals.back().card);
+                  " suit: " + face(deals.back());
   if (deals.size() >= 2)
-    h += "\n" + keys("nav.outer_rank_next", "nav.outer_rank_prev") + " outer card: " +
-         gs::app::card_face(deals[deals.size() - 2].card);
+    h += "\n" + keys("nav.outer_rank_next", "nav.outer_rank_prev") + " outer card: " + face(deals[deals.size() - 2]);
   return h;
 }
 
@@ -154,13 +177,35 @@ void NavController::apply_pick() {
   pick_was_open_ = true;
   g.set_pick_open(true);
   g.set_pick_box(pick_box_);
-  g.set_pick_title(ss(p->title));
+  // UA1: a flop picker fills three slots ("Flop: Q♠ J♥ _"), and offers a random and the last flop.
+  std::string title = p->title;
+  if (p->flop() && !p->loading && p->view.status.ok()) {
+    title = "Flop:";
+    for (size_t k = 0; k < 3; ++k) title += " " + (k < p->slots.size() ? gs::app::card_face(p->slots[k]) : "_");
+  }
+  g.set_pick_title(ss(title));
   g.set_pick_loading(p->loading);
-  if (p == pick_applied_ && p->loading == pick_loading_applied_) return;
+  g.set_pick_flop(p->flop());
+  g.set_pick_hint(p->flop() ? "Pick three cards (or type Qs Jh 2h); a picked card again removes it · Escape closes"
+                            : "Type a card (8d) · Escape closes");
+  if (const gs::app::Workspace* w = doc_.workspace()) {
+    g.set_pick_can_random_flop(p->flop() && p->view.status.ok() && w->can("nav.random_flop"));
+    const auto& last = w->browser().last_flop();
+    g.set_pick_can_last_flop(p->flop() && p->view.status.ok() && last.has_value());
+    std::string lt = "Last flop:";
+    if (last)
+      for (const int c : *last) lt += " " + gs::app::card_face(c);
+    g.set_pick_last_flop_text(ss(lt));
+  }
+  if (p == pick_applied_ && p->loading == pick_loading_applied_ && p->slots == pick_slots_applied_) return;
   pick_applied_ = p;
   pick_loading_applied_ = p->loading;
+  pick_slots_applied_ = p->slots;
   if (!p->loading && p->view.status.ok()) {
-    const auto cards = gs::app::picker_cards(p->view, p->current);
+    auto cards = gs::app::picker_cards(p->view, p->flop() ? -1 : p->current);
+    for (auto& c : cards)  // the picked flop cards are drawn as chosen
+      if (std::find(p->slots.begin(), p->slots.end(), c.card) != p->slots.end())
+        c.state = gs::app::PickerState::kCurrent;
     pick_feed_.apply(cards, doc_.app_.settings().appearance.four_colour_deck);
     pick_base_descriptions_.clear();
     pick_base_descriptions_.reserve(cards.size());
