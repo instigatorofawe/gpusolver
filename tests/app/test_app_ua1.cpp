@@ -563,3 +563,12 @@ TEST(app_ua1_missing_abstraction) {
   CHECK(n && n->reopen_with_abstraction(bp).code == api::Code::kInvalidArgument);
   app.close_window(w);
 }
+
+// The C7 fixtures carry flags and live seats (gui_contracts.md §4.15); a heads-up node needs no mapping.
+TEST(app_ua1_fixture_flags) {
+  const api::NodeView v = test::load_nav("nav_X_B18_C_D8d").node;
+  CHECK(v.status.ok() && v.flags.runouts && v.flags.locks && !v.flags.abstracted);
+  CHECK(v.flags.postflop == api::PostflopState::kNone && v.live_seats == (api::I32Vec{0, 1}));
+  CHECK(postflop_node(v) && !has_live_pair(v) && panel_seats(v) == (std::vector<int>{0, 1}));
+  CHECK(node_badge(v).empty() && flop_root_panel(v).kind == FlopRootPanel::Kind::kNone);
+}
