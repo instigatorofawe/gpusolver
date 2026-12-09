@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -609,4 +610,38 @@ TEST(ua1_showdown_equity_brute_force) {
     threw = true;
   }
   CHECK(threw);
+}
+
+// UA1 timing (opt-in, docs/design/ua1.md §1.6): GPUSOLVER_UA1_BLUEPRINT names a saved blueprint (e.g. the 6-max
+// one on the default abstraction); GPUSOLVER_UA1_FLOP its flop path (default: BTN opens, BB calls, QsJh2h). Prints
+// the first and the cached all-fields query of the flop node and of a river node, and a turn runout report.
+// Without the variable the test does nothing.
+TEST(ua1_blueprint_query_times) {
+  const char* file = std::getenv("GPUSOLVER_UA1_BLUEPRINT");
+  if (!file || !*file) return;
+  const char* fp = std::getenv("GPUSOLVER_UA1_FLOP");
+  const std::string flop = fp && *fp ? fp : "F/F/F/R250/F/C/DQsJh2h";
+  using Clock = std::chrono::steady_clock;
+  const auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+  Status os;
+  auto t0 = Clock::now();
+  SolRef s(solution_open(file, kLoadDefault, os));
+  std::printf("  open: %.0f ms (%s)\n", ms(t0), os.ok() ? "ok" : os.message.c_str());
+  CHECK(os.ok() && bool(s));
+  if (!s) return;
+  for (const std::string& p : {flop, flop + "/X/X/D3c/X/X/D4d"}) {
+    t0 = Clock::now();
+    const NavResult a = nav(*s.p, p, kAll);
+    const double first = ms(t0);
+    t0 = Clock::now();
+    const NavResult b = nav(*s.p, p, kAll);
+    std::printf("  %s: %.1f ms, again %.1f ms (%s)\n", p.c_str(), first, ms(t0),
+                a.status.ok() ? "ok" : a.status.message.c_str());
+    CHECK(a.status.ok() && b.status.ok());
+  }
+  t0 = Clock::now();
+  const RunoutReport rr = s->runouts(flop + "/X/X/D*", kStrategy | kEquity);
+  std::printf("  runouts %s/X/X/D*: %.1f ms, %zu rows (%s)\n", flop.c_str(), ms(t0), rr.rows.size(),
+              rr.status.ok() ? "ok" : rr.status.message.c_str());
+  CHECK(rr.status.ok());
 }
