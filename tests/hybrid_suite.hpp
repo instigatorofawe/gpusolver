@@ -19,14 +19,17 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
 
+#include "gpusolver/hand_eval.hpp"
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"
+#include "gpusolver/solver_tied.hpp"
 #include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
@@ -1455,6 +1458,82 @@ void pcs_catch_up_matches_cpu(Make make = {}) {
         100 * hyb.gpu_fraction(), caught, kIters - 1, worst);
     CHECK(caught > 0);
     CHECK(worst < 1e-4);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bucket-tied training (MC11b; gpusolver/solver_tied.hpp)
+// ---------------------------------------------------------------------------
+
+// Lossy buckets tied across boards: the made-hand rank class (rank / 64) of hole + board (as
+// test_solver_tied.cpp).
+inline void tied_rank_buckets(Street, std::span<const Card> board, std::span<const Hole> hands, uint32_t* out) {
+  for (size_t i = 0; i < hands.size(); ++i) {
+    std::array<Card, 7> c{};
+    c[0] = hands[i].c1;
+    c[1] = hands[i].c2;
+    bool blocked = false;
+    for (size_t j = 0; j < board.size(); ++j) {
+      c[2 + j] = board[j];
+      blocked |= board[j] == hands[i].c1 || board[j] == hands[i].c2;
+    }
+    out[i] = blocked ? kNoTiedBucket : uint32_t(evaluate_hand(std::span<const Card>(c.data(), 2 + board.size())) >> 6);
+  }
+}
+
+// T0 over H trains what T0 over CpuSolver trains, at half and full offload, with an evaluation of the written
+// average (on the device or the CPU) after every checkpoint:
+//   bitwise (the host devices, which round as the CPU): equal tables and exploitability at 1, 2, 12 and 40
+//     iterations;
+//   else (a device whose terminal sums round differently): the tables within tol (max |x - y| over max |y|)
+//     after iteration 1 and the exploitability within rounding after 1 and 2 iterations. From iteration 2 DCFR
+//     amplifies last-bit differences (test_solver_tied.cpp, tied_identity_matches_the_engine: a bucket sum
+//     that is +-1e-7 in one and -+1e-7 in the other plays pure in one and uniform in the other), so at 40
+//     iterations only the convergence is compared.
+template <class H, class Make = Construct<H>>
+void tied_matches_cpu(bool bitwise, double tol, Make make = {}) {
+  const auto board = cards("Ks7s2s5h");
+  const ActionTree tree(turn_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const std::array<uint32_t, kNumStreets> nb{1024, 1024, 1024};
+  auto norm_diff = [](const std::vector<double>& x, const std::vector<double>& y) {
+    double d = 0, m = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+      d = std::max(d, std::fabs(x[i] - y[i]));
+      m = std::max(m, std::fabs(y[i]));
+    }
+    return m > 0 ? d / m : d;
+  };
+  for (const double fraction : {0.5, 1.0}) {
+    TiedTrainer c(
+        tree, {1.0}, [&](int) { return std::make_unique<CpuSolver>(tree, board, hands, cpu_opts(false)); }, nb,
+        tied_rank_buckets);
+    TiedTrainer g(
+        tree, {1.0}, [&](int) { return make(tree, board, hands, hyb_opts(false, fraction)); }, nb,
+        tied_rank_buckets);
+    double eg12 = 0;
+    for (const int n : {1, 2, 12, 40}) {
+      c.iterate(n - int(c.iterations()));
+      g.iterate(n - int(g.iterations()));
+      const double ec = c.exploitability_pct(), eg = g.exploitability_pct();
+      if (n == 12) eg12 = eg;
+      const double dr = norm_diff(g.regrets(), c.regrets()), dc = norm_diff(g.cumulative(), c.cumulative());
+      std::printf("    gpu_fraction %.1f, %d iterations: T0 exploitability CPU %.6f%%, hybrid %.6f%% pot; table "
+                  "differences regrets %.3g, cumulative %.3g\n",
+                  fraction, n, ec, eg, dr, dc);
+      if (bitwise) {
+        CHECK(g.regrets() == c.regrets());
+        CHECK(g.cumulative() == c.cumulative());
+        CHECK_EQ(eg, ec);
+      } else if (n <= 2) {
+        if (n == 1) CHECK(dr < tol);
+        CHECK(dc < tol);
+        CHECK_NEAR(eg, ec, 1e-5 * ec);
+      } else if (n == 40) {
+        CHECK(eg < 1.5 * ec);
+        CHECK(eg < 0.75 * eg12);
+      }
+    }
   }
 }
 }  // namespace gs::test::hybrid_suite

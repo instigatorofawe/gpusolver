@@ -244,6 +244,26 @@ concept GpuDevice =
 //                            The output rows stay indexed by item. Parts may be empty (item_begin ==
 //                            item_end): they are submitted and complete like the others.
 
+// Bucket-tied hooks (MC11b; gpusolver/solver_tied.hpp, docs/design/mc11b.md), optional, for devices with their
+// own memory (resident). Without them a resident device's tied training syncs the regret half both ways per
+// traversal (correct, slow); zero-copy devices need none (the host works on the arena they use).
+//   d.tied_set_buckets(int p, std::span<const uint32_t> ids, std::span<const uint32_t> boards, uint32_t n_hands,
+//                      uint32_t buckets)
+//                            the river bucket of every hand of player p (n_hands) on every offloaded river board:
+//                            boards[slot] is the slot's river board (all offloaded boards, ascending), ids holds
+//                            n_hands ids per slot (kNoTiedBucket for blocked hands), ids < buckets. Kept until
+//                            replaced. Between traversals.
+//   d.tied_write(int p, std::span<const TiedNode> nodes, std::span<const float> table, bool cum, float none)
+//                            writes, on every offloaded board, the regret rows (cum: the cumulative-strategy rows)
+//                            of the nodes (river decision nodes of p):
+//                            row[a][h] = table[node.table + bucket(h) * k + a], `none` for a hand without bucket.
+//                            Synchronous (done when it returns, ordered before the next submit).
+//   d.tied_contract(int p, std::span<const TiedNode> nodes, std::span<double> out)
+//                            out[node.table + b * k + a] = the sum over offloaded boards and hands h in bucket b of
+//                            the regret rows' entry [a][h] (f64, in a fixed order: deterministic). Synchronous,
+//                            after every part of the last traversal has completed.
+//   d.tied_hooks_enabled()   false: HybridSolver ignores the hooks (the generic path; tests).
+
 // Optional device defaults (HybridSolver<D> uses them when present, else the generic ones in brackets):
 //   D::kDefaultGpuFraction   gpu_fraction when HybridSolverOptions::gpu_fraction < 0   [kDefaultGpuFraction]
 //   D::kDefaultGpuParts      gpu_parts when 0                                          [4]

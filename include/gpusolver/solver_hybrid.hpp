@@ -152,6 +152,8 @@ class HybridSolver final : public Solver {
   // they do not fit, set_locks throws std::bad_alloc and nothing changes.
   void set_locks(const std::vector<NodeLock>& locks) override;
   size_t locked_rows() const override;
+  // Bucket-tied training (gpusolver/solver_tied.hpp): the device trains its river boards in the traversals.
+  TiedAccess* tied_access() override;
 
   size_t arena_bytes() const override;
   // Host memory: arena + CPU tables / workspaces + the GPU device's host buffers (gpu_host_buffer_bytes()).

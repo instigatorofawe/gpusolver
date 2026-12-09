@@ -23,6 +23,8 @@
 
 namespace gs {
 
+class TiedAccess;  // gpusolver/solver_tied.hpp
+
 // DCFR discounting (Brown & Sandholm 2019) as parameterized by postflop-solver. With t the 0-based
 // iteration about to run and t_a = max(t - 1, 0):
 //   positive regrets *= t_a^alpha / (t_a^alpha + 1),  negative regrets *= t_a^beta / (t_a^beta + 1),
@@ -171,6 +173,10 @@ class Solver {
   void clear_locks() { set_locks({}); }
   // Locked (instance, hand) rows of the current lock set.
   virtual size_t locked_rows() const { return 0; }
+
+  // ---- Bucket-tied training (T0, MC11b; gpusolver/solver_tied.hpp) ----
+  // The solver's side of TiedTrainer, or null if the backend has none (RefSolver).
+  virtual TiedAccess* tied_access() { return nullptr; }
 };
 
 }  // namespace gs

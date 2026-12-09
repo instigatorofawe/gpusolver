@@ -49,7 +49,8 @@ endif()
 add_library(gpusolver_cuda STATIC
   src/cuda/probe.cu
   src/cuda/terminal_eval.cu
-  src/cuda/river_solve.cu)
+  src/cuda/river_solve.cu
+  src/cuda/tied.cu)
 set_target_properties(gpusolver_cuda PROPERTIES
   CUDA_STANDARD 17
   CUDA_STANDARD_REQUIRED ON

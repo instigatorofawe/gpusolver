@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "core/cpu_engine.hpp"
+#include "core/tied_ops.hpp"
 #include "gpusolver/solver_hybrid.hpp"
 #include "hybrid/gpu_device.hpp"
 #include "hybrid/program_builder.hpp"
@@ -430,6 +431,156 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
   void host_wrote_arena(unsigned halves) {
     if (dev) device_stale |= halves;
   }
+
+  // ---- Bucket-tied training (MC11b; gpusolver/solver_tied.hpp, core/tied_ops.hpp) ----
+  // The engine's host operations on the arena, with the device's boards handled by what the device can do:
+  //   zero-copy (Metal, HostDevice): the arena is the device's storage, so the host operations cover them;
+  //   resident with the bucket-tied hooks (CudaDevice): the device expands, contracts and writes the average on
+  //     its boards itself (gpu_device.hpp), the host does the rest; nothing crosses the bus but the tables;
+  //   resident without hooks (ResidentHostDevice): the regret half is synced back before the host reads it and
+  //     forward after the host wrote it (correct, slow).
+  static constexpr bool kTiedHooks = requires(Device& d, std::span<const uint32_t> ids,
+                                              std::span<const TiedNode> nodes, std::span<const float> table,
+                                              std::span<double> out) {
+    d.tied_set_buckets(0, ids, ids, uint32_t(), uint32_t());
+    d.tied_write(0, nodes, table, true, 0.f);
+    d.tied_contract(0, nodes, out);
+    bool(d.tied_hooks_enabled());
+  };
+  struct Tied final : TiedAccess {
+    Impl& m;
+    gs::detail::TiedScratch s;
+    // Hooks: the bucket map the device holds, the river decision nodes per player and their table offsets.
+    const TiedBuckets* uploaded = nullptr;
+    std::array<std::vector<TiedNode>, 2> nodes;
+    std::array<std::vector<uint32_t>, 2> node_ids;  // tree node of each entry of nodes
+    std::vector<float> table;
+    std::vector<double> out;
+    explicit Tied(Impl& mm) : m(mm) {}
+
+    bool hooks() const {
+      if constexpr (kTiedHooks)
+        return m.dev.has_value() && m.dev->tied_hooks_enabled();
+      else
+        return false;
+    }
+    void check() const override { gs::detail::tied_check(m.eng, "HybridSolver"); }
+    // The device's copy of the river buckets of its boards (once per bucket map) and the node list.
+    void prepare(const TiedTables& t, const TiedBuckets& ids) {
+      if constexpr (kTiedHooks) {
+        if (uploaded == &ids) return;
+        gs::detail::CpuEngine& e = m.eng;
+        const uint32_t B = t.num_buckets[size_t(street_index(Street::kRiver))];
+        for (int p = 0; p < 2; ++p) {
+          nodes[size_t(p)].clear();
+          node_ids[size_t(p)].clear();
+          uint64_t off = 0;
+          for (uint32_t n = 0; n < uint32_t(e.tree->size()); ++n) {
+            const TreeNode& N = e.tree->node(n);
+            if (N.kind != NodeKind::kDecision || N.street != Street::kRiver || N.player != p) continue;
+            TiedNode d;
+            d.reg_off = e.reg_off[n];
+            d.cum_off = e.cum_off[n];
+            d.bs = e.strat_bs[n];
+            d.table = off;
+            d.k = N.num_children;
+            d.st = uint32_t(e.layout.strategy_stride(p));
+            d.buckets = B;
+            nodes[size_t(p)].push_back(d);
+            node_ids[size_t(p)].push_back(n);
+            off += uint64_t(B) * N.num_children;
+          }
+          // Slots: the offloaded river boards, ascending.
+          const int nh = e.nh[size_t(p)];
+          std::vector<uint32_t> v, boards;
+          for (int rb = 0; rb < e.layout.num_boards(Street::kRiver); ++rb)
+            if (gs::detail::tied_on_device(e, rb)) {
+              const uint32_t* r = ids.row(p, Street::kRiver, rb, nh);
+              v.insert(v.end(), r, r + nh);
+              boards.push_back(uint32_t(rb));
+            }
+          m.dev->tied_set_buckets(p, std::span<const uint32_t>(v), std::span<const uint32_t>(boards), uint32_t(nh),
+                                  B);
+        }
+        uploaded = &ids;
+      }
+    }
+    // The device's rows of player p's river nodes from T (regrets, or with `cum` the cumulative strategy).
+    void device_write(int p, const TiedTables& t, const double* T, bool cum, float none) {
+      if constexpr (kTiedHooks) {
+        const auto& ns = nodes[size_t(p)];
+        if (ns.empty()) return;
+        table.resize(size_t(ns.back().table) + size_t(ns.back().buckets) * ns.back().k);
+        for (size_t i = 0; i < ns.size(); ++i) {
+          const size_t src = t.base[node_ids[size_t(p)][i]], len = size_t(ns[i].buckets) * ns[i].k;
+          for (size_t j = 0; j < len; ++j) table[size_t(ns[i].table) + j] = float(T[src + j]);
+        }
+        m.dev->tied_write(p, std::span<const TiedNode>(ns), std::span<const float>(table), cum, none);
+        m.host_stale.fetch_or(cum ? unsigned(kShardCumulative) : unsigned(kShardRegrets), std::memory_order_acq_rel);
+        m.forget_rows();
+      }
+    }
+
+    void expand(int q, const TiedTables& t, const double* R, const TiedBuckets& ids) override {
+      if (hooks()) {
+        m.push_device_stale();  // halves the host wrote before (it would overwrite the rows written below)
+        prepare(t, ids);
+        gs::detail::tied_expand(m.eng, s, q, t, R, ids, /*skip_device=*/true);
+        device_write(q, t, R, false, 0.f);
+        return;
+      }
+      if (m.dev) m.ensure_host_current(kShardRegrets);  // the host then writes q's rows; the rest stays current
+      gs::detail::tied_expand(m.eng, s, q, t, R, ids, false);
+      m.host_wrote_arena(kShardRegrets);
+    }
+    void traverse(int p) override {
+      if (m.dev) {
+        m.push_device_stale();
+        m.host_stale.store(kShardsAll, std::memory_order_release);
+        m.forget_rows();
+      }
+      gs::detail::tied_traverse(m.eng, p);
+      if (m.dev) m.drain_parts();
+    }
+    void contract(int p, const TiedTables& t, const TiedBuckets& ids, double weight, double* acc) override {
+      if (hooks()) {
+        if constexpr (kTiedHooks) {
+          prepare(t, ids);
+          gs::detail::tied_contract(m.eng, s, p, t, ids, weight, acc, /*skip_device=*/true);
+          const auto& ns = nodes[size_t(p)];
+          if (ns.empty()) return;
+          out.assign(size_t(ns.back().table) + size_t(ns.back().buckets) * ns.back().k, 0.0);
+          m.dev->tied_contract(p, std::span<const TiedNode>(ns), std::span<double>(out));
+          for (size_t i = 0; i < ns.size(); ++i) {  // after the host's boards: a fixed order
+            double* dst = acc + t.base[node_ids[size_t(p)][i]];
+            const size_t len = size_t(ns[i].buckets) * ns[i].k;
+            for (size_t j = 0; j < len; ++j) dst[j] += weight * out[size_t(ns[i].table) + j];
+          }
+        }
+        return;
+      }
+      if (m.dev) m.ensure_host_current(kShardRegrets);
+      gs::detail::tied_contract(m.eng, s, p, t, ids, weight, acc, false);
+    }
+    void write_average(const TiedTables& t, const double* C, const TiedBuckets& ids) override {
+      if (hooks()) {
+        prepare(t, ids);
+        gs::detail::tied_write_average(m.eng, s, t, C, ids, /*skip_device=*/true);
+        for (int p = 0; p < 2; ++p) device_write(p, t, C, true, 1.f);
+        return;
+      }
+      // Every cumulative row is rewritten here, so the host's copy becomes the current one; a device without
+      // per-half syncs would move the regrets too, so they are made current first.
+      if (m.dev && !kHalfSyncs) m.ensure_host_current(kShardsAll);
+      gs::detail::tied_write_average(m.eng, s, t, C, ids, false);
+      if (m.dev) {
+        m.host_stale.fetch_and(~unsigned(kShardCumulative), std::memory_order_acq_rel);
+        m.host_wrote_arena(kShardCumulative);
+        m.forget_rows();
+      }
+    }
+  };
+  std::unique_ptr<Tied> tied;
 
   // Folds the timings of every traversal whose completions have all been recorded; with `wait`, first waits
   // for those of the traversals before `until`.
@@ -927,6 +1078,11 @@ void HybridSolver<Device>::set_locks(const std::vector<NodeLock>& locks) {
 template <class Device>
 size_t HybridSolver<Device>::locked_rows() const {
   return impl_->eng.locks.rows();
+}
+template <class Device>
+TiedAccess* HybridSolver<Device>::tied_access() {
+  if (!impl_->tied) impl_->tied = std::make_unique<typename Impl::Tied>(*impl_);
+  return impl_->tied.get();
 }
 
 template <class Device>

@@ -8,6 +8,7 @@ set(TEST_SOURCES
   test_smoke.cpp
   test_solver_cpu.cpp
   test_solver_pcs.cpp
+  test_solver_tied.cpp
   test_solver_ref.cpp
   test_rake.cpp
   test_terminal_eval.cpp
