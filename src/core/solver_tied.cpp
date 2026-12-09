@@ -498,7 +498,7 @@ std::vector<double> TiedTrainer::average_strategy(uint32_t node, uint32_t bucket
   if (node >= T.actions.size() || !T.actions[node] || bucket >= T.buckets[node])
     throw std::invalid_argument("TiedTrainer::average_strategy: not a decision node / bucket");
   const int K = T.actions[node];
-  std::vector<double> s(size_t(K));
+  std::vector<double> s(static_cast<size_t>(K));
   double sum = 0;
   for (int a = 0; a < K; ++a) sum += s[size_t(a)] = impl_->C[T.entry(node, bucket, a)];
   for (double& x : s) x = sum > 0 ? x / sum : 1.0 / K;
