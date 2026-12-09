@@ -89,7 +89,8 @@ Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 // number, so seats[r].index == live_seats[r]); header.stacks / committed keep the two seats, and header.actor and
 // each action's seat become the row (0 or 1). Per-actor data (strategy, action_ev, action_* aggregates), the
 // board, categories, buckets, flags and live_seats are unchanged. Any other view (a preflop decision or terminal:
-// no live seats; a multiway flop root; an error; a view already in two-seat form) is returned as it is.
+// no live seats; a multiway flop root; an error; a view already in two-seat form; MC14: a node inside a three-way pot,
+// NodeFlags::pot_players 3, also with two live seats after a postflop fold) is returned as it is.
 NodeView live_seat_view(const NodeView& view) noexcept;
 
 // v0.2 (E10; gui_contracts.md §4.13): the lock editor's slider move (types.hpp LockAdjust). kInvalidArgument for

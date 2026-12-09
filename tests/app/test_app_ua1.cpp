@@ -206,6 +206,13 @@ TEST(app_ua1_live_seat_adapter) {
   hu.seats[1] = {1, "IP", "IP"};
   hu.live_seats = {0, 1};
   CHECK(!has_live_pair(hu) && panel_seats(hu) == (std::vector<int>{0, 1}) && live_row(hu, 1) == 1);
+  // MC14: two seats left in a three-way pot (after a postflop fold) are no heads-up pot: no pair form, every seat
+  // listed, the views unmapped, and the badge says so.
+  api::NodeView pot3 = v;
+  pot3.flags.pot_players = 3;
+  CHECK(!has_live_pair(pot3) && panel_seats(pot3).size() == 6 && two_seat_view(pot3).seats.size() == 6);
+  CHECK(live_row(pot3, 5) == 5 && node_badge(pot3).find("3-way pot") != std::string::npos);
+  CHECK(node_badge(v).find("3-way") == std::string::npos);
 
   // The node panel lists the two live seats, BB (acting) then BTN, with their values; stacks the same two.
   NumberFormat f;

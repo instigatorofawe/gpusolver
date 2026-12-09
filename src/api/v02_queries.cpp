@@ -113,9 +113,9 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
   const NodeView raw = b.node(reach_query(prefix));
   if (!raw.status.ok()) return failed(t, raw.status);
   // MC14: a runout report weighs two seats' reach against each other; a three-way pot (nlhe_mccfr's abstracted
-  // three-way postflop) has no two-seat form, nor has it after a postflop fold (the folded hand's cards are
-  // dead: the backend clears NodeFlags::runouts there).
-  if (raw.live_seats.size() > 2 || (raw.seats.size() > 2 && !raw.live_seats.empty() && !raw.flags.runouts))
+  // three-way postflop) has no two-seat form, nor has it after a postflop fold (NodeFlags::pot_players stays 3:
+  // the folded hand's cards are dead; live_seat_view leaves such a view alone).
+  if (raw.live_seats.size() > 2 || raw.flags.pot_players > 2)
     return failed(t, {Code::kUnsupported, "runout reports need a heads-up pot (a three-way pot is played here)",
                       steps[at]});
   const NodeView cn = live_seat_view(raw);

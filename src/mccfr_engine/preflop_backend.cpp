@@ -1832,6 +1832,7 @@ class PreflopBackend final : public session::SolveBackend {
         if (post_hu || !((tn.folded >> k) & 1)) v.live_seats.push_back(int32_t(root.seat[size_t(k)]));
       v.flags.abstracted = true;
       v.flags.runouts = post_hu;
+      v.flags.pot_players = root.players;  // stays 3 after a postflop fold (mc14.md §5)
     } else if (const McNode& nd = spot_.view->node(w.pre.back()); nd.kind == McKind::kFlop) {
       for (int s = 0; s < n; ++s)
         if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);

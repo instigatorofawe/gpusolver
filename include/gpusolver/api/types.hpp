@@ -221,6 +221,12 @@ struct NodeFlags {
   PostflopState postflop = PostflopState::kNone;  // at flop roots: why the line does or does not go on
   std::string postflop_reason;  // English, for kMultiway "multiway: ends at equity", kNoPostflop "this solution
                                 // has no postflop", kAbstractionMissing "abstraction missing"; else empty
+  // MC14 (gui_contracts.md §4.15): at a postflop node of nlhe_mccfr (a blueprint's flop, turn or river, or a
+  // standalone three-way spot), the number of seats that saw the flop in this pot: 2 or 3. 0 elsewhere (preflop
+  // nodes, flop roots, the heads-up engine: always heads-up). A pot of 3 stays a pot of 3 after a postflop fold:
+  // live_seats then holds two seats, but the folded hand's cards are dead, so heads-up hand math (live_seat_view,
+  // runout reports, Compare Nodes, the range views' two-seat form) does not apply.
+  int32_t pot_players = 0;
 };
 
 struct NodeQuery {

@@ -531,7 +531,7 @@ TEST(mc14_api_three_way_browse_save_open) {
     if (b.tree->path(r.pre) == root_path) root = &r;
   CHECK(v.live_seats == (I32Vec{root->seat[0], root->seat[1], root->seat[2]}));
   CHECK(v.header.actor == root->seat[0]);
-  CHECK(v.flags.abstracted && !v.flags.runouts);
+  CHECK(v.flags.abstracted && !v.flags.runouts && v.flags.pot_players == 3);
   CHECK(v.matchups.empty() && v.equity.empty() && v.eqr.empty() && v.action_freq_real.empty());
   const size_t A = v.header.actions.size();
   CHECK(A >= 2 && v.strategy.size() == A * gs::kNumCombos && v.bucket.size() == size_t(gs::kNumCombos));
@@ -547,9 +547,27 @@ TEST(mc14_api_three_way_browse_save_open) {
   CHECK(fold.status.ok() && fold.node.header.kind == NodeKind::kDecision);
   CHECK(fold.node.live_seats == (I32Vec{root->seat[0], root->seat[1]}));
   CHECK(!fold.node.flags.runouts && fold.node.matchups.empty());
-  // Runout reports refuse three-way pots (and two-way ones inside them).
+  // Review fix: the pot stays a pot of three (the folded hand's cards are dead): no two-seat form.
+  CHECK(fold.node.flags.pot_players == 3);
+  CHECK(live_seat_view(fold.node).seats.size() == fold.node.seats.size());
+  // Runout reports refuse three-way pots, and two-way ones inside them (the turn after the fold and a call).
   const RunoutReport rr = live->runouts(flop + "/X/X/X/D*", kStrategy);
   CHECK(rr.status.code == Code::kUnsupported);
+  const NavResult fold_call = nav3(*live.p, bet + "/F/C", kReach);
+  CHECK(fold_call.status.ok() && fold_call.node.header.kind == NodeKind::kChance);
+  CHECK(fold_call.node.live_seats.size() == 2 && fold_call.node.flags.pot_players == 3);
+  const RunoutReport rr2 = live->runouts(bet + "/F/C/D*", kStrategy);
+  CHECK(rr2.status.code == Code::kUnsupported);
+  // A heads-up root of the same blueprint: a pot of two, runouts served.
+  std::string hu_path;
+  for (const auto& r : b.bp->roots())
+    if (r.players == 2 && hu_path.empty()) hu_path = b.tree->path(r.pre);
+  CHECK(!hu_path.empty());
+  const NavResult hu = nav3(*live.p, hu_path + "/DQsJh2h", kReach);
+  CHECK(hu.status.ok() && hu.node.flags.pot_players == 2 && hu.node.flags.runouts && hu.node.live_seats.size() == 2);
+  const RunoutReport rh = live->runouts(hu_path + "/DQsJh2h/X/X/D*", kReach);
+  if (!rh.status.ok()) std::fprintf(stderr, "heads-up runouts: %s\n", rh.status.message.c_str());
+  CHECK(rh.status.ok());
   const ChanceView ch = live->chance(flop + "/X/X/X");
   CHECK(ch.status.ok() && ch.cards_per_deal == 1 && ch.street == Street::kTurn);
   // Save and reopen.
