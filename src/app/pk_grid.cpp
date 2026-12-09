@@ -177,7 +177,8 @@ std::vector<std::string> cell_descriptions(const GridModel& g) {
         break;
       case CellState::kInRange: {
         if (!parts[k].empty()) s += parts[k] + ", ";
-        if (!c.corner.empty()) s += "value " + c.corner + ", ";
+        if (!c.corner.empty())
+          s += "value " + c.corner + (c.ev_se.empty() ? "" : " " + c.ev_se) + (c.uncertain ? " (uncertain)" : "") + ", ";
         s += NumberFormat::fixed(c.combos, 1) + " combos";
         break;
       }

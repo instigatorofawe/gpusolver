@@ -75,6 +75,29 @@ std::string NumberFormat::ev(double chips, double pot) const {
   return "-";
 }
 
+std::string NumberFormat::ev_se(double chips, double pot) const {
+  if (!std::isfinite(chips)) return "±?";
+  switch (units) {
+    case Units::kChips:
+      return "±" + fixed(chips, 2);
+    case Units::kPotPercent:
+      return pot > 0 ? "±" + fixed(chips / pot * 100, 2) + "%" : "-";
+    case Units::kBigBlinds:
+      return big_blind > 0 ? "±" + fixed(chips / big_blind, 2) + " bb" : "-";
+  }
+  return "-";
+}
+
+bool NumberFormat::ev_uncertain(std::optional<double> se) const {
+  if (!se) return false;
+  return !std::isfinite(*se) || *se > kEvUncertainBb * (big_blind > 0 ? big_blind : 1);
+}
+
+std::string NumberFormat::ev_pm(double chips, std::optional<double> se, double pot) const {
+  if (!se) return ev(chips, pot);
+  return (ev_uncertain(se) ? "~" : "") + ev(chips, pot) + " " + ev_se(*se, pot);
+}
+
 double spot_big_blind(const std::string& spot_json, double fallback) {
   const auto doc = nlohmann::json::parse(spot_json, nullptr, /*allow_exceptions=*/false);
   if (!doc.is_object()) return fallback;

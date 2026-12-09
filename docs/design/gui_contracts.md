@@ -395,6 +395,7 @@ tests, as for C1–C9 (gui.md §6).
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
+| `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.16) | MC19 | the app's ± and uncertain EVs |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1174,3 +1175,34 @@ abstraction_file; }` and the overload `solution_open(file, const OpenOptions&, S
 file a blueprint (`nlhe_mccfr`) loads instead of the one its header's `file_hint` and the cache would give; the
 fingerprint is still checked. A missing or wrong file is not an open error: the solution opens, preflop browses,
 and flop roots answer `kAbstractionMissing` with the message naming the file. Other engines ignore the field.
+
+### 4.16 MC19 additions: standard errors of sampled values (C1, C5; 2026-12-09)
+
+Additive: two fields at the end of the value block of `NodeView` (types.hpp), no new query field.
+
+| Field | Layout | Filled |
+|---|---|---|
+| `ev_se` | seats x 1326, as `ev` | with `ev` (kValues) |
+| `action_ev_se` | actions x 1326 (the actor), as `action_ev` | with `action_ev` (kActionValues) |
+
+**Meaning.** The standard error of the value beside it, in the same unit (chips won from the pot as it stands,
+nodeview.md §5). Filled only where the values are estimates that the engine measures: today `nlhe_mccfr` at
+preflop and blueprint postflop nodes and `pushfold_exact` (whose node values are sampled the same way), live and
+opened (mccfr.md §7, mc19.md §2). `hu_postflop`, hybrid and the stubs leave both empty, which means "exact or
+not measured", never "zero error". Entries are 0 where the combo is not `present` (and for a fold: its value is
+exactly 0), and +infinity
+where a present combo has no usable error: its class never reached the node in the deals (the value beside it is
+a placeholder 0), or its value rests on fewer samples than the engine trusts an error from (`nlhe_mccfr`: fewer
+than max(32, 8); the value is a rough estimate, shown as uncertain with "±?"). `live_seat_view()` (§4.15) moves `ev_se`'s rows with `ev`'s; `action_ev_se` is per actor and
+stays. The range aggregates (`seat_ev`, `action_ev_avg`) get no error field; a UI that needs one may use the
+weighted mean of the combos' errors with the aggregate's own weights, an upper bound (the combos' errors are
+correlated).
+
+**UI rules.** Where an EV is shown as text and its error is known, show it as "EV ±se" in the EV's units; mark
+an EV whose error is above a threshold (the app: `NumberFormat::kEvUncertainBb`, 0.2 bb, or not finite) as
+uncertain, and grey its heat colour where the EV is a colour. The app (src/app) does so in the EV grid view (the
+cell greyed toward the grid grey, the corner "~" and the error in the cell's accessible text), the Strategy+EV
+corner ("~"), the combo table (every EV column "~3.2 bb ±0.05 bb"), the combo tiles (the EV line with "±", an
+action EV's "~", the EV view's fill greyed) and the node panel's per-seat EVs (with the upper bound above).
+Compare EV (a difference of two action EVs), the action boxes and the range graph show no error yet.
+

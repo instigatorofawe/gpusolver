@@ -119,21 +119,58 @@ SampledValues root_values(const PreflopGame& game, const Policy& policy, int64_t
 
 // Counterfactual values at one node, per seat and class, in the Pio convention (chips won from the pot as it
 // stands; folding 0): ev[s * 169 + c] = E[u_s + paid_s(node) | class c, the node reached], the deal weighted by
-// the other seats' reach to the node; weight[s * 169 + c] = that reach summed over the deals (0: unknown, ev NaN).
+// the other seats' reach to the node; weight[s * 169 + c] > 0 where the value is known (0: unknown, ev NaN).
 // At a decision, action_ev[a * 169 + c] = the actor's value of taking action a with class c (folding 0).
+//
+// MC19 (docs/design/mc19.md): the estimator. Below the node the value is the expectation over the policy (every
+// preflop action enumerated with its probability; a heads-up showdown or equity leaf paid at the exact combo-vs-combo
+// equity when ValueOptions::combo is given; EQR and class-model leaves are deterministic; multiway showdowns and
+// the postflop of a blueprint on a sampled board, postflop actions sampled from the policy below a preflop node
+// and enumerated below a postflop node). Above it, the deal: per target (seat, class) the other seats' hands are
+// drawn in proportion to their reach to the node with true card removal (sequential importance sampling, weight
+// = the product of the normalizers), from a joint pass that serves every seat at once and stratified top-ups
+// per target, until every target's standard error is under ValueOptions::se_target, the deals run out or the
+// time cap passes. ev_se / action_se are the estimates' standard errors (self-normalized importance sampling,
+// delta method), same layout, 0 where the value is exact (a folded seat), +inf where it rests on fewer than
+// ValueOptions::min_samples samples.
 struct NodeValues {
   std::vector<double> ev, weight, action_ev;
-  int64_t deals = 0;
+  std::vector<double> ev_se, action_se;
+  int64_t deals = 0;  // deals sampled (all passes)
   int classes = 169;  // 169 hand classes, or 1,326 combos at a postflop node (MC10)
+  int rounds = 0;     // sampling rounds run
+  bool timed_out = false;  // stopped by ValueOptions::max_seconds before every target met se_target
+};
+struct ValueOptions {
+  int64_t max_deals = int64_t(1) << 16;  // all passes together (>= 1)
+  double se_target = 0;     // chips; 0 = spend max_deals (more deals where the errors are largest)
+  double max_seconds = 0;   // 0 = no time cap (then the result is the same bits for any thread count)
+  // Exact heads-up showdown equity, used where it is the game's own expectation over the boards: two-seat games
+  // (with more seats the folded seats' cards are dead, which the table does not model) and splits without an odd
+  // chip. Ignored elsewhere; null: every showdown on the sampled board.
+  const equity::HuComboTable* combo = nullptr;
+  // Only the targets the backend shows: seats that have not folded, classes (combos) with reach > 0. Others
+  // get NaN / weight 0 (folded seats: 0, their exact value).
+  bool reached_only = false;
+  // Per target before its standard error is trusted: rounds deal at least this many per target, and an error
+  // from fewer (or fewer than 8) samples is reported as +inf (a value without a usable error).
+  int64_t min_samples = 32;
+  // Below the node, a branch played with probability under this (its whole path below the node) is walked by
+  // Russian roulette (unbiased; nlhe_values.cpp eval()). 0 = every branch, always. Measured on a 6-max
+  // root (mc19.md §3): 0.01 walks 15x more deals per second than 0 for the same per-deal variance.
+  double roulette = 0.01;
+  int max_rounds = 12;
 };
 // `line` = node ids from the root to the node (inclusive).
 NodeValues node_values(const PreflopGame& game, std::span<const double> profile, std::span<const int32_t> line,
                        int64_t deals, uint64_t seed, ThreadPool* pool);
 // MC10: any node of the public tree, `line` = public node ids from the root. At a postflop node the deals hold
 // `board` (the cards dealt on the path: 3 to 5) and the values are per combo, not per class: ev[s * 1326 +
-// combo], weight likewise, action_ev[a * 1326 + combo] (NodeValues::classes = 1326). Below the node the
-// postflop is played out by sampling, as root_values does.
+// combo], weight likewise, action_ev[a * 1326 + combo] (NodeValues::classes = 1326).
 NodeValues node_values(const PreflopGame& game, const Policy& policy, std::span<const int32_t> line,
                        std::span<const Card> board, int64_t deals, uint64_t seed, ThreadPool* pool);
+// MC19: with every option.
+NodeValues node_values(const PreflopGame& game, const Policy& policy, std::span<const int32_t> line,
+                       std::span<const Card> board, const ValueOptions& options, uint64_t seed, ThreadPool* pool);
 
 }  // namespace gs::mccfr::nlhe

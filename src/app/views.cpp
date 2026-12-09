@@ -348,7 +348,7 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
     const std::optional<double> eq = s < n.seat_equity.size() ? std::optional<double>(n.seat_equity[s]) : sum.equity;
     const std::optional<double> eqr = s < n.seat_eqr.size() ? std::optional<double>(n.seat_eqr[s]) : sum.eqr;
     if (ev && std::isfinite(*ev)) {
-      sv.ev = f.ev(*ev, pot);
+      sv.ev = f.ev_pm(*ev, sum.ev_se, pot);  // MC19: "3.2 bb ±0.05 bb" when the node serves errors
       sv.ev_pot = pot > 0 ? NumberFormat::percent(*ev / pot) : "";
       any_ev = true;
     }

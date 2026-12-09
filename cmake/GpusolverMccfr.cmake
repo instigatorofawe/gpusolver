@@ -17,6 +17,7 @@ add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/flop_game.cpp
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
+  src/mccfr_engine/nlhe_values.cpp
   src/mccfr_engine/node_equity.cpp
   src/mccfr_engine/preflop_locks.cpp
   src/mccfr_engine/preflop_solution.cpp
@@ -46,3 +47,8 @@ target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_
 # best responses over buckets, seed stability) and tree sizes of standalone three-seat spots.
 add_executable(mc14_threeway tools/mccfr/mc14_threeway.cpp)
 target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC19 (docs/design/mc19.md): per-class preflop EVs against the strategy of a live job or a saved solution.
+add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
+target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
