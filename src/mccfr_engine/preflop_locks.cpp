@@ -133,8 +133,8 @@ PreflopLockPlan plan_preflop_locks(const std::string& doc_text, const LockResolv
       continue;
     }
     double max_adj = 0;
-    std::vector<double> avg(size_t(k));
-    std::vector<float> sym(size_t(k));
+    std::vector<double> avg(static_cast<size_t>(k));
+    std::vector<float> sym(static_cast<size_t>(k));
     ClassState* cs = state[t.node].data();
     for (int cls = 0; cls < K; ++cls) {
       combos.clear();
