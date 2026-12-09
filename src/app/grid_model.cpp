@@ -266,9 +266,14 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
       if (o.mode == ViewMode::kCompareEv && size_t(k) < compare_vals.size()) v = compare_vals[size_t(k)];
       if (v) {
         c.background = scale.color(*v);
+        if (o.mode == ViewMode::kEv && a.ev_se) {
+          c.ev_se = o.format.ev_se(*a.ev_se, pot);
+          c.uncertain = o.format.ev_uncertain(a.ev_se);
+          if (c.uncertain) c.background = c.background.mix(grey, 0.6);  // greyed: the colour is not to be trusted
+        }
         c.text_color = c.background.legible_text();
         if (o.mode == ViewMode::kEv)
-          c.corner = o.format.ev(*v, pot);
+          c.corner = (c.uncertain ? "~" : "") + o.format.ev(*v, pot);
         else if (o.mode == ViewMode::kCompareEv)
           c.corner = signed_ev_text(o.format, *v, pot);
         else if (o.mode == ViewMode::kRange)
@@ -362,7 +367,13 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
       for (size_t bi = g.bands.size(); bi-- > 0 && g.bands[bi].cell == k && g.bands[bi].x0 == right_x0;)
         g.bands[bi].x1 = 1.0f;
     }
-    if (o.mode == ViewMode::kStrategyEv && a.ev) c.corner = o.format.ev(*a.ev, pot);
+    if (o.mode == ViewMode::kStrategyEv && a.ev) {
+      if (a.ev_se) {
+        c.ev_se = o.format.ev_se(*a.ev_se, pot);
+        c.uncertain = o.format.ev_uncertain(a.ev_se);
+      }
+      c.corner = (c.uncertain ? "~" : "") + o.format.ev(*a.ev, pot);
+    }
   }
 
   // The node's actions (the action boxes, the number keys' order) are the actor's whichever seat the grid

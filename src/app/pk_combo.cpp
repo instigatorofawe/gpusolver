@@ -103,23 +103,31 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
   t.caption = NumberFormat::fixed(d.aggregate.combos, 2) + " combos   " + s.role +
               (s.id.empty() ? "" : " (" + s.id + ")") + (actor ? " to act" : "");
 
+  // MC19: an EV with a standard error reads "3.2 bb ±0.05 bb", "~" in front when it is uncertain.
   auto values = [&](const std::vector<double>& strategy, const std::vector<double>& action_ev,
                     const std::optional<double>& ev, const std::optional<double>& eq,
-                    const std::optional<double>& eqr, const std::string& weight, bool show) {
+                    const std::optional<double>& eqr, const std::string& weight, bool show,
+                    const std::optional<double>& ev_se, const std::vector<double>& action_ev_se) {
     std::vector<std::string> v;
     for (const int a : t.order)
       v.push_back(show && size_t(a) < strategy.size() ? NumberFormat::percent(strategy[size_t(a)], 0) : "");
-    v.push_back(show && ev ? o.format.ev(*ev, pot) : "");
+    v.push_back(show && ev ? o.format.ev_pm(*ev, ev_se, pot) : "");
     if (has_action_ev)
       for (const int a : t.order)
-        v.push_back(show && size_t(a) < action_ev.size() ? o.format.ev(action_ev[size_t(a)], pot) : "");
+        v.push_back(show && size_t(a) < action_ev.size()
+                        ? o.format.ev_pm(action_ev[size_t(a)],
+                                         size_t(a) < action_ev_se.size() ? std::optional<double>(action_ev_se[size_t(a)])
+                                                                         : std::nullopt,
+                                         pot)
+                        : "");
     v.push_back(show && eq ? NumberFormat::percent(*eq) : "");
     v.push_back(show && eqr ? NumberFormat::percent(*eqr, 0) : "");
     v.push_back(weight);
     return v;
   };
   auto describe = [&](const std::string& name, const std::vector<double>& strategy,
-                      const std::optional<double>& ev, const std::string& status) {
+                      const std::optional<double>& ev, const std::string& status,
+                      const std::optional<double>& ev_se = std::nullopt) {
     std::string s = name + ": ";
     if (!status.empty()) return s + status;
     std::string parts;
@@ -128,7 +136,10 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
       if (!parts.empty()) parts += ", ";
       parts += actions[size_t(a)].label + " " + NumberFormat::percent(strategy[size_t(a)], 0);
     }
-    if (ev) parts += (parts.empty() ? "" : ", ") + std::string("EV ") + o.format.ev(*ev, pot);
+    if (ev) {
+      parts += (parts.empty() ? "" : ", ") + std::string("EV ") + o.format.ev_pm(*ev, ev_se, pot);
+      if (o.format.ev_uncertain(ev_se)) parts += " (uncertain)";
+    }
     return s + (parts.empty() ? "in range" : parts);
   };
 
@@ -144,9 +155,9 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
     const bool present = r.state == ComboRow::State::kPresent;
     if (present && actor) row.bands = mix_bands(r.strategy, t.order, colors);
     row.values = values(r.strategy, r.action_ev, r.ev, r.equity, r.eqr,
-                        present ? NumberFormat::fixed(r.reach, 2) : "", present);
+                        present ? NumberFormat::fixed(r.reach, 2) : "", present, r.ev_se, r.action_ev_se);
     row.description = describe(row.name, present ? r.strategy : std::vector<double>{}, present ? r.ev : std::nullopt,
-                               row.status);
+                               row.status, r.ev_se);
     if (has_bucket) {
       row.values.push_back(bucket_text(r.combo));
       if (!row.values.back().empty()) row.description += ", bucket " + row.values.back();
@@ -162,9 +173,11 @@ ComboTable combo_table(const gs::api::NodeView& node, int seat, int cls, const C
   t.class_row.state = a.in_range() ? 0 : a.blocked() ? 2 : 1;
   if (actor && a.in_range()) t.class_row.bands = mix_bands(a.mix, t.order, colors);
   t.class_row.values =
-      values(a.mix, a.action_ev, a.ev, a.equity, a.eqr, NumberFormat::fixed(a.combos, 2), a.in_range());
+      values(a.mix, a.action_ev, a.ev, a.equity, a.eqr, NumberFormat::fixed(a.combos, 2), a.in_range(), a.ev_se,
+             a.action_ev_se);
   t.class_row.description = describe(info.name, a.in_range() ? a.mix : std::vector<double>{}, a.ev,
-                                     a.in_range() ? "" : a.blocked() ? "blocked by the board" : "not in range");
+                                     a.in_range() ? "" : a.blocked() ? "blocked by the board" : "not in range",
+                                     a.ev_se);
   if (has_bucket) t.class_row.values.push_back("");
 
   const char hi = rank_char(12 - std::min(info.row, info.col)), lo = rank_char(12 - std::max(info.row, info.col));
@@ -321,6 +334,9 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
       if (value && std::isfinite(*value)) {
         tile.heat = true;
         tile.fill = o.scale.color(*value);
+        // MC19: an uncertain EV's colour is greyed, as in the grid.
+        if (o.mode == ViewMode::kEv && o.format.ev_uncertain(r.ev_se))
+          tile.fill = tile.fill.mix(*Rgb::from_hex("#3A3A3A"), 0.6);
       }
     } else if (actor) {
       double total = 0;
@@ -357,7 +373,11 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
         TileLine line{grp.short_label, NumberFormat::percent(p, 0), true, grp.color, std::move(sh)};
         if (o.mode == ViewMode::kStrategyEv && grp.actions.size() == 1 &&
             size_t(grp.actions.front()) < r.action_ev.size()) {
-          line.value += "  " + o.format.ev(r.action_ev[size_t(grp.actions.front())], pot);
+          const size_t ai = size_t(grp.actions.front());
+          // A tile line has no room for the error: an uncertain EV only gets its "~" (the table has the ±).
+          const bool unsure =
+              ai < r.action_ev_se.size() && o.format.ev_uncertain(std::optional<double>(r.action_ev_se[ai]));
+          line.value += "  " + std::string(unsure ? "~" : "") + o.format.ev(r.action_ev[ai], pot);
         } else if (has_react && grp.actions.size() == 1) {
           const int ai = grp.actions.front();
           if (size_t(ai) < o.react->branches.size() && o.react->branches[size_t(ai)].has_react) {
@@ -376,7 +396,7 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
       }
     }
     if (o.mode == ViewMode::kStrategyEv || o.mode == ViewMode::kEv || (!actor && !value_view))
-      if (r.ev) tile.lines.push_back({"EV", o.format.ev(*r.ev, pot), false, {}, "EV"});
+      if (r.ev) tile.lines.push_back({"EV", o.format.ev_pm(*r.ev, r.ev_se, pot), false, {}, "EV"});
     if (o.mode == ViewMode::kEquity || o.mode == ViewMode::kEv || (!actor && !value_view))
       if (r.equity) tile.lines.push_back({"Eq", NumberFormat::percent(*r.equity), false, {}, "Eq"});
     if (o.mode == ViewMode::kEqr) {
