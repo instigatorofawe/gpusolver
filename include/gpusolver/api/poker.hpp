@@ -82,14 +82,14 @@ struct Categories {
 // kInvalidArgument for another length, a repeated card or a card outside 0-51.
 Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 
-// UA1 (unified_app.md §3.2, gui_contracts.md §4.15): the two-seat view of a postflop node of an N-seat solution,
-// for consumers written for heads-up (hand math, runout reports, Compare Nodes). With exactly two live_seats
-// [OOP, IP] the rows of present, reach, ev, equity, eqr and matchups and the entries of seat_combos, seat_ev,
+// UA1 (unified_app.md §3.2, gui_contracts.md §4.15): the two-seat view of a postflop node (or a heads-up flop
+// root) of an N-seat solution, for consumers written for heads-up (hand math, runout reports, Compare Nodes). With
+// exactly two live_seats [OOP, IP] the rows of present, reach, ev, equity, eqr and matchups and the entries of seat_combos, seat_ev,
 // seat_equity and seat_eqr become [OOP, IP]; seats keeps those two (Seat::index stays the solution's seat
 // number, so seats[r].index == live_seats[r]); header.stacks / committed keep the two seats, and header.actor and
 // each action's seat become the row (0 or 1). Per-actor data (strategy, action_ev, action_* aggregates), the
-// board, categories, buckets, flags and live_seats are unchanged. Any other view (a preflop node, a multiway
-// flop root, an error, a view already in two-seat form) is returned as it is.
+// board, categories, buckets, flags and live_seats are unchanged. Any other view (a preflop decision or terminal:
+// no live seats; a multiway flop root; an error; a view already in two-seat form) is returned as it is.
 NodeView live_seat_view(const NodeView& view) noexcept;
 
 // v0.2 (E10; gui_contracts.md §4.13): the lock editor's slider move (types.hpp LockAdjust). kInvalidArgument for

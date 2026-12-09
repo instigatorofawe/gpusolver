@@ -282,7 +282,14 @@ TEST(api_mccfr_stub_facade) {
   CHECK(root.node.flags.postflop == PostflopState::kNoPostflop && !root.node.flags.postflop_available);
   CHECK(root.node.flags.postflop_reason == "this solution has no postflop");
   CHECK(!root.node.flags.abstracted && !root.node.flags.runouts && !root.node.flags.locks && !root.node.flags.tree_edit);
-  CHECK(live_seat_view(root.node).seats.size() == 6);  // not a postflop node: unchanged
+  const NodeView two = live_seat_view(root.node);  // a heads-up flop root: its two seats
+  CHECK(two.seats.size() == 2 && two.seats[0].id == "BB" && two.seats[1].id == "BTN");
+  CHECK(two.reach.size() == 2 * size_t(kNumCombos));
+  if (two.reach.size() == 2 * size_t(kNumCombos))
+    for (int c = 0; c < kNumCombos; ++c) {
+      CHECK(two.reach[size_t(c)] == root.node.reach[size_t(kNumCombos + c)]);                 // BB
+      CHECK(two.reach[size_t(kNumCombos + c)] == root.node.reach[size_t(5 * kNumCombos + c)]);  // BTN
+    }
   // Decisions: no flags, no live seats.
   CHECK(r.node.live_seats.empty() && r.node.flags.postflop == PostflopState::kNone);
   CHECK(!r.node.flags.locks && !r.node.flags.runouts && r.node.flags.postflop_reason.empty());
