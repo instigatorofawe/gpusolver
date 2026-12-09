@@ -87,7 +87,9 @@ const char* kMccfrOptionsSchema =
     R"J("terminal_model":{"enum":["true_game","independent_classes"],"default":"true_game"},)J"
     R"J("checkpoint_every_s":{"type":"number","minimum":0,"default":1800},)J"
     R"J("checkpoint_file":{"type":"string","description":"autosave target while running (a Full gs.sol/2 save); empty = no autosave"},)J"
-    R"J("value_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled node-value query"},)J"
+    R"J("value_deals":{"type":"integer","minimum":1,"default":4194304,"description":"at most this many deals per sampled node-value query"},)J"
+    R"J("value_se_bb":{"type":"number","minimum":0,"default":0.05,"description":"node values: sample until every shown value's standard error is below this (bb); 0 = use every deal"},)J"
+    R"J("value_seconds":{"type":"number","minimum":0,"default":1,"description":"node values: time cap per query (s); 0 = none"},)J"
     R"J("metric_deals":{"type":"integer","minimum":1,"default":65536,"description":"deals per sampled ev_seat estimate (the standard errors are saved with it)"},)J"
     R"J("showdown":{"enum":["expected","dealt"],"default":"expected","description":"heads-up all-in showdowns and equity leaves: the exact expectation over boards (combo equity) or the dealt board"},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
@@ -98,7 +100,8 @@ const char* kPushfoldOptionsSchema =
     R"J("algorithm":{"enum":["dcfr","cfr+"],"default":"dcfr"},"alpha":{"type":"number","default":1.5},)J"
     R"J("beta":{"type":"number","default":0},"gamma":{"type":"number","default":2},)J"
     R"J("terminal_model":{"enum":["true_game","independent_classes"],"default":"true_game"},)J"
-    R"J("value_deals":{"type":"integer","minimum":1,"default":65536},)J"
+    R"J("value_deals":{"type":"integer","minimum":1,"default":4194304},)J"
+    R"J("value_se_bb":{"type":"number","minimum":0,"default":0.05},"value_seconds":{"type":"number","minimum":0,"default":1},)J"
     R"J("tables_dir":{"type":"string","description":"directory with the equity tables (default: the gs_equity cache)"}}})J";
 
 void add_common_metrics(api::EngineInfo& e) {
@@ -115,7 +118,11 @@ struct Options {
   TerminalModel model = TerminalModel::kTrueGame;
   double checkpoint_every_s = 1800;
   std::string checkpoint_file;
-  int64_t value_deals = 1 << 16, metric_deals = 1 << 16;
+  int64_t metric_deals = 1 << 16;
+  // MC19: node values (nlhe_engine.hpp ValueOptions): at most value_deals deals, until every shown value's standard
+  // error is under value_se_bb, within value_seconds.
+  int64_t value_deals = int64_t(1) << 22;
+  double value_se_bb = 0.05, value_seconds = 1.0;
   std::string tables_dir;
   bool expected_showdown = true;  // nlhe_game.hpp: heads-up showdowns in expectation
   std::string resume_file;
@@ -152,6 +159,16 @@ void check_keys(const json& o, std::initializer_list<const char*> keys, const st
   }
 }
 
+void parse_value_options(const json& j, Options& o) {
+  if (j.contains("value_deals")) o.value_deals = get_int(j, "value_deals", 1, "");
+  for (const char* k : {"value_se_bb", "value_seconds"})
+    if (j.contains(k)) {
+      if (!j[k].is_number() || !(j[k].get<double>() >= 0))
+        throw std::invalid_argument(std::string("engine options: ") + k + " must be a number >= 0");
+      (std::string(k) == "value_se_bb" ? o.value_se_bb : o.value_seconds) = j[k].get<double>();
+    }
+}
+
 Options parse_options(const std::string& text, bool pushfold_engine, bool has_flop_roots) {
   Options o;
   o.pushfold = pushfold_engine;
@@ -170,7 +187,9 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
       throw std::invalid_argument("engine options: terminal_model must be true_game or independent_classes");
   };
   if (pushfold_engine) {
-    check_keys(j, {"algorithm", "alpha", "beta", "gamma", "terminal_model", "value_deals", "tables_dir"}, "");
+    check_keys(j, {"algorithm", "alpha", "beta", "gamma", "terminal_model", "value_deals", "value_se_bb", "value_seconds",
+                   "tables_dir"},
+               "");
     if (j.contains("algorithm")) {
       const std::string a = j["algorithm"].is_string() ? j["algorithm"].get<std::string>() : "";
       if (a == "dcfr") o.pf.algorithm = pushfold::Algorithm::kDcfr;
@@ -183,14 +202,14 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
         (k[0] == 'a' ? o.pf.alpha : k[0] == 'b' ? o.pf.beta : o.pf.gamma) = j[k].get<double>();
       }
     if (j.contains("terminal_model")) model(j["terminal_model"]);
-    if (j.contains("value_deals")) o.value_deals = get_int(j, "value_deals", 1, "");
+    parse_value_options(j, o);
     if (j.contains("tables_dir")) o.tables_dir = j["tables_dir"].get<std::string>();
     return o;
   }
   check_keys(j,
              {"mode", "seed", "batch", "traversals_per_iteration", "discount", "average", "pruning", "buckets",
               "abstraction", "precision", "terminal_model", "checkpoint_every_s", "checkpoint_file", "value_deals",
-              "metric_deals", "tables_dir", "showdown"},
+              "value_se_bb", "value_seconds", "metric_deals", "tables_dir", "showdown"},
              "");
   mccfr::TrainerOptions& t = o.trainer;
   t = nlhe::default_options(has_flop_roots);
@@ -305,7 +324,7 @@ Options parse_options(const std::string& text, bool pushfold_engine, bool has_fl
     o.checkpoint_every_s = j["checkpoint_every_s"].get<double>();
   }
   if (j.contains("checkpoint_file")) o.checkpoint_file = j["checkpoint_file"].get<std::string>();
-  if (j.contains("value_deals")) o.value_deals = get_int(j, "value_deals", 1, "");
+  parse_value_options(j, o);
   if (j.contains("metric_deals")) o.metric_deals = get_int(j, "metric_deals", 1, "");
   if (j.contains("tables_dir")) o.tables_dir = j["tables_dir"].get<std::string>();
   if (j.contains("showdown")) {
@@ -1126,7 +1145,13 @@ class PreflopBackend final : public session::SolveBackend {
       } catch (const std::exception&) {
       }
     }
-    opts_.value_deals = 1 << 16;
+    // MC19: an opened file values with the default value options (they are not saved).
+    {
+      const Options d;
+      opts_.value_deals = d.value_deals;
+      opts_.value_se_bb = d.value_se_bb;
+      opts_.value_seconds = d.value_seconds;
+    }
     if (spot_.tree->seats() == 2 && opts_.model == TerminalModel::kTrueGame && prov.is_object() &&
         prov.value("showdown", "dealt") == "expected")
       hu_combo_ = load_hu_combo("", false, {});
@@ -1161,10 +1186,11 @@ class PreflopBackend final : public session::SolveBackend {
       verify_blueprint_tree(f, *value_game_);
       loaded_post_ = std::make_unique<FilePostflopPolicy>(f, *value_game_);
       memory_ += loaded_post_->bytes() + bk_->table_bytes();
-    } else if (f.blueprint && no_values_.empty()) {
-      // No values without the postflop (preflop strategies still browse).
-      no_values_ = missing_abs_.empty() ? "abstraction file not found" : missing_abs_;
     }
+    // MC19: a blueprint whose abstraction is not at hand still values its preflop: its postflop strategy cannot be
+    // read (no buckets), so value_game_ pays its flop roots as the spot's leaf model (equity or EQR), the fallback
+    // of a solve without an abstraction (mc10.md): an approximation of the blueprint's postflop play, documented
+    // in mccfr.md §7; the flop roots say "abstraction missing".
     if (!no_values_.empty()) values_iteration_ = 0;
   }
 
@@ -1199,7 +1225,6 @@ class PreflopBackend final : public session::SolveBackend {
       } catch (const std::exception&) {
       }
     }
-    opts_.value_deals = 1 << 16;
     pool_ = std::make_unique<ThreadPool>(ThreadPoolOptions{0, 0, ThreadQos::kUserInitiated});
     value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
     memory_ = uint64_t(loaded_profile_.size()) * 8;
@@ -1734,6 +1759,18 @@ class PreflopBackend final : public session::SolveBackend {
   }
   const nlhe::PreflopGame& game() const { return engine_ ? engine_->game() : *value_game_; }
   ThreadPool* value_pool() { return engine_ ? &engine_->pool() : pool_.get(); }
+  // MC19: the exact heads-up combo equities for values at any seat count (showdowns in expectation, the
+  // engine option `showdown`; a file: its provenance), loaded on the first value query: the gs_equity cache,
+  // generated there when missing (the heads-up sweep takes seconds). Null: those showdowns on a sampled board.
+  const equity::HuComboTable* value_combo() {
+    if (hu_combo_) return hu_combo_.get();
+    if (!value_combo_tried_) {
+      value_combo_tried_ = true;
+      if (opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
+        value_combo_ = load_hu_combo(kind_ == Kind::kLoaded ? std::string() : opts_.tables_dir, true, {});
+    }
+    return value_combo_.get();
+  }
   const nlhe::NodeValues& values_at(const Walk& w) {
     const std::string key = path_of(w, w.size() - 1);
     auto it = value_cache_.find(key);
@@ -1741,9 +1778,14 @@ class PreflopBackend final : public session::SolveBackend {
     std::vector<int32_t> line;
     for (size_t i = 0; i < w.size(); ++i) line.push_back(int32_t(public_id(w, i)));
     const size_t nb = w.is_post(w.size() - 1) ? w.nboard[w.pj(w.size() - 1)] : 0;
-    nlhe::NodeValues nv = nlhe::node_values(game(), policy(), line, std::span<const Card>(w.board.data(), nb),
-                                            opts_.value_deals, (engine_ ? opts_.trainer.seed : 1) + 104729,
-                                            value_pool());
+    nlhe::ValueOptions vo;
+    vo.max_deals = opts_.value_deals;
+    vo.se_target = opts_.value_se_bb * double(spot_.tree->spot().bb);
+    vo.max_seconds = opts_.value_seconds;
+    vo.combo = value_combo();
+    vo.reached_only = true;  // fill() shows present combos only
+    nlhe::NodeValues nv = nlhe::node_values(game(), policy(), line, std::span<const Card>(w.board.data(), nb), vo,
+                                            (engine_ ? opts_.trainer.seed : 1) + 104729, value_pool());
     return value_cache_.emplace(key, std::move(nv)).first->second;
   }
 
@@ -1822,23 +1864,36 @@ class PreflopBackend final : public session::SolveBackend {
       const nlhe::NodeValues& nv = values_at(w);
       const int C = nv.classes;
       const auto col = [&](int c) { return C == K ? hand_class_of_combo(c) : c; };
+      // MC19: the standard errors with the values (no estimate at all: infinity, shown as uncertain).
+      const auto se = [](double x) { return std::isfinite(x) ? float(x) : std::numeric_limits<float>::infinity(); };
+      std::vector<float> ev_se(size_t(n) * kNumCombos, 0.f);
       for (int s = 0; s < n; ++s)
         for (int c = 0; c < kNumCombos; ++c) {
           const size_t i = size_t(s) * kNumCombos + size_t(c);
           if (!v.present[i]) continue;
           const double x = nv.ev[size_t(s * C + col(c))];
           ev[i] = std::isfinite(x) ? float(x) : 0.f;
+          ev_se[i] = std::isfinite(x) ? se(nv.ev_se[size_t(s * C + col(c))]) : std::numeric_limits<float>::infinity();
         }
-      if (q.fields & api::kValues) v.ev = ev;
+      if (q.fields & api::kValues) {
+        v.ev = ev;
+        v.ev_se = std::move(ev_se);
+      }
       if (A > 0) {
         aev.assign(size_t(A) * kNumCombos, 0.f);
+        std::vector<float> aev_se(size_t(A) * kNumCombos, 0.f);
         for (int a = 0; a < A; ++a)
           for (int c = 0; c < kNumCombos; ++c) {
             if (!v.present[size_t(actor) * kNumCombos + size_t(c)]) continue;
             const double x = nv.action_ev[size_t(a * C + col(c))];
             aev[size_t(a) * kNumCombos + size_t(c)] = std::isfinite(x) ? float(x) : 0.f;
+            aev_se[size_t(a) * kNumCombos + size_t(c)] =
+                std::isfinite(x) ? se(nv.action_se[size_t(a * C + col(c))]) : std::numeric_limits<float>::infinity();
           }
-        if (q.fields & api::kActionValues) v.action_ev = aev;
+        if (q.fields & api::kActionValues) {
+          v.action_ev = aev;
+          v.action_ev_se = std::move(aev_se);
+        }
       }
     }
     // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
@@ -1978,6 +2033,8 @@ class PreflopBackend final : public session::SolveBackend {
   uint64_t memory_ = 0;
   std::shared_ptr<const pushfold::ClassTables> tables_;
   std::shared_ptr<const equity::HuComboTable> hu_combo_;
+  std::shared_ptr<const equity::HuComboTable> value_combo_;  // MC19: values at any seat count (value_combo())
+  bool value_combo_tried_ = false;
   std::shared_ptr<const nlhe::LeafEquity> leaf_;  // MC8: EQR leaves
   std::unique_ptr<nlhe::Engine> engine_;
   std::unique_ptr<ThreadPool> pool_;  // pushfold_exact and loaded solutions
