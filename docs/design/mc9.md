@@ -256,6 +256,7 @@ All three were answered by the user on 2026-12-08.
    generating them all on the box takes an estimated 30-60 min. Run them as soon as the box is free?
    **Resolved (user, 2026-12-08): build the whole ladder (b500, default, b2000, b5000) on the box.** The
    builds are running on the box. B is still chosen by MC11b's ladder.
+   The ladder was extended to b10000 / b20000 (user, 2026-12-08; preflop_scope.md §5.2); MC11b adds those presets.
 3. **River feature quantization.** OCHS values are u16 fixed point (65535 = 1); a blocked cluster counts as
    0.5. Fine as is?
    **Resolved (user, 2026-12-08): keep the blocked-cluster value 0.5 for now.** MC11b's bucket-ladder

@@ -601,12 +601,20 @@ potential-aware EMD is experiment (a).
 | Turn | [2,4] | same histogram over the 46 rivers | same |
 | River | [2,5] | OCHS-8: equity vs 8 clusters of the 169 classes | k-means, L2 |
 
-**Resolved: v1 default B = 1,000 per street, with the T0 ladder 200 / 500 / 1k / 2k / 5k deciding.**
+**Resolved: v1 default B = 1,000 per street, with the T0 ladder 200 / 500 / 1k / 2k / 5k / 10k / 20k deciding.**
 The postflop scout proposed 2,000 (clustering is cheap, memory affordable); the algorithm scout 1,000
 (per-infoset visits scale 1/B, and main-line river infosets get only about 2.5e3 visits at 1e9
 iterations with B = 1,000); the game-definition scout 200 first. 200 (Pluribus' blueprint figure, from
 memory) is the bring-up setting; 1,000 is the default; 2,000 if the ladder shows a gain worth 2× the
 iterations.
+
+*Ladder extended (user, 2026-12-08)* to 10,000 and 20,000 per street after the course reference solve
+(a commercial preflop solver, about 64 GB of RAM by the user's recollection; its postflop tree has 71,241
+decision nodes, about 7x ours, so the rest of its memory suggests roughly 10^4 buckets per street). Our tables
+grow linearly in B: on the 6-max blueprint tree about 0.58 GB at 1k, 6 GB at 10k, 12 GB at 20k (the box has
+about 23 GB free; the GPU has 12 GB, so 20k full width may need flop sampling or paging). Per-entry visits fall
+as 1/B, so the large rungs are judged under full width (MC11b), not ES alone. MC11b adds the presets b10000 /
+b20000 to `gsabs` (src/abs/build.cpp) with the same 8,192 Lloyd points per bucket.
 
 Experiments in the same harness: (a) Ganzfried-Sandholm potential-aware EMD; (b) board-aware flop
 buckets (64 local buckets per canonical flop = 112,320 flop buckets); (c) range-aware features per pot
@@ -921,7 +929,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC9 | Abstraction pipeline + `gs.abs/1` (on branch `mc/mc9-abstraction`, pending merge; mc9.md: library `gs_abs` with the lookup API for MC10, tool `gsabs`, format gsabs_format.md; exact integer features (river OCHS-8, turn / flop hand-strength histograms), deterministic k-means bitwise identical across thread counts, sampled Lloyd for turn and river; bring-up preset generated on the Mac in 88 s (3 threads; 3.5 min under heavy load) and 3.3 GB; review fix round done (mc9.md §11); the default preset (B = 1,000) is pending on the box. User decisions 2026-12-08 (mc9.md §8): 100 Lloyd updates and blocked-cluster value 0.5 kept for now; the whole ladder (b500 / default / b2000 / b5000) is built on the box; `default.golden` is committed once the default's settings are final) | 1.5 | MC2 | after MC2 |
 | MC10 | Postflop in the blueprint: per-root HU subtrees via `TreeConfig`/`ActionTree`, node × bucket index, turn/river dealing and bucket lookups in the traversal, negative-regret pruning (§3.4), bucket sections, NodeView expansion, tree-parity tests (V3 precondition). Done on branch `mc/mc10-postflop` (mc10.md): projection `spot::postflop_root_spot` + `spot::compile` per (entry, pot, stack), 6-max config B 49 roots / 16 templates / 25,372 postflop decisions / 66.2M infoset-actions / 0.82 GB at B = 1,000; 380-850k MCCFR iterations/s on the box (16 threads), regret proxies falling 12× in 49M iterations; pruning implemented, default off (c = 10³ prunes nothing that early; V7 decides); gs.sol/2 `nlhe_blueprint`; API / CLI browse postflop nodes with per-combo buckets | 1.5 | MC6, MC9 | |
 | MC11 | HU bridge: projection (and `Solution::project` in the API, unified_app.md §3.5), T1/T2/T3 harness, `isolver eval`; the GUI's "Solve this spot…" moves to UA2 | 1.0 | MC10 | |
-| MC11b | T0 bucket-tied vector-CFR mode in the exact engine. User leaning (2026-12-08, §9.1 #13): the blueprint's heads-up postflop is trained this way, full width over MC9's buckets, with flop sampling only if memory forces it; MC11b measures both before the choice is final, and its bucket-ladder comparison also measures MC9's 100 Lloyd updates and blocked-cluster value 0.5 (mc9.md §8) | 1.0 | MC9 | with MC10 |
+| MC11b | T0 bucket-tied vector-CFR mode in the exact engine. User leaning (2026-12-08, §9.1 #13): the blueprint's heads-up postflop is trained this way, full width over MC9's buckets, with flop sampling only if memory forces it; MC11b measures both before the choice is final, and its bucket-ladder comparison (200 to 20k per street, §5.2; 10k and 20k added by the user 2026-12-08, with new presets b10000 / b20000) also measures MC9's 100 Lloyd updates and blocked-cluster value 0.5 (mc9.md §8) | 1.25 | MC9 | with MC10 |
 | MC12a | LBR for HU blueprints (V7) | 0.5 | MC10 | with MC11 |
 | MC12b | AIVAT head-to-head, multiway LBR | 0.5 | MC12a | |
 | MC16 | 9/10-max scale-out and profiling | 0.75 | MC10 | |
