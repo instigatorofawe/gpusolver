@@ -965,19 +965,11 @@ void RunoutsController::apply_picker() {
       labels.push_back(ss(c.label));
     }
   } else if (const auto* snap = ws_->browser().snapshot()) {
-    // Immediate seat choices before the report finishes loading.
-    const auto& seats = snap->node().seats;
-    for (size_t i = 0; i < seats.size(); ++i) {
-      const std::string sn = seat_name(seats[i]);
-      picker_choices_.push_back({"ev:" + std::to_string(i), "EV " + sn, "EV " + sn,
-                                 gs::app::RunoutMetricKind::kSeatEv, int(i), true, false});
-      labels.push_back(ss("EV " + sn));
-      picker_choices_.push_back({"eq:" + std::to_string(i), "Eq " + sn, "Eq " + sn,
-                                 gs::app::RunoutMetricKind::kSeatEquity, int(i), false, true});
-      labels.push_back(ss("Eq " + sn));
-      picker_choices_.push_back({"combos:" + std::to_string(i), "Range " + sn, "Rng " + sn,
-                                 gs::app::RunoutMetricKind::kSeatCombos, int(i), false, false});
-      labels.push_back(ss("Range " + sn));
+    // Immediate seat choices before the report finishes loading, with the ids the report will give them (its rows:
+    // the two live seats at a blueprint's postflop node, UA1).
+    for (auto& c : gs::app::runout_seat_choices(snap->node())) {
+      labels.push_back(ss(c.label));
+      picker_choices_.push_back(std::move(c));
     }
   }
 

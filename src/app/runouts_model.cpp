@@ -448,6 +448,20 @@ FreqBoxModel runout_avg_frequencies(const RunoutReport& report, const NumberForm
 // Runout metrics & filters
 // ---------------------------------------------------------------------------------------------------------
 
+namespace {
+// The seat metrics of report rows `seats` (row r: "eq:r", "ev:r", "combos:r").
+void append_seat_choices(std::vector<RunoutMetricChoice>& out, const gs::api::SeatVec& seats) {
+  for (size_t s = 0; s < seats.size(); ++s) {
+    const std::string sn = seat_name(seats, int(s));
+    out.push_back({"eq:" + std::to_string(s), "Eq " + sn, "Eq " + sn, RunoutMetricKind::kSeatEquity, int(s), false,
+                   true});
+    out.push_back({"ev:" + std::to_string(s), "EV " + sn, "EV " + sn, RunoutMetricKind::kSeatEv, int(s), true, false});
+    out.push_back({"combos:" + std::to_string(s), "Range " + sn, "Rng " + sn, RunoutMetricKind::kSeatCombos, int(s),
+                   false, false});
+  }
+}
+}  // namespace
+
 std::vector<RunoutMetricChoice> runout_metric_choices(const RunoutReport& report, const NumberFormat& fmt,
                                                       BandOrder order) {
   std::vector<RunoutMetricChoice> out;
@@ -461,14 +475,16 @@ std::vector<RunoutMetricChoice> runout_metric_choices(const RunoutReport& report
                      false, false});
     }
   }
-  for (size_t s = 0; s < report.seats.size(); ++s) {
-    const std::string sn = seat_name(report.seats, int(s));
-    out.push_back({"eq:" + std::to_string(s), "Eq " + sn, "Eq " + sn, RunoutMetricKind::kSeatEquity, int(s), false,
-                   true});
-    out.push_back({"ev:" + std::to_string(s), "EV " + sn, "EV " + sn, RunoutMetricKind::kSeatEv, int(s), true, false});
-    out.push_back({"combos:" + std::to_string(s), "Range " + sn, "Rng " + sn, RunoutMetricKind::kSeatCombos, int(s),
-                   false, false});
-  }
+  append_seat_choices(out, report.seats);
+  return out;
+}
+
+std::vector<RunoutMetricChoice> runout_seat_choices(const gs::api::NodeView& node) {
+  gs::api::SeatVec seats;  // the report's rows: panel_seats gives the live pair [OOP, IP] where reports map it
+  for (const int s : panel_seats(node))
+    if (s >= 0 && size_t(s) < node.seats.size()) seats.push_back(node.seats[size_t(s)]);
+  std::vector<RunoutMetricChoice> out;
+  append_seat_choices(out, seats);
   return out;
 }
 
