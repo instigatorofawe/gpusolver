@@ -1,6 +1,7 @@
 # One app for preflop, postflop and (later) PLO: scope
 
-Status: **scoping document, 2026-12-08, not started; reviewed once (adversarial review, findings folded in).**
+Status: **scoping document, 2026-12-08, not started; reviewed once (adversarial review, findings folded in); the
+user accepted the §8 recommendations the same day.**
 Asked for by the user on 2026-12-08: "We would like some unified interface so that we can switch between preflop
 and postflop (and perhaps later PLO) in a single app." Nothing here is built until the user lifts the hold on
 new work (the user is reviewing the merged work).
@@ -312,7 +313,10 @@ parallel with the contract change landing first, and MC11 rebasing onto it.
 - **gsol_format.md:** `provenance.derived_from` is used in preflop_scope.md §5.7 and §7.7 but not defined here
   (UA2 defines it).
 
-## 8. Open questions for the user (with recommendations)
+## 8. Questions for the user, resolved
+
+**Resolved 2026-12-08: the user accepted every recommendation below ("Do as recommended.").** The
+scope is otherwise unchanged; building waits for the user to lift the hold on new work.
 
 1. **Where the unified view lives.**
    - Recommended: in the document window, the Browser following the node, as §3.1 describes. This keeps
