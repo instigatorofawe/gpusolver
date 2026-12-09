@@ -4,6 +4,7 @@
 // saved file, path translation and suit maps (isomorphic flops, permuted spots), the abstract strategy copied
 // out of the backend against NodeView, and Solution::evaluate_flop (T1-T3) on a tiny spot, with and without
 // suit isomorphism. Synthetic buckets (synthetic:mod:8,8,8): no gs.abs/1 file.
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -92,16 +93,16 @@ const std::string kRoot = "C/X";              // limped pot: SB completes, BB ch
 const std::string kFlop = "C/X/DQsJh2h";      // BB (OOP) acts first on QsJh2h
 
 // The blueprint (4 rounds, deterministic): a live job, or its Standard save (built once per test run).
-bool run_blueprint(JobRef& job) {
+bool run_blueprint(JobRef& job, const std::string& spot_json = spot(), uint32_t rounds = 4) {
   Status cs;
   job.p = job_create("nlhe_mccfr", cs);
   if (!job) return false;
   EngineOptions eo{"nlhe_mccfr", 2, Performance::kBalanced, kOpts};
-  if (!job->build(spot(), eo).ok()) return false;
+  if (!job->build(spot_json, eo).ok()) return false;
   if (wait_for(*job.p, JobState::kReady).state != JobState::kReady) return false;
   Targets t;
   t.target_metric = 0;
-  t.max_iterations = 4;
+  t.max_iterations = rounds;
   job->go(t);
   return wait_for(*job.p, JobState::kFinished).state == JobState::kFinished;
 }
@@ -217,6 +218,21 @@ TEST(mc11_project_live_blueprint) {
   CHECK(pc.status.ok() && !pc.blueprint_tree);
   CHECK(json::parse(pc.derived_from_json)["tree"] == "chosen");
   CHECK(pc.spot_key != p.spot_key);
+  // Review fix: a node below the flop is named in the chosen tree, not the blueprint's: the chosen tree's 33 % bet
+  // exists there (the blueprint bets 50 %), the blueprint's own bet does not.
+  const TreeDescription cd = describe_tree(pc.spot_json, "-", 1);
+  CHECK(cd.status.ok() && !cd.outline.nodes.empty() && cd.outline.nodes[0].actions.size() >= 2);
+  if (cd.status.ok() && !cd.outline.nodes.empty() && cd.outline.nodes[0].actions.size() >= 2) {
+    const std::string cbet = cd.outline.nodes[0].actions[1].token;
+    CHECK(cbet != bet);
+    ProjectQuery qb = q;
+    qb.path = kFlop + "/" + cbet + "/C/D3c";
+    const Projection pb = live->project(qb);
+    if (!pb.status.ok()) std::fprintf(stderr, "  project %s: %s\n", qb.path.c_str(), pb.status.message.c_str());
+    CHECK(pb.status.ok() && pb.projected_path == cbet + "/C/D3c" && pb.spot_json == pc.spot_json);
+    qb.path = kFlop + "/" + bet;
+    CHECK(live->project(qb).status.code == Code::kNotFound);
+  }
 
   // Errors.
   CHECK(live->project(kRoot).status.code == Code::kInvalidArgument);           // no flop
@@ -318,6 +334,52 @@ TEST(mc11_project_round_trip_and_exact_solve) {
   EngineOptions bad{"hu_postflop", 2, Performance::kBalanced, R"({"backend":"cpu","derived_from":7})"};
   CHECK(hu2->build(p.spot_json, bad).ok());  // accepted; the worker fails it
   CHECK(wait_for(*hu2.p, JobState::kReady).state == JobState::kFailed);
+  // Review fix: null is "not given", as for every engine option (spot::parse_engine_json): the build succeeds and
+  // provenance has no derived_from; the same on the stub engine.
+  for (const char* engine : {"hu_postflop", "hu_postflop_stub"}) {
+    JobRef hu3(job_create(engine, cs));
+    CHECK(bool(hu3));
+    if (!hu3) continue;
+    EngineOptions none{engine, 2, Performance::kBalanced, R"({"backend":"cpu","derived_from":null})"};
+    CHECK(hu3->build(p.spot_json, none).ok());
+    const Progress pr = wait_for(*hu3.p, JobState::kReady);
+    if (pr.state != JobState::kReady) std::fprintf(stderr, "  %s: %s\n", engine, pr.error.message.c_str());
+    CHECK(pr.state == JobState::kReady);
+    if (pr.state != JobState::kReady) continue;
+    SolRef s3(hu3->solution());
+    CHECK(!json::parse(s3->provenance_json()).contains("derived_from"));
+  }
+}
+
+// Review fix: at a heads-up flop root without a tree.postflop entry (the case ProjectQuery::tree_json is for), a node
+// below the flop is checked and named against the chosen tree; the blueprint's walk cannot reach it.
+TEST(mc11_project_chosen_tree_without_postflop) {
+  json s = json::parse(spot());
+  s["tree"]["postflop"][0]["when"]["pot_type"] = {"srp", "3bp", "4bp"};  // the limped pot C/X has no postflop
+  JobRef job;
+  CHECK(run_blueprint(job, s.dump(), 1));
+  if (!job) return;
+  SolRef live(job->solution());
+  CHECK(live->project(kFlop + "/X").status.code == Code::kUnsupported);  // no tree at the root, none given
+  ProjectQuery q;
+  q.tree_json = R"({"kind":"sizes","syntax":"pio","sizes":{"flop":[{"role":"OOP","bet":"33","raise":""},)"
+                R"({"role":"IP","bet":"33","raise":""}],"turn":[{"role":"OOP","bet":"75","raise":""},)"
+                R"({"role":"IP","bet":"75","raise":""}],"river":[{"role":"OOP","bet":"75","raise":""},)"
+                R"({"role":"IP","bet":"75","raise":""}]}})";
+  q.path = kFlop;
+  const Projection root = live->project(q);
+  CHECK(root.status.ok() && root.projected_path == "-");
+  if (!root.status.ok()) return;
+  q.path = "C/X/D2hJhQs/X/X/D3c";
+  const Projection p = live->project(q);
+  if (!p.status.ok()) std::fprintf(stderr, "  project: %s\n", p.status.message.c_str());
+  CHECK(p.status.ok() && p.root_path == kFlop && p.projected_path == "X/X/D3c" && p.spot_json == root.spot_json);
+  q.path = "C/X/DQsJh2h/BB:X/SB:X/D3c/BB:X";  // seat prefixes
+  CHECK(live->project(q).projected_path == "X/X/D3c/X");
+  q.path = kFlop + "/B9999";
+  CHECK(live->project(q).status.code == Code::kNotFound);
+  q.path = kFlop + "/X/X/DQs";  // a board card
+  CHECK(!live->project(q).status.ok());
 }
 
 TEST(mc11_path_translation) {
@@ -514,6 +576,25 @@ TEST(mc11_evaluate_flop_tiny) {
                t1["exploitability_pct"].get<double>(), t1["gain_pct"][0].get<double>(),
                t1["gain_pct"][1].get<double>(), t1["l1"]["all"].get<double>());
   CHECK(ex["iterations"].get<int>() >= 1 && ex["iterations"].get<int>() <= 40);
+  // Review fix: the trace is [iteration, seconds, pct] (gui_contracts.md §4.16), in order, ending at the reported
+  // exploitability.
+  CHECK(ex["trace"].is_array() && ex["trace"].size() >= 2);
+  double last_it = -1, last_s = -1;
+  for (const json& pt : ex["trace"]) {
+    CHECK(pt.is_array() && pt.size() == 3);
+    if (!pt.is_array() || pt.size() != 3) break;
+    CHECK(pt[0].get<double>() > last_it && pt[1].get<double>() >= last_s && pt[2].get<double>() >= 0);
+    last_it = pt[0].get<double>();
+    last_s = pt[1].get<double>();
+  }
+  CHECK(last_it == ex["iterations"].get<double>());
+  CHECK(last_s <= ex["solve_s"].get<double>() + 1e-9);
+  if (ex["trace"].is_array() && !ex["trace"].empty() && ex["trace"].back().size() == 3)
+    CHECK_NEAR(ex["trace"].back()[2].get<double>(), ex["exploitability_pct"].get<double>(),
+               1e-6 * (1 + ex["exploitability_pct"].get<double>()));
+  // Suit isomorphism was asked for and the (synthetic) buckets allow it.
+  CHECK(r["projection"]["isomorphism"] == true && r["projection"]["isomorphism_requested"] == true);
+  CHECK(r["projection"]["buckets_suit_invariant"] == true && !r["projection"].contains("isomorphism_note"));
   CHECK(e.exact_exploitability_pct == ex["exploitability_pct"].get<double>());
   CHECK(e.blueprint_exploitability_pct == t1["exploitability_pct"].get<double>());
   // A 4-round blueprint over 8 buckets is far from the exact solve.
@@ -550,7 +631,13 @@ TEST(mc11_evaluate_flop_tiny) {
       CHECK(t2["br"][size_t(p)].get<double>() >= t1["br"][size_t(p)].get<double>() - 1e-3);
       CHECK(t2["gain_vs_t1_pct"][size_t(p)].get<double>() >= -1e-3);
       CHECK(t2["nodes"][size_t(p)].get<int>() > int(r["projection"]["nodes"].get<int>()));
+      CHECK(t2["not_extended"][size_t(p)].is_array() && t2["not_extended"][size_t(p)].empty());
     }
+    // Review fix: the exact solver is released before T2's richer ones, so the peak is the largest arena, not a sum.
+    const uint64_t ex_b = r["projection"]["memory_bytes"].get<uint64_t>();
+    const uint64_t r0 = t2["memory_bytes"][0].get<uint64_t>(), r1 = t2["memory_bytes"][1].get<uint64_t>();
+    CHECK(r0 > 0 && r1 > 0);
+    CHECK(r["peak_memory_bytes"].get<uint64_t>() == std::max({ex_b, r0, r1}));
     std::fprintf(stderr, "  T2 +%.3f / +%.3f %% pot over T1, unmapped %d / %d\n",
                  t2["gain_vs_t1_pct"][0].get<double>(), t2["gain_vs_t1_pct"][1].get<double>(),
                  t2["unmapped_decisions"][0].get<int>(), t2["unmapped_decisions"][1].get<int>());
@@ -567,6 +654,8 @@ TEST(mc11_evaluate_flop_tiny) {
   if (en.status.ok()) {
     const json rn = json::parse(en.report_json);
     CHECK(rn["t2"].is_null());
+    CHECK(rn["projection"]["isomorphism"] == false && rn["projection"]["buckets_suit_invariant"].is_null());
+    CHECK(rn["peak_memory_bytes"] == rn["projection"]["memory_bytes"]);
     const double a = t1["exploitability_chips"].get<double>(), b2 = rn["t1"]["exploitability_chips"].get<double>();
     CHECK_NEAR(a, b2, 1e-4 * std::abs(a));
     for (int p = 0; p < 2; ++p)
@@ -580,6 +669,58 @@ TEST(mc11_evaluate_flop_tiny) {
   CHECK(sol->evaluate_flop(qe).status.code == Code::kInvalidArgument);
   qe.path = kFlop + "/X";
   CHECK(sol->evaluate_flop(qe).status.code == Code::kInvalidArgument);
+}
+
+// Review fix (preflop_scope.md §5.6: isomorphism only with a suit-invariant bucket map): evaluate_flop checks the
+// suit swaps the exact engine will use against the bucket map and solves every board when one fails. A bucket map
+// that depends on the clubs (not suit-invariant) turns isomorphism off; T1 then equals the run without it.
+TEST(mc11_evaluate_flop_iso_needs_invariant_buckets) {
+  const Blueprint& bp = blueprint();
+  if (bp.file.empty()) {
+    CHECK(false);
+    return;
+  }
+  Status st;
+  std::unique_ptr<gs::session::SolveBackend> b = gs::mccfr_engine::open_preflop_solution(bp.file.string(), st);
+  CHECK(b != nullptr);
+  if (!b) return;
+  const std::shared_ptr<const gs::session::AbstractRootPolicy> pol = b->abstract_policy(kFlop, st);
+  const Projection proj = b->project(ProjectQuery{kFlop, ""});
+  CHECK(pol != nullptr && proj.status.ok());
+  if (!pol || !proj.status.ok()) return;
+  gs::session::AbstractRootPolicy skewed = *pol;
+  skewed.board_buckets = [base = pol->board_buckets, n = pol->buckets](std::span<const gs::Card> board,
+                                                                      std::span<uint16_t> out) {
+    base(board, out);
+    const uint32_t nb = n[board.size() - 3];
+    for (int c = 0; c < gs::kNumCombos; ++c)
+      if (out[size_t(c)] != 0xFFFF && gs::suit_of(gs::combo_hole(c).c1) == 0)  // a club as the first card
+        out[size_t(c)] = uint16_t((out[size_t(c)] + 1) % nb);
+  };
+  FlopEvalQuery q;
+  q.path = kFlop;
+  q.max_iterations = 2;
+  q.threads = 2;
+  q.t2_sizes.clear();
+  auto run = [&](const gs::session::AbstractRootPolicy& p, bool iso) {
+    FlopEvalQuery qq = q;
+    qq.isomorphism = iso;
+    return json::parse(gs::api::detail::evaluate_flop(proj, p, qq).report_json);
+  };
+  const json good = run(*pol, true);
+  CHECK(good["projection"]["isomorphism"] == true && good["projection"]["buckets_suit_invariant"] == true);
+  const json bad = run(skewed, true);
+  CHECK(bad["projection"]["isomorphism"] == false && bad["projection"]["isomorphism_requested"] == true);
+  CHECK(bad["projection"]["buckets_suit_invariant"] == false);
+  CHECK(bad["projection"].value("isomorphism_note", "").find("not invariant") != std::string::npos);
+  // Isomorphism was in effect for the invariant map (a smaller arena) and not for the skewed one.
+  CHECK(good["projection"]["memory_bytes"].get<uint64_t>() < bad["projection"]["memory_bytes"].get<uint64_t>());
+  const json off = run(skewed, false);
+  CHECK(off["projection"]["isomorphism"] == false && off["projection"]["buckets_suit_invariant"].is_null());
+  const double a = bad["t1"]["exploitability_chips"].get<double>(), c = off["t1"]["exploitability_chips"].get<double>();
+  CHECK_NEAR(a, c, 1e-6 * (1 + std::abs(a)));
+  // The skewed map is a different blueprint strategy: its T1 differs from the invariant one's.
+  CHECK(std::abs(a - good["t1"]["exploitability_chips"].get<double>()) > 1e-6 * (1 + std::abs(a)));
 }
 
 TEST(mc11_t2_helpers) {
@@ -612,4 +753,57 @@ TEST(mc11_t2_helpers) {
     threw = true;
   }
   CHECK(threw);
+
+  // Review fix: the seat's other bet size lists get the sizes too: OOP's donk sizes and tree.edits' replace_sizes
+  // (split per seat when for both; a node-scope edit goes to the seat acting there). What stays is reported.
+  json s2 = json::parse(s);
+  s2["tree"]["sizes"]["donk"] = {{"turn", "33%"}, {"river", "none"}};
+  s2["tree"]["one_size_after_raise"] = {{"bet", "50%"}, {"raise", "3x"}};
+  s2["tree"]["edits"] = json::array(
+      {{{"op", "replace_sizes"}, {"at", "X/X/D*"}, {"bet", "40%"}, {"streets", {"turn"}}},
+       {{"op", "replace_sizes"}, {"at", "X"}, {"bet", "60%"}, {"scope", "node"}},
+       {{"op", "replace_sizes"}, {"at", "-"}, {"bet", "20%"}, {"seat", "SB"}}});
+  const SpotCheck c2 = check_spot(s2.dump());
+  for (const Diagnostic& d : c2.diagnostics) if (d.severity == 2) std::fprintf(stderr, "  s2 %s: %s\n", d.pointer.c_str(), d.message.c_str());
+  CHECK(c2.status.ok());
+  std::vector<std::string> kept;
+  const json ip = json::parse(gs::api::detail::richer_spot(s2.dump(), 1, "25,50,100", &kept));
+  CHECK(ip["tree"]["sizes"]["donk"]["turn"] == "33%");  // IP has no donk bets
+  const json& ie = ip["tree"]["edits"];
+  CHECK(ie.size() == 4);
+  if (ie.size() == 4) {
+    CHECK(ie[0]["seat"] == "SB" && ie[0]["bet"] == "40%,25%,50%,100%" && ie[0]["streets"] == json({"turn"}));
+    CHECK(ie[1]["seat"] == "BB" && ie[1]["bet"] == "40%" && ie[1]["at"] == "X/X/D*");
+    CHECK(ie[2]["seat"] == "SB" && ie[2]["bet"] == "60%,25%,50%,100%" && ie[2]["scope"] == "node");  // IP acts at X
+    CHECK(ie[3]["seat"] == "SB" && ie[3]["bet"] == "20%,25%,50%,100%");
+  }
+  CHECK(kept == std::vector<std::string>({"/tree/one_size_after_raise/bet"}));
+  CHECK(check_spot(ip.dump()).status.ok());
+  const json oop = json::parse(gs::api::detail::richer_spot(s2.dump(), 0, "25,50,100", &kept));
+  CHECK(oop["tree"]["sizes"]["donk"]["turn"] == "33%,25%,50%,100%");
+  CHECK(oop["tree"]["sizes"]["donk"]["river"] == "none");
+  const json& oe = oop["tree"]["edits"];
+  CHECK(oe.size() == 4);
+  if (oe.size() == 4) {
+    CHECK(oe[0]["seat"] == "BB" && oe[0]["bet"] == "40%,25%,50%,100%");
+    CHECK(oe[1]["seat"] == "SB" && oe[1]["bet"] == "40%");
+    CHECK(!oe[2].contains("seat") && oe[2]["bet"] == "60%");  // OOP does not act at X
+    CHECK(oe[3]["seat"] == "SB" && oe[3]["bet"] == "20%");
+  }
+  CHECK(kept == std::vector<std::string>({"/tree/sizes/donk/river", "/tree/one_size_after_raise/bet"}));
+  const SpotCheck c3 = check_spot(oop.dump());
+  for (const Diagnostic& d : c3.diagnostics) if (d.severity == 2) std::fprintf(stderr, "  oop %s: %s\n", d.pointer.c_str(), d.message.c_str());
+  CHECK(c3.status.ok());
+  // The richer tree has more donk bets than the blueprint's: OOP's turn lead after calling IP's flop bet.
+  auto turn_lead = [](const std::string& sp) -> size_t {
+    const TreeDescription x = describe_tree(sp, "X", 0);
+    if (!x.status.ok() || x.outline.nodes.empty()) return 0;
+    std::string tok;
+    for (const auto& a : x.outline.nodes[0].actions)
+      if (tok.empty() && a.token[0] == 'B') tok = a.token;
+    const TreeDescription t = describe_tree(sp, "X/" + tok + "/C/D*", 0);
+    return t.status.ok() && !t.outline.nodes.empty() ? t.outline.nodes[0].actions.size() : 0;
+  };
+  const size_t lead_bp = turn_lead(s2.dump()), lead_rich = turn_lead(oop.dump());
+  CHECK(lead_bp >= 2 && lead_rich > lead_bp);
 }
