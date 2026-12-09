@@ -2,9 +2,11 @@
 // pushed to every window (U1-8), session restore, crash recovery, favorites.
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 
 #include "app/app_model.hpp"
 #include "app/file_io.hpp"
+#include "app/preflop.hpp"
 #include "fixtures.hpp"
 #include "temp_dir.hpp"
 #include "test_framework.hpp"
@@ -209,4 +211,60 @@ TEST(app_model_recovery_and_favorites) {
     CHECK(app.is_favorite(*b) == (b->browser().path() == w->browser().path()));
   }
   CHECK(app.open(tmp / "lib/Solutions/F.isol") == b);
+}
+
+// MC7b: a saved preflop solution opens as a preflop window. The window's kind (preflop or heads-up tabs, the
+// seat count) is fixed when the UI creates it, right after AppModel::open returns, so the header must be read
+// by then: no tick, no helper-thread probe in between. Real engines: pushfold_exact on the HU class table in
+// tests/data/equity.
+TEST(app_model_opens_a_saved_preflop_solution) {
+  if (!engine_listed("pushfold_exact")) return;
+  test::TempDir tmp("appmodel_pf");
+  ManualPoster ui;
+  CHECK(save_settings(with_library(tmp), tmp / "config/settings.json"));
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
+  app.load();
+  SpotDocument doc = preflop_document(find_preflop_preset("pf_2_10bb")->setup);
+  CHECK(doc.engine && doc.engine->engine_id == "pushfold_exact");
+  doc.engine->options_json = nlohmann::json{{"tables_dir", test::source_path("tests/data/equity")}}.dump();
+  doc.targets->max_iterations = 32;
+  doc.targets->max_seconds = 0;
+  doc.targets->target_metric = 0;
+  Workspace* w = app.new_window(doc);
+  CHECK(w->preflop() && w->seat_count() == 2);
+  CHECK(w->perform("tree.build").ok());
+  CHECK(tick_until(*w, ui, 20, [&] { return w->job().state() == api::JobState::kReady; }));
+  CHECK(w->perform("solver.go").ok());
+  CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kFinished; }));
+  const fs::path file = tmp / "lib/Solutions/pf2.isol";
+  CHECK(w->perform("file.save_solution").kind == Outcome::Kind::kNeedsPath);
+  CHECK(w->save_to(file).ok());
+  CHECK(tick_until(*w, ui, 20, [&] { return w->job().solution_saved(); }));
+  app.close_window(w);
+
+  api::Status err;
+  Workspace* b = app.open(file, &err);
+  CHECK(b != nullptr && err.ok());
+  if (!b) return;
+  // Before any tick: the spot comes from the header the open read.
+  CHECK(b->browse_mode() && b->preflop() && b->seat_count() == 2);
+  CHECK(b->loader().phase() != SolutionLoader::Phase::kProbing);
+  CHECK(!b->active_spot_json().empty());
+  CHECK(tick_until(*b, ui, 20, [&] { return b->loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(tick_until(*b, ui, 20, [&] { return b->browser().snapshot() && !b->browser().loading(); }));
+  const auto* s = b->browser().snapshot();
+  CHECK(s && s->node().seats.size() == 2);
+  // The next decision browses like a solved window: the first action of the root, then the node after it.
+  if (s && !s->node().header.actions.empty()) {
+    b->browser().go_to(s->node().header.actions[0].token);
+    CHECK(tick_until(*b, ui, 20, [&] { return b->browser().snapshot() && !b->browser().loading(); }));
+    CHECK(b->browser().path() != "-");
+  }
+
+  // A file whose header cannot be read: the window still opens, on its failure panel, at once.
+  const fs::path bad = tmp / "lib/Solutions/bad.isol";
+  std::ofstream(bad) << "not a solution";
+  Workspace* f = app.open(bad, &err);
+  CHECK(f != nullptr && f->browse_mode());
+  if (f) CHECK(f->loader().phase() == SolutionLoader::Phase::kFailed);
 }

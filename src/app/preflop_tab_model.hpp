@@ -48,7 +48,7 @@ class PreflopTabModel {
   std::vector<std::string> choice_items(std::string_view id) const;
   void set_choice(std::string_view id, int index);
   bool flag(std::string_view id) const;
-  void set_flag(std::string_view id, bool on);
+  void set_flag(std::string_view id, bool on);  // "pf.open_limps"; "pf.postflop" (MC7b)
   bool choice_enabled(std::string_view id) const;
 
   // ---- Presets (the centre column).
@@ -85,6 +85,7 @@ class PreflopTabModel {
 
  private:
   void set_field_text(int i, const std::string& text);
+  static void set_blueprint_engine(SpotDocument& d, const PreflopSetup& s);  // MC7b: engine options follow tree.postflop
   bool apply(const std::string& label, const PreflopSetup& s);
   bool commit_targets(int i, const std::string& text, std::string& msg);
   std::string field_text_from_doc(int i) const;

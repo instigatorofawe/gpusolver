@@ -2681,6 +2681,7 @@ void Gate::build_steps() {
   // MC7: the preflop setup tab and spot selector (gate_mc7.cpp), last: its window takes and gives back the
   // key window, which the macOS app-window menu steps above depend on.
   add_mc7_steps(h);
+  add_mc7b_steps(h);
 }
 
 }  // namespace

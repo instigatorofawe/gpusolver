@@ -1,6 +1,7 @@
 #include "app/solution_loader.hpp"
 
 #include <nlohmann/json.hpp>
+#include <utility>
 
 #include "app/errors.hpp"
 #include "gpusolver/api/threads.hpp"
@@ -53,7 +54,8 @@ void SolutionLoader::finish_thread() {
   if (thread_.joinable()) thread_.join();  // the thread has stored its result: it is returning
 }
 
-gs::api::Status SolutionLoader::start(const std::filesystem::path& file) {
+gs::api::Status SolutionLoader::start(const std::filesystem::path& file,
+                                      std::optional<gs::api::SolutionProbe> probed) {
   if (busy()) return {Code::kBusy, "a solution is already opening", ""};
   finish_thread();
   file_ = file;
@@ -61,6 +63,12 @@ gs::api::Status SolutionLoader::start(const std::filesystem::path& file) {
   solution_.reset();
   error_ = {};
   task_ = std::make_shared<Task>();
+  if (probed) {
+    probe_ = std::move(*probed);
+    after_probe();
+    announce_ = true;  // the next poll() reports this phase (failure, confirmation, opening) to the window
+    return {};
+  }
   phase_ = Phase::kProbing;
   thread_ = std::thread([task = task_, path = file.string()] {
     gs::api::set_current_thread_class(gs::api::kQueryThreadClass);
@@ -95,6 +103,17 @@ void SolutionLoader::run_open() {
   });
 }
 
+void SolutionLoader::after_probe() {
+  if (!probe_.status.ok()) {
+    error_ = probe_.status;
+    phase_ = Phase::kFailed;
+  } else if (!effective_fits_ram()) {
+    phase_ = Phase::kNeedsConfirmation;
+  } else {
+    run_open();
+  }
+}
+
 void SolutionLoader::confirm_open() {
   if (phase_ == Phase::kNeedsConfirmation) run_open();
 }
@@ -105,6 +124,7 @@ void SolutionLoader::cancel() {
 
 bool SolutionLoader::poll() {
   const Phase before = phase_;
+  const bool announced = std::exchange(announce_, false);
   const int d = task_->done.load(std::memory_order_acquire);
   if (phase_ == Phase::kProbing && d == 1) {
     finish_thread();
@@ -112,14 +132,7 @@ bool SolutionLoader::poll() {
       std::lock_guard lk(task_->mu);
       probe_ = std::move(task_->probe);
     }
-    if (!probe_.status.ok()) {
-      error_ = probe_.status;
-      phase_ = Phase::kFailed;
-    } else if (!effective_fits_ram()) {
-      phase_ = Phase::kNeedsConfirmation;
-    } else {
-      run_open();
-    }
+    after_probe();
   } else if (phase_ == Phase::kOpening && d == 2) {
     finish_thread();
     gs::api::Solution* s = nullptr;
@@ -138,7 +151,7 @@ bool SolutionLoader::poll() {
       phase_ = Phase::kFailed;
     }
   }
-  return phase_ != before;
+  return announced || phase_ != before;
 }
 
 gs::api::Status SolutionLoader::save_as(const std::filesystem::path& file, gs::api::SaveMode mode) {

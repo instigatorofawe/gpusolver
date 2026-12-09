@@ -293,6 +293,13 @@ bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string
   });
 }
 
+void PreflopTabModel::set_blueprint_engine(SpotDocument& d, const PreflopSetup& s) {
+  SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+  if (!d.engine) e.engine_id = preferred_preflop_engine(s), e.options_json = "{}";
+  e.options_json = with_blueprint_options(e.options_json, s.postflop && s.profile != PreflopProfile::kPushFold);
+  d.engine = e;
+}
+
 bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
   if (!readable_) return false;
   // Patch the document's spot: only the keys the change touches (ids, ranges, antes, leaf_model, postflop,
@@ -301,9 +308,12 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
   if (!spot) return false;
   const std::string old_title = setup_.title();
   const PreflopSetup now = preflop_setup_from_spot(*spot).value_or(s);
+  const bool postflop_changed = now.postflop != setup_.postflop;
   return ws_.document().update(label, [&](SpotDocument& d) {
     d.spot_json = *spot;
     if (d.name.empty() || d.name == old_title) d.name = now.title();  // an automatic name follows the setup
+    // MC7b: a blueprint names its card abstraction in the engine options; they follow tree.postflop.
+    if (postflop_changed) set_blueprint_engine(d, now);
   });
 }
 
@@ -346,6 +356,7 @@ bool PreflopTabModel::choice_enabled(std::string_view id) const {
   // profile.
   if (id == "pf.seats") return readable_ && setup_.plain_seats && setup_.profile != PreflopProfile::kCustom;
   if (id == "pf.profile" || id == "pf.rake" || id == "pf.open_limps") return readable_;
+  if (id == "pf.postflop") return readable_ && setup_.profile != PreflopProfile::kPushFold;
   return true;
 }
 
@@ -387,14 +398,23 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
 
 bool PreflopTabModel::flag(std::string_view id) const {
   if (id == "pf.open_limps") return setup_.open_limps;
+  if (id == "pf.postflop") return setup_.postflop;
   return false;
 }
 
 void PreflopTabModel::set_flag(std::string_view id, bool on) {
-  if (ws_.browse_mode() || id != "pf.open_limps" || on == setup_.open_limps || !choice_enabled(id)) return;
+  if (ws_.browse_mode() || on == flag(id) || !choice_enabled(id)) return;
   PreflopSetup s = setup_;
-  s.open_limps = on;
-  apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
+  if (id == "pf.open_limps") {
+    s.open_limps = on;
+    apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
+  } else if (id == "pf.postflop") {
+    s.postflop = on;
+    if (!on) s.custom_postflop_json.clear();
+    apply(on ? "Play Postflop" : "Pay Flops at Equity", s);
+  } else {
+    return;
+  }
   sync();
 }
 
@@ -417,6 +437,7 @@ void PreflopTabModel::load_preset(size_t i) {
   const std::string old_title = setup_.title();
   ws_.document().update("Load Preset " + p[i].title, [&](SpotDocument& d) {
     d.spot_json = fresh.spot_json;
+    if (s.postflop != setup_.postflop || s.postflop) set_blueprint_engine(d, s);
     if (d.name.empty() || d.name == old_title) d.name = fresh.name;
     gs::api::Targets t = d.targets.value_or(*fresh.targets);
     t.max_seconds = fresh.targets->max_seconds;
@@ -469,6 +490,10 @@ std::string PreflopTabModel::cap_line() const {
              "seat may iso-raise to 3x plus 1bb per limper)."
            : " Open limps: off (only the small blind completes when folded to).";
   t += " Both are settings of the spot's rules, not of the tree's shape.";
+  t += setup_.postflop
+           ? " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; flop 33 / 75 %, "
+             "turn and river 50 / 100 %, raises 3x), with the default card abstraction."
+           : " Postflop: not played; a pot that reaches the flop is paid at its equity.";
   return t;
 }
 

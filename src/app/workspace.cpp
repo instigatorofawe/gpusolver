@@ -192,8 +192,8 @@ void Workspace::cleanup_parked_cache() {
 // Browse mode
 // ---------------------------------------------------------------------------------------------------------
 
-Status Workspace::open_solution(const std::filesystem::path& file) {
-  Status st = loader_.start(file);
+Status Workspace::open_solution(const std::filesystem::path& file, std::optional<gs::api::SolutionProbe> probed) {
+  Status st = loader_.start(file, std::move(probed));
   if (!st.ok()) {
     set_status(st, "Open");
     return st;

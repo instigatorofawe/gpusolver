@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -39,7 +40,10 @@ class SolutionLoader {
   SolutionLoader& operator=(const SolutionLoader&) = delete;
 
   // Starts probing `file` and then opening it (browse-only mode, E7b). kBusy while a previous load runs.
-  gs::api::Status start(const std::filesystem::path& file);
+  // With `probed` (the header read by the caller, MC7b) the probe step is skipped: probe() and spot_json()
+  // answer at once, and the open (or the confirmation, or the failure) follows as after a probe.
+  gs::api::Status start(const std::filesystem::path& file,
+                        std::optional<gs::api::SolutionProbe> probed = std::nullopt);
   void confirm_open();  // kNeedsConfirmation -> kOpening
   void cancel();        // kNeedsConfirmation -> kIdle
   // Releases the opened Solution (frees its arena) and returns to kIdle (used by Continue Solving and parking).
@@ -86,10 +90,12 @@ class SolutionLoader {
     std::atomic<int> done{0};             // 1: probe result ready, 2: open result ready
   };
   void run_open();
+  void after_probe();  // the probe result in probe_: kFailed, kNeedsConfirmation or the open
   void finish_thread();  // joins a thread that has already posted its result (never blocks for long)
   void abandon_save();
   std::filesystem::path file_;
   Phase phase_ = Phase::kIdle;
+  bool announce_ = false;  // start() with a probe changed the phase itself: the next poll() reports it
   gs::api::SolutionProbe probe_;
   SolutionRef solution_;
   gs::api::Status error_;
