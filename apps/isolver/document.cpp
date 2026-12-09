@@ -486,7 +486,8 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "file.revert") {
     m.enabled = !w.browse_mode() && !w.document().untitled() && w.document().edited();
   } else if (id == "file.edit_as_new" || id == "nav.go_to_node" || id == "nav.clear" ||
-             id == "browser.escape" || id == "nav.choose_card") {
+             id == "browser.escape" || id == "nav.choose_card" || id == "nav.random_flop" || id == "nav.last_flop" ||
+             id == "file.find_abstraction") {
     m.enabled = w.can(id);
   } else if (id == "view.folded_hands") {
     m.checked = w.is_on(id);
@@ -525,9 +526,12 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "analysis.node_locking") {
-    // Not for preflop spots: their engines cannot lock (an opened HU file still shows its locks read-only).
+    // Not for HU-style locking on preflop spots: nlhe_mccfr does not offer node locking to the app yet (its lock
+    // calls wait for MC18's GUI part; an opened HU file still shows its locks read-only). UA1: in a preflop
+    // document the node's flags decide (gui_contracts.md §4.15), and they stay off while the capability is off.
     const auto* snap = w.browser().snapshot();
-    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision && !w.preflop();
+    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision &&
+                (!w.preflop() || snap->node().flags.locks);
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
   } else if (id == "file.export.csv") {
@@ -629,6 +633,14 @@ bool Document::shell_command(std::string_view id) {
     revert();
   } else if (id == "file.edit_as_new") {
     app_.edit_as_new(*this);
+  } else if (id == "file.find_abstraction") {  // UA1 (unified_app.md §3.4)
+    find_abstraction_file();
+  } else if (id.starts_with("nav.flop_card:")) {  // UA1: a flop card of the board strip ("nav.flop_card:<box>:<slot>")
+    const std::string rest(id.substr(14));
+    const size_t colon = rest.find(':');
+    if (nav_ && colon != std::string::npos)
+      nav_->flop_card_clicked(std::atoi(rest.substr(0, colon).c_str()), std::atoi(rest.substr(colon + 1).c_str()));
+    apply_view();
   } else if (id == "view.folded_hands") {
     auto s = app_.settings();
     s.data.show_folded_hands = !s.data.show_folded_hands;  // a setting (v0.1: the state; the overlay is U4b)
@@ -979,6 +991,33 @@ void Document::show_prompt(const gs::app::Prompt& p) {
     refresh_job_view();
     update_title();
   });
+}
+
+// UA1 (unified_app.md §3.4): File ▸ Find Abstraction File… for a browsed blueprint whose gs.abs/1 file was not
+// found: the chosen file reopens the solution with it (gs::api::OpenOptions), back at the shown node.
+void Document::find_abstraction_file() {
+  if (!ws_ || !ws_->can("file.find_abstraction")) return;
+  DialogRequest r;
+  r.kind = DialogKind::kOpen;
+  r.title = "Find Abstraction File";
+  r.directory = ws_->solution_file().has_parent_path() ? ws_->solution_file().parent_path() : fs::path();
+  r.filters = {{"Card abstraction", {"gsabs"}}};
+  r.parent = &window_->window();
+  std::weak_ptr<bool> alive = alive_;
+  app_.dialogs().run(r, [this, alive](std::optional<fs::path> p) {
+    if (alive.expired() || !p) return;
+    use_abstraction_file(*p);
+  });
+}
+
+void Document::use_abstraction_file(const fs::path& file) {
+  if (!ws_ || closing_) return;
+  emit("find-abstraction:" + file.filename().string());
+  const gs::api::Status st = ws_->reopen_with_abstraction(file);
+  set_status(st.ok() ? "Opening with the abstraction " + file.filename().string() + "…"
+                     : "Find Abstraction File: " + st.message);
+  refresh_job_view();
+  apply_view();
 }
 
 void Document::ask_path(gs::app::SaveKind kind, const fs::path& proposed) {

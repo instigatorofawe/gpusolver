@@ -17,8 +17,8 @@ component SeatChipView inherits Rectangle {
     min-width: Size.control-h * 2 + Space.md;
     min-height: Size.control-h + Space.md;
     border-radius: Radius.control;
-    border-width: chip.state == 1 || chip.selected ? Stroke.thick : Stroke.hairline;
-    border-color: chip.selected ? Accent.selection : chip.state == 1 ? Accent.base : Border.control;
+    border-width: chip.state == 1 || chip.selected || chip.live ? Stroke.thick : Stroke.hairline;
+    border-color: chip.selected ? Accent.selection : chip.state == 1 || chip.live ? Accent.base : Border.control;
     background: area.has-hover ? Surface.control : Surface.raised;
     opacity: chip.state == 3 ? Opacity.dimmed : 1.0;
     accessible-role: AccessibleRole.button;
@@ -55,6 +55,7 @@ export component SpotSelector inherits Rectangle {
     border-color: Border.subtle;
     accessible-role: AccessibleRole.groupbox;
     accessible-label: "Preflop spot: " + PreflopState.summary;
+    VerticalLayout {
     HorizontalLayout {
         padding-left: Space.md;
         padding-right: Space.md;
@@ -86,6 +87,42 @@ export component SpotSelector inherits Rectangle {
                 accessible-role: AccessibleRole.text;
             }
         }
+    }
+    // UA1 (unified_app.md §3.3, §3.4): at a flop root, what comes next: deal the flop, why the line ends here, or
+    // the missing abstraction file.
+    if PreflopState.flop-kind != 0: HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        padding-bottom: Space.xs;
+        spacing: Space.sm;
+        VerticalLayout {
+            alignment: center;
+            Caption {
+                text: PreflopState.flop-text;
+                tone: PreflopState.flop-kind == 1 ? Tone.primary : Tone.muted;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+        if PreflopState.flop-kind == 1: LinkButton {
+            text: "Choose flop…";
+            tip: "Pick the flop's three cards";
+            slot: 394;
+            clicked => { PreflopState.flop-action("nav.choose_card"); }
+        }
+        if PreflopState.flop-kind == 1: LinkButton {
+            text: "Random flop";
+            tip: "A random flop: each of the 1,755 kinds of flop as often as it is dealt";
+            slot: 395;
+            clicked => { PreflopState.flop-action("nav.random_flop"); }
+        }
+        if PreflopState.flop-kind == 3: LinkButton {
+            text: "Find abstraction file…";
+            tip: "Choose this solution's card abstraction file (.gsabs); the solution reopens with it";
+            slot: 396;
+            clicked => { PreflopState.flop-action("file.find_abstraction"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
     }
 }
 

@@ -261,6 +261,10 @@ class CpuEngine {
 
   // ---- Solver operations ----
   void iterate(int n);
+  // One training traversal of p with the factors `d` in place of the iteration's (bucket-tied training,
+  // tied_ops.hpp: d = 0 leaves cfv_a - cfv in p's regret rows and sigma in its cumulative rows). The iteration
+  // counter does not move; no lock fix-up (tied training refuses locks).
+  void train_traversal(int p, const DiscountFactors& d);
   std::array<double, 2> best_response_values();
   std::array<double, 2> current_values();
   RootValues root_values();

@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "api/node_flags.hpp"
 #include "api/stub/mccfr_stub.hpp"
 #include "spot/spot.hpp"
 #include "gpusolver/combos.hpp"
@@ -179,9 +180,7 @@ class McStubBackend final : public session::SolveBackend {
       v.status = {Code::kInvalidArgument, "not a chance node", v.path};
       return v;
     }
-    v.street = Street::kFlop;
-    v.cards_per_deal = 3;
-    for (int c = 0; c < 52; ++c) v.cards.push_back({c, CardState::kDealt, c});
+    detail::flop_chance(v, flop_state(nd));  // UA1: the stub has no postflop, so no flop is offered
     return v;
   }
   std::string canonical_path(const std::string& any_form, Status& out) override {
@@ -205,6 +204,11 @@ class McStubBackend final : public session::SolveBackend {
   }
 
  private:
+  // UA1: a flop root of the stub never goes on (the M2 shape): multiway pots end at equity, heads-up ones have
+  // no postflop in this solution.
+  static PostflopState flop_state(const McNode& nd) {
+    return nd.live() > 2 ? PostflopState::kMultiway : PostflopState::kNoPostflop;
+  }
   // Class strategy at a decision node: hash targets that the iteration count blends in from uniform.
   void strategy(const McNode& nd, int cls, std::vector<float>& out) const {
     const int n = int(nd.actions.size());
@@ -302,6 +306,11 @@ class McStubBackend final : public session::SolveBackend {
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < iteration_;
     v.values_estimated = true;  // a sampled engine's values are estimates (C1 addendum, mccfr.md §7)
+    if (nd.kind == McKind::kFlop) {  // UA1 (gui_contracts.md §4.15): every seat still in, and why it ends here
+      for (int s = 0; s < n; ++s)
+        if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);
+      detail::set_postflop(v.flags, flop_state(nd));
+    }
     std::vector<float> rch(size_t(n) * kNumCombos);
     v.present.assign(size_t(n) * kNumCombos, 0);
     for (int s = 0; s < n; ++s) {
@@ -408,7 +417,7 @@ EngineInfo mccfr_stub_engine_info() {
   e.version = "0.0.0-stub";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
-  e.caps.node_locking = false;
+  e.caps.node_locking = false;  // as the real nlhe_mccfr: not advertised until MC18's GUI part
   e.caps.tree_editing = false;
   e.caps.resumable = true;
   e.caps.isomorphism = true;  // 169 preflop classes, lossless
@@ -425,6 +434,9 @@ EngineInfo mccfr_stub_engine_info() {
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});
   e.metrics.push_back({"nashconv_mbb", "NashConv (exact games only)", "mbb/hand", true});
+  // MC18 (the real registry's list): with locks, on exact games (2-3 seats), each seat's best-response gain.
+  for (int s = 0; s < 3; ++s)
+    e.metrics.push_back({"gain_pct_seat" + std::to_string(s), "Best-response gain seat " + std::to_string(s), "% pot", true});
   for (int s = 0; s < 10; ++s)
     e.metrics.push_back({"ev_seat" + std::to_string(s), "EV seat " + std::to_string(s) + " (estimate)", "mbb/hand", false});
   e.primary_metric = "avg_pos_regret_mbb";

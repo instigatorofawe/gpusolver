@@ -49,6 +49,10 @@ const char* name(CategoryKind k) {
   static const char* n[] = {"made", "draw_flag", "draw_class"};
   return n[int(k)];
 }
+const char* name(PostflopState s) {  // UA1
+  static const char* n[] = {"none", "available", "multiway", "no_postflop", "abstraction_missing"};
+  return n[int(s)];
+}
 
 class W {
  public:
@@ -222,6 +226,13 @@ void put(W& w, const NodeView& v) {
   w.key("action_combos").arr(v.action_combos).key("action_ev_avg").arr(v.action_ev_avg);
   w.key("made_category").arr(v.made_category).key("draw_flags").arr(v.draw_flags);
   if (!v.bucket.empty()) w.key("bucket").arr(v.bucket);  // MC10: blueprint postflop decisions only
+  // UA1 (gui_contracts.md §4.15)
+  const NodeFlags& f = v.flags;
+  w.key("flags").open().key("abstracted").boolean(f.abstracted).key("runouts").boolean(f.runouts);
+  w.key("locks").boolean(f.locks).key("tree_edit").boolean(f.tree_edit);
+  w.key("postflop_available").boolean(f.postflop_available).key("postflop").str(name(f.postflop));
+  w.key("postflop_reason").str(f.postflop_reason).close();
+  w.key("live_seats").arr(v.live_seats);
   w.close();
 }
 
@@ -277,7 +288,8 @@ std::string to_json(const ChanceView& c) {
     w.open().key("card").num(c.cards[i].card).key("state").str(name(c.cards[i].state));
     w.key("representative").num(c.cards[i].representative).close();
   }
-  w.raw("]").key("cards_per_deal").num(c.cards_per_deal).close();
+  w.raw("]").key("cards_per_deal").num(c.cards_per_deal);
+  w.key("postflop").str(name(c.postflop)).key("postflop_reason").str(c.postflop_reason).close();  // UA1
   return w.os.str();
 }
 std::string to_json(const Progress& p) {

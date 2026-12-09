@@ -198,6 +198,7 @@ add_library(gpusolver_core STATIC
   src/core/solver_common.cpp
   src/core/solver_cpu.cpp
   src/core/solver_ref.cpp
+  src/core/solver_tied.cpp
   src/core/terminal_eval.cpp
   src/core/tree_config.cpp
   src/core/tree_layout.cpp)

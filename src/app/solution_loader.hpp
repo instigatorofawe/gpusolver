@@ -42,8 +42,11 @@ class SolutionLoader {
   // Starts probing `file` and then opening it (browse-only mode, E7b). kBusy while a previous load runs.
   // With `probed` (the header read by the caller, MC7b) the probe step is skipped: probe() and spot_json()
   // answer at once, and the open (or the confirmation, or the failure) follows as after a probe.
+  // `abstraction_file` (UA1): a blueprint's gs.abs/1 file, tried instead of its header's (gs::api::OpenOptions).
   gs::api::Status start(const std::filesystem::path& file,
-                        std::optional<gs::api::SolutionProbe> probed = std::nullopt);
+                        std::optional<gs::api::SolutionProbe> probed = std::nullopt,
+                        std::string abstraction_file = {});
+  const std::string& abstraction_file() const { return abstraction_file_; }
   void confirm_open();  // kNeedsConfirmation -> kOpening
   void cancel();        // kNeedsConfirmation -> kIdle
   // Releases the opened Solution (frees its arena) and returns to kIdle (used by Continue Solving and parking).
@@ -94,6 +97,7 @@ class SolutionLoader {
   void finish_thread();  // joins a thread that has already posted its result (never blocks for long)
   void abandon_save();
   std::filesystem::path file_;
+  std::string abstraction_file_;
   Phase phase_ = Phase::kIdle;
   bool announce_ = false;  // start() with a probe changed the phase itself: the next poll() reports it
   gs::api::SolutionProbe probe_;

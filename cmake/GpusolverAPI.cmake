@@ -16,6 +16,7 @@ include(GpusolverZstd)
 
 add_library(gpusolver_session STATIC
   src/session/job_core.cpp
+  src/session/locks_doc.cpp
   src/session/progress_board.cpp
   src/session/query_queue.cpp
   src/session/uuid.cpp)
@@ -101,6 +102,7 @@ include(GpusolverMccfr)
 add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
+  src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/poker.cpp
   src/api/registry.cpp

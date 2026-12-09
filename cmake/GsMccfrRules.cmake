@@ -2,7 +2,7 @@
 #
 # Targets:
 #   gs_mccfr_rules  include/gpusolver/mccfr/{rules,preflop_tree}.hpp, src/mccfr/{rules,rule_compiler,
-#                          preflop_tree}.cpp: a preflop-rooted gs.spot/2 rules tree -> the N-seat public preflop
+#                          preflop_tree,leaf_model}.cpp: a preflop-rooted gs.spot/2 rules tree -> the N-seat public preflop
 #                          tree. Standard library only in its headers, nlohmann (vendored) privately in the JSON
 #                          front end; no link dependency at all, so the MCCFR engine (MC4, MC6), the stub and the
 #                          tools use it without the heads-up engine.
@@ -12,6 +12,7 @@ set(GS_MCCFR_RULES_HEADERS
   include/gpusolver/mccfr/preflop_tree.hpp
   include/gpusolver/mccfr/rules.hpp)
 set(GS_MCCFR_RULES_SOURCES
+  src/mccfr/leaf_model.cpp
   src/mccfr/preflop_tree.cpp
   src/mccfr/rule_compiler.cpp
   src/mccfr/rules.cpp)

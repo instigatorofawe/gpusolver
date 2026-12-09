@@ -32,6 +32,8 @@ enum : int {
   kRunDetails = 342,
   kSpots = 390,    // Spots ▾
   kPostflop = 391,  // MC7b: the "Play postflop" flag
+  // UA1: the flop picker's Random flop / Last flop (nav_card_picker.slint), the strip's flop root row.
+  kPickRandomFlop = 392, kPickLastFlop = 393, kChooseFlop = 394, kRandomFlop = 395, kFindAbstraction = 396,
   kChip0 = 400,    // + chip
   kSpot0 = 440,    // + Spots row (< 60)
 };
@@ -58,6 +60,7 @@ class PreflopTabController {
 
   gs::app::PreflopTabModel& model() { return *model_; }
   const gs::app::SeatStrip& strip() const { return strip_; }
+  const gs::app::FlopRootPanel& flop_panel() const { return flop_panel_; }  // UA1: the flop root row shown
   const std::vector<gs::app::SpotEntry>& spots() const { return spots_; }
   bool spots_ready() const { return spots_for_ != nullptr && !walking_; }
   void open_spots(bool open);
@@ -88,6 +91,7 @@ class PreflopTabController {
   int probe_epoch_ = 0;
   std::string strip_key_;
   gs::app::SeatStrip strip_;
+  gs::app::FlopRootPanel flop_panel_;
   // The spot list: walked once per solution (the tree's shape does not change while it solves).
   std::vector<gs::app::SpotEntry> spots_;
   const void* spots_for_ = nullptr;   // the solution the list belongs to

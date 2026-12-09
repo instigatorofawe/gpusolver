@@ -55,6 +55,16 @@ inline constexpr int32_t kLoadBrowseOnly = 1;  // v0.2 (E7b): no regret region; 
 // nullptr with `out` describing why.
 Job* job_create(const std::string& engine_id, Status& out) noexcept SWIFT_RETURNS_RETAINED;
 Solution* solution_open(const std::string& file, int32_t load_mode, Status& out) noexcept SWIFT_RETURNS_RETAINED;
+// UA1 (unified_app.md §3.4): solution_open with options. `abstraction_file` names the gs.abs/1 file of a blueprint
+// whose header's abstraction was not found ("Find abstraction file…"): it is tried instead of the header's
+// file_hint, and must hold the header's fingerprint (else the solution opens as without it: preflop browses,
+// postflop answers kUnsupported with the reason). Ignored by every other kind of solution.
+struct OpenOptions {
+  int32_t load_mode = kLoadDefault;
+  std::string abstraction_file;
+};
+Solution* solution_open(const std::string& file, const OpenOptions& options, Status& out) noexcept
+    SWIFT_RETURNS_RETAINED;
 Store* store_open(const std::string& library_root, Status& out) noexcept SWIFT_RETURNS_RETAINED;  // v0.2
 
 // One spot, one worker thread, owns the arena (pimpl; the worker co-owns Impl, so the last release on any
@@ -162,6 +172,7 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   Impl* impl_;
   friend class Job;
   friend Solution* solution_open(const std::string&, int32_t, Status&) noexcept;
+  friend Solution* solution_open(const std::string&, const OpenOptions&, Status&) noexcept;
   friend void ::gs_api_solution_retain(Solution*) noexcept;
   friend void ::gs_api_solution_release(Solution*) noexcept;
 };

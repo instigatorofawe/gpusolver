@@ -14,6 +14,7 @@
 #include "../test_framework.hpp"
 #include "api/stub/mccfr_stub.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 
 using namespace gs::api;
 using nlohmann::json;
@@ -265,11 +266,33 @@ TEST(api_mccfr_stub_facade) {
   CHECK(sol->navigate({"HJ:F", kStrategy, 0, true, true}).status.code == Code::kInvalidArgument);
   CHECK(sol->navigate({"F/F/F/R300", kStrategy, 0, true, true}).status.code == Code::kNotFound);
 
+  // UA1 (gui_contracts.md §4.15): the stub has no postflop, so its heads-up flop root offers no flop and says why.
   const ChanceView ch = sol->chance("F/F/F/R250/F/C");
-  CHECK(ch.status.ok());
+  CHECK(ch.status.code == Code::kNotFound);
+  CHECK(ch.status.message == "this solution has no postflop" && ch.status.location == "F/F/F/R250/F/C");
+  CHECK(ch.postflop == PostflopState::kNoPostflop && ch.postflop_reason == ch.status.message);
   CHECK_EQ(ch.cards_per_deal, 3);
   CHECK(ch.street == Street::kFlop);
   CHECK_EQ(ch.cards.size(), size_t(52));
+  for (const CardOutcome& o : ch.cards) CHECK(o.state == CardState::kDead && o.representative == -1);
+  const NavResult root = sol->navigate({"F/F/F/R250/F/C", kStrategy | kReach, 0, true, true});
+  CHECK(root.status.ok() && root.node.header.kind == NodeKind::kChance);
+  CHECK(root.node.header.street == Street::kPreflop);  // the street the chance node ends
+  CHECK(root.node.live_seats == (I32Vec{1, 5}));      // BB (OOP) and BTN
+  CHECK(root.node.flags.postflop == PostflopState::kNoPostflop && !root.node.flags.postflop_available);
+  CHECK(root.node.flags.postflop_reason == "this solution has no postflop");
+  CHECK(!root.node.flags.abstracted && !root.node.flags.runouts && !root.node.flags.locks && !root.node.flags.tree_edit);
+  const NodeView two = live_seat_view(root.node);  // a heads-up flop root: its two seats
+  CHECK(two.seats.size() == 2 && two.seats[0].id == "BB" && two.seats[1].id == "BTN");
+  CHECK(two.reach.size() == 2 * size_t(kNumCombos));
+  if (two.reach.size() == 2 * size_t(kNumCombos))
+    for (int c = 0; c < kNumCombos; ++c) {
+      CHECK(two.reach[size_t(c)] == root.node.reach[size_t(kNumCombos + c)]);                 // BB
+      CHECK(two.reach[size_t(kNumCombos + c)] == root.node.reach[size_t(5 * kNumCombos + c)]);  // BTN
+    }
+  // Decisions: no flags, no live seats.
+  CHECK(r.node.live_seats.empty() && r.node.flags.postflop == PostflopState::kNone);
+  CHECK(!r.node.flags.locks && !r.node.flags.runouts && r.node.flags.postflop_reason.empty());
   const NavResult past = sol->navigate({"F/F/F/R250/F/C/DQsJh2h", kStrategy, 0, true, true});
   CHECK(past.status.code == Code::kNotFound);
   CHECK(past.status.location == "DQsJh2h");
@@ -311,4 +334,32 @@ TEST(api_mccfr_stub_facade) {
   other->build(R"({"schema":"gs.other/1"})", {});
   const Progress failed2 = wait_for(*other.p, JobState::kFailed);
   CHECK(failed2.state == JobState::kFailed && failed2.error.code == Code::kInvalidArgument);
+}
+
+// UA1 (gui_contracts.md §4.15): a three-way flop root (max_postflop_players 3) ends at equity: its live seats, the
+// multiway reason in the flags, and no flop offered.
+TEST(api_mccfr_stub_multiway_flop_root) {
+  std::string spot = stub::default_mc_spot_json();
+  const std::string cap2 = "\"max_postflop_players\":2";
+  CHECK(spot.find(cap2) != std::string::npos);
+  spot.replace(spot.find(cap2), cap2.size(), "\"max_postflop_players\":3");
+  Status st;
+  JobRef job(job_create("nlhe_mccfr_stub", st));
+  CHECK(job->build(spot, {"nlhe_mccfr_stub", 0, Performance::kBalanced, ""}).ok());
+  CHECK(wait_for(*job.p, JobState::kReady).state == JobState::kReady);
+  SolRef sol(job->solution());
+  const std::string path = "F/F/F/R250/C/C";  // BTN opens, SB and BB call
+  const NavResult r = sol->navigate({path, kReach, 0, true, true});
+  CHECK(r.status.ok() && r.node.header.kind == NodeKind::kChance);
+  CHECK(r.node.live_seats == (I32Vec{0, 1, 5}));
+  CHECK(r.node.flags.postflop == PostflopState::kMultiway && !r.node.flags.postflop_available);
+  CHECK(r.node.flags.postflop_reason == "multiway: ends at equity");
+  CHECK(live_seat_view(r.node).seats.size() == 6);  // three live seats: no two-seat view
+  const ChanceView ch = sol->chance(path);
+  CHECK(ch.status.code == Code::kNotFound && ch.status.message == "multiway: ends at equity");
+  CHECK(ch.postflop == PostflopState::kMultiway && ch.cards.size() == 52);
+  for (const CardOutcome& o : ch.cards) CHECK(o.state == CardState::kDead);
+  // A runout report never deals a flop.
+  const RunoutReport rr = sol->runouts(path + "/D*", kStrategy);
+  CHECK(!rr.status.ok());
 }

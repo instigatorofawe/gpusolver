@@ -108,9 +108,10 @@ struct Targets {
   double target_metric = 0.3;   // primary metric target (HU: exploitability, % of the starting pot)
   uint32_t max_iterations = 0;  // 0 = none
   double max_seconds = 0;       // 0 = none
-  // v0.2 (E10, node locking; gui_contracts.md §4.13): -1 = stop on the primary metric; 0 / 1 = stop when that
-  // seat's best-response gain (metric "gain_pct_seat<i>", % of the starting pot) reaches target_metric, e.g.
-  // the unlocked seat of a locked solve. An engine without per-seat gains stops on the primary metric.
+  // v0.2 (E10, node locking; gui_contracts.md §4.13): -1 = stop on the primary metric; a seat s >= 0 (0 / 1
+  // heads-up, < max_seats for an N-seat engine, MC18) = stop when that seat's best-response gain (metric
+  // "gain_pct_seat<s>", % of the starting pot) reaches target_metric, e.g. the unlocked seat of a locked solve.
+  // An engine (or a measurement) without that seat's gain stops on the primary metric.
   int32_t target_seat = -1;
 };
 
@@ -196,6 +197,32 @@ enum Fields : uint32_t {
   kCategories = 64 /* v0.2 */,
   kLineFreq = 128 /* v0.2 (W1 contract, E9): NodeHeader::line_freq on every header of the answer */
 };
+// ---- Node flags (UA1: docs/design/unified_app.md §3.2, gui_contracts.md §4.15) ----
+// What happens at a flop root (a chance node that deals the flop inside a preflop-rooted tree). Stable values.
+enum class PostflopState : uint8_t {
+  kNone = 0,                // not a flop root: a decision, a terminal, or a turn / river deal
+  kAvailable = 1,           // the root has a postflop tree in this solution and its card abstraction is loaded
+  kMultiway = 2,            // three or more seats see the flop: the pot is paid at equity
+  kNoPostflop = 3,          // heads-up, but this solution has no postflop tree here (preflop only, no matching
+                            // tree.postflop entry, or no card abstraction chosen when it was solved)
+  kAbstractionMissing = 4,  // the solution has a postflop tree here, but its gs.abs/1 file was not found
+};
+// Per-node availability; Solution-level Capabilities stay the upper bound (Solution::navigate / node clear a
+// flag the capabilities rule out). The node's street is NodeHeader::street (a chance node: the street it ends;
+// ChanceView::street is the one it starts).
+struct NodeFlags {
+  bool abstracted = false;  // card-abstracted play: strategies here are per card bucket (blueprint postflop; the
+                            // "≈ abstracted" badge). Values are estimates whenever NodeView::values_estimated
+  bool runouts = false;     // Solution::runouts serves one-card templates through this node (turn / river deals
+                            // on its line or below it); never at preflop nodes or at the 3-card flop deal
+  bool locks = false;       // a decision the job can lock (gs.locks/1, Job::apply_locks)
+  bool tree_edit = false;   // a decision tree.edits can target
+  bool postflop_available = false;              // == (postflop == PostflopState::kAvailable)
+  PostflopState postflop = PostflopState::kNone;  // at flop roots: why the line does or does not go on
+  std::string postflop_reason;  // English, for kMultiway "multiway: ends at equity", kNoPostflop "this solution
+                                // has no postflop", kAbstractionMissing "abstraction missing"; else empty
+};
+
 struct NodeQuery {
   std::string path;
   uint32_t fields = kStrategy | kReach;
@@ -227,6 +254,15 @@ struct NodeView {
   // on the node's street (the abstraction's bucket; the strategy of a combo is its bucket's), 0xFFFF for combos
   // on the board. Empty elsewhere. Filled with kStrategy.
   U16Vec bucket;
+  // UA1 (unified_app.md §3.2, gui_contracts.md §4.15): always filled when status is ok.
+  NodeFlags flags;
+  // The seats that play the hand from here on, in postflop order: at a flop root every seat still in the hand
+  // (2 or more); at a postflop node exactly two, [OOP seat, IP seat] (seat indices into `seats`; the heads-up
+  // engine: {0, 1} at every node). Empty at preflop decisions and terminals. At postflop nodes of an N-seat
+  // solution the engine fills `matchups` (kMatchups), `equity` / `seat_equity` (kEquity) and the matchup-weighted
+  // aggregates for these two seats only; folded seats' rows are 0. live_seat_view() (poker.hpp) turns such a
+  // view into the two-seat form heads-up consumers expect.
+  I32Vec live_seats;
 };
 struct NavResult {  // one worker round trip (D35)
   Status status;
@@ -248,6 +284,11 @@ struct ChanceView {
   // MC0 (mccfr.md §7, C1 addendum): cards one D step deals here: 1 (turn, river) or 3 (a flop dealt inside a
   // preflop-rooted tree; its path step is "D" + 3 cards, e.g. DQsJh2h, node_paths.md §8).
   int32_t cards_per_deal = 1;
+  // UA1 (gui_contracts.md §4.15): at a flop root, NodeFlags::postflop. Only kAvailable offers cards; otherwise
+  // status is kNotFound (kMultiway, kNoPostflop) or kUnsupported (kAbstractionMissing) with the reason as its
+  // message, every card is kDead, and postflop_reason is NodeFlags::postflop_reason. kNone at other deals.
+  PostflopState postflop = PostflopState::kNone;
+  std::string postflop_reason;
 };
 
 // ---- Runout reports (v0.2: W1 contract, E9 implements; gui_contracts.md §4.3, node_paths.md §4) ----

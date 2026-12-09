@@ -12,8 +12,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "api/node_flags.hpp"
 #include "api/stub/mccfr_stub.hpp"
 #include "gpusolver/equity/tables.hpp"
+#include "gpusolver/hand_categories.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/platform.hpp"
@@ -22,6 +24,8 @@
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/node_equity.hpp"
+#include "mccfr_engine/preflop_locks.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/uuid.hpp"
 #include "spot/spot.hpp"
@@ -446,6 +450,41 @@ std::shared_ptr<const equity::HuComboTable> load_hu_combo(const std::string& dir
   }
 }
 
+// MC8: the class-level equities of a tree's EQR leaves (nlhe_game.hpp), null if it has none. From `dir` when given,
+// else the gs_equity cache, where the heads-up class table follows `generate` (a build generates it on first use,
+// seconds; an open does not); the three-way table, needed only when a leaf splits a pot between three seats, is
+// never generated here (mc2t.md §9: `gs_equity_tables generate --tables threeway`): a missing one throws, naming
+// the command.
+std::shared_ptr<const nlhe::LeafEquity> load_leaf_equity(const rules::PreflopTree& tree, const nlhe::Blueprint* bp,
+                                                         const std::string& dir,
+                                                         const session::SolveBackend::LogFn& log, bool generate) {
+  const nlhe::EqrNeeds need = nlhe::eqr_needs(tree, bp);
+  if (!need.leaves) return nullptr;
+  namespace fs = std::filesystem;
+  auto path = [&](equity::TableKind k) {
+    if (!dir.empty()) {
+      const fs::path p = fs::path(dir) / equity::table_file_name(k);
+      std::error_code ec;
+      if (k == equity::TableKind::kThreeway && !fs::exists(p, ec))
+        throw std::runtime_error(equity::threeway_missing_message(p));
+      return p;
+    }
+    equity::EnsureOptions eo;
+    eo.generate = generate;  // heads-up tables only: generate_threeway stays false
+    eo.log = [&](const std::string& m) {
+      if (log) log("Equity tables: " + m);
+    };
+    return equity::ensure_table(k, eo);
+  };
+  const equity::HuClassTable hu = equity::read_hu_class(path(equity::TableKind::kHuClass));
+  std::shared_ptr<const equity::ThreewayTable> three;
+  if (need.three_way)
+    three = std::make_shared<const equity::ThreewayTable>(equity::read_threeway(path(equity::TableKind::kThreeway)));
+  if (log)
+    log(std::string("EQR leaves: class equities (heads-up") + (three ? ", three-way" : "") + ")");
+  return nlhe::make_leaf_equity(hu, std::move(three));
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The backend
 
@@ -495,7 +534,8 @@ class PreflopBackend final : public session::SolveBackend {
       if (!abstraction_chosen(opts_)) {
         log(std::to_string(spot_.postflop_roots) +
             " flop roots have a postflop tree, but no card abstraction is chosen (engine option "
-            "abstraction.fingerprint): they are equity leaves");
+            "abstraction.fingerprint): they are " +
+            rules::leaf_kind_name(t.spot().leaf.kind) + " leaves");
       } else {
         setup_blueprint(log, resume ? resume->info.path : std::string());
         if (resume && resume->blueprint && resume->abstraction_fingerprint != bk_->fingerprint())
@@ -510,22 +550,37 @@ class PreflopBackend final : public session::SolveBackend {
     char buf[320];
     std::snprintf(buf, sizeof buf,
                   "Building tree... %d seats: %lld decision nodes, %lld actions, %lld fold / %lld all-in terminals, "
-                  "%lld flop roots (equity leaves)",
+                  "%lld flop roots (%s leaves)",
                   t.seats(), (long long)c.decisions, (long long)c.actions, (long long)c.fold_terminals,
-                  (long long)c.allin_terminals, (long long)c.flop_roots);
+                  (long long)c.allin_terminals, (long long)c.flop_roots, rules::leaf_kind_name(t.spot().leaf.kind));
     log(buf);
+    try {
+      leaf_ = load_leaf_equity(t, bp_.get(), opts_.tables_dir, log, true);
+    } catch (const std::exception& e) {
+      throw BuildError(Code::kUnsupported, std::string("leaf_model eqr: ") + e.what());
+    }
     const int threads = req.options.threads > 0 ? req.options.threads : default_thread_count();
     perf_ = req.options.perf;
     set_phase("allocating");
-    // The exact evaluator: push/fold (no flop root), 2-3 seats, full ranges, no rake.
-    const bool exact_game = !flop && t.seats() <= pushfold::kMaxExactSeats && spot_.full_ranges &&
-                            !spot_.settings.rake.raked();
+    // The exact evaluator: push/fold (no flop root), 2-3 seats, full ranges, no rake; MC8: heads-up also with
+    // flop roots that are leaves (no blueprint postflop).
+    const bool exact_game = (!flop || (t.seats() == 2 && !bp_)) && t.seats() <= pushfold::kMaxExactSeats &&
+                            spot_.full_ranges && !spot_.settings.rake.raked();
     if (t.seats() == 2 && opts_.model == TerminalModel::kTrueGame && opts_.expected_showdown)
       hu_combo_ = load_hu_combo(opts_.tables_dir, true, log);
     if (kind_ == Kind::kPushfold) {
       if (!exact_game)
         throw std::invalid_argument(
-            "pushfold_exact solves 2-3 seat trees without flop roots, full ranges and no rake exactly");
+            "pushfold_exact solves 2-3 seat trees without flop roots (heads-up: flop roots as leaves), full ranges "
+            "and no rake exactly");
+      // Its heads-up flop roots are leaves: a spot that gives them postflop trees is another game (review fix:
+      // refused, as before MC8, rather than solved with the trees silently dropped).
+      if (spot_.postflop_roots > 0)
+        throw std::invalid_argument("pushfold_exact values flop roots as " +
+                                    std::string(rules::leaf_kind_name(t.spot().leaf.kind)) + " leaves, but " +
+                                    std::to_string(spot_.postflop_roots) +
+                                    " flop roots have a tree.postflop tree: solve them with nlhe_mccfr and a card "
+                                    "abstraction, or remove the postflop entries");
       try {
         tables_ = load_tables(t.seats(), opts_.model, opts_.tables_dir, log);
       } catch (const std::exception& e) {
@@ -606,6 +661,15 @@ class PreflopBackend final : public session::SolveBackend {
           throw BuildError(Code::kUnsupported, e.what());
         }
         parent_id_ = json::parse(resume->info.header_text).value("solution_id", "");
+        // MC18: the file's locks (gs.sol `locks` section) hold again, so the continued job is the one that went on.
+        if (!resume->locks_json.empty()) {
+          const api::LockResult lr = set_locks(resume->locks_json, true);
+          if (!lr.applied)
+            throw BuildError(Code::kFormat, "gs.sol: the file's locks do not apply: " + lr.status.message);
+          std::snprintf(buf, sizeof buf, "Locks restored: %lld row(s) on %lld node(s)", (long long)lr.rows,
+                        (long long)lr.instances);
+          log(buf);
+        }
         std::snprintf(buf, sizeof buf, "Continuing %s at MCCFR iteration %llu (round %llu)", resume->info.path.c_str(),
                       (unsigned long long)engine_->iteration(), (unsigned long long)engine_->rounds());
         log(buf);
@@ -619,7 +683,11 @@ class PreflopBackend final : public session::SolveBackend {
     const bool pf = kind_ == Kind::kPushfold || (kind_ == Kind::kLoaded && loaded_engine_ == kPushfoldExactId);
     Capabilities c = pf ? pushfold_exact_info().caps : nlhe_mccfr_info().caps;
     c.card_abstraction = bool(bp_);  // MC10: a blueprint's postflop is bucketed
+    // UA1 (gui_contracts.md §4.15): a blueprint's postflop nodes serve runout reports (one-card deals, through
+    // live_seat_view); NodeFlags::runouts says where. Preflop nodes and the flop deal never do.
+    c.runouts = bool(bp_);
     if (kind_ == Kind::kLoaded) {
+      c.node_locking = false;  // opened files refuse lock changes (gui_contracts.md §4.13); Solution::locks_json reads
       c.resumable = !pf && loaded_mode_ == "full";
       c.save_modes = save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly) |
                      (loaded_mode_ == "full" ? save_bit(SaveMode::kFull) : 0u);
@@ -686,9 +754,20 @@ class PreflopBackend final : public session::SolveBackend {
                    st.prunable_actions ? 100.0 * double(st.pruned_actions) / double(st.prunable_actions) : 0.0, it});
     }
     if (cg_) {
-      const pushfold::Evaluation e = pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get());
+      // MC18: with locks, the locked game's best responses (a locked infoset plays its lock), so nashconv_mbb and
+      // the gains converge to 0 at the constrained equilibrium (gui_contracts.md §4.13, lock-aware stop rule).
+      const std::vector<uint8_t> lk = engine_ && engine_->locked_infosets() ? locked_flags() : std::vector<uint8_t>{};
+      const pushfold::Evaluation e =
+          pushfold::evaluate_exact(*cg_, prof, engine_ ? &engine_->pool() : pool_.get(), lk);
       m.push_back({"nashconv_mbb", e.nash_conv_bb * 1000.0, it});
       for (int s = 0; s < n; ++s) ev[size_t(s)] = e.value_bb[size_t(s)] * 1000.0;
+      if (!lk.empty()) {
+        // gain_pct_seat<s> (the heads-up engine's ids, so Targets::target_seat stops on one seat): % of the
+        // starting pot.
+        const double pot_bb = double(spot_.view->node(0).pot()) / double(spot_.tree->spot().bb);
+        for (int s = 0; s < n; ++s)
+          m.push_back({"gain_pct_seat" + std::to_string(s), 100.0 * e.gain_bb[size_t(s)] / pot_bb, it});
+      }
     } else if (engine_) {
       const auto rv = nlhe::root_values(engine_->game(), policy(), opts_.metric_deals, opts_.trainer.seed + 7919,
                                         &engine_->pool());
@@ -708,6 +787,7 @@ class PreflopBackend final : public session::SolveBackend {
 
   // ---- Values
   void value_pass() override {
+    if (!no_values_.empty()) return;  // a loaded file without what its values need (load())
     values_iteration_ = iteration();
     if (values_iteration_ == 0) values_iteration_ = 1;  // a loaded file or a fresh build still has values
     value_cache_.clear();
@@ -724,6 +804,71 @@ class PreflopBackend final : public session::SolveBackend {
   }
   std::string checkpoint_file() const override { return engine_ ? opts_.checkpoint_file : std::string(); }
   double checkpoint_every_s() const override { return engine_ ? opts_.checkpoint_every_s : 0.0; }
+
+  // ---- Node locking (MC18; preflop_locks.hpp, gui_contracts.md §4.13): nlhe_mccfr jobs only.
+  api::LockResult set_locks(const std::string& doc, bool apply) override {
+    api::LockResult r;
+    if (kind_ != Kind::kMccfr || !engine_) {
+      r.status = {Code::kUnsupported,
+                  kind_ == Kind::kLoaded ? "an opened solution cannot change its locks"
+                                         : "node locking needs the nlhe_mccfr engine",
+                  ""};
+      return r;
+    }
+    const auto resolve = [this](const std::string& path) {
+      LockTarget t;
+      std::string p = path;
+      if (p.rfind("isolver://", 0) == 0) {
+        p = canonical_path(path, t.status);
+        if (!t.status.ok()) return t;
+      } else if (p.rfind("r:", 0) == 0) {
+        t.status = {Code::kUnsupported, "Pio node ids do not exist for preflop-rooted spots", path};
+        return t;
+      }
+      const Walk w = walk(p, t.status);
+      if (w.empty()) {
+        if (t.status.ok()) t.status = {Code::kNotFound, "no such node", path};
+        return t;
+      }
+      const size_t last = w.size() - 1;
+      if (w.is_post(last)) {
+        t.status = {Code::kUnsupported, "postflop (bucket) nodes of a blueprint cannot be locked", path};
+        return t;
+      }
+      if (!is_decision(w, last)) {
+        t.status = {Code::kInvalidArgument, "not a decision node", path};
+        return t;
+      }
+      const McNode& nd = spot_.view->node(w.pre[last]);
+      t.node = w.pre[last];
+      t.actor = nd.actor;
+      t.path = nd.path;
+      for (const api::Action& a : nd.actions) t.actions.push_back(a.token);
+      return t;
+    };
+    PreflopLockPlan plan = plan_preflop_locks(doc, resolve, spot_.view->spot().weights);
+    r = std::move(plan.result);
+    r.bytes = memory_;
+    if (!r.status.ok() || !apply) return r;
+    try {
+      engine_->set_locks(plan.locks);
+    } catch (const std::invalid_argument& e) {
+      r.status = {Code::kInvalidArgument, e.what(), "/locks"};
+      r.errors.push_back({-1, r.status});
+      return r;
+    } catch (const std::bad_alloc&) {
+      r.status = {Code::kOutOfMemory, "set_locks: the locks were not applied", ""};
+      return r;
+    }
+    const double scale = lock_regret_scale();
+    for (const mccfr::InfosetLock& w : plan.writes) engine_->set_strategy(w.node, w.cls, w.strategy, scale);
+    r.applied = true;
+    locks_json_ = std::move(plan.persistent_json);
+    profile_valid_ = false;  // the average strategy now holds the locks
+    if (values_iteration_ > 0) value_pass();
+    return r;
+  }
+  std::string locks_json() const override { return kind_ == Kind::kLoaded ? loaded_locks_ : locks_json_; }
 
   // ---- Queries (MC10: a path may continue past a flop root of a blueprint into its postflop subtree)
   PathResolution resolve(const std::string& path) override {
@@ -784,9 +929,8 @@ class PreflopBackend final : public session::SolveBackend {
       v.status = {Code::kInvalidArgument, "not a chance node", v.path};
       return v;
     }
-    v.street = api::Street::kFlop;
-    v.cards_per_deal = 3;
-    for (int c = 0; c < 52; ++c) v.cards.push_back({c, api::CardState::kDealt, c});
+    // UA1 (unified_app.md §3.3): a flop is offered only where the line goes on into postflop.
+    api::detail::flop_chance(v, flop_state(w.pre.back()));
     return v;
   }
   std::string canonical_path(const std::string& any_form, Status& out) override {
@@ -861,6 +1005,7 @@ class PreflopBackend final : public session::SolveBackend {
       }
       in.provenance_json = prov.dump();
       in.summary_preflop_json = summary_preflop(prof);
+      in.locks_json = locks_json();  // MC18: the rows they lock are already in strategy/preflop
       std::vector<float> regrets;
       std::vector<double> averages;
       std::string raw_r, raw_a;
@@ -920,7 +1065,7 @@ class PreflopBackend final : public session::SolveBackend {
   }
 
   // ---- Loaded solutions
-  void load(const std::string& path) {
+  void load(const std::string& path, const std::string& abstraction_file = {}) {
     loaded_file_ = std::make_unique<PreflopFile>(read_preflop_header(path));
     const PreflopFile& f = *loaded_file_;
     try {
@@ -939,7 +1084,9 @@ class PreflopBackend final : public session::SolveBackend {
       abs_json_ = f.abstraction_json;
       try {
         bk_ = std::make_shared<const nlhe::Bucketing>(
-            nlhe::Bucketing::load(f.abstraction_fingerprint, hint_near(f.abstraction_file_hint, path)));
+            nlhe::Bucketing::load(f.abstraction_fingerprint, !abstraction_file.empty()
+                                                                 ? abstraction_file
+                                                                 : hint_near(f.abstraction_file_hint, path)));
         if (bk_->counts() != f.buckets) throw solfile::FormatError("gs.sol: layout.buckets differ from the abstraction's");
       } catch (const solfile::FormatError&) {
         throw;
@@ -948,6 +1095,9 @@ class PreflopBackend final : public session::SolveBackend {
         bk_.reset();
         const std::string what = e.what();
         missing_abs_ = what.rfind("abstraction file not found", 0) == 0 ? what : "abstraction file not found: " + what;
+        // UA1: the file the user chose (OpenOptions::abstraction_file) is named, so the app can say why it failed.
+        if (!abstraction_file.empty() && what.find(abstraction_file) == std::string::npos)
+          missing_abs_ = "abstraction file not found: " + abstraction_file + " (" + what + ")";
       }
     }
     if (f.blueprint && bk_) {
@@ -963,6 +1113,7 @@ class PreflopBackend final : public session::SolveBackend {
     loaded_provenance_ = f.provenance_json;
     loaded_summary_root_ = f.summary_root_json;
     loaded_state_ = f.state_json;
+    loaded_locks_ = f.locks_json;
     loaded_id_ = f.info.header["solution_id"].as_string("solution_id");
     const json root = json::parse(f.summary_root_json, nullptr, false);
     loaded_iteration_ = root.is_object() && root.contains("iteration") ? root["iteration"].get<uint32_t>() : 0;
@@ -979,6 +1130,29 @@ class PreflopBackend final : public session::SolveBackend {
     if (spot_.tree->seats() == 2 && opts_.model == TerminalModel::kTrueGame && prov.is_object() &&
         prov.value("showdown", "dealt") == "expected")
       hu_combo_ = load_hu_combo("", false, {});
+    // MC8: EQR leaves value with their equities: from the tables_dir the solve was given (provenance options),
+    // else the gs_equity cache, nothing generated on open. Not at hand (e.g. the file was copied to a machine
+    // without the three-way table): the preflop strategies still browse, without values (as a blueprint whose
+    // abstraction is missing); the reason is kept in no_values_.
+    if (nlhe::eqr_needs(*spot_.tree, f.blueprint && bk_ ? bp_.get() : nullptr).leaves) {
+      std::vector<std::string> dirs;
+      if (prov.is_object() && prov.contains("options") && prov["options"].is_object()) {
+        const json& o = prov["options"];
+        if (o.contains("tables_dir") && o["tables_dir"].is_string() && !o["tables_dir"].get<std::string>().empty())
+          dirs.push_back(o["tables_dir"].get<std::string>());
+      }
+      dirs.push_back("");  // the gs_equity cache
+      std::string why;
+      for (const std::string& dir : dirs) {
+        try {
+          leaf_ = load_leaf_equity(*spot_.tree, f.blueprint && bk_ ? bp_.get() : nullptr, dir, {}, false);
+          break;
+        } catch (const std::exception& e) {
+          why = e.what();  // the last attempt's (the cache's, naming the command that generates a table)
+        }
+      }
+      if (!leaf_) no_values_ = "leaf_model eqr: no values (the leaf equities are not at hand): " + why;
+    }
     pool_ = std::make_unique<ThreadPool>(ThreadPoolOptions{0, 0, ThreadQos::kUserInitiated});
     value_game_ = std::make_unique<nlhe::PreflopGame>(*spot_.tree, game_settings());
     memory_ = uint64_t(loaded_profile_.size()) * 8;
@@ -987,9 +1161,11 @@ class PreflopBackend final : public session::SolveBackend {
       verify_blueprint_tree(f, *value_game_);
       loaded_post_ = std::make_unique<FilePostflopPolicy>(f, *value_game_);
       memory_ += loaded_post_->bytes() + bk_->table_bytes();
-    } else if (f.blueprint) {
-      values_iteration_ = 0;  // no values without the postflop (preflop strategies still browse)
+    } else if (f.blueprint && no_values_.empty()) {
+      // No values without the postflop (preflop strategies still browse).
+      no_values_ = missing_abs_.empty() ? "abstraction file not found" : missing_abs_;
     }
+    if (!no_values_.empty()) values_iteration_ = 0;
   }
 
   void load_pfref(const std::string& path) {
@@ -1040,6 +1216,8 @@ class PreflopBackend final : public session::SolveBackend {
     g.model = opts_.model;
     g.tables = tables_.get();
     g.hu_combo = hu_combo_.get();
+    g.leaf = leaf_;
+    g.leaf_unvalued = !leaf_ && !no_values_.empty();  // a loaded file browsing without its leaf equities
     if (bp_ && bk_) {
       g.blueprint = bp_;
       g.buckets = bk_;
@@ -1113,7 +1291,7 @@ class PreflopBackend final : public session::SolveBackend {
     json p = json::object();
     p["engine"] = engine_id();
     p["engine_version"] = "0.6.0";
-    p["leaf_model"] = "equity";
+    p["leaf_model"] = spot_.tree ? rules::leaf_kind_name(spot_.tree->spot().leaf.kind) : "equity";
     p["terminal_model"] = pushfold::terminal_model_name(opts_.model);
     p["showdown"] = hu_combo_ ? "expected" : "dealt";
     p["threads"] = threads();
@@ -1136,6 +1314,23 @@ class PreflopBackend final : public session::SolveBackend {
       p["gamma"] = opts_.pf.gamma;
     }
     return p;
+  }
+
+  // MC18: per decision (PreflopTree order) and class, whether the trainer locks the infoset
+  // (pushfold::evaluate_exact's `locked`).
+  std::vector<uint8_t> locked_flags() const {
+    const auto& dec = spot_.tree->decision_nodes();
+    std::vector<uint8_t> f(dec.size() * size_t(K), 0);
+    for (size_t d = 0; d < dec.size(); ++d)
+      for (int c = 0; c < K; ++c) f[d * size_t(K) + size_t(c)] = engine_->locked(uint32_t(dec[d]), uint32_t(c));
+    return f;
+  }
+  // E10b's reg_scale for "lock": false rows: a power of two near the starting pot in chips, over 1024 (one MCCFR
+  // regret update at a reached infoset is of the order of the pot, so the written row has little inertia),
+  // clamped to [2^-24, 1].
+  double lock_regret_scale() const {
+    const double pot = std::max(1.0, double(spot_.view->node(0).pot()));
+    return std::clamp(std::exp2(std::round(std::log2(pot / 1024.0))), std::exp2(-24.0), 1.0);
   }
 
   // The current average strategy as a profile (cached per iteration).
@@ -1299,6 +1494,14 @@ class PreflopBackend final : public session::SolveBackend {
       w.paths.push_back(w.paths.back() + "/" + st);
     }
     return w;
+  }
+  // UA1 (gui_contracts.md §4.15): what a flop root of this solution leads to (kNone for any other preflop node).
+  api::PostflopState flop_state(int32_t pre) const {
+    const McNode& nd = spot_.view->node(pre);
+    if (nd.kind != McKind::kFlop) return api::PostflopState::kNone;
+    if (nd.live() > 2) return api::PostflopState::kMultiway;
+    if (!bp_ || bp_->root_of_pre(pre) < 0) return api::PostflopState::kNoPostflop;
+    return bk_ ? api::PostflopState::kAvailable : api::PostflopState::kAbstractionMissing;
   }
   std::string path_of(const Walk& w, size_t i) const {
     return w.is_post(i) ? w.paths[w.pj(i)] : spot_.view->node(w.pre[i]).path;
@@ -1557,6 +1760,21 @@ class PreflopBackend final : public session::SolveBackend {
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < v.iteration;
     v.values_estimated = true;  // sampled values (mccfr.md §7), for pushfold_exact too
+    // UA1 (gui_contracts.md §4.15): the node's flags and the seats that play on. Postflop: the root's two seats,
+    // bucket strategies, runouts through the turn and river deals (the facade bounds every flag by the
+    // capabilities). A flop root: every seat still in, and what the root leads to.
+    if (post) {
+      const nlhe::PostflopRoot& root = bp_->root(w.root);
+      v.live_seats = {int32_t(root.oop), int32_t(root.ip)};
+      v.flags.abstracted = true;
+      v.flags.runouts = true;
+    } else if (const McNode& nd = spot_.view->node(w.pre.back()); nd.kind == McKind::kFlop) {
+      for (int s = 0; s < n; ++s)
+        if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);
+      api::detail::set_postflop(v.flags, flop_state(w.pre.back()));
+    }
+    // kCategories: per combo on the node's board (none before the flop: classify_into leaves both empty).
+    if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
     std::vector<float> rch(size_t(n) * kNumCombos);
     v.present.assign(size_t(n) * kNumCombos, 0);
     for (int s = 0; s < n; ++s) {
@@ -1565,6 +1783,26 @@ class PreflopBackend final : public session::SolveBackend {
       for (int c = 0; c < kNumCombos; ++c) v.present[size_t(s) * kNumCombos + size_t(c)] = r[size_t(c)] > 0;
     }
     if (q.fields & api::kReach) v.reach = rch;
+    // Range-level weights (nodeview.md §5): at a postflop node the two live seats' reach x matchups (UA1: the
+    // heads-up definition, so their aggregates describe one joint distribution); elsewhere, and for folded seats,
+    // reach alone (mccfr.md §7: no joint matchup weights multiway).
+    std::vector<double> wgt(rch.begin(), rch.end());
+    if (post) {
+      std::vector<float> match(size_t(n) * kNumCombos, 0.f);
+      const std::span<const Card> board(w.board.data(), w.nboard[w.pj(last)]);
+      for (int k = 0; k < 2; ++k) {
+        const int s = v.live_seats[size_t(k)], o = v.live_seats[size_t(1 - k)];
+        const size_t so = size_t(s) * kNumCombos;
+        board_matchups(board, std::span<const float, kNumCombos>(rch.data() + size_t(o) * kNumCombos, kNumCombos),
+                       std::span<float, kNumCombos>(match.data() + so, kNumCombos));
+        const auto& start = sp.weights[size_t(s)];
+        for (int c = 0; c < kNumCombos; ++c) {
+          if (!(start[size_t(c)] > 0)) match[so + size_t(c)] = 0.f;  // outside the seat's starting range
+          wgt[so + size_t(c)] = double(rch[so + size_t(c)]) * match[so + size_t(c)];
+        }
+      }
+      if (q.fields & api::kMatchups) v.matchups = std::move(match);
+    }
     const int A = num_actions(w, last);
     const int actor = actor_of(w, last);
     std::vector<float> strat;
@@ -1603,31 +1841,77 @@ class PreflopBackend final : public session::SolveBackend {
         if (q.fields & api::kActionValues) v.action_ev = aev;
       }
     }
+    // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
+    const bool want_equity = post && (q.fields & api::kEquity) != 0;
+    if (want_equity) {
+      const std::array<std::vector<float>, 2>& eq = equity_at(w, rch, v.live_seats);
+      v.equity.assign(size_t(n) * kNumCombos, 0.f);
+      for (int k = 0; k < 2; ++k)
+        std::copy(eq[size_t(k)].begin(), eq[size_t(k)].end(),
+                  v.equity.begin() + std::ptrdiff_t(v.live_seats[size_t(k)]) * kNumCombos);
+    }
+    const double pot = double(v.header.pot);
+    const bool fresh_eqr =
+        want_equity && want_values && (q.fields & api::kValues) != 0 && !v.values_stale && pot > 0;
+    if (fresh_eqr) {  // nodeview.md §5: ev / (equity x pot), 0 where the equity is 0
+      v.eqr.assign(size_t(n) * kNumCombos, 0.f);
+      for (size_t i = 0; i < v.eqr.size(); ++i)
+        v.eqr[i] = v.equity[i] > 0 ? float(double(ev[i]) / (double(v.equity[i]) * pot)) : 0.f;
+    }
     for (int s = 0; s < n; ++s) {
-      double combos = 0, evs = 0;
+      double combos = 0, wsum = 0, evs = 0, eqs = 0;
       for (int c = 0; c < kNumCombos; ++c) {
         const size_t i = size_t(s) * kNumCombos + size_t(c);
         combos += rch[i];
-        evs += double(rch[i]) * ev[i];
+        wsum += wgt[i];
+        evs += wgt[i] * ev[i];
+        if (want_equity) eqs += wgt[i] * v.equity[i];
       }
       v.seat_combos.push_back(combos);
-      if (want_values) v.seat_ev.push_back(combos > 0 ? evs / combos : 0);
+      if (want_values) v.seat_ev.push_back(wsum > 0 ? evs / wsum : 0);
+      if (want_equity) v.seat_equity.push_back(wsum > 0 ? eqs / wsum : 0);
+      if (fresh_eqr) v.seat_eqr.push_back(wsum > 0 && eqs > 0 ? evs / (eqs * pot) : 0);
     }
     if (A > 0) {
       const double tot = v.seat_combos[size_t(actor)];
+      double wtot = 0;
+      for (int c = 0; c < kNumCombos; ++c) wtot += wgt[size_t(actor) * kNumCombos + size_t(c)];
       for (int a = 0; a < A; ++a) {
-        double cmb = 0, evsum = 0;
+        double cmb = 0, wcmb = 0, evsum = 0;
         for (int c = 0; c < kNumCombos; ++c) {
           const size_t i = size_t(actor) * kNumCombos + size_t(c);
-          const double wgt = double(rch[i]) * strat[size_t(a) * kNumCombos + size_t(c)];
-          cmb += wgt;
-          if (!aev.empty()) evsum += wgt * aev[size_t(a) * kNumCombos + size_t(c)];
+          const double st = strat[size_t(a) * kNumCombos + size_t(c)];
+          cmb += double(rch[i]) * st;
+          wcmb += wgt[i] * st;
+          if (!aev.empty()) evsum += wgt[i] * st * aev[size_t(a) * kNumCombos + size_t(c)];
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-        if (want_values) v.action_ev_avg.push_back(cmb > 0 ? evsum / cmb : 0);
+        if (post) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
+        if (want_values) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
       }
     }
+  }
+  // UA1: the two live seats' showdown equity rows at a postflop node, against each other's reach, cached by
+  // path for the current strategy snapshot (a flop node sweeps 1,176 runouts: tens of milliseconds).
+  const std::array<std::vector<float>, 2>& equity_at(const Walk& w, const std::vector<float>& rch,
+                                                     const api::I32Vec& live) {
+    const std::string key = path_of(w, w.size() - 1);
+    if (equity_iteration_ != iteration() || equity_cache_.size() >= 1024) {
+      equity_cache_.clear();
+      equity_iteration_ = iteration();
+    }
+    auto it = equity_cache_.find(key);
+    if (it != equity_cache_.end()) return it->second;
+    std::array<std::vector<float>, 2> eq;
+    const std::span<const Card> board(w.board.data(), w.nboard[w.pj(w.size() - 1)]);
+    for (int k = 0; k < 2; ++k) {
+      eq[size_t(k)].assign(kNumCombos, 0.f);
+      const size_t o = size_t(live[size_t(1 - k)]) * kNumCombos;
+      showdown_equity(board, std::span<const float, kNumCombos>(rch.data() + o, kNumCombos),
+                      std::span<float, kNumCombos>(eq[size_t(k)].data(), kNumCombos));
+    }
+    return equity_cache_.emplace(key, std::move(eq)).first->second;
   }
 
   // summary/preflop (gsol_format.md §8.3): per decision node path, actor, action tokens, range action_freq and
@@ -1694,6 +1978,7 @@ class PreflopBackend final : public session::SolveBackend {
   uint64_t memory_ = 0;
   std::shared_ptr<const pushfold::ClassTables> tables_;
   std::shared_ptr<const equity::HuComboTable> hu_combo_;
+  std::shared_ptr<const nlhe::LeafEquity> leaf_;  // MC8: EQR leaves
   std::unique_ptr<nlhe::Engine> engine_;
   std::unique_ptr<ThreadPool> pool_;  // pushfold_exact and loaded solutions
   std::unique_ptr<pushfold::ClassGame> cg_;
@@ -1704,6 +1989,9 @@ class PreflopBackend final : public session::SolveBackend {
   bool profile_valid_ = false;
   uint32_t values_iteration_ = 0;
   std::map<std::string, nlhe::NodeValues> value_cache_;  // by canonical path
+  // UA1: the live seats' equity rows per postflop node (canonical path), for the strategy at equity_iteration_
+  std::map<std::string, std::array<std::vector<float>, 2>> equity_cache_;
+  uint32_t equity_iteration_ = 0;
   // MC10
   std::shared_ptr<const nlhe::Blueprint> bp_;
   std::shared_ptr<const nlhe::Bucketing> bk_;
@@ -1711,13 +1999,16 @@ class PreflopBackend final : public session::SolveBackend {
   std::vector<std::vector<std::array<int32_t, 2>>> street_base_;  // per template node: street-start commits
   std::unique_ptr<FilePostflopPolicy> loaded_post_;
   std::string missing_abs_;  // a loaded blueprint whose abstraction is not at hand: the message
+  std::string no_values_;    // a loaded file without values (missing abstraction or leaf equities): why
   MetricVec last_metrics_;
   std::vector<double> ev_se_mbb_;  // sampled ev_seat<s>: the standard errors of the last measure() (mbb)
   std::string parent_id_;
+  std::string locks_json_;  // MC18: the gs.locks/1 document in effect (normalized; "" = none)
   // loaded
   std::unique_ptr<PreflopFile> loaded_file_;
   std::vector<double> loaded_profile_;
   std::string loaded_engine_, loaded_mode_, loaded_provenance_, loaded_summary_root_, loaded_state_, loaded_id_;
+  std::string loaded_locks_;  // the file's `locks` section
   uint32_t loaded_iteration_ = 0;
 };
 
@@ -1730,6 +2021,10 @@ api::EngineInfo nlhe_mccfr_info() {
   e.version = "0.6.0";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
+  // MC18: the lock calls (check_locks / apply_locks / clear_locks / get_locks) work on live jobs at preflop
+  // decisions (hand classes; not blueprint postflop nodes), but the capability stays unadvertised until the GUI
+  // part of MC18 lands (after UA1 / UA3; mc18.md §6-7): the app keys its lock editor, the grid's Lock Strategy
+  // entry and the save sheet's wording on it, and has no seat-aware preflop editor yet.
   e.caps.node_locking = false;
   e.caps.tree_editing = false;
   e.caps.resumable = true;
@@ -1745,6 +2040,9 @@ api::EngineInfo nlhe_mccfr_info() {
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});
   e.metrics.push_back({"nashconv_mbb", "NashConv (exact games only)", "mbb/hand", true});
+  // MC18: with locks, on exact games (2-3 seats): each seat's best-response gain in the locked game.
+  for (int s = 0; s < pushfold::kMaxExactSeats; ++s)
+    e.metrics.push_back({"gain_pct_seat" + std::to_string(s), "Best-response gain seat " + std::to_string(s), "% pot", true});
   for (int s = 0; s < 10; ++s)
     e.metrics.push_back({"ev_seat" + std::to_string(s), "EV seat " + std::to_string(s) + " (estimate)", "mbb/hand", false});
   e.primary_metric = "avg_pos_regret_mbb";
@@ -1782,11 +2080,12 @@ std::unique_ptr<session::SolveBackend> make_pushfold_backend() {
   return std::make_unique<PreflopBackend>(Kind::kPushfold);
 }
 
-std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out) {
+std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out,
+                                                             const std::string& abstraction_file) {
   out = {};
   try {
     auto b = std::make_unique<PreflopBackend>(Kind::kLoaded);
-    b->load(path);
+    b->load(path, abstraction_file);
     return b;
   } catch (const std::bad_alloc&) {
     out = {Code::kOutOfMemory, "out of memory opening " + path, ""};
@@ -1881,8 +2180,12 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   json post = nullptr;
   if (o.engine_id == kPushfoldExactId) {
     est.bytes = uint64_t(K) * uint64_t(c.actions) * 8 * 3;
-    if (c.flop_roots > 0 || cr.tree.seats() > pushfold::kMaxExactSeats)
-      est.warnings.push_back("pushfold_exact solves 2-3 seat trees without flop roots only");
+    if ((c.flop_roots > 0 && cr.tree.seats() > 2) || cr.tree.seats() > pushfold::kMaxExactSeats)
+      est.warnings.push_back("pushfold_exact solves 2-3 seat trees without flop roots (heads-up: flop roots as leaves) only");
+    else if (post_roots > 0)
+      est.warnings.push_back(std::to_string(post_roots) +
+                             " flop roots have a tree.postflop tree: pushfold_exact values flop roots as leaves only "
+                             "(the build refuses this spot; use nlhe_mccfr with a card abstraction)");
     if (cr.tree.seats() == 3) est.bytes += uint64_t(3) * 169 * 169 * 169 * 8;  // the three-way tensors
   } else {
     uint64_t bytes = 0;
@@ -1925,9 +2228,11 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
       }
     }
     est.bytes = bytes;
+    const bool eqr = cr.tree.spot().leaf.kind == rules::LeafKind::kEqr;
     if (c.flop_roots > post_roots || (post_roots > 0 && !abstraction_chosen(opts)))
       est.warnings.push_back(std::to_string(abstraction_chosen(opts) ? c.flop_roots - post_roots : c.flop_roots) +
-                             " flop roots are equity leaves (the pot is shown down on the dealt board)" +
+                             (eqr ? " flop roots are EQR leaves (each pot split by realization factor x class equity)"
+                                  : " flop roots are equity leaves (the pot is shown down on the dealt board)") +
                              (post_roots > 0 && !abstraction_chosen(opts)
                                   ? std::string(": no card abstraction chosen (engine option abstraction.fingerprint)")
                                   : std::string(": no tree.postflop entry matches them")));

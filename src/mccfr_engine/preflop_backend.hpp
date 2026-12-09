@@ -31,8 +31,10 @@ std::unique_ptr<session::SolveBackend> make_mccfr_backend();
 std::unique_ptr<session::SolveBackend> make_pushfold_backend();
 
 // A gs.sol/2 file of game "nlhe_preflop", opened for browsing (and Save As). Never throws: nullptr with `out`
-// kIo / kFormat / kOutOfMemory.
-std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out);
+// kIo / kFormat / kOutOfMemory. `abstraction_file` (UA1, api::OpenOptions): a blueprint's gs.abs/1 file, tried
+// instead of the header's file_hint.
+std::unique_ptr<session::SolveBackend> open_preflop_solution(const std::string& path, api::Status& out,
+                                                             const std::string& abstraction_file = {});
 // A push/fold reference (.pfref, gs.pfref/1: MC5's exact charts) opened like a pushfold_exact solution: its
 // spot, strategy and values (summary/root), browsable and savable as gs.sol/2. Never throws (kFormat / kIo).
 std::unique_ptr<session::SolveBackend> open_pfref_solution(const std::string& path, api::Status& out);

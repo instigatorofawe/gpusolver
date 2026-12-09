@@ -1,9 +1,11 @@
 #include "app/line_view.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 #include "app/node_lock.hpp"
 #include "app/pk_cards.hpp"
 #include "app/runouts_model.hpp"
@@ -145,10 +147,13 @@ size_t count_path_steps(std::string_view p) {
   return n;
 }
 
-std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& seats, const NumberFormat& f) {
+// `only` (UA1): the seats to list (the two live seats at a postflop node); nullptr = every seat.
+std::string stacks_text(const gs::api::NodeHeader& h, const gs::api::SeatVec& seats, const NumberFormat& f,
+                        const std::vector<int>* only = nullptr) {
   std::string out;
   for (size_t i = 0; i < h.stacks.size(); ++i) {
-    if (i) out += " / ";
+    if (only && std::find(only->begin(), only->end(), int(i)) == only->end()) continue;
+    if (!out.empty()) out += " / ";
     out += seat_name(seats, int(i)) + " " + f.amount(double(h.stacks[i]), double(h.pot));
   }
   return out;
@@ -206,12 +211,24 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
       }
       case NodeKind::kChance: {
         b.kind = LineBox::Kind::kChance;
-        b.title = h.street == gs::api::Street::kFlop   ? "TURN"
-                  : h.street == gs::api::Street::kTurn ? "RIVER"
-                                                       : "DEAL";
-        const std::string street = h.street == gs::api::Street::kFlop   ? "Turn"
-                                   : h.street == gs::api::Street::kTurn ? "River"
-                                                                        : "Deal";
+        b.title = h.street == gs::api::Street::kFlop      ? "TURN"
+                  : h.street == gs::api::Street::kTurn    ? "RIVER"
+                  : h.street == gs::api::Street::kPreflop ? "FLOP"
+                                                          : "DEAL";
+        const std::string street = h.street == gs::api::Street::kFlop      ? "Turn"
+                                   : h.street == gs::api::Street::kTurn    ? "River"
+                                   : h.street == gs::api::Street::kPreflop ? "Flop"
+                                                                           : "Deal";
+        // UA1: the flop root of a preflop-rooted tree deals three cards in one step ("DQsJh2h").
+        if (i + 1 < line.size()) {
+          const auto steps = parse_path(line[i + 1].path);
+          if (steps && !steps->empty() && steps->back().kind == PathStep::Kind::kDeal && steps->back().cards.size() == 3) {
+            b.cards = steps->back().cards;
+            for (const int c : b.cards) b.card += card_face(c);
+            b.description = street + " " + b.card;
+            break;
+          }
+        }
         if (i + 1 < line.size()) {
           int card = last_dealt(line[i + 1].path);
           if (card < 0 && line[i + 1].board.size() > h.board.size()) card = line[i + 1].board.back();
@@ -226,7 +243,8 @@ std::vector<LineBox> build_line(const gs::api::NodeHeaderVec& line, const LineOp
             if (b.isomorphic()) b.description += ", solved as " + card_face(*parse_card(b.solved_as));
           }
         }
-        if (b.card.empty()) b.description = street + ": choose a card";
+        if (b.card_index >= 0) b.cards = {b.card_index};
+        if (b.card.empty()) b.description = street + (h.street == gs::api::Street::kPreflop ? ": choose three cards" : ": choose a card");
         break;
       }
       case NodeKind::kTerminalFold:
@@ -261,13 +279,16 @@ NodePanel build_node_panel(const gs::api::NodeView& n, const NumberFormat& f, No
                   : display_node_id(h.path, form, has_pio_ids(h.path, h.street, n.seats.size()));
   for (size_t i = 0; i < h.board.size(); ++i) p.board += (i ? " " : "") + card_name(h.board[i]);
   p.pot = f.amount(double(h.pot), double(h.pot));
-  p.stacks = stacks_text(h, n.seats, f);
+  const std::vector<int> listed = panel_seats(n);  // UA1: the two live seats at a postflop node
+  p.stacks = stacks_text(h, n.seats, f, &listed);
   switch (h.kind) {
     case NodeKind::kDecision:
       p.to_act = seat_full_name(n.seats, h.actor) + " to act";
       break;
     case NodeKind::kChance:
-      p.to_act = h.street == gs::api::Street::kFlop ? "Turn card" : "River card";
+      p.to_act = h.street == gs::api::Street::kPreflop ? "Flop"
+                 : h.street == gs::api::Street::kFlop  ? "Turn card"
+                                                       : "River card";
       break;
     case NodeKind::kTerminalFold:
       p.to_act = "Fold";
@@ -277,7 +298,8 @@ NodePanel build_node_panel(const gs::api::NodeView& n, const NumberFormat& f, No
       break;
   }
   const bool have_values = !n.ev.empty() || !n.seat_ev.empty();
-  for (size_t s = 0; s < n.seats.size(); ++s) {
+  for (const int si : listed) {
+    const size_t s = size_t(si);
     SeatValues v;
     v.name = seat_full_name(n.seats, int(s));
     v.acting = h.kind == NodeKind::kDecision && h.actor == int(s);

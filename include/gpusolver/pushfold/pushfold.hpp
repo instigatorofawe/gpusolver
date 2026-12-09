@@ -104,25 +104,43 @@ struct ContestedPot {
 };
 struct TerminalInfo {
   int32_t node = -1;
-  bool showdown = false;  // an all-in showdown (else a fold terminal)
+  bool showdown = false;  // an all-in showdown or a flop root (else a fold terminal)
+  // MC8: a flop root (a leaf). With the equity leaf model it is a showdown on the board (terminal_utility);
+  // with EQR (`eqr`) its contested pots are split by rules::eqr_split with these factors (ClassGame).
+  bool flop = false, eqr = false;
+  std::array<double, kMaxSeats> factor{};
   SeatMask live = 0;
   std::array<double, kMaxSeats> fixed{};  // chips: sole pots + returned - committed - antes
   std::vector<ContestedPot> contested;
 };
-// Every terminal of the tree in node-id order. Throws std::invalid_argument for a flop root.
-std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree);
+// Every terminal of the tree in node-id order. Throws std::invalid_argument for a flop root unless
+// `flop_roots` (MC8: flop roots as leaves under the spot's leaf model).
+std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree, bool flop_roots = false);
 // Utility of `seat` at a terminal for the given hand ranks (higher is better; read for eligible seats only):
 // each contested pot is split equally between its eligible seats of the highest rank.
 double terminal_utility(const TerminalInfo& t, int seat, std::span<const uint16_t> ranks);
+// MC8: class-level all-in equities for EQR leaves (rules::LeafModel): eq2[i * 169 + j] (heads-up, class i
+// against j) and the three-way pot share of class a against b and c (needed only for a pot of three).
+struct LeafEquities {
+  const double* eq2 = nullptr;
+  std::function<double(int a, int b, int c)> share3;
+};
+// Utility of `seat` at an EQR leaf (TerminalInfo::eqr) for the seats' hand classes: each contested pot split by
+// rules::eqr_split over its eligible seats in seat order (the split of nlhe_mccfr's game, nlhe_game.hpp; no rake).
+double leaf_utility(const TerminalInfo& t, int seat, std::span<const int> classes, const LeafEquities& le);
 
 // ---------------------------------------------------------------------------------------------------------
 // Game
 
-// A compiled tree plus a class model. Two or three seats; every terminal a fold or an all-in showdown.
+// A compiled tree plus a class model. Two or three seats; every terminal a fold or an all-in showdown, or
+// (MC8, two seats only) a flop root valued by the spot's leaf model: the equity leaf pays the class equity
+// (the expectation over the boards of the dealt-board showdown), the EQR leaf the class-level EQR split
+// (exactly the leaf of nlhe_mccfr's game, nlhe_game.hpp), so this is the full-width reference of "HU preflop
+// with leaf values" (preflop_scope.md §3.1, §6 V7).
 class ClassGame {
  public:
-  // Throws std::invalid_argument naming the problem: more than 3 seats, a flop root, tables missing for the
-  // model (three-way tables for 3 seats, E2 for the true game), classes mismatched.
+  // Throws std::invalid_argument naming the problem: more than 3 seats, a flop root with three seats, tables
+  // missing for the model (three-way tables for 3 seats, E2 for the true game), classes mismatched.
   ClassGame(const rules::PreflopTree& tree, const ClassTables& tables, TerminalModel model);
 
   const rules::PreflopTree& tree() const { return *tree_; }
@@ -165,6 +183,10 @@ class ClassGame {
   std::vector<TerminalInfo> terminals_;
   std::vector<int32_t> terminal_of_node_;  // node -> terminal index or -1
   std::vector<int32_t> last_edge_;         // nodes x seats
+  // MC8, heads-up EQR leaves: K x K tables of a seat's share of the pot (its class, the other's class), and per
+  // terminal and seat the table to use (-1: the class equity eq2).
+  std::vector<std::vector<double>> leaf_share_;
+  std::vector<std::array<int32_t, 2>> leaf_table_;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -184,7 +206,11 @@ struct Evaluation {
 std::vector<double> uniform_profile(const rules::PreflopTree& tree, int classes = kClasses);
 // Exact values, best responses and NashConv of `profile` (rows need not be normalized exactly: each row is
 // used as given). `pool` may be null.
-Evaluation evaluate_exact(const ClassGame& game, std::span<const double> profile, ThreadPool* pool = nullptr);
+// `locked` (MC18 node locking; empty = none): one flag per infoset, locked[d * classes + c] for decision d
+// (PreflopTree::decision_nodes order) and class c. A best response plays the profile's row at a locked infoset of
+// its own (the locked game's best response: gui_contracts.md §4.13), so gains and NashConv are the locked game's.
+Evaluation evaluate_exact(const ClassGame& game, std::span<const double> profile, ThreadPool* pool = nullptr,
+                          std::span<const uint8_t> locked = {});
 
 // ---------------------------------------------------------------------------------------------------------
 // Solver

@@ -132,6 +132,22 @@ api::NavResult load_nav(const std::string& name) {
   v.action_freq = vec<double>(n, "action_freq");
   v.action_combos = vec<double>(n, "action_combos");
   v.action_ev_avg = vec<double>(n, "action_ev_avg");
+  v.live_seats = vec<int32_t>(n, "live_seats");  // UA1 (gui_contracts.md §4.15)
+  if (n.contains("flags")) {
+    const json& f = n.at("flags");
+    v.flags.abstracted = f.value("abstracted", false);
+    v.flags.runouts = f.value("runouts", false);
+    v.flags.locks = f.value("locks", false);
+    v.flags.tree_edit = f.value("tree_edit", false);
+    v.flags.postflop_available = f.value("postflop_available", false);
+    const std::string p = f.value("postflop", "none");
+    v.flags.postflop = p == "available"             ? api::PostflopState::kAvailable
+                       : p == "multiway"            ? api::PostflopState::kMultiway
+                       : p == "no_postflop"         ? api::PostflopState::kNoPostflop
+                       : p == "abstraction_missing" ? api::PostflopState::kAbstractionMissing
+                                                    : api::PostflopState::kNone;
+    v.flags.postflop_reason = f.value("postflop_reason", "");
+  }
   return r;
 }
 

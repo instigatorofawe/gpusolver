@@ -122,6 +122,11 @@ bad = [
     (BP, ["tree", "postflop", 0, "tree", "sizes", "flop", 0, "role"], "BTN"),
     (BP, ["tree", "postflop", 0, "when", "pot_type"], ["6bp"]),
     (BP, ["tree", "leaf_model"], {"kind": "solver"}),
+    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"ip": 1.05}}),             # MC8: tables by pot type
+    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"heads_up": {"srp": [0.9]}}}),
+    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"heads_up": {"6bp": [1, 1]}}}),
+    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"three_way": {"srp": [1, 0, 1]}}}),
+    (SIX, ["tree", "max_postflop_players"], 4),
 ]
 for name, path, value in bad:
     s = copy.deepcopy(by_name[name])
@@ -143,7 +148,9 @@ good = [
     (SIX, ["game", "ante"], {"mode": "bb", "amount": 100}),
     (SIX, ["game", "rake"], {"pct": 5, "cap": 300, "no_flop_no_drop": True,
                              "cap_tiers": {"by": "dealt", "tiers": [{"players_gte": 2, "cap": 50}, {"players_gte": 5, "cap": 300}]}}),
-    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"ip": 1.05}}),
+    (SIX, ["tree", "leaf_model"], {"kind": "eqr", "params": {"heads_up": {"srp": [0.9, 1.1]},
+                                                              "three_way": {"5bp+": [1, 1, 1]}}}),
+    (SIX, ["tree", "max_postflop_players"], 3),
     (SIX, ["tree", "open_limps"], True),
     (HU, ["tree", "edits"], [{"op": "add_size", "at": "X/B18", "size": "120c"}]),
 ]

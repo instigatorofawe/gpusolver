@@ -151,7 +151,9 @@ export component NodeInfo inherits Rectangle {
                 accessible-role: AccessibleRole.button;
                 accessible-label: c.tip;
                 accessible-action-default => {
-                    if (c.box >= 0) { root.chance-clicked(c.box); } else { ViewsBridge.board-card-clicked(i); }
+                    if (c.slot >= 0) {
+                        root.command("nav.flop_card:" + c.box + ":" + c.slot);
+                    } else if (c.box >= 0) { root.chance-clicked(c.box); } else { ViewsBridge.board-card-clicked(i); }
                 }
                 Caption {
                     text: c.label;
@@ -162,7 +164,9 @@ export component NodeInfo inherits Rectangle {
                 }
                 card-area := TouchArea {
                     clicked => {
-                        if (c.box >= 0) {
+                        if (c.slot >= 0) {
+                            root.command("nav.flop_card:" + c.box + ":" + c.slot);
+                        } else if (c.box >= 0) {
                             root.chance-clicked(c.box);
                         } else {
                             ViewsBridge.board-card-clicked(i);

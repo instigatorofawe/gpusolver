@@ -103,6 +103,7 @@ struct Context {
   size_t T = 0, nodes = 0;
   bool any_showdown = false;
   std::vector<int32_t> terminal_index;  // node -> terminal or -1
+  const LeafEquities* leaf = nullptr;     // MC8: EQR leaves
 };
 
 // Per-thread work buffers for one deal.
@@ -158,7 +159,9 @@ void fill_util(const Context& cx, DealWork& w) {
   w.util.resize(cx.T * n);
   for (size_t t = 0; t < cx.T; ++t)
     for (size_t s = 0; s < n; ++s)
-      w.util[t * n + s] = terminal_utility(cx.terms[t], int(s), std::span<const uint16_t>(w.rank.data(), n));
+      w.util[t * n + s] = cx.terms[t].eqr
+                              ? leaf_utility(cx.terms[t], int(s), std::span<const int>(w.cls.data(), n), *cx.leaf)
+                              : terminal_utility(cx.terms[t], int(s), std::span<const uint16_t>(w.rank.data(), n));
 }
 
 // others[s] = product of reach[j] over j != s (prefix and suffix products: no division).
@@ -189,11 +192,17 @@ void run_chunks(ThreadPool* pool, int64_t chunks, F&& f) {
 SampledResult evaluate_sampled(const rules::PreflopTree& tree, std::span<const double> profile,
                                const SampledOptions& opt) {
   const auto t0 = std::chrono::steady_clock::now();
-  Context cx{tree, profile, terminal_infos(tree), 0, 0, 0, false, {}};
+  Context cx{tree, profile, terminal_infos(tree, true), 0, 0, 0, false, {}, &opt.leaf};
   cx.n = tree.seats();
   cx.T = cx.terms.size();
   cx.nodes = tree.size();
-  for (const auto& t : cx.terms) cx.any_showdown |= t.showdown;
+  for (const auto& t : cx.terms) {
+    cx.any_showdown |= t.showdown && !t.eqr;
+    if (!t.eqr) continue;
+    if (!opt.leaf.eq2) throw std::invalid_argument("sampled evaluation: EQR leaves need SampledOptions::leaf");
+    if (std::popcount(uint32_t(t.live)) >= 3 && !opt.leaf.share3)
+      throw std::invalid_argument("sampled evaluation: three-way EQR leaves need SampledOptions::leaf.share3");
+  }
   cx.terminal_index.assign(cx.nodes, -1);
   for (size_t t = 0; t < cx.T; ++t) cx.terminal_index[size_t(cx.terms[t].node)] = int32_t(t);
   const auto& dec = tree.decision_nodes();

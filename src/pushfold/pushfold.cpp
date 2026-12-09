@@ -134,13 +134,13 @@ ClassTables load_equity_tables_from_dir(int seats, TerminalModel model, const st
 // ---------------------------------------------------------------------------------------------------------
 // Terminals
 
-std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree) {
+std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree, bool flop_roots) {
   const int n = tree.seats();
   std::vector<TerminalInfo> out;
   for (int32_t id = 0; id < int32_t(tree.size()); ++id) {
     const rules::Node& nd = tree.node(id);
     if (nd.kind == rules::NodeKind::kDecision) continue;
-    if (nd.kind == rules::NodeKind::kFlopRoot)
+    if (nd.kind == rules::NodeKind::kFlopRoot && !flop_roots)
       throw std::invalid_argument(
           "node " + tree.path(id) +
           " is a flop root: pushfold_exact needs a tree whose terminals are all folds and "
@@ -154,12 +154,17 @@ std::vector<TerminalInfo> terminal_infos(const rules::PreflopTree& tree) {
       in.dead[size_t(s)] = dead[size_t(s)];
     }
     in.folded = SeatMask(~uint32_t(nd.live_mask)) & ((SeatMask(1) << n) - 1);
-    in.saw_flop = nd.kind == rules::NodeKind::kShowdown;
+    in.saw_flop = nd.kind != rules::NodeKind::kFold;
     const Pots pots = build_pots(in);
     TerminalInfo t;
     t.node = id;
-    t.showdown = nd.kind == rules::NodeKind::kShowdown;
+    t.showdown = nd.kind != rules::NodeKind::kFold;
     t.live = nd.live_mask;
+    if (nd.kind == rules::NodeKind::kFlopRoot) {
+      t.flop = true;
+      t.eqr = tree.spot().leaf.kind == rules::LeafKind::kEqr;
+      if (t.eqr) t.factor = rules::eqr_factors_at(tree, id);
+    }
     for (int s = 0; s < n; ++s)
       t.fixed[size_t(s)] =
           double(pots.returned[size_t(s)]) - double(commit[size_t(s)]) - double(dead[size_t(s)]);
@@ -197,6 +202,33 @@ double terminal_utility(const TerminalInfo& t, int seat, std::span<const uint16_
   return u;
 }
 
+double leaf_utility(const TerminalInfo& t, int seat, std::span<const int> classes, const LeafEquities& le) {
+  double u = t.fixed[size_t(seat)];
+  for (const ContestedPot& p : t.contested) {
+    if (!((p.eligible >> seat) & 1)) continue;
+    int el[rules::kEqrMaxPlayers], k = 0, me = 0;
+    for (SeatMask m = p.eligible; m && k < rules::kEqrMaxPlayers; m &= m - 1) {
+      if (std::countr_zero(m) == seat) me = k;
+      el[k++] = std::countr_zero(m);
+    }
+    double f[rules::kEqrMaxPlayers], e[rules::kEqrMaxPlayers], sh[rules::kEqrMaxPlayers];
+    for (int j = 0; j < k; ++j) f[j] = t.factor[size_t(el[j])];
+    const int c0 = classes[size_t(el[0])], c1 = classes[size_t(el[1])];
+    if (k == 2) {
+      e[0] = le.eq2[size_t(c0) * kClasses + size_t(c1)];
+      e[1] = 1.0 - e[0];
+    } else {
+      const int c2 = classes[size_t(el[2])];
+      e[0] = le.share3(c0, c1, c2);
+      e[1] = le.share3(c1, c0, c2);
+      e[2] = le.share3(c2, c0, c1);
+    }
+    rules::eqr_split(k, f, e, sh);
+    u += p.amount * sh[me];
+  }
+  return u;
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Game
 
@@ -214,7 +246,38 @@ ClassGame::ClassGame(const rules::PreflopTree& tree, const ClassTables& tables, 
       throw std::invalid_argument(
           "class tables: the true game with three seats needs E2[i, j | k] (dead_class)");
   }
-  terminals_ = terminal_infos(tree);
+  if (n_ > 2 && tree.counts().flop_roots > 0)
+    throw std::invalid_argument("pushfold_exact: flop roots (leaves) are supported heads-up only, not with " +
+                                std::to_string(n_) + " seats");
+  terminals_ = terminal_infos(tree, n_ == 2);
+  // MC8: heads-up EQR leaves. Seat s's share against the other seat o, with the shares of a pot computed in
+  // seat order exactly as nlhe_game.cpp does (so the two games agree to the last bit of the split).
+  leaf_table_.assign(terminals_.size(), {-1, -1});
+  {
+    std::vector<std::array<double, 2>> keys;  // the factor pairs (seat 0, seat 1) of the tables built so far
+    for (size_t t = 0; t < terminals_.size(); ++t) {
+      const TerminalInfo& ti = terminals_[t];
+      if (!ti.eqr) continue;
+      const std::array<double, 2> f{ti.factor[0], ti.factor[1]};
+      size_t k = 0;
+      while (k < keys.size() && keys[k] != f) ++k;
+      if (k == keys.size()) {
+        keys.push_back(f);
+        std::vector<double> s0(K * K), s1(K * K);
+        for (size_t a = 0; a < K; ++a)
+          for (size_t b = 0; b < K; ++b) {  // seat 0 holds a, seat 1 holds b
+            const double e[2] = {tables.eq2[a * K + b], 1.0 - tables.eq2[a * K + b]};
+            double sh[2];
+            rules::eqr_split(2, f.data(), e, sh);
+            s0[a * K + b] = sh[0];
+            s1[b * K + a] = sh[1];
+          }
+        leaf_share_.push_back(std::move(s0));
+        leaf_share_.push_back(std::move(s1));
+      }
+      leaf_table_[t] = {int32_t(2 * k), int32_t(2 * k + 1)};
+    }
+  }
   terminal_of_node_.assign(tree.size(), -1);
   for (size_t t = 0; t < terminals_.size(); ++t) terminal_of_node_[size_t(terminals_[t].node)] = int32_t(t);
   // The tree's edge array is contiguous per decision; its size is the sum over decisions.
@@ -305,9 +368,11 @@ void ClassGame::terminal_cfv(int seat, std::span<const double> reach, std::vecto
       for (const ContestedPot& p : ti.contested) pot += p.amount;
       const double fixed = ti.fixed[size_t(seat)];
       double* o = out.data() + t * K;
+      const int32_t lt = leaf_table_[t][size_t(seat)];  // MC8: an EQR leaf's split instead of the equity
+      const double* share = lt < 0 ? tb.eq2.data() : leaf_share_[size_t(lt)].data();
       for (size_t c = 0; c < K; ++c) {
         const double* w = tb.w2.data() + c * K;
-        const double* e = tb.eq2.data() + c * K;
+        const double* e = share + c * K;
         double sw = 0, se = 0;
         for (size_t j = 0; j < K; ++j) {
           const double x = w[j] * r[j];
@@ -426,7 +491,8 @@ namespace {
 // Bottom-up pass for one seat: values under the profile (val) and, if br != nullptr, best-response values.
 // q (optional, profile layout): the counterfactual value of each action at the seat's decisions.
 void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, const std::vector<double>& tcfv,
-               std::vector<double>& val, std::vector<double>* br, std::vector<double>* q) {
+               std::vector<double>& val, std::vector<double>* br, std::vector<double>* q,
+               std::span<const uint8_t> locked = {}) {
   const rules::PreflopTree& tree = g.tree();
   const size_t K = size_t(g.classes());
   val.assign(tree.size() * K, 0.0);
@@ -448,16 +514,21 @@ void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, co
     if (nd.actor == seat) {
       const double* row = profile.data() + size_t(tree.action_offset(nd.decision)) * K;
       double* qrow = q ? q->data() + size_t(tree.action_offset(nd.decision)) * K : nullptr;
+      const uint8_t* lk = locked.empty() ? nullptr : locked.data() + size_t(nd.decision) * K;
       for (size_t c = 0; c < K; ++c) {
-        double s = 0, best = -INFINITY;
+        double s = 0, best = -INFINITY, follow = 0;
         for (size_t a = 0; a < k; ++a) {
           const double cv = val[size_t(edges[a].child) * K + c];
           s += row[c * k + a] * cv;
           if (qrow) qrow[c * k + a] = cv;
-          if (b) best = std::max(best, (*br)[size_t(edges[a].child) * K + c]);
+          if (b) {
+            const double cb = (*br)[size_t(edges[a].child) * K + c];
+            best = std::max(best, cb);
+            follow += row[c * k + a] * cb;
+          }
         }
         v[c] = s;
-        if (b) b[c] = best;
+        if (b) b[c] = lk && lk[c] ? follow : best;  // a locked infoset plays its lock in the best response too
       }
     } else {
       for (size_t a = 0; a < k; ++a) {
@@ -474,8 +545,11 @@ void seat_pass(const ClassGame& g, int seat, std::span<const double> profile, co
 
 }  // namespace
 
-Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, ThreadPool* pool) {
+Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, ThreadPool* pool,
+                          std::span<const uint8_t> locked) {
   if (profile.size() != g.profile_size()) throw std::invalid_argument("profile size does not match the tree");
+  if (!locked.empty() && locked.size() != g.tree().decision_nodes().size() * size_t(g.classes()))
+    throw std::invalid_argument("locked flags: one per decision and class");
   const size_t K = size_t(g.classes());
   const int n = g.seats();
   const double scale = 1.0 / (g.total_weight() * double(g.tree().spot().bb));
@@ -488,7 +562,7 @@ Evaluation evaluate_exact(const ClassGame& g, std::span<const double> profile, T
   ev.action_value_bb.assign(g.profile_size(), 0.0);
   for (int s = 0; s < n; ++s) {
     g.terminal_cfv(s, reach, tcfv, pool);
-    seat_pass(g, s, profile, tcfv, val, &br, &ev.action_value_bb);
+    seat_pass(g, s, profile, tcfv, val, &br, &ev.action_value_bb, locked);
     double v = 0, b = 0;
     for (size_t c = 0; c < K; ++c) {
       v += val[c];

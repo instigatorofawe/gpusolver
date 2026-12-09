@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "gpusolver/abs/abstraction.hpp"
+#include "gpusolver/abs/build.hpp"
 #include "gpusolver/abs/features.hpp"
 #include "gpusolver/abs/kmeans.hpp"
 #include "gpusolver/combos.hpp"
@@ -692,4 +693,32 @@ TEST(abs_canonical_flops) {
         CHECK(m == flops[cf.id].cards);
       }
   for (uint32_t i = 0; i < kFlopBoardClasses; ++i) CHECK_EQ(seen[i], uint32_t(flops[i].multiplicity));
+}
+
+TEST(abs_ladder_presets) {
+  // The §5.2 bucket ladder (preflop_scope.md; b10000 / b20000 added by MC11b): every preset has the same
+  // settings but k, so the Lloyd sample per bucket stays 8,192 from k = 512 on and the rungs differ only in B.
+  const BuildConfig base = preset_config("b5000");
+  const std::vector<std::pair<std::string, uint32_t>> ladder = {
+      {"bringup", 200}, {"b500", 500},     {"default", 1000},   {"b2000", 2000},
+      {"b5000", 5000},  {"b10000", 10000}, {"b20000", 20000}};
+  for (const auto& [name, k] : ladder) {
+    const BuildConfig c = preset_config(name);
+    CHECK(c.preset == name);
+    for (int s = 0; s < 3; ++s) CHECK_EQ(c.buckets[size_t(s)], k);
+    CHECK(c.max_iters == base.max_iters);
+    CHECK_EQ(c.seed, base.seed);
+    CHECK_EQ(c.init_sample, base.init_sample);
+    CHECK_EQ(c.lloyd_sample, base.lloyd_sample);
+    CHECK_EQ(c.lloyd_per_bucket, base.lloyd_per_bucket);
+    CHECK_EQ(c.ochs_clusters, base.ochs_clusters);
+    CHECK(k < kNoBucket);  // bucket ids stay below the u16 "blocked" marker
+  }
+  bool threw = false;
+  try {
+    preset_config("b50000");
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
 }

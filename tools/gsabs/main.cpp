@@ -1,7 +1,7 @@
 // clang-format off
 // gsabs: the card-abstraction pipeline on the command line (docs/design/mc9.md §5).
 //
-// gsabs build [--preset bringup|default|b500|b2000|b5000] [--buckets F,T,R] [--iters F,T,R] [--seed S]
+// gsabs build [--preset bringup|default|b500|b2000|b5000|b10000|b20000] [--buckets F,T,R] [--iters F,T,R] [--seed S]
 //             [--init-sample N] [--lloyd-sample N] [--lloyd-per-bucket N] [--threads N] [--no-hamerly]
 //             [--checks F,T,R] [--out FILE | --dir DIR] [--git HASH] [--no-provenance] [--report FILE]
 //     Generates an abstraction and writes it (default: <cache dir>/<fingerprint>.gsabs). Prints a JSON

@@ -11,6 +11,8 @@
 //                      169 x (k - 1) f32, class-major (the last action is the remainder)
 //   summary/root       json, required: {"ev": [N, mbb/hand], "iteration": rounds, "samples": n, "metrics": {...}}
 //   summary/preflop    json, optional: per decision node path, actor, actions, range action_freq, seat_combos
+//   locks              json, optional (MC18): the gs.locks/1 document in effect (gsol_format.md §4.6); the strategy
+//                      sections already hold the locked rows, a continued Full save re-applies it
 //   state/regrets      chunked (kind 3: f32 state, zstd level 1, CRC-32), Full only: per decision node 169 x k f32
 //   state/averages     chunked (kind 6: f64 state, zstd level 1, CRC-32), Full only: per decision node 169 x k f64
 // (state/* in store order: Store::export_regrets / export_averages, mccfr.md §5.)
@@ -66,6 +68,7 @@ struct PreflopSaveInput {
   std::string provenance_json = "{}";
   std::string summary_root_json = "{}";
   std::string summary_preflop_json;  // "" = omitted
+  std::string locks_json;            // MC18: the normalized gs.locks/1 document in effect ("" = no section)
   // Full: the header's `state` object and the two tables in store order (or the raw sections of a loaded file).
   std::string state_json;
   std::span<const float> regrets;
@@ -98,6 +101,7 @@ struct PreflopFile {
   int seats = 0;
   std::string engine, save_mode, spot_json, spot_key, rules_fingerprint;
   std::string provenance_json, summary_root_json, summary_preflop_json, state_json;
+  std::string locks_json;  // MC18: the `locks` section ("" = none)
 };
 // Header and section table of an nlhe_preflop file (§5 rules 1-3 and the game's required sections). Throws
 // solfile::FormatError (or std::runtime_error for I/O).

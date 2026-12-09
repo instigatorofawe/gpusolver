@@ -11,10 +11,10 @@ JSON. They lived in `apps/mac/Fixtures` until the SwiftUI app was removed (2026-
 | `progress_running.json` | `Progress` | mid-solve at iteration 40: metrics, trace, ETA |
 | `progress_finished.json` | `Progress` | finished at iteration 370 (accuracy reached), stop reason, value pass done |
 | `nav_root_ready.json` | `NavResult` | root at iteration 0 (uniform strategy, no values) |
-| `nav_root.json` | `NavResult` | root after the solve, all fields (`kStrategy`…`kEquity`) |
+| `nav_root.json` | `NavResult` | root after the solve, all fields (`kStrategy`…`kEquity`); since UA1 every node also carries `flags` and `live_seats` [0, 1] (gui_contracts.md §4.15) |
 | `nav_X_B18.json` | `NavResult` | OOP facing a bet (fold / call), line of 2 |
 | `nav_X_B18_C_D8d.json` | `NavResult` | first turn decision through an isomorphic card: `resolved_path` `X/B18/C/D8c`; the data are D8c's node in the display suits (clubs and diamonds swapped), as the engine serves it (the stub does so since the L2 + L4 integration, which regenerated the D8d and runout seeds) |
-| `chance_X_B18_C.json` | `ChanceView` | the turn chance node: 52 cards, 3 dead, isomorphic cards with representatives |
+| `chance_X_B18_C.json` | `ChanceView` | the turn chance node: 52 cards, 3 dead, isomorphic cards with representatives; `postflop` `none` (UA1) |
 | `line_X_B18_C_D8d_X.json` | `LineResult` | headers from the root to a turn node, `taken` filled |
 | `nav_error_not_found.json` | `NavResult` | an unknown path: `status.code` `not_found`, `location` = the bad token |
 | `category_defs.json` | `CategoryDefs` | v0.2 (W1): the hand category table (made categories, draw flags, draw classes; gui_contracts.md §4.2) |

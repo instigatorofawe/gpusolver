@@ -891,7 +891,7 @@ exactly". App-core generalizations: N-seat `Betting` in `node_path.cpp` (or acto
 
 ### 7.7 Database seam
 
-Option MC13 (not needed for the 6-max goal; it waits for the GUI's E7b store). A blueprint is one solution with many charts: index `summary/preflop` nodes in C11's `nodes` table plus
+Option MC13 (not needed for the 6-max goal; it builds on the GUI's E7b store, which is done). A blueprint is one solution with many charts: index `summary/preflop` nodes in C11's `nodes` table plus
 `engine`, `seats`, `stack_bb`, `rules_fingerprint`; derived exact HU spots link by `derived_from`;
 abstractions are content-addressed `gs.abs/1` files; flop canonicalization (1,755) uses the same indexer.
 
@@ -937,7 +937,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC16 | 9/10-max scale-out and profiling | 0.75 | MC10 | |
 | MC17 | 6-max production run, V8 report (per-root T1, T3, seat reduction, chart comparison) | 0.5 | MC11, MC12b | |
 | MC18 | **Preflop node locking** (added to the roadmap by the user 2026-12-08, for exploitative preflop: e.g. a pool that folds too little to 3-bets, so 3-bets go bigger and more linear and defence narrower; not scheduled). Engine: `nlhe_mccfr` accepts the E10 lock contract (`check_locks` / `apply_locks` / `clear_locks` / `get_locks`, gs.locks/1) at preflop decision nodes, per hand class (169, expanded to 1,326 with the class mask) or per combo; ES samples the locked seat's action from the lock and skips regret and average updates at locked infosets (the average there is the lock); locks are saved in the `.isol` and restored on continue; deterministic mode stays reproducible; `adjust_lock_strategy`-style frequency locks ("fold 40% to a 3-bet", distributed over classes by the current strategy's order) for pool tendencies; blueprint postflop (bucket) nodes not lockable in v1. Reports: per-seat EV of the locked solve against the unlocked one (the exploit's value). GUI: U11's locking UI on preflop nodes (seat-aware, 169-class grid), `node_locking` reported per node (unified_app.md §3.2). Validation: lock one side of HU and 3-way push/fold and check the other side's strategy and EV against an exact best response (MC5's `pushfold_exact` / NashConv evaluator); lock-then-unlock reproduces the unlocked solve's statistics | 1.0 | MC6, E10 (contract), U11 (GUI); UA1 for per-node flags | |
-| *MC13* | *Option: store / database seam (needs the GUI's E7b, not yet scheduled; not needed for the 6-max goal)* | 0.75 | MC6, E7b | |
+| *MC13* | *Option: store / database seam (builds on the GUI's E7b, done; not needed for the 6-max goal)* | 0.75 | MC6, E7b | |
 | *MC9g* | *Option: GPU k-means/features* | 0.75 | MC9 | |
 | *MC14* | *Option: 3-way postflop (user decision)* | 2.0-2.5 | MC10, MC8 evidence | |
 | MC15a | PCS vs ES A/B on exact HU postflop: PCS training mode in the CPU engine (`CpuSolverOptions::sampling`), `HuPostflopGame` (the engine's tree as an MCCFR game), `bench/pcs_es_ab`, measurements on S1-S3 (done 2026-12-07, review fixes 2026-12-08; mc15a.md: vector beats ES by 300-1,200× on S2, full width beats PCS; recommendation: vector HU postflop trainer, ES for preflop and multiway; for many-flop trees "flops sampled, full width below" is a hypothesis for MC11b / MC10 to measure) | 0.75 | MC4 | with M1a, MC0b |
@@ -1123,7 +1123,7 @@ mc4.md §7 (the details are there):
     (PL14) and exposing PCS in the product are decided later, by measurement. Chance-sampled CFR and other
     sampler comparisons for multiway are not pursued for now: three-handed preflop stays ES with an abstracted
     postflop until the real use case can be measured (mc15a.md §7, mc15b.md §6).
-14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b, which is not scheduled.
+14. **Database seam (MC13)** moved to the options: it depends on the GUI's E7b (done since; UA1 doc pass, 2026-12-09).
     Agree? **Open.**
 15. **Who is restricted when a short all-in leaves two deep stacks** (MC0 review)? MC0 first restricted
     whoever acts *first* (a capped call that keeps chips was legal only if no other live seat could keep

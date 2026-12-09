@@ -637,3 +637,68 @@ TEST(pushfold_refuses_what_it_cannot_solve) {
   }
   CHECK(threw);
 }
+
+// MC18: lock-aware best responses. No flags = the plain evaluation bit for bit; every infoset of a seat locked =
+// no gain for that seat (bit for bit its value); heads-up, the small blind's one decision locked for some classes
+// = the value of the profile in which the other classes play their best action; with three seats the locked best
+// response lies between the value and the unlocked best response.
+TEST(pushfold_locked_best_response) {
+  const ClassTables tb = toy_tables();
+  const int K = tb.classes;
+  {
+    const std::vector<double> st{3, 7};
+    const rules::PreflopTree tree = compile_or_throw(pushfold_spot(2, st, 0.5));
+    const ClassGame game(tree, tb, TerminalModel::kTrueGame);
+    const std::vector<double> prof = random_profile(tree, K, 41);
+    const auto& dec = tree.decision_nodes();
+    const Evaluation plain = evaluate_exact(game, prof);
+    std::vector<uint8_t> none(dec.size() * size_t(K), 0);
+    const Evaluation zero = evaluate_exact(game, prof, nullptr, none);
+    for (int s = 0; s < 2; ++s) CHECK(zero.best_response_bb[size_t(s)] == plain.best_response_bb[size_t(s)]);
+    // The small blind (it acts first: decision 0) locked on classes 0 and 2.
+    const int sb = tree.node(dec[0]).actor;
+    std::vector<uint8_t> lk(dec.size() * size_t(K), 0);
+    lk[0] = lk[2] = 1;
+    const Evaluation e = evaluate_exact(game, prof, nullptr, lk);
+    std::vector<double> best = prof;
+    const size_t k = tree.node(dec[0]).num_edges;
+    for (int c = 0; c < K; ++c) {
+      if (lk[size_t(c)]) continue;
+      size_t pick = 0;
+      for (size_t a = 1; a < k; ++a)
+        if (plain.action_value_bb[size_t(c) * k + a] > plain.action_value_bb[size_t(c) * k + pick]) pick = a;
+      for (size_t a = 0; a < k; ++a) best[size_t(c) * k + a] = a == pick ? 1.0 : 0.0;
+    }
+    CHECK_NEAR(e.best_response_bb[size_t(sb)], evaluate_exact(game, best).value_bb[size_t(sb)], 1e-12);
+    CHECK(e.gain_bb[size_t(sb)] > 0 && e.gain_bb[size_t(sb)] < plain.gain_bb[size_t(sb)]);
+    CHECK(e.best_response_bb[size_t(1 - sb)] == plain.best_response_bb[size_t(1 - sb)]);
+    // Every infoset of the small blind locked: no gain at all.
+    std::fill(lk.begin(), lk.begin() + K, uint8_t(1));
+    CHECK(evaluate_exact(game, prof, nullptr, lk).gain_bb[size_t(sb)] == 0.0);
+  }
+  {
+    const std::vector<double> st{5, 8, 3};
+    const rules::PreflopTree tree = compile_or_throw(pushfold_spot(3, st, 0.25));
+    const ClassGame game(tree, tb, TerminalModel::kTrueGame);
+    const std::vector<double> prof = random_profile(tree, K, 43);
+    const auto& dec = tree.decision_nodes();
+    const Evaluation plain = evaluate_exact(game, prof);
+    std::vector<uint8_t> lk(dec.size() * size_t(K), 0);
+    for (size_t i = 0; i < lk.size(); i += 3) lk[i] = 1;
+    const Evaluation e = evaluate_exact(game, prof, nullptr, lk);
+    for (int s = 0; s < 3; ++s) {
+      CHECK(e.value_bb[size_t(s)] == plain.value_bb[size_t(s)]);
+      CHECK(e.best_response_bb[size_t(s)] >= e.value_bb[size_t(s)] - 1e-12);
+      CHECK(e.best_response_bb[size_t(s)] <= plain.best_response_bb[size_t(s)] + 1e-12);
+    }
+    CHECK(e.nash_conv_bb < plain.nash_conv_bb);
+    std::vector<uint8_t> bad(3, 1);
+    bool threw = false;
+    try {
+      (void)evaluate_exact(game, prof, nullptr, bad);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}

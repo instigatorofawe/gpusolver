@@ -96,4 +96,29 @@ cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, c
 // Entries must not overlap. Enqueued on `stream`; nothing for n == 0.
 cudaError_t launch_copy_rows(const uint64_t* table, uint32_t n, const float* vals, float* strat, cudaStream_t stream);
 
+// ---- Bucket-tied training (MC11b; tied.cu) ----
+
+// One row (river decision node x offloaded board) to write: strat[dev_off + a * st + h] (floats).
+struct GsTiedRow {
+  uint64_t dev_off = 0;  // floats into the strategy storage
+  uint64_t table = 0;    // first entry of the node in the table (buckets x k, bucket-major)
+  uint32_t k = 0, st = 0;
+  uint32_t slot = 0;  // index into the bucket ids (n_hands each)
+  uint32_t pad = 0;
+};
+struct GsTiedNodeDev {
+  uint64_t table = 0;  // first entry of the node in out
+  uint32_t k = 0, st = 0;
+};
+
+// row[a][h] = ids[slot * n_hands + h] == kNoTiedBucket ? none : table[row.table + id * k + a] for every row.
+cudaError_t launch_tied_write(const GsTiedRow* rows, uint32_t n_rows, const uint32_t* ids, uint32_t n_hands,
+                              const float* table, float none, float* strat, cudaStream_t stream);
+// out[node.table + b * k + a] = sum over members m in [begin[b], begin[b + 1]) of
+// strat[slot_off[i * slots + m / n_hands] + a * st + m % n_hands] (f64; fixed order and reduction tree).
+cudaError_t launch_tied_contract(const GsTiedNodeDev* nodes, uint32_t n_nodes, uint32_t buckets,
+                                 const uint64_t* slot_off, uint32_t slots, const uint32_t* begin,
+                                 const uint32_t* members, uint32_t n_hands, const float* strat, double* out,
+                                 cudaStream_t stream);
+
 }  // namespace gs::cuda

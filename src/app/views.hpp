@@ -86,8 +86,9 @@ struct DataButtons {
   std::vector<DataRow> seats;        // one per seat of the node
 };
 // `actor` is the node's actor (-1 at chance / terminal nodes: the grid then shows seat 0 unless a seat is picked).
+// `only` (UA1): the seats that get a row (panel_seats(): the two live seats at a postflop node); nullptr = all.
 DataButtons data_buttons(const ViewState& view, const gs::api::SeatVec& seats, int actor,
-                         Platform platform = Platform::kMac);
+                         Platform platform = Platform::kMac, const std::vector<int>* only = nullptr);
 // The view a data button gives (mode and grid seat; tab and units unchanged); nullopt for an unknown, disabled
 // or out-of-range id (seat >= num_seats).
 std::optional<ViewState> data_button_view(const ViewState& view, std::string_view id, size_t num_seats);

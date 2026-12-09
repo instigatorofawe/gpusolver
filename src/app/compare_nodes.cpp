@@ -6,6 +6,7 @@
 
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
+#include "app/live_seats.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_combo.hpp"
 
@@ -55,8 +56,10 @@ std::string combo_strat_summary(const gs::api::NodeView& n, int combo, const std
 
 void CompareNodesModel::set_nodes(const gs::api::NodeView& before, const gs::api::NodeView& after,
                                   std::string before_label, std::string after_label) {
-  before_ = before;
-  after_ = after;
+  // UA1 (unified_app.md §3.2): at a postflop node of an N-seat solution both nodes are compared in their two-seat
+  // form, [OOP, IP], so one seat index means the same live seat on both sides.
+  before_ = two_seat_view(before);
+  after_ = two_seat_view(after);
   before_label_ = std::move(before_label);
   after_label_ = std::move(after_label);
   valid_ = !before_.header.path.empty() && !after_.header.path.empty();
@@ -64,7 +67,7 @@ void CompareNodesModel::set_nodes(const gs::api::NodeView& before, const gs::api
 }
 
 void CompareNodesModel::update_after(const gs::api::NodeView& after, std::string after_label) {
-  after_ = after;
+  after_ = two_seat_view(after);
   after_label_ = std::move(after_label);
   valid_ = !before_.header.path.empty() && !after_.header.path.empty();
 }

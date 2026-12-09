@@ -343,7 +343,7 @@ TEST(api_job_core_predicted_check_ends_the_batch) {
 }
 
 // Open issue 14: after a stop or a lock change, JobCore seeds last_metric_ from the metric the check actually
-// compares (gain_pct_seat<target_seat> when target_seat is 0/1 and reported, else primary_metric), not always
+// compares (gain_pct_seat<target_seat> when target_seat is a seat and reported, else primary_metric), not always
 // primary_metric.
 namespace {
 class SeatMetricBackend final : public session::SolveBackend {
@@ -495,6 +495,30 @@ TEST(api_job_core_target_seat_seeds_last_metric) {
     const bool measured_early = std::find(sh->measured_at.begin(), sh->measured_at.end(), 6u) != sh->measured_at.end() ||
                                 std::find(sh->measured_at.begin(), sh->measured_at.end(), 7u) != sh->measured_at.end();
     CHECK(!measured_early);
+    job->close();
+  }
+
+  // (4) MC18: an N-seat engine reports gain_pct_seat2; target_seat = 2 stops on it, not on the primary metric
+  // (5.0, never at the target 1.0, so a fallback to it would run to max_iterations).
+  {
+    auto sh = std::make_shared<SeatMetricBackend::Shared>();
+    sh->metrics = [](uint32_t it) -> api::MetricVec {
+      return {{"exploitability_pct", 5.0, it},
+              {"gain_pct_seat0", 8.8, it},
+              {"gain_pct_seat1", 8.8, it},
+              {"gain_pct_seat2", 0.8, it}};
+    };
+    auto job = make(sh);
+    api::Targets t;
+    t.target_metric = 1.0;
+    t.target_seat = 2;
+    t.max_iterations = 50;
+    CHECK(job->go(t).ok());
+    CHECK(wait_state(*job, api::JobState::kFinished));
+    const api::Progress p = job->progress(UINT64_MAX);
+    std::printf("    seat 2: stopped at %u (%s)\n", p.iteration, p.stop_reason.c_str());
+    CHECK(p.stop_reason == "accuracy reached");
+    CHECK(p.iteration < 50u);
     job->close();
   }
 }

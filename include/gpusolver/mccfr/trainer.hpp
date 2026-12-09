@@ -31,6 +31,14 @@
 //   the node value is unchanged and only a's regret misses its update. With pruning enabled, from the first
 //   iteration on, a regret update at such a node never takes R below 1.05 C_I (the floor bounds the recovery
 //   time of an action pruned later). The game decides where C_I is defined (the NLHE game: postflop, not on the river).
+// * Node locking (MC18; gui_contracts.md §4.13): set_locks() fixes the strategy of chosen infosets (node, class).
+//   A locked infoset plays its lock everywhere: the traverser's value there is the lock-weighted sum over the
+//   actions the lock plays (each of them traversed), another player's action is sampled from the lock (one
+//   uniform, as from the current strategy), the average pass samples the actor's own action from it. Neither its
+//   regrets nor its averages are updated (they keep what they held, discounted with everything else, so clearing
+//   the locks resumes from them), and current_strategy / average_strategy report the lock. The locks are read
+//   only during rounds, so both modes keep their reproducibility; a checkpoint does not hold them (the caller
+//   re-applies them after restore()).
 // * Tables: Store (f32 regrets, f64 averages), see store.hpp. Utilities are doubles in the game's unit.
 #pragma once
 
@@ -113,6 +121,14 @@ struct TrainerStats {
 struct TrainerState {
   uint64_t iteration = 0;  // t, MCCFR iterations done (a multiple of T)
   TrainerOptions options;
+};
+
+// One locked infoset (MC18): `strategy` has the node's action count, entries >= 0 with a positive sum (the
+// trainer normalizes it).
+struct InfosetLock {
+  uint32_t node = 0;
+  uint32_t cls = 0;
+  std::vector<double> strategy;
 };
 
 namespace detail {
@@ -267,9 +283,24 @@ class Trainer {
   const Store& store() const { return store_; }
   TrainerStats stats() const;
 
-  // Strategies of the infoset (node, cls); `out` has the node's action count.
+  // Strategies of the infoset (node, cls); `out` has the node's action count. A locked infoset reports its lock.
   void current_strategy(uint32_t node, uint32_t cls, double* out) const;
   void average_strategy(uint32_t node, uint32_t cls, double* out) const;
+
+  // Node locking (MC18; header comment). Replaces every lock (an empty set clears them); later entries for the
+  // same infoset override earlier ones. Between rounds only. Throws std::invalid_argument (nothing changed) for
+  // a node that is not a decision, a class out of range, a strategy of the wrong size, a negative or non-finite
+  // entry or a zero sum.
+  void set_locks(std::span<const InfosetLock> locks);
+  // The normalized lock row of an infoset (k entries), or null when it is not locked.
+  const double* locked(uint32_t node, uint32_t cls) const {
+    if (lock_slot_.empty()) return nullptr;
+    const int32_t s = lock_slot_[node];
+    if (s < 0) return nullptr;
+    const NodeLocks& nl = node_locks_[size_t(s)];
+    return nl.on[cls] ? nl.rows.data() + size_t(cls) * nl.k : nullptr;
+  }
+  uint64_t locked_infosets() const { return locked_infosets_; }
 
   // Per player: sum over the player's infosets of max_a R+(I, a), divided by W (game units per hand). The
   // mean over players is mccfr.md §7's avg_pos_regret (before the conversion to mbb).
@@ -329,6 +360,15 @@ class Trainer {
   std::vector<Worker> workers_;
   std::vector<Span> spans_;
   uint64_t swa_multiparty_ = 0;
+  // Locks (MC18): per node the index of its NodeLocks (-1: none); empty when nothing is locked.
+  struct NodeLocks {
+    uint32_t k = 0;
+    std::vector<uint8_t> on;    // per class
+    std::vector<double> rows;   // classes x k, normalized
+  };
+  std::vector<int32_t> lock_slot_;
+  std::vector<NodeLocks> node_locks_;
+  uint64_t locked_infosets_ = 0;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -426,6 +466,17 @@ double Trainer<G>::traverse(uint32_t node, int p, Deal& d, RngStream& rng, W& wr
     const uint32_t k = n.num_children;
     const uint32_t cls = game_.infoset_class(node, d);
     assert(cls < n.num_classes && "Game::infoset_class out of range");
+    if (const double* lk = locked(node, cls)) {
+      // A locked infoset: the lock is played, nothing is updated (header comment).
+      if (n.actor == p) {
+        double vs = 0;
+        for (uint32_t a = 0; a < k; ++a)
+          if (lk[a] > 0) vs += lk[a] * traverse(tree_.children[n.first_child + a], p, d, rng, wr, st, ps);
+        return vs;
+      }
+      node = tree_.children[n.first_child + detail::sample_action(lk, k, rng)];
+      continue;
+    }
     float* r = store_.regrets(node, cls);
     double sigma[kMaxActions];
     detail::regret_match(r, k, sigma);
@@ -502,6 +553,10 @@ void Trainer<G>::pass(uint32_t node, int p, Deal& d, RngStream& rng, W& wr, Trai
     }
     const uint32_t cls = game_.infoset_class(node, d);
     assert(cls < n.num_classes && "Game::infoset_class out of range");
+    if (const double* lk = locked(node, cls)) {  // no average at a locked infoset; the pass goes on below it
+      node = tree_.children[n.first_child + detail::sample_action(lk, k, rng)];
+      continue;
+    }
     double sigma[kMaxActions];
     detail::regret_match(store_.regrets(node, cls), k, sigma);
     wr.add_averages(store_.averages(node, cls), sigma, k);
@@ -613,13 +668,22 @@ void Trainer<G>::run_rounds(uint64_t n) {
 
 template <Game G>
 void Trainer<G>::current_strategy(uint32_t node, uint32_t cls, double* out) const {
-  detail::regret_match(store_.regrets(node, cls), tree_.node(node).num_children, out);
+  const uint32_t k = tree_.node(node).num_children;
+  if (const double* lk = locked(node, cls)) {
+    std::copy(lk, lk + k, out);
+    return;
+  }
+  detail::regret_match(store_.regrets(node, cls), k, out);
 }
 
 template <Game G>
 void Trainer<G>::average_strategy(uint32_t node, uint32_t cls, double* out) const {
   GS_MCCFR_FP_CONTRACT_OFF  // the same roundings on every platform (fixture hashes)
   const uint32_t k = tree_.node(node).num_children;
+  if (const double* lk = locked(node, cls)) {
+    std::copy(lk, lk + k, out);
+    return;
+  }
   const double* s = store_.averages(node, cls);
   double sum = 0;
   for (uint32_t a = 0; a < k; ++a) sum += s[a];
@@ -635,6 +699,7 @@ std::vector<double> Trainer<G>::avg_pos_regret() const {
     if (n.kind != NodeKind::kDecision) continue;
     double sum = 0;
     for (uint32_t c = 0; c < n.num_classes; ++c) {
+      if (locked(i, c)) continue;  // a locked infoset has no regret in the locked game
       const float* r = store_.regrets(i, c);
       float m = 0;
       for (uint32_t a = 0; a < n.num_children; ++a) m = std::max(m, r[a]);
@@ -644,6 +709,46 @@ std::vector<double> Trainer<G>::avg_pos_regret() const {
   }
   for (double& x : out) x /= w_;
   return out;
+}
+
+template <Game G>
+void Trainer<G>::set_locks(std::span<const InfosetLock> locks) {
+  std::vector<int32_t> slot;
+  std::vector<NodeLocks> nodes;
+  uint64_t count = 0;
+  for (size_t i = 0; i < locks.size(); ++i) {
+    const InfosetLock& l = locks[i];
+    const auto bad = [&](const std::string& why) {
+      throw std::invalid_argument("mccfr: lock " + std::to_string(i) + " (node " + std::to_string(l.node) +
+                                  ", class " + std::to_string(l.cls) + "): " + why);
+    };
+    if (l.node >= tree_.size() || tree_.node(l.node).kind != NodeKind::kDecision) bad("not a decision node");
+    const PublicNode& n = tree_.node(l.node);
+    if (l.cls >= n.num_classes) bad("class out of range");
+    if (l.strategy.size() != n.num_children) bad("the strategy needs one entry per action");
+    double sum = 0;
+    for (double x : l.strategy) {
+      if (!std::isfinite(x) || x < 0) bad("entries must be finite and >= 0");
+      sum += x;
+    }
+    if (!(sum > 0) || !std::isfinite(sum)) bad("the entries must have a positive, finite sum");
+    if (slot.empty()) slot.assign(tree_.size(), -1);
+    if (slot[l.node] < 0) {
+      slot[l.node] = int32_t(nodes.size());
+      NodeLocks nl;
+      nl.k = n.num_children;
+      nl.on.assign(n.num_classes, 0);
+      nl.rows.assign(size_t(n.num_classes) * n.num_children, 0.0);
+      nodes.push_back(std::move(nl));
+    }
+    NodeLocks& nl = nodes[size_t(slot[l.node])];
+    if (!nl.on[l.cls]) ++count;
+    nl.on[l.cls] = 1;
+    for (uint32_t a = 0; a < nl.k; ++a) nl.rows[size_t(l.cls) * nl.k + a] = l.strategy[a] / sum;
+  }
+  lock_slot_ = std::move(slot);
+  node_locks_ = std::move(nodes);
+  locked_infosets_ = count;
 }
 
 template <Game G>
