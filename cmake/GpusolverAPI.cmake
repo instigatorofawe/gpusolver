@@ -29,6 +29,7 @@ target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_
 add_library(gpusolver_spot STATIC
   src/spot/canonical.cpp
   src/spot/engine.cpp
+  src/spot/multiway_tree.cpp
   src/spot/pio_config.cpp
   src/spot/sizes.cpp
   src/spot/spot.cpp
