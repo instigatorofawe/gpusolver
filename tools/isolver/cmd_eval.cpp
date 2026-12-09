@@ -2,8 +2,8 @@
 // roots. Each --path (a flop decision "<preflop line>/D<flop>") is projected to an exact heads-up spot
 // (Solution::project), solved by the CPU engine, and compared with the blueprint's abstract postflop strategy
 // played in the same game (Solution::evaluate_flop): exploitability and per-seat gains (T1), a richer best
-// responder (T2), per-class root EVs (T3). Public facade only. --project prints the projected spot instead (to
-// solve it with `isolver solve`, whose provenance then records derived_from).
+// responder (T2), per-class root EVs (T3). Public facade only. --project prints the projected spot instead (a
+// gs.spotdoc/2 to solve with `isolver solve`, whose provenance then records derived_from).
 #include <algorithm>
 #include <cstdio>
 #include <random>
@@ -21,7 +21,7 @@ namespace {
 const char* const kHelp =
     "usage: isolver eval FILE --path P [--path P ...] [options]\n"
     "       isolver eval FILE --root R --random-flops N [--seed S] [options]\n"
-    "       isolver eval FILE --path P --project [-o SPOT.json]\n"
+    "       isolver eval FILE --path P --project [-o SPOT.ispot]\n"
     "\n"
     "Measures a blueprint's abstracted postflop strategy at heads-up flop roots. Each flop decision is projected\n"
     "to a heads-up postflop spot (the two live seats' ranges as their reach at the flop root, the line's pot,\n"
@@ -44,7 +44,8 @@ const char* const kHelp =
     "  --t2 SIZES           T2's extra bet sizes, pot percent (default 25,50,100,150); 'none' skips T2\n"
     "  --no-isomorphism     solve without suit isomorphism\n"
     "  --abstraction FILE   the blueprint's gs.abs/1 file, when its header's file is not found\n"
-    "  --project            print the projected spot (gs.spot/2) of the one --path instead of evaluating\n"
+    "  --project            print the projected spot of the one --path instead of evaluating: a gs.spotdoc/2\n"
+    "                       for the hu_postflop engine whose solve records derived_from (its source)\n"
     "  --format F           text (default) or json (gs.flop_evals/1: one gs.flop_eval/1 report per flop)\n"
     "  -o, --output FILE    write here instead of stdout\n"
     "  -h, --help           show this help\n"
