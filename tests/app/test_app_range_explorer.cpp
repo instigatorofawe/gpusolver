@@ -344,6 +344,7 @@ api::NodeView three_seat_node() {
   s.role = "S3";
   s.id = "S3";
   n.seats.push_back(s);
+  n.live_seats = {0, 1, 2};  // UA1: all three still in (two live seats would show only those two)
   return n;
 }
 
