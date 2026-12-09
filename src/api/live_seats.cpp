@@ -47,6 +47,7 @@ NodeView live_seat_view(const NodeView& view) noexcept {
     rows(v.present, live, n);
     rows(v.reach, live, n);
     rows(v.ev, live, n);
+    rows(v.ev_se, live, n);  // MC19: with ev (action_ev_se is per actor: unchanged)
     rows(v.equity, live, n);
     rows(v.eqr, live, n);
     rows(v.matchups, live, n);

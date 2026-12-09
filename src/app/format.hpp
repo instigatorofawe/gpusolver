@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace gs::app {
@@ -26,6 +27,16 @@ struct NumberFormat {
   std::string amount(double chips, double pot) const;
   // An EV in the current units (2 decimals in chips, 1 in % pot / bb).
   std::string ev(double chips, double pot) const;
+  // MC19 (gui_contracts.md §4.16): an EV's standard error in the current units, two decimals in every unit:
+  // "±0.05" (chips), "±1.00%" (% pot), "±0.05 bb"; "±?" when there is no estimate (not finite).
+  std::string ev_se(double chips, double pot) const;
+  // An EV with its standard error, "3.2 bb ±0.05 bb"; without one (nullopt) just ev(). An uncertain one
+  // (ev_uncertain()) starts with "~".
+  std::string ev_pm(double chips, std::optional<double> se, double pot) const;
+  // An EV whose standard error is above kEvUncertainBb big blinds (or not finite) is uncertain: the app greys
+  // or marks it.
+  static constexpr double kEvUncertainBb = 0.2;
+  bool ev_uncertain(std::optional<double> se) const;
   bool operator==(const NumberFormat&) const = default;
 };
 

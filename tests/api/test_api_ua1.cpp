@@ -172,7 +172,7 @@ TEST(api_ua1_live_seat_view) {
   a.seat = 2;
   v.header.actions = {a, a};
   const size_t N = size_t(kNumCombos);
-  for (FloatVec* m : {&v.reach, &v.ev, &v.equity, &v.matchups}) {
+  for (FloatVec* m : {&v.reach, &v.ev, &v.ev_se, &v.equity, &v.matchups}) {
     m->resize(3 * N);
     for (size_t i = 0; i < m->size(); ++i) (*m)[i] = float(i / N) + float(i % N) * 1e-4f;
   }
@@ -188,6 +188,7 @@ TEST(api_ua1_live_seat_view) {
   CHECK(w.status.ok() && w.seats.size() == 2 && w.seats[0].id == "BB" && w.seats[1].index == 2);
   CHECK(w.reach.size() == 2 * N && w.reach[0] == 1.f && w.reach[N] == 2.f && w.ev[N + 5] == v.ev[2 * N + 5]);
   CHECK(w.present.size() == 2 * N && w.present[0] == 1 && w.matchups[7] == v.matchups[N + 7]);
+  CHECK(w.ev_se.size() == 2 * N && w.ev_se[N + 3] == v.ev_se[2 * N + 3]);  // MC19: errors move with the values
   CHECK(w.eqr.empty());  // empty stays empty
   CHECK(w.seat_combos == (DoubleVec{20, 30}) && w.seat_ev == (DoubleVec{2, 3}) && w.seat_equity == (DoubleVec{0.4, 0.6}));
   CHECK(w.header.stacks == (I64Vec{200, 300}) && w.header.committed == (I64Vec{2, 3}));
