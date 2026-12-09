@@ -1,7 +1,7 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, includes. Signals and
+# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, eval (MC11), includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
@@ -497,6 +497,66 @@ elseif(CASE STREQUAL "preflop")
   run(1 check aa3.json)
   expect_contains("${OUT}${ERR}" "cannot be dealt together" "check: undealable ranges")
   run(1 solve aa3.json -o z.isol --max-iters 1)
+
+elseif(CASE STREQUAL "eval")
+  # MC11: a small heads-up blueprint (the HU example's preflop at 20 bb, one bet size a street, synthetic buckets)
+  # evaluated at one flop root against the exact solve of its projection (T1-T3), the projected spot written as a
+  # document whose solve records provenance.derived_from, random flops at a root, and the errors.
+  set(TABLES "${SOURCE_DIR}/tests/data/equity")
+  file(READ "${SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot" doc)
+  string(JSON doc SET "${doc}" spot seats 0 stack 2000)
+  string(JSON doc SET "${doc}" spot seats 1 stack 2000)
+  foreach(st flop turn river)
+    if(st STREQUAL "flop")
+      set(bet "\"50\"")
+    else()
+      set(bet "\"75\"")
+    endif()
+    foreach(i 0 1)
+      string(JSON doc SET "${doc}" spot tree postflop 0 tree sizes ${st} ${i} bet "${bet}")
+    endforeach()
+  endforeach()
+  string(JSON doc SET "${doc}" spot tree postflop 0 tree raise_cap "[1, 1, 1]")
+  file(WRITE "${W}/bp20.ispot" "${doc}")
+  run(0 solve bp20.ispot -o bp.isol --max-iters 2 --engine-json
+      "{\"tables_dir\":\"${TABLES}\",\"traversals_per_iteration\":2048,\"showdown\":\"dealt\",\"abstraction\":{\"fingerprint\":\"synthetic:mod:8,8,8\"},\"buckets\":{\"flop\":8,\"turn\":8,\"river\":8}}")
+  run(0 eval bp.isol --path C/X/D2hQsJh --max-iters 10 --target 5 --threads 2 --t2 25,100 --format json)
+  json_get(schema "${OUT}" schema)
+  expect_eq("${schema}" "gs.flop_evals/1" "eval schema")
+  json_get(rs "${OUT}" reports 0 schema)
+  expect_eq("${rs}" "gs.flop_eval/1" "eval report schema")
+  json_get(src "${OUT}" reports 0 source path)
+  expect_eq("${src}" "C/X/DQsJh2h" "eval: the canonical flop decision")
+  json_get(bpx "${OUT}" reports 0 t1 exploitability_pct)
+  json_get(exx "${OUT}" reports 0 exact exploitability_pct)
+  if(NOT bpx GREATER exx)
+    message(FATAL_ERROR "eval: blueprint ${bpx} % pot not above the exact solve's ${exx} %")
+  endif()
+  json_get(t2s "${OUT}" reports 0 t2 sizes)
+  expect_eq("${t2s}" "25,100" "eval: T2 sizes")
+  json_len(nc "${OUT}" reports 0 t3 seats 0 classes)
+  if(nc LESS 100)
+    message(FATAL_ERROR "eval: T3 has ${nc} classes")
+  endif()
+  run(0 eval bp.isol --path C/X/DQsJh2h --max-iters 4 --threads 2 --t2 none)
+  expect_contains("${OUT}" "T1         blueprint exploitability" "eval text")
+  expect_not_contains("${OUT}" "T2" "eval --t2 none")
+  run(0 eval bp.isol --root C/X --random-flops 2 --seed 3 --max-iters 2 --threads 2 --t2 none --format json)
+  json_len(nr "${OUT}" reports)
+  expect_eq("${nr}" "2" "eval --random-flops 2")
+  # The projection as a document: solving it records where it came from.
+  run(0 eval bp.isol --path C/X/DQsJh2h --project -o proj.ispot)
+  run(0 check proj.ispot)
+  run(0 solve proj.ispot -o exact.isol --max-iters 2)
+  run(0 info exact.isol --json)
+  json_get(dfp "${OUT}" header provenance derived_from path)
+  expect_eq("${dfp}" "C/X/DQsJh2h" "derived_from in the exact solve")
+  # Errors: no path (usage), a preflop node, a multiway or missing root, a heads-up engine's file.
+  run(2 eval bp.isol)
+  run(2 eval bp.isol --root C/X)
+  run(1 eval bp.isol --path C/X --max-iters 2)
+  run(1 eval bp.isol --path C/X/DQsJh2h/X --max-iters 2)
+  run(1 eval exact.isol --path C/X/DQsJh2h)
 
 elseif(CASE STREQUAL "includes")
   # isolver uses the public facade only: no engine headers from src/ (multiplatform.md §6).
