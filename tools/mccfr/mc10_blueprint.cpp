@@ -152,6 +152,8 @@ int cmd_size(const Args& a) {
               (long long)pc.decisions, (long long)pc.actions, (long long)pc.flop_roots);
   std::printf("postflop: %lld roots, %lld templates, %lld nodes (%lld chance, %lld terminal)\n", (long long)c.roots,
               (long long)c.templates, (long long)c.nodes, (long long)c.chance, (long long)c.terminals);
+  if (c.multiway_roots > 0)  // MC14
+    std::printf("  three-way: %lld roots, %lld nodes\n", (long long)c.multiway_roots, (long long)c.multiway_nodes);
   const char* names[3] = {"flop", "turn", "river"};
   int64_t dec = 0, act = 0, inf = 169 * pc.decisions, ia = 169 * pc.actions;
   for (int s = 0; s < 3; ++s) {
