@@ -5,6 +5,9 @@ add_executable(gpusolver_mccfr_tests ${PROJECT_SOURCE_DIR}/tests/test_main.cpp $
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
+# MC11c U3 (test_mc11c_fw_gpu.cpp): the test devices (HybridSolver<HostDevice / ResidentHostDevice>) and the
+# build's native one (gs::HybridSolver) behind the full-width trainer's engine factory.
+target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_hybrid_host gpusolver_gpu)
 target_compile_definitions(gpusolver_mccfr_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME gpusolver_mccfr_tests COMMAND gpusolver_mccfr_tests)
 
