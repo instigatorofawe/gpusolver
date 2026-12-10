@@ -1281,3 +1281,21 @@ corner ("~"), the combo table (every EV column "~3.2 bb ±0.05 bb"), the combo t
 action EV's "~", the EV view's fill greyed) and the node panel's per-seat EVs (with the upper bound above).
 Compare EV (a difference of two action EVs), the action boxes and the range graph show no error yet.
 
+
+### 4.18 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
+
+Additive: free functions in engine.hpp next to `store_open`; nothing in the engines or the file formats changes.
+
+| Name | What |
+|---|---|
+| `AbstractionPreset {id, buckets, fingerprint}` | one MC9 preset: `bringup`, `default`, `b500`, `b2000`, `b5000`, `b10000`, `b20000` |
+| `abstraction_presets()` | the presets in that order, each with the fingerprint its build gives (builds are deterministic) |
+| `AbstractionFileState` | `kMissing`, `kCached`, `kBuilding` |
+| `abstraction_cache_entry(fingerprint, preset_id)` | the file's state in the cache, and its path |
+
+**Meaning.** `kCached`: the cache (`$GPUSOLVER_ABS_DIR`, else the user's cache folder, MC9) holds
+`<hex>.gsabs` of the fingerprint. Otherwise `kBuilding` while `gsabs build --preset <preset_id>` runs into that
+cache: the tool keeps a marker `<preset>.gsabs-building` next to the output, touched at least every 10 s of its
+log and removed at the end; a marker older than `kAbstractionBuildFreshSeconds` (30 min) is a build that died and
+counts as `kMissing`. Only the file system is read, so a setup tab may call it on each refresh. The app's preflop
+setup tab shows it beside the abstraction preset (ua3.md §1.3).
