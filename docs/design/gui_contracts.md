@@ -1393,7 +1393,7 @@ Additive; ua6.md has the audit. §4.21 and §4.22 are UA4's and UA5's.
 |---|---|
 | `gs::app::live` (`src/app/live_fields.hpp`) | the live-number formats and their templates; pure, no Slint |
 | `kIterationTemplate`, `kElapsedTemplate`, `kExploitTemplate`, `kNone` | "8,888,888", "88 min 88 s", "Exploitable for 888.888 % of the pot per hand", "–" |
-| `kRunningPhases`, `state_template()` | the phases a running job reports ("warming GPU"); the widest readout state over every split state, phase and saving ("Running (warming GPU)") |
+| `kRunningPhases`, `state_template()` | the phases a running job reports ("warming GPU"); the widest readout state over every split state, phase and saving where a save can run (Stopped, Finished): "Running (warming GPU)" |
 | `metric_template(MetricDisplay)`, `readout_metric_template(engine_id)` | the widest text of a metric's format ("888.88% pot", "888.8%", "88888 <unit>", "-" first when higher is better); the readout's: the wider of the engine's primary metric and "888.88% pot" |
 | `iteration(n)`, `elapsed(s)`, `fixed_width(v, int_digits, decimals)`, `metric(md, v)` | formats that stay within their template: "12.3M" past 10 M iterations, "123 h" past 100 h, decimals dropped one by one as the integer part grows, three significant digits then "k" / "M" |
 | `fits(value, tmpl)` | the tests' model: no more digits and no more code points than the template |

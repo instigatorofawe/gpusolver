@@ -50,6 +50,8 @@ std::string state_template() {
   std::string best;
   for (const auto s : {JobState::kRunning, JobState::kStopping, JobState::kStopped, JobState::kFinished})
     for (const bool saving : {false, true}) {
+      // A save runs only on a stopped or finished solve (JobModel::save_solution; Go waits for it).
+      if (saving && (s == JobState::kRunning || s == JobState::kStopping)) continue;
       std::vector<std::string_view> phases{""};
       if (s == JobState::kRunning) phases.insert(phases.end(), std::begin(kRunningPhases), std::end(kRunningPhases));
       for (const auto phase : phases) {

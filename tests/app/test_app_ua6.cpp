@@ -202,6 +202,8 @@ TEST(app_ua6_readout_fields) {
   for (const auto s : {api::JobState::kRunning, api::JobState::kStopping, api::JobState::kStopped,
                        api::JobState::kFinished})
     for (const bool saving : {false, true}) {
+      // A save runs only on a stopped or finished solve.
+      if (saving && (s == api::JobState::kRunning || s == api::JobState::kStopping)) continue;
       CHECK(live::fits(live::readout_state(s, "", saving), live::state_template()));
       for (const auto phase : live::kRunningPhases)
         UA6_CHECK_MSG(live::fits(live::readout_state(s, phase, saving), live::state_template()),

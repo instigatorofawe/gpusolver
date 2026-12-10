@@ -31,7 +31,7 @@ inline constexpr std::string_view kRunningPhases[] = {"warming GPU"};
 inline constexpr std::string_view kExploitTemplate = "Exploitable for 888.888 % of the pot per hand";
 
 // The state field's template: the widest readout_state() over every state the split readout shows, each running
-// phase (kRunningPhases) and saving ("Running (warming GPU)").
+// phase (kRunningPhases) and saving where a save can run (Stopped, Finished): "Running (warming GPU)".
 std::string state_template();
 
 // A metric's template in its unit: "888.88% pot", "888.8%", "88888 mbb/hand" (metric() never gives more).

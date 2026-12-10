@@ -14,8 +14,8 @@ the whole text as its tooltip, never a wider box. Rows with live values keep a f
 by their stretch alone.
 
 * **App core (`src/app/live_fields.hpp/.cpp`, `gs::app::live`).** The templates (`kIterationTemplate`,
-  `kElapsedTemplate`, `state_template()` (the widest state over every split state, saving and each phase in
-  `kRunningPhases`: "Running (warming GPU)"), `kExploitTemplate`, `metric_template(MetricDisplay)`,
+  `kElapsedTemplate`, `state_template()` (the widest state over every split state, each phase in `kRunningPhases`
+  and " · saving" where a save can run, Stopped and Finished: "Running (warming GPU)"), `kExploitTemplate`, `metric_template(MetricDisplay)`,
   `readout_metric_template(engine)`) and the formats that keep to them:
   `iteration()` (thousands below 10 M, then "12.3M" / "12.3G"), `elapsed()` (`NumberFormat::seconds` below 100 h,
   then "123 h"), `fixed_width(v, int_digits, decimals)` (fixed decimals while the integer part fits, then the
@@ -174,7 +174,7 @@ The independent review (1 major, 4 minor, 1 nit) and what changed:
   a decimal or loses an integer digit on the way up.
 * **The state template.** "Running (warm-up)" named a phase no engine reports. `kRunningPhases` lists the phases a
   running job reports ("warming GPU", job_core.cpp; the build phases are cleared before Running) and
-  `state_template()` is the widest state over all of them. Tests: every split state × phase × saving fits it; a
+  `state_template()` is the widest state over all of them. Tests: every split state × phase × saving (where a save can run) fits it; a
   `hu_postflop_stub_warmup` solve through JobModel reports only listed phases while Running, "warming GPU" among
   them.
 * **`widest_like`.** It took a sign place for every number and treated a word's digits as numbers. It now takes
