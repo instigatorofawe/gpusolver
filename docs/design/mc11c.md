@@ -216,7 +216,19 @@ approaches the real-game best response, which no trainer at this abstraction can
 ranks trainers, and PR's gap above it measures the abstraction. The seed spread is still large at 60 s (a quarter
 of the range plays differently between two seeds): one flop and one minute is far from converged preflop.
 
-K4RESULTS
+**(c) Reduced blueprint, K = 4** (the first four canonical flops 3c Kc Ad, 4c 4d Qc, 2c 6c Ad, 2c Td Qh, weights
+12 / 12 / 12 / 24; otherwise as K = 1). Evaluations 140-171 s, 1.3 GB of buffers (1.8 GB peak RSS).
+
+| train s | ES iterations (seed 1) | NashConv PR mbb (seed 1 / 2) | NashConv IR mbb | ES avg pos regret mbb | seed-pair L1 | edge L1 | class EV mbb |
+|---|---|---|---|---|---|---|---|
+| 6.0 | 2.2M | 1859 / 1753 | 1407 / 1302 | 6659 / 6204 | 0.47 | 0.57 | 51.1 |
+| 19 | 6.1M | 1003 / 982 | 566 / 522 | 2814 / 2651 | 0.38 | 0.56 | 25.7 |
+| 60 | 20M | 765 / 754 | 275 / 269 | 1148 / 1093 | 0.25 | 0.40 | 12.1 |
+
+The same shape as K = 1 one step behind (the postflop has four times the boards for the same buckets): PR is
+flattening (765 mbb), IR falls 2x per 3x of time. The seed spread at 60 s (L1 0.25) equals K = 1's: it is set
+by the preflop sampling, not by the number of flops. The ES proxy (average positive regret) tracks neither bound
+closely: it falls faster than PR and slower than IR, and it is not a bound for this imperfect-recall game.
 
 **(d)** was smoke-tested only (synthetic 8/8/8 buckets, 2M iterations, `--save-ref` then `--ref`, MC19 root values
 with 32k deals): the path works end to end; no curve yet.
