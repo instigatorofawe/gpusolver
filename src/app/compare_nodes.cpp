@@ -67,7 +67,17 @@ void CompareNodesModel::set_nodes(const gs::api::NodeView& before, const gs::api
 }
 
 void CompareNodesModel::update_after(const gs::api::NodeView& after, std::string after_label) {
+  // UA4 review fix: when the after node moves the pair between the two-seat form [OOP, IP] and the solution's seat
+  // numbers, the chosen seat is carried over as the same solution seat (the actor when it has no row in the new
+  // form), so the comparison never silently shows another player.
+  const bool was_mapped = before_mapped_;
+  const int solution_seat = seat_ < 0                ? -1
+                            : !was_mapped            ? seat_
+                            : size_t(seat_) < before_.seats.size() ? int(before_.seats[size_t(seat_)].index)
+                                                                   : -1;
   map_pair(after);
+  if (seat_ >= 0 && was_mapped != before_mapped_)
+    seat_ = solution_seat < 0 ? -1 : before_mapped_ ? live_row(before_raw_, solution_seat) : solution_seat;
   after_label_ = std::move(after_label);
   valid_ = !before_.header.path.empty() && !after_.header.path.empty();
 }
@@ -76,6 +86,7 @@ void CompareNodesModel::map_pair(const gs::api::NodeView& after) {
   // UA4 (gui_contracts.md §4.21): a node in a three-way pot keeps the solution's seat numbers (the pot's three seats
   // are compared seat by seat), so when either side is one, neither is mapped to [OOP, IP].
   const bool map = !three_way_pot(before_raw_) && !three_way_pot(after);
+  before_mapped_ = map && has_live_pair(before_raw_);
   before_ = map ? two_seat_view(before_raw_) : before_raw_;
   after_ = map ? two_seat_view(after) : after;
 }

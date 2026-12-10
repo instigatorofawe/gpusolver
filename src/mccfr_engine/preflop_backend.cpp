@@ -1994,9 +1994,18 @@ class PreflopBackend final : public session::SolveBackend {
     // UA4 (gui_contracts.md §4.21): in a pot of three the live seats' weights are reach x the joint weight of the
     // other two seats' hands (pot_equity3's matchups: the folded seat's hand is dead but still holds cards), so the
     // aggregates describe the joint deal the sampled values come from; equity (kEquity) is the three-way showdown
-    // share, cached per node like the heads-up one.
+    // share, cached per node like the heads-up one. Only where two or more seats still contest the pot (after two
+    // folds there is no showdown: none of it, as MC14) and only when the query reads them: kMatchups, kEquity, the
+    // values' range averages (seat_ev, action_ev_avg are weighted by them) or a decision's card-removal frequencies
+    // (the joint weights alone are cheap; the runouts run only for kEquity).
+    const int A = num_actions(w, last);
+    const int actor = actor_of(w, last);
+    const bool contested3 = post3 && int(live3[0]) + int(live3[1]) + int(live3[2]) >= 2;
+    const bool want_pot3 =
+        contested3 &&
+        ((q.fields & (api::kEquity | api::kMatchups | api::kValues | api::kActionValues)) != 0 || A > 0);
     const PotEquity3* pe3 = nullptr;
-    if (post3) {
+    if (want_pot3) {
       pe3 = &pot3_at(w, rch, v.pot_seats, live3, (q.fields & api::kEquity) != 0);
       std::vector<float> match(size_t(n) * kNumCombos, 0.f);
       for (int k = 0; k < 3; ++k) {
@@ -2011,8 +2020,6 @@ class PreflopBackend final : public session::SolveBackend {
       }
       if (q.fields & api::kMatchups) v.matchups = std::move(match);
     }
-    const int A = num_actions(w, last);
-    const int actor = actor_of(w, last);
     std::vector<float> strat;
     if (A > 0) {
       strat = strat_at(le, last);
@@ -2063,7 +2070,7 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
-    const bool want_equity = (post_hu || post3) && (q.fields & api::kEquity) != 0;
+    const bool want_equity = (post_hu || want_pot3) && (q.fields & api::kEquity) != 0;
     if (want_equity && post_hu) {
       const std::array<std::vector<float>, 2>& eq = equity_at(w, rch, v.live_seats);
       v.equity.assign(size_t(n) * kNumCombos, 0.f);

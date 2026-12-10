@@ -19,9 +19,12 @@ defined against one opponent). The seat panels need equity, so the engine now fi
     P(F, G; h) = T_F T_G − (Σ_z F_z G_z − D_FG), with a per-card correction and the shared-combo term.
   * Two live opponents: share = P(lt, lt) + ½(P(eq, lt) + P(lt, eq)) + ⅓P(eq, eq). One opponent folded (a dead
     hand, its cards still removed): share = P(lt, all) + ½P(eq, all). Shares and weights are summed over the
-    runouts left (1,081 on a flop, 46 on a turn, one on a river).
+    completions of the board: C(49,2) = 1,176 on a flop, 48 on a turn, one on a river (of which 1,081 and 46 are
+    consistent with any one hand).
   * The runouts are spread over a `gs::ThreadPool` when one is given (per-worker sums, the same result as one
     thread up to float rounding).
+* Only where two or more seats still contest the pot: at a fold terminal with one seat left there is no showdown,
+  and the node keeps MC14's empty fields (review fix, §7). Runouts are swept only for `kEquity`.
 * **Blueprints** (`preflop_backend.cpp` `fill()`): in a pot of three the node gets `pot_seats` (the root's seats in
   postflop order), `matchups` (reach times the joint weight), `equity`, `seat_equity` (weighted by the joint
   weights; the live seats' shares add up to 1) and `action_freq_real`. The result is cached per node path for the
@@ -41,10 +44,13 @@ UA1's adapter mapped a heads-up pot of an N-seat solution to two rows. UA4 gener
 * The node panel's strategy note starts with the node badge in a three-way pot ("≈ abstracted · 3-way pot", plus
   "≈ estimates (sampled)" where values are sampled). Preflop documents also show it in the seat strip, as before.
 * **Heads-up-only views** say why they are off: Runouts, the runout strip, Solve This Flop Exactly and Node
-  Locking add " (heads-up pots only)" to their menu titles at such nodes (`heads_up_only_suffix`;
-  `heads_up_only_reason` gives the sentence). The engine already refuses runout reports in pots of three (MC14).
+  Locking add " (heads-up pots only)" to their menu titles at such nodes (`heads_up_only_suffix`). Invoked while
+  off (a shortcut, or a button sending the command), they put `heads_up_only_reason`'s sentence on the status line
+  ("Runouts is for heads-up pots: this node is in a 3-way pot."; `Document::command`). The engine already refuses
+  runout reports in pots of three (MC14).
 * **Compare Nodes** works per seat: when either node is in a three-way pot, neither is mapped to `[OOP, IP]`, so a
-  seat index means the same solution seat on both sides (`CompareNodesModel::map_pair`).
+  seat index means the same solution seat on both sides (`CompareNodesModel::map_pair`). When a new after node
+  switches the pair between the two forms, the chosen seat is carried over as the same solution seat (review fix).
 * Equity is asked for as before: the Equity and EQR views ask for it, and in the GUI the equity graph and the range
   explorer's equity column ask for it in every view (their default). A three-way flop node computes it once per
   iteration (the cache above); flop prefetch still leaves equity out (browser_model.cpp).
@@ -109,8 +115,9 @@ Engine (`build/tests/mccfr_engine/gpusolver_mccfr_tests`):
   thread agree; the invalid-argument cases.
 * `mc14_api_three_way_browse_save_open` (extended): a blueprint's 3-way flop has `pot_seats`, three-way equity
   adding up to 1 and real action frequencies; after a postflop fold the two live equities add up to 1 and the folded
-  seat's is 0.
-* `mc14_api_three_way_flop_solve_save_open` (extended): a standalone solve's root equities add up to 1.
+  seat's is 0; after a second fold (one seat left) the fold terminal browses for any fields with no showdown data.
+* `mc14_api_three_way_flop_solve_save_open` (extended): a standalone solve's root equities add up to 1; the fold
+  terminal `X/B450/F/F` browses live and from the opened files.
 * `ua4_pot_equity3_timing`: the deferred measurement of §6; returns at once unless `GS_UA4_TIMING=1`.
 
 App core (`build/gpusolver_app_tests ua4`, plus `ua3` and `app_features_switch` updated):
@@ -121,18 +128,22 @@ App core (`build/gpusolver_app_tests ua4`, plus `ua3` and `app_features_switch` 
 * `app_ua4_tab_model`: fields and labels, invalid drafts block Build, commits and undo titles, board / stacks / pot /
   menu / cap edits, targets and threads, abstraction and mode choices, a pasted non-3-way spot.
 * `app_ua4_live_seat_adapter_three_seats`: a 6-seat view of a three-handed pot (three panels, badge, reasons,
-  equity, folded marker, fallback without `pot_seats`, heads-up pots unchanged, Compare Nodes mapping).
+  equity, folded marker, fallback without `pot_seats`, heads-up pots unchanged, Compare Nodes mapping and its seat
+  carried over between the forms).
 * `app_ua4_standalone_solve_browse`: Build and Go on the real engine (synthetic buckets, two iterations); status
   line in % pot; the root's three panels with equity adding up to 1; runouts and locking off; check, bet, fold
-  keeps three panels with the folder marked; saved Standard and reopened in a browse window.
+  keeps three panels with the folder marked; a second fold reaches the fold terminal with one seat left (browser
+  and direct queries with no fields, strategy, and equity + matchups + values); saved Standard and reopened in a
+  browse window.
 * `app_ua4_blueprint_three_way_pot`: a three-handed blueprint (20bb, synthetic buckets, two iterations) saved,
-  opened, and browsed to its 3-way flop.
+  opened, and browsed to its 3-way flop and to the fold terminal after two folds there.
 
 Gate (`gate_ua4.cpp`): `ua4-make`, `ua4-open-blueprint`, `ua4-bp-preflop`, `ua4-bp-flop` (three panels with equity,
-the badge, heads-up-only titles), `ua4-new`, `ua4-new-window` (the chooser's third row), `ua4-setup` (an invalid
+the badge, heads-up-only titles, the status line's reason), `ua4-new`, `ua4-new-window` (the chooser's third row), `ua4-setup` (an invalid
 range blocks Build, three range edits, the synthetic abstraction, two iterations), `ua4-solve`, `ua4-browse-root`,
-`ua4-browse-bet`, `ua4-browse-fold`, `ua4-browse-fold-node`. Screenshots: `ua4_blueprint_3way_flop.png`,
-`ua4_setup_tab.png`, `ua4_setup_solved.png`, `ua4_3way_root.png`, `ua4_3way_after_fold.png`.
+`ua4-browse-bet`, `ua4-browse-fold`, `ua4-browse-fold-node`, `ua4-browse-fold-fold` (review fix: the second fold's
+terminal shows three panels). Screenshots: `ua4_blueprint_3way_flop.png`, `ua4_setup_tab.png`,
+`ua4_setup_solved.png`, `ua4_3way_root.png`, `ua4_3way_after_fold.png`, `ua4_3way_fold_fold.png`.
 
 ### 3.1 Results
 
@@ -172,25 +183,30 @@ All on the box (ran@192.168.0.168, `~/gpusolver/wf/ua4`, Release, load average 2
 6. **The tabs' size syntax in the default document** ("50" bets, "a" raises, `"syntax": "pio"`), as the heads-up
    and preflop tabs edit sizes; MC14's fixture uses engine syntax ("50%"). The tab edits either.
 
-## 5. Open questions
+## 5. Decisions and open questions
+
+Decided after review (2026-12-10; not to be reopened in this package):
+
+* **Heads-up-only views stay disabled in 3-way pots, with the reason shown** (the menu titles' suffix, the status
+  line's sentence when invoked). Runouts for a seat pair (conditioning on the third seat's range) would need an
+  engine report of their own; not planned.
+* **The seat strip in a 6-max blueprint's 3-way pot stays as it is** (all six seats, the preflop folders greyed);
+  whether it should collapse to the pot's seats at postflop nodes is noted for UX review.
+* **File ▸ New's 3-way default keeps the Default preset**: the tab shows Missing with Build, as UA3's Postflop
+  section does (Build is not blocked on it).
+* **The default document keeps the tabs' size syntax** (§4 item 6).
+
+Still open:
 
 1. Equity cost on wide flop ranges at real abstractions: measured only on the tests' ranges (§6). If a flop node
-   with full ranges takes too long on the UI's query thread, the engine could compute equity on demand only (it
-   already skips it when the query does not ask) or sample runouts.
-2. A three-handed pot inside a 6-max blueprint lists its three seats; the seat strip still shows all six seats
-   (folded preflop seats greyed). Whether the strip should collapse to the pot's seats at postflop nodes is left to
-   UX review.
-3. Compare Nodes between a heads-up node and a 3-way node keeps solution seat numbers on both sides; between two
+   with full ranges takes too long on the UI's query thread, the engine could sample runouts (it already sweeps
+   none when the query does not ask for equity).
+2. Compare Nodes between a heads-up node and a 3-way node keeps solution seat numbers on both sides; between two
    heads-up nodes of different pots it maps both (UA1). A mixed pair where only one side is heads-up and the other
    preflop is still UA1's behaviour (unchanged here).
-4. Runouts for a seat pair in a 3-way pot (conditioning on the third seat's range) would need an engine report of
-   their own; not planned.
-5. The GUI gate ran on Linux (xvfb) only; the macOS gate (Metal, the native menu bar, where the heads-up-only titles
-   show) was not run in this package.
-6. The default document uses the Default preset, which has to be cached before a real solve (about 9 min, 3.7 GB);
-   the tab shows its state (Missing / Building / Cached) as UA3's Postflop section does, but Build is not blocked
-   on it, and a solve with the file missing was not exercised here (the tests and gate use synthetic buckets).
-   Whether File ▸ New should pick the smallest cached preset instead is left open (kept: the documented default).
+3. The GUI gate ran on Linux (xvfb) only; the macOS gate (Metal, the native menu bar, where the heads-up-only titles
+   show) was not run in this package. A solve with the Default preset missing, and a real-abstraction 3-way solve,
+   were not exercised (the tests and gate use synthetic buckets).
 
 ## 6. Deferred long runs (exact commands)
 

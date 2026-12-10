@@ -574,6 +574,16 @@ TEST(mc14_api_three_way_browse_save_open) {
       CHECK(e[size_t(root->seat[2])] == 0.0);
     }
   }
+  // UA4 review fix: the first seat folds too: a fold terminal with one seat left browses as in MC14 for any fields
+  // (no showdown: no joint weights or equity, nothing thrown).
+  for (const uint32_t fields : {0u, uint32_t(kStrategy), kAll}) {
+    const NavResult ff = nav3(*live.p, bet + "/F/F", fields);
+    if (!ff.status.ok()) std::fprintf(stderr, "fold-fold (%u): %s\n", fields, ff.status.message.c_str());
+    CHECK(ff.status.ok() && ff.node.header.kind == NodeKind::kTerminalFold);
+    CHECK(ff.node.live_seats == (I32Vec{root->seat[1]}) && ff.node.pot_seats == v.pot_seats);
+    CHECK(ff.node.flags.pot_players == 3 && ff.node.matchups.empty() && ff.node.equity.empty());
+    CHECK(ff.node.seat_equity.empty() && ff.node.eqr.empty() && ff.node.action_freq_real.empty());
+  }
   // Runout reports refuse three-way pots, and two-way ones inside them (the turn after the fold and a call).
   const RunoutReport rr = live->runouts(flop + "/X/X/X/D*", kStrategy);
   CHECK(rr.status.code == Code::kUnsupported);
@@ -625,4 +635,5 @@ TEST(mc14_api_three_way_browse_save_open) {
     maxd = std::max(maxd, double(std::abs(v.strategy[i] - g.node.strategy[i])));
   CHECK(g.node.strategy.size() == v.strategy.size() && maxd < 1e-6);
   CHECK(nav3(*opened.p, bet + "/F", kStrategy).node.live_seats == fold.node.live_seats);
+  CHECK(nav3(*opened.p, bet + "/F/F", kAll).status.ok());  // UA4 review fix: one seat left
 }

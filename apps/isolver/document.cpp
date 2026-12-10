@@ -82,6 +82,18 @@ bool may_ask(std::string_view id) {
          id == "edit.redo" || id == "tree.paste_config" || id.starts_with("tree.template:");
 }
 
+// UA4 (gui_contracts.md §4.21): why a heads-up-only view is off at the shown node, "" when it is not a 3-way pot's
+// node or `id` is no such view. The status line shows it when the view is invoked while off (its key, a button).
+std::string heads_up_only_why(const gs::app::Workspace& w, std::string_view id) {
+  const char* name = id == "analysis.runouts"       ? "Runouts"
+                     : id == "view.runout_strip"     ? "The runout strip"
+                     : id == "analysis.node_locking" ? "Node Locking"
+                     : id == "analysis.solve_exact"  ? "Solve This Flop Exactly"
+                                                     : nullptr;
+  const auto* snap = name && w.browser().source() ? w.browser().snapshot() : nullptr;
+  return snap ? gs::app::heads_up_only_reason(snap->node(), name) : std::string();
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -646,7 +658,10 @@ void Document::command(std::string_view id) {
     app_.app_command(id, this);
     return;
   }
-  if (c && !menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
+  if (c && !menu_state(id).enabled) {  // a disabled item (e.g. a key while it is disabled)
+    if (const std::string why = heads_up_only_why(*ws_, id); !why.empty()) set_status(why);  // UA4
+    return;
+  }
   if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
     set_status("Answer the open question first");
     return;

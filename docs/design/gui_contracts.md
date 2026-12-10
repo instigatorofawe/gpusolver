@@ -1395,13 +1395,15 @@ three (below). Design and tests: ua4.md.
 | Addition | Where | What |
 |---|---|---|
 | `NodeView::pot_seats` | types.hpp | `nlhe_mccfr` postflop nodes: the seats that saw the flop in this pot, in postflop order (`[OOP, IP]` or `[OOP, MID, IP]`); unchanged after a postflop fold (a folded seat stays listed); empty elsewhere |
-| three-way showdown data | `navigate` / `node` with `kEquity`, `kMatchups` in a pot of three | `matchups` (each live seat's combo weight times the joint weight of its two opponents' ranges after card removal), `equity` (each live seat's exact pot share at showdown against the other two, ties split two or three ways, the rest of the board enumerated), `seat_equity` (weighted by the joint weights; the live seats' shares add up to 1), `eqr` / `seat_eqr` (EV over equity times pot), `action_freq_real`; a folded seat's rows and its `seat_equity` are 0 and its cards are dead for the other two |
+| three-way showdown data | `navigate` / `node` with `kEquity`, `kMatchups` in a pot of three | `matchups` (each live seat's combo weight times the joint weight of its two opponents' ranges after card removal), `equity` (each live seat's exact pot share at showdown against the other two, ties split two or three ways, the rest of the board enumerated), `seat_equity` (weighted by the joint weights; the live seats' shares add up to 1), `eqr` / `seat_eqr` (EV over equity times pot), `action_freq_real`; a folded seat's rows and its `seat_equity` are 0 and its cards are dead for the other two. Where two seats have folded (a fold terminal with one seat left) there is no showdown: these stay empty, as in MC14, and the node browses for any fields |
 | `pot_equity3(board, reach, live, pool, with_equity)` | mccfr_engine/node_equity.hpp | the computation (inclusion-exclusion over the two opponents' card removal; brute-force tested) |
 
-**Cost.** Exact: one sorted sweep per full board, so a flop node enumerates its 1,081 runouts (a turn node 46, a
-river node one). The engine caches the result per node and iteration; on a flop with wide ranges it takes tens to a
-few hundred milliseconds on the box's pool (ua4.md §6, deferred measurement), and none when the query asks for
-neither field.
+**Cost.** Exact: one sorted sweep per full board, so a flop node enumerates every completion of its board,
+C(49,2) = 1,176 runouts (a turn node 48, a river node one; 1,081 and 46 of them are consistent with any one
+hand). The engine caches the result per node and iteration; on a flop with wide ranges it takes tens to a few
+hundred milliseconds on the box's pool (ua4.md §6, deferred measurement). Without `kEquity` no runout is swept: the
+joint weights alone (microseconds) are computed for `kMatchups`, a decision's `action_freq_real` and, on
+blueprints, the values' range averages.
 
 **App rules (C3′).**
 * `three_way_pot(n)`: a postflop node with `flags.pot_players` > 2. `pot_seat_list(n)` gives its three seats
@@ -1411,8 +1413,12 @@ neither field.
   `folded_in_pot(n, s)` marks a seat that folded postflop (the node panel's name gets " (folded)").
 * Heads-up-only views stay off in a three-way pot and say why: Runouts, the runout strip, Solve This Flop Exactly
   and Node Locking get " (heads-up pots only)" in their menu titles (`heads_up_only_suffix`), and
-  `heads_up_only_reason` gives the sentence. Compare Nodes works seat by seat: when either node is in a three-way
-  pot neither is mapped to `[OOP, IP]`, so a seat index means the same solution seat on both sides.
+  `heads_up_only_reason` gives the sentence ("Runouts is for heads-up pots: this node is in a 3-way pot."), shown
+  on the status line when such a view is invoked while it is off (its shortcut, or a button that sends the
+  command). The menus have no tooltips, so the title suffix is the menu's form of the reason. Compare Nodes works seat by seat: when either node is in a three-way
+  pot neither is mapped to `[OOP, IP]`, so a seat index means the same solution seat on both sides. When a new
+  after node switches the pair between the two forms, the chosen seat is carried over as the same solution seat
+  (the actor when that seat has no row in the new form).
 * The node panel's strategy note starts with the badge (`node_badge`: "≈ abstracted · ≈ estimates (sampled) · 3-way
   pot") at such nodes, so standalone 3-way solves (no seat strip) show it too.
 * A 3-way postflop document (`Workspace::three_way()`: three seats starting on the flop, turn or river) runs on

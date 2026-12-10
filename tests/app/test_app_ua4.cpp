@@ -361,6 +361,22 @@ TEST(app_ua4_live_seat_adapter_three_seats) {
   CHECK(cmp.seat_labels().size() == 2);  // UA1: the heads-up pair
   cmp.update_after(v, "c");
   CHECK(cmp.seat_labels().size() == 6);  // re-mapped: both sides keep their seat numbers
+  // Review fix: a seat chosen in one form stays the same player when update_after() switches forms. IP of the
+  // heads-up pair is BTN (seat 5); in the seat numbers it is seat 5, and back in the pair row 1 again.
+  cmp.set_nodes(hu, hu, "a", "b");
+  cmp.set_seat(1);
+  CHECK(cmp.heading().find("BTN") != std::string::npos);
+  cmp.update_after(v, "c");
+  CHECK(cmp.seat() == 5 && cmp.heading().find("BTN") != std::string::npos);
+  cmp.update_after(hu, "d");
+  CHECK(cmp.seat() == 1 && cmp.heading().find("BTN") != std::string::npos);
+  // A seat with no row in the pair (CO, seat 3) falls back to the actor; an unchanged form keeps the choice.
+  cmp.update_after(v, "e");
+  cmp.set_seat(3);
+  cmp.update_after(v, "f");
+  CHECK(cmp.seat() == 3);
+  cmp.update_after(hu, "g");
+  CHECK(cmp.seat() == -1);
 }
 
 TEST(app_ua4_standalone_solve_browse) {
@@ -432,6 +448,26 @@ TEST(app_ua4_standalone_solve_browse) {
   CHECK(after.live_seats.size() == 2 && three_way_pot(after) && panel_seats(after).size() == 3);
   CHECK(folded_in_pot(after, 2) && heads_up_only_suffix(after) == " (heads-up pots only)");
   CHECK(!w.supports_runouts());
+  // Review fix: OOP folds too: a fold terminal with one seat left browses again (as in MC14), in the Equity view
+  // (which asks for the 3-way equity: there is no showdown there, so none comes back).
+  CHECK(take(api::ActionKind::kFold));
+  {
+    const api::NodeView& ff = w.browser().snapshot()->node();
+    if (!ff.status.ok()) std::fprintf(stderr, "fold-fold: %s\n", ff.status.message.c_str());
+    CHECK(ff.status.ok() && ff.header.kind == api::NodeKind::kTerminalFold);
+    CHECK(ff.live_seats == (api::I32Vec{1}) && panel_seats(ff).size() == 3 && folded_in_pot(ff, 0));
+    CHECK(ff.equity.empty() && ff.seat_equity.empty());
+    SolutionRef src = w.browser().source();
+    CHECK(bool(src));
+    if (src)
+      for (const uint32_t fields : {0u, uint32_t(api::kStrategy), uint32_t(api::kEquity | api::kMatchups | api::kValues)}) {
+        api::NodeQuery q;
+        q.path = path;
+        q.fields = fields;
+        const api::NavResult r = src->navigate(q);
+        CHECK(r.status.ok() && r.node.header.kind == api::NodeKind::kTerminalFold && r.node.live_seats.size() == 1);
+      }
+  }
 
   // Saved and opened again: a browse window of the same 3-way game.
   const fs::path file = tmp / "three_way.isol";
@@ -539,4 +575,17 @@ TEST(app_ua4_blueprint_three_way_pot) {
   for (const auto& sv : nv.seats) CHECK(!sv.equity.empty());
   const auto lock = w.node_lock_access(n);
   CHECK(!lock.editable && !lock.reason.empty());
+  // Review fix: two seats fold in the 3-way pot: the fold terminal with one seat left browses (as in MC14).
+  std::string ff = child_by_kind(*sol, flop, api::ActionKind::kCheck);
+  ff = child_by_kind(*sol, ff, api::ActionKind::kBet);
+  ff = child_by_kind(*sol, ff, api::ActionKind::kFold);
+  ff = child_by_kind(*sol, ff, api::ActionKind::kFold);
+  CHECK(!ff.empty());
+  if (ff.empty()) return;
+  w.browser().go_to(ff);
+  CHECK(settle(w, h.ui));
+  const api::NodeView& fn = w.browser().snapshot()->node();
+  if (!fn.status.ok()) std::fprintf(stderr, "fold-fold %s: %s\n", ff.c_str(), fn.status.message.c_str());
+  CHECK(fn.status.ok() && fn.header.kind == api::NodeKind::kTerminalFold && fn.live_seats.size() == 1);
+  CHECK(fn.pot_seats == n.pot_seats && panel_seats(fn).size() == 3);
 }

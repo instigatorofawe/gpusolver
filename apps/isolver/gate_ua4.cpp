@@ -127,6 +127,11 @@ struct UA4 {
       need(m.title.ends_with("(heads-up pots only)"), std::string(id) + " says why (" + m.title + ")");
     }
     need(!d->window()->global<ViewsBridge>().get_runouts_shown(), "no runout strip");
+    // Invoked while off (its key): the status line gives the sentence (gui_contracts.md §4.21).
+    d->command("analysis.runouts");
+    const std::string status(d->window()->get_status_message());
+    need(status.starts_with("Runouts is for heads-up pots: this node is in a 3-way pot"),
+         "the status line says why (" + status + ")");
   }
 };
 
@@ -431,6 +436,40 @@ void add_ua4_steps(const GateHooks& hooks) {
     }
     u->h.record("ua4-browse-fold-node", u->ok, u->verdict(u->path + ": " + UA4::panels(d)));
     u->h.shot(d->window()->window(), "ua4_3way_after_fold.png");
+    // Review fix: OOP folds as well (a fold terminal with one seat left, as MC14 showed it).
+    std::string next;
+    if (s)
+      for (const auto& a : s->node().header.actions)
+        if (a.kind == gs::api::ActionKind::kFold) next = u->path + "/" + a.token;
+    if (next.empty()) {
+      u->h.record("ua4-browse-fold-fold", false, "no fold at " + u->path);
+      u->path.clear();
+    } else {
+      u->path = next;
+      d->browser().go_to(u->path);
+    }
+    return true;
+  }, 320);
+  add("ua4-browse-fold-fold", [u] {
+    Document* d = u->tw;
+    if (!u->alive(d)) return true;
+    if (!u->path.empty()) {
+      if ((!u->settled(d, u->path) || u->h.waited() < 3) && u->h.waited() < 300) return false;
+      u->start();
+      const auto* s = d->browser().snapshot();
+      u->need(u->settled(d, u->path), "at " + u->path);
+      if (s) {
+        const auto& n = s->node();
+        u->need(n.status.ok(), "the node (" + n.status.message + ")");
+        u->need(n.header.kind == gs::api::NodeKind::kTerminalFold && n.live_seats.size() == 1,
+                "a fold terminal, one seat left");
+        const auto seats = d->window()->global<ViewsBridge>().get_node_seats();
+        const size_t rows = seats ? seats->row_count() : 0;
+        u->need(rows == 3, "still three panels (" + std::to_string(rows) + ")");
+      }
+      u->h.record("ua4-browse-fold-fold", u->ok, u->verdict(u->path + ": " + UA4::panels(d)));
+      u->h.shot(d->window()->window(), "ua4_3way_fold_fold.png");
+    }
     u->close(u->tw);
     if (u->alive(u->h.doc)) u->h.doc->window()->show();
     return true;

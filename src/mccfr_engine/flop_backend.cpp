@@ -1211,17 +1211,24 @@ class Flop3Backend final : public session::SolveBackend {
       }
     }
     // UA4 (gui_contracts.md §4.21): the live seats' joint weights (the other two seats' hands, a folded hand dead but
-    // holding its cards) and, with kEquity, their three-way showdown equity, cached per node.
-    const bool want_equity = (q.fields & api::kEquity) != 0;
-    const PotEquity3& pe = pot3_at(w, rch, live, want_equity);
+    // holding its cards) and, with kEquity, their three-way showdown equity, cached per node. Only where two or more
+    // seats still contest the pot (after two folds there is no showdown: none of it, as MC14) and only when the
+    // query reads them: kMatchups, kEquity, or a decision's card-removal frequencies (the joint weights alone are
+    // cheap; the runouts run only for kEquity).
+    int nlive = 0;
+    for (int s = 0; s < P; ++s) nlive += live[size_t(s)];
+    const bool contested = nlive >= 2;
+    const bool want_pot3 = contested && ((q.fields & (api::kEquity | api::kMatchups)) != 0 || A > 0);
+    const bool want_equity = want_pot3 && (q.fields & api::kEquity) != 0;
+    const PotEquity3* pe = want_pot3 ? &pot3_at(w, rch, live, want_equity) : nullptr;
     std::vector<double> wgt(size_t(P) * N, 0.0);
-    {
+    if (pe) {
       std::vector<float> match(size_t(P) * N, 0.f);
       for (int s = 0; s < P; ++s) {
         if (!live[size_t(s)]) continue;
         for (size_t c = 0; c < N; ++c) {
-          match[size_t(s) * N + c] = pe.matchups[size_t(s)][c];
-          wgt[size_t(s) * N + c] = double(rch[size_t(s) * N + c]) * pe.matchups[size_t(s)][c];
+          match[size_t(s) * N + c] = pe->matchups[size_t(s)][c];
+          wgt[size_t(s) * N + c] = double(rch[size_t(s) * N + c]) * pe->matchups[size_t(s)][c];
         }
       }
       if (q.fields & api::kMatchups) v.matchups = std::move(match);
@@ -1229,8 +1236,8 @@ class Flop3Backend final : public session::SolveBackend {
     if (want_equity) {
       v.equity.assign(size_t(P) * N, 0.f);
       for (int s = 0; s < P; ++s)
-        if (live[size_t(s)] && !pe.equity[size_t(s)].empty())
-          std::copy(pe.equity[size_t(s)].begin(), pe.equity[size_t(s)].end(),
+        if (live[size_t(s)] && !pe->equity[size_t(s)].empty())
+          std::copy(pe->equity[size_t(s)].begin(), pe->equity[size_t(s)].end(),
                     v.equity.begin() + std::ptrdiff_t(size_t(s) * N));
     }
     const double pot = double(v.header.pot);
