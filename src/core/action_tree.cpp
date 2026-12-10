@@ -61,10 +61,16 @@ std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t p
     return thr && double(cfg.effective_stack - stack) + double(amt) > *thr * eff + 1e-9 * eff;
   };
 
+  // Pot-limit (PL3): every computed size is clamped to cap_to = max_bet_to(); the all-in rules fire only
+  // where the all-in is legal (plo.md §5.2 "conservative"). No-limit: cap_to == stack and allin_legal, so
+  // every line below reduces to the no-limit rule.
+  const int32_t cap_to = max_bet_to(cfg.limit, pot_start, stack, prev);
+  const bool allin_legal = cap_to == stack;
+
   std::vector<int32_t> out;
-  auto push = [&](double to) {  // `to` already rounded; clamp to [min_to, stack]
-    int32_t amt = to >= double(stack) ? stack : std::max(min_to, int32_t(to));
-    if (amt >= stack || forced(amt) || over_threshold(amt)) amt = stack;
+  auto push = [&](double to) {  // `to` already rounded; clamp to [min_to, cap_to] (cap wins)
+    int32_t amt = to >= double(cap_to) ? cap_to : std::min(cap_to, std::max(min_to, int32_t(to)));
+    if (amt >= stack || (allin_legal && (forced(amt) || over_threshold(amt)))) amt = stack;
     out.push_back(amt);
   };
 
@@ -90,18 +96,18 @@ std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t p
         break;
       }
       case BetSize::Kind::kAllIn:
-        push(double(stack));
+        push(double(stack));  // pot-limit: clamped to the maximum
         break;
     }
   }
   // Pio "Add all-in": only where the player has a size here, and only if the all-in (over the call) is less
   // than add_allin_max_pot x P'.
-  if (cfg.pio.add_allin[street_index(street)][player] && !out.empty() &&
+  if (allin_legal && cfg.pio.add_allin[street_index(street)][player] && !out.empty() &&
       double(stack - prev) < cfg.pio.add_allin_max_pot * pot_after_call)
     out.push_back(stack);
   // Add all-in when it is at most `add_allin_threshold` x P' over the call; the boundary amount is rounded
   // like a pot-relative size (black-box verified against postflop-solver).
-  if (cfg.add_allin_threshold > 0 &&
+  if (allin_legal && cfg.add_allin_threshold > 0 &&
       double(stack) <= prev + std::round(cfg.add_allin_threshold * pot_after_call))
     out.push_back(stack);
 
@@ -194,12 +200,16 @@ std::vector<BetAmountProv> bet_amounts_prov(const TreeConfig& cfg, Street street
     raw_out.push_back(std::move(g));
   };
 
+  const int32_t cap_to = max_bet_to(cfg.limit, pot_start, stack, prev);  // pot-limit (PL3): see bet_amounts()
+  const bool allin_legal = cap_to == stack;
+
   auto push_expr = [&](double to, const BetSize& b) {
     // Raised to the minimum bet / raise (an all-in when that minimum is the stack or more): clamped_min.
-    const bool clamped_min = to < double(min_to);
-    const int32_t raw_amt = to >= double(stack) ? stack : std::min(stack, std::max(min_to, int32_t(to)));
-    const bool hit_force = raw_amt < stack && forced(raw_amt);
-    const bool hit_thr = raw_amt < stack && over_threshold(raw_amt);
+    // Pot-limit: clamped to cap_to (original_amount is the clamped amount: the clamp is part of the size).
+    const bool clamped_min = to < double(min_to) && (allin_legal || min_to <= cap_to);
+    const int32_t raw_amt = to >= double(cap_to) ? cap_to : std::min(cap_to, std::max(min_to, int32_t(to)));
+    const bool hit_force = allin_legal && raw_amt < stack && forced(raw_amt);
+    const bool hit_thr = allin_legal && raw_amt < stack && over_threshold(raw_amt);
     const int32_t final_amt = (raw_amt >= stack || hit_force || hit_thr) ? stack : raw_amt;
     SizeSource src;
     src.kind = origin.kind;
@@ -253,11 +263,11 @@ std::vector<BetAmountProv> bet_amounts_prov(const TreeConfig& cfg, Street street
         break;
     }
   }
-  if (cfg.pio.add_allin[street_index(street)][player] && any_expr_produced &&
+  if (allin_legal && cfg.pio.add_allin[street_index(street)][player] && any_expr_produced &&
       double(stack - prev) < cfg.pio.add_allin_max_pot * pot_after_call) {
     add_cand(stack, {SizeSourceKind::kAddAllIn, street, int8_t(player), {}, false, stack, -1, false});
   }
-  if (cfg.add_allin_threshold > 0 &&
+  if (allin_legal && cfg.add_allin_threshold > 0 &&
       double(stack) <= prev + std::round(cfg.add_allin_threshold * pot_after_call)) {
     add_cand(stack, {SizeSourceKind::kAddAllInSpr, street, int8_t(player), {}, false, stack, -1, false});
   }
@@ -287,14 +297,17 @@ std::vector<BetAmountProv> bet_amounts_prov(const TreeConfig& cfg, Street street
   return raw_out;
 }
 
-void apply_cap_allin_prov(std::vector<BetAmountProv>& amts, int32_t stack, Street street, int player,
+// Pio NL / max cap mode: the sizes collapse into the one maximum legal amount `max_to` (the stack under
+// no-limit, max_bet_to() under pot-limit).
+void apply_cap_allin_prov(std::vector<BetAmountProv>& amts, int32_t max_to, Street street, int player,
                           int32_t cap_edit_idx) {
   if (amts.empty()) return;
   BetAmountProv collapsed;
-  collapsed.amount = stack;
+  collapsed.amount = max_to;
   for (const BetAmountProv& a : amts) merge_provenance_into(collapsed.prov, a.prov);
-  append_source(collapsed.prov,
-                {SizeSourceKind::kRaiseCapAllIn, street, int8_t(player), {}, false, stack, cap_edit_idx, false});
+  append_source(
+      collapsed.prov,
+      {SizeSourceKind::kRaiseCapAllIn, street, int8_t(player), {}, false, max_to, cap_edit_idx, false});
   amts.clear();
   amts.push_back(std::move(collapsed));
 }
@@ -427,14 +440,16 @@ class Builder {
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                        st.num_raises, use_after ? pio.after_raise->raise : opts.raise, me, origin);
           if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, -1);
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]), st.street,
+                                 me, -1);
           for (const BetAmountProv& a : amts) bet(st, id, a.amount, d1, true, prov_->intern(a.prov));
           num_children += amts.size();
         } else {
           std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
                                                   st.last_raise, st.num_raises, pick(opts.raise, true), me);
           // Pio NL cap mode: the last allowed raise is all-in.
-          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]));
           for (int32_t amt : amts) bet(st, id, amt, d1, true);
           num_children += amts.size();
         }
@@ -470,14 +485,15 @@ class Builder {
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
                                        use_after ? pio.after_raise->bet : regular, me, origin);
           if (pio.cap_allin && cap == 0 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, -1);
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0), st.street, me, -1);
           for (const BetAmountProv& a : amts) bet(st, id, a.amount, d1, false, prov_->intern(a.prov));
           num_children += amts.size();
         } else {
           std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0,
                                                   pick(use_donk ? *donk : opts.bet, false), me);
           // Pio NL cap mode with a cap of one bet: the opening bet is all-in.
-          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0));
           for (int32_t amt : amts) bet(st, id, amt, d1, false);
           num_children += amts.size();
         }
@@ -746,14 +762,18 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, int3
     return thr && double(cfg.effective_stack - st.stack) + double(amt) > *thr * eff + 1e-9 * eff;
   };
 
-  const bool clamped_min = to < double(min_to);
-  const int32_t raw_amt = to >= double(st.stack) ? st.stack : std::min(st.stack, std::max(min_to, int32_t(to)));
-  const bool hit_force = raw_amt < st.stack && forced(raw_amt);
-  const bool hit_thr = raw_amt < st.stack && over_threshold(raw_amt);
+  // Pot-limit (PL3): clamped to the maximum; the all-in rules fire only where the all-in is legal
+  // (bet_amounts()).
+  const int32_t cap_to = max_bet_to(cfg.limit, st.pot_start, st.stack, prev);
+  const bool allin_legal = cap_to == st.stack;
+  const bool clamped_min = to < double(min_to) && (allin_legal || min_to <= cap_to);
+  const int32_t raw_amt = to >= double(cap_to) ? cap_to : std::min(cap_to, std::max(min_to, int32_t(to)));
+  const bool hit_force = allin_legal && raw_amt < st.stack && forced(raw_amt);
+  const bool hit_thr = allin_legal && raw_amt < st.stack && over_threshold(raw_amt);
   int32_t amt = (raw_amt >= st.stack || hit_force || hit_thr) ? st.stack : raw_amt;
-  // Pio NL cap mode: the last allowed raise (or opening bet when cap == 0) is all-in.
+  // Pio NL / max cap mode: the last allowed raise (or opening bet when cap == 0) is the maximum legal amount.
   const bool hit_cap = pio.cap_allin && cap >= 0 && ((facing && st.num_raises == cap - 1) || (!facing && cap == 0));
-  if (hit_cap) amt = st.stack;
+  if (hit_cap) amt = cap_to;
   if (prov_out) {
     prov_out->sources.clear();
     prov_out->merging_threshold = 0;
@@ -772,8 +792,9 @@ int32_t single_size_amount(const TreeConfig& cfg, const State& st, int cap, int3
     if (hit_thr)
       append_source(*prov_out, {SizeSourceKind::kAllInThreshold, st.street, int8_t(me), {}, false, 0, -1, false});
     if (hit_cap)
-      append_source(*prov_out,
-                    {SizeSourceKind::kRaiseCapAllIn, st.street, int8_t(me), {}, false, st.stack, cap_edit_idx, false});
+      append_source(
+          *prov_out,
+          {SizeSourceKind::kRaiseCapAllIn, st.street, int8_t(me), {}, false, cap_to, cap_edit_idx, false});
   }
   return amt;
 }
@@ -842,13 +863,15 @@ class FastSubtreeWalker {
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                        st.num_raises, szs, me, origin);
           if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]), st.street,
+                                 me, effective_cap_edit(ov, st.street));
           for (const BetAmountProv& a : amts) bet(st, ov, id, a.amount, d1, true, prov_->intern(a.prov));
           num_children += amts.size();
         } else {
           std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp],
                                                   st.last_raise, st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
-          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]));
           for (int32_t amt : amts) bet(st, ov, id, amt, d1, true);
           num_children += amts.size();
         }
@@ -876,13 +899,15 @@ class FastSubtreeWalker {
           const auto& szs = pick_bet_sizes(cfg_, st, ov, &origin);
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, szs, me, origin);
           if (pio.cap_allin && cap == 0 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0), st.street, me,
+                                 effective_cap_edit(ov, st.street));
           for (const BetAmountProv& a : amts) bet(st, ov, id, a.amount, d1, false, prov_->intern(a.prov));
           num_children += amts.size();
         } else {
           std::vector<int32_t> amts =
               bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
-          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0));
           for (int32_t amt : amts) bet(st, ov, id, amt, d1, false);
           num_children += amts.size();
         }
@@ -1137,13 +1162,15 @@ class SparseEditBuilder {
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                        st.num_raises, szs, me, origin);
           if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]), st.street,
+                                 me, effective_cap_edit(ov, st.street));
           for (BetAmountProv& a : amts)
             add_bet_child(st, ov_id, id, a.amount, d1, true, origin_edit, origin_field, std::move(a.prov));
         } else {
           std::vector<int32_t> amts = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                                   st.num_raises, pick_raise_sizes(cfg_, st, ov), me);
-          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]));
           for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, true, origin_edit, origin_field);
         }
       }
@@ -1169,13 +1196,15 @@ class SparseEditBuilder {
           const auto& szs = pick_bet_sizes(cfg_, st, ov, &origin);
           auto amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, szs, me, origin);
           if (pio.cap_allin && cap == 0 && !amts.empty())
-            apply_cap_allin_prov(amts, st.stack, st.street, me, effective_cap_edit(ov, st.street));
+            apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0), st.street, me,
+                                 effective_cap_edit(ov, st.street));
           for (BetAmountProv& a : amts)
             add_bet_child(st, ov_id, id, a.amount, d1, false, origin_edit, origin_field, std::move(a.prov));
         } else {
           std::vector<int32_t> amts =
               bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, pick_bet_sizes(cfg_, st, ov), me);
-          if (pio.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, st.stack);
+          if (pio.cap_allin && cap == 0 && !amts.empty())
+            amts.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0));
           for (int32_t amt : amts) add_bet_child(st, ov_id, id, amt, d1, false, origin_edit, origin_field);
         }
       }
@@ -1412,11 +1441,13 @@ class SparseEditBuilder {
                 amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                         st.num_raises, *edit.raise, me, origin);
                 if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
-                  apply_cap_allin_prov(amts, st.stack, st.street, me, cap_edit);
+                  apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]),
+                                       st.street, me, cap_edit);
               } else {
                 auto plain = bet_amounts(cfg_, st.street, st.pot_start, st.stack, st.bet[opp], st.last_raise,
                                          st.num_raises, *edit.raise, me);
-                if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !plain.empty()) plain.assign(1, st.stack);
+                if (pio.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !plain.empty())
+                  plain.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, st.bet[opp]));
                 for (int32_t a : plain) amts.push_back({a, {}});
               }
             }
@@ -1436,10 +1467,12 @@ class SparseEditBuilder {
               if (track_prov_) {
                 amts = bet_amounts_prov(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, *edit.bet, me, origin);
                 if (pio.cap_allin && cap == 0 && !amts.empty())
-                  apply_cap_allin_prov(amts, st.stack, st.street, me, cap_edit);
+                  apply_cap_allin_prov(amts, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0), st.street, me,
+                                       cap_edit);
               } else {
                 auto plain = bet_amounts(cfg_, st.street, st.pot_start, st.stack, 0, 0, 0, *edit.bet, me);
-                if (pio.cap_allin && cap == 0 && !plain.empty()) plain.assign(1, st.stack);
+                if (pio.cap_allin && cap == 0 && !plain.empty())
+                  plain.assign(1, max_bet_to(cfg_.limit, st.pot_start, st.stack, 0));
                 for (int32_t a : plain) amts.push_back({a, {}});
               }
             }
@@ -1817,6 +1850,11 @@ ActionTree ActionTree::from_stored(TreeConfig config, std::span<const StoredTree
             const int32_t expected_amt = r.commit[act_p] - ss;
             if (r.action.amount != expected_amt)
               bad(at + "bet/raise/all-in amount must equal bettor's street commitment");
+            // Pot-limit (PL3): no amount above the pot-limit maximum (street pot P0 + 2 ss, stack eff - ss).
+            if (expected_amt > max_bet_to(tree.config_.limit,
+                                          int64_t(tree.config_.starting_pot) + 2 * int64_t(ss), eff - ss,
+                                          par.commit[opp_p] - ss))
+              bad(at + "bet/raise above the pot-limit maximum");
             const bool is_allin = (r.commit[act_p] == eff);
             const ActionKind expected_kind =
                 is_allin ? ActionKind::kAllIn : facing ? ActionKind::kRaise : ActionKind::kBet;

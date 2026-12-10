@@ -45,6 +45,14 @@
 // uncalled chips returned, odd chips to the first seat in seat order, rake on the pot: tested against
 // settle_pots), never an expectation. prune_threshold() gives the pruning thresholds of preflop_scope.md §3.4.
 //
+// MC11c, a restricted flop set (GameSettings::flops; docs/design/mc11c.md §2): every deal first draws its flop from
+// the set in proportion to the weights, then the hole cards and the turn and river from the cards left
+// (deal_fixed). With full ranges this is the true deal conditioned on the flop being in the set (every valid
+// (flop, hands) triple equally likely); with canonical flops weighted by their suit-isomorphism class sizes it is
+// the true deal conditioned on the flop's class (buckets and classes are isomorphism invariant). A measurement
+// game (the reduced blueprint of MC11c's convergence harness), never set by the backend; the sampled value
+// estimators (node_values, root_values) do not apply it.
+//
 // MC14, three-way postflop (docs/design/mc14.md §4): a root of three live seats plays its N-seat template
 // (spot::MultiwayTree): the actor is the template player's seat, a seat that folds postflop joins `exited` (the
 // hand goes on between the other two), and every three-way terminal is a Terminal record settled by seat_net,
@@ -117,6 +125,13 @@ struct GameSettings {
   // Negative-regret pruning threshold (preflop_scope.md §3.4): C_I = -prune_c x (pot + effective stack behind)
   // at postflop decisions before the river, in chips.
   double prune_c = 1000;
+  // MC11c: the flops a deal may have (above); empty = any flop. Distinct cards per flop, positive weights.
+  // Refused with hu_combo (an expectation over every board) and with kIndependentClasses.
+  struct Flop {
+    std::array<Card, 3> cards{};
+    double weight = 1;
+  };
+  std::vector<Flop> flops;
 };
 
 struct Deal {
@@ -164,6 +179,7 @@ class PreflopGame {
   const GameSettings& settings() const { return settings_; }
   bool has_flop_roots() const { return tree_->counts().flop_roots > 0; }
   bool full_ranges() const { return full_; }
+  bool restricted_flops() const { return !settings_.flops.empty(); }  // MC11c
 
   // Deals every seat and the board. Weighted ranges: throws std::runtime_error after kMaxDealTries card
   // conflicts in a row (the constructor's checks make that practically impossible).
@@ -255,6 +271,8 @@ class PreflopGame {
     std::vector<double> prob;
   };
   std::vector<Alias> alias_;
+  // MC11c: cumulative flop weights (GameSettings::flops), normalized to end at 1.
+  std::vector<double> flop_cdf_;
   // MC10
   const Blueprint* bp_ = nullptr;
   const Bucketing* buckets_ = nullptr;

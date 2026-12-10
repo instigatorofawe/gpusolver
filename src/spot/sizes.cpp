@@ -67,6 +67,17 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
     out = {K::kGeometric, 0, 0, {}};
     return {};
   }
+  // PL3 aliases (plo.md §5.2), both limits: "pot" = 100% (normalized to "100%"), "max" = the largest legal
+  // amount, which is what "a" means (normalized as "max").
+  if (s == "pot") {
+    out = {K::kPotRelative, 100, 0, {}};
+    return {};
+  }
+  if (s == "max") {
+    out = {K::kAllIn, 0, 0, {}};
+    out.max = true;
+    return {};
+  }
   const char last = s.back();
   const std::string_view head = s.substr(0, s.size() - 1);
   if (pio && decimal(s)) {
@@ -128,7 +139,8 @@ std::string parse_one_raw(std::string_view s, bool for_raise, bool pio, SizeExpr
     out = {K::kConstant, *v, *cap, {}};
     return {};
   }
-  return pio ? "expected a number (% pot), Nc, Nx, e, Ne or a" : "must end in one of %, x, c, r, e, a";
+  return pio ? "expected a number (% pot), Nc, Nx, e, Ne, a, pot or max"
+             : "must end in one of %, x, c, r, e, a (or be pot or max)";
 }
 
 }  // namespace
@@ -195,7 +207,7 @@ std::string engine_text(const std::vector<SizeExpr>& items) {
         if (e.num > 0) s += num_text(e.num) + "%";
         break;
       case K::kAllIn:
-        s += "a";
+        s += e.max ? "max" : "a";
         break;
     }
   }

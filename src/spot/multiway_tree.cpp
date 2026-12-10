@@ -32,6 +32,7 @@ void MultiwayConfig::validate() const {
   if (allin_threshold && !(*allin_threshold >= 0 && *allin_threshold <= 1)) bad("allin_threshold must be in [0, 1]");
   if (std::isnan(add_allin_max_pot) || !(add_allin_max_pot >= 0)) bad("add_allin_max_pot must be >= 0");
   if (min_bet < 0) bad("min_bet must be >= 0");
+  if (limit != BetLimit::kNoLimit && limit != BetLimit::kPotLimit) bad("limit must be no-limit or pot-limit");
   // The per-kind ranges of TreeConfig::validate.
   auto check_list = [&](const std::vector<BetSize>& list, bool for_raise, const std::string& where) {
     for (const BetSize& b : list) {
@@ -96,6 +97,7 @@ MultiwayConfig copy_config(const TreeConfig& tc) {
   c.add_allin_max_pot = p.add_allin_max_pot;
   c.min_bet = p.min_bet;
   c.cap_allin = p.cap_allin;
+  c.limit = tc.limit;
   return c;
 }
 }  // namespace
@@ -136,10 +138,15 @@ std::vector<int32_t> multiway_bet_amounts(const MultiwayConfig& cfg, Street stre
   const double eff = double(ref_stack);
   auto over_threshold = [&](int32_t amt) { return thr && double(committed) + double(amt) > *thr * eff + 1e-9 * eff; };
 
+  // Pot-limit (PL3): the maximum raise-to is the bet faced plus the pot after calling it, base_pot + 3 prev
+  // (max_bet_to with the N-seat base pot); the all-in rules fire only where the effective all-in is legal.
+  const int32_t cap_to = max_bet_to(cfg.limit, base_pot, allin, prev);
+  const bool allin_legal = cap_to == allin;
+
   std::vector<int32_t> out;
   auto push = [&](double to) {
-    int32_t amt = to >= double(allin) ? allin : std::max(min_to, int32_t(to));
-    if (amt >= allin || forced(amt) || over_threshold(amt)) amt = allin;
+    int32_t amt = to >= double(cap_to) ? cap_to : std::min(cap_to, std::max(min_to, int32_t(to)));
+    if (amt >= allin || (allin_legal && (forced(amt) || over_threshold(amt)))) amt = allin;
     out.push_back(amt);
   };
   for (const BetSize& b : sizes) {
@@ -168,10 +175,11 @@ std::vector<int32_t> multiway_bet_amounts(const MultiwayConfig& cfg, Street stre
         break;
     }
   }
-  if (cfg.add_allin[size_t(street_index(street))][size_t(player)] && !out.empty() &&
+  if (allin_legal && cfg.add_allin[size_t(street_index(street))][size_t(player)] && !out.empty() &&
       double(allin - prev) < cfg.add_allin_max_pot * pot_after_call)
     out.push_back(allin);
-  if (cfg.add_allin_threshold > 0 && double(allin) <= prev + std::round(cfg.add_allin_threshold * pot_after_call))
+  if (allin_legal && cfg.add_allin_threshold > 0 &&
+      double(allin) <= prev + std::round(cfg.add_allin_threshold * pot_after_call))
     out.push_back(allin);
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
@@ -332,7 +340,9 @@ class Builder {
         std::vector<int32_t> amts =
             multiway_bet_amounts(cfg_, st.street, base_pot, allin, committed, ref_[size_t(me)], mb, st.last_raise,
                                  st.num_raises, opts.raise, me);
-        if (cfg_.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty()) amts.assign(1, allin);
+        // NL / max cap mode: the last allowed raise is the maximum legal amount.
+        if (cfg_.cap_allin && cap >= 0 && st.num_raises == cap - 1 && !amts.empty())
+          amts.assign(1, max_bet_to(cfg_.limit, base_pot, allin, mb));
         for (int32_t amt : amts) bet(st, id, amt, d1, true, allin);
         num_children += amts.size();
       }
@@ -346,7 +356,8 @@ class Builder {
       if (allin > mb && others_with_chips) {
         std::vector<int32_t> amts = multiway_bet_amounts(cfg_, st.street, base_pot, allin, committed,
                                                          ref_[size_t(me)], mb, 0, 0, use_donk ? *donk : opts.bet, me);
-        if (cfg_.cap_allin && cap == 0 && !amts.empty()) amts.assign(1, allin);
+        if (cfg_.cap_allin && cap == 0 && !amts.empty())
+          amts.assign(1, max_bet_to(cfg_.limit, base_pot, allin, mb));
         for (int32_t amt : amts) bet(st, id, amt, d1, false, allin);
         num_children += amts.size();
       }

@@ -117,6 +117,28 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       throw std::invalid_argument("terminal_model independent_classes with 3 seats needs the three-way tables");
   }
 
+  // MC11c: a restricted flop set.
+  if (!settings_.flops.empty()) {
+    if (settings_.hu_combo)
+      throw std::invalid_argument("a restricted flop set needs dealt showdowns (hu_combo pays every board)");
+    if (settings_.model != TerminalModel::kTrueGame)
+      throw std::invalid_argument("a restricted flop set plays the true game (terminal_model true_game)");
+    double total = 0;
+    for (const auto& f : settings_.flops) {
+      // Range-check before card_bit: a shift by 64 or more is undefined.
+      if (f.cards[0] >= kNumCards || f.cards[1] >= kNumCards || f.cards[2] >= kNumCards)
+        throw std::invalid_argument("a flop of the flop set needs three distinct cards");
+      const CardMask m = card_bit(f.cards[0]) | card_bit(f.cards[1]) | card_bit(f.cards[2]);
+      if (std::popcount(m) != 3) throw std::invalid_argument("a flop of the flop set needs three distinct cards");
+      if (!(f.weight > 0) || !std::isfinite(f.weight))
+        throw std::invalid_argument("flop weights must be positive and finite");
+      total += f.weight;
+      flop_cdf_.push_back(total);
+    }
+    for (double& c : flop_cdf_) c /= total;
+    flop_cdf_.back() = 1.0;
+  }
+
   // MC8: EQR leaves need their equities (the backend loads them; eqr_needs says which).
   const EqrNeeds eqr = eqr_needs(tree, bp_);
   if (eqr.leaves && !(settings_.leaf_unvalued && !settings_.leaf)) {
@@ -344,6 +366,13 @@ bool PreflopGame::try_holes(RngStream& rng, Deal& d, CardMask& used) const {
 }
 
 void PreflopGame::deal(RngStream& rng, Deal& d) const {
+  if (!flop_cdf_.empty()) {  // MC11c: the flop from the set first, the rest around it
+    const double x = rng.uniform();
+    size_t f = size_t(std::upper_bound(flop_cdf_.begin(), flop_cdf_.end(), x) - flop_cdf_.begin());
+    f = std::min(f, flop_cdf_.size() - 1);
+    deal_fixed(rng, d, std::span<const Card>(settings_.flops[f].cards.data(), 3));
+    return;
+  }
   const int n = n_;
   d.ranked = 0;
   d.board_ready = false;

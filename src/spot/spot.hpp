@@ -39,6 +39,7 @@ struct SizeExpr {
                    // kGeometric: cap in percent (0 = uncapped)
   int count = 0;   // kGeometric: streets (0 = street default); kConstant: per-size raise cap (0 = none)
   std::string text;  // trimmed expression as entered ("52", "e", "3x", "2.8x", ...) for provenance (E8b)
+  bool max = false;  // kAllIn written "max" (PL3; plo.md §5.2): the same amount as "a", kept by normalization
 };
 struct SizeList {
   std::vector<SizeExpr> items;
@@ -49,7 +50,9 @@ struct SizeList {
 // Parses a comma-separated list. Pio syntax (pio = true): a bare number is % of the pot, `Nc` chips, `Nx` a
 // raise to N times the bet faced (N >= 2, the minimum legal raise), `e` / `Ne` geometric, `a` all-in; the
 // engine forms (`N%`, `NcMr`, `[N]eM%`) are accepted too. Engine syntax: tree_config.hpp (a bare number is
-// an error). Empty / whitespace = no sizes.
+// an error). Both syntaxes take the aliases `pot` (= 100%, normalized to "100%") and `max` (the largest legal
+// amount: all-in under no-limit, the pot-limit maximum under pot-limit; kept as "max"). Empty / whitespace =
+// no sizes.
 SizeList parse_size_list(std::string_view text, bool for_raise, bool pio);
 // Engine syntax text of a list ("33%, 3x, e, a"); constants in display units.
 std::string engine_text(const std::vector<SizeExpr>& items);

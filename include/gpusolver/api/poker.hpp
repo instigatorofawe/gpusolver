@@ -117,4 +117,74 @@ SuitMap spot_suit_map(const std::string& from_spot_json, const std::string& to_s
 // wrong sizes or a target that does not sum to a positive value.
 LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept;
 
+// ---- PLO hands, ranges and equity (PL2; contracts docs/design/plo.md §4.5, §6.4; notes docs/design/pl2.md) ----
+// `variant` is a gs.spot/2 name: "plo4", "plo5", "plo6" (and "nlhe" where noted). Hands are K cards of text in any
+// order ("AsAhKsKh"); boards are card indices 0..51 (as classify_board). Any thread, no job.
+
+// A diagnostic of the PLO range syntax: byte offset and length of the offending token in the text.
+struct HandRangeDiagnostic {
+  int32_t severity = 2;  // 1 warning, 2 error
+  int32_t offset = 0;
+  int32_t length = 0;
+  std::string message;
+};
+using HandRangeDiagnosticVec = std::vector<HandRangeDiagnostic>;
+
+struct HandRangeParse {
+  Status status;    // kParseError (location = the byte offset as decimal text) or kInvalidArgument (variant)
+  HandSpace space;  // the variant's hands, order "colex"
+  FloatVec weights; // plo4: dense over space.count (colex); plo5 / plo6: one per entry of `hands`
+  U32Vec hands;     // plo5 / plo6: hands with weight > 0, ascending colex index; empty for plo4
+  std::string normalized;
+  double hands_weighted = 0;  // sum of weights
+  // PL2 additions
+  uint64_t hands_matched = 0;              // hands with weight > 0
+  HandRangeDiagnosticVec diagnostics;      // warnings, and the error when status is not ok
+};
+// PLO range syntax (plo.md §4 as settled by PL2): "AA**!AAA*:$ds", "15%", "(AA,KK)@50". "nlhe" is
+// kInvalidArgument: hold'em ranges use parse_range. A range with no hand above weight 0 is kParseError.
+HandRangeParse parse_hand_range(const std::string& variant, const std::string& text) noexcept;
+
+struct HandCount {
+  Status status;
+  uint64_t hands = 0;  // hands with weight > 0
+  double weighted = 0;
+  // PL2 additions
+  std::string normalized;
+  HandRangeDiagnosticVec diagnostics;
+};
+// As parse_hand_range without the weight arrays (no dense array for any K). An empty range counts 0 with status ok
+// and its error in `diagnostics`.
+HandCount count_hands(const std::string& variant, const std::string& expr) noexcept;
+
+// A hand's text and its colex index in the variant's hand space (plo.md §3.2-§3.3); "nlhe" uses the same colex
+// numbering of 2-card hands (not the 1326-combo order of combos.hpp). Text is canonical: descending card index.
+struct HandText {
+  Status status;
+  std::string text;
+  uint32_t index = 0;
+};
+HandText hand_text(const std::string& variant, uint32_t index) noexcept;
+HandText hand_index(const std::string& variant, const std::string& text) noexcept;
+
+struct HandEquity {
+  Status status;
+  bool exact = false;
+  uint64_t boards = 0;     // exact: runouts enumerated; Monte Carlo: samples
+  uint64_t attempts = 0;   // Monte Carlo: deals drawn, rejected ones included
+  DoubleVec equity, se;    // per player, ties split; se is 0 for exact results
+  U64Vec share;            // exact: player i's equity is share[i] / denominator
+  uint64_t denominator = 0;
+  U64Vec wins, ties;       // exact: runouts won alone / tied for the best
+};
+// Exact all-in equity of 2 to 10 hands over every runout of `board` (0 to 5 cards): "plo4" / "plo5" / "plo6" and
+// "nlhe". kInvalidArgument (location "hands/<i>" or "board") for a bad hand, board or shared card.
+HandEquity equity(const std::string& variant, const StringVec& hands, const I32Vec& board) noexcept;
+// Monte Carlo equity of 2 to 10 ranges (PLO syntax for plo*, hold'em syntax for nlhe; a single hand is a range of
+// one; "*" is a random hand), `samples` accepted deals, seeded; the result does not depend on `threads` (0 = all
+// cores). kParseError at "ranges/<i>" for a range that does not parse; kInvalidArgument for ranges that cannot be
+// dealt together.
+HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const I32Vec& board, uint64_t samples,
+                     uint64_t seed, int32_t threads) noexcept;
+
 }  // namespace gs::api
