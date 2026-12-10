@@ -135,7 +135,7 @@ CTest adds `plo_eval_bench_check_smoke` (2 boards, 20,000 deals, 2 threads).
 ## 7. Hold'em unchanged
 
 No existing source, header or test expectation changed: the new files are additions to `gs_poker` (and the
-link check and the gs_poker header guard cover them). Full `ctest -j4` on the box: see §9.
+link check and the gs_poker header guard cover them). Full `ctest -j4` on the box: §9.
 
 ## 8. Deviations from the plan
 
@@ -158,7 +158,7 @@ link check and the gs_poker header guard cover them). Full `ctest -j4` on the bo
 
 ## 9. Full suite
 
-Box, `ctest -j4` in `build/` (linux-clang, Release): RESULT_PLACEHOLDER
+Box, `ctest -j4` in `build/` (linux-clang, Release): **104/104 passed, 0 failed** (20 of them skipped with exit code 77: MCCFR validation tests whose equity tables are generated only on request, and the schema validator without Python jsonschema; unrelated to this package), 758 s at load average 75-86. `gpusolver_tests` 750.6 s (includes the 16 `plo_*` tests, about 13 s), `gs_core_header_check_gs_poker` and `gs_core_link_check` pass with the new files, `plo_eval_bench_check_smoke` 1.1 s.
 
 ## 10. Open questions
 
