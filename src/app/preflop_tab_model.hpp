@@ -148,6 +148,12 @@ class PreflopTabModel {
   bool abstraction_active() const;  // postflop on, not push/fold: the abstraction choice and its state apply
   bool commit_postflop(int i, const std::string& text);
 
+  // The choices and flags, one table entry each (preflop_tab_model.cpp): nullptr for an unknown id.
+  struct ChoiceSpec;
+  struct FlagSpec;
+  static const ChoiceSpec* find_choice(std::string_view id);
+  static const FlagSpec* find_flag(std::string_view id);
+
   Workspace& ws_;
   PreflopSetup setup_;
   std::optional<PostflopMenu> menu_;  // UA3: tree.postflop as the Postflop section reads it
