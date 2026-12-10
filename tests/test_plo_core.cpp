@@ -686,13 +686,14 @@ TEST(plo_counts_flop_symmetry) {
 // §3.5 as predicates (the grammar itself is PL2): at least two aces 6,961, exactly two 6,768, exactly two and
 // double-suited 864. The precedence goldens of plo.md §4.1 (`:` and `!` at one level, left to right):
 // `AA**!AAA*:$ds` = (AA**!AAA*):$ds = 864, while AA**!(AAA*:$ds) would be all of AA** because AAA*:$ds is empty;
-// `$ds!AA**:KK**` = ($ds!AA**):KK** = 858, while $ds!(AA**:KK**) = 36,498.
+// `$ds!AA**:KK**` = ($ds!AA**):KK** = 858, while $ds!(AA**:KK**) = 36,498. A short pattern is padded with `*`
+// (plo.md §4.1): `QQ` = `QQ**` = 6,961.
 TEST(plo_counts_taxonomy_and_range_goldens) {
   const HandSpace space(4);
   std::set<std::array<int, 4>> multisets;
   std::map<std::vector<int>, uint32_t> suit_pattern, rank_pattern;
   uint32_t aa_plus = 0, aa_exact = 0, aa_exact_ds = 0;
-  uint32_t aaa_ds = 0, aa_minus_aaa_ds = 0, ds_minus_aa_kk = 0, ds_minus_aakk = 0;
+  uint32_t qq_short = 0, aaa_ds = 0, aa_minus_aaa_ds = 0, ds_minus_aa_kk = 0, ds_minus_aakk = 0;
   space.for_each_live(0, [&](HandIndex, const HoleCards& h) {
     std::array<int, 4> ranks{};
     std::array<int, 13> rc{};
@@ -719,6 +720,7 @@ TEST(plo_counts_taxonomy_and_range_goldens) {
     const bool ds = sp == std::vector<int>{2, 2};
     aa_exact_ds += aces == 2 && ds;
     const int kings = rc[11];
+    qq_short += rc[10] >= 2;                                       // QQ, padded to QQ**
     aaa_ds += aces >= 3 && ds;                                     // AAA*:$ds
     aa_minus_aaa_ds += aces >= 2 && !(aces >= 3 && ds);             // AA**!(AAA*:$ds), the rejected reading
     ds_minus_aa_kk += ds && aces < 2 && kings >= 2;                 // ($ds!AA**):KK**
@@ -740,6 +742,7 @@ TEST(plo_counts_taxonomy_and_range_goldens) {
   CHECK_EQ(aa_plus, uint32_t(6961));
   CHECK_EQ(aa_exact, uint32_t(6768));
   CHECK_EQ(aa_exact_ds, uint32_t(864));
+  CHECK_EQ(qq_short, uint32_t(6961));
   CHECK_EQ(aaa_ds, uint32_t(0));
   CHECK_EQ(aa_minus_aaa_ds, uint32_t(6961));
   CHECK_EQ(ds_minus_aa_kk, uint32_t(858));

@@ -176,7 +176,7 @@ selected by the variant: `nlhe` keeps range.hpp's syntax unchanged.
 | Wildcard | `*` | any one card |
 | Suit variable | `AxKx`, `AxKxQyJy` | same letter = same suit, different letters = different suits; letters `w x y z` |
 | Rank set / range | `[AKQ]`, `[A-T]` | one card with a rank in the set |
-| Pattern | `AA**`, `AK*` | a hand matches if the pattern's cards can be assigned to **distinct** cards of the hand, each matching; a pattern shorter than K is padded with `*` (`AA` = `AA**` in PLO4) |
+| Pattern | `AA**`, `AK*` | a hand matches if the pattern's cards can be assigned to **distinct** cards of the hand, each matching; a pattern shorter than K is padded with `*` (the published syntax's rule: `AA` = `AA**`, `QQ` = `QQ**`, `AK` = `AK**` in PLO4) |
 | Union | `AA**,KK**` | either |
 | Intersection | `AA**:$ds` | both |
 | Exclusion | `AA**!AAA*` | the first and not the second |
@@ -217,9 +217,13 @@ the name), so changing a ranking changes keys. A ranking name the build does not
 
 ### 4.4 Diagnostics (all at `/seats/<i>/range`, error unless noted)
 
+Short rank patterns are not hold'em tokens: `QQ` and `AK` are valid and padded (§4.1), with no diagnostic. Only
+the suitedness suffix is rejected; `AKs` would otherwise read as an ace plus the K♠, which is never what a
+hold'em player means (write `KsA` for an ace and the K♠).
+
 | Condition | Message (user-facing; no product names) |
 |---|---|
-| a hold'em two-card token in an Omaha range (`AKs`, `QQ`, `T9o`) | "AKs is a hold'em hand; did you mean AK**?" (for `QQ`: "QQ**") |
+| a hold'em suitedness token: a term of exactly two ranks followed by `s` or `o` (`AKs`, `T9o`) | "AKs is a hold'em hand; did you mean AK**?" |
 | more pattern cards than K | "AAKKQ has 5 cards; PLO4 hands have 4" |
 | a specific card twice in a pattern | "As appears twice" |
 | an unknown macro | "unknown macro $xyz" |
