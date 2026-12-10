@@ -21,6 +21,7 @@
 
 #include "app.h"
 #include "browser_views.hpp"
+#include "app/game_chooser.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/ui_state.hpp"
@@ -134,6 +135,19 @@ class Document {
   const gs::app::LinkBar& link_bar() const { return link_bar_; }
   void sync_link_bar();  // the bar from AppModel::link_bar (each tick; cheap when nothing changed)
   std::string connection() const;  // the status bar's "Connected: ..." text
+  // ---- UA3 (unified_app.md §3.6): File ▸ New's game chooser, a sheet over this window. `launch_window`: the window
+  // was opened for the chooser (the launch, or File ▸ New with no window): while it stays pristine, another game
+  // replaces it instead of opening beside it. Return opens the selected game (App::game_chosen), Escape closes it.
+  void show_game_chooser(gs::app::GameKind preselect, bool launch_window);
+  void close_game_chooser();
+  bool game_chooser_open() const { return chooser_.has_value(); }
+  const gs::app::GameChooser* game_chooser() const { return chooser_ ? &*chooser_ : nullptr; }
+  bool launch_window() const { return launch_window_; }
+  // Where the sheet drew row `index` (>= 0) or a button (-1 Open, -2 Cancel), window coordinates; the gate clicks.
+  std::optional<TabGeometry> game_chooser_geometry(int index) const;
+  // Untitled, unedited, nothing built or opened: a window that may give way to another game.
+  bool pristine() const;
+  gs::app::GameKind game_kind() const;  // preflop / blueprint or heads-up postflop (the window's setup tab)
   // A Workspace outcome produced outside this window's own commands (App: Library ▸ Continue's memory question).
   void handle_outcome(const gs::app::Outcome& o) { handle(o); }
 
@@ -239,6 +253,14 @@ class Document {
   std::vector<TabGeometry> link_geometry_;
   void compare_with_blueprint();
   std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
+  // UA3: the game chooser's state while the sheet is up, and its rows' / buttons' geometry.
+  void bind_game_chooser();
+  void push_game_chooser();
+  void accept_game_chooser();
+  std::optional<gs::app::GameChooser> chooser_;
+  bool launch_window_ = false;
+  std::vector<TabGeometry> chooser_rows_geometry_;
+  std::optional<TabGeometry> chooser_open_geometry_, chooser_cancel_geometry_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window
   std::unique_ptr<RunoutsController> runouts_;         // U10: per-document Runouts window, Box #2, Strip, Picker colouring

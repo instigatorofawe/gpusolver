@@ -397,6 +397,7 @@ tests, as for C1–C9 (gui.md §6).
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
 | `LbrQuery`, `LbrReport`, `Solution::lbr`; the `gs.lbr/1` report | types.hpp, engine.hpp | **implemented (MC12a, 2026-12-09)** (`mc12a.md`, §4.19) | MC12a | V7 (`mc12a_lbr`); a future exploitability panel |
+| `AbstractionPreset`, `abstraction_presets()`, `AbstractionFileState`, `abstraction_cache_entry()` | engine.hpp | **implemented (UA3, 2026-12-09)** (`ua3.md`, §4.20) | UA3 | the preflop setup tab's Postflop section |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1359,3 +1360,27 @@ convention, so they compare with `gs.flop_eval/1`'s `t1.br`).
 | `rich_nodes` | the largest richer tree per responder position (OOP, IP); 0 without extra sizes |
 | `unmapped_decisions`, `unmapped_fallback`, `unmapped_actions`, `unmapped_runs`, `unmapped_value_mbb` | with extra sizes: blueprint decisions the translation cannot place (the template has no decision left there, typically its all-in was called where the richer tree leaves chips behind); the blueprint then checks or calls (`unmapped_fallback` `"check_call"`, `unmapped_actions` counts it), the runs that reached one, and their share of `lbr_mbb` |
 | `warnings` | options that were not (fully) used: extra sizes without a postflop blueprint (push/fold, preflop only), size lists the richer tree leaves as they are (a donk street set to `"none"`, one size after a raise); empty otherwise |
+
+### 4.20 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
+
+Additive: free functions in engine.hpp next to `store_open`; nothing in the engines or the file formats changes.
+
+| Name | What |
+|---|---|
+| `AbstractionPreset {id, buckets, fingerprint, verified}` | one MC9 preset: `bringup`, `default`, `b500`, `b2000`, `b5000`, `b10000`, `b20000`; `verified` false for b20000, whose fingerprint no `--preset b20000` build has confirmed yet (ua3.md §5) |
+| `abstraction_presets()` | the presets in that order, each with the fingerprint its build gives (builds are deterministic) |
+| `AbstractionFileState` | `kMissing`, `kCached`, `kBuilding` |
+| `abstraction_cache_entry(fingerprint, preset_id)` | the file's state in the cache, and its path |
+
+**Meaning.** `kCached`: the cache (`$GPUSOLVER_ABS_DIR`, else the user's cache folder, MC9) holds
+`<hex>.gsabs` of the fingerprint (files are named by their fingerprint, so a build that gives another fingerprint,
+for instance if b20000's entry is wrong, is never reported as that preset's file). Otherwise `kBuilding` while
+`gsabs build --preset <preset_id>` runs into that cache: the tool keeps a marker `<preset>.gsabs-building` next to
+the output. A thread of its own refreshes the marker's time every 10 s, whether or not the build logs; the tool
+removes it when the build ends, on an exception, and on Ctrl-C or SIGTERM. A marker not refreshed for
+`kAbstractionBuildFreshSeconds` (60 s) was left by a build that was killed and counts as `kMissing`. The marker is
+named after the preset only when every setting that shapes the tables is the preset's (`effective_preset()`,
+build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or `--buckets` make the build
+"custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
+is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
+preset (ua3.md §1.3).

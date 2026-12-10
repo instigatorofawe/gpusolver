@@ -53,6 +53,8 @@ enum class Feature : uint8_t {
   kJobQueue,
   kTemplateChooser,
   kVerticalBrowsingCtrl,
+  // UA4 (unified_app.md §3.6, after MC14): File ▸ New's "NLHE 3-way postflop" game
+  kThreeWayPostflop,
   kCount,
 };
 
@@ -111,6 +113,9 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kJobQueue, "v03.job_queue", "v0.3", false},
     {Feature::kTemplateChooser, "v03.template_chooser", "v0.3", false},
     {Feature::kVerticalBrowsingCtrl, "v03.vertical_browsing_ctrl", "v0.3", false},
+
+    // UA4: the 3-way postflop game in File ▸ New (gs::app::game_catalog)
+    {Feature::kThreeWayPostflop, "ua4.three_way_postflop", "UA4", false},
 }};
 
 namespace detail {

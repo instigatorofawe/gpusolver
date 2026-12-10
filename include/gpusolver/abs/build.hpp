@@ -9,9 +9,14 @@
 #pragma once
 
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "gpusolver/abs/abstraction.hpp"
 
@@ -44,6 +49,32 @@ struct BuildConfig {
 // "b500" / "b2000" / "b5000" / "b10000" / "b20000" (the ladder, preflop_scope.md §5.2; every preset uses the
 // same settings but k, so the Lloyd sample is 8,192 points per bucket from k = 512 on). Throws std::invalid_argument for an unknown name.
 BuildConfig preset_config(const std::string& name);
+// UA3: the name a build's settings deserve: cfg.preset when every setting that shapes the tables (buckets, Lloyd
+// iterations and samples, seed, k-means++ sample, Hamerly, OCHS clusters) is that preset's, else "custom". The thread
+// count, the self-checks and the provenance leave the tables, and so the fingerprint, as they are.
+std::string effective_preset(const BuildConfig& cfg);
+
+// UA3 (docs/design/ua3.md): the marker of a named preset's build into a cache folder (build_marker_path,
+// abstraction.hpp), which the app reads as "building". The constructor creates it; a thread of the object's own refreshes its time
+// every `heartbeat`, whether or not the build logs; the destructor removes it. Nothing for "" or "custom" (a custom
+// build's fingerprint is no preset's). A marker left by a killed process stops being refreshed, and the app counts one
+// older than gs::api::kAbstractionBuildFreshSeconds (60 s) as stale.
+class BuildMarker {
+ public:
+  BuildMarker(const std::string& preset, const std::filesystem::path& dir,
+              std::chrono::milliseconds heartbeat = std::chrono::seconds(10));
+  ~BuildMarker();
+  BuildMarker(const BuildMarker&) = delete;
+  BuildMarker& operator=(const BuildMarker&) = delete;
+  const std::filesystem::path& path() const { return path_; }  // empty: no marker
+
+ private:
+  std::filesystem::path path_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool stop_ = false;
+  std::thread beat_;
+};
 
 struct BuildReport {
   double seconds_total = 0;

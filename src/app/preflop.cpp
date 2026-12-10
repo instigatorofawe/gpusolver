@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 
@@ -17,6 +18,35 @@ namespace {
 
 constexpr int64_t kBb = 100;  // chips per big blind of every preflop preset (spot_v2.md §4: integer chips)
 
+// Type-checked reads of optional members (json::value() throws type_error for a member of another type and for a
+// null object). A null member counts as absent, as in the spot reader (spot.cpp).
+const json* member_of(const json& o, const char* k) {
+  if (!o.is_object()) return nullptr;
+  const auto it = o.find(k);
+  return it == o.end() || it->is_null() ? nullptr : &*it;
+}
+std::string str_of(const json& o, const char* k, const std::string& fallback = {}) {
+  const json* v = member_of(o, k);
+  return v && v->is_string() ? v->get<std::string>() : fallback;
+}
+bool bool_of(const json& o, const char* k, bool fallback) {
+  const json* v = member_of(o, k);
+  return v && v->is_boolean() ? v->get<bool>() : fallback;
+}
+double number_of(const json& o, const char* k, double fallback) {
+  const json* v = member_of(o, k);
+  return v && v->is_number() ? v->get<double>() : fallback;
+}
+// The object (or array) member `k`, else an empty one.
+json object_of(const json& o, const char* k) {
+  const json* v = member_of(o, k);
+  return v && v->is_object() ? *v : json::object();
+}
+json array_of(const json& o, const char* k) {
+  const json* v = member_of(o, k);
+  return v && v->is_array() ? *v : json::array();
+}
+
 // The spot object of a gs.spot/2 text or of the "spot" of a gs.spotdoc/2; discarded json when neither.
 json spot_object(std::string_view text) {
   json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
@@ -26,14 +56,14 @@ json spot_object(std::string_view text) {
 }
 
 bool spot_is_preflop(const json& s) {
-  if (!s.is_object() || s.value("schema", std::string()) != "gs.spot/2") return false;
+  if (!s.is_object() || str_of(s, "schema") != "gs.spot/2") return false;
   const auto st = s.find("start");
   const auto tr = s.find("tree");
   const json* street = nullptr;
   if (st != s.end() && st->is_object())
     if (const auto it = st->find("street"); it != st->end() && it->is_string()) street = &*it;
   if (street) return *street == "preflop";
-  return tr != s.end() && tr->is_object() && tr->value("kind", std::string()) == "rules";
+  return tr != s.end() && str_of(*tr, "kind") == "rules";
 }
 
 json rule(json when, std::vector<std::string> allow, std::vector<std::string> raise = {}) {
@@ -355,16 +385,16 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
   if (seats == s.end() || !seats->is_array() || seats->size() < 2 || seats->size() > 10) return std::nullopt;
   p.seats = int(seats->size());
   double bb = double(kBb);
-  const json game = s.value("game", json::object());
-  if (game.is_object()) {
+  const json game = object_of(s, "game");
+  {
     if (const auto b = game.find("bb"); b != game.end() && b->is_number() && b->get<double>() > 0) bb = b->get<double>();
-    if (const auto a = game.find("ante"); a != game.end() && a->is_object() && a->value("mode", std::string("none")) != "none")
+    if (const auto a = game.find("ante"); a != game.end() && a->is_object() && str_of(*a, "mode", "none") != "none")
       p.ante_json = a->dump();
     if (const auto r = game.find("rake"); r != game.end() && r->is_object()) {
-      const double pct = r->value("pct", 0.0);
+      const double pct = number_of(*r, "pct", 0.0);
       const auto cap = r->find("cap");
       const double capv = cap != r->end() && cap->is_number() ? cap->get<double>() : -1;
-      const bool simple = !r->contains("cap_tiers") && r->value("no_flop_no_drop", true);
+      const bool simple = !member_of(*r, "cap_tiers") && bool_of(*r, "no_flop_no_drop", true);
       if (pct == 0)
         p.rake = RakePreset::kNone;
       else if (simple && pct == 5 && capv == double(rake_cap_chips(RakePreset::kLow, bb)))
@@ -385,19 +415,21 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
     const double st = seat.is_object() && seat.contains("stack") && seat["stack"].is_number() ? seat["stack"].get<double>() : 0;
     if (first < 0) first = st;
     if (st != first) p.equal_stacks = false;
-    if (!seat.is_object() || seat.size() != 2 || seat.value("id", std::string()) != names[i])
+    if (!seat.is_object() || seat.size() != 2 || str_of(seat, "id") != names[i])
       p.plain_seats = false;
   }
   if (!p.equal_stacks) p.plain_seats = false;
   p.stack_bb = first / bb;
-  const json tree = s.value("tree", json::object());
-  p.max_postflop_players = tree.value("max_postflop_players", 2);
-  p.open_limps = tree.value("open_limps", false);
+  const json tree = object_of(s, "tree");
+  if (const json* mp = member_of(tree, "max_postflop_players");
+      mp && mp->is_number_integer() && std::abs(mp->get<int64_t>()) < 1000)
+    p.max_postflop_players = int(mp->get<int64_t>());
+  p.open_limps = bool_of(tree, "open_limps", false);
   if (const auto pf = tree.find("postflop"); pf != tree.end() && pf->is_array() && !pf->empty()) {
     p.postflop = true;
     if (*pf != json::parse(default_postflop_json())) p.custom_postflop_json = pf->dump();
   }
-  const json rules = tree.value("preflop", json::array());
+  const json rules = array_of(tree, "preflop");
   // Which profile: push/fold, the standard list with its sizes read back, else custom (kept verbatim). Sizes
   // the tab cannot edit (chip sizes "250c", per-caller terms) make the list custom.
   if (rules == pushfold_rules()) {
@@ -548,6 +580,279 @@ const PreflopPreset* find_preflop_preset(std::string_view key) {
   for (const auto& p : preflop_presets())
     if (p.key == key) return &p;
   return nullptr;
+}
+
+// ---- UA3: the Postflop section ------------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kStreetNames[3] = {"flop", "turn", "river"};
+
+// Why a sizes tree is more than the section shows and writes back ("" when it is not): keys that change what the
+// sizes mean (donk bets, one size after a raise, tree edits that name size paths, limit betting) or that the section
+// does not know. Keys kept as they are and that only adjust the sizes (all-in thresholds, merging, min bet, ...) pass.
+std::string tree_beyond_menu(const json& t) {
+  static const char* const kKept[] = {
+      "kind",         "syntax",        "sizes",           "raise_cap", "cap_mode", "allin_threshold_pct_stack",
+      "add_allin",    "add_allin_spr", "force_allin_spr", "merging",   "dont_3bet", "force_flop",
+      "min_bet",      "one_size_after_raise", "edits"};  // the last two are checked below
+  for (const auto& [k, v] : t.items())
+    if (std::find_if(std::begin(kKept), std::end(kKept), [&](const char* x) { return k == x; }) == std::end(kKept))
+      return "Tree option \"" + k + "\": shown, kept as the file has it.";
+  if (const json* ed = member_of(t, "edits"); ed && !(ed->is_array() && ed->empty()))
+    return "Tree edits name these sizes: shown, kept as the file has them.";
+  if (member_of(t, "one_size_after_raise")) return "One size after a raise: shown, kept as the file has it.";
+  if (const json* cm = member_of(t, "cap_mode"); cm && !(cm->is_string() && *cm == "nl"))
+    return "Limit betting: shown, kept as the file has it.";
+  if (const json* rc = member_of(t, "raise_cap")) {
+    bool ok = rc->is_array() && rc->size() == 3;
+    if (ok)
+      for (const json& x : *rc) ok = ok && (x.is_null() || (x.is_number_integer() && x.get<int64_t>() >= 0));
+    if (!ok) return "A raise cap the section does not read: shown, kept.";
+  }
+  if (const json* sz = member_of(t, "sizes"); sz && sz->is_object()) {
+    for (const auto& [k, v] : sz->items())
+      if (k != "flop" && k != "turn" && k != "river" && k != "donk")
+        return "Sizes \"" + k + "\": shown, kept as the file has them.";
+    if (const json* dk = member_of(*sz, "donk")) {
+      if (!dk->is_object()) return "Donk bets set: shown, kept as the file has them.";
+      for (const auto& [k, v] : dk->items())
+        if (!v.is_null() && !(v.is_string() && v.get_ref<const std::string&>().find_first_not_of(" \t") ==
+                                                   std::string::npos))
+          return "Donk bets set: shown, kept as the file has them.";
+    }
+  }
+  return {};
+}
+
+// A street's entries read as the section shows them: the first entry's bet and raise; `why` says why the section
+// cannot write them back ("" when every entry is {role, bet, raise} with text sizes and both roles agree).
+struct StreetRead {
+  std::string bet, raise, why;
+};
+StreetRead street_sizes(const json* entries) {
+  StreetRead r;
+  if (!entries || !entries->is_array() || entries->empty()) {
+    r.why = "A street without sizes: shown, kept as the file has it.";
+    return r;
+  }
+  bool first = true;
+  for (const json& e : *entries) {
+    if (!e.is_object()) {
+      r.why = "Sizes the section does not read: shown, kept.";
+      continue;
+    }
+    std::string bet, raise;
+    for (const auto& [k, v] : e.items()) {
+      if (k != "role" && k != "bet" && k != "raise") {
+        if (r.why.empty()) r.why = "Per-player options (" + k + "): shown, kept as the file has them.";
+      } else if (k != "role" && !v.is_null() && !v.is_string()) {
+        if (r.why.empty()) r.why = "Sizes that are not text: shown, kept as the file has them.";
+      }
+    }
+    if (const json* b = member_of(e, "bet"); b && b->is_string()) bet = b->get<std::string>();
+    if (const json* x = member_of(e, "raise"); x && x->is_string()) raise = x->get<std::string>();
+    if (first) {
+      r.bet = bet;
+      r.raise = raise;
+      first = false;
+    } else if ((bet != r.bet || raise != r.raise) && r.why.empty()) {
+      r.why = "Sizes differ by role: the first role's shown, all kept.";
+    }
+  }
+  return r;
+}
+
+std::array<int, 3> read_raise_cap(const json& tree) {
+  std::array<int, 3> cap{-1, -1, -1};
+  const json* rc = member_of(tree, "raise_cap");
+  if (!rc) return cap;
+  auto one = [](const json& x) {
+    return x.is_number_integer() && x.get<int64_t>() >= 0 && x.get<int64_t>() <= 1000 ? int(x.get<int64_t>()) : -1;
+  };
+  if (rc->is_number_integer()) {
+    cap.fill(one(*rc));
+  } else if (rc->is_array()) {
+    for (size_t i = 0; i < 3 && i < rc->size(); ++i) cap[i] = one((*rc)[i]);
+  }
+  return cap;
+}
+
+}  // namespace
+
+std::optional<PostflopMenu> postflop_menu(std::string_view text) {
+  const json s = spot_object(text);
+  if (!spot_is_preflop(s)) return std::nullopt;
+  const json* tree = member_of(s, "tree");
+  const json* pf = tree ? member_of(*tree, "postflop") : nullptr;
+  if (!pf || !pf->is_array() || pf->empty()) return std::nullopt;
+  PostflopMenu m;
+  m.editable = true;
+  auto not_editable = [&](const std::string& why) {
+    if (m.editable) m.note = why;
+    m.editable = false;
+  };
+  bool first = true;
+  for (const auto& r : *pf) {
+    const json* t = member_of(r, "tree");
+    const json* kind = t ? member_of(*t, "kind") : nullptr;
+    if (!t || !t->is_object() || (kind && !(kind->is_string() && *kind == "sizes"))) {
+      not_editable("Rules that are not size menus: kept as the file has them.");
+      continue;
+    }
+    PostflopMenu rm;
+    if (const json* sy = member_of(*t, "syntax")) {
+      if (sy->is_string() && (*sy == "pio" || *sy == "engine"))
+        rm.pio_syntax = *sy == "pio";
+      else
+        not_editable("A size syntax the section does not read: shown, kept.");
+    }
+    rm.raise_cap = read_raise_cap(*t);
+    if (const std::string why = tree_beyond_menu(*t); !why.empty()) not_editable(why);
+    const json* sizes = member_of(*t, "sizes");
+    for (int st = 0; st < 3; ++st) {
+      const StreetRead z = street_sizes(sizes ? member_of(*sizes, kStreetNames[st]) : nullptr);
+      rm.bet[size_t(st)] = z.bet;
+      rm.raise[size_t(st)] = z.raise;
+      if (!z.why.empty()) not_editable(z.why);
+    }
+    if (first) {
+      m.bet = rm.bet;
+      m.raise = rm.raise;
+      m.raise_cap = rm.raise_cap;
+      m.pio_syntax = rm.pio_syntax;
+      first = false;
+    } else if (rm.bet != m.bet || rm.raise != m.raise || rm.raise_cap != m.raise_cap ||
+               rm.pio_syntax != m.pio_syntax) {
+      not_editable("Pot types with different menus: the first shown, all kept.");
+    }
+  }
+  if (first) return std::nullopt;  // no rule the section can read
+  return m;
+}
+
+std::optional<std::string> patch_postflop_menu(std::string_view text, const PostflopMenu& to) {
+  using ojson = nlohmann::ordered_json;
+  const std::optional<PostflopMenu> from = postflop_menu(text);
+  if (!from || !from->editable) return std::nullopt;
+  for (int st = 0; st < 3; ++st) {
+    if (!gs::api::parse_sizes(to.bet[size_t(st)], false, from->pio_syntax).status.ok()) return std::nullopt;
+    if (!gs::api::parse_sizes(to.raise[size_t(st)], true, from->pio_syntax).status.ok()) return std::nullopt;
+  }
+  if (to.raise_cap != from->raise_cap)
+    for (const int v : to.raise_cap)
+      if (v < -1 || v > kMaxBettingCap - 1) return std::nullopt;
+  ojson doc = ojson::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (!doc.is_object()) return std::nullopt;
+  ojson* spot = &doc;
+  if (const auto sp = doc.find("spot"); sp != doc.end() && sp->is_object()) spot = &*sp;
+  // postflop_menu found every rule a sizes tree with all three streets' entries objects: the keys below exist
+  // (at() would throw otherwise: no partial edit is returned).
+  try {
+    for (auto& r : spot->at("tree").at("postflop")) {
+      ojson& t = r.at("tree");
+      for (int st = 0; st < 3; ++st)
+        for (auto& e : t.at("sizes").at(kStreetNames[st])) {
+          // Only what changed is written: an untouched street keeps its text exactly.
+          if (to.bet[size_t(st)] != from->bet[size_t(st)]) e["bet"] = to.bet[size_t(st)];
+          if (to.raise[size_t(st)] != from->raise[size_t(st)]) e["raise"] = to.raise[size_t(st)];
+        }
+      if (to.raise_cap != from->raise_cap) {
+        if (to.raise_cap == std::array<int, 3>{-1, -1, -1}) {
+          t.erase("raise_cap");
+        } else {
+          ojson cap = ojson::array();
+          for (int v : to.raise_cap) cap.push_back(v < 0 ? ojson(nullptr) : ojson(v));
+          t["raise_cap"] = cap;
+        }
+      }
+    }
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  return doc.dump();
+}
+
+std::string betting_cap_text(const std::array<int, 3>& raise_cap) {
+  auto one = [](int v) { return v < 0 ? std::string("-") : std::to_string(v + 1); };
+  if (raise_cap[0] == raise_cap[1] && raise_cap[1] == raise_cap[2])
+    return raise_cap[0] < 0 ? std::string() : one(raise_cap[0]);
+  return one(raise_cap[0]) + " / " + one(raise_cap[1]) + " / " + one(raise_cap[2]);
+}
+
+std::optional<std::array<int, 3>> parse_betting_cap(std::string_view text, std::string* error) {
+  std::vector<std::string> parts(1);
+  for (const char c : text) {
+    if (c == '/' || c == ',')
+      parts.emplace_back();
+    else if (!std::isspace(static_cast<unsigned char>(c)))
+      parts.back() += c;
+  }
+  auto fail = [&](const std::string& m) -> std::optional<std::array<int, 3>> {
+    if (error) *error = m;
+    return std::nullopt;
+  };
+  if (parts.size() != 1 && parts.size() != 3) return fail("one number for every street, or flop / turn / river");
+  const std::string range = "bets a street: a whole number from 1 to " + std::to_string(kMaxBettingCap) +
+                            " (the opening bet counts), or - for no cap";
+  std::array<int, 3> cap{};
+  for (size_t i = 0; i < parts.size(); ++i) {
+    const std::string& p = parts[i];
+    int v = -1;
+    if (!(p.empty() || p == "-")) {
+      if (p.size() > 3 || !std::all_of(p.begin(), p.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return fail(range);
+      const int bets = std::atoi(p.c_str());
+      if (bets < 1 || bets > kMaxBettingCap) return fail(range);
+      v = bets - 1;  // tree.raise_cap counts the raises after the opening bet
+    }
+    if (parts.size() == 1)
+      cap.fill(v);
+    else
+      cap[i] = v;
+  }
+  return cap;
+}
+
+BlueprintAbstraction blueprint_abstraction(std::string_view options_json) {
+  BlueprintAbstraction b;
+  const json o = json::parse(options_json.empty() ? std::string_view("{}") : options_json, nullptr, false);
+  if (!o.is_object()) return b;
+  if (const json* a = member_of(o, "abstraction"))
+    if (const json* fp = member_of(*a, "fingerprint"); fp && fp->is_string()) b.fingerprint = fp->get<std::string>();
+  {  // all zeros: none chosen (the engine's reading, preflop_backend.cpp)
+    const std::string_view hex =
+        std::string_view(b.fingerprint).starts_with("sha256:") ? std::string_view(b.fingerprint).substr(7)
+                                                               : std::string_view(b.fingerprint);
+    if (!hex.empty() && hex.find_first_not_of('0') == std::string_view::npos) b.fingerprint.clear();
+  }
+  if (const json* k = member_of(o, "buckets"))
+    for (int st = 0; st < 3; ++st)
+      if (const json* v = member_of(*k, kStreetNames[st]);
+          v && v->is_number_integer() && v->get<int64_t>() > 0 && v->get<int64_t>() <= int64_t(UINT32_MAX))
+        b.buckets[size_t(st)] = uint32_t(v->get<int64_t>());
+  const auto presets = gs::api::abstraction_presets();
+  for (size_t i = 0; i < presets.size(); ++i)
+    if (!b.fingerprint.empty() && presets[i].fingerprint == b.fingerprint) b.preset = int(i);
+  return b;
+}
+
+std::string with_abstraction_preset(std::string_view options_json, size_t index) {
+  const auto presets = gs::api::abstraction_presets();
+  if (index >= presets.size() || presets[index].fingerprint.size() < 8) return std::string(options_json);
+  json o = json::parse(options_json.empty() ? std::string_view("{}") : options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  const auto& p = presets[index];
+  o["abstraction"] = {{"fingerprint", p.fingerprint}, {"file_hint", p.fingerprint.substr(7) + ".gsabs"}};
+  o["buckets"] = {{"flop", p.buckets}, {"turn", p.buckets}, {"river", p.buckets}};
+  return o.dump();
+}
+
+std::string abstraction_preset_title(const gs::api::AbstractionPreset& p) {
+  const std::string k = NumberFormat::thousands(int64_t(p.buckets)) + " buckets a street";
+  if (p.id == "bringup") return "Bring-up: " + k;
+  if (p.id == "default") return "Default: " + k;
+  return "Ladder: " + k;
 }
 
 // ---- Engine metrics -----------------------------------------------------------------------------------------
