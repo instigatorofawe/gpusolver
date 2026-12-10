@@ -161,9 +161,18 @@ paths are untouched" side; see §7 for the full ctest run.
 parent commit `e189755` with the same `tree_info.cpp` (without the `--pl` line), built in
 `~/gpusolver/wf/pl3/build_base`. Tree: PLAN §3a's large flop tree.
 
-BENCH_RESULTS
+**Timing deferred.** On 2026-12-09 the box's measure lock was held by another job for the whole session (two
+waits of 10 and 8 minutes), and the load was 35-50, so no timing was taken (§9 has the commands). What was
+checked without timing: the full `tree_info` report for the NL tree (3,231 template nodes, node instances,
+memory) is byte-identical between the baseline and PL3, and the PL tree of the same menu has 3,349 template
+nodes. By construction the no-limit path adds one `max_bet_to` call per size list. That call returns `stack`
+under `kNoLimit` and replaces the `stack` comparisons that were already there, so no slowdown is expected.
+Because this tree builds in well under a millisecond, the deferred run also times a larger menu.
 
-Full ctest on the box: CTEST_RESULTS
+Full ctest on the box (`ctest -j4 --output-on-failure`, build preset linux-clang): 100 % passed, 0 failed out of
+106, 21 skipped by their own guards (long runs, missing equity tables), 608 s. Targeted: `gpusolver_tests pl3`
+18/18, `action_tree` 13/13, `spot_` 35/35; `gpusolver_mccfr_tests pl3` 2/2, `mc14` 21/21;
+`gpusolver_app_tests app_tree_setup` 9/9.
 
 ## 8. Open questions
 
@@ -183,3 +192,11 @@ None of PL3's checks need a long run. To repeat the bench check on a quiet box (
     flock ~/gpusolver/.measure.lock build_base/bench/tree_info --repeat 21 f 55 975 "33%,75%" 3x "50%,100%" 3x "50%,100%" 3x 1.5 0.15 0.1
     flock ~/gpusolver/.measure.lock build/bench/tree_info --repeat 21 f 55 975 "33%,75%" 3x "50%,100%" 3x "50%,100%" 3x 1.5 0.15 0.1
     flock ~/gpusolver/.measure.lock build/bench/tree_info --pl --repeat 21 f 55 975 "33%,75%" 3x "50%,100%" 3x "50%,100%" 3x 1.5 0.15 0.1
+
+A larger menu (four sizes a street, two raises, no all-in rules), where a 1-2 % change would show:
+
+    for b in build_base build; do flock ~/gpusolver/.measure.lock $b/bench/tree_info --repeat 21 f 55 975 "25%,50%,75%,125%" "2.5x,4x" "33%,66%,100%,150%" "2.5x,4x" "33%,66%,100%,150%" "2.5x,4x" 0 0 0; done
+
+Pass: the PL3 build's median is within noise (≤ 2 %) of the baseline for both `ActionTree` and
+`count_tree_nodes`. `build_base` is the parent commit `e189755` with this branch's `tree_info.cpp` (without the
+`--pl` line) and only the `tree_info` target built.
