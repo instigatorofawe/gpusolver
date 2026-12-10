@@ -62,3 +62,12 @@ add_executable(mc11c_converge tools/mccfr/mc11c_converge.cpp)
 target_include_directories(mc11c_converge PRIVATE ${PROJECT_SOURCE_DIR}/bench)  # canonical_flops.hpp
 target_include_directories(mc11c_converge SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc11c_converge PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+# Smoke runs (the measures themselves are tested in gpusolver_mccfr_tests): push/fold against its exact reference
+# with a seed pair, and a tiny reduced blueprint (5 bb, lean menu, synthetic buckets) through the flop-set evaluator.
+add_test(NAME mc11c_converge_pushfold_smoke
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity
+                 --iterations 200000 --snapshots 2 --seeds 2 --threads 2)
+add_test(NAME mc11c_converge_reduced_smoke
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --iterations 50000
+                 --snapshots 2 --seeds 2 --threads 2 --eval-threads 2)
