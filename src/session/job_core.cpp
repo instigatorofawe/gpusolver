@@ -491,7 +491,9 @@ void JobCore::do_build() noexcept {
     std::unique_ptr<SolveBackend> b = factory_(engine_id_, st);
     if (!b)
       throw BuildError(st.ok() ? api::Code::kNotFound : st.code, st.message.empty() ? "unknown engine" : st.message);
-    const auto t0 = Clock::now();
+    // The backend may hand the build to another (SolveBackend::route; nlhe_mccfr: a three-way postflop spot).
+    if (std::unique_ptr<SolveBackend> routed = b->route(req)) b = std::move(routed);
+    const double t0 = now_seconds();
     b->build(
         req, [this](const std::string& phase) { board_.update([&](api::Progress& p) { p.phase = phase; }); },
         [this](const std::string& line) { board_.append_log(line); });
@@ -505,9 +507,7 @@ void JobCore::do_build() noexcept {
     }
     if (threads == 0 && req.options.threads != 0) threads = req.options.threads;
     b->set_performance(perf, threads);
-    const double secs = opts_.simulated_ms_per_iteration > 0
-                            ? 0.0
-                            : std::chrono::duration<double>(Clock::now() - t0).count();
+    const double secs = opts_.simulated_ms_per_iteration > 0 ? 0.0 : std::max(0.0, now_seconds() - t0);
     {
       std::lock_guard lk(mu_);
       spot_json_ = b->spot_json();

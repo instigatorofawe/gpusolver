@@ -109,6 +109,9 @@ class PreflopBackend final : public session::SolveBackend {
   explicit PreflopBackend(Kind k) : kind_(k) {}
 
   // ---- Build
+  // MC14: nlhe_mccfr solves a standalone three-way postflop spot with the three-way postflop backend
+  // (flop_backend.hpp); JobCore builds and serves that one in place of this.
+  std::unique_ptr<session::SolveBackend> route(const BuildRequest& req) override;
   void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override;
 
   std::string backend_name() const override { return "cpu"; }

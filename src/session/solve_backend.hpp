@@ -93,6 +93,17 @@ class SolveBackend {
 
   virtual ~SolveBackend() = default;
 
+  // ---- Build routing. The backend that builds and serves `req` in place of this one, or null (the default):
+  // this one. JobCore asks once per Build, before build(), and from then on calls only the backend it got;
+  // that one is not asked again. An engine whose spots need different backends (nlhe_mccfr: a three-way
+  // postflop spot, MC14) routes here, so no wrapper has to forward every method of this interface by hand (a
+  // wrapper silently missed project(), abstract_policy() and lbr_runner(); docs/design/health1.md). Throws
+  // like build().
+  virtual std::unique_ptr<SolveBackend> route(const BuildRequest& req) {
+    (void)req;
+    return nullptr;
+  }
+
   // ---- Build (Building state). Parses and checks the spot, builds the tree, constructs the solver and
   // allocates the arena (D34). Throws std::exception on failure (what() is logged and becomes the Status).
   virtual void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) = 0;
