@@ -266,7 +266,9 @@ void PreflopTabController::push() {
   p.set_diag_text(ss(model_->diagnostics_text()));
   p.set_diag_error(model_->diagnostics_text().starts_with("Error"));
   p.set_engine_line(ss(model_->engine_line()));
-  const gs::app::MetricDisplay md = model_->metric();
+  // MC18: the stop metric (a seat's gain where the job reports it, else the primary metric); the job's trace
+  // records the stop metric too.
+  const gs::app::MetricDisplay md = model_->stop_metric();
   p.set_target_label(ss("Target: " + model_->target_label() + (md.lower_is_better ? ", lower is better" : "")));
   p.set_target_unit(ss(model_->target_unit()));  // MC18: "% pot" when a seat's gain is the stop metric
   sync_strings(window_, p.get_stop_on_items(), model_->choice_items("pf.stop_on"),
