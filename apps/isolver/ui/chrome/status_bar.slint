@@ -5,12 +5,13 @@
 // · Finished"), a small exploitability sparkline and compact Go / Stop, so a solve can be watched and stopped
 // while browsing (an addition: the familiar layout has its buttons on the tree-building tab only).
 // UA6 (docs/design/ua6.md): nothing in the bar moves while a solve updates it. The readout is a box of fixed
-// width (its four fields' templates: iteration, metric, time, state, each a LiveText); before a solve has
-// iterations the same box holds the status line, elided with a tooltip. The busy mark keeps its place when off,
+// width (its four fields' templates: iteration, metric, time, state, each a LiveText) while a job runs, stops
+// or has finished (Running, Stopping, Stopped, Finished; from iteration 0 on); in the other states (no tree,
+// building, ready, failed) the same box holds the status line, elided with a tooltip. The busy mark keeps its place when off,
 // and the message takes what is left (elided; its text never sizes the bar).
 import { MenuEntry, SparkData } from "../types.slint";
 import { Sparkline } from "../components/sparkline.slint";
-import { LiveLayout, LiveProbe, LiveText } from "../components/live_text.slint";  // UA6
+import { LiveLayout, LiveProbe, LiveText, LiveLines } from "../components/live_text.slint";  // UA6
 import {
     Accent, Border, Ink, Opacity, Radius, Size, Space, Stroke, Surface, Caption, Tone
 } from "../tokens/tokens.slint";
@@ -63,7 +64,7 @@ export component StatusBar inherits Rectangle {
     in property <string> message;             // the last status message
     in property <string> readout-text;        // "it 439 · 0.10% pot · 4.7 s · Finished"
     // UA6: the readout field by field (gs::app::live::readout): iteration, metric, time, state; shown instead of
-    // readout-text while `readout-split` (a solve with iterations).
+    // readout-text while `readout-split` (Running, Stopping, Stopped or Finished, from iteration 0 on).
     in property <bool> readout-split;
     in property <[string]> readout-fields: ["", "", "", ""];
     in property <SparkData> spark;
@@ -147,15 +148,14 @@ export component StatusBar inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
             preferred-width: 0px;
-            Caption {
+            LiveLines {  // elided, the whole message is its tooltip
                 width: 100%;
                 height: 100%;
                 text: root.message;
                 tone: Tone.primary;
                 vertical-alignment: center;
-                overflow: elide;
+                probe: 0;  // live_slot::kStatusMessage
             }
-            LiveProbe { slot: 0; }  // live_slot::kStatusMessage
         }
         // ---- Right: the readout (a box as wide as its fields' templates), the trend line, Go / Stop.
         Rectangle {

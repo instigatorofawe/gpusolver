@@ -5,8 +5,11 @@
 //    invisible Text in the same font, size and weight, so the width follows the font and the zoom but never the
 //    value. Numbers right-align; a value wider than the template (a format's rare overflow) is elided with the
 //    whole text as its tooltip, never given a wider box.
-//  * LiveRow: a "label  value" row whose value keeps a fixed number of lines (wrapped, then elided, the whole
-//    text as its tooltip), so a longer value never adds a line under the rows above the log.
+//  * LiveLines: a caption that keeps a fixed number of lines (wrapped, then elided, the whole text as its tooltip)
+//    in a box exactly that many of the font's own lines tall (measured, not the token's 13 px pitch: two lines of
+//    a 10 px caption need 28 px in Noto Sans, so a 26 px box would elide the second line away).
+//  * LiveRow: a "label  value" row whose value is a LiveLines, so a longer value never adds a line under the rows
+//    above the log.
 //  * LiveLayout and LiveProbe: the gate's geometry probes of the live areas (slots: apps/isolver/live_layout.hpp)
 //    and the templates the C++ side pushes per window (they depend on the engine's metric).
 // The renderer has no OpenType feature switch (no tabular figures on request), so reserved widths carry the
@@ -19,6 +22,8 @@ export struct LiveRect {
     y: length,
     width: length,
     height: length,
+    elided: bool,   // the probed text does not show whole (LiveText, LiveLines; the gate checks the state text)
+    wrapped: bool,  // a LiveLines' text takes more than one line
 }
 
 export global LiveLayout {
@@ -30,19 +35,24 @@ export global LiveLayout {
     in property <string> iteration-template: "8,888,888";
     in property <string> elapsed-template: "88 min 88 s";
     in property <string> metric-template: "888.88% pot";
-    in property <string> state-template: "Running (warm-up)";
+    in property <string> state-template: "Running (warming GPU)";
     in property <string> exploit-template: "Exploitable for 888.888 % of the pot per hand";
 }
 
 // An invisible element over its parent that writes the parent's window rectangle into LiveLayout.probes[slot]
-// whenever it changes (the pattern of TreeProbeSlot and ViewsProbe). Only while LiveLayout.probes-on.
+// whenever it changes (the pattern of TreeProbeSlot and ViewsProbe), and again whenever probe-epoch moves: the
+// gate empties the slots and bumps the epoch, so a probe that went away leaves its slot empty. Only while
+// LiveLayout.probes-on.
 export component LiveProbe {
     in property <int> slot;
+    in property <bool> elided;
+    in property <bool> wrapped;
     width: 100%;
     height: 100%;
     property <LiveRect> geo: LiveLayout.probes-on ? {
-        x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height
-    } : { x: 0, y: 0, width: 0, height: 0 };
+        x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height,
+        elided: root.elided, wrapped: root.wrapped
+    } : { x: 0, y: 0, width: 0, height: 0, elided: false, wrapped: false };
     property <int> epoch: LiveLayout.probe-epoch;
     function report() {
         if (LiveLayout.probes-on && root.slot >= 0 && root.slot < LiveLayout.probes.length) {
@@ -95,11 +105,63 @@ export component LiveText {
         overflow: elide;
     }
     if root.elided: Tooltip { text: @markdown("\{root.text}"); }
-    if root.probe >= 0: LiveProbe { slot: root.probe; }
+    if root.probe >= 0: LiveProbe { slot: root.probe; elided: root.elided; wrapped: root.wrapped; }
+}
+
+// A caption of at most `lines` lines in a box exactly that tall: the font's own line height, measured (one line
+// and two lines of the caption font: the pitch of the lines after the first), never less than the token's.
+// Longer text wraps (lines > 1), then elides; elided, the whole text is the tooltip. The width comes from the
+// parent (the text never sizes the box); the height is `lines-height` (set it as the height, or let a taller
+// parent hold it with `vertical-alignment`).
+export component LiveLines {
+    in property <string> text;
+    in property <int> lines: 1;
+    in property <Tone> tone: Tone.muted;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <TextVerticalAlignment> vertical-alignment: top;
+    in property <int> probe: -1;
+    private property <int> n: Math.max(1, root.lines);
+    // Ceiled as the renderer ceils a text's height, so the last line always fits whole.
+    out property <length> lines-height: Math.max(Type.line-caption * root.n,
+        Math.ceil((one-m.preferred-height + (root.n - 1) * (two-m.preferred-height - one-m.preferred-height)) / 1px)
+            * 1px);
+    out property <bool> elided: root.n > 1 ? full-m.preferred-height > root.height + 0.5px
+                                           : line-m.preferred-width > root.width + 0.5px;
+    out property <bool> wrapped: root.n > 1 && full-m.preferred-height > one-m.preferred-height + 0.5px;
+    min-width: 0px;
+    preferred-width: 0px;
+    min-height: root.lines-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    Caption {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        tone: root.tone;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment;
+        wrap: root.n > 1 ? word-wrap : no-wrap;
+        max-lines: root.n;
+        overflow: elide;
+    }
+    Rectangle {  // measured only (x and y set: nothing sizes itself from these)
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        visible: false;
+        one-m := Caption { text: "8"; }
+        two-m := Caption { text: "8\n8"; }
+        line-m := Caption { text: root.text; }  // on one line
+        full-m := Caption { width: root.width; text: root.text; wrap: word-wrap; }  // every wrapped line
+    }
+    if root.elided: Tooltip { text: @markdown("\{root.text}"); }
+    if root.probe >= 0: LiveProbe { slot: root.probe; elided: root.elided; wrapped: root.wrapped; }
 }
 
 // "Label   value" with a fixed height of `lines` lines: the value wraps up to that many lines, then elides (the
-// whole text as its tooltip). Label column as the tabs' other rows (four control heights).
+// whole text as its tooltip; LiveLines). Label column as the tabs' other rows (four control heights).
 export component LiveRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
@@ -107,44 +169,20 @@ export component LiveRow inherits HorizontalLayout {
     in property <length> label-width: Size.control-h * 4;
     in property <int> probe: -1;
     spacing: Space.sm;
-    // The font's own line height (measured: a second wrapped line that does not fit whole is elided away, so a
-    // pitch a pixel short of the font's would show one line).
-    private property <length> row-h: Math.max(Type.line-caption, line-m.preferred-height) * Math.max(1, root.lines);
     Caption {
         width: root.label-width;
-        height: root.row-h;
+        height: value-box.lines-height;
         text: root.label;
         vertical-alignment: top;
         overflow: elide;
     }
-    value-box := Rectangle {
+    value-box := LiveLines {
         horizontal-stretch: 1;
         // The value never sizes the row: its width comes from the column, its height from `lines`.
-        min-width: 0px;
-        preferred-width: 0px;
-        height: root.row-h;
-        Caption {
-            width: 100%;
-            height: 100%;
-            text: root.value;
-            tone: Tone.primary;
-            vertical-alignment: top;
-            wrap: root.lines > 1 ? word-wrap : no-wrap;
-            max-lines: Math.max(1, root.lines);
-            overflow: elide;
-        }
-        Rectangle {  // measured only: the value on one line, to tell whether it was elided
-            x: 0px;
-            y: 0px;
-            width: 0px;
-            height: 0px;
-            visible: false;
-            value-m := Caption { text: root.value; }
-            line-m := Text { text: "8"; font-size: Type.caption; }
-        }
-        if value-m.preferred-width > value-box.width * Math.max(1, root.lines) * 0.9: Tooltip {
-            text: @markdown("\{root.value}");
-        }
-        if root.probe >= 0: LiveProbe { slot: root.probe; }
+        height: self.lines-height;
+        text: root.value;
+        lines: root.lines;
+        tone: Tone.primary;
+        probe: root.probe;
     }
 }

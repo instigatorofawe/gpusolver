@@ -9,7 +9,6 @@
 #include "app/palette.hpp"
 #include "app/pk_cards.hpp"
 #include "app/hand_math.hpp"
-#include "app/live_fields.hpp"  // UA6
 #include "app/live_seats.hpp"
 #include "app/node_export.hpp"
 #include "app/node_lock.hpp"
@@ -1108,7 +1107,7 @@ void BrowserViews::apply_combo() {
       x.swatch = l.swatch;
       x.color = pk::color(l.color);
       x.short_label = str(l.short_label);
-      x.value_template = str(gs::app::live::widest_like(l.value));  // UA6: the label's form holds
+      x.value_template = str(l.value_template);  // UA6: the label's form holds (TileLine::value_template)
       lines.push_back(x);
     }
     d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);

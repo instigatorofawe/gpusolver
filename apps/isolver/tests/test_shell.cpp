@@ -161,9 +161,9 @@ TEST(shell_status_texts) {
   r.elapsed = "4.7 s";
   CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Finished");
   r.state = JobState::kRunning;
-  r.phase = "warm-up";
+  r.phase = "warming GPU";
   r.saving = true;
-  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Running (warm-up) · saving");
+  CHECK(solve_readout(r) == "it 439 · 0.10% pot · 4.7 s · Running (warming GPU) · saving");
 }
 
 TEST(shell_catalog_no_duplicate_shortcuts) {

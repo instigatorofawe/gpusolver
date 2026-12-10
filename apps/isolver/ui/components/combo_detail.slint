@@ -35,7 +35,7 @@ export struct TileLineData {
     swatch: bool,          // an action's line: `color` is the action colour
     color: color,
     short-label: string,   // "B18", "EV"
-    value-template: string,  // UA6: the widest value of this shape ("-888%"; gs::app::live::widest_like), "" = none
+    value-template: string,  // UA6: the widest value of this shape ("888%  -888.88"; gs::app::TileLine), "" = none
 }
 
 // One combo tile (gs::app::ComboTile).
@@ -382,7 +382,7 @@ component ComboTile inherits Rectangle {
                 property <length> room: self.width - (l.swatch ? Space.sm + Space.xxs : 0px);
                 property <length> value-w: value-m.preferred-width;
                 // UA6: the label's form is chosen for the widest value of the line's shape (value-template,
-                // gs::app::live::widest_like), so it holds while a solve changes the value ("5%" -> "52%" ->
+                // gs::app::TileLine::value_template), so it holds while a solve changes the value ("5%" -> "52%" ->
                 // "100%"); only when even that cannot fit does the value's own width decide, as before.
                 property <length> steady-w: Math.max(value-w, template-m.preferred-width);
                 property <int> steady-fit: full-m.preferred-width + Space.xxs + steady-w <= room ? 1

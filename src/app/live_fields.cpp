@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 #include "app/format.hpp"
 #include "app/job_model.hpp"
@@ -31,18 +32,34 @@ Shape shape(std::string_view s) {
   return r;
 }
 
-// The numeric part of a metric in a unit other than "%" / "% pot": three significant digits as format_metric(),
-// then k / M past five digits.
+// The numeric part of a metric in a unit other than "%" / "% pot": format_metric()'s three significant digits
+// (its decimals drop exactly where the rounded text gains an integer digit), then k / M past five digits.
 std::string metric_number(double v) {
   if (!std::isfinite(v)) return "-";
   const double a = std::fabs(v);
-  // The thresholds sit where the rounded text would gain a digit (99999.6 -> "100000").
-  if (a < 99999.5) return NumberFormat::fixed(v, a >= 99.995 ? 0 : a >= 9.9995 ? 1 : 2);
+  if (a < 99999.5) return format_metric(MetricDisplay{}, v);  // 99999.6 would round to "100000"
   if (a < 9999.5e3) return NumberFormat::fixed(v / 1e3, 0) + "k";
   return NumberFormat::fixed(v / 1e6, 0) + "M";
 }
 
+bool is_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
 }  // namespace
+
+std::string state_template() {
+  std::string best;
+  for (const auto s : {JobState::kRunning, JobState::kStopping, JobState::kStopped, JobState::kFinished})
+    for (const bool saving : {false, true}) {
+      std::vector<std::string_view> phases{""};
+      if (s == JobState::kRunning) phases.insert(phases.end(), std::begin(kRunningPhases), std::end(kRunningPhases));
+      for (const auto phase : phases) {
+        const std::string t = readout_state(s, phase, saving);
+        const Shape a = shape(t), b = shape(best);
+        if (a.digits + a.others > b.digits + b.others) best = t;
+      }
+    }
+  return best;
+}
 
 std::string metric_template(const MetricDisplay& m) {
   // Values that can fall below zero (seat values, higher is better) get a sign place.
@@ -127,31 +144,43 @@ bool fits(std::string_view value, std::string_view tmpl) {
   return v.digits <= t.digits && v.digits + v.others <= t.digits + t.others;
 }
 
-std::string widest_like(std::string_view value) {
+std::string widest_like(std::string_view value, bool can_be_negative) {
   std::string out;
   size_t i = 0;
+  const auto digit_at = [&](size_t k) { return k < value.size() && is_digit(value[k]); };
   while (i < value.size()) {
     const char c = value[i];
-    const bool sign = (c == '-' || c == '+') && i + 1 < value.size() && is_digit(value[i + 1]);
+    const bool sign = (c == '-' || c == '+') && digit_at(i + 1);
     if (!sign && !is_digit(c)) {
       out += c;
       ++i;
       continue;
     }
+    if (i > 0 && is_letter(value[i - 1])) {  // a word's digits ("As2c", "B18"): kept with the rest of the word
+      while (i < value.size() && (is_digit(value[i]) || is_letter(value[i]))) out += value[i++];
+      continue;
+    }
+    // The token: an optional sign, integer digits (with ',' grouping), then the decimals.
+    const size_t begin = i;
     if (sign) ++i;
-    // Integer digits (with ',' grouping), then the decimals.
     int int_digits = 0, frac_digits = 0;
-    while (i < value.size() && (is_digit(value[i]) || (value[i] == ',' && i + 1 < value.size() && is_digit(value[i + 1])))) {
+    while (digit_at(i) || (i < value.size() && value[i] == ',' && digit_at(i + 1))) {
       if (is_digit(value[i])) ++int_digits;
       ++i;
     }
     bool dot = false;
-    if (i + 1 < value.size() && value[i] == '.' && is_digit(value[i + 1])) {
+    if (i < value.size() && value[i] == '.' && digit_at(i + 1)) {
       dot = true;
       ++i;
-      while (i < value.size() && is_digit(value[i])) ++frac_digits, ++i;
+      while (digit_at(i)) ++frac_digits, ++i;
     }
-    out += '-';
+    // Digits that run into a letter ("2c", "3x") are part of a word, not a number.
+    if (i < value.size() && is_letter(value[i])) {
+      out.append(value.substr(begin, i - begin));
+      while (i < value.size() && (is_digit(value[i]) || is_letter(value[i]))) out += value[i++];
+      continue;
+    }
+    if (sign || can_be_negative) out += '-';
     out.append(size_t(std::max(3, int_digits)), '8');
     if (dot) out += '.' + std::string(size_t(frac_digits), '8');
   }

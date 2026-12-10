@@ -882,8 +882,15 @@ MetricDisplay metric_display(std::string_view engine_id, std::string_view metric
 std::string format_metric(const MetricDisplay& m, double v) {
   if (m.unit == "% pot") return NumberFormat::fixed(v, 2) + "% pot";
   if (m.unit == "%") return NumberFormat::fixed(v, 1) + "%";
-  const int decimals = std::abs(v) >= 100 ? 0 : std::abs(v) >= 10 ? 1 : 2;
-  return NumberFormat::fixed(v, decimals) + (m.unit.empty() ? "" : " " + m.unit);
+  // Three significant digits: two decimals below 10, one below 100, none from there. Chosen on the rounded text,
+  // so they drop exactly where it gains an integer digit (9.996 is "10.0", not "10.00"; 99.96 is "100").
+  std::string s;
+  for (int d = 2;; --d) {
+    s = NumberFormat::fixed(v, d);
+    const size_t start = !s.empty() && s[0] == '-' ? 1 : 0, dot = s.find('.');
+    if (d == 0 || int((dot == std::string::npos ? s.size() : dot) - start) + d <= 3) break;
+  }
+  return s + (m.unit.empty() ? "" : " " + m.unit);
 }
 
 }  // namespace gs::app

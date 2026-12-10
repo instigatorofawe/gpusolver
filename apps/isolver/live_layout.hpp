@@ -35,9 +35,14 @@ enum : int {
 
 struct LiveProbeRect {
   float x = 0, y = 0, w = 0, h = 0;
+  bool elided = false;   // the probed text does not show whole (LiveText, LiveLines)
+  bool wrapped = false;  // a LiveLines' text takes more than one line
   bool valid() const { return w > 0 && h > 0; }
 };
 LiveProbeRect live_probe(const LiveLayout& g, int slot);
+// Empties every slot and bumps probe-epoch: each probe still in the window reports again (on the event loop's
+// next turn), so a slot left empty afterwards is a probe that went away (the gate's "appeared or gone" check).
+void clear_live_probes(const LiveLayout& g);
 
 // Sizes the probes (and turns them on for the gate, e2e and perf runs: tree_probes_enabled()).
 void init_live_layout(const LiveLayout& g);

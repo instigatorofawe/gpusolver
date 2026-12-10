@@ -7,7 +7,12 @@
 // bar's message, readout fields, sparkline and buttons; the tab's columns, state text, metric line, rows, sparkline
 // and log) and of every control the other gate probes track (TreeState control and field probes, ViewsBridge
 // probes), plus the combo tiles' line fits (which label form a line shows). Against the first sample, nothing may
-// move, resize, appear or go while only the values change.
+// move, resize, appear or go while only the values change: after each sample the LiveLayout slots are emptied and
+// every live probe reports again, so a probe that went away leaves its slot empty. The setup tab's phase also
+// requires the Run details rows (the click opened the section), the Browser's that the clicked class is pinned.
+// Then the solve stops, the setup is edited (the tree goes stale) and the state text, now its longest usual form
+// ("Stopped: Go resumes; … The setup changed since the build: Rebuild to apply it."), must wrap to two lines and
+// show whole at the default window size.
 #include "gate_ua6.hpp"
 
 #include <cmath>
@@ -59,6 +64,8 @@ struct Watch {
   std::set<std::string> readouts, widths;  // widths: the fields' lengths "it/metric/time"
   std::string first_readout, last_readout;
   int clicked_at = -1;  // the Browser phase: the tick its class was clicked
+  int picked = -1, pinned = -1;  // the Browser phase: the class clicked and the class pinned after it
+  bool primed = false;  // the slots were emptied once before the reference sample (no stale rectangles)
   void reset() { *this = Watch{}; }
 };
 
@@ -141,8 +148,15 @@ struct UA6 {
     auto& w = *d.window();
     return std::string(w.get_readout_text());
   }
-  // Compares a sample with the reference; returns false once the job no longer runs (the phase ends).
+  // Compares a sample with the reference. The first call only empties the LiveLayout slots (each live probe
+  // reports again before the next tick), so the reference holds no rectangle of an earlier tab or phase.
   void sample(Document& d) {
+    const auto& live = d.window()->global<LiveLayout>();
+    if (!watch.primed) {
+      watch.primed = true;
+      clear_live_probes(live);
+      return;
+    }
     const auto now = rects(d);
     const auto f = fits(d);
     const std::string r = readout(d);
@@ -187,10 +201,19 @@ struct UA6 {
     watch.readouts.insert(r);
     watch.last_readout = r;
     if (!lengths.empty()) watch.widths.insert(lengths);
+    clear_live_probes(live);  // the next sample sees only the probes still there
   }
   // The phase's verdict: no change, enough samples, values that changed (in length too).
-  void judge(const std::string& step, const std::string& what, bool tiles = false) {
+  // `need_rows`: the first Run details row's slot that must be in the reference (the section is open).
+  void judge(const std::string& step, const std::string& what, bool tiles = false, int need_rows = -1) {
     start();
+    if (need_rows >= 0)
+      need(watch.base.count("live:" + std::to_string(need_rows)) > 0,
+           "no Run details row in the window (the click did not open the section)");
+    if (tiles)
+      need(watch.picked >= 0 && watch.pinned == watch.picked,
+           "the clicked class " + std::to_string(watch.picked) + " is not pinned (" + std::to_string(watch.pinned) +
+               ")");
     need(watch.samples >= kMinSamples, std::to_string(watch.samples) + " samples while running (want " +
                                            std::to_string(kMinSamples) + ")");
     need(watch.readouts.size() >= 4, "the readout changed " + std::to_string(watch.readouts.size()) + " times");
@@ -281,13 +304,14 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     return true;
   }, 400);
   // The setup tab: the reference once the solve has iterations and a metric, then a sample every tick.
-  add(p + "-setup-tab", [u, p, doc] {
+  const int rows0 = preflop ? int(live_slot::kPfStats0) : int(live_slot::kTreeStats0);
+  add(p + "-setup-tab", [u, p, doc, rows0] {
     Document*& d = doc();
     if (!d) return true;
     if (u->lost(p + "-setup-tab", d)) return true;
     if (!running(*d)) {
       if (u->watch.samples == 0 && d->job().state() != gs::api::JobState::kFinished) return false;
-      u->judge(p + "-setup-tab", "the solve ended early");
+      u->judge(p + "-setup-tab", "the solve ended early", false, rows0);
       return true;
     }
     const bool measured = d->job().progress().iteration > 0 && !d->job().progress().metrics.empty();
@@ -296,7 +320,7 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     if (u->watch.samples < kSampleTicks) return false;
     if (u->watch.widths.size() < 2 && u->watch.samples < kMaxSampleTicks) return false;
     u->h.shot(d->window()->window(), p + "_setup_tab.png");
-    u->judge(p + "-setup-tab", "setup tab while solving");
+    u->judge(p + "-setup-tab", "setup tab while solving", false, rows0);
     d->command("view.tab.browser");
     u->watch.reset();
     return true;
@@ -323,12 +347,14 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
         vb.invoke_cell_clicked(pick);
         d->window()->window().dispatch_pointer_exit_event();
         u->watch.clicked_at = u->h.waited();
+        u->watch.picked = pick;
         u->h.info(p + "-pick", "clicked class " + std::to_string(pick) + " of " +
                                    std::to_string(cells->row_count()) + " cells; pinned " +
                                    std::to_string(vb.get_pinned_cell()));
         return false;
       }
       if (u->h.waited() < u->watch.clicked_at + 3 || d->browser().loading()) return false;
+      u->watch.pinned = d->window()->global<ViewsBridge>().get_pinned_cell();
     }
     u->sample(*d);
     if (u->watch.samples < kSampleTicks) return false;
@@ -337,6 +363,44 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     u->judge(p + "-browser", "Browser while solving", true);
     return true;
   }, 200);
+  // The state text at its longest usual form: the solve stopped, the setup edited (stale). Two lines, whole.
+  add(p + "-stop", [u, p, doc] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-stop", d)) return true;
+    if (u->h.waited() == 0) {
+      if (d->tab() != gs::app::Tab::kTree) d->command("view.tab.tree");
+      if (running(*d)) d->command("solver.stop");
+      return false;
+    }
+    const auto st = d->job().state();
+    if (st != gs::api::JobState::kStopped && st != gs::api::JobState::kFinished) return false;
+    d->job().set_setup_edited();  // as an edit of the setup after the build: "… Rebuild to apply it."
+    return true;
+  }, 200);
+  add(p + "-state-text", [u, p, preflop, doc] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-state-text", d)) return true;
+    if (u->h.waited() < 3) return false;  // the tab shows the stale text; the probe reported it
+    const auto& w = *d->window();
+    const std::string text(w.global<TreeState>().get_job_phase_text());
+    const auto r = live_probe(w.global<LiveLayout>(), preflop ? int(live_slot::kPfPhaseText)
+                                                              : int(live_slot::kTreePhaseText));
+    const auto size = w.window().size();
+    const float scale = w.window().scale_factor();
+    u->start();
+    u->need(text.find("Rebuild to apply it.") != std::string::npos, "the state text is not the stale one");
+    u->need(r.valid(), "no state text box");
+    u->need(r.wrapped, "the text takes one line (the check wants two)");
+    u->need(!r.elided, "the text is elided");
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "box %.0fx%.0f at window %.0fx%.0f", r.w, r.h, size.width / scale,
+                  size.height / scale);
+    u->h.shot(w.window(), p + "_state_text.png");
+    u->h.record(p + "-state-text", u->ok, u->verdict("'" + text + "' on two lines, whole; " + buf));
+    return true;
+  });
   add(p + "-close", [u, doc] {
     Document*& d = doc();
     if (u->alive(d)) d->close_now();

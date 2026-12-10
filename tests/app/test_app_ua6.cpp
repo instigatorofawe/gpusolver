@@ -1,6 +1,7 @@
 // UA6 (docs/design/ua6.md; unified_app.md §3.9): the live fields' formats keep to their templates, so the boxes
 // sized from the templates never need to grow; the readout splits into fields; Run details keeps its rows for the
 // whole solve; the combo tiles' value templates keep their shape while a value changes.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -123,7 +124,37 @@ TEST(app_ua6_metrics_keep_to_their_templates) {
   CHECK(live::metric(mbb(), 123456) == "123k mbb/hand");
   CHECK(live::metric(mbb(), 12345678) == "12M mbb/hand");
   CHECK(live::metric(seat_value(), -42.5) == "-42.5 mbb/hand");
-  for (const double v : {0.274, 12.34, 115.4, 2000.0})
+  // The decimals drop exactly where the rounded text gains an integer digit (three significant digits).
+  CHECK(live::metric(mbb(), 9.9949) == "9.99 mbb/hand");
+  CHECK(live::metric(mbb(), 9.9951) == "10.0 mbb/hand");
+  CHECK(live::metric(mbb(), 9.997) == "10.0 mbb/hand");
+  CHECK(live::metric(mbb(), 10.02) == "10.0 mbb/hand");
+  CHECK(live::metric(mbb(), 99.949) == "99.9 mbb/hand");
+  CHECK(live::metric(mbb(), 99.951) == "100 mbb/hand");
+  CHECK(live::metric(mbb(), 99.97) == "100 mbb/hand");
+  CHECK(live::metric(mbb(), 100.2) == "100 mbb/hand");
+  CHECK(live::metric(mbb(), 99999.4) == "99999 mbb/hand");
+  CHECK(live::metric(mbb(), 99999.6) == "100k mbb/hand");
+  CHECK(live::metric(seat_value(), -9.997) == "-10.0 mbb/hand");
+  CHECK(live::metric(seat_value(), -99.97) == "-100 mbb/hand");
+  // Over a fine sweep the number never gains a decimal as it grows, nor loses an integer digit.
+  {
+    std::string miss;
+    int last_dec = 2, last_int = 1;
+    std::vector<double> up = sweep(99999.0, false);
+    std::sort(up.begin(), up.end());
+    for (const double v : up) {
+      const std::string n = live::metric(MetricDisplay{}, v);
+      const size_t dot = n.find('.');
+      const int dec = dot == std::string::npos ? 0 : int(n.size() - dot - 1);
+      const int ints = int(dot == std::string::npos ? n.size() : dot);
+      if (miss.empty() && (dec > last_dec || ints < last_int)) miss = n;
+      last_dec = dec;
+      last_int = ints;
+    }
+    UA6_CHECK_MSG(miss.empty(), "the metric gained a decimal or lost a digit on the way up at " + miss);
+  }
+  for (const double v : {0.274, 9.997, 12.34, 99.97, 115.4, 2000.0})
     CHECK(live::metric(mbb(), v) == format_metric(mbb(), v));  // the same text as everywhere else below 100,000
   UA6_CHECK_MSG(first_miss(sweep(1e5, false), pct_pot()).empty(), first_miss(sweep(1e5, false), pct_pot()));
   UA6_CHECK_MSG(first_miss(sweep(1e9, false), mbb()).empty(), first_miss(sweep(1e9, false), mbb()));
@@ -154,30 +185,83 @@ TEST(app_ua6_readout_fields) {
   CHECK(r.split);
   CHECK(r.iteration == "1,204" && r.metric == "0.27% pot" && r.elapsed == "4.7 s" && r.state == "Running");
   CHECK(r.text == "it 1,204 · 0.27% pot · 4.7 s · Running");
-  in.phase = "warm-up";
-  CHECK(live::readout(in).state == "Running (warm-up)");
-  CHECK(live::fits(live::readout(in).state, live::kStateTemplate));
+  in.phase = "warming GPU";
+  CHECK(live::readout(in).state == "Running (warming GPU)");
+  CHECK(live::fits(live::readout(in).state, live::state_template()));
   in.has_metric = false;
   r = live::readout(in);
-  CHECK(r.metric == std::string(live::kNone) && r.text == "it 1,204 · 4.7 s · Running (warm-up)");
+  CHECK(r.metric == std::string(live::kNone) && r.text == "it 1,204 · 4.7 s · Running (warming GPU)");
+  // Split from iteration 0 on (just after Go, before the first batch).
+  in.phase.clear();
+  in.iteration = 0;
+  in.elapsed_s = 0;
+  r = live::readout(in);
+  CHECK(r.split && r.iteration == "0" && r.state == "Running");
+  // The state template is the widest state the split readout can show: every state, phase and saving fits.
+  CHECK(live::state_template() == "Running (warming GPU)");
   for (const auto s : {api::JobState::kRunning, api::JobState::kStopping, api::JobState::kStopped,
                        api::JobState::kFinished})
-    CHECK(live::fits(live::readout_state(s, "", false), live::kStateTemplate));
+    for (const bool saving : {false, true}) {
+      CHECK(live::fits(live::readout_state(s, "", saving), live::state_template()));
+      for (const auto phase : live::kRunningPhases)
+        UA6_CHECK_MSG(live::fits(live::readout_state(s, phase, saving), live::state_template()),
+                      live::readout_state(s, phase, saving));
+    }
+}
+
+// The phases a running job really reports (session/job_core.cpp) are the ones the state template counts: a GPU
+// solve's first batch ("warming GPU", the stub that simulates it), and none other while Running.
+TEST(app_ua6_running_phases_fit_the_state_template) {
+  JobModel m("hu_postflop_stub_warmup");
+  api::Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 12;
+  CHECK(m.build("", {}).ok());
+  CHECK(test::wait_until(10, [&] {
+    m.poll();
+    return m.state() == api::JobState::kReady;
+  }));
+  CHECK(m.go(t).ok());
+  std::vector<std::string> phases;
+  CHECK(test::wait_until(20, [&] {
+    m.poll();
+    const auto& p = m.progress();
+    if (p.state == api::JobState::kRunning && !p.phase.empty() &&
+        std::find(phases.begin(), phases.end(), p.phase) == phases.end())
+      phases.push_back(p.phase);
+    return m.state() == api::JobState::kFinished;
+  }));
+  CHECK(std::find(phases.begin(), phases.end(), "warming GPU") != phases.end());
+  for (const auto& ph : phases) {
+    bool listed = false;
+    for (const auto k : live::kRunningPhases) listed |= ph == k;
+    UA6_CHECK_MSG(listed, "running phase '" + ph + "' is not in live::kRunningPhases");
+    UA6_CHECK_MSG(live::fits(live::readout_state(api::JobState::kRunning, ph, false), live::state_template()),
+                  live::readout_state(api::JobState::kRunning, ph, false));
+  }
 }
 
 TEST(app_ua6_widest_like) {
-  CHECK(live::widest_like("52%") == "-888%");
-  CHECK(live::widest_like("52%  24.10") == "-888%  -888.88");
-  CHECK(live::widest_like("-3.20") == "-888.88");
-  CHECK(live::widest_like("1,234.5") == "-8888.8");
-  CHECK(live::widest_like("EV") == "EV");
-  CHECK(live::widest_like("") == "");
+  // A sign place only where the value can be negative (or already carries a sign).
+  CHECK(live::widest_like("52%", false) == "888%");
+  CHECK(live::widest_like("52%", true) == "-888%");
+  CHECK(live::widest_like("-3.20", false) == "-888.88");
+  CHECK(live::widest_like("+1.5", false) == "-888.8");
+  CHECK(live::widest_like("1,234.5", true) == "-8888.8");
+  CHECK(live::widest_like("EV", true) == "EV");
+  CHECK(live::widest_like("", true) == "");
+  CHECK(live::widest_like("–", true) == "–");
+  // Digits inside a word are not numbers.
+  CHECK(live::widest_like("As2c", true) == "As2c");
+  CHECK(live::widest_like("B18 52%", false) == "B18 888%");
+  CHECK(live::widest_like("2c 5%", false) == "2c 888%");
+  CHECK(live::widest_like("Ah7d 12.5 bb", true) == "Ah7d -888.8 bb");
   // The shape stays while a tile's value moves through its usual range: the line's label fits the same way.
-  for (const int p : {0, 5, 52, 100}) CHECK(live::widest_like(std::to_string(p) + "%") == "-888%");
+  for (const int p : {0, 5, 52, 100}) CHECK(live::widest_like(std::to_string(p) + "%", false) == "888%");
   for (const double ev : {-123.45, -3.2, 0.0, 24.1, 999.99}) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.2f", ev);
-    CHECK(live::widest_like(buf) == "-888.88");
+    CHECK(live::widest_like(buf, true) == "-888.88");
   }
 }
 

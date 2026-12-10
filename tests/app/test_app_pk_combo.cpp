@@ -182,6 +182,8 @@ TEST(app_pk_combo_tiles) {
     CHECK(t.lines.front().label == "Bet 18" && t.lines.front().swatch);
     CHECK(t.lines.front().short_label == "B18");  // the action's token, for a narrow tile
     CHECK(t.lines.front().value.ends_with("%"));
+    // UA6: a frequency is never negative: its template has no sign place.
+    CHECK(t.lines.front().value_template == "888%");
     CHECK(t.lines.front().color == t.bands.front().color);
   }
   CHECK(present > 0);
@@ -226,7 +228,12 @@ TEST(app_pk_combo_tiles) {
   // Strategy+EV: each action's line adds its EV to the frequency.
   o.mode = ViewMode::kStrategyEv;
   for (const auto& t : combo_tiles(n, n.header.actor, suited, o).tiles)
-    if (t.state == 0 && !t.lines.empty()) CHECK(t.lines.front().value.find("%  ") != std::string::npos);
+    if (t.state == 0 && !t.lines.empty()) {
+      CHECK(t.lines.front().value.find("%  ") != std::string::npos);
+      // UA6: the frequency unsigned, the EV with a sign place ("888%  -888.88" in chips).
+      CHECK(t.lines.front().value_template.rfind("888%  ", 0) == 0);
+      CHECK(t.lines.front().value_template.find("  -8") != std::string::npos);
+    }
   // The EV view: heat-filled tiles on the grid's scale with the EV line (no swatch).
   o.mode = ViewMode::kEv;
   o.scale = HeatScale{HeatScale::Kind::kSequential, 0, double(n.header.pot), 0, HeatScale::Palette::kRedGreen};
@@ -235,6 +242,7 @@ TEST(app_pk_combo_tiles) {
     if (t.state != 0) continue;
     CHECK(t.heat && t.bands.empty());
     CHECK(!t.lines.empty() && t.lines.front().label == "EV" && !t.lines.front().swatch);
+    CHECK(t.lines.front().value_template.find('-') != std::string::npos);  // an EV can be negative
     for (const auto& l : t.lines) CHECK(!l.short_label.empty() && l.short_label.size() <= l.label.size());
   }
   // No class: the hint, an empty grid.
