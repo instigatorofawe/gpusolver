@@ -2,8 +2,11 @@
 // every pair of the other two seats' hands and every runout, ranked with the evaluator.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -178,4 +181,32 @@ TEST(ua4_pot_equity3_brute_force) {
     threw = true;
   }
   CHECK(threw);
+}
+
+// The deferred measurement of ua4.md §6: pot_equity3 at a flop node with full-width ranges (every combo off the
+// board), single thread and pools of 4 and 12. Runs only with GS_UA4_TIMING=1 (timing belongs under the box's
+// measurement lock, not in the suite).
+TEST(ua4_pot_equity3_timing) {
+  if (const char* e = std::getenv("GS_UA4_TIMING"); !e || std::string(e) != "1") return;
+  const std::vector<Card> flop = *gs::parse_cards("QsJh2h");
+  const CardMask bm = gs::mask_of(flop);
+  std::array<std::array<float, kNumCombos>, 3> rr{};
+  for (auto& r : rr)
+    for (int c = 0; c < kNumCombos; ++c) r[size_t(c)] = (gs::combo_mask(c) & bm) ? 0.f : 1.f;
+  const std::array<std::span<const float, kNumCombos>, 3> spans = {std::span<const float, kNumCombos>(rr[0]),
+                                                                   std::span<const float, kNumCombos>(rr[1]),
+                                                                   std::span<const float, kNumCombos>(rr[2])};
+  for (const int threads : {1, 4, 12}) {
+    std::unique_ptr<gs::ThreadPool> pool;
+    if (threads > 1) {
+      gs::ThreadPoolOptions po;
+      po.num_threads = threads;
+      pool = std::make_unique<gs::ThreadPool>(po);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto pe = gs::mccfr_engine::pot_equity3(flop, spans, {true, true, true}, pool.get());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("  pot_equity3 flop, full ranges, %2d thread(s): %.1f ms\n", threads, ms);
+    CHECK(pe.equity[0].size() == size_t(kNumCombos));
+  }
 }

@@ -340,8 +340,8 @@ PotEquity3 pot_equity3(std::span<const Card> board, const std::array<std::span<c
   auto body = [&](size_t i0, size_t i1, int worker) {
     std::vector<std::pair<HandRank, int>> order;
     order.reserve(size_t(kNumCombos));
-    std::vector<HandRank> rank_of(size_t(kNumCombos));
-    std::vector<double> wa(size_t(kNumCombos)), wb(size_t(kNumCombos));
+    std::vector<HandRank> rank_of(static_cast<size_t>(kNumCombos));
+    std::vector<double> wa(static_cast<size_t>(kNumCombos)), wb(static_cast<size_t>(kNumCombos));
     double* nw = num.data() + size_t(worker) * stride;
     double* dw = den.data() + size_t(worker) * stride;
     std::array<Card, 5> full{};

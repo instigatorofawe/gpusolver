@@ -167,14 +167,15 @@ RESULTS_PLACEHOLDER
 
 ## 6. Deferred long runs (exact commands)
 
-Equity timing on wide ranges (a few minutes; on the box, under the measurement lock):
+Equity timing at a flop node with full-width ranges (well under a minute; on the box, under the measurement lock;
+not run here because the box was loaded by other builds, load average near 40):
 
 ```
 cd ~/gpusolver/wf/ua4
-flock ~/gpusolver/.measure.lock build/tests/mccfr_engine/gpusolver_mccfr_tests ua4_pot_equity3_timing
+GS_UA4_TIMING=1 flock ~/gpusolver/.measure.lock build/tests/mccfr_engine/gpusolver_mccfr_tests ua4_pot_equity3_timing
 ```
 
-(`ua4_pot_equity3_timing` is not written: it would time `pot_equity3` on QsJh2h with the flop3 fixture's three
-ranges, 1, 4 and 12 pool threads, and print milliseconds per node.) A real-abstraction 3-way solve through the app:
+It prints milliseconds per call for 1, 4 and 12 threads (`ua4_pot_equity3_timing` returns at once without
+`GS_UA4_TIMING=1`, so the suite skips it). A real-abstraction 3-way solve through the app:
 File ▸ New ▸ NLHE 3-way postflop with the Default preset cached (`gsabs build --preset default`, about 9 min,
 3.7 GB), Build, Go for the default 120 s, then browse the flop root and a turn node.
