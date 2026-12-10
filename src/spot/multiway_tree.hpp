@@ -24,6 +24,9 @@
 //    plus the bettor's call (heads-up: pot + 2 x the bet faced), and the SPR rules (force_allin_threshold) count
 //    one caller, as heads-up. Donk sizes apply to the first player of a street who leads into the previous
 //    street's last aggressor (heads-up: OOP after calling).
+//  * Pot-limit (PL3): the largest bet-to is the largest street bet plus the pot after the bettor calls it (every
+//    chip on the table, folded players' bets included), capped at the effective all-in; sizes are clamped to it
+//    and the all-in rules fire only where the all-in is legal, as heads-up (tree_config.hpp max_bet_to).
 //
 // Node ids are ordered as ActionTree's: (street, group, depth, DFS order), group 0 decision / chance, 1 fold
 // terminals, 2 showdowns. Commitments are per player since the root.
@@ -65,7 +68,10 @@ struct MultiwayConfig {
   std::array<std::array<bool, kMwMaxPlayers>, kNumStreets> add_allin{};
   double add_allin_max_pot = std::numeric_limits<double>::infinity();
   int32_t min_bet = 0;
-  bool cap_allin = false;
+  bool cap_allin = false;  // NL / max cap mode: the last allowed bet is the maximum legal amount
+  // Betting limit (PL3, TreeConfig::limit): pot-limit clamps every size to the bet faced plus the pot after
+  // calling it (heads-up: the same amounts as ActionTree; tested node for node).
+  BetLimit limit = BetLimit::kNoLimit;
 
   // Throws std::invalid_argument naming the first problem.
   void validate() const;

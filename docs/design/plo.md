@@ -389,8 +389,8 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI about 19M hands; 1.8e8 + 1e8 in the long run, pl1.md §6) |
 | distinct ranks per river | max 136, mean 106.6981 over 2,598,960 rivers | values | PL1 | done |
 | hand-vs-hand equity | e.g. AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards; eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | open |
-| pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 | open |
-| PLHE ≡ NL | same explicit ≤ pot sizes, all-in rules off: identical trees and solution bits on a river and a turn | nodes, bits | PL3 | open |
+| pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 / PL3r | postflop SPR ladder done (PL3, `pl3_golden_spr_ladder`); the preflop ladder waits for PL3r |
+| PLHE ≡ NL | same explicit ≤ pot sizes, all-in rules off: identical trees and solution bits on a river and a turn | nodes, bits | PL3 | done (`spot_pl3_pv1_solution_bits_equal`, pl3.md §5) |
 | spot examples | `schemas/examples/v2/plo4_river_srp.ispot`, `plo4_turn_srp.ispot`, `plo4_hu_preflop.ispot` | gs.spot/2 | PL3 / PL4 / PL8 | open |
 | range weights | one `iso_f32_b64` and one `hands_u16_zstd_b64` round trip, with their spot keys | bytes | PL5 | open |
 | query_hands | a PLO4 river node: top-level `suits` rows equal the range-level fields; a drill-down page | combos, chips | PL6 | open |

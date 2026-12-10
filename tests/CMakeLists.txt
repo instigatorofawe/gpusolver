@@ -22,7 +22,8 @@ set(TEST_SOURCES
   test_canon.cpp
   test_node_lock.cpp
   test_poker_core.cpp
-  test_plo_core.cpp)
+  test_plo_core.cpp
+  test_pot_limit.cpp)
 if(GPUSOLVER_ENABLE_METAL)
   list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_rake_hybrid.mm test_terminal_pipeline.mm)
 endif()

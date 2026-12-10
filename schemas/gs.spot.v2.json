@@ -57,6 +57,7 @@
       "additionalProperties": false,
       "properties": {
         "variant": { "enum": ["nlhe"] },
+        "limit": { "enum": ["nl", "pl"], "description": "betting limit: nl no-limit, pl pot-limit (the largest bet or raise is the pot after calling). Absent = the variant's default (nlhe: nl); normalization writes it for every spot except nlhe with nl (docs/design/plo.md §2.1)" },
         "chip_unit": { "type": "number", "exclusiveMinimum": 0, "default": 1, "description": "smallest chip; every amount is a multiple of it" },
         "bb": { "type": "number", "exclusiveMinimum": 0, "description": "big blind in chips: posted in preflop-rooted spots; the bb display unit everywhere. Preflop profiles use 100 chips per bb so 2.2bb and 0.5bb are integers" },
         "sb": { "type": "number", "minimum": 0, "description": "small blind in chips (preflop-rooted spots); default bb / 2 rounded down to chip_unit" },
@@ -137,7 +138,7 @@
     },
     "size_list": {
       "type": "string",
-      "description": "comma-separated postflop size expressions in tree.syntax (pio: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; engine: tree_config.hpp). Empty = none."
+      "description": "comma-separated postflop size expressions in tree.syntax (pio: 33 = 33% pot, 20c chips, 3x raise multiple, e geometric, a all-in; engine: tree_config.hpp). Both syntaxes take pot (= 100%) and max (the largest legal amount: all-in under nl, the pot-limit maximum under pl; a means the same). Empty = none."
     },
     "seat_sizes": {
       "type": "object",
@@ -194,7 +195,7 @@
           "prefixItems": [ { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" }, { "$ref": "#/$defs/nullable_count" } ],
           "items": false
         },
-        "cap_mode": { "enum": ["nl", "limit"], "default": "nl" },
+        "cap_mode": { "enum": ["nl", "limit", "max"], "default": "nl", "description": "after raise_cap: limit = fold / call only; nl = the last allowed raise is all-in (refused under game.limit pl); max = the last allowed raise is the largest legal raise (nl under no-limit). Default and normalized form: nl under nl, max under pl" },
         "dont_3bet": { "type": "boolean", "default": false },
         "force_flop": { "enum": ["none", "oop_bet", "oop_check_ip_bet"], "default": "none" },
         "min_bet": { "type": ["number", "null"], "minimum": 0, "default": null },

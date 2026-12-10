@@ -13,6 +13,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_zstd.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_spot.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_spot_pl3.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_nav.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol_e7a.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_node_values.cpp
