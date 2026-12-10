@@ -182,7 +182,9 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // blueprint or preflop solution, or a pushfold_exact one; live or opened). The strategy is copied out of the
   // backend (a live job: at the next batch boundary), then the deals are played on the caller's thread with
   // q.threads workers. Blocking: seconds to minutes. kUnsupported for more than two seats, a heads-up engine's
-  // solution, or a blueprint whose abstraction (or leaf equities) is not at hand; kInvalidArgument for a bad query.
+  // solution, or a blueprint whose abstraction (or leaf equities) is not at hand, or preflop "lbr" on the whole game
+  // without the class table; kInvalidArgument for a bad query. Options that do not apply (extra sizes without a
+  // postflop blueprint) are reported in gs.lbr/1's `warnings` (gui_contracts.md §4.19).
   LbrReport lbr(const LbrQuery& q) noexcept;
   ~Solution();
 
