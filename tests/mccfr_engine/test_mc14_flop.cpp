@@ -264,7 +264,9 @@ gs::api::Progress go(gs::api::Job& job, uint32_t rounds) {
 }
 const std::string kFlop3Opts =
     R"({"mode":"deterministic","traversals_per_iteration":2048,"batch":128,"seed":5,)"
-    R"("abstraction":{"fingerprint":"synthetic:mod:8,8,8"},"value_deals":2048,"metric_deals":1024})";
+    R"("abstraction":{"fingerprint":"synthetic:mod:8,8,8"},"value_deals":8192,"value_seconds":0,"metric_deals":8192})";
+// value_seconds 0: no time cap, so every machine draws the same deals (a slow runner under MC19's default 0.75 s cap
+// drew fewer, and the root values' comparison with the measure failed on noise).
 gs::api::Progress run3(gs::api::Job& job, const std::string& spot, uint32_t rounds) {
   if (!job.build(spot, {"nlhe_mccfr", 2, gs::api::Performance::kBalanced, kFlop3Opts}).ok()) return {};
   const gs::api::Progress p = wait_for(job, gs::api::JobState::kReady);
@@ -317,7 +319,7 @@ TEST(mc14_api_three_way_flop_solve_save_open) {
   }
   const Metric* ex = metric3(p.metrics, "exploitability_pct");
   CHECK(ex && ex->value >= 0);
-  std::printf("  three-way flop spot via the API, 3 rounds: exploitability %.2f%% pot (sampled, 1024 deals)\n",
+  std::printf("  three-way flop spot via the API, 3 rounds: exploitability %.2f%% pot (sampled, 8192 deals)\n",
               ex ? ex->value : -1.0);
   SolRef live(job->solution());
   const Capabilities caps = live->capabilities();
