@@ -650,6 +650,37 @@ TEST(api_e7c_job_core_typed_build_errors) {
   }
 }
 
+// Progress takes the job's states in the order they happen (jobcore.md §6). The Build command's thread used to
+// read the state (kBuilding), release the job's lock and only then update the board; when it was preempted there
+// and the worker failed the build at once, the board's kFailed was overwritten by the stale kBuilding and stayed
+// (mc14_api_three_way_flop stalled "in kBuilding with no phase" on a loaded box). Here the command thread is held
+// for 200 ms between reading the state and publishing it, the window that preemption opened.
+TEST(api_job_core_state_reaches_progress_in_order) {
+  FakeScript s;
+  s.on_build = [](const session::BuildRequest&) { throw std::invalid_argument("refused at once"); };
+  const std::thread::id commander = std::this_thread::get_id();
+  std::atomic<bool> held{false};
+  session::JobCoreOptions o;
+  o.on_publish_state = [&](api::JobState st) {
+    if (st == api::JobState::kBuilding && std::this_thread::get_id() == commander && !held.exchange(true))
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  };
+  auto core = fake_core(s, o);
+  CHECK(core->build("{}", {}).ok());
+  CHECK(held.load());
+  CHECK(wait_core(*core, api::JobState::kFailed));
+  bool published = false;
+  for (int i = 0; i < 2000 && !published; ++i) {
+    published = core->progress(0).state == api::JobState::kFailed;
+    if (!published) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const api::Progress p = core->progress(0);
+  CHECK(published);
+  CHECK(p.state == api::JobState::kFailed && p.error.code == api::Code::kInvalidArgument);
+  if (!published) std::fprintf(stderr, "  progress state %d with the job in kFailed\n", int(p.state));
+  core->close();
+}
+
 TEST(api_e7c_job_core_warmup_on_first_batch_of_a_build) {
   // A continuation starts at its saved iteration: the GPU still warms on the build's first batch (only).
   FakeScript s;
