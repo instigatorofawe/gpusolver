@@ -16,7 +16,8 @@
 // Its action set is the blueprint's sizes plus, optionally, extra bet sizes (pot percentages, LbrOptions::
 // extra_bets): then it plays in the richer heads-up tree of MC11's T2 (spot::richer_spot) and the blueprint
 // answers an off-template bet through the same pseudo-harmonic translation (spot::map_rich, rounded to the
-// likelier size). Preflop it checks or calls (LbrPreflop::kCall, the paper's default) or plays the same local rule
+// likelier size); where the richer tree has a blueprint decision the template has not (LbrResult::unmapped), the
+// blueprint checks or calls, as the template would play the hand out. Preflop it checks or calls (LbrPreflop::kCall, the paper's default) or plays the same local rule
 // with preflop all-in equities from the heads-up class table (LbrPreflop::kLbr).
 //
 // Evaluation: deals are sampled from the game's deal (or, in a subgame, from the two seats' reach at a flop root
@@ -34,6 +35,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "gpusolver/cards.hpp"
 #include "gpusolver/equity/tables.hpp"
@@ -84,9 +86,21 @@ struct LbrResult {
   double bb = 0;  // chips per big blind (the spot's), for mbb
   // The responder's decisions by street (preflop, flop, turn, river): folds, checks or calls, bets or raises.
   std::array<std::array<int64_t, 3>, 4> actions{};
-  // Blueprint decisions in the richer tree with no template node (played uniformly; 0 without extra sizes).
+  // Blueprint decisions in the richer tree with no template node (0 without extra sizes). There the template has
+  // no decision left (typically: its all-in was called where the richer tree's bet leaves chips behind, so the
+  // template goes to showdown), and the blueprint plays the template's own continuation, passively: check, else
+  // call (never a fold, never a bet). unmapped_actions counts what it played there (folds, checks or calls, bets or
+  // raises: by construction only the middle one).
   int64_t unmapped = 0;
+  std::array<int64_t, 3> unmapped_actions{};
+  // Runs (of 2 x deals) that reached at least one unmapped decision, and their share of `lbr` (chips per hand:
+  // lbr - unmapped_value is what the runs that stayed on mapped lines contribute).
+  int64_t unmapped_runs = 0;
+  double unmapped_value = 0;
   std::array<int64_t, 2> rich_nodes{};  // largest richer tree per responder position (OOP, IP); 0 without extras
+  // Options that were not (fully) used: extra sizes without a postflop blueprint, size lists the richer tree
+  // leaves as they are (spot::richer_spot's not_extended).
+  std::vector<std::string> warnings;
 };
 
 // Throws std::invalid_argument: not two seats, a profile of the wrong size, a blueprint without its postflop

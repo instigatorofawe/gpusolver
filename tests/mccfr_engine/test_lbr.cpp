@@ -159,6 +159,18 @@ TEST(mc12a_lbr_pushfold_matches_exact_best_response) {
     CHECK_NEAR(r.value[0], 50.0, 1e-9);
     CHECK_NEAR(r.value[1], 100.0, 1e-9);
   }
+  // Extra sizes without a postflop blueprint: ignored, with a warning (the result is the one without them).
+  {
+    nlhe::LbrOptions o;
+    o.deals = 1000;
+    const nlhe::LbrResult plain = run(*pf.game, gs::pushfold::uniform_profile(pf.tree), o, 2);
+    o.extra_bets = "25,150";
+    const nlhe::LbrResult r = run(*pf.game, gs::pushfold::uniform_profile(pf.tree), o, 2);
+    CHECK(plain.warnings.empty());
+    CHECK_EQ(r.warnings.size(), size_t(1));
+    CHECK(!r.warnings.empty() && r.warnings[0].find("ignored") != std::string::npos);
+    CHECK(r.lbr == plain.lbr && r.rich_nodes[0] == 0 && r.rich_nodes[1] == 0);
+  }
   // Errors: the local rule preflop without the table; a profile of the wrong size; no deals.
   {
     nlhe::LbrOptions o;
@@ -189,12 +201,13 @@ TEST(mc12a_lbr_pushfold_matches_exact_best_response) {
   }
 }
 
-// The same bits for any thread count and for the same seed; another seed gives other deals.
+// The same bits for any thread count and for the same seed (over more than one block of deals); another seed gives
+// other deals. A time cap with a huge deal count runs in bounded memory.
 TEST(mc12a_lbr_deterministic) {
   const PushFold pf;
   const auto prof = gs::pushfold::uniform_profile(pf.tree);
   nlhe::LbrOptions o;
-  o.deals = 5000;
+  o.deals = 70000;  // more than one block (65,536 deals)
   o.seed = 3;
   o.preflop = nlhe::LbrPreflop::kLbr;
   o.preflop_table = &class_table();
@@ -204,13 +217,24 @@ TEST(mc12a_lbr_deterministic) {
     CHECK(a.se[size_t(s)] == b.se[size_t(s)]);
   }
   CHECK(a.lbr == b.lbr && a.lbr_se == b.lbr_se && a.actions == b.actions);
+  CHECK_EQ(a.deals, int64_t(70000));
+  CHECK(!a.timed_out && !b.timed_out);
   o.seed = 4;
   const nlhe::LbrResult d = run(*pf.game, prof, o, 4);
   CHECK(d.lbr != a.lbr);
-  // A time cap stops early (fewer deals, flagged) and still reports.
-  o.deals = int64_t(1) << 24;
+  // A time cap stops early (fewer deals, flagged) and still reports. 2^40 deals: memory is per block, not per deal
+  // (per-deal arrays for every deal asked for would need 16 TB and throw std::bad_alloc).
+  o.deals = int64_t(1) << 40;
   o.max_seconds = 0.2;
-  const nlhe::LbrResult e = run(*pf.game, prof, o, 2);
+  bool threw = false;
+  nlhe::LbrResult e;
+  try {
+    e = run(*pf.game, prof, o, 2);
+  } catch (const std::exception& x) {
+    std::fprintf(stderr, "  capped run threw: %s\n", x.what());
+    threw = true;
+  }
+  CHECK(!threw);
   CHECK(e.timed_out && e.deals > 0 && e.deals < o.deals);
 }
 
@@ -287,6 +311,8 @@ TEST(mc12a_lbr_always_fold_blueprint) {
       CHECK_NEAR(r.value[1], 100.0, 1e-9);  // SB responder: limps (or raises), bets, the big blind folds
       CHECK_NEAR(r.lbr, 75.0, 1e-9);
       CHECK_EQ(r.unmapped, int64_t(0));
+      CHECK(r.unmapped_runs == 0 && r.unmapped_value == 0.0);
+      CHECK(r.warnings.empty());
       CHECK_EQ(r.actions[1][0] + r.actions[2][0] + r.actions[3][0], int64_t(0));
       if (*extra) CHECK(r.rich_nodes[0] > 0 && r.rich_nodes[1] > 0);
       else CHECK(r.rich_nodes[0] == 0 && r.rich_nodes[1] == 0);
@@ -433,9 +459,10 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
   CHECK(f1.lbr_mbb == f2.lbr_mbb && f1.se_mbb == f2.se_mbb);
   std::printf("  live: LBR %.0f +- %.0f mbb; file: %.0f +- %.0f mbb (%lld deals, %.1f s)\n", lr.lbr_mbb, lr.se_mbb,
               f1.lbr_mbb, f1.se_mbb, (long long)f1.deals, f1.seconds);
-  // Extra sizes and the local rule preflop: richer trees for both positions, nothing unmapped.
+  // Extra sizes and the local rule preflop: richer trees for both positions, a few unmapped decisions.
   {
     LbrQuery x = q;
+    x.deals = 1000;  // enough deals to reach a few unmapped decisions
     x.extra_sizes = "25,150";
     x.preflop = "lbr";
     x.equity = "calling_range";
@@ -445,12 +472,23 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
     if (r.status.ok()) {
       const json j = json::parse(r.report_json);
       CHECK(j["rich_nodes"][0].get<int>() > 0 && j["rich_nodes"][1].get<int>() > 0);
-      // Blueprint decisions the translation leaves without a template node (e.g. the template's all-in was called,
-      // the richer tree's smaller bet leaves chips behind) are counted, not avoided.
-      CHECK(j["unmapped_decisions"].get<int>() >= 0);
-      std::printf("  extra 25,150, preflop lbr: LBR %.0f +- %.0f mbb, rich trees %d / %d nodes, %d unmapped visits\n",
-                  r.lbr_mbb, r.se_mbb, j["rich_nodes"][0].get<int>(), j["rich_nodes"][1].get<int>(),
-                  j["unmapped_decisions"].get<int>());
+      // Blueprint decisions the translation leaves without a template node (the template's all-in was called, the
+      // richer tree's smaller bet leaves chips behind) happen here: a few, not most (a translation that placed
+      // nothing would make every blueprint decision unmapped). The blueprint plays them as the template plays the
+      // hand out, check or call: never a fold (which would hand the responder pots by construction), never a bet.
+      const int64_t um = j["unmapped_decisions"].get<int64_t>();
+      const json& ua = j["unmapped_actions"];
+      const int64_t runs = j["unmapped_runs"].get<int64_t>();
+      std::printf("  extra 25,150, preflop lbr: LBR %.0f +- %.0f mbb, rich trees %d / %d nodes, %lld unmapped visits "
+                  "in %lld runs (%.0f mbb of the LBR)\n",
+                  r.lbr_mbb, r.se_mbb, j["rich_nodes"][0].get<int>(), j["rich_nodes"][1].get<int>(), (long long)um,
+                  (long long)runs, j["unmapped_value_mbb"].get<double>());
+      CHECK(um > 0 && um < x.deals / 10);
+      CHECK(ua["fold"] == 0 && ua["bet_raise"] == 0 && ua["check_call"].get<int64_t>() == um);
+      CHECK(j["unmapped_fallback"] == "check_call");
+      CHECK(runs >= 1 && runs <= um);
+      CHECK(std::isfinite(j["unmapped_value_mbb"].get<double>()));
+      CHECK(j["warnings"].is_array() && j["warnings"].empty());
     }
   }
 

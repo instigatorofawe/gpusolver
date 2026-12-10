@@ -636,7 +636,14 @@ api::LbrReport run_lbr(const LbrSnapshot& s, const api::LbrQuery& q) {
                          {"bet_raise", r.actions[size_t(st)][2]}};
   rep["responder_actions"] = acts;
   rep["unmapped_decisions"] = r.unmapped;
+  rep["unmapped_fallback"] = "check_call";
+  rep["unmapped_actions"] = {{"fold", r.unmapped_actions[0]},
+                             {"check_call", r.unmapped_actions[1]},
+                             {"bet_raise", r.unmapped_actions[2]}};
+  rep["unmapped_runs"] = r.unmapped_runs;
+  rep["unmapped_value_mbb"] = r.unmapped_value * mbb;
   rep["rich_nodes"] = {r.rich_nodes[0], r.rich_nodes[1]};
+  rep["warnings"] = r.warnings;
   out.report_json = rep.dump();
   out.lbr_mbb = r.lbr * mbb;
   out.se_mbb = r.lbr_se * mbb;

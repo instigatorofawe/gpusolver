@@ -8,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@ namespace {
 
 constexpr int K = 169;
 constexpr int64_t kChunk = 32;  // deals per work item (the time cap is checked between items)
+constexpr int64_t kBlockItems = 2048;  // work items per block (65,536 deals: about 1.2 MB of per-deal state)
 constexpr uint16_t kNoBucket = 0xFFFF;
 // Stream ids (the `seat` field of the counter) of the deal and of the blueprint's action draws in run 0 / 1.
 constexpr uint32_t kDealStream = 200, kRunStream = 201;
@@ -160,6 +162,7 @@ struct Setup {
   int sub = -1;
   std::array<std::vector<double>, 2> sub_r, sub_cum;
   std::array<int16_t, kNumCombos> cls{};
+  std::vector<std::string> warnings;
 
   Setup(const PreflopGame& game, const Policy& policy, const LbrOptions& opt)
       : g(game), pol(policy), o(opt), rt(game.rules_tree()), pt(game.tree()) {}
@@ -169,7 +172,10 @@ struct Setup {
 struct Counts {
   std::array<std::array<int64_t, 3>, 4> actions{};
   int64_t unmapped = 0;
+  std::array<int64_t, 3> unmapped_actions{};
 };
+
+int action_class(int code) { return code == 0 ? 0 : code <= 2 ? 1 : 2; }  // fold, check or call, bet or raise
 
 class Runner {
  public:
@@ -181,6 +187,7 @@ class Runner {
   double play(int L, RngStream& rng) {
     L_ = L;
     O_ = 1 - L;
+    unmapped_hit_ = false;
     have_eq_.fill(false);
     zeroed_ = 0;
     const CardMask hm = d_.hole[size_t(L)].mask();
@@ -390,14 +397,20 @@ class Runner {
     }
   }
 
-  // The blueprint's action at rich node n (it is the actor), from its bucket's row; the belief follows.
+  // The blueprint's action at rich node n (it is the actor), from its bucket's row; the belief follows. At a node
+  // the translation cannot place (the template has no decision left there: it plays the hand out to showdown) the
+  // blueprint checks or calls, the same for every combo (so the belief does not change). choose_post values the
+  // blueprint's fold at such a node through the same rule (rt.cc).
   int opp_post(int r, const RealTree& rt, uint32_t n, int slot, RngStream& rng) {
     const ActionTree& t = *rt.tree;
     const int k = t.node(n).num_children;
     const int32_t tn = rt.map.to_tmpl[n];
     if (tn < 0) {
+      const int a = rt.cc[n];
       ++c_.unmapped;
-      return int(rng.below(uint32_t(k)));
+      ++c_.unmapped_actions[size_t(action_class(kind_code(t.node(t.children(n)[size_t(a)]).action.kind)))];
+      unmapped_hit_ = true;
+      return a;
     }
     const ActionTree& tt = s_.bp->tree_of(r);
     const int kt = tt.node(uint32_t(tn)).num_children;
@@ -449,10 +462,11 @@ class Runner {
         } else {
           // The blueprint faces a bet: its fold probability per combo at the mapped template node.
           const int32_t tn = rt.map.to_tmpl[c];
-          const int kc = cn.num_children;
           double fp = 0, z = 0;
           if (tn < 0) {
-            fp = 1.0 / kc;
+            // Unmapped: the blueprint's passive continuation (opp_post), which folds only if its passive child
+            // is the fold (never: facing a bet it calls).
+            fp = rt.cc[c] == f ? 1.0 : 0.0;
             for (int o = 0; o < kNumCombos; ++o) r2_[size_t(o)] = r_[size_t(o)] * (1 - fp);
           } else {
             const ActionTree& tt = s_.bp->tree_of(r);
@@ -512,7 +526,12 @@ class Runner {
     }
   }
 
-  void count(int street, int code) { ++c_.actions[size_t(street)][size_t(code == 0 ? 0 : code <= 2 ? 1 : 2)]; }
+  void count(int street, int code) { ++c_.actions[size_t(street)][size_t(action_class(code))]; }
+
+ public:
+  bool unmapped_hit() const { return unmapped_hit_; }  // the last play() reached an unmapped blueprint decision
+
+ private:
 
   const Setup& s_;
   Deal& d_;
@@ -521,6 +540,7 @@ class Runner {
   Counts& c_;
   int L_ = 0, O_ = 1;
   int zeroed_ = 0;
+  bool unmapped_hit_ = false;
   std::array<double, kNumCombos> r_{}, r2_{};
   std::array<std::array<float, kNumCombos>, 3> eq_{};
   std::array<bool, 3> have_eq_{};
@@ -559,8 +579,13 @@ void build(Setup& s) {
     for (int i = 0; i < K; ++i)
       for (int j = 0; j < K; ++j) s.eqc[size_t(i) * K + size_t(j)] = s.o.preflop_table->equity(i, j);
   }
+  if (!s.bp && !s.o.extra_bets.empty())
+    s.warnings.push_back("extra sizes \"" + s.o.extra_bets +
+                         "\" ignored: the solution has no postflop blueprint (push/fold or preflop only), so the "
+                         "responder plays the preflop tree's actions only");
   // Postflop: the template's or a richer tree per (template, responder position).
   if (s.bp) {
+    std::set<std::string> kept;  // size lists richer_spot leaves as they are
     s.tmpl_cc.resize(size_t(s.bp->num_templates()));
     for (int t = 0; t < s.bp->num_templates(); ++t) {
       std::vector<int8_t> f;
@@ -580,8 +605,10 @@ void build(Setup& s) {
             rt->tree = &tt;
             rt->map = identity_map(tt);
           } else {
-            const spot::HuSpot hs =
-                spot::compile(spot::richer_spot(s.bp->root_spot(r, spot::kTemplateBoard), pos, s.o.extra_bets));
+            std::vector<std::string> ne;
+            const spot::HuSpot hs = spot::compile(
+                spot::richer_spot(s.bp->root_spot(r, spot::kTemplateBoard), pos, s.o.extra_bets, &ne));
+            kept.insert(ne.begin(), ne.end());
             rt->owned = std::make_unique<ActionTree>(hs.tree);
             rt->tree = rt->owned.get();
             rt->map = spot::map_rich(*rt->tree, tt, pos);
@@ -592,6 +619,12 @@ void build(Setup& s) {
         }
         s.real_of_root[size_t(r)][size_t(pos)] = it->second;
       }
+    if (!kept.empty()) {
+      std::string list;
+      for (const std::string& k : kept) list += (list.empty() ? "" : ", ") + k;
+      s.warnings.push_back("extra sizes not added to these size lists (a donk street set to \"none\", or one size "
+                           "after a raise, shared by both seats): " + list);
+    }
   }
   // Subgame: the seats' reach at the root, per combo.
   if (s.o.root >= 0) {
@@ -705,64 +738,97 @@ LbrResult local_best_response(const PreflopGame& game, const Policy& policy, con
   const auto t0 = clock::now();
   Setup s(game, policy, options);
   build(s);
+  // Deals run in blocks of kBlockItems work items (memory: one block's per-deal values, whatever options.deals
+  // is); within a block, work items go to the pool, then the block is reduced in deal order (the same bits for
+  // any thread count, as one pass over every deal).
   const int64_t n = options.deals;
-  const size_t items = size_t((n + kChunk - 1) / kChunk);
-  std::vector<double> v0(size_t(n), 0.0), v1(size_t(n), 0.0);
-  std::vector<uint8_t> done(items, 0);
-  std::vector<Counts> counts(items);
+  const int64_t items = (n + kChunk - 1) / kChunk;
+  const int64_t block = std::min<int64_t>(items, kBlockItems);
+  std::vector<double> v0(size_t(block * kChunk)), v1(size_t(block * kChunk));
+  std::vector<uint8_t> hit(size_t(block * kChunk));  // bit p: run p reached an unmapped decision
+  std::vector<uint8_t> done(static_cast<size_t>(block));
+  std::vector<Counts> counts(static_cast<size_t>(block));
   std::atomic<bool> stop{false};
-  auto body = [&](size_t it, int) {
-    if (stop.load(std::memory_order_relaxed)) return;
-    if (options.max_seconds > 0 &&
-        std::chrono::duration<double>(clock::now() - t0).count() > options.max_seconds) {
-      stop.store(true, std::memory_order_relaxed);
-      return;
-    }
-    Deal d{};
-    std::array<std::array<uint16_t, kNumCombos>, 3> buckets;
-    std::array<bool, 3> have{};
-    auto runner = std::make_unique<Runner>(s, d, buckets, have, counts[it]);
-    const int64_t b = int64_t(it) * kChunk, e = std::min(n, b + kChunk);
-    for (int64_t i = b; i < e; ++i) {
-      RngStream dr(options.seed, uint64_t(i), kDealStream, RngPurpose::kValuePass);
-      if (s.sub >= 0) deal_sub(s, dr, d);
-      else game.deal(dr, d);
-      have.fill(false);
-      RngStream r0(options.seed, uint64_t(i), kRunStream, RngPurpose::kValuePass);
-      v0[size_t(i)] = runner->play(0, r0);
-      RngStream r1(options.seed, uint64_t(i), kRunStream + 1, RngPurpose::kValuePass);
-      v1[size_t(i)] = runner->play(1, r1);
-    }
-    done[it] = 1;
-  };
-  if (pool) pool->parallel_for(0, items, 1, body);
-  else
-    for (size_t it = 0; it < items; ++it) body(it, 0);
-
-  // Reduce in deal order (the same bits for any thread count).
   LbrResult res;
   res.bb = double(game.rules_tree().spot().bb);
   std::array<double, 3> sum{}, sq{};
+  double unmapped_sum = 0;
   int64_t m = 0;
-  for (size_t it = 0; it < items; ++it) {
-    if (!done[it]) {
+  for (int64_t b0 = 0; b0 < items; b0 += block) {
+    if (stop.load(std::memory_order_relaxed)) {
       res.timed_out = true;
-      continue;
+      break;
     }
-    for (int a = 0; a < 4; ++a)
-      for (int k = 0; k < 3; ++k) res.actions[size_t(a)][size_t(k)] += counts[it].actions[size_t(a)][size_t(k)];
-    res.unmapped += counts[it].unmapped;
-    const int64_t b = int64_t(it) * kChunk, e = std::min(n, b + kChunk);
-    for (int64_t i = b; i < e; ++i) {
-      const double x[3] = {v0[size_t(i)], v1[size_t(i)], 0.5 * (v0[size_t(i)] + v1[size_t(i)])};
-      for (int j = 0; j < 3; ++j) {
-        sum[size_t(j)] += x[j];
-        sq[size_t(j)] += x[j] * x[j];
+    const int64_t nb = std::min(block, items - b0);
+    std::fill(done.begin(), done.end(), uint8_t(0));
+    std::fill(counts.begin(), counts.end(), Counts{});
+    auto body = [&](size_t j, int) {
+      if (stop.load(std::memory_order_relaxed)) return;
+      if (options.max_seconds > 0 &&
+          std::chrono::duration<double>(clock::now() - t0).count() > options.max_seconds) {
+        stop.store(true, std::memory_order_relaxed);
+        return;
       }
-      ++m;
+      Deal d{};
+      std::array<std::array<uint16_t, kNumCombos>, 3> buckets;
+      std::array<bool, 3> have{};
+      auto runner = std::make_unique<Runner>(s, d, buckets, have, counts[j]);
+      const int64_t it = b0 + int64_t(j);
+      const int64_t b = it * kChunk, e = std::min(n, b + kChunk);
+      for (int64_t i = b; i < e; ++i) {
+        const size_t k = size_t(i - b0 * kChunk);
+        RngStream dr(options.seed, uint64_t(i), kDealStream, RngPurpose::kValuePass);
+        if (s.sub >= 0) deal_sub(s, dr, d);
+        else game.deal(dr, d);
+        have.fill(false);
+        RngStream r0(options.seed, uint64_t(i), kRunStream, RngPurpose::kValuePass);
+        v0[k] = runner->play(0, r0);
+        uint8_t h = runner->unmapped_hit() ? 1 : 0;
+        RngStream r1(options.seed, uint64_t(i), kRunStream + 1, RngPurpose::kValuePass);
+        v1[k] = runner->play(1, r1);
+        h |= runner->unmapped_hit() ? 2 : 0;
+        hit[k] = h;
+      }
+      done[j] = 1;
+    };
+    if (pool) pool->parallel_for(0, size_t(nb), 1, body);
+    else
+      for (size_t j = 0; j < size_t(nb); ++j) body(j, 0);
+
+    // Reduce the block in deal order.
+    for (int64_t j = 0; j < nb; ++j) {
+      if (!done[size_t(j)]) {
+        res.timed_out = true;
+        continue;
+      }
+      const Counts& c = counts[size_t(j)];
+      for (int a = 0; a < 4; ++a)
+        for (int k = 0; k < 3; ++k) res.actions[size_t(a)][size_t(k)] += c.actions[size_t(a)][size_t(k)];
+      res.unmapped += c.unmapped;
+      for (int k = 0; k < 3; ++k) res.unmapped_actions[size_t(k)] += c.unmapped_actions[size_t(k)];
+      const int64_t b = (b0 + j) * kChunk, e = std::min(n, b + kChunk);
+      for (int64_t i = b; i < e; ++i) {
+        const size_t k = size_t(i - b0 * kChunk);
+        const double x[3] = {v0[k], v1[k], 0.5 * (v0[k] + v1[k])};
+        for (int q = 0; q < 3; ++q) {
+          sum[size_t(q)] += x[q];
+          sq[size_t(q)] += x[q] * x[q];
+        }
+        if (hit[k] & 1) {
+          ++res.unmapped_runs;
+          unmapped_sum += 0.5 * v0[k];
+        }
+        if (hit[k] & 2) {
+          ++res.unmapped_runs;
+          unmapped_sum += 0.5 * v1[k];
+        }
+        ++m;
+      }
     }
   }
   res.deals = m;
+  res.unmapped_value = m > 0 ? unmapped_sum / double(m) : 0.0;
+  res.warnings = s.warnings;
   auto stat = [&](int j, double& mean, double& se) {
     mean = m > 0 ? sum[size_t(j)] / double(m) : 0.0;
     const double var = m > 1 ? std::max(0.0, (sq[size_t(j)] - double(m) * mean * mean) / double(m - 1)) : 0.0;
