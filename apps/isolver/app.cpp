@@ -266,7 +266,7 @@ void App::start() {
   r.restore_state = opt_.restore_state;
   r.game = opt_.new_game;
   r.defer_untitled = opt_.defer_untitled;
-  r.before_untitled = [this] { offer_recovery(); };
+  r.offer_recovery = true;
   last_launch_ = launch(r);
   if (opt_.auto_quit_s > 0) {
     auto_quit_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(int64_t(opt_.auto_quit_s * 1000)),
@@ -288,18 +288,17 @@ gs::app::LaunchPlan App::launch(const LaunchRequest& r) {
     for (const auto& f : r.restore) restored = open_path(f) != nullptr || restored;
     restoring_ = false;
   }
-  const size_t open_before = docs_.size();
-  if (r.before_untitled) r.before_untitled();  // crash recovery: the documents it brings back count as restored
   gs::app::LaunchInputs in;
   in.files_or_urls = opened;
-  in.restored = restored || docs_.size() > open_before;
+  in.restored = restored;
   // A file or link asked for that did not open (or a link still being looked up): the default window, as before
   // UA3, with the error on its status line; no chooser.
   in.restore_state = r.restore_state && !asked;
   in.forced = r.game;
   in.last = last_game();
+  in.show_chooser = settings().files.show_game_chooser;
+  in.recovery_offered = r.offer_recovery && !model_.recoveries().empty();
   const gs::app::LaunchPlan plan = gs::app::plan_launch(in);
-  if (!plan.untitled) return plan;
   auto open = [this, plan] {
     Document* d = new_game(plan.kind, /*remember=*/false);
     if (!d) d = new_spot();
@@ -307,14 +306,29 @@ gs::app::LaunchPlan App::launch(const LaunchRequest& r) {
     event(std::string("launch-window:") + std::string(gs::app::game_key(plan.kind)) +
           (plan.chooser ? ":chooser" : ""));
   };
-  if (r.defer_untitled) {
-    // Documents the OS hands over at launch (macOS Apple Events) replace the untitled window.
-    when_launched([this, open] {
-      if (docs_.empty() && !quitting_) open();
-    });
-  } else {
-    open();
-  }
+  auto go = [this, open, defer = r.defer_untitled] {
+    if (defer) {
+      // Documents the OS hands over at launch (macOS Apple Events) replace the untitled window.
+      when_launched([this, open] {
+        if (docs_.empty() && !quitting_) open();
+      });
+    } else {
+      open();
+    }
+  };
+  std::function<void(bool)> then;
+  if (plan.untitled && plan.after_recovery)
+    then = [this, go](bool recovered) {
+      if (quitting_) return;
+      if (recovered) {
+        event("launch-window:recovered");  // the restored documents are the launch's windows
+        return;
+      }
+      go();
+    };
+  // The question is asked whatever opened; only the untitled window waits for it.
+  const bool waiting = r.offer_recovery && offer_recovery(then);
+  if (plan.untitled && !(plan.after_recovery && waiting)) go();
   return plan;
 }
 
@@ -324,9 +338,9 @@ int App::run() {
 }
 
 // Crash recovery (gui.md §3.8): copies of edited documents left by a previous run that did not quit.
-void App::offer_recovery() {
+bool App::offer_recovery(std::function<void(bool restored)> then) {
   const auto entries = model_.recoveries();
-  if (entries.empty()) return;
+  if (entries.empty()) return false;
   ConfirmSpec c;
   c.message = "iSolver did not quit normally. Restore the unsaved changes of " +
               std::to_string(entries.size()) + (entries.size() == 1 ? " document?" : " documents?");
@@ -338,20 +352,24 @@ void App::offer_recovery() {
   c.accept = "Restore";
   c.destructive = "Discard";
   std::weak_ptr<bool> alive = alive_;
-  confirm(c, [this, alive, entries](DialogChoice a) {
-    if (alive.expired() || a == DialogChoice::kCancel) return;
-    for (const auto& e : entries) {
-      if (a == DialogChoice::kDestructive) {
-        gs::app::discard_recovery(e);
-        continue;
+  confirm(c, [this, alive, entries, then](DialogChoice a) {
+    if (alive.expired()) return;
+    bool restored = false;
+    if (a != DialogChoice::kCancel)
+      for (const auto& e : entries) {
+        if (a == DialogChoice::kDestructive) {
+          gs::app::discard_recovery(e);
+          continue;
+        }
+        gs::api::Status st;
+        if (auto* w = model_.restore_recovery(e, &st))
+          restored = add_document(w) != nullptr || restored;
+        else
+          open_failed(e.copy, st);
       }
-      gs::api::Status st;
-      if (auto* w = model_.restore_recovery(e, &st))
-        add_document(w);
-      else
-        open_failed(e.copy, st);
-    }
+    if (then) then(restored);
   });
+  return true;
 }
 
 // ---- Documents -------------------------------------------------------------------------------------------
@@ -503,7 +521,10 @@ void App::remember_game(gs::app::GameKind kind) {
   if (!opt_.restore_state) return;  // --no-restore: nothing recorded
   const std::string before = model_.ui_state().last_new_game();
   gs::app::set_last_game(model_.ui_state(), kind);
-  if (model_.ui_state().last_new_game() != before) save_ui_state();  // the next launch reads it, also after a crash
+  if (model_.ui_state().last_new_game() != before) {
+    save_ui_state();  // the next launch reads it, also after a crash
+    if (settings_win_) fill_settings_window();  // Settings ▸ Files shows it
+  }
 }
 
 void App::choose_new_game(Document* from) {
@@ -1225,6 +1246,17 @@ void App::show_settings(int tab) {
     w.on_theme_picked([this](int i) {
       if (!filling_settings_) app_command(i == 1 ? "app.theme.dark" : "app.theme.light", nullptr);
     });
+    // UA3: Settings ▸ Files ▸ the game used last (window state, not settings.json): sent when picked, so a choice made
+    // in File ▸ New meanwhile is not written back by another control's apply.
+    auto games = std::make_shared<slint::VectorModel<slint::SharedString>>();
+    for (const auto& g : gs::app::available_games()) games->push_back(ss(std::string(g.title)));
+    w.set_game_names(games);
+    w.on_last_game_picked([this](int i) {
+      const auto games = gs::app::available_games();
+      if (filling_settings_ || i < 0 || size_t(i) >= games.size()) return;
+      remember_game(games[size_t(i)].kind);
+      event(std::string("settings:last-game:") + std::string(gs::app::game_key(games[size_t(i)].kind)));
+    });
     w.on_choose_library([this] {
       DialogRequest r;
       r.kind = DialogKind::kFolder;
@@ -1319,6 +1351,13 @@ void App::fill_settings_window() {
   w.set_library_root(ss(s.files.library_root.empty() ? gs::app::default_library_root().string() + " (default)"
                                                      : s.files.library_root));
   w.set_save_mode_index(s.files.default_save_mode == gs::api::SaveMode::kFull ? 1 : 0);
+  w.set_show_game_chooser(s.files.show_game_chooser);  // UA3
+  {
+    const gs::app::GameKind last = last_game().value_or(gs::app::kDefaultGame);
+    const auto games = gs::app::available_games();
+    for (size_t i = 0; i < games.size(); ++i)
+      if (games[i].kind == last) w.set_last_game_index(int(i));
+  }
   w.set_vertical_index(s.shortcuts.vertical_browsing_ctrl ? 1 : 0);
   w.set_number_keys(s.shortcuts.number_keys_take_actions);
   filling_settings_ = false;
@@ -1390,6 +1429,7 @@ void App::apply_settings_window() {
   s.solver.memory_warning = std::clamp(w.get_memory_warning(), 10, 100) / 100.0;
   s.files.default_save_mode =
       w.get_save_mode_index() == 1 ? gs::api::SaveMode::kFull : gs::api::SaveMode::kStandard;
+  s.files.show_game_chooser = w.get_show_game_chooser();  // UA3
   s.shortcuts.vertical_browsing_ctrl = w.get_vertical_index() == 1;
   s.shortcuts.number_keys_take_actions = w.get_number_keys();
   w.set_solver_error(ss(error));

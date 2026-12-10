@@ -24,6 +24,7 @@
 #include "app/game_chooser.hpp"
 #include "app/preflop.hpp"
 #include "app/preflop_tab_model.hpp"
+#include "app/settings.hpp"
 #include "app/ui_state.hpp"
 #include "document.hpp"
 #include "gate_mc7.hpp"
@@ -471,6 +472,118 @@ void add_ua3_steps(const GateHooks& hooks) {
     u->close_made();
     return true;
   });
+
+  // ---- Crash recovery at launch: the untitled window waits for the answer. Restore: the recovered document is the
+  // launch's window (no chooser). Cancel: the launch window with the chooser, as with nothing to recover.
+  add("ua3-launch-recovery", [u] {
+    const fs::path dir = u->h.app->model().paths().recovery_dir;
+    const fs::path copy = dir / "ua3_gate_recovery.ispot", note = dir / "ua3_gate_recovery.json";
+    auto write_copy = [&] {
+      const auto text = gs::app::read_file(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "S3_QsJh2h.ispot");
+      fs::create_directories(dir);
+      return text && gs::app::write_file_atomic(copy, *text) &&
+             gs::app::write_file_atomic(note, json{{"file", ""}, {"saved_at", 1}}.dump());
+    };
+    auto cleanup = [&] {
+      std::error_code ec;
+      fs::remove(copy, ec);
+      fs::remove(note, ec);
+    };
+    const int w = u->h.waited();
+    if (w == 0) {
+      u->start();
+      u->need(!u->h.app->confirm_open(), "no question open before");
+      u->need(write_copy(), "a recovery copy");
+      gs::app::set_last_game(u->h.app->model().ui_state(), GameKind::kPreflop);
+      u->h.clear_events();
+      u->mark();
+      LaunchRequest r;  // nothing to reopen, the recovery offer as at start-up
+      r.offer_recovery = true;
+      u->plan = u->h.app->launch(r);
+      u->need(u->plan.untitled && u->plan.after_recovery && u->plan.chooser, "the plan waits for the answer");
+      u->need(u->added().empty() && u->h.app->confirm_open(), "the question, no window yet");
+      return false;
+    }
+    if (w == 2) {
+      u->h.app->answer_confirm(DialogChoice::kAccept);  // Restore
+      return false;
+    }
+    if (w == 4) {
+      const auto v = u->added();
+      u->need(v.size() == 1 && !u->any_chooser(), "Restore: the recovered document, no chooser (" +
+                                                       std::to_string(v.size()) + " windows)");
+      u->need(u->h.saw("launch-window:recovered") && !u->h.saw_prefix("launch-window:preflop"),
+              "no launch window after a restore");
+      for (auto* d : v) u->made.push_back(d);
+      u->close_made();
+      cleanup();
+      u->need(write_copy(), "a second recovery copy");
+      u->h.clear_events();
+      u->mark();
+      LaunchRequest r;
+      r.offer_recovery = true;
+      u->plan = u->h.app->launch(r);
+      u->need(u->added().empty() && u->h.app->confirm_open(), "asked again, no window yet");
+      return false;
+    }
+    if (w == 6) {
+      u->h.app->answer_confirm(DialogChoice::kCancel);  // keeps the copy for the next launch
+      return false;
+    }
+    if (w < 8) return false;
+    Document* d = u->newest();
+    u->need(u->added().size() == 1 && u->alive(d) && d->game_chooser_open() && d->launch_window() &&
+                d->workspace()->preflop(),
+            "Cancel: the preflop launch window on the chooser");
+    u->need(u->h.saw("launch-window:preflop:chooser"), "the launch event after the answer");
+    u->h.record("ua3-launch-recovery", u->ok, u->verdict("restore: the recovered window; cancel: the chooser"));
+    if (d) u->made.push_back(d);
+    u->close_made();
+    cleanup();
+    return true;
+  }, 40);
+  // Settings ▸ Files: the chooser switch and the game used last.
+  add("ua3-settings-files", [u] {
+    if (u->h.waited() == 0) {
+      u->h.app->show_settings(3);
+      return false;
+    }
+    auto* sw = u->h.app->settings_window();
+    if (!sw && u->h.waited() < 20) return false;
+    u->start();
+    u->need(sw != nullptr, "the Settings window");
+    std::string detail;
+    if (sw) {
+      auto& w = **sw;
+      const auto names = w.get_game_names();
+      u->need(w.get_show_game_chooser() && u->h.app->settings().files.show_game_chooser, "the chooser on by default");
+      u->need(names && names->row_count() == 2 && std::string(*names->row_data(0)) == "NLHE preflop / blueprint",
+              "the games");
+      gs::app::set_last_game(u->h.app->model().ui_state(), GameKind::kHeadsUpPostflop);
+      w.invoke_last_game_picked(0);  // preflop / blueprint
+      u->need(u->last() == "preflop" && u->stored_last() == "preflop", "picked: preflop, in state.json");
+      w.set_show_game_chooser(false);
+      w.invoke_apply();
+      const auto saved = gs::app::load_settings(u->h.app->model().paths().settings_file);
+      u->need(!u->h.app->settings().files.show_game_chooser && !saved.files.show_game_chooser, "the switch saved off");
+      u->mark();
+      LaunchRequest r;
+      const auto p = u->h.app->launch(r);
+      Document* d = u->newest();
+      u->need(p.untitled && !p.chooser && p.kind == GameKind::kPreflop && u->alive(d) && d->workspace()->preflop() &&
+                  !u->any_chooser(),
+              "off: the preflop window, no chooser");
+      if (d) u->made.push_back(d);
+      w.set_show_game_chooser(true);
+      w.invoke_apply();
+      u->need(u->h.app->settings().files.show_game_chooser, "back on");
+      w.hide();
+      detail = "switch and game used last";
+    }
+    u->h.record("ua3-settings-files", u->ok, u->verdict(detail));
+    u->close_made();
+    return true;
+  }, 40);
 
   // ---- The Postflop section, then a brief real blueprint solve browsed into a flop.
   add("ua3-postflop-open", [u] {

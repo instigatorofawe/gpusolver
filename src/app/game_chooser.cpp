@@ -124,12 +124,13 @@ LaunchPlan plan_launch(const LaunchInputs& in) {
   LaunchPlan p;
   if (in.files_or_urls || in.restored) return p;
   p.untitled = true;
+  p.after_recovery = in.recovery_offered;
   if (in.forced && game_offered(*in.forced)) {
     p.kind = *in.forced;
     return p;
   }
   if (!in.restore_state) return p;  // --no-restore: the deterministic default, no question
-  p.chooser = true;
+  p.chooser = in.show_chooser;
   if (in.last && game_offered(*in.last)) p.kind = *in.last;
   return p;
 }

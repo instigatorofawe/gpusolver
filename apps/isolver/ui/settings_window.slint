@@ -99,6 +99,10 @@ export component SettingsWindow inherits AppWindowBase {
     in-out property <string> library-root;
     in property <[string]> save-mode-names: ["Standard"];  // L4/U5: the Save Solution sheet's names (C++)
     in-out property <int> save-mode-index: 0;              // U5: 0 Standard, 1 Full
+    in-out property <bool> show-game-chooser: true;        // UA3: the launch window's game chooser
+    in property <[string]> game-names;                     // UA3: File ▸ New's games
+    in-out property <int> last-game-index: 0;              // UA3: the game used last (window state)
+    callback last-game-picked(int);                        // UA3: stored when picked (not part of apply)
     // Shortcuts
     in property <bool> show-vertical-browsing-setting: false;
     in-out property <int> vertical-index;      // 0 ⌘ + arrows, 1 ⌃ + arrows
@@ -224,6 +228,12 @@ export component SettingsWindow inherits AppWindowBase {
                     label: "Default save mode";
                     ComboBox { model: save-mode-names; current-index <=> save-mode-index; selected => { root.apply(); } }
                 }
+                Row { CheckBox { text: "Show the game chooser when nothing is reopened"; checked <=> show-game-chooser; toggled => { root.apply(); } } }
+                Row {
+                    label: "Game used last";
+                    ComboBox { model: game-names; current-index <=> last-game-index; selected => { root.last-game-picked(self.current-index); } }
+                }
+                Note { text: "A launch with nothing to reopen starts on the game used last: with the chooser, Return opens it; without, it opens directly."; }
             }
         }
         Tab {

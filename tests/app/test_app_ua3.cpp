@@ -19,6 +19,7 @@
 #include "app/game_chooser.hpp"
 #include "app/preflop.hpp"
 #include "app/preflop_tab_model.hpp"
+#include "app/settings.hpp"
 #include "app/ui_state.hpp"
 #include "app/workspace.hpp"
 #include "fixtures.hpp"
@@ -227,6 +228,32 @@ TEST(app_ua3_plan_launch) {
   // A kind that is not offered falls back.
   p = plan(false, false, true, K::kThreeWayPostflop, K::kThreeWayPostflop);
   CHECK(p.untitled && p.chooser && p.kind == K::kHeadsUpPostflop);
+  CHECK(!p.after_recovery);
+
+  // Settings ▸ Files ▸ "Show the game chooser when nothing is reopened" off: the last kind opens directly.
+  LaunchInputs in;
+  in.last = K::kPreflop;
+  in.show_chooser = false;
+  p = plan_launch(in);
+  CHECK(p.untitled && !p.chooser && p.kind == K::kPreflop);
+  in.last.reset();
+  p = plan_launch(in);
+  CHECK(p.untitled && !p.chooser && p.kind == K::kHeadsUpPostflop);
+  // The crash-recovery question asked: the untitled window waits for its answer (restored documents replace it).
+  in = LaunchInputs{};
+  in.recovery_offered = true;
+  p = plan_launch(in);
+  CHECK(p.untitled && p.chooser && p.after_recovery);
+  in.files_or_urls = true;  // files opened: nothing waits, nothing more opens
+  p = plan_launch(in);
+  CHECK(!p.untitled && !p.after_recovery);
+  // The switch is a setting (settings.json files.show_game_chooser), on by default, read back.
+  Settings st;
+  CHECK(st.files.show_game_chooser);
+  st.files.show_game_chooser = false;
+  CHECK(json::parse(st.to_json())["files"]["show_game_chooser"] == false);
+  CHECK(!Settings::from_json(st.to_json()).files.show_game_chooser);
+  CHECK(Settings::from_json(R"({"files":{"show_game_chooser":"no"}})").files.show_game_chooser);  // lenient
 }
 
 TEST(app_ua3_postflop_menu_helpers) {

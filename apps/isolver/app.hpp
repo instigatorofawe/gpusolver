@@ -67,7 +67,9 @@ struct LaunchRequest {
   bool restore_state = true;                   // false: --no-restore
   std::optional<gs::app::GameKind> game;       // --new-game
   bool defer_untitled = false;  // macOS: the untitled window waits for documents the OS hands over at launch
-  std::function<void()> before_untitled;  // start(): the crash-recovery offer, after the files and the session
+  // start(): the crash-recovery offer, after the files and the session. Its question is answered later; the untitled
+  // window waits for the answer, and documents it restores count as restored (no untitled window, no chooser).
+  bool offer_recovery = false;
 };
 
 // The shell's three-button question (ui/confirm_dialog.slint). The app core's prompts (gs::app::Prompt) map
@@ -219,7 +221,9 @@ class App {
   void remember_game(gs::app::GameKind kind);  // UA3: the kind used last (state.json; not with --no-restore)
   Document* find_document(const gs::app::Workspace* ws) const;
   void reload_templates_and_ranges();
-  void offer_recovery();
+  // Asks whether to restore the crash-recovery copies (false: there are none, `then` is not called). `then(restored)`
+  // runs once the question is answered: restored = at least one document was brought back.
+  bool offer_recovery(std::function<void(bool restored)> then = {});
   void open_failed(const std::filesystem::path& p, const gs::api::Status& st);
   void exact_result(const gs::app::Workspace* from, const std::string& label, const gs::app::AppModel::ExactResult& r);
 

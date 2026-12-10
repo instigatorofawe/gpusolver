@@ -95,15 +95,21 @@ struct LaunchInputs {
   bool restore_state = true;       // false: --no-restore (and the smoke, e2e and perf runs)
   std::optional<GameKind> forced;  // --new-game KIND
   std::optional<GameKind> last;    // last_game() of the window state
+  bool show_chooser = true;        // Settings ▸ Files ▸ "Show the game chooser when nothing is reopened"
+  bool recovery_offered = false;   // the crash-recovery question is asked (answered later, by the user)
 };
 struct LaunchPlan {
   bool untitled = false;  // open an untitled window (nothing else was opened)
   bool chooser = false;   // ...showing File ▸ New's game chooser over it
   GameKind kind = kDefaultGame;  // the untitled window's kind (and the chooser's preselection)
+  // The untitled window waits for the crash-recovery answer: documents it restores count as restored (no untitled
+  // window); Discard, Cancel or a restore that opened nothing go on with the plan.
+  bool after_recovery = false;
 };
 // Files, links or a restored session: nothing more (unchanged by UA3). Otherwise an untitled window: of the forced
 // kind without the chooser; without window state (--no-restore) of the default kind without the chooser; else of the
-// last kind (default when none) with the chooser over it, that kind preselected.
+// last kind (default when none), with the chooser over it, that kind preselected, unless the setting turns the
+// chooser off. With the crash-recovery question asked, the untitled window waits for its answer.
 LaunchPlan plan_launch(const LaunchInputs& in);
 
 }  // namespace gs::app
