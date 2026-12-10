@@ -2124,6 +2124,10 @@ class MccfrBackend final : public session::SolveBackend {
   SaveResult checkpoint(const std::string& file) override { return b_->checkpoint(file); }
   api::LockResult set_locks(const std::string& doc, bool apply) override { return b_->set_locks(doc, apply); }
   std::string locks_json() const override { return b_->locks_json(); }
+  api::Projection project(const api::ProjectQuery& q) override { return b_->project(q); }  // MC11
+  std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override {
+    return b_->abstract_policy(path, out);
+  }
 
  private:
   std::unique_ptr<session::SolveBackend> b_;
