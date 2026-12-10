@@ -1573,7 +1573,7 @@ void Document::refresh_job_view(bool update_menus) {
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
   w.set_stale(job.stale());
-  w.set_readout_split(false);  // UA6: the fields only for a solve with iterations (below)
+  w.set_readout_split(false);  // UA6: the fields only while a job runs, stops or has finished (below)
   if (ws.parked()) {
     w.set_connection_text(ss("Parked (focus to reload)"));
     w.set_readout_text(ss("Parked to save memory"));

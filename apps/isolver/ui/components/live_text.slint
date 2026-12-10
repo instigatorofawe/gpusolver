@@ -105,7 +105,7 @@ export component LiveText {
         overflow: elide;
     }
     if root.elided: Tooltip { text: @markdown("\{root.text}"); }
-    if root.probe >= 0: LiveProbe { slot: root.probe; elided: root.elided; wrapped: root.wrapped; }
+    if root.probe >= 0: LiveProbe { slot: root.probe; elided: root.elided; }
 }
 
 // A caption of at most `lines` lines in a box exactly that tall: the font's own line height, measured (one line

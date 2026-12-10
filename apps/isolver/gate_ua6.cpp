@@ -383,7 +383,7 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     if (!d) return true;
     if (u->lost(p + "-state-text", d)) return true;
     if (u->h.waited() < 3) return false;  // the tab shows the stale text; the probe reported it
-    const auto& w = *d->window();
+    auto& w = *d->window();
     const std::string text(w.global<TreeState>().get_job_phase_text());
     const auto r = live_probe(w.global<LiveLayout>(), preflop ? int(live_slot::kPfPhaseText)
                                                               : int(live_slot::kTreePhaseText));
