@@ -367,3 +367,183 @@ The independent review (verdict ready; 2 minor, 2 nits) and one follow-up:
 * **`mccfr::evaluate_exact`'s header** called its imperfect-recall best response an upper bound; it is a valid
   pure strategy over the game's (public node, class) infosets, so exact with perfect recall and a lower bound
   with imperfect recall (§2.1). Comment only.
+
+## 10. Step 2: the full-width blueprint trainer (design, 2026-12-10)
+
+Branch `mc/mc11c-fw`. The trainer the roadmap row asks for (preflop_scope.md §8, MC11c): the HU blueprint trained
+by full-width vector CFR instead of ES sampling, at the same abstraction, so the preflop stops depending on which
+deals were sampled. It plugs into `mc11c_converge` as `--trainer fw` (§4.2) and is ranked against ES by the
+measures of §2. It does not reduce the abstraction's loss: the postflop infosets are the blueprint's own
+(root, node, bucket), and the real-game exploitability stays floored by them (MC11b).
+
+Code: `src/mccfr_engine/fw_trainer.{hpp,cpp}` (the trainer and the flop-set class tables), the coupling hooks
+in `gpusolver/solver_tied.hpp` (TiedTrainer, TiedAccess), `converge::make_fw_trainer`, the harness option,
+`tests/mccfr_engine/test_mc11c_fw.cpp`.
+
+### 10.1 The game it trains
+
+Exactly the game ES trains (nlhe_game.hpp), heads-up:
+
+* **Preflop infosets** (decision, hand class), 169 per decision; the chance model at class level with exact card
+  removal between the two hands (mccfr.md §2.3): a class pair (c0, c1) has the deal probability of the game. On
+  the whole blueprint, games (b) and (d), that is the full deck's (`ClassTables` from gs_equity: 1,326 x 1,225
+  combo pairs). On game (c) the flop is dealt first and the hands around it (§1), so the class pairs get the flop
+  set's weights: `flop_set_class_tables` (§10.4).
+* **Preflop terminals.** Folds and all-in showdowns are class-level expectations: a fold pays the fixed chips times
+  the joint class weight, an all-in pays fixed + pot x (win + tie / 2), the class pair's all-in equity over the
+  game's boards (full deck: gs_equity's heads-up class table; game (c): the flop set's, §10.4). This is
+  pushfold_exact's `ClassGame::terminal_cfv`, reused as is. Rake is refused (ClassGame is rake-free; the HU
+  blueprint example has none); a raked spot is a follow-up (the engine's postflop already rakes, the class
+  terminals would need the rake per outcome).
+* **Flop roots with a postflop entry** (every heads-up root of the blueprint): the root's postflop subtree over the
+  card abstraction, played by MC11b's T0 (§10.2). A flop root without an entry stays a leaf as in ES: equity or
+  EQR (MC8) through `ClassGame`.
+* **Postflop infosets** (root, template node, bucket of the actor's cards on that street): MC10's node x bucket
+  storage, one table per root (roots never share regrets, as in the blueprint), shared across every flop and
+  board of the street. Imperfect recall: the class, the earlier buckets and the board are forgotten, as in ES.
+* **Multiway roots** do not exist heads-up; the trainer is heads-up only (it refuses more seats). 6-max needs the
+  three-way class tables at the leaves and is out of scope for this step (§10.8).
+
+### 10.2 The coupling at a flop root
+
+Root r (preflop node `pre`, template ActionTree T_r, live seats oop = engine player 0 and ip = player 1) has one
+exact-engine instance per flop f of the game (CpuSolver, or HybridSolver for the GPU), built over T_r on board f
+with both players' full range minus the combos f blocks, initial weights 1. These engines are MC11b's TiedTrainer
+members; their arena rows are scratch, the state is the tied tables.
+
+**Down (preflop reach to the root).** Before seat s's traversal of member f, the opponent's root reach is set
+per combo: `w_o(h) = reach_{o}(pre, class(h))`, the opponent's preflop reach of its class to the root under the
+current preflop strategy (the product of its own action probabilities on the path, `ClassGame::edge_reach` at the
+opponent's last edge into the root). This is the only thing that changes between iterations; the engine's
+normalization N_f (the number of compatible hand pairs with weights 1, 1,176 x 1,081 for every flop) and its
+payoff tables stay. New: `TiedAccess::set_root_reach(q, w)` writes the engine's root weights (the reach every
+traversal starts from); `TiedAccess::root_cfv(p)` returns p's root counterfactual values of the last traversal.
+
+**Up (root values to the preflop).** After the traversal, the engine's root cfv of seat s's hand h is
+`sum over h' compatible with h and f of w_o(h') x E[payoff | h, h', f] / N_f`, which is exactly the game's
+`sum_h' P(h, h' | f) x reach_o(h') x u`, since the game deals every compatible (h, h') around f with probability
+1 / N_f. The class row of the root terminal is then
+
+    tcfv[root, c] = S x chip_unit x sum_f P(f) sum_{h in c, h not on f} root_cfv_f(h)
+                  + offset_s x sum_c' W[c, c'] x reach_o(c')
+
+with S the class tables' total deal weight (ClassGame's scale), P(f) the flop's probability (or its draw weight
+c / m with flop sampling, §10.5), `chip_unit` the projected spot's chip unit, and `offset_s` = the terminal's fixed
+chips + half the contested pot (the engine counts from half the starting pot, the preflop game from the seat's
+stack: with no dead money the offset is 0). These rows replace ClassGame's leaf rows for roots with postflop, and
+the preflop regret update reads them like any terminal. Exact: no sampling, true card removal between the two
+hands and the board at every postflop terminal (the engine's), and between the two hands preflop (the class
+pair weights); the only rounding is the engine's f32 rows.
+
+### 10.3 Iteration and update scheme
+
+**Alternating updates**, the scheme of both halves already (pushfold_exact's `Solver` and the engine / T0). One
+iteration t:
+
+1. Every root's TiedTrainer begins the iteration (its discount factors; the flop draw when sampling, the same draw
+   for every root: the flop is one public chance event below the preflop).
+2. For seat s = 0, then 1:
+   1. edge reach of both seats under the current preflop strategy sigma;
+   2. ClassGame's terminal rows for s (folds, all-ins, leaves);
+   3. for every root r: set the opponent's root reach in each member (10.2), T0's half-iteration for s's engine
+      player (expand the stale regret rows, traverse, contract into the bucket accumulator, apply s's tied DCFR
+      update), collecting s's root values into the root's terminal row;
+   4. s's preflop regret and average update from those rows (pushfold_exact's arithmetic, below).
+3. Every root's TiedTrainer ends the iteration.
+
+So seat 1 plays against seat 0's already updated strategy, preflop and postflop alike, and one seat's preflop and
+postflop updates come from the same traversal. T0's own `iterate()` is the same with no hooks (bitwise unchanged:
+tested by MC11b's suite).
+
+**Discounting.** Each half keeps the DCFR it was validated with:
+
+* Preflop: pushfold_exact's DCFR(alpha 1.5, beta 0, gamma 2): `r = (r + inst) x (r > 0 ? t^a / (t^a + 1) :
+  t^b / (t^b + 1))`, the average `+= t^gamma x own reach x sigma` (reach-weighted, as CFR's average must be).
+  With no postflop root (games (a), (b)) the trainer therefore does pushfold_exact's arithmetic step for step:
+  bit for bit class-cfr (tested), which is what reaches the exact references' tolerances.
+* Postflop: T0's DCFR (the engine's DcfrParams: alpha 1.5, beta 0, gamma 3, the average restarted at powers of
+  4), regrets `R = R x (R < 0 ? beta_t : alpha_t) + acc` per (root, node, bucket).
+* The postflop average is T0's unweighted average of the bucket's current strategy (MC11b §1.2), not weighted by
+  the bucket's own reach. A bucket spans many boards and classes and has no single own reach; the preflop's
+  changes in which classes reach a root are early and discounted away (gamma 3 and the restarts weight the last
+  quarter of the run). An approximation of the CFR average, the one T0 and the engine make; §10.8 lists the
+  reach-weighted variant as an option to measure.
+
+Options (FwOptions): the preflop DCFR parameters (or CFR+), the postflop DcfrParams, iterations per `step()` in the
+harness (`--cfr-per-step`, as class-cfr).
+
+### 10.4 The flop-set class tables (game (c))
+
+`flop_set_class_tables(flops)`: for each flop f (probability P(f)), every (turn, river) pair of the 49 cards left
+is enumerated once, every hand off the board ranked on it, and every compatible hand pair counted into its class
+pair: win, tie (integer counters per thread, summed in a fixed order: deterministic). Then
+`W[c0, c1] = S x sum_f P(f) x pairs_f(c0, c1) / (1,176 x 1,081)` (equal to the flop-set evaluator's
+`class_pair_prob()` x S: tested) and `eq[c0, c1] = (wins + ties / 2) / (pairs x 990)` pooled over the flops with
+P(f). Cost about 7 x 10^8 hand-pair checks per flop (0.1-0.3 s per flop on 12 threads); (d) uses the full deck's
+tables instead.
+
+### 10.5 Flops: full width over a fixed set, or sampled
+
+* Default: **full width over the game's flop set**: game (c) has K flops (each P(f) = weight / sum), game (d) the
+  1,755 canonical flops with their class sizes (buckets and classes are suit-isomorphism invariant, so the
+  canonical set with multiplicities is the full deal exactly). Every iteration traverses every (root, flop).
+* `flops_per_iteration = m` (MC11b's TiedOptions): m flops drawn per iteration in proportion to P(f), with
+  replacement, the same draw for all roots; each drawn flop trains at full width below the flop with weight
+  c / m, and the preflop root rows use the same weights (unbiased for the root values, so the preflop's regrets
+  are unbiased too). Only the flop is sampled: the preflop and everything below the drawn flops stay full width.
+* `resident = R`: engines kept built per root (MC11b's LRU; a rebuild costs about 20 traversals).
+
+(d) at full width is out of memory by three orders (§10.6), so (d) needs m and R. The flop sampling is the
+fallback the roadmap names; MC11b's ladder (k16-fw vs k16-m4) is its measurement.
+
+### 10.6 Memory
+
+* Preflop: 3 x profile size doubles (regrets, sigma, average; 169 x actions) plus reach and terminal buffers:
+  under 1 MB on every game here.
+* Postflop tables: per root 3 x 8 bytes (R, C, accumulator) per (decision node, bucket, action): 24 B x
+  sum_r sum_n B_street(n) x k(n). The 100bb HU blueprint with 1,000 buckets: printed by the trainer
+  (`table_bytes`), §10.9.
+* Engines: one per (root, flop) at full width, `Solver::memory_bytes()` each: the arena (f32 regret and
+  cumulative rows per (decision instance, hand), scratch rows) plus the bucket maps (4 B per (board, hand,
+  player) per street). It grows with the root's tree (deep SPR roots are largest), the flop's turn x river boards
+  (49 x 48) and the hands (1,081 each), so it is the term that decides what fits: measured per game in §10.9. For
+  (c) at K flops: 7 K engines; for (d): 7 x R resident.
+* GPU (CUDA hybrid): each engine is a HybridSolver whose device holds the river boards it offloads
+  (`gpu_fraction`) within its share of the device budget (`gpu_memory_budget`, split evenly over the engines);
+  the host keeps the arena for the rest. 12 GB on the box bounds K x roots x the per-engine device share.
+
+### 10.7 GPU path
+
+The engines are built by a factory option: `cpu` (CpuSolver, the reference and the Mac path) or `hybrid`
+(gs::HybridSolver: the build's native device, CUDA on the box). Nothing else changes: T0's hooks (`tied_write`,
+`tied_contract`, MC11b) expand and contract the device's river rows on the device; the root reach and the root
+cfvs live on the host (the root is a flop node, the device only holds river boards). Parity: the same game on
+both backends within float tolerance on the first iterations (DCFR amplifies last-bit differences, as MC11b §2
+measured, so later iterations are compared by convergence, not bit for bit). Metal: the generic zero-copy path
+of HybridSolver<MetalDevice> would run it, untested here (as in MC11b).
+
+### 10.8 What is exact, what is approximated, what is left
+
+Exact: the preflop class game (card removal between the hands, the flop set's on (c)); the root values (full
+width over every flop, turn and river; true card removal at every postflop terminal); the regrets of every
+preflop and postflop infoset are the counterfactual regrets of the abstract game (opponent reach and chance,
+not own reach, summed over the boards and hands of the bucket: what ES estimates by sampling).
+
+Approximated or chosen: the postflop average (unweighted per bucket, §10.3); f32 engine rows (f64 tables);
+flop sampling when enabled (unbiased, not exact); imperfect recall postflop (the game ES trains: CFR's regret
+bound does not cover it, the measures of §2 do).
+
+Left: rake; 6-max (three-way leaves and the three-way class tables); a reach-weighted postflop average; the
+re-targetable engine pool for (d) without rebuilds (MC11b §5); exposing the trainer as an nlhe_mccfr engine option
+(§10.10).
+
+### 10.9 Results
+
+(filled in by the runs below)
+
+### 10.10 Engine option
+
+Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
+gs.sol/2 writer, progress (average positive regret), node locks and value queries all read the Engine's store.
+A full-width engine option needs its own store adapter (the preflop profile and the per-root tied tables as
+the store's rows), checkpoints of the T0 state and a memory gate for the engines; a follow-up package.
