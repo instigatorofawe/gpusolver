@@ -215,18 +215,13 @@ TEST(spot_pl3_refusals) {
 
 // The three-seat spot (nlhe_mccfr): game.limit and cap_mode as heads-up; the tree is the pot-limit one.
 TEST(spot_pl3_three_seat) {
-  json s = {{"schema", "gs.spot/2"},
-            {"game", {{"variant", "nlhe"}, {"bb", 10}, {"limit", "pl"}}},
-            {"seats",
-             {{{"id", "SB"}, {"stack", 900}, {"range", "AA,KK,QQ,AK"}},
-              {{"id", "BB"}, {"stack", 900}, {"range", "JJ,TT,AQ"}},
-              {{"id", "BTN"}, {"stack", 900}, {"range", "99,88,KQ"}}}},
-            {"start", {{"street", "river"}, {"board", "2c7d9hTsJs"}, {"pot", 300}}},
-            {"tree",
-             {{"kind", "sizes"},
-              {"syntax", "engine"},
-              {"sizes", {{"river", {{{"role", "OOP"}, {"bet", "pot"}, {"raise", "pot, 250%"}},
-                                    {{"role", "IP"}, {"bet", "pot"}, {"raise", "pot"}}}}}}}}}};
+  json s = json::parse(
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":10,"limit":"pl"},)"
+      R"("seats":[{"id":"SB","stack":900,"range":"AA,KK,QQ,AK"},{"id":"BB","stack":900,"range":"JJ,TT,AQ"},)"
+      R"({"id":"BTN","stack":900,"range":"99,88,KQ"}],)"
+      R"("start":{"street":"river","board":"2c7d9hTsJs","pot":300},)"
+      R"("tree":{"kind":"sizes","syntax":"engine","sizes":{"river":[)"
+      R"({"role":"OOP","bet":"pot","raise":"pot, 250%"},{"role":"IP","bet":"pot","raise":"pot"}]}}})");
   const auto r = gs::spot::check_multiway(s.dump());
   if (!r.ok()) std::printf("  %s\n", dump_diags(r.diagnostics).c_str());
   CHECK(r.ok());
