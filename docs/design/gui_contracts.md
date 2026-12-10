@@ -1333,14 +1333,20 @@ Additive: free functions in engine.hpp next to `store_open`; nothing in the engi
 
 | Name | What |
 |---|---|
-| `AbstractionPreset {id, buckets, fingerprint}` | one MC9 preset: `bringup`, `default`, `b500`, `b2000`, `b5000`, `b10000`, `b20000` |
+| `AbstractionPreset {id, buckets, fingerprint, verified}` | one MC9 preset: `bringup`, `default`, `b500`, `b2000`, `b5000`, `b10000`, `b20000`; `verified` false for b20000, whose fingerprint no `--preset b20000` build has confirmed yet (ua3.md §5) |
 | `abstraction_presets()` | the presets in that order, each with the fingerprint its build gives (builds are deterministic) |
 | `AbstractionFileState` | `kMissing`, `kCached`, `kBuilding` |
 | `abstraction_cache_entry(fingerprint, preset_id)` | the file's state in the cache, and its path |
 
 **Meaning.** `kCached`: the cache (`$GPUSOLVER_ABS_DIR`, else the user's cache folder, MC9) holds
-`<hex>.gsabs` of the fingerprint. Otherwise `kBuilding` while `gsabs build --preset <preset_id>` runs into that
-cache: the tool keeps a marker `<preset>.gsabs-building` next to the output, touched at least every 10 s of its
-log and removed at the end; a marker older than `kAbstractionBuildFreshSeconds` (30 min) is a build that died and
-counts as `kMissing`. Only the file system is read, so a setup tab may call it on each refresh. The app's preflop
-setup tab shows it beside the abstraction preset (ua3.md §1.3).
+`<hex>.gsabs` of the fingerprint (files are named by their fingerprint, so a build that gives another fingerprint,
+for instance if b20000's entry is wrong, is never reported as that preset's file). Otherwise `kBuilding` while
+`gsabs build --preset <preset_id>` runs into that cache: the tool keeps a marker `<preset>.gsabs-building` next to
+the output. A thread of its own refreshes the marker's time every 10 s, whether or not the build logs; the tool
+removes it when the build ends, on an exception, and on Ctrl-C or SIGTERM. A marker not refreshed for
+`kAbstractionBuildFreshSeconds` (60 s) was left by a build that was killed and counts as `kMissing`. The marker is
+named after the preset only when every setting that shapes the tables is the preset's (`effective_preset()`,
+build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or `--buckets` make the build
+"custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
+is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
+preset (ua3.md §1.3).
