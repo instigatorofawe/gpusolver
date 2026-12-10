@@ -11,12 +11,14 @@
 // gs::api and the standard library only (gui_contracts.md §1); the .cpp uses the vendored nlohmann json.
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "app/spot_document.hpp"
+#include "gpusolver/api/engine.hpp"  // AbstractionPreset (UA3)
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 
@@ -112,6 +114,43 @@ inline constexpr const char* kDefaultAbstraction =
 // `options_json` (an engine_json object) with the blueprint keys set (on) or removed (off). Keys the options
 // already have (another abstraction, other bucket counts) are kept when turning on.
 std::string with_blueprint_options(std::string_view options_json, bool on);
+// UA3 (unified_app.md §3.6): the setup tab's Postflop section over tree.postflop (a list of rules, each a "sizes"
+// tree for the pots it matches: the HU tree tab's sizes grammar, tree.syntax "pio" or "engine"). The section edits
+// the menu when it has one shape: every rule's tree is a sizes tree with the same sizes and raise caps, and on each
+// street both roles have the same bet and raise sizes (the default menu and the presets' are). Anything else is
+// shown (the first rule's first entry per street) and kept as the file has it.
+struct PostflopMenu {
+  std::array<std::string, 3> bet, raise;  // flop, turn, river: the size lists as written ("33,75", "3x")
+  std::array<int, 3> raise_cap{-1, -1, -1};  // raises a street (tree.raise_cap), -1 = no cap
+  bool pio_syntax = true;                 // tree.syntax "pio" (default) or "engine"
+  bool editable = false;
+  std::string note;  // why the section cannot edit it ("" when editable)
+  bool operator==(const PostflopMenu&) const = default;
+};
+// tree.postflop of a preflop spot (or the "spot" of a gs.spotdoc/2) read as the section shows it; nullopt when the
+// spot has no tree.postflop (flops paid at equity) or is not a readable preflop spot.
+std::optional<PostflopMenu> postflop_menu(std::string_view spot_or_doc_json);
+// The spot with every rule's sizes (both roles, each street) and raise caps set from `m`; every other key and the
+// key order kept. nullopt when the spot's menu is not one the section edits, or `m` has an invalid size list.
+std::optional<std::string> patch_postflop_menu(std::string_view spot_or_doc_json, const PostflopMenu& m);
+// "2" when the three streets agree, else "2 / 3 / 2"; "" = no cap. parse_raise_cap reads either form ("-" or "" =
+// no cap, one number for every street); nullopt with `error` otherwise (0..20 raises a street).
+std::string raise_cap_text(const std::array<int, 3>& cap);
+std::optional<std::array<int, 3>> parse_raise_cap(std::string_view text, std::string* error = nullptr);
+// The card abstraction a blueprint's engine options name: {fingerprint, buckets a street}, and the preset of
+// gs::api::abstraction_presets() it is (-1: another, e.g. a synthetic one or a file from elsewhere).
+struct BlueprintAbstraction {
+  std::string fingerprint;  // "" when the options name none
+  std::array<uint32_t, 3> buckets{0, 0, 0};
+  int preset = -1;
+};
+BlueprintAbstraction blueprint_abstraction(std::string_view options_json);
+// `options_json` with the abstraction of preset `index` (abstraction_presets()): fingerprint, its cache file name
+// as file_hint, and its bucket counts. Unchanged for an index out of range.
+std::string with_abstraction_preset(std::string_view options_json, size_t index);
+// "Bring-up: 200 buckets a street", "Default: 1,000 buckets a street", "Ladder: 5,000 buckets a street".
+std::string abstraction_preset_title(const gs::api::AbstractionPreset& p);
+
 // The setup tab's edit of an existing spot (or of the spot in a gs.spotdoc/2): `to` is the spot's setup
 // (preflop_setup_from_spot) with the user's change. Only the keys that change are rewritten, in the spot's
 // own chip scale (game.bb): game.rake for the rake; tree.preflop and tree.open_limps for the profile, sizes

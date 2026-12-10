@@ -109,6 +109,7 @@ bool UiStateStore::load(std::string* error) {
   splits_.clear();
   docs_.clear();
   open_.clear();
+  last_new_game_.clear();
   dirty_ = false;
   std::error_code ec;
   if (file_.empty() || !fs::exists(file_, ec)) return true;
@@ -145,6 +146,8 @@ bool UiStateStore::load(std::string* error) {
     if (const auto o = j.find("open"); o != j.end() && o->is_array())
       for (const auto& v : *o)
         if (v.is_string()) open_.emplace_back(v.get<std::string>());
+    if (const auto f = j.find("files"); f != j.end() && f->is_object())
+      if (const auto g = f->find("last_new_game"); g != f->end() && g->is_string()) last_new_game_ = g->get<std::string>();
   } catch (const json::exception& e) {
     if (error) *error = std::string("ui state: ") + e.what();
     return false;
@@ -172,11 +175,13 @@ bool UiStateStore::save(std::string* error) const {
     if (d.small_dock_tab != 0) docs[k]["small_dock_tab"] = d.small_dock_tab;
   }
   for (const auto& p : open_) open.push_back(p.string());
-  const json j = {{"schema", "isolver.state/1"},
-                  {"windows", windows},
-                  {"splits", splits},
-                  {"documents", docs},
-                  {"open", open}};
+  json j = {{"schema", "isolver.state/1"},
+            {"windows", windows},
+            {"splits", splits},
+            {"documents", docs},
+            {"open", open}};
+  // UA3: a new key of the same schema (an older build ignores it; load() reads it when present).
+  if (!last_new_game_.empty()) j["files"] = {{"last_new_game", last_new_game_}};
   if (!write_file_atomic(file_, j.dump(2) + "\n", error)) return false;
   dirty_ = false;
   return true;

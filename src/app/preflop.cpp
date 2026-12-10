@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 
@@ -548,6 +549,199 @@ const PreflopPreset* find_preflop_preset(std::string_view key) {
   for (const auto& p : preflop_presets())
     if (p.key == key) return &p;
   return nullptr;
+}
+
+// ---- UA3: the Postflop section ------------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kStreetNames[3] = {"flop", "turn", "river"};
+
+// The sizes of a street's entries when both roles (every entry) agree; nullopt otherwise.
+std::optional<std::pair<std::string, std::string>> street_sizes(const json& entries) {
+  if (!entries.is_array() || entries.empty()) return std::nullopt;
+  std::optional<std::pair<std::string, std::string>> out;
+  for (const auto& e : entries) {
+    if (!e.is_object()) return std::nullopt;
+    // A donk size or anything beyond bet / raise / role is more than the section shows.
+    for (const auto& [k, v] : e.items())
+      if (k != "role" && k != "bet" && k != "raise") return std::nullopt;
+    const std::string bet = e.value("bet", std::string());
+    const std::string raise = e.value("raise", std::string());
+    if (out && (out->first != bet || out->second != raise)) return std::nullopt;
+    out = std::make_pair(bet, raise);
+  }
+  return out;
+}
+
+std::array<int, 3> read_raise_cap(const json& tree) {
+  std::array<int, 3> cap{-1, -1, -1};
+  const auto rc = tree.find("raise_cap");
+  if (rc == tree.end()) return cap;
+  if (rc->is_number_integer()) {
+    cap.fill(rc->get<int>());
+  } else if (rc->is_array()) {
+    for (size_t i = 0; i < 3 && i < rc->size(); ++i)
+      if ((*rc)[i].is_number_integer()) cap[i] = (*rc)[i].get<int>();
+  }
+  return cap;
+}
+
+}  // namespace
+
+std::optional<PostflopMenu> postflop_menu(std::string_view text) {
+  const json s = spot_object(text);
+  if (!spot_is_preflop(s)) return std::nullopt;
+  const json tree = s.value("tree", json::object());
+  if (!tree.is_object()) return std::nullopt;
+  const auto pf = tree.find("postflop");
+  if (pf == tree.end() || !pf->is_array() || pf->empty()) return std::nullopt;
+  PostflopMenu m;
+  m.editable = true;
+  auto not_editable = [&](const std::string& why) {
+    if (m.editable) m.note = why;
+    m.editable = false;
+  };
+  bool first = true;
+  for (const auto& r : *pf) {
+    const json t = r.is_object() ? r.value("tree", json::object()) : json::object();
+    if (!t.is_object() || t.value("kind", std::string("sizes")) != "sizes") {
+      not_editable("Its postflop rules are not size menus: they are kept as the file has them.");
+      continue;
+    }
+    const json sizes = t.value("sizes", json::object());
+    PostflopMenu rm;
+    rm.pio_syntax = t.value("syntax", std::string("pio")) != "engine";
+    rm.raise_cap = read_raise_cap(t);
+    for (int st = 0; st < 3; ++st) {
+      const json entries = sizes.is_object() ? sizes.value(kStreetNames[st], json::array()) : json::array();
+      if (const auto z = street_sizes(entries)) {
+        rm.bet[size_t(st)] = z->first;
+        rm.raise[size_t(st)] = z->second;
+      } else {
+        not_editable("Its sizes differ by role (or have donk sizes): the first role's are shown, all are kept.");
+        if (entries.is_array() && !entries.empty() && entries[0].is_object()) {
+          rm.bet[size_t(st)] = entries[0].value("bet", std::string());
+          rm.raise[size_t(st)] = entries[0].value("raise", std::string());
+        }
+      }
+    }
+    if (first) {
+      m.bet = rm.bet;
+      m.raise = rm.raise;
+      m.raise_cap = rm.raise_cap;
+      m.pio_syntax = rm.pio_syntax;
+      first = false;
+    } else if (rm.bet != m.bet || rm.raise != m.raise || rm.raise_cap != m.raise_cap ||
+               rm.pio_syntax != m.pio_syntax) {
+      not_editable("Its pots of different types have different menus: the first is shown, all are kept.");
+    }
+  }
+  if (first) return std::nullopt;  // no rule the section can read
+  return m;
+}
+
+std::optional<std::string> patch_postflop_menu(std::string_view text, const PostflopMenu& to) {
+  using ojson = nlohmann::ordered_json;
+  const std::optional<PostflopMenu> from = postflop_menu(text);
+  if (!from || !from->editable) return std::nullopt;
+  for (int st = 0; st < 3; ++st) {
+    if (!gs::api::parse_sizes(to.bet[size_t(st)], false, from->pio_syntax).status.ok()) return std::nullopt;
+    if (!gs::api::parse_sizes(to.raise[size_t(st)], true, from->pio_syntax).status.ok()) return std::nullopt;
+    if (to.raise_cap[size_t(st)] < -1 || to.raise_cap[size_t(st)] > 20) return std::nullopt;
+  }
+  ojson doc = ojson::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (!doc.is_object()) return std::nullopt;
+  ojson* spot = &doc;
+  if (const auto sp = doc.find("spot"); sp != doc.end() && sp->is_object()) spot = &*sp;
+  for (auto& r : (*spot)["tree"]["postflop"]) {
+    ojson& t = r["tree"];
+    for (int st = 0; st < 3; ++st)
+      for (auto& e : t["sizes"][kStreetNames[st]]) {
+        // Only what changed is written: an untouched street keeps its text exactly.
+        if (to.bet[size_t(st)] != from->bet[size_t(st)]) e["bet"] = to.bet[size_t(st)];
+        if (to.raise[size_t(st)] != from->raise[size_t(st)]) e["raise"] = to.raise[size_t(st)];
+      }
+    if (to.raise_cap != from->raise_cap) {
+      if (to.raise_cap == std::array<int, 3>{-1, -1, -1}) {
+        t.erase("raise_cap");
+      } else {
+        ojson cap = ojson::array();
+        for (int v : to.raise_cap) cap.push_back(v < 0 ? ojson(nullptr) : ojson(v));
+        t["raise_cap"] = cap;
+      }
+    }
+  }
+  return doc.dump();
+}
+
+std::string raise_cap_text(const std::array<int, 3>& cap) {
+  auto one = [](int v) { return v < 0 ? std::string("-") : std::to_string(v); };
+  if (cap[0] == cap[1] && cap[1] == cap[2]) return cap[0] < 0 ? std::string() : one(cap[0]);
+  return one(cap[0]) + " / " + one(cap[1]) + " / " + one(cap[2]);
+}
+
+std::optional<std::array<int, 3>> parse_raise_cap(std::string_view text, std::string* error) {
+  std::vector<std::string> parts(1);
+  for (const char c : text) {
+    if (c == '/' || c == ',')
+      parts.emplace_back();
+    else if (!std::isspace(static_cast<unsigned char>(c)))
+      parts.back() += c;
+  }
+  auto fail = [&](const std::string& m) -> std::optional<std::array<int, 3>> {
+    if (error) *error = m;
+    return std::nullopt;
+  };
+  if (parts.size() != 1 && parts.size() != 3) return fail("one number for every street, or flop / turn / river");
+  std::array<int, 3> cap{};
+  for (size_t i = 0; i < parts.size(); ++i) {
+    const std::string& p = parts[i];
+    int v = -1;
+    if (!(p.empty() || p == "-")) {
+      if (p.size() > 2 || !std::all_of(p.begin(), p.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return fail("a whole number of raises a street (0 to 20), or - for no cap");
+      v = std::atoi(p.c_str());
+      if (v > 20) return fail("at most 20 raises a street");
+    }
+    if (parts.size() == 1)
+      cap.fill(v);
+    else
+      cap[i] = v;
+  }
+  return cap;
+}
+
+BlueprintAbstraction blueprint_abstraction(std::string_view options_json) {
+  BlueprintAbstraction b;
+  const json o = json::parse(options_json.empty() ? std::string_view("{}") : options_json, nullptr, false);
+  if (!o.is_object()) return b;
+  if (const auto a = o.find("abstraction"); a != o.end() && a->is_object())
+    b.fingerprint = a->value("fingerprint", std::string());
+  if (const auto k = o.find("buckets"); k != o.end() && k->is_object())
+    for (int st = 0; st < 3; ++st) b.buckets[size_t(st)] = k->value(kStreetNames[st], 0u);
+  const auto presets = gs::api::abstraction_presets();
+  for (size_t i = 0; i < presets.size(); ++i)
+    if (!b.fingerprint.empty() && presets[i].fingerprint == b.fingerprint) b.preset = int(i);
+  return b;
+}
+
+std::string with_abstraction_preset(std::string_view options_json, size_t index) {
+  const auto presets = gs::api::abstraction_presets();
+  if (index >= presets.size() || presets[index].fingerprint.size() < 8) return std::string(options_json);
+  json o = json::parse(options_json.empty() ? std::string_view("{}") : options_json, nullptr, false);
+  if (!o.is_object()) o = json::object();
+  const auto& p = presets[index];
+  o["abstraction"] = {{"fingerprint", p.fingerprint}, {"file_hint", p.fingerprint.substr(7) + ".gsabs"}};
+  o["buckets"] = {{"flop", p.buckets}, {"turn", p.buckets}, {"river", p.buckets}};
+  return o.dump();
+}
+
+std::string abstraction_preset_title(const gs::api::AbstractionPreset& p) {
+  const std::string k = NumberFormat::thousands(int64_t(p.buckets)) + " buckets a street";
+  if (p.id == "bringup") return "Bring-up: " + k;
+  if (p.id == "default") return "Default: " + k;
+  return "Ladder: " + k;
 }
 
 // ---- Engine metrics -----------------------------------------------------------------------------------------

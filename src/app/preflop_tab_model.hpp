@@ -7,6 +7,10 @@
 // capabilities and metrics (stop conditions in the primary metric's unit, engine mode, threads, profile, the
 // tree and memory figures, the trace and the log).
 //
+// UA3 (unified_app.md §3.6): the Postflop section under the game (MC7b's "Play postflop" made a section): on or off,
+// the bet and raise sizes of each street in the HU tree tab's sizes grammar, the raise cap, and the card abstraction
+// preset with its build state (cached / missing / building).
+//
 // Every edit is one undo step of the document (DocumentModel::update). A field keeps an invalid draft (shown
 // with its message, Build blocked) until it is fixed or another edit replaces it. UI thread only.
 #pragma once
@@ -29,6 +33,9 @@ class PreflopTabModel {
   enum FieldId : int {
     kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetOop, kFourbet,  // the game
     kMaxSeconds, kMaxIterations, kTarget, kThreads,                              // the calculation
+    // UA3: the Postflop section (tree.postflop's sizes, both roles; the raise cap of every street).
+    kPostflopFlopBet, kPostflopFlopRaise, kPostflopTurnBet, kPostflopTurnRaise, kPostflopRiverBet,
+    kPostflopRiverRaise, kPostflopRaiseCap,
     kFieldCount
   };
   struct Field {
@@ -42,7 +49,8 @@ class PreflopTabModel {
   void edit_field(int index, const std::string& text);
   void commit_field(int index);
 
-  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf"; "pf.open_limps").
+  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf", "pf.abstraction" (UA3);
+  // "pf.open_limps", "pf.postflop").
   // choice_enabled also answers for the flag "pf.open_limps".
   int choice(std::string_view id) const;
   std::vector<std::string> choice_items(std::string_view id) const;
@@ -64,6 +72,19 @@ class PreflopTabModel {
   std::string cap_line() const;                  // the heads-up cap and open limps as settings
   std::string custom_note() const;               // why a profile / rake is "custom", "" otherwise
   std::string diagnostics_text() const;          // the rule compiler's first error or warning, "" when none
+
+  // ---- UA3: the Postflop section.
+  const std::optional<PostflopMenu>& postflop_menu() const { return menu_; }  // nullopt while postflop is off
+  bool postflop_editable() const;  // the sizes and raise cap fields take edits
+  std::string postflop_note() const;  // the section's line: what it edits, or why it only shows
+  // The card abstraction the engine options name, and its state in the abstraction cache (read when asked: a stat or
+  // two, so the tab can refresh it on its timer while a `gsabs build` runs).
+  struct AbstractionState {
+    gs::api::AbstractionFileState state = gs::api::AbstractionFileState::kMissing;
+    std::string label;   // "Cached", "Missing", "Building", "" when postflop is off
+    std::string detail;  // the file, or how to build it
+  };
+  AbstractionState abstraction_state() const;
 
   // ---- The calculation column, capability-gated.
   std::string engine_line() const;               // "nlhe_mccfr_stub: synthetic preflop engine (stub)"
@@ -91,8 +112,12 @@ class PreflopTabModel {
   std::string field_text_from_doc(int i) const;
   std::string validate(int i, const std::string& text) const;
 
+  bool postflop_field(int i) const { return i >= kPostflopFlopBet && i <= kPostflopRaiseCap; }
+  bool commit_postflop(int i, const std::string& text);
+
   Workspace& ws_;
   PreflopSetup setup_;
+  std::optional<PostflopMenu> menu_;  // UA3: tree.postflop as the Postflop section reads it
   bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field
