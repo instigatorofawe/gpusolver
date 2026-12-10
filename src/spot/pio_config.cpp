@@ -514,6 +514,13 @@ PioExport export_pio_config(const std::string& spot_json) {
     return r;
   }
   const json n = json::parse(c.normalized_json);
+  // The configuration text has no pot-limit betting (PL3): refuse rather than write a no-limit tree.
+  if (const json* lim = member(n["game"], "limit"); lim && *lim != "nl") {
+    r.status = {api::Code::kInvalidArgument,
+                "the tree configuration text is no-limit only: a pot-limit spot cannot be exported", "/game/limit"};
+    r.diagnostics.push_back({2, "/game/limit", r.status.message, 0});
+    return r;
+  }
   const auto ids = seat_ids(n);
   const json& t = n["tree"];
   std::vector<std::string> out;
