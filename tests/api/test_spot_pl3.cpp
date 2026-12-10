@@ -159,9 +159,8 @@ TEST(spot_pl3_size_aliases_and_diagnostics) {
   }
   // Diagnostics (plo.md §5.3): N% above 100 (warning), e above the pot (warning), a (info), all-in rules (info).
   json s = s3_pl();
-  s["tree"]["syntax"] = "engine";
-  s["tree"]["sizes"]["flop"][0]["bet"] = "33%, 150%";
-  s["tree"]["sizes"]["flop"][1]["bet"] = "e";        // flop, SPR 17.7, three streets: 136% of the pot
+  s["tree"]["sizes"]["flop"][0]["bet"] = "33, 150";
+  s["tree"]["sizes"]["flop"][1]["bet"] = "e";        // flop, SPR 17.7, three streets: 116% of the pot
   s["tree"]["sizes"]["turn"][1]["bet"] = "e80%";     // capped below the pot: no warning
   s["tree"]["sizes"]["river"][0]["raise"] = "3x, a";
   s["tree"]["sizes"]["river"][1]["raise"] = "max";   // max says it itself: no info
