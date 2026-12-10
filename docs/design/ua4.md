@@ -45,6 +45,11 @@ UA1's adapter mapped a heads-up pot of an N-seat solution to two rows. UA4 gener
   `heads_up_only_reason` gives the sentence). The engine already refuses runout reports in pots of three (MC14).
 * **Compare Nodes** works per seat: when either node is in a three-way pot, neither is mapped to `[OOP, IP]`, so a
   seat index means the same solution seat on both sides (`CompareNodesModel::map_pair`).
+* Equity is asked for as before: the Equity and EQR views ask for it, and in the GUI the equity graph and the range
+  explorer's equity column ask for it in every view (their default). A three-way flop node computes it once per
+  iteration (the cache above); flop prefetch still leaves equity out (browser_model.cpp).
+* A pot of three whose `pot_seats` the engine left empty (files from before UA4) lists the three seats of a
+  three-seat view, and every seat of a larger one (MC14's behaviour).
 
 ### 1.3 File ▸ New ▸ NLHE 3-way postflop
 
@@ -106,6 +111,7 @@ Engine (`build/tests/mccfr_engine/gpusolver_mccfr_tests`):
   adding up to 1 and real action frequencies; after a postflop fold the two live equities add up to 1 and the folded
   seat's is 0.
 * `mc14_api_three_way_flop_solve_save_open` (extended): a standalone solve's root equities add up to 1.
+* `ua4_pot_equity3_timing`: the deferred measurement of §6; returns at once unless `GS_UA4_TIMING=1`.
 
 App core (`build/gpusolver_app_tests ua4`, plus `ua3` and `app_features_switch` updated):
 * `app_ua4_three_way_spot_helpers`: the default document (valid, nlhe_mccfr, abstraction, time stop), reads,
@@ -130,7 +136,22 @@ range blocks Build, three range edits, the synthetic abstraction, two iterations
 
 ### 3.1 Results
 
-RESULTS_PLACEHOLDER
+All on the box (ran@192.168.0.168, `~/gpusolver/wf/ua4`, Release, load average 28-40 from other agents' builds):
+
+* `gpusolver_mccfr_tests ua4_`: 2/2 passed (195 combos checked against brute force; the timing test returns at
+  once without `GS_UA4_TIMING=1`). `gpusolver_mccfr_tests mc14_`: 21/21 passed (12 s).
+* `gpusolver_app_tests`: 293/293 passed (44 s), `ua4` 6/6.
+* `ctest -j4 --output-on-failure` in `build/`: 100% passed, 0 failed out of 106 (20 skipped by their own
+  conditions: full-table, GPU and long-run tests), 442 s.
+* Gate (`xvfb-run -a -s "-screen 0 1600x1000x24" ./build-gui/isolver-gui --engine hu_postflop_stub --gate DIR
+  --report FILE`): **0 failure(s)**, 302 PASS lines. The UA4 steps:
+  * `ua4-bp-preflop`: `R250/C/C/DQsJh2h`; `ua4-bp-flop`: SB 31.8%, BB 31.3%, BTN 36.8% (sums to 1).
+  * `ua4-setup`: "SB 90bb · BB 90bb · BTN 90bb · pot 9bb · QsJh2h (flop)"; `ua4-solve`: 2 iterations, 85.93% pot
+    (two iterations of synthetic buckets: the number only shows the metric's unit and path).
+  * `ua4-browse-root`: OOP (SB) 41.7%, MID (BB) 31.5%, IP (BTN) 26.9%; `ua4-browse-fold-node` (`X/B450/F`): OOP
+    (SB) 56.5%, MID (BB) 43.5%, IP (BTN) (folded) 0.0%.
+  * The first gate run had 3 failures, all the heads-up-only titles: Runouts, Node Locking and Solve This Flop
+    Exactly are shell catalog items, not core commands, so the title lookup now uses `find_shell_command()`.
 
 ## 4. Deviations and choices
 
@@ -148,8 +169,8 @@ RESULTS_PLACEHOLDER
 5. **Primary metric per job.** `primary_metric_display()` is keyed by engine, and `nlhe_mccfr` lists
    `avg_pos_regret_mbb`; a 3-way job's metric is `exploitability_pct` (mc14.md §6), so `JobModel` takes an
    override that the workspace sets for 3-way spots.
-6. **Pio syntax in the default document** ("50" bets, "a" raises), as the heads-up and preflop tabs edit sizes;
-   MC14's fixture uses engine syntax ("50%"). The tab edits either.
+6. **The tabs' size syntax in the default document** ("50" bets, "a" raises, `"syntax": "pio"`), as the heads-up
+   and preflop tabs edit sizes; MC14's fixture uses engine syntax ("50%"). The tab edits either.
 
 ## 5. Open questions
 
@@ -164,6 +185,12 @@ RESULTS_PLACEHOLDER
    preflop is still UA1's behaviour (unchanged here).
 4. Runouts for a seat pair in a 3-way pot (conditioning on the third seat's range) would need an engine report of
    their own; not planned.
+5. The GUI gate ran on Linux (xvfb) only; the macOS gate (Metal, the native menu bar, where the heads-up-only titles
+   show) was not run in this package.
+6. The default document uses the Default preset, which has to be cached before a real solve (about 9 min, 3.7 GB);
+   the tab shows its state (Missing / Building / Cached) as UA3's Postflop section does, but Build is not blocked
+   on it, and a solve with the file missing was not exercised here (the tests and gate use synthetic buckets).
+   Whether File ▸ New should pick the smallest cached preset instead is left open (kept: the documented default).
 
 ## 6. Deferred long runs (exact commands)
 
