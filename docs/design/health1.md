@@ -254,3 +254,256 @@ include, the namespaces and a one-line file comment are new).
   and add the registration line to the package's gate file.
 * Older design notes (ui_u5.md, ua3.md, mc18.md, ...) that say "called from gate.cpp" or "registered in
   cmake/GpusolverGui.cmake" record what those packages did and are left as they are.
+
+## Sanitizers
+
+Branch `health/sanitizers`. AddressSanitizer + UndefinedBehaviorSanitizer over the test suite and
+ThreadSanitizer over the concurrency tests, as a CMake option, presets and a CI workflow; everything they
+found is fixed, each fix with a test.
+
+### 1. Building with sanitizers
+
+`-DGPUSOLVER_SANITIZE=<list>` (`cmake/GpusolverSanitize.cmake`), empty by default:
+
+| value | sanitizers |
+|---|---|
+| `address,undefined` | ASan + UBSan (+ LeakSanitizer on Linux, which ASan enables there by default) |
+| `address`, `undefined` | one of them |
+| `thread` | TSan (cannot be combined with ASan) |
+
+* The flags (`-fsanitize=<list> -fno-omit-frame-pointer -g`, plus `-fno-sanitize-recover=undefined` with UBSan,
+  so a UBSan report aborts the test whatever `UBSAN_OPTIONS` says) go on every C, C++ and Objective-C++ compile
+  and link, third-party code included (OMPEval, zstd, SQLite, Eigen's headers). ASan's container-overflow
+  annotations and TSan's happens-before tracking need the whole program instrumented, or they report false
+  positives at the boundary.
+* Not instrumented, and refused at configure time: CUDA (`GPUSOLVER_ENABLE_CUDA`; nvcc code and the CUDA runtime
+  are not instrumented) and the Slint GUI (`GPUSOLVER_BUILD_GUI`). The GUI is excluded because its Slint and
+  Corrosion crates are Rust: sanitizing them needs a nightly toolchain with `-Zsanitizer`, and a sanitized C++
+  shell over an uninstrumented Rust event loop would give TSan false positives at every callback. What the GUI
+  drives, the app core (`src/app`, `gpusolver_app_tests`, which needs no Rust), is instrumented and tested.
+  Metal shaders are compiled by `xcrun metal` outside these flags; the Metal host code (`.mm`) is instrumented
+  and the Metal tests run in the macOS ASan build.
+* Linux TSan links the shared runtime (`-shared-libsan`, its directory in the run path). The test binaries
+  replace `operator new` / `delete` (`tests/alloc_counter.cpp`, the allocation-count tests), and Clang links the
+  static TSan runtime as a whole archive, whose own operators then clash with them (finding L1 below). macOS
+  uses the shared runtimes anyway; Linux ASan's static runtime accepts the replacement.
+
+Presets (`CMakePresets.json`), build type `RelWithDebInfo` (`-O2 -g`), build directories `build/<preset>`:
+`macos-asan`, `macos-tsan`, `linux-clang-asan`, `linux-clang-tsan`. Their test presets set the runtime options:
+
+* ASan: `ASAN_OPTIONS=abort_on_error=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:strict_init_order=1`,
+  `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`, `LSAN_OPTIONS=suppressions=tools/sanitizers/lsan.supp`,
+  `GPUSOLVER_TEST_TIME_SCALE=4`.
+* TSan: `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=tools/sanitizers/tsan.supp`,
+  `GPUSOLVER_TEST_TIME_SCALE=10`.
+
+**Test time limits.** `ctest --timeout` (the workflow passes 1800 s for the fast subset, 3600 s for the full
+suite) is only the default for entries without a `TIMEOUT` property; a few have their own (`gpusolver_app_tests`
+120 s, the MC19 gate 600 s, `isolver_sigint` / `isolver_rescue` 180 s, the isolver GUI tests 60 s,
+`gs_equity_full_generate` 3600 s, `gs_abs_full_build` 7200 s), which ctest keeps. In a sanitizer build,
+`gs_sanitizer_scale_timeouts` (`cmake/GpusolverSanitize.cmake`) multiplies every `TIMEOUT` property by the
+sanitizer's factor (ASan / UBSan 4, TSan 10, as `GPUSOLVER_TEST_TIME_SCALE`): it runs deferred at the end of the
+top-level directory and walks every directory's tests, so a test added later is covered without a list. In the
+ASan build `gpusolver_app_tests` then has 480 s (it took 110 s in the Docker fast subset, close to its own 120 s)
+and the MC19 gate 2400 s. It needs CMake 3.28 (`get_test_property` / `set_tests_properties` with `DIRECTORY`);
+sanitizer builds check for it, plain builds are unchanged.
+
+`GPUSOLVER_TEST_TIME_SCALE` widens the timing windows and polling deadlines of the tests that have them
+(`tests/test_framework.hpp`); without it, `app_ua2_real_engine` timed out under TSan (346 s of solving for a
+120 s window) while finding nothing.
+
+Both suppression files are empty: there is nothing to suppress. They take third-party entries only, each with a
+comment; races and leaks in our code are fixed, not suppressed.
+
+The test runner (`tests/test_main.cpp`, shared by every self-registering test binary) gained what the sanitizer
+runs need: several filters (a case runs when its name contains any of them), `-name` exclusions, `--list`,
+`GPUSOLVER_TEST_SKIP=a,b,...` (more exclusions, from the environment, so ctest entries stay as they are) and
+`GPUSOLVER_TEST_TIMES=1` (each case's wall time after its line).
+
+```
+cmake --preset macos-asan -G Ninja && cmake --build build/macos-asan -j6 && ctest --preset macos-asan -j3
+cmake --preset macos-tsan -G Ninja && cmake --build build/macos-tsan -j6 && ctest --preset macos-tsan -L tsan -j2
+```
+
+### 2. What runs where
+
+`.github/workflows/sanitizers.yml`, separate from `ci.yml` (a sanitizer report never hides the plain build's
+result, and the jobs re-run alone). Linux x86-64, Ubuntu 24.04's clang 18, CPU build, portable baseline
+(`-DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto`, as `ci.yml`), ccache. Triggers: push to `main`, pull
+requests, nightly (09:30 UTC) and manual dispatch. Both jobs set `vm.mmap_rnd_bits=28` first: the runners'
+kernels randomize mmap with more bits than clang 18's sanitizer runtimes expect.
+
+| job | push to main, pull request | nightly, manual (`full`, default on) |
+|---|---|---|
+| `asan-ubsan` | the fast subset: `ctest -j3 -E <slow entries>` with `GPUSOLVER_TEST_SKIP=<slow cases>`, both from `tools/sanitizers/fast_skip.txt` | the full suite, `ctest -j3 --timeout 3600` |
+| `tsan` | `ctest -L tsan` | the same |
+
+**Why a fast subset.** On a hosted x86-64 runner (4 vCPU) the plain Release `ctest` already takes 16 min
+(`gpusolver_tests` 228 s, `gpusolver_mccfr_tests` 212 s; run 48527752306). ASan costs 3-5x on this code (on the
+Mac: `gpusolver_tests` about 790 s of case time under ASan), so the full suite needs roughly an hour on the
+runner, over the ~35 min a push should wait. `fast_skip.txt` leaves out six ctest entries (validation runs of
+30 s and more under ASan: `isolver_eval`, the MC19 and MC8 gates, two V6 reductions, the heads-up equity
+regeneration) and the 41 test cases of 8 s and more (measured under ASan on the Mac, listed with their times);
+together about three quarters of the time. Every one of them still runs nightly. The case names are substrings;
+`--list` with and without `GPUSOLVER_TEST_SKIP` confirmed that the list removes exactly those 41 cases.
+
+**The TSan selection** (`tests/CMakeLists.txt`, entries added only in a `GPUSOLVER_SANITIZE=thread` build,
+label `tsan`). TSan costs 5-15x, and a full `gpusolver_tests` under it would take hours (the first 99 cases,
+mostly the numeric solver references, took 105 CPU-minutes on the Mac without a report), so the label runs the
+cases that exercise threads:
+
+| entry | what |
+|---|---|
+| `tsan_gpusolver_tests` | 72 cases: the thread pool (all 19), JobCore, the query queue, progress board and check schedule, the facade's jobs and live solutions (build / go / stop / release while running, value refresh, queries during a solve, saves), the HU backend's job lifecycle, `set_performance` at run time, `api_values_memory_bytes_while_querying` (T1), and 16 hybrid host backend cases (concurrent strategy reads, reads between iterations, half syncs, shards, continuation, failures, PCS) |
+| `tsan_gs_mccfr_tests` | all 24 MCCFR core cases: the trainers in Hogwild and deterministic mode, `set_pool` between rounds, checkpoints, locks |
+| `tsan_gpusolver_mccfr_tests` | 86 of 101 cases: the nlhe_mccfr, flop and three-way engines, their jobs, save / open / continue, locks, values; without the 15 long numeric references (LBR, flop-set evaluation, brute-force checks; over 10 s each under TSan) |
+| `tsan_gpusolver_app_tests` | 309 of 310 app core cases (JobModel, the query worker, the solution loader, the solver registry, workspaces), without `app_ua2_real_engine` (a real exact flop solve: 346 s under TSan) |
+| `tsan_mc6_invariants` | `mc6_validate invariants --seats 6 --rounds 4`: the ES trainer's deterministic mode on several threads |
+
+The cases left out of the label (the long numeric ones) run in the ASan job; `ctest -LE tsan` in a TSan build
+runs every plain entry when there is time.
+
+### 3. Results
+
+macOS: M4 Pro (8 P + 4 E cores), Apple clang 21, Xcode 26, shared with other agents' builds (load 7-13).
+Linux: Docker Desktop on the same Mac (Ubuntu 24.04 arm64 image `gpusolver-dev:24.04` plus `libclang-rt-18-dev`
+and `llvm-18`; 4 CPUs; clang 18.1.3; `--security-opt seccomp=unconfined`, which TSan needs for `personality`).
+The Linux box was not used.
+
+| run | result | time |
+|---|---|---|
+| macOS ASan+UBSan build (`macos-asan`, Metal + bench, all targets) | no warnings | 3 m 41 s at `-j6` (1055 s CPU) |
+| macOS ASan+UBSan full `ctest -j3`, before the fixes | 114 of 116 passed (19 of them skips: 18 data-gated, the schema test without jsonschema): `gpusolver_app_tests` (A1) and `gpusolver_tests` (A2) aborted | 18 m 20 s (5264 s CPU) |
+| macOS ASan+UBSan full `ctest -j3`, after A1, A2, T1, L1 | 115 of 116 passed, no sanitizer report; `gpusolver_app_tests` failed one timing check (F1, fixed after); every other entry passed | 12 m 36 s (4849 s CPU) |
+| macOS TSan build (`macos-tsan`) | no warnings | 3 m 36 s at `-j4` |
+| macOS TSan exploration (beyond the label): `gpusolver_tests thread_pool` 19 cases, `hybrid_host` 33 cases, the first 99 other `gpusolver_tests` cases, `gs_mccfr_tests` 24, `gpusolver_mccfr_tests` 101 (all but 5 multi-minute ones), `gpusolver_app_tests` 310 | one report, T1 (2 warnings, `app_u5_solver_registry_parking`); everything else clean | hybrid 16.5 min, mccfr 17.4 min, app 7.6 min |
+| macOS TSan, `ctest -L tsan -j2`, after the fixes | 5 of 5 passed, no report | 3 m 51 s |
+| After rebasing on `main` 25f40f91 (the flaky-wrapper merge) and F1: macOS ASan+UBSan fast subset (as CI) | 110 of 110 passed (19 of them skips, as before), no report; `--list` confirms the 41 skipped cases | 4 m 56 s |
+| After the rebase: macOS TSan, `ctest -L tsan -j2` | 5 of 5 passed, no report | 3 m 22 s |
+| After the rebase: Linux arm64 ASan+UBSan+LSan fast subset (Docker, as CI) | 109 of 109 passed (20 skips), no report | 5 m 52 s |
+| After the rebase: Linux arm64 TSan, `ctest -L tsan` (Docker, serial) | 5 of 5 passed, no report | 3 m 50 s |
+| Linux arm64 ASan+UBSan+LSan build (`linux-clang-asan`, Docker) | no warnings | 5 m 3 s at `-j4` (18.5 min CPU) |
+| Linux arm64 ASan+UBSan+LSan fast subset (`ctest -j3`, as CI) | 109 of 109 passed (20 skips: 19 data-gated, the schema test without `referencing`), no leak report | 6 m 29 s |
+| Linux arm64 TSan build (`linux-clang-tsan`, Docker, the five binaries as CI) | links with `-shared-libsan` (L1), no warnings | 2 m 54 s at `-j4` |
+| Linux arm64 TSan, `ctest -L tsan` (serial, as CI) | 5 of 5 passed, no report (`tsan_gpusolver_tests` 91 s, `tsan_gs_mccfr_tests` 20 s, `tsan_gpusolver_mccfr_tests` 68 s, `tsan_gpusolver_app_tests` 127 s, `tsan_mc6_invariants` 5 s) | 5 m 10 s |
+| First hosted run of `sanitizers.yml` (x86-64, branch head 0221ab88, before the review fixes) | `tsan`: passed (14 min). `asan-ubsan` fast subset: `gpusolver_app_tests` hit its own 120 s `TIMEOUT` after the F2 failures (26 min). `ci.yml` on the same head: macOS failed F3, every other job passed | |
+| After merging `main` ff2b3713 (the hotspots merge), the TIMEOUT scaling and the review fixes: macOS TSan, `ctest -L tsan -j2` | `tsan_gpusolver_tests` failed with T2 (4 of 5 passed) | 3 m 1 s |
+| After T2: macOS TSan, `ctest -L tsan -j2` | 5 of 5 passed, no report; `api_e7c_queries_during_solve_change_nothing` + `api_hu_hybrid_warmup` alone 3 more times under TSan, clean | 3 m 23 s |
+| After T2, F2, F3: plain macOS build (`macos` preset), full `ctest -j3` | 116 of 116 passed (19 of them skips: 18 data-gated, the schema test without jsonschema) | 3 m 1 s |
+| After T2, F2, F3: macOS ASan+UBSan fast subset (as CI; `gpusolver_app_tests` limit now 480 s) | 110 of 110 passed, no report; `gpusolver_app_tests` 43 s | 4 m 58 s |
+| After T2, F2, F3: macOS TSan, `ctest -L tsan -j2` | 5 of 5 passed, no report (`tsan_gpusolver_tests` 168 s, `tsan_gpusolver_app_tests` 107 s, `tsan_gpusolver_mccfr_tests` 73 s, `tsan_gs_mccfr_tests` 34 s, `tsan_mc6_invariants` 3 s) | 3 m 22 s |
+| F3 and F2 repeats: `app_ua6_running_phases_fit_the_state_template` 20 times (plain); the ua6, u15, u8 and workspace-rebuild cases 3 times under ASan | all passed | |
+
+Per-case times under ASan on the Mac (`GPUSOLVER_TEST_TIMES=1`, binaries run alone): `gpusolver_tests` 551 cases
+789 s, `gpusolver_mccfr_tests` 107 cases 490 s, `gs_mccfr_hu_tests` 4 cases 258 s (one case 257 s),
+`gs_equity_tests` 7 cases 102 s, `gpusolver_app_tests` 310 cases 93 s. The CI timings themselves are open until
+the workflow has run on GitHub (§5).
+
+### 4. Findings
+
+Four sanitizer reports (A1, A2, T1, T2), one Linux link failure (L1) and three timing flakes (F1-F3), all fixed.
+No UBSan report, no leak, no third-party report. T2 is the only report without a race in practice: an ordering
+TSan could not see because it goes through Metal; it is fixed in the code by stating that ordering, not
+suppressed.
+
+**A1 (ASan, heap-use-after-free; test bug).** `app_ua4_standalone_solve_browse` kept `const NodeView& n` from the
+root's `BrowserSnapshot`, switched the view to Equity and settled, which replaces the snapshot (the old one is
+freed when the new answer is posted on the UI thread), then read `n.header.path`. A `snapshot()` pointer lives
+until the next answer replaces it; the test kept it across one. Fix: the test copies the path before the view change
+(`tests/app/test_app_ua4.cpp`). The test itself is the regression test: it aborts under ASan without the fix.
+
+**A2 (ASan, stack-use-after-scope; test framework bug).** `CHECK_EQ(a, b)` bound `const auto& gs_a_ = (a);`.
+When `a` reaches into a temporary through a function returning a reference, as in
+`CHECK_EQ(stub::McTree(spot).counts().decisions, 522)` (`api_mccfr_stub_rejects_other_spots`), no lifetime
+extension applies: the temporary died at the end of the declaration and the comparison read a dead object (here
+still holding the right value, so the check passed by luck). ASan found this one use; the pattern is legal
+anywhere in the suite, so the macro is fixed rather than the call. Fix:
+`tests/test_framework.hpp` passes both operands to one function call, `gs::test::check_eq`, so their temporaries
+live until the comparison and the report are done. Regression test: `test_framework_check_eq_keeps_temporaries_alive`
+(`tests/test_smoke.cpp`), a temporary whose destructor overwrites its storage, compared through a
+reference-returning accessor. With the old macro it is a heap-use-after-free under ASan (checked with a
+standalone build of the old header). One difference from the old macro: the operands are now function arguments, so
+their evaluation order is unspecified (the old declarations evaluated `a` before `b`). No existing use depends on
+it (the review's pattern grep of the 2254 uses found no operand with side effects on the other); the macro's comment
+says so.
+
+**T1 (TSan, data race; product bug).** `gs::api::Solution::memory_bytes()` of an opened file calls the backend
+directly on the caller's thread (the app's `SolverRegistry::enforce_budget`, on the UI thread), while queries
+run on the query worker's thread through the solution's queue. `LoadedSolution::memory_bytes()` added
+`ValueEvaluator::memory_bytes()`, which read `rix_[p]` (a `unique_ptr`) and the index's vectors while
+`ValueEvaluator::index()` built them lazily for a river query: a torn or stale read of a pointer being reset
+(`app_u5_solver_registry_parking`; 2 warnings, the `unique_ptr` and the vector sizes). Fix: the evaluator keeps
+the count in an `std::atomic<size_t>`, published after `reserve()` and after each lazily built index;
+`memory_bytes()` loads it and touches no container (`include/gpusolver/node_values.hpp`,
+`src/core/node_values.cpp`). The reported numbers are the same as before. Regression test:
+`api_values_memory_bytes_while_querying` (`tests/api/test_node_values.cpp`): one thread queries every node
+instance (building both river indexes), the main thread reads `memory_bytes()` meanwhile (at least once, also
+when the queries finish before its loop starts); the count never
+decreases, ends above the rows-only count and stays there. With the old code, TSan reports the same two races
+on this test (checked); the test is in the `tsan` label.
+
+**T2 (macOS TSan, data race report; ordering through Metal).** In the TSan label run after merging `main`,
+`api_e7c_queries_during_solve_change_nothing` (a hybrid Metal solve) reported a race between
+`CompletionLog::init()` on the job thread (`setup_gpu()`, before `upload_tables()`) and `CompletionLog::record()`
+in a command buffer's completion handler, on a GCD worker thread Metal runs it on. The order is real: init, upload,
+submit, `[cb commit]`, and only then the handler. But Metal passes the command buffer to the handler through its
+own uninstrumented code, so TSan saw no happens-before edge (it showed up in one of three label runs on the Mac,
+presumably depending on whether the init write is still in TSan's history when the first handler runs). `submit()`
+already did `submitted.fetch_add(1, release)` just before the commit; the handler now starts with
+`submitted.load(acquire)`, which reads that value (the handler runs after the commit) and so orders everything the
+submitting thread did before it, the log's init included, in the C++ memory model and for TSan
+(`src/metal/metal_device.mm`). It costs one load per command buffer. A suppression would have been in our own
+frames (`record`, `init`) and could hide a real race there. Regression test: the same case in the `tsan` label;
+after the fix the label passed and the case passed three more times on its own under TSan. The CUDA device records
+completions on its own thread behind a mutex, so it does not have this problem.
+
+**L1 (Linux TSan link failure; build).** Found before CI, in Docker: `tests/alloc_counter.cpp` replaced six
+forms of `operator new` / `delete` and relied on the library forwarding the others. Clang links the static TSan
+runtime with `--whole-archive`, so its `tsan_new_delete.o`, which defines all of them, is always linked, and
+every form defined in both places is a multiple definition. Defining all twenty forms does not help (they all
+clash then). Fix: Linux TSan builds link `-shared-libsan` with the runtime directory in the run path
+(`cmake/GpusolverSanitize.cmake`); the shared runtime is interposed, as on macOS. `alloc_counter.cpp` now replaces
+every form anyway (array, aligned, nothrow), so the counting no longer depends on how a standard library
+forwards them. Checked in Docker: the replaced allocator links under both runtimes, counts three allocations
+(scalar, array, through a container) and TSan still reports a planted race. The previous TSan runs on the box
+(`eng_hybrid_query_copy.md`) used `-shared-libsan` for the same reason.
+
+**F1 (flaky under sanitizer load; test timing, no sanitizer report).** In the second full macOS ASan run,
+`app_u15_node_cache_and_prefetch` failed `CHECK(b.prefetched_count() >= pf0 + 2)`: it waited a fixed 0.5 s
+(100 x 5 ms, not scaled) for two background prefetches, and the query worker was slower than that under ASan with
+three test binaries running. The same test's first wait had already been widened to 5 s for a loaded VM. Fix:
+both waits use `test::wait_until(5, ...)`, which scales with `GPUSOLVER_TEST_TIME_SCALE` and returns as soon as
+the prefetches are in (`tests/app/test_app_u15.cpp`). The check itself is unchanged; a failing run is its test.
+
+**F2 (fixed waits elsewhere in the app tests; seen on the first hosted run).** The first hosted ASan fast subset
+(x86-64) failed `app_u15_lock_requery_and_manual_refresh_no_double_query`: its `settle()` waited a fixed 2 s
+for the browser, and the job waits before it were fixed iteration counts, so on the runner the job was not
+done, the browser never settled and the lock apply was refused (`test_app_u15.cpp` 747-779). The binary then
+ran into its 120 s `TIMEOUT` (see "Test time limits" above). Fix: every polling wait in `test_app_u15.cpp`
+(`settle()` and the job waits of `solved_stub()` and four tests), the three in `test_app_u8.cpp` and the
+`spin` helper of `app_workspace_rebuild_without_iso_cancel_and_seat_gains` scale with
+`GPUSOLVER_TEST_TIME_SCALE`, through `test::wait_until` where they were loops. The limits are the old ones in
+a plain run, and every check is unchanged.
+
+**F3 (sampling flake in the plain CI, macOS; pre-existing on `main`).** `app_ua6_running_phases_fit_the_state_template`
+polled the job's progress to catch the phase "warming GPU", which the `hu_postflop_stub_warmup` stub shows for
+its first batch only (one or a few iterations of 8 ms). The hosted macOS runner of `ci.yml` missed it once.
+Fix: the stub has a test hold, `gs::api::stub::hold_warmup(bool)`; while held, the stub's first batch does not
+finish (60 s at most). The test holds it, starts the job, waits (scaled) until it has seen "warming GPU" in a
+Running progress, releases, and collects the remaining phases until Finished. It still checks that the phase is
+published, that every running phase is in `live::kRunningPhases` and fits the state template, and now also
+that the phase is cleared after the batch (`src/api/stub/stub_backend.cpp`, `tests/app/test_app_ua6.cpp`).
+
+### 5. What only Linux CI can confirm
+
+* x86-64 at all: the local Linux runs are arm64 (Docker); the runner is x86-64 with Ubuntu's clang 18.
+* LeakSanitizer over the full suite: macOS has no LSan; the Linux fast subset ran leak-free in Docker, the slow
+  entries and cases only under macOS ASan (no leak checking) so far.
+* The run times: whether the fast subset and the TSan label fit their windows on a 4-vCPU runner (estimates:
+  ASan build about 12 min cold, a few with ccache; fast subset about 15 min; TSan label about 15-25 min; full ASan
+  about an hour), and whether `GPUSOLVER_TEST_TIME_SCALE` 4 / 10 is enough for the timing tests there.
+* `vm.mmap_rnd_bits=28` on the hosted runners (not testable in Docker Desktop, whose kernel already allows TSan
+  with seccomp relaxed).
+
+Note on triggering: the workflow runs on pull requests and on push to `main` only, and `workflow_dispatch` works
+once the file is on the default branch; a pushed branch runs it through a (draft) pull request.

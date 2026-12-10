@@ -152,12 +152,11 @@ TEST(app_u8_double_grid_browser_model_and_workspace) {
 
   // Build on stub so we get a live snapshot with 2 seats.
   CHECK(w->perform("tree.build").ok());
-  for (int i = 0; i < 200; ++i) {
+  test::wait_until(1, [&] {
     w->tick();
     ui.drain();
-    if (w->browser().snapshot() && !w->browser().loading()) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return w->browser().snapshot() && !w->browser().loading();
+  });
   CHECK(w->browser().snapshot() != nullptr);
   CHECK(w->browser().snapshot()->seat_grids.empty());  // single grid by default
 
@@ -172,10 +171,10 @@ TEST(app_u8_double_grid_browser_model_and_workspace) {
 
   // Switch to EV: both grids show EV (no bands).
   CHECK(w->perform("view.data:ev:0").ok());
-  for (int i = 0; i < 100 && w->browser().loading(); ++i) {
+  test::wait_until(0.5, [&] {
     ui.drain();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return !w->browser().loading();
+  });
   s = w->browser().snapshot();
   CHECK(s && s->seat_grids.size() == 2);
   CHECK(s->seat_grids[0].title.find("EV") != std::string::npos);
@@ -185,12 +184,11 @@ TEST(app_u8_double_grid_browser_model_and_workspace) {
   // and an action filter applies strictly to seat 1 (acting seat).
   CHECK(w->perform("view.mode.strategy").ok());
   w->browser().go_to("X");
-  for (int i = 0; i < 100 && (w->browser().loading() || w->browser().path() != "X" ||
-                              !w->browser().snapshot() || w->browser().snapshot()->node().header.path != "X");
-       ++i) {
+  test::wait_until(0.5, [&] {
     ui.drain();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return !w->browser().loading() && w->browser().path() == "X" && w->browser().snapshot() &&
+           w->browser().snapshot()->node().header.path == "X";
+  });
   s = w->browser().snapshot();
   CHECK(s && s->node().header.path == "X" && s->node().header.actor == 1);
   CHECK(s->seat_grids.size() == 2);

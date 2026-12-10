@@ -2,10 +2,13 @@
 // brute-force evaluator over hand pairs, at every flop / turn node instance and at river instances of small
 // river, turn and flop spots; root values against Solver::root_values(); capture (CpuSolver / HybridSolver
 // average_cfv) against the generic evaluator; the EV identities of docs/design/nodeview.md §5.
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../solver_test_util.hpp"
@@ -535,6 +538,35 @@ TEST(api_values_stale_read_is_the_pass) {
   CHECK(summed > 10);
 }
 
+
+// memory_bytes() is read on other threads while queries build the river indexes lazily (a loaded file's
+// Solution::memory_bytes on the UI thread, navigate on the query thread; health1.md, TSan finding T1): the count
+// is published, never computed from the containers under construction. The TSan job checks the absence of the
+// race; every build checks the count grows with the indexes and ends stable.
+TEST(api_values_memory_bytes_while_querying) {
+  Spot sp = turn_spot();
+  CpuSolverOptions o;
+  o.num_threads = 2;
+  CpuSolver cpu(*sp.tree, sp.board, sp.hands, o);
+  cpu.iterate(3);
+  ValueEvaluator ev(cpu);
+  ev.value_pass();
+  const size_t rows = ev.memory_bytes();
+  CHECK(rows > 0);
+  const std::vector<NodeRef> rivers = all_instances(cpu, true, 4);
+  std::atomic<bool> done{false};
+  std::thread q([&] {
+    for (const NodeRef at : rivers)
+      for (int p = 0; p < 2; ++p) ev.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kEquity);
+    done.store(true);
+  });
+  size_t seen = ev.memory_bytes();  // at least one sample, even if the queries finish before the loop starts
+  while (!done.load()) seen = std::max(seen, ev.memory_bytes());
+  q.join();
+  const size_t after = ev.memory_bytes();
+  CHECK(seen >= rows && seen <= after);
+  CHECK(after > rows);  // the river indexes are counted
+}
 
 TEST(api_values_requires_pass_and_flags) {
   Spot sp = turn_spot();

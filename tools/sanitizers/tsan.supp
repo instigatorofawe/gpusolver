@@ -1,0 +1,3 @@
+# ThreadSanitizer suppressions (TSAN_OPTIONS=suppressions=...; the *-tsan test presets set it).
+# Third-party code only, one comment per entry saying why (docs/design/health1.md "Sanitizers").
+# Races in gpusolver's own code are fixed, never suppressed.

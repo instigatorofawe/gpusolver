@@ -1,5 +1,8 @@
 #include <omp/HandEvaluator.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "gpusolver/build_info.hpp"
 #include "test_framework.hpp"
 
@@ -13,6 +16,26 @@ omp::Hand hand(std::initializer_list<unsigned> cards) {
   return h;
 }
 }  // namespace
+
+namespace {
+// A temporary whose accessor returns a reference into it, as McTree(...).counts() does.
+struct Holder {
+  std::vector<long> v;
+  explicit Holder(long x) : v(64, x) {}
+  ~Holder() { std::fill(v.begin(), v.end(), -1); }
+  const std::vector<long>& values() const { return v; }
+};
+}  // namespace
+
+// CHECK_EQ keeps the operands' temporaries alive through the comparison (health1.md, ASan finding A2): the old
+// macro bound `const auto&` to `Holder(7).values()[3]` and then read the destroyed holder's storage (ASan:
+// stack-use-after-scope; without ASan the comparison read -1 or freed memory).
+TEST(test_framework_check_eq_keeps_temporaries_alive) {
+  const int before = gs::test::failures();
+  CHECK_EQ(Holder(7).values()[3], 7L);
+  CHECK_EQ(Holder(5).values().size(), size_t(64));
+  CHECK_EQ(gs::test::failures(), before);
+}
 
 TEST(build_info_mentions_version) { CHECK(gs::build_info().find("gpusolver") != std::string::npos); }
 

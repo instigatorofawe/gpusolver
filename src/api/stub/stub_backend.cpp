@@ -4,8 +4,10 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
@@ -20,6 +22,11 @@
 namespace gs::api::stub {
 
 namespace {
+
+// hold_warmup()
+std::mutex g_warmup_mu;
+std::condition_variable g_warmup_cv;
+bool g_warmup_held = false;
 
 using session::BuildRequest;
 using session::PathResolution;
@@ -126,6 +133,11 @@ class StubBackend final : public session::SolveBackend {
   int32_t threads() const override { return threads_; }
   bool needs_warmup() const override { return opts_.needs_warmup; }
   void iterate(uint32_t n) override {
+    if (opts_.needs_warmup && !warmed_) {
+      warmed_ = true;
+      std::unique_lock lk(g_warmup_mu);
+      g_warmup_cv.wait_for(lk, std::chrono::seconds(60), [] { return !g_warmup_held; });
+    }
     if (opts_.ms_per_iteration > 0)
       std::this_thread::sleep_for(std::chrono::microseconds(int64_t(opts_.ms_per_iteration * 1000 * n)));
     iteration_ += n;
@@ -680,9 +692,18 @@ class StubBackend final : public session::SolveBackend {
   std::map<std::string, std::vector<float>> overrides_;
   int32_t threads_ = 12;
   uint32_t iteration_ = 0, values_iteration_ = 0;
+  bool warmed_ = false;  // the first batch (the simulated warm-up) ran
 };
 
 }  // namespace
+
+void hold_warmup(bool hold) {
+  {
+    std::lock_guard lk(g_warmup_mu);
+    g_warmup_held = hold;
+  }
+  g_warmup_cv.notify_all();
+}
 
 std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts) {
   return std::make_unique<StubBackend>(opts);

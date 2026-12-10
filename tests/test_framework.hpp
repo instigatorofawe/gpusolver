@@ -47,6 +47,13 @@ inline void report(const char* file, int line, const std::string& msg) {
   std::cerr << "  FAILED " << file << ":" << line << ": " << msg << "\n";
 }
 
+template <class A, class B>
+void check_eq(const A& a, const B& b, const char* file, int line, const char* expr_a, const char* expr_b) {
+  if (!(a == b))
+    report(file, line,
+           std::string("CHECK_EQ(") + expr_a + ", " + expr_b + "): " + std::to_string(a) + " vs " + std::to_string(b));
+}
+
 }  // namespace gs::test
 
 #define GS_CAT_(a, b) a##b
@@ -62,15 +69,12 @@ inline void report(const char* file, int line, const std::string& msg) {
     if (!(cond)) ::gs::test::report(__FILE__, __LINE__, "CHECK(" #cond ")"); \
   } while (0)
 
-#define CHECK_EQ(a, b)                                                                     \
-  do {                                                                                     \
-    const auto& gs_a_ = (a);                                                               \
-    const auto& gs_b_ = (b);                                                               \
-    if (!(gs_a_ == gs_b_))                                                                 \
-      ::gs::test::report(__FILE__, __LINE__,                                               \
-                         "CHECK_EQ(" #a ", " #b "): " + std::to_string(gs_a_) + " vs " +  \
-                             std::to_string(gs_b_));                                       \
-  } while (0)
+// Both operands go to check_eq as arguments of one call, so temporaries in them live until the comparison and
+// the report are done. (Binding them to `const auto&` locals did not: in CHECK_EQ(make().member(), x) the
+// temporary died at the end of the declaration and the comparison read a dead object; docs/design/health1.md.)
+// As function arguments, `a` and `b` are evaluated in an unspecified order: operands must not depend on each
+// other's side effects.
+#define CHECK_EQ(a, b) ::gs::test::check_eq((a), (b), __FILE__, __LINE__, #a, #b)
 
 #define CHECK_NEAR(a, b, tol)                                                              \
   do {                                                                                     \

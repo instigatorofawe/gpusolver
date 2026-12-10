@@ -1,0 +1,121 @@
+# Sanitizer builds (docs/design/health1.md "Sanitizers"), on Linux x86-64 clang (CPU build: no CUDA, no GUI).
+#   asan-ubsan  AddressSanitizer + UndefinedBehaviorSanitizer (+ LeakSanitizer, Linux only) over ctest. Push to
+#               main and pull requests: the fast subset (tools/sanitizers/fast_skip.txt leaves out the slowest
+#               ctest entries and test cases). Nightly and manual dispatch: the full suite (about an hour).
+#   tsan        ThreadSanitizer over the concurrency tests (ctest -L tsan: tests/CMakeLists.txt), every event.
+# Separate from ci.yml: a sanitizer report never hides the plain build's result, and the jobs can be re-run alone.
+name: Sanitizers
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md', 'results/**']
+  pull_request:
+    paths-ignore: ['docs/**', '**.md', 'results/**']
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'ASan+UBSan: the full suite (else the fast subset)'
+        type: boolean
+        default: true
+  schedule:
+    - cron: '30 9 * * *'
+
+concurrency:
+  group: sanitizers-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_SLOPPINESS: pch_defines,time_macros
+
+jobs:
+  asan-ubsan:
+    name: asan+ubsan (linux x86-64 clang, ${{ (github.event_name == 'schedule' || inputs.full) && 'full' || 'fast subset' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FULL: ${{ (github.event_name == 'schedule' || inputs.full) && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # jsonschema for ctest's schema tests (they skip without it).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q jsonschema
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang llvm ninja-build
+          clang++ --version
+          # The runners' kernels randomize mmap with up to 32 bits, more than the sanitizer runtimes of Ubuntu's
+          # clang 18 expect ("ThreadSanitizer: unexpected memory mapping", ASan shadow failures): 28 bits, the
+          # older default, is what they were built for.
+          sudo sysctl vm.mmap_rnd_bits=28
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: sanitizers-asan
+          max-size: 500M
+
+      # Portable baseline as in ci.yml (ccache keys on the command line; never -march=native).
+      - name: Configure
+        run: >
+          cmake --preset linux-clang-asan -G Ninja -DPython3_EXECUTABLE="$(command -v python)"
+          -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+
+      - name: Build
+        run: cmake --build --preset linux-clang-asan
+
+      # The test preset sets ASAN_OPTIONS / UBSAN_OPTIONS / LSAN_OPTIONS and GPUSOLVER_TEST_TIME_SCALE.
+      - name: Test (full suite)
+        if: env.FULL == '1'
+        run: ctest --preset linux-clang-asan -j 3 --timeout 3600
+
+      - name: Test (fast subset)
+        if: env.FULL != '1'
+        run: |
+          exclude=$(awk '$1=="ctest"{printf "%s^%s$", sep, $2; sep="|"}' tools/sanitizers/fast_skip.txt)
+          export GPUSOLVER_TEST_SKIP=$(awk '$1=="case"{printf "%s%s", sep, $2; sep=","}' tools/sanitizers/fast_skip.txt)
+          ctest --preset linux-clang-asan -j 3 --timeout 1800 -E "$exclude"
+
+  tsan:
+    name: tsan (linux x86-64 clang, concurrency tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang llvm ninja-build
+          clang++ --version
+          sudo sysctl vm.mmap_rnd_bits=28  # see the asan-ubsan job
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: sanitizers-tsan
+          max-size: 500M
+
+      - name: Configure
+        run: >
+          cmake --preset linux-clang-tsan -G Ninja -DGPUSOLVER_BUILD_BENCH=OFF
+          -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto
+
+      # Only the binaries the tsan label runs.
+      - name: Build
+        run: >
+          cmake --build --preset linux-clang-tsan
+          --target gpusolver_tests gs_mccfr_tests gpusolver_mccfr_tests gpusolver_app_tests mc6_validate
+
+      # The test preset sets TSAN_OPTIONS (halt on the first report, tools/sanitizers/tsan.supp) and
+      # GPUSOLVER_TEST_TIME_SCALE.
+      - name: Test
+        run: ctest --preset linux-clang-tsan -L tsan --timeout 2400

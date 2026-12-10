@@ -1,0 +1,59 @@
+# The ASan+UBSan fast subset (.github/workflows/sanitizers.yml, on push and pull request; docs/design/health1.md
+# "Sanitizers"): what it leaves out of the full suite, which runs nightly and on manual dispatch.
+#   ctest <name>   a ctest entry, excluded with ctest -E
+#   case  <name>   a test case of the self-registering binaries (tests/test_main.cpp), excluded through
+#                  GPUSOLVER_TEST_SKIP; a substring, so each name must match only its own case
+# Chosen by wall time under ASan+UBSan on an M-series Mac (seconds after each entry, ctest -j3, loaded machine):
+# the ctest entries above ~30 s and the cases of 8 s and more. Together they are about three quarters of the
+# full run's time.
+
+# Validation runs and tools (each covered nightly).
+ctest isolver_eval                         227
+ctest gpusolver_mccfr_mc19_ev_gate_6max    176
+ctest gpusolver_mccfr_mc8_hu_eqr_gate      140
+ctest gpusolver_mccfr_v6_reduction_hu_10    66
+ctest gpusolver_mccfr_v6_reduction_hu_6     41
+ctest gs_equity_hu_regenerate               34
+
+# Test cases.
+case  hu_game_exact_values_match_engine                               257
+case  mc12a_lbr_api_and_exact_subgame                                 107
+case  mc11_evaluate_flop_tiny                                          81
+case  mc11_evaluate_flop_iso_needs_invariant_buckets                   80
+case  mc11c_flops_eval_full_ranges_and_threads                         63
+case  equity_threeway_reduction_and_flush                              51
+case  equity_ensure_table_cache                                        46
+case  app_ua2_real_engine                                              42
+case  mccfr_rules_deep_lines                                           40
+case  tied_flop_sampling                                               33
+case  isomorphic_layout_batches_on_gpu_use_unique_board_tables         32
+case  hybrid_host_device_evaluation_matches_cpu_path                   31
+case  hand_categories_brute_force_random                               26
+case  mc11c_es_on_flop_set_deterministic                               25
+case  solver_ref_isomorphism_flop_equivalence                          24
+case  mc11_project_round_trip_and_exact_solve                          24
+case  solver_pcs_every_outcome_drawn_equals_full_width                 23
+case  api_e10b_exact_symmetry_and_monotone_orbit                       21
+case  terminal_pipeline_isomorphic_srp_layout_matches_cpu_kernels      20
+case  solver_ref_flop_matches_brute_force                              20
+case  rake_cpu_matches_ref                                             18
+case  mccfr_rules_fuzz                                                 17
+case  plo_taxonomy_vs_brute_force                                      16
+case  solver_pcs_first_iteration_unbiased                              15
+case  rake_ref_matches_pfs_R2_turn                                     15
+case  mc14_api_three_way_flop_solve_save_open                          15
+case  plo_range_card_specs                                             14
+case  api_e10_int_lock_above_isomorphic_deal_conflicts                 14
+case  plo_eval_vs_independent_oracle                                   12
+case  mc12a_lbr_pushfold_matches_exact_best_response                   12
+case  mc11c_flops_eval_matches_brute_force                             12
+case  poker_showdown_random_vs_reference                               11
+case  plo_eval_distinct_ranks_per_river                                11
+case  mc14_flop_sampled_best_response                                  11
+case  mc19_values_3way_pushfold_vs_brute_force                         10
+case  hybrid_host_continuation_is_bitwise                              10
+case  api_e10_int_locked_edited_save_as_and_continue                   10
+case  solver_cpu_fixed_profile_matches_ref_and_brute_force              9
+case  hybrid_host_pcs_every_outcome_equals_full_width                   9
+case  solver_pcs_converges_on_small_spots                               8
+case  plo_equity_exact_preflop_vs_oracle                                8

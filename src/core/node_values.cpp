@@ -77,13 +77,13 @@ ValueEvaluator::ValueEvaluator(Solver& solver, bool capture)
 
 ValueEvaluator::~ValueEvaluator() = default;
 
-size_t ValueEvaluator::memory_bytes() const {
+void ValueEvaluator::publish_bytes() {
   size_t b = (upper_[0].capacity() + upper_[1].capacity() + wt_[0].capacity() + wt_[1].capacity()) * sizeof(float);
   for (const auto& ix : rix_)
     if (ix)
       b += ix->concat_order().size() * 2 + ix->segments().size() * 2 + ix->lookups().size() * sizeof(TravLookup) +
            size_t(ix->n_boards()) * size_t(ix->n_trav() + ix->n_opp()) * 4;
-  return b;
+  bytes_.store(b, std::memory_order_relaxed);
 }
 
 float* ValueEvaluator::upper_row(int p, NodeRef at) {
@@ -99,6 +99,7 @@ void ValueEvaluator::reserve() {
     upper_[p].resize(size_t(n_upper_) * size_t(nh_[p]));
     wt_[p].resize(size_t(n_upper_) * size_t(nh_[p]));
   }
+  publish_bytes();
 }
 
 void ValueEvaluator::value_pass() {
@@ -242,7 +243,10 @@ const RiverTerminalIndex& ValueEvaluator::index(int p) {
         rb, {solver_.hands(0), solver_.hands(1)}, {solver_.initial_weights(0), solver_.initial_weights(1)}, false,
         int(rb.size())));
   }
-  if (!rix_[p]) rix_[p] = std::make_unique<RiverTerminalIndex>(solver_.hands(p), solver_.hands(1 - p), rbs_->boards);
+  if (!rix_[p]) {
+    rix_[p] = std::make_unique<RiverTerminalIndex>(solver_.hands(p), solver_.hands(1 - p), rbs_->boards);
+    publish_bytes();
+  }
   return *rix_[p];
 }
 

@@ -34,8 +34,11 @@ namespace api = gs::api;
 
 namespace {
 
+// Drains the UI queue until the browser has a snapshot and nothing loading; waits up to max_ms x
+// GPUSOLVER_TEST_TIME_SCALE.
 bool settle(BrowserModel& b, ManualPoster& ui, int max_ms = 2000) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_ms);
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::duration<double, std::milli>(max_ms * gs::test::time_scale());
   while (std::chrono::steady_clock::now() < deadline) {
     ui.drain();
     if (!b.loading() && b.snapshot()) return true;
@@ -52,21 +55,19 @@ std::unique_ptr<JobModel> solved_stub(uint32_t iters = 10) {
   api::EngineOptions eo;
   eo.engine_id = "hu_postflop_stub";
   j->build(doc->spot_json, eo);
-  for (int i = 0; i < 200; ++i) {
+  test::wait_until(1, [&] {
     j->poll();
-    if (j->state() == api::JobState::kReady) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return j->state() == api::JobState::kReady;
+  });
   if (iters > 0) {
     api::Targets t;
     t.max_iterations = iters;
     t.target_metric = 0;
     j->go(t);
-    for (int i = 0; i < 400; ++i) {
+    test::wait_until(2, [&] {
       j->poll();
-      if (j->state() == api::JobState::kFinished || j->state() == api::JobState::kStopped) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+      return j->state() == api::JobState::kFinished || j->state() == api::JobState::kStopped;
+    });
   }
   return j;
 }
@@ -468,8 +469,7 @@ TEST(app_u15_node_cache_and_prefetch) {
   // Wait for the background prefetch of every root child (generous: a loaded machine, e.g. ctest -j4 in a VM,
   // took longer than the old 0.5 s and the child taken below was not cached yet).
   const size_t children = b.snapshot() ? b.snapshot()->node().header.actions.size() : 1;
-  for (int i = 0; i < 1000 && b.prefetched_count() < children; ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  test::wait_until(5, [&] { return b.prefetched_count() >= children; });
   CHECK(b.prefetched_count() >= 1);
   const uint64_t hits_before = b.cache_hits();
   const uint64_t sent_before = b.queries_sent();
@@ -500,9 +500,8 @@ TEST(app_u15_node_cache_and_prefetch) {
   b.go_to("-");
   CHECK(settle(b, ui));
   const uint64_t pf0 = b.prefetched_count();
-  for (int i = 0; i < 100 && b.prefetched_count() < pf0 + 2; ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  CHECK(b.prefetched_count() >= pf0 + 2);
+  // As above: up to 5 s x GPUSOLVER_TEST_TIME_SCALE (0.5 s, unscaled, failed once under ASan on a loaded Mac).
+  CHECK(test::wait_until(5, [&] { return b.prefetched_count() >= pf0 + 2; }));
   b.set_extra_fields(0);
   const uint64_t sent_pf = b.queries_sent();
   b.go_to("X");
@@ -519,11 +518,10 @@ TEST(app_u15_strategy_react_cancel_not_cached) {
   api::EngineOptions eo;
   eo.engine_id = "hu_postflop_stub";
   CHECK(job->build(doc->spot_json, eo).ok());
-  for (int i = 0; i < 200; ++i) {
+  test::wait_until(1, [&] {
     job->poll();
-    if (job->state() == api::JobState::kReady) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return job->state() == api::JobState::kReady;
+  });
   api::Targets t;
   t.max_iterations = 400;
   t.target_metric = 0;
@@ -539,11 +537,10 @@ TEST(app_u15_strategy_react_cancel_not_cached) {
     ui.drain();
   }
   job->stop();
-  for (int i = 0; i < 400; ++i) {
+  test::wait_until(2, [&] {
     job->poll();
-    if (job->state() == api::JobState::kStopped || job->state() == api::JobState::kFinished) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return job->state() == api::JobState::kStopped || job->state() == api::JobState::kFinished;
+  });
   b.go_to("-");
   CHECK(settle(b, ui));
   const auto* snap = b.snapshot();
@@ -601,11 +598,10 @@ TEST(app_u15_line_memory) {
   eo2.engine_id = "hu_postflop";
   eo2.engine_json = R"({"backend":"cpu"})";
   CHECK(job2->build(doc2->spot_json, eo2).ok());
-  for (int i = 0; i < 600; ++i) {
+  test::wait_until(6, [&] {
     job2->poll();
-    if (job2->state() == api::JobState::kReady) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
+    return job2->state() == api::JobState::kReady;
+  });
   CHECK(job2->state() == api::JobState::kReady);
   BrowserModel b2(ui.poster());
   b2.set_line_memory(true);
@@ -722,23 +718,21 @@ TEST(app_u15_lock_requery_and_manual_refresh_no_double_query) {
   CHECK(ws.perform("tree.build").ok());
   // Generous waits (they end as soon as the state is reached): under ctest -j4 in a small VM the old 1 s / 2 s
   // limits ran out, the job was still solving, and the lock apply below was refused.
-  for (int i = 0; i < 2000; ++i) {
+  test::wait_until(10, [&] {
     ws.tick();
     ui.drain();
-    if (ws.job().state() == api::JobState::kReady) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return ws.job().state() == api::JobState::kReady;
+  });
   CHECK(ws.job().state() == api::JobState::kReady);
   api::Targets tgt;
   tgt.max_iterations = 5;
   tgt.target_metric = 0;
   CHECK(ws.job().go(tgt).ok());
-  for (int i = 0; i < 4000; ++i) {
+  test::wait_until(20, [&] {
     ws.tick();
     ui.drain();
-    if (ws.job().state() == api::JobState::kFinished || ws.job().state() == api::JobState::kStopped) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return ws.job().state() == api::JobState::kFinished || ws.job().state() == api::JobState::kStopped;
+  });
   CHECK(settle(ws.browser(), ui));
   ws.tick();
   ui.drain();
@@ -804,11 +798,11 @@ TEST(app_u15_value_refresh_survives_a_new_job) {
   CHECK(ws.perform("tree.build").ok());
   CHECK(ws.job().engine_id() == "nlhe_mccfr_stub");
   CHECK(ws.job().value_refresh().enabled);
-  for (int i = 0; i < 400 && ws.job().state() == gs::api::JobState::kBuilding; ++i) {
+  test::wait_until(2, [&] {
     ui.drain();
     ws.tick();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    return ws.job().state() != gs::api::JobState::kBuilding;
+  });
   ws.document().update("to hu", [&](SpotDocument& d) { d.spot_json = hu->spot_json; });
   CHECK(ws.perform("tree.build").ok());
   CHECK(ws.job().engine_id() == "hu_postflop_stub");

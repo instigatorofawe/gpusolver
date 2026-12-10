@@ -161,3 +161,43 @@ gs_core_header_check(gs_pushfold gs_pushfold "${_gs_pushfold_allowed}" "${_gs_pu
 # MC9: the postflop card abstraction (docs/design/mc9.md): gs_abs_tests, gs_core_header_check_gs_abs, the
 # golden subset checks.
 add_subdirectory(abs)
+
+# ThreadSanitizer (docs/design/health1.md "Sanitizers"): in a GPUSOLVER_SANITIZE=thread build, the concurrency
+# tests as their own ctest entries, label tsan (the sanitizers workflow runs ctest -L tsan). The cases are picked
+# by what they exercise (the thread pool, JobCore / the session layer and the job threads, the hybrid host
+# backend's shards and syncs, the MCCFR trainers in Hogwild and deterministic mode, the preflop / flop engines'
+# jobs, the app's job model and query worker) and by time: TSan runs them 5-15x slower, so the long numeric
+# cases (brute-force references, multi-minute solves) stay with the ASan job. The plain entries above still
+# exist in the TSan build; run them with ctest -LE tsan when there is time.
+if(GPUSOLVER_SANITIZE STREQUAL "thread")
+  add_test(NAME tsan_gpusolver_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_tests> COMMAND gpusolver_tests
+    thread_pool
+    # JobCore, the query queue and progress board, the facade's jobs and live solutions, value refresh.
+    api_job_ api_query_queue api_progress_board api_check_schedule api_e2b_job_core api_e2b_facade_set_value_refresh
+    api_e7c_queries_during_solve_change_nothing api_e7c_job_core api_e7c_solution_save api_engine_hu_solve_save_open
+    api_save_probe_open api_mccfr_stub_facade api_hu_job_lifecycle_river api_hu_stop_continue_equivalence
+    api_hu_set_performance_runtime api_hu_value_refresh_while_running api_hu_hybrid_warmup api_hu_memory_reporting
+    api_wave_b_auto_refresh_edited_bitwise_queries_before_check api_wave_b_query_pass_in_batch_drain_counts_elapsed
+    api_values_memory_bytes_while_querying api_solver_runtime_threads_deterministic
+    # The hybrid host backend (HybridSolver<HostDevice>): concurrent reads, syncs, shards, continuation.
+    hybrid_host_concurrent_strategy_reads hybrid_host_reads_between_iterations_change_nothing
+    hybrid_host_device_evaluation_syncs_nothing hybrid_host_half_syncs hybrid_host_partial_offload_matches_cpu
+    hybrid_host_deterministic hybrid_host_resident_equals_shared hybrid_host_device_memory_is_shared
+    hybrid_host_stats_and_fallbacks hybrid_host_continuation_across_backends hybrid_host_device_failure_is_fatal
+    hybrid_host_memory_budget hybrid_host_state_import_syncs_once hybrid_host_pcs_deterministic
+    hybrid_host_pcs_advance_iterations_is_cpu_bitwise hybrid_host_pcs_set_iterations_one_settles_once)
+  # The MCCFR core: every trainer case (Hogwild and deterministic, set_pool, checkpoints, locks).
+  add_test(NAME tsan_gs_mccfr_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gs_mccfr_tests> COMMAND gs_mccfr_tests)
+  # The nlhe_mccfr / flop engines and their jobs, without the long numeric references.
+  add_test(NAME tsan_gpusolver_mccfr_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_mccfr_tests> COMMAND gpusolver_mccfr_tests
+    -mc11_evaluate_flop -mc11_project_round_trip -mc11c_es_on_flop_set -mc11c_flops_eval -mc12a_lbr
+    -mc14_flop_sampled_best_response -mc14_river_exact_best_response -mc14_api_three_way_flop_solve_save_open
+    -mc19_values_hu_equity_leaves_exact -mc19_values_3way_pushfold_vs_brute_force -mc8_class_game_leaves_match_es_game
+    -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown)
+  # The app core: JobModel, the query worker, loaders, the registry, workspaces; not the real-engine exact solve.
+  add_test(NAME tsan_gpusolver_app_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_app_tests> COMMAND gpusolver_app_tests -app_ua2_real_engine)
+  # The ES trainer's deterministic mode at 6 seats on several threads, against the same game relabeled.
+  add_test(NAME tsan_mc6_invariants WORKING_DIRECTORY $<TARGET_FILE_DIR:mc6_validate> COMMAND mc6_validate invariants --seats 6 --stacks 10 --rounds 4)
+  set_tests_properties(tsan_gpusolver_tests tsan_gs_mccfr_tests tsan_gpusolver_mccfr_tests tsan_gpusolver_app_tests
+                       tsan_mc6_invariants PROPERTIES LABELS tsan)
+endif()
