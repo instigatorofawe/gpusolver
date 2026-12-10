@@ -125,9 +125,11 @@ PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
       throw std::invalid_argument("a restricted flop set plays the true game (terminal_model true_game)");
     double total = 0;
     for (const auto& f : settings_.flops) {
-      const CardMask m = card_bit(f.cards[0]) | card_bit(f.cards[1]) | card_bit(f.cards[2]);
-      if (f.cards[0] >= kNumCards || f.cards[1] >= kNumCards || f.cards[2] >= kNumCards || std::popcount(m) != 3)
+      // Range-check before card_bit: a shift by 64 or more is undefined.
+      if (f.cards[0] >= kNumCards || f.cards[1] >= kNumCards || f.cards[2] >= kNumCards)
         throw std::invalid_argument("a flop of the flop set needs three distinct cards");
+      const CardMask m = card_bit(f.cards[0]) | card_bit(f.cards[1]) | card_bit(f.cards[2]);
+      if (std::popcount(m) != 3) throw std::invalid_argument("a flop of the flop set needs three distinct cards");
       if (!(f.weight > 0) || !std::isfinite(f.weight))
         throw std::invalid_argument("flop weights must be positive and finite");
       total += f.weight;

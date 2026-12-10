@@ -1,8 +1,9 @@
 // MC11c step 1 (docs/design/mc11c.md): the restricted flop set of the game, the exact flop-set evaluator (values, the
 // perfect-recall best response against a brute force over every deal, the abstract best response's pure strategy
 // and its monotone sweeps, zero NashConv at a full-width CFR solution of a perfect-recall flop-set game, thread
-// determinism) and the convergence distances (zero against themselves, symmetric, class values consistent with
-// the game value). Synthetic buckets, the committed heads-up class table.
+// determinism), the convergence distances (zero against themselves, symmetric, class values consistent with the
+// game value, basis weights with the flop set's card removal) and the harness's snapshot schedule (seed pairs
+// matched by schedule point). Synthetic buckets, the committed heads-up class table.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -306,6 +307,16 @@ TEST(mc11c_flop_set_deals) {
     threw = true;
   }
   CHECK(threw);
+  // A card out of range is refused before it is turned into a mask bit (a shift by 64 or more is undefined).
+  for (gs::Card bad_card : {gs::Card(52), gs::Card(64), gs::Card(200)}) {
+    threw = false;
+    try {
+      Game bad(small_spot(500), {{{gs::Card(0), gs::Card(5), bad_card}, 1.0}}, {4, 4, 4});
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
 }
 
 // The evaluator against the brute force over every deal (weighted ranges, one flop): the profile's values and the
@@ -565,10 +576,21 @@ TEST(mc11c_distances) {
   CHECK(!mixb.edge_by_values);
 }
 
-// ES on a flop-set blueprint: deterministic mode with one seed gives the same tables at any thread count and twice;
-// another seed differs; the flop-set evaluator's values of the average are reproducible.
+// ES on a flop-set blueprint: deterministic mode with one seed gives the same tables at 1 and 4 threads and on a
+// repeat of the same run; another seed differs; the flop-set evaluator's values of the average (preflop profile and
+// postflop rows copied out of the engine) are the same, bit for bit, for the runs whose tables are.
 TEST(mc11c_es_on_flop_set_deterministic) {
   Game gm(small_spot(500), {{cards3("Kd7h2c"), 1.0}}, {4, 4, 4});
+  gs::ThreadPool pool(gs::ThreadPoolOptions{3, 0, gs::ThreadQos::kUserInitiated});
+  const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
+  nlhe::FlopsEvalOptions eo;
+  eo.ir_sweeps = 1;
+  struct Out {
+    uint64_t hash;
+    std::vector<double> profile;
+    std::vector<float> post;
+    nlhe::FlopsEval eval;
+  };
   auto run = [&](uint64_t seed, int threads) {
     gs::mccfr::TrainerOptions o = nlhe::default_options(true);
     o.mode = gs::mccfr::Mode::kDeterministic;
@@ -578,12 +600,162 @@ TEST(mc11c_es_on_flop_set_deterministic) {
     o.epoch_iterations = 4 * 1024;
     nlhe::Engine e(rules::PreflopTree(*gm.tree), gm.game->settings(), nullptr, o, threads);
     e.run_rounds(4);
-    return std::make_pair(e.store_hash(), e.average_profile());
+    Out out{e.store_hash(), e.average_profile(), {}, {}};
+    const nlhe::TablePolicy post = nlhe::TablePolicy::of_engine(e);
+    out.post = post.rows();
+    out.eval = ev.evaluate(nlhe::Policy{out.profile, &post}, eo);
+    return out;
   };
-  const auto a = run(3, 1), b = run(3, 4), c = run(4, 2);
-  CHECK_EQ(a.first, b.first);
-  CHECK(a.first != c.first);
-  CHECK(a.second == b.second);
+  const Out a = run(3, 1), b = run(3, 4), a2 = run(3, 1), c = run(4, 2);
+  CHECK_EQ(a.hash, b.hash);
+  CHECK_EQ(a.hash, a2.hash);
+  CHECK(a.hash != c.hash);
+  CHECK(a.profile == b.profile);
+  CHECK(a.profile == a2.profile);
+  CHECK(a.post == b.post);
+  CHECK(a.post == a2.post);
+  for (const Out* x : {&b, &a2}) {
+    for (int s = 0; s < 2; ++s) {
+      CHECK_EQ(x->eval.value[size_t(s)], a.eval.value[size_t(s)]);
+      CHECK_EQ(x->eval.br_pr[size_t(s)], a.eval.br_pr[size_t(s)]);
+      CHECK_EQ(x->eval.br_ir[size_t(s)], a.eval.br_ir[size_t(s)]);
+      CHECK(x->eval.class_value[size_t(s)] == a.eval.class_value[size_t(s)]);
+    }
+    CHECK(x->eval.action_cfv == a.eval.action_cfv);
+  }
+  CHECK(c.eval.value[0] != a.eval.value[0]);
+  std::printf("  seed 3: value %.6f chips, NashConv PR %.3f / IR %.3f chips; seed 4: value %.6f\n", a.eval.value[0],
+              a.eval.nash_conv_pr(), a.eval.nash_conv_ir(), c.eval.value[0]);
+}
+
+// Game (c)'s distance weights account for the flop's card removal: the basis built with the evaluator's joint class
+// distribution weights (decision, class) by exactly P(actor holds c) x own reach x P(opponent reaches | c) as the
+// evaluator computes them, and differs from the full deck's where the flop blocks a class (AA on 3c Kc Ad: 3 of
+// 1,176 hands, not 6 of 1,326).
+TEST(mc11c_basis_weights_flop_set) {
+  const std::array<double, 2> st{10, 10};
+  rules::PreflopTree tree = gs::pushfold::compile_or_throw(gs::pushfold::pushfold_spot(2, st, 0.0));
+  nlhe::GameSettings gsett;
+  gsett.flops = {{cards3("3cKcAd"), 1.0}};
+  const nlhe::PreflopGame g(tree, gsett);
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
+  const nlhe::HuFlopsEvaluator fe(g, &pool);
+  const std::vector<double> prof = mixed_profile(tree, 7);
+  nlhe::FlopsEvalOptions fast;
+  fast.pr_best_response = false;
+  fast.ir_sweeps = 0;
+  const nlhe::FlopsEval ev = fe.evaluate(nlhe::Policy{prof, nullptr}, fast);
+  const std::vector<double>& pp = fe.class_pair_prob();
+  CHECK_EQ(pp.size(), size_t(169 * 169));
+  // Sums to 1; its marginals are the evaluator's class probabilities.
+  double tot = 0;
+  for (double x : pp) tot += x;
+  CHECK_NEAR(tot, 1.0, 1e-12);
+  for (int c = 0; c < 169; ++c) {
+    double m0 = 0, m1 = 0;
+    for (int o = 0; o < 169; ++o) {
+      m0 += pp[size_t(c) * 169 + size_t(o)];
+      m1 += pp[size_t(o) * 169 + size_t(c)];
+    }
+    CHECK_NEAR(m0, ev.class_prob[0][size_t(c)], 1e-14);
+    CHECK_NEAR(m1, ev.class_prob[1][size_t(c)], 1e-14);
+  }
+  int aa = -1;
+  for (int c = 0; c < 169; ++c)
+    if (gs::hand_class_name(c) == "AA") aa = c;
+  CHECK(aa >= 0);
+  CHECK_NEAR(ev.class_prob[0][size_t(aa)], 3.0 / 1176.0, 1e-14);
+  // The basis against the evaluator's own reach decomposition, at every decision and class.
+  cv::DistanceOptions o;
+  const cv::DistanceBasis b = cv::make_basis(tree, prof, nullptr, o, pp);
+  const cv::DistanceBasis full = cv::make_basis(tree, prof, nullptr, o);
+  const std::vector<double> reach = cv::own_reach(tree, prof);
+  double worst = 0;
+  int checked = 0;
+  for (int32_t n : tree.decision_nodes()) {
+    const rules::Node& nd = tree.node(n);
+    const size_t d = size_t(nd.decision);
+    for (int c = 0; c < 169; ++c) {
+      const double own = reach[size_t(n) * 2 * 169 + size_t(nd.actor) * 169 + size_t(c)];
+      const double om = ev.opp_mass[d * 169 + size_t(c)];
+      const double want = ev.class_prob[size_t(nd.actor)][size_t(c)] * own * om;
+      worst = std::max(worst, std::fabs(b.weight[d * 169 + size_t(c)] - want));
+      if (ev.class_prob[size_t(nd.actor)][size_t(c)] > 0)
+        worst = std::max(worst, std::fabs(b.class_reach[d * 169 + size_t(c)] - own * om));
+      ++checked;
+    }
+  }
+  std::printf("  %d (decision, class) weights against the evaluator: max |diff| %.3g; root AA %.6f (full deck %.6f)\n",
+              checked, worst, b.weight[size_t(aa)], full.weight[size_t(aa)]);
+  CHECK(worst < 1e-12);  // class_reach is up to 1; the sums run in different orders
+  CHECK_NEAR(b.reach[0], 1.0, 1e-12);
+  CHECK_NEAR(b.weight[size_t(aa)], 3.0 / 1176.0, 1e-14);  // the root: P(SB holds AA) with the flop's removal
+  CHECK_NEAR(full.weight[size_t(aa)], 6.0 / 1326.0, 1e-14);
+  // A wrong-size table is refused.
+  bool threw = false;
+  try {
+    const std::vector<double> bad(10, 0.0);
+    (void)cv::make_basis(tree, prof, nullptr, o, bad);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+// The harness's snapshot schedule: a snapshot stands for the last schedule point its budget reached, and seed pairs
+// are matched by that point, not by snapshot order. The review's case: two seeds whose steps cross different sets of
+// points (0.082 s and 0.072 s a step on a 12-point schedule from 0.05 s to 3 s) take different numbers of
+// snapshots; pairing by order would compare different budgets, pairing by point never does.
+TEST(mc11c_schedule_pairs_by_point) {
+  const std::vector<double> sched = cv::snapshot_schedule(0.05, 3.0, 12);
+  CHECK_EQ(sched.size(), size_t(12));
+  CHECK_NEAR(sched.front(), 0.05, 1e-15);
+  CHECK_NEAR(sched.back(), 3.0, 1e-12);
+  for (size_t i = 1; i < sched.size(); ++i) CHECK(sched[i] > sched[i - 1]);
+  struct Run {
+    std::vector<int> points;
+    std::vector<double> at;  // progress at each snapshot
+  };
+  auto drive = [&](std::vector<double> steps) {  // step sizes, the last repeated
+    Run r;
+    double x = 0;
+    size_t k = 0;
+    r.points = cv::run_schedule(
+        sched, [&] { return x; }, [&] { x += steps[std::min(k++, steps.size() - 1)]; },
+        [&](int) { r.at.push_back(x); });
+    return r;
+  };
+  const Run a = drive({0.082}), b = drive({0.072}), huge = drive({10.0}), fine = drive({0.001});
+  for (const Run* r : {&a, &b, &huge, &fine}) {
+    CHECK_EQ(r->points.size(), r->at.size());
+    CHECK_EQ(r->points.back(), 11);
+    for (size_t i = 0; i < r->points.size(); ++i) {
+      const int p = r->points[i];
+      if (i > 0) CHECK(p > r->points[i - 1]);
+      CHECK(r->at[i] >= sched[size_t(p)]);  // the snapshot's budget is in [sched[p], sched[p + 1])
+      if (p + 1 < int(sched.size())) CHECK(r->at[i] < sched[size_t(p) + 1]);
+    }
+  }
+  CHECK_EQ(huge.points.size(), size_t(1));
+  CHECK_EQ(fine.points.size(), size_t(12));  // small steps: every point
+  CHECK(a.points != b.points);               // the case of the review: the seeds skip different points
+  bool order_misaligned = false;
+  for (size_t i = 0; i < std::min(a.points.size(), b.points.size()); ++i)
+    order_misaligned = order_misaligned || a.points[i] != b.points[i];
+  CHECK(order_misaligned);  // pairing by order would compare different budgets
+  const auto pairs = cv::pair_by_point(a.points, b.points);
+  size_t common = 0;
+  for (int p : a.points) common += std::count(b.points.begin(), b.points.end(), p) ? 1 : 0;
+  CHECK_EQ(pairs.size(), common);
+  for (const auto& [i, j] : pairs) CHECK_EQ(a.points[i], b.points[j]);
+  std::printf("  points 0.082 s steps:");
+  for (int p : a.points) std::printf(" %d", p);
+  std::printf("; 0.072 s steps:");
+  for (int p : b.points) std::printf(" %d", p);
+  std::printf("; %zu pairs\n", pairs.size());
+  // Ascending pairs; a run against itself pairs every snapshot.
+  for (size_t k = 1; k < pairs.size(); ++k) CHECK(pairs[k][0] > pairs[k - 1][0] && pairs[k][1] > pairs[k - 1][1]);
+  CHECK_EQ(cv::pair_by_point(a.points, a.points).size(), a.points.size());
 }
 
 // Game (d)'s values: MC19's sampled root values, as values_of_root turns them into game values (blinds subtracted),

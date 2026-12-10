@@ -89,6 +89,10 @@ class HuFlopsEvaluator {
   uint64_t bytes() const;       // the fixed tables
   uint64_t peak_bytes() const;  // value / reach buffers held at once in the last evaluate() (pool high-water mark)
   int flops() const;
+  // The deal's joint hand-class distribution, [c0 * 169 + c1] = P(seat 0 holds c0 and seat 1 holds c1): the flop by
+  // weight, the hands around it (the flop's card removal and the seats' range weights included; sums to 1). The
+  // basis weights of the convergence distances on this game (converge::make_basis).
+  const std::vector<double>& class_pair_prob() const;
   // River nodes of the public tree (decisions, chance and terminals at the river), a cost indicator.
   int64_t river_nodes() const;
 

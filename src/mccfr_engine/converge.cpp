@@ -192,10 +192,18 @@ PreflopValues values_of_root(const PreflopGame& game, const NodeValues& root) {
 }
 
 DistanceBasis make_basis(const rules::PreflopTree& tree, std::span<const double> reference,
-                         const PreflopValues* rv, const DistanceOptions& opt) {
+                         const PreflopValues* rv, const DistanceOptions& opt, std::span<const double> pair_prob) {
   check_two_seats(tree);
-  const std::vector<double>& w2 = hu_pair_weights();
-  const double total = double(kNumCombos) * 1225.0;  // ordered (combo, combo) pairs without a shared card
+  // The joint class distribution of the deal, [c0 * 169 + c1] (seat 0's class first).
+  std::vector<double> full;
+  if (pair_prob.empty()) {
+    const std::vector<double>& w2 = hu_pair_weights();
+    const double total = double(kNumCombos) * 1225.0;  // ordered (combo, combo) pairs without a shared card
+    full.resize(w2.size());
+    for (size_t i = 0; i < w2.size(); ++i) full[i] = w2[i] / total;
+    pair_prob = full;
+  }
+  if (pair_prob.size() != size_t(K) * K) throw std::invalid_argument("make_basis: pair_prob must be 169 x 169");
   const std::vector<double> reach = own_reach(tree, reference);
   const size_t D = tree.decision_nodes().size();
   DistanceBasis b;
@@ -212,12 +220,13 @@ DistanceBasis make_basis(const rules::PreflopTree& tree, std::span<const double>
     const double* ot = reach.data() + size_t(n) * 2 * K + size_t(1 - nd.actor) * K;
     const size_t base = size_t(K) * size_t(tree.action_offset(nd.decision));
     for (int c = 0; c < K; ++c) {
-      double num = 0, den = 0;
+      double num = 0, den = 0;  // sum over the opponent's classes of P(actor c, opponent o) (x its reach)
       for (int o = 0; o < K; ++o) {
-        num += w2[size_t(c) * K + size_t(o)] * ot[o];
-        den += w2[size_t(c) * K + size_t(o)];
+        const double p = nd.actor == 0 ? pair_prob[size_t(c) * K + size_t(o)] : pair_prob[size_t(o) * K + size_t(c)];
+        num += p * ot[o];
+        den += p;
       }
-      b.weight[d * K + size_t(c)] = me[c] * num / total;
+      b.weight[d * K + size_t(c)] = me[c] * num;
       b.class_reach[d * K + size_t(c)] = den > 0 ? me[c] * num / den : 0.0;
       b.counted[d * K + size_t(c)] = b.class_reach[d * K + size_t(c)] >= opt.min_reach ? 1 : 0;
       b.reach[d] += b.weight[d * K + size_t(c)];
@@ -369,6 +378,49 @@ EvDistance ev_distance(const rules::PreflopTree& tree, std::span<const double> a
     r.node_mean_abs_mbb = kNaN;
   }
   return r;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The snapshot schedule
+
+std::vector<double> snapshot_schedule(double first, double budget, int n) {
+  if (n < 1 || !(budget > 0) || !(first > 0) || first > budget)
+    throw std::invalid_argument("snapshot_schedule: need n >= 1 and 0 < first <= budget");
+  std::vector<double> sched;
+  for (int i = 0; i < n; ++i)
+    sched.push_back(n == 1 ? budget : first * std::pow(budget / first, double(i) / double(n - 1)));
+  return sched;
+}
+
+std::vector<int> run_schedule(std::span<const double> sched, const std::function<double()>& progress,
+                              const std::function<void()>& step, const std::function<void(int)>& snapshot) {
+  std::vector<int> points;
+  size_t next = 0;
+  while (next < sched.size()) {
+    while (progress() < sched[next]) step();
+    while (next < sched.size() && progress() >= sched[next]) ++next;
+    const int point = int(next) - 1;  // the last point reached
+    snapshot(point);
+    points.push_back(point);
+  }
+  return points;
+}
+
+std::vector<std::array<size_t, 2>> pair_by_point(std::span<const int> a, std::span<const int> b) {
+  std::vector<std::array<size_t, 2>> out;
+  size_t i = 0, j = 0;
+  while (i < a.size() && j < b.size()) {
+    if (a[i] < b[j]) {
+      ++i;
+    } else if (b[j] < a[i]) {
+      ++j;
+    } else {
+      out.push_back({i, j});
+      ++i;
+      ++j;
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

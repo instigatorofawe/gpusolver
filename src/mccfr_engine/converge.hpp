@@ -4,8 +4,9 @@
 //
 //  * Strategy distance to a reference, per preflop decision: the L1 distance between the two action distributions
 //    of each hand class (0 = equal, 2 = disjoint supports), weighted by the joint probability that the actor holds
-//    the class and the node is reached (both seats' reach in the reference, heads-up card removal by class-pair deal
-//    counts), summed over the decisions and divided by their total reach: "the reach-weighted share of the range
+//    the class and the node is reached (both seats' reach in the reference, card removal by the game's joint
+//    class-pair deal distribution: the full deck's, or the flop set's on game (c), make_basis), summed over the
+//    decisions and divided by their total reach: "the reach-weighted share of the range
 //    that plays differently", in [0, 2]. Also the worst (decision, class) among those the reference reaches with
 //    probability >= min_reach, and the same distance over the reference's edge infosets only: near-indifferent
 //    classes (the gap between the two best conditional action values below edge_gap_bb) when the reference's values
@@ -21,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -72,9 +74,13 @@ struct DistanceOptions {
   double min_reach = 1e-3;   // worst class: only (decision, class) the reference reaches with at least this probability
 };
 
-// What the distances weight by, from the reference profile (and its values, for the edge set).
+// What the distances weight by, from the reference profile (and its values, for the edge set). The probabilities
+// are those of the game's deal given by `pair_prob`: [c0 * 169 + c1] = P(seat 0 holds c0 and seat 1 holds c1)
+// (169 x 169, summing to 1). Empty = the full deck with full ranges (hu_pair_weights / (1326 x 1225)): right for
+// the class games and the whole blueprint, games (a), (b), (d). A game that deals around fixed flops (c) must pass
+// its own (HuFlopsEvaluator::class_pair_prob), else classes the flop blocks count up to 2x too much.
 struct DistanceBasis {
-  std::vector<double> weight;     // [d * 169 + c]: P(actor holds c and d is reached)
+  std::vector<double> weight;     // [d * 169 + c]: P(actor holds c and d is reached) in the game's deal
   std::vector<double> class_reach;  // [d * 169 + c]: P(d reached | actor holds c)
   std::vector<uint8_t> edge;      // [d * 169 + c]
   std::vector<uint8_t> counted;   // [d * 169 + c]: class_reach >= min_reach (candidates for the worst class)
@@ -82,7 +88,8 @@ struct DistanceBasis {
   bool edge_by_values = false;
 };
 DistanceBasis make_basis(const rules::PreflopTree& tree, std::span<const double> reference,
-                         const PreflopValues* reference_values, const DistanceOptions& opt);
+                         const PreflopValues* reference_values, const DistanceOptions& opt,
+                         std::span<const double> pair_prob = {});
 
 struct NodeDistance {
   int32_t node = -1;
@@ -115,6 +122,20 @@ struct EvDistance {
 EvDistance ev_distance(const rules::PreflopTree& tree, std::span<const double> a_profile, const PreflopValues& a,
                        std::span<const double> b_profile, const PreflopValues& b, const DistanceBasis& basis,
                        double bb);
+
+// ---- The snapshot schedule (mc11c.md §2.4, §4.1)
+//
+// n points log-spaced from `first` to `budget` (n = 1: the budget alone), in training seconds or iterations.
+std::vector<double> snapshot_schedule(double first, double budget, int n);
+// Drives one trainer through the schedule: step() until progress() reaches the next point, then snapshot(point)
+// once, where point is the LAST schedule point progress() has reached. So a snapshot at point i was taken with
+// progress in [sched[i], sched[i + 1]); points one step crosses together get no snapshot of their own. Returns the
+// points snapshotted, ascending.
+std::vector<int> run_schedule(std::span<const double> sched, const std::function<double()>& progress,
+                              const std::function<void()>& step, const std::function<void(int point)>& snapshot);
+// Seed pairs at equal budget: (index in a, index in b) of the snapshots of two runs taken at the same schedule
+// point (a and b: each run's points, as run_schedule returns them), ascending. Points only one run has are left out.
+std::vector<std::array<size_t, 2>> pair_by_point(std::span<const int> a, std::span<const int> b);
 
 // ---- Trainers the harness drives (mc11c.md §4)
 //

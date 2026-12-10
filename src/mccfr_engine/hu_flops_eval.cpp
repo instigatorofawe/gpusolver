@@ -161,6 +161,7 @@ struct HuFlopsEvaluator::Impl {
   std::vector<double> inv_z;              // 1 / sum of valid (hand, hand) weight products on the flop
   std::vector<std::array<Card, 3>> flop;
   std::vector<std::array<Card, kTurns>> rest;  // per flop the cards left, ascending
+  std::vector<double> class_pair;         // [c0 * 169 + c1]: P(seat 0 holds c0, seat 1 holds c1)
   std::array<size_t, 3> nb{}, ne{};       // boards and elements per level
   std::vector<CardMask> mask0, mask1, mask2;
   std::array<std::array<double, H>, 2> w{};  // per seat hand weights (1 for a full range)
@@ -176,6 +177,7 @@ struct HuFlopsEvaluator::Impl {
 
   Impl(const PreflopGame& game, ThreadPool* p);
   void build_boards();
+  void build_class_pairs();
   void build_buckets();
   void build_ranks();
   void build_groups();
@@ -216,6 +218,7 @@ HuFlopsEvaluator::Impl::Impl(const PreflopGame& game, ThreadPool* p) : g(game), 
     for (int h = 0; h < H; ++h)
       w[size_t(seat)][size_t(h)] = s.weights.empty() ? 1.0 : double(s.weights[size_t(seat)][size_t(h)]);
   build_boards();
+  build_class_pairs();
   if (post) build_buckets();
   build_ranks();
   build_groups();
@@ -258,6 +261,27 @@ void HuFlopsEvaluator::Impl::build_boards() {
   mask2.resize(nb[2]);
   for (size_t b = 0; b < nb[1]; ++b)
     for (int j = 0; j < kRivers; ++j) mask2[child_board(1, b, j)] = mask1[b] | card_bit(next_card(1, b, j));
+}
+
+// The deal's joint class distribution: sum over flops of P(flop) / Z_flop x w0(h0) w1(h1) over the valid hand
+// pairs (disjoint, off the flop), summed into (class of h0, class of h1).
+void HuFlopsEvaluator::Impl::build_class_pairs() {
+  class_pair.assign(size_t(KC) * KC, 0.0);
+  for (int f = 0; f < K; ++f) {
+    const CardMask m = mask0[size_t(f)];
+    const double scale = pf[size_t(f)] * inv_z[size_t(f)];
+    for (int h0 = 0; h0 < H; ++h0) {
+      const double w0 = w[0][size_t(h0)];
+      if (!(w0 > 0) || (combo_mask(h0) & m)) continue;
+      const CardMask m0 = m | combo_mask(h0);
+      double* row = class_pair.data() + size_t(kComboClass[size_t(h0)]) * KC;
+      for (int h1 = 0; h1 < H; ++h1) {
+        const double w1 = w[1][size_t(h1)];
+        if (!(w1 > 0) || (combo_mask(h1) & m0)) continue;
+        row[kComboClass[size_t(h1)]] += scale * w0 * w1;
+      }
+    }
+  }
 }
 
 void HuFlopsEvaluator::Impl::build_buckets() {
@@ -401,7 +425,7 @@ void HuFlopsEvaluator::Impl::build_payoffs() {
 }
 
 uint64_t HuFlopsEvaluator::Impl::bytes() const {
-  uint64_t b = (ord2.size() + rk2.size()) * 2 + pay.size() * sizeof(TermPay);
+  uint64_t b = (ord2.size() + rk2.size()) * 2 + pay.size() * sizeof(TermPay) + class_pair.size() * 8;
   for (int L = 0; L < 3; ++L) b += bk[size_t(L)].size() * 2;
   auto gb = [](const Groups& x) { return (x.perm.size() + x.start.size()) * 4; };
   b += gb(pre);
@@ -1046,6 +1070,7 @@ FlopsEval HuFlopsEvaluator::evaluate(const Policy& policy, const FlopsEvalOption
 uint64_t HuFlopsEvaluator::bytes() const { return impl_->bytes(); }
 uint64_t HuFlopsEvaluator::peak_bytes() const { return impl_->peak.load(); }
 int HuFlopsEvaluator::flops() const { return impl_->K; }
+const std::vector<double>& HuFlopsEvaluator::class_pair_prob() const { return impl_->class_pair; }
 int64_t HuFlopsEvaluator::river_nodes() const { return impl_->river_nodes; }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -69,14 +69,15 @@ bounds:
   value, so the result is at least the profile's value (gain >= 0), and later sweeps (from the previous picks)
   never lose value. Groups the strategy above never reaches take the unweighted argmax. A valid abstract
   deviation, so its gain is a lower bound on the abstract exploitability; it is exact when recall is perfect (no
-  postflop: IR sweep 0 = PR, tested). Note: `mccfr::evaluate_exact`'s header calls its best response under
-  imperfect recall an upper bound, for infosets that span public histories. In this game an abstract infoset never
-  spans public nodes (only private information is forgotten), and there its per-(node, class) argmax is a valid
-  pure abstract strategy, so it is a lower bound: IR without the own-reach weighting (left unchanged).
+  postflop: IR sweep 0 = PR, tested). `mccfr::evaluate_exact` (include/gpusolver/mccfr/exact.hpp) picks one
+  action per (public node, class) the same way but without the own-reach weighting: an abstract infoset never
+  spans public nodes here (only private information is forgotten), so its result is a valid pure abstract
+  strategy, exact with perfect recall and a lower bound (not necessarily at or above the profile's value) with
+  imperfect recall. Its header said "upper bound" until the review fixes (§9); it now states both cases.
 
 Both reported as NashConv and per-seat gain in mbb/hand (`nashconv_mbb`, `gain0/1_mbb`: PR; `nashconv_ir_mbb`,
-`gain_ir0/1_mbb`: IR). What ranks two trainers on (c) is the pair of curves: a trainer that lowers both converges in
-the abstract game; PR alone can be dominated by the floor.
+`gain_ir0/1_mbb`: IR). Trainers on (c) are ranked by the IR curve with the seed spread and the distance to a
+reference (decided, §7); PR is reported as the abstraction's ceiling (it can be dominated by the floor).
 
 On (d): none (the abstract BR is out of reach); distances only.
 
@@ -84,8 +85,14 @@ On (d): none (the abstract BR is out of reach); distances only.
 
 `converge::strategy_distance` against a reference profile, per preflop decision: the L1 distance between the two
 action distributions of each class (0 = equal, 2 = disjoint), weighted by P(actor holds the class and the node is
-reached) in the reference (both seats' reach, heads-up card removal by class-pair deal counts), summed over the
-decisions and divided by their total reach: the reach-weighted share of the range that plays differently, x 2.
+reached) in the reference (both seats' reach, card removal by the game's joint class-pair deal distribution),
+summed over the decisions and divided by their total reach: the reach-weighted share of the range that plays
+differently, x 2. The deal distribution is the game's own: the full deck's class-pair counts on (a), (b) and (d)
+(`hu_pair_weights` / (1326 x 1225)); on (c) the flop set's, `HuFlopsEvaluator::class_pair_prob()` (each flop by
+weight, the hands around it), so a class the flop blocks weighs what it is dealt (AA on 3c Kc Ad: 3 / 1,176, not
+6 / 1,326) and `l1`, `l1_edge`, `edge_share`, the reach floor of `worst` and `node_ev_mbb` weight classes the same
+way as the evaluator's class EVs (tested: the weights equal P(class) x own reach x the evaluator's opponent reach
+mass at every decision). The weights are the reference's; the harness passes the same table for seed pairs.
 Reported: `l1` (all), `l1_edge` (the edge infosets only), `edge_share` (their share of the weight), `worst_l1` and
 `worst` (the worst (decision, class) among those the reference reaches with P >= `--min-reach`, default 1e-3), and
 per node in the JSON. Edge infosets: where the reference's conditional action values are exact, classes whose two
@@ -105,8 +112,13 @@ counterfactual action values and the opponent's reach mass per class), and from 
 ### 2.4 Seed stability
 
 `--seeds n` runs n seeds one after the other at the same budget and snapshot schedule and writes `pair` rows: the
-distances of 2.2 and 2.3 between each seed and the first at equal snapshot index (equal wall time on a time
-schedule). On (d) and on (c) without a reference this is the only convergence signal besides the bounds of 2.1.
+distances of 2.2 and 2.3 between each seed and the first at the same schedule point. Each snapshot stands for the
+last schedule point its budget reached (`point`; its budget is in [sched[point], sched[point + 1])), so two
+snapshots at one point are at equal budget to within one schedule gap. A step that crosses several points
+(long steps against the gaps: K = 16, the full menu, a large `--cfr-per-step`, a loaded box) leaves the earlier
+ones without a snapshot; the harness prints which, and those points get no `pair` row (pairing by snapshot order
+would compare different budgets; fixed in §9). On (d) and on (c) without a reference this is the only convergence
+signal besides the bounds of 2.1.
 
 ### 2.5 The trainer's own proxy
 
@@ -137,10 +149,13 @@ mc11c_converge --game pushfold|hu-leaf|reduced|full [game options] [trainer] --s
 
 Snapshots are log-spaced from `--first` (default budget / 1000) to the budget, in training seconds or iterations.
 Only `step()` is timed: measurement time is excluded from `train_s` and reported as `eval_s`. Output rows
-`csv,...` (label, game, trainer, seed, snap, train_s, iterations, proxy_mbb, nashconv_mbb, gain0/1_mbb,
+`csv,...` (label, game, trainer, seed, snap, point, train_s, iterations, proxy_mbb, nashconv_mbb, gain0/1_mbb,
 nashconv_ir_mbb, gain_ir0/1_mbb, value0/1_mbb, l1, l1_edge, edge_share, worst_l1, ev_mean_mbb, ev_max_mbb,
-ev_se_mbb, node_ev_mbb, eval_s, worst) and `pair,...` to stdout and `--csv`; `--json` adds the setup, the
-reference and the per-node distances. NaN (null in JSON) where a measure does not apply.
+ev_se_mbb, node_ev_mbb, eval_s, worst; `snap` counts the seed's snapshots, `point` is the schedule point it stands
+for) and `pair,...` (label, game, trainer, seed_a, seed_b, point, train_s_a, train_s_b, then the distances) to
+stdout and `--csv`; `--json` adds the setup, the reference and the per-node distances. NaN (null in JSON) where a
+measure does not apply. The header comments print the edge threshold, the reach floor and which deal weights the
+distances use.
 
 ES options: `--mode hogwild|deterministic`, `--T`, `--batch`, `--epoch-rounds e` (discount epoch in rounds; 0 =
 no discounting), `--discount-until it`, `--pass-every P`, `--average per-node|swa|pass`, `--threads`. Defaults are
@@ -160,7 +175,11 @@ variants of ES go through the trainer options (`--average`) or a new implementat
 
 Smoke-scale curves on a shared box (load average 33-55 throughout, so the wall times are slow and noisy; one
 run per config, measure-once). ES at the backend's defaults, 4 training threads; `--seeds 2`. Files in
-`~/gpusolver/wf/mc11c1/runs/` (CSV, JSON, logs; `demos.sh` beside it has the commands).
+`~/gpusolver/wf/mc11c1/runs/` (CSV, JSON, logs; `demos.sh` beside it has the commands). Taken before the review
+fixes (§9): every seed of every run below got all its snapshots, so the seed pairs were at equal schedule points
+anyway; on (c) the L1 columns (seed-pair and edge L1) used full-deck class weights, which overweight classes the
+flop blocks (up to 2x), so they are not comparable with later (c) numbers (the bounds and class EVs are
+unaffected).
 
 **(a) HU push/fold 10 bb** (ES: deterministic mode, T = 16,384, discounting every round). The reference: DCFR,
 NashConv 7.8e-4 mbb.
@@ -267,23 +286,30 @@ L="flock $HOME/gpusolver/.measure.lock"
 6. **(b) with equity leaves** (`--leaf equity`) and **(a) at 15 and 25 bb**, ES vs `--trainer class-cfr`, a few
    minutes each (not timing-critical, but the CSV times are wall times, so a quiet box is better).
 
-## 7. Open questions
+## 7. Decisions and open questions
 
-* **Which abstract measure ranks trainers.** PR is an upper bound that, with 1,000 buckets, mostly measures the
-  abstraction (it plateaued at about 500 mbb on (c) K = 1); IR is a lower bound found by coordinate ascent, not the
-  exact abstract best response. The harness reports both, and the note proposes the IR curve (with the seed
-  spread and the distance to a reference) as the ranking measure. If a tighter abstract bound is wanted, more IR
-  sweeps (`--ir-sweeps n`) raise it monotonically; on the brute-force case the second sweep added 0.1 %.
+Decided (2026-12-09, after the review; not to be reopened without new measurements):
+
+* **Ranking measure.** Trainers are ranked by the IR curve (the abstract lower bound) together with the seed
+  spread (`pair` rows) and the distance to a reference (§2.2, §2.3). PR is reported alongside as the
+  abstraction's ceiling: an upper bound that, with 1,000 buckets, mostly measures the abstraction (it plateaued at
+  about 500 mbb on (c) K = 1), not a ranking measure. IR is found by coordinate ascent, not the exact abstract best
+  response; more sweeps (`--ir-sweeps n`) raise it monotonically (on the brute-force case the second sweep added
+  0.1 %).
+* **Flops of (c).** The first K entries of the benches' shuffled canonical list (bench/canonical_flops.hpp, class
+  sizes as weights) by default; `--boards` for any other list (e.g. a stratified choice by texture).
+* **Evaluator cost.** The GPU port of the flop-set evaluator, or a perfect-recall-major layout of the river, is
+  deferred until the curves show the evaluator is the bottleneck. Today one evaluation of the lean K = 1 game
+  takes 40-50 s (about 25 core-seconds of memory-bound vector work); the perfect-recall combine (random access
+  over sparse groups) is the largest piece (`GS_FLOPS_EVAL_PROFILE=1` prints the split).
+* **Thresholds.** The edge threshold (`--edge-gap-bb`, 0.05 bb) and the worst-class reach floor (`--min-reach`,
+  1e-3) stay as first guesses; the harness prints both in its header, and the per-node JSON keeps enough to
+  recompute.
+
+Open:
+
 * **Game (c) is a different preflop game** (preflop ranges see only K flops). Ranking trainers on it assumes the
   ranking carries over to (d); K = 4 and 16 runs (§6) check that it is stable in K.
-* **The first K canonical flops** (the benches' shuffled list) are the conservative choice; a stratified choice
-  (by texture) may represent (d) better at small K. `--boards` takes any list.
-* **Evaluator cost.** One evaluation of the lean K = 1 game takes 40-50 s here (about 25 core-seconds of
-  memory-bound vector work); the perfect-recall combine (random access over sparse groups) is the largest piece
-  (`GS_FLOPS_EVAL_PROFILE=1` prints the split). A GPU port, or a perfect-recall-major layout of the river, would cut
-  it if the full-menu or K = 16 curves are needed often.
-* **The edge threshold** (0.05 bb) and the worst-class reach floor (1e-3) are first guesses; the per-node JSON
-  keeps enough to recompute.
 * **ES in hogwild mode** (the default with flop roots) is not reproducible per seed; the seed spread includes the
   thread interleaving. `--mode deterministic` makes seeds reproducible (tested) at some speed cost.
 * **(a)/(b) reference tolerance**: `--fw-target` (1e-6 bb) puts a 1e-4 L1 floor under distances; ES is two orders
@@ -293,7 +319,8 @@ L="flock $HOME/gpusolver/.measure.lock"
 
 `tests/mccfr_engine/test_mc11c.cpp` (gpusolver_mccfr_tests, filter `mc11c`):
 
-* `mc11c_flop_set_deals`: deals draw flops by weight (3:1 within 4 SE over 40k deals), no card twice; refusals.
+* `mc11c_flop_set_deals`: deals draw flops by weight (3:1 within 4 SE over 40k deals), no card twice; refusals
+  (zero weight, a repeated card, cards 52, 64 and 200: range-checked before the mask is built).
 * `mc11c_flops_eval_matches_brute_force`: a 3 x 3-combo weighted-range game on one flop, a lean 5-bb-deep tree
   (500 chips), synthetic 3/3/3 buckets, a mixed profile: the evaluator's values and PR best response equal
   `mccfr::evaluate_exact` over all 17,820 deals with the PR class numbering (1e-9); the IR picks, played, are worth
@@ -305,7 +332,38 @@ L="flock $HOME/gpusolver/.measure.lock"
   evaluator's own counterfactual values drives NashConv from 1842 mbb to 0.32 mbb in 200 iterations; IR = PR.
 * `mc11c_distances`: 0 against itself, symmetric, bounded by 2; EV distance 0 against itself and symmetric; class
   values from pushfold_exact average to the seat values.
-* `mc11c_es_on_flop_set_deterministic`: ES on a flop-set blueprint, deterministic mode: same tables at 1 and 4
-  threads, another seed differs.
+* `mc11c_es_on_flop_set_deterministic`: ES on a flop-set blueprint, deterministic mode: the same tables, average
+  profile and postflop rows at 1 and 4 threads and on a repeat of the same run, and the flop-set evaluator's
+  values, bounds, class values and action values of the average bit-identical among them; another seed differs.
+* `mc11c_basis_weights_flop_set`: push/fold on 3c Kc Ad: the evaluator's joint class distribution sums to 1 with
+  the evaluator's class probabilities as marginals (AA: 3 / 1,176); the basis built with it equals P(class) x own
+  reach x the evaluator's opponent reach mass at every (decision, class) (to 1e-12), where the full-deck basis
+  gives AA 6 / 1,326.
+* `mc11c_schedule_pairs_by_point`: the snapshot schedule: each snapshot's budget lies in [sched[point],
+  sched[point + 1]); the review's case (steps of 0.082 s and 0.072 s on 12 points from 0.05 s to 3 s) skips
+  different points per seed, so order would misalign; pair_by_point pairs exactly the common points.
+* ctest `mc11c_converge_schedule_points_smoke`: class CFR in steps of 300 iterations on a 12-point iteration
+  schedule from 50: the harness reports the skipped points (0 1 2 3 5) and pairs the seeds by point.
 * `mc11c_root_values_match_exact`: (d)'s values: MC19's sampled root values through `values_of_root` (blinds
   subtracted) agree with pushfold_exact's 338 class values and 169 root action values (max |z| 3.7 at 2^19 deals).
+
+## 9. Review fixes (2026-12-09)
+
+The independent review (verdict ready; 2 minor, 2 nits) and one follow-up:
+
+* **Seed pairs by schedule point** (minor). Rows were paired by snapshot order; a step that crossed several
+  schedule points gave a seed fewer snapshots, so row i of two seeds could stand for different budgets. Now the
+  schedule loop is `converge::run_schedule` (each snapshot records the last point reached), pairs come from
+  `converge::pair_by_point`, the CSV / JSON carry `point`, and skipped points are printed (§2.4). Tests:
+  `mc11c_schedule_pairs_by_point`, ctest `mc11c_converge_schedule_points_smoke`.
+* **Distance weights on (c)** (minor). `make_basis` weighted classes by full-deck class-pair counts; on (c) the
+  flop removes combos, so blocked classes counted up to 2x. `make_basis` takes the game's joint class distribution
+  (`pair_prob`), the evaluator provides it (`class_pair_prob()`), and the harness passes it on (c) (§2.2). Test:
+  `mc11c_basis_weights_flop_set`.
+* **Test comment** (nit). `mc11c_es_on_flop_set_deterministic` claimed repeat runs and reproducible evaluator
+  values without checking them; it now checks both (§8).
+* **Flop-set validation** (nit). `PreflopGame` range-checks the flop's cards before `card_bit` (a shift by 64 or
+  more is undefined); tested with cards 52, 64 and 200.
+* **`mccfr::evaluate_exact`'s header** called its imperfect-recall best response an upper bound; it is a valid
+  pure strategy over the game's (public node, class) infosets, so exact with perfect recall and a lower bound
+  with imperfect recall (§2.1). Comment only.

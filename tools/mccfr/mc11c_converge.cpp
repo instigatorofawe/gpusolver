@@ -24,7 +24,9 @@
 //   perfect-recall best response), --eval-threads t, --edge-gap-bb x, --min-reach p; full: --value-deals n
 //   (default 2^18), --value-se chips (0: spend the deals), --value-seconds s.
 // Output: "csv,..." rows per snapshot and "pair,..." rows per seed pair to stdout (headers first); --csv FILE (both
-//   kinds), --json FILE (every row and the setup).
+//   kinds), --json FILE (every row and the setup). Every snapshot stands for one schedule point (`point`: the last
+//   one its budget reached); seed pairs compare snapshots at the same point, so a point that one step of a seed
+//   crossed together with the next has no pair row.
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -469,7 +471,7 @@ Measured measure(const Args& a, const Setup& s, const std::vector<double>& pre, 
 }
 
 struct Row {
-  int seed = 0, snap = 0;
+  int seed = 0, snap = 0, point = 0;  // point: the schedule point the snapshot stands for (cv::run_schedule)
   double train_s = 0, proxy = kNaN;
   uint64_t iters = 0;
   Measured m;
@@ -487,16 +489,17 @@ std::string f6(double x) {
 }
 
 const char* kCsvHead =
-    "csv,label,game,trainer,seed,snap,train_s,iterations,proxy_mbb,nashconv_mbb,gain0_mbb,gain1_mbb,nashconv_ir_mbb,"
+    "csv,label,game,trainer,seed,snap,point,train_s,iterations,proxy_mbb,nashconv_mbb,gain0_mbb,gain1_mbb,nashconv_ir_mbb,"
     "gain_ir0_mbb,gain_ir1_mbb,value0_mbb,value1_mbb,l1,l1_edge,edge_share,worst_l1,ev_mean_mbb,ev_max_mbb,"
     "ev_se_mbb,node_ev_mbb,eval_s,worst";
 const char* kPairHead =
-    "pair,label,game,trainer,seed_a,seed_b,snap,train_s_a,train_s_b,l1,l1_edge,edge_share,worst_l1,ev_mean_mbb,"
+    "pair,label,game,trainer,seed_a,seed_b,point,train_s_a,train_s_b,l1,l1_edge,edge_share,worst_l1,ev_mean_mbb,"
     "ev_max_mbb,ev_se_mbb,node_ev_mbb,worst";
 
 std::string csv_row(const Args& a, const Row& r) {
   std::ostringstream o;
-  o << "csv," << a.label << "," << a.game << "," << a.trainer << "," << r.seed << "," << r.snap << "," << f6(r.train_s)
+  o << "csv," << a.label << "," << a.game << "," << a.trainer << "," << r.seed << "," << r.snap << "," << r.point << ","
+    << f6(r.train_s)
     << "," << r.iters << "," << f6(r.proxy) << "," << f6(r.m.nc) << "," << f6(r.m.g0) << "," << f6(r.m.g1) << ","
     << f6(r.m.nc_ir) << "," << f6(r.m.gi0) << "," << f6(r.m.gi1) << "," << f6(r.m.v0) << "," << f6(r.m.v1) << ",";
   if (r.have_ref)
@@ -510,7 +513,8 @@ std::string csv_row(const Args& a, const Row& r) {
 }
 
 json row_json(const Row& r) {
-  json j = {{"seed", r.seed},       {"snap", r.snap},     {"train_s", r.train_s}, {"iterations", r.iters},
+  json j = {{"seed", r.seed},       {"snap", r.snap},     {"point", r.point}, {"train_s", r.train_s},
+            {"iterations", r.iters},
             {"proxy_mbb", r.proxy}, {"nashconv_mbb", r.m.nc}, {"gain_mbb", {r.m.g0, r.m.g1}},
             {"nashconv_ir_mbb", r.m.nc_ir}, {"gain_ir_mbb", {r.m.gi0, r.m.gi1}}, {"value_mbb", {r.m.v0, r.m.v1}},
             {"eval_s", r.m.eval_s}};
@@ -586,9 +590,14 @@ int run(const Args& a) {
   }
   // The edge set by values only where the reference's action values are exact.
   const bool exact_values = have_ref && ref_values.action_se.empty();
+  // The deal's joint class distribution: the flop set's on (c) (its card removal), else the full deck's.
+  const std::span<const double> pair_prob =
+      s.fe ? std::span<const double>(s.fe->class_pair_prob()) : std::span<const double>();
+  std::printf("# distances: edge gap %g bb, worst-class reach floor %g, class weights %s\n", a.edge_gap_bb, a.min_reach,
+              s.fe ? "of the flop set's deal" : "of the full deck");
   cv::DistanceBasis basis;
   if (have_ref) {
-    basis = cv::make_basis(tree, ref_pre, exact_values ? &ref_values : nullptr, dopt);
+    basis = cv::make_basis(tree, ref_pre, exact_values ? &ref_values : nullptr, dopt, pair_prob);
     double es = 0, w = 0;
     for (size_t i = 0; i < basis.weight.size(); ++i) {
       w += basis.weight[i];
@@ -602,9 +611,7 @@ int run(const Args& a) {
   const bool by_time = a.schedule == "time";
   const double budget = by_time ? a.seconds : a.iterations;
   const double first = a.first > 0 ? std::min(a.first, budget) : budget / 1000.0;
-  std::vector<double> sched;
-  for (int i = 0; i < a.snapshots; ++i)
-    sched.push_back(a.snapshots == 1 ? budget : first * std::pow(budget / first, double(i) / double(a.snapshots - 1)));
+  const std::vector<double> sched = cv::snapshot_schedule(first, budget, a.snapshots);
 
   std::printf("%s\n%s\n", kCsvHead, kPairHead);
   std::ofstream csv;
@@ -613,6 +620,7 @@ int run(const Args& a) {
     csv << kCsvHead << "\n" << kPairHead << "\n";
   }
   std::vector<std::vector<Row>> rows(size_t(a.seeds));
+  std::vector<std::vector<int>> points(size_t(a.seeds));
   for (int si = 0; si < a.seeds; ++si) {
     const uint64_t seed = a.seed + uint64_t(si);
     std::unique_ptr<cv::ConvergeTrainer> tr;
@@ -643,18 +651,18 @@ int run(const Args& a) {
       tr = cv::make_es_trainer(rules::PreflopTree(tree), s.settings, o, a.threads);
     }
     double train_s = 0;
-    size_t next = 0;
     int snap = 0;
-    while (next < sched.size()) {
-      while ((by_time ? train_s : double(tr->iterations())) < sched[next]) {
-        const double t0 = now();
-        tr->step();
-        train_s += now() - t0;
-      }
-      while (next < sched.size() && (by_time ? train_s : double(tr->iterations())) >= sched[next]) ++next;
+    auto progress = [&] { return by_time ? train_s : double(tr->iterations()); };
+    auto step = [&] {
+      const double t0 = now();
+      tr->step();
+      train_s += now() - t0;
+    };
+    auto snapshot = [&](int point) {
       Row r;
       r.seed = int(seed);
       r.snap = snap++;
+      r.point = point;
       r.train_s = train_s;
       r.iters = tr->iterations();
       r.proxy = tr->proxy_mbb();
@@ -670,7 +678,7 @@ int run(const Args& a) {
       std::printf("%s\n", line.c_str());
       std::fflush(stdout);
       if (csv) csv << line << "\n" << std::flush;
-      if (next >= sched.size() && si == 0 && !a.save_ref.empty()) {
+      if (point + 1 == int(sched.size()) && si == 0 && !a.save_ref.empty()) {
         json meta = {{"label", a.label}, {"trainer", tr->name()}, {"seed", seed}, {"iterations", r.iters},
                      {"train_s", r.train_s}};
         save_ref(a.save_ref, s, r.profile, post, meta);
@@ -678,24 +686,37 @@ int run(const Args& a) {
                     (unsigned long long)r.iters, r.train_s);
       }
       rows[size_t(si)].push_back(std::move(r));
+    };
+    points[size_t(si)] = cv::run_schedule(sched, progress, step, snapshot);
+    if (points[size_t(si)].size() < sched.size()) {
+      std::string skipped;
+      size_t j = 0;
+      for (int p = 0; p < int(sched.size()); ++p) {
+        while (j < points[size_t(si)].size() && points[size_t(si)][j] < p) ++j;
+        if (j == points[size_t(si)].size() || points[size_t(si)][j] != p) skipped += " " + std::to_string(p);
+      }
+      std::printf("# seed %llu: no snapshot at schedule points%s (one step crossed them; seed pairs skip them)\n",
+                  (unsigned long long)seed, skipped.c_str());
     }
   }
 
-  // Seed spread: every seed against the first at the same snapshot index (equal budget).
+  // Seed spread: every seed against the first at the same schedule point (equal budget: both snapshots taken with
+  // the budget in [sched[point], sched[point + 1])).
   std::vector<json> pairs;
   if (a.seeds > 1) {
     cv::DistanceBasis pb = basis;
-    if (!have_ref) pb = cv::make_basis(tree, rows[0].back().profile, nullptr, dopt);  // the first seed's last as basis
+    if (!have_ref)  // the first seed's last as basis
+      pb = cv::make_basis(tree, rows[0].back().profile, nullptr, dopt, pair_prob);
     for (int sj = 1; sj < a.seeds; ++sj) {
-      const size_t n = std::min(rows[0].size(), rows[size_t(sj)].size());
-      for (size_t i = 0; i < n; ++i) {
+      for (const auto& [i, j] : cv::pair_by_point(points[0], points[size_t(sj)])) {
         const Row& x = rows[0][i];
-        const Row& y = rows[size_t(sj)][i];
+        const Row& y = rows[size_t(sj)][j];
+        if (x.point != y.point) throw std::logic_error("seed pair at different schedule points");
         const cv::StrategyDistance sd = cv::strategy_distance(tree, y.profile, x.profile, pb);
         const cv::EvDistance ed = cv::ev_distance(tree, y.profile, y.m.values, x.profile, x.m.values, pb, s.bb);
         std::ostringstream o;
-        o << "pair," << a.label << "," << a.game << "," << a.trainer << "," << x.seed << "," << y.seed << "," << i << ","
-          << f6(x.train_s) << "," << f6(y.train_s) << "," << f6(sd.l1) << "," << f6(sd.l1_edge) << ","
+        o << "pair," << a.label << "," << a.game << "," << a.trainer << "," << x.seed << "," << y.seed << "," << x.point
+          << "," << f6(x.train_s) << "," << f6(y.train_s) << "," << f6(sd.l1) << "," << f6(sd.l1_edge) << ","
           << f6(sd.edge_share) << "," << f6(sd.worst_l1) << "," << f6(ed.mean_abs_mbb) << "," << f6(ed.max_abs_mbb)
           << "," << f6(ed.mean_se_mbb) << "," << f6(ed.node_mean_abs_mbb) << ",\"" << sd.worst << " | ev " << ed.worst
           << "\"";
@@ -703,7 +724,7 @@ int run(const Args& a) {
         if (csv) csv << o.str() << "\n";
         pairs.push_back({{"seed_a", x.seed},
                          {"seed_b", y.seed},
-                         {"snap", i},
+                         {"point", x.point},
                          {"train_s", {x.train_s, y.train_s}},
                          {"l1", sd.l1},
                          {"l1_edge", sd.l1_edge},

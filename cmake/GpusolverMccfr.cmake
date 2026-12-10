@@ -79,3 +79,12 @@ add_test(NAME mc11c_converge_reduced_smoke
          COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
                  --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --iterations 50000
                  --snapshots 1 --threads 2 --eval-threads 2)
+# Snapshots stand for schedule points: full-width class CFR in steps of 300 iterations on a 12-point iteration
+# schedule from 50 crosses several points in its first step; the run reports the points it skipped and pairs its
+# two seeds by point (deterministic: an iteration schedule).
+add_test(NAME mc11c_converge_schedule_points_smoke
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer class-cfr
+                 --cfr-per-step 300 --iterations 3000 --snapshots 12 --first 50 --seeds 2 --threads 2)
+set_tests_properties(mc11c_converge_schedule_points_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "seed 2: no snapshot at schedule points 0 1 2 3 5 .*pair,run,pushfold,class-cfr,1,2,11,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
