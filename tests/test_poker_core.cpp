@@ -492,6 +492,31 @@ TEST(poker_indexer_burnside_counts) {
   CHECK(threw);
 }
 
+// K-generic counts (PLO package PL1, plo_scope.md §3.4 and §8.1 item 3): the same generating-function Burnside
+// count for K = 4, 5, 6 hole cards, against plo_scope's table and the Waugh indexer's totals (test_canon.cpp
+// checks the same table with its own Burnside implementation; two oracles, one indexer).
+TEST(poker_indexer_burnside_counts_k_card) {
+  struct Row {
+    std::vector<int> rounds;
+    uint64_t classes;
+  };
+  const Row rows[] = {
+      {{4}, 16432ull},         {{4, 3}, 204461673ull},       {{4, 4}, 2249017186ull},
+      {{4, 5}, 19569128722ull}, {{4, 3, 1}, 8964883057ull},  {{4, 3, 1, 1}, 389802959832ull},
+      {{5}, 134459ull},        {{5, 3}, 1800975787ull},      {{5, 4}, 19569128722ull},
+      {{5, 5}, 167273925676ull}, {{5, 3, 1}, 78124329712ull}, {{5, 3, 1, 1}, 3337988096872ull},
+      {{6}, 962988ull},        {{6, 3}, 13059899710ull},     {{6, 4}, 139432865000ull},
+      {{6, 5}, 1167281576890ull}, {{6, 3, 1}, 557105676270ull}, {{6, 3, 1, 1}, 23315726533528ull},
+  };
+  for (const Row& r : rows) {
+    CHECK_EQ(burnside_classes(r.rounds), r.classes);
+    RoundSpec spec;
+    spec.num_rounds = uint8_t(r.rounds.size());
+    for (size_t i = 0; i < r.rounds.size(); ++i) spec.sizes[i] = uint8_t(r.rounds[i]);
+    CHECK_EQ(RoundIndexer(spec).total_classes(), r.classes);
+  }
+}
+
 // Preflop: a bijection between the 169 indices and the suit orbits of the 1,326 combos, and the same
 // partition as the 13x13 grid classes of hand_classes.hpp (the 1326 -> 169 mapping of V0).
 TEST(poker_indexer_preflop_bijection) {
