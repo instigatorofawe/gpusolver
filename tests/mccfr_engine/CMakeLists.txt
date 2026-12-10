@@ -7,7 +7,8 @@ add_executable(gpusolver_mccfr_tests
   test_blueprint.cpp
   test_blueprint_api.cpp
   test_bridge_api.cpp  # MC11
-  test_mc19_values.cpp)
+  test_mc19_values.cpp
+  test_lbr.cpp)  # MC12a
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
@@ -113,3 +114,10 @@ add_test(NAME gpusolver_mccfr_mc19_ev_gate_6max
           [=[{"mode":"deterministic","value_seconds":0,"value_deals":1048576}]=] 500it 4 3 0 -
           F/F/F/R250 F/F/F/R250/F F/F/F/R250/F/R1000 F/F/R250 F/F/R250/F/F/R1000)
 set_tests_properties(gpusolver_mccfr_mc19_ev_gate_6max PROPERTIES TIMEOUT 600)
+# MC12a (docs/design/mc12a.md): the LBR tool end to end on a tiny budget: the heads-up 100bb blueprint example over
+# synthetic buckets, trained in process for 1 and 4 rounds, LBR (preflop local rule, extra sizes) at each point.
+add_test(NAME gpusolver_mccfr_mc12a_lbr_smoke
+  COMMAND mc12a_lbr train --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+          --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,4 --deals 100 --lbr-threads 2
+          --preflop lbr --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --extra 25,150
+          --json ${CMAKE_CURRENT_BINARY_DIR}/mc12a_lbr_smoke.json)
