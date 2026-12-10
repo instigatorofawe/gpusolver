@@ -339,6 +339,7 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
     const size_t s = size_t(si);
     NodeSeatValues sv;
     sv.name = seat_label(n.seats, int(s), "Seat");
+    if (folded_in_pot(n, si)) sv.name += " (folded)";  // UA4: a 3-way pot keeps its folded seat, equity 0
     sv.acting = h.kind == gs::api::NodeKind::kDecision && h.actor == int(s);
     sv.shown = int(s) == shown_seat;
     const RangeSummary sum = range_summary(n, int(s));
@@ -358,6 +359,9 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   }
 
   v.strategy_note = "strategy @ it " + NumberFormat::thousands(int64_t(n.iteration));
+  // UA4 (gui_contracts.md §4.21): a node in a 3-way pot carries its badge in the node panel ("≈ abstracted · ≈ estimates
+  // (sampled) · 3-way pot"), in standalone 3-way solves too (they have no seat strip).
+  if (three_way_pot(n)) v.strategy_note = node_badge(n) + " · " + v.strategy_note;
   if (n.iteration == 0 && n.values_iteration == 0) {
     v.state = ValuesState::kUnsolved;
     v.values_note = "not solved yet";

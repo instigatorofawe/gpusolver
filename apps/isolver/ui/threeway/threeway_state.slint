@@ -1,0 +1,30 @@
+// UA4: the state of a 3-way postflop document's setup tab, one instance per DocumentWindow (C++:
+// apps/isolver/threeway_tab.cpp from the app core's gs::app::ThreeWayTabModel). As the preflop tab, the text fields
+// reuse TreeState's fields and callbacks (field index = ThreeWayTabModel::FieldId; a 3-way window has no HU tree tab
+// controller): this global carries only what is new.
+import { InfoRow } from "../types.slint";
+
+export global ThreeWayState {
+    in property <[string]> seat-labels: ["OOP", "MID", "IP"];  // "OOP (SB)", "MID (BB)", "IP (BTN)"
+    in property <string> spot-line;          // "SB 90bb · BB 90bb · BTN 90bb · pot 9bb · QsJh2h (flop)"
+    in property <string> menu-note;          // what the bet menu edits, or why it is shown only
+    in property <bool> menu-editable: true;
+    in property <string> diag-text;          // check_spot's first error or warning
+    in property <bool> diag-error;
+    in property <int> abstraction;
+    in property <[string]> abstraction-items;
+    in property <string> abstraction-state;  // "Cached", "Missing", "Building", "Synthetic", "None"
+    in property <int> abstraction-state-kind;  // 0 missing / none, 1 cached, 2 building, 3 synthetic
+    in property <string> abstraction-detail;
+    in property <int> mode;                  // 0 engine default, 1 Hogwild, 2 deterministic
+    in property <[string]> mode-items;
+    in property <int> perf;                  // 0 balanced, 1 background, 2 max
+    in property <string> engine-line;
+    in property <string> target-label;
+    in property <string> target-unit;        // "% pot"
+    in property <string> metric-text;        // "1.23% pot"
+    in property <string> metric-detail;      // "sampled exploitability · it 40 · 2.1 s"
+    in property <string> trace-caption;
+    in property <[InfoRow]> tree-rows;
+    in property <[string]> capability-notes;
+}

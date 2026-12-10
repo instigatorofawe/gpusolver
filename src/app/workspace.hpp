@@ -156,6 +156,9 @@ class Workspace {
   // runs on the preflop engine (WorkspaceEnv::preflop_engine_id) and shows the preflop setup tab, the spot
   // selector and the seat list; a postflop spot keeps the HU screens.
   bool preflop() const;
+  // UA4: a 3-way postflop spot (three seats, starting on the flop, turn or river; three_way.hpp). It runs on nlhe_mccfr
+  // with the document's engine options and shows the 3-way setup tab; heads-up-only views say why they are off.
+  bool three_way() const;
   int seat_count() const;  // the spot's seats (2 for HU postflop spots)
   // The spot those answer for: the opened file's in browse mode, else the document's.
   std::string active_spot_json() const;
@@ -387,6 +390,7 @@ class Workspace {
   void attach_source(const SolutionRef& s, const std::string& path);
   gs::api::EngineOptions engine_options() const;
   std::string job_engine_id() const;
+  std::unique_ptr<JobModel> new_job(std::string engine_id) const;  // with the spot's primary metric (UA4)
   std::filesystem::path proposed_solution() const;
   std::filesystem::path proposed_spot() const;
   void set_backend(const std::string& backend);

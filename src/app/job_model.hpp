@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "app/format.hpp"
+#include "app/preflop.hpp"  // MetricDisplay
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/threads.hpp"
 
@@ -87,6 +88,10 @@ class JobModel {
   std::string status_line(const std::vector<std::string>& seat_labels = {}) const;
   uint64_t build_generation() const { return generation_; }
   const std::string& engine_id() const { return engine_id_; }
+  // The metric the status line, stats block and targets use: the engine's primary metric (primary_metric_display),
+  // unless the workspace set another for this spot (UA4: a 3-way postflop job's sampled exploitability).
+  MetricDisplay primary_metric() const { return primary_override_.value_or(primary_metric_display(engine_id_)); }
+  void set_primary_metric(std::optional<MetricDisplay> m) { primary_override_ = std::move(m); }
   const gs::api::Status& last_error() const { return last_error_; }
 
   // The live Solution of the current build (same object for its life), or nullptr before Ready.
@@ -148,6 +153,7 @@ class JobModel {
   gs::api::Status command(JobCommand cmd, gs::api::Status st);
   void finish_save(Update& u);
   std::string engine_id_;
+  std::optional<MetricDisplay> primary_override_;
   gs::api::Job* job_ = nullptr;
   gs::api::Progress progress_;
   std::deque<std::string> log_;

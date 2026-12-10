@@ -279,6 +279,12 @@ struct NodeView {
   // aggregates for these two seats only; folded seats' rows are 0. live_seat_view() (poker.hpp) turns such a
   // view into the two-seat form heads-up consumers expect.
   I32Vec live_seats;
+  // UA4 (gui_contracts.md §4.21): at a postflop node of nlhe_mccfr (a blueprint's pot, a standalone three-way spot)
+  // the seats that saw the flop in this pot, in postflop order (2 or 3, flags.pot_players of them), folded ones
+  // included; live_seats is the part still in. Empty elsewhere (preflop nodes, the heads-up engines, the stubs).
+  // In a pot of three the engine fills `matchups` (the joint weight of the other two seats' hands), `equity` /
+  // `seat_equity` (the three-way showdown share), `eqr` / `seat_eqr` and `action_freq_real` for the live seats.
+  I32Vec pot_seats;
 };
 struct NavResult {  // one worker round trip (D35)
   Status status;

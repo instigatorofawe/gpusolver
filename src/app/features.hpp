@@ -115,7 +115,7 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     {Feature::kVerticalBrowsingCtrl, "v03.vertical_browsing_ctrl", "v0.3", false},
 
     // UA4: the 3-way postflop game in File ▸ New (gs::app::game_catalog)
-    {Feature::kThreeWayPostflop, "ua4.three_way_postflop", "UA4", false},
+    {Feature::kThreeWayPostflop, "ua4.three_way_postflop", "UA4", true},
 }};
 
 namespace detail {

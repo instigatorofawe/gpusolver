@@ -1300,7 +1300,7 @@ Additive. Contract for UA4 (the three-seat browser); engine side in MC14 and its
 seats (after a postflop fold the folded hand's cards are dead; heads-up hand math would ignore them):
 `live_seat_view()` returns it unchanged, `runout_report` refuses it (`kUnsupported`), and the app's
 `has_live_pair` is false (its panels list every seat, the node badge adds "3-way pot"). `matchups`, `equity`,
-`eqr`, `seat_eqr`, `seat_equity` and `action_freq_real` stay empty there; `seat_ev` and `action_ev_avg` are
+`eqr`, `seat_eqr`, `seat_equity` and `action_freq_real` stay empty there (since UA4 the engine fills them: §4.21); `seat_ev` and `action_ev_avg` are
 range averages over sampled joint deals. A heads-up pot of a blueprint has `pot_players` 2 and keeps §4.15.
 
 **The node of a standalone three-way spot.** `seats` are the spot's three seats in postflop order with roles
@@ -1384,6 +1384,52 @@ build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or
 "custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
 is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
 preset (ua3.md §1.3).
+
+### 4.21 UA4 additions: three-way pots in the app (C1, C3′, C10′; 2026-12-09)
+
+Additive. One NodeView field at the end of types.hpp and new node data in pots of three; the rest is app core
+(`src/app/three_way.{hpp,cpp}`, `live_seats.hpp`) and the 3-way setup tab. This changes §4.18's "stay empty" for
+`matchups`, `equity`, `eqr`, `seat_eqr`, `seat_equity` and `action_freq_real`: the engine now fills them in pots of
+three (below). Design and tests: ua4.md.
+
+| Addition | Where | What |
+|---|---|---|
+| `NodeView::pot_seats` | types.hpp | `nlhe_mccfr` postflop nodes: the seats that saw the flop in this pot, in postflop order (`[OOP, IP]` or `[OOP, MID, IP]`); unchanged after a postflop fold (a folded seat stays listed); empty elsewhere |
+| three-way showdown data | `navigate` / `node` with `kEquity`, `kMatchups` in a pot of three | `matchups` (each live seat's combo weight times the joint weight of its two opponents' ranges after card removal), `equity` (each live seat's exact pot share at showdown against the other two, ties split two or three ways, the rest of the board enumerated), `seat_equity` (weighted by the joint weights; the live seats' shares add up to 1), `eqr` / `seat_eqr` (EV over equity times pot), `action_freq_real`; a folded seat's rows and its `seat_equity` are 0 and its cards are dead for the other two. Where two seats have folded (a fold terminal with one seat left) there is no showdown: these stay empty, as in MC14, and the node browses for any fields |
+| `pot_equity3(board, reach, live, pool, with_equity)` | mccfr_engine/node_equity.hpp | the computation (inclusion-exclusion over the two opponents' card removal; brute-force tested) |
+
+**Cost.** Exact: one sorted sweep per full board, so a flop node enumerates every completion of its board,
+C(49,2) = 1,176 runouts (a turn node 48, a river node one; 1,081 and 46 of them are consistent with any one
+hand). The engine caches the result per node and iteration; on a flop with wide ranges it takes tens to a few
+hundred milliseconds on the box's pool (ua4.md §6, deferred measurement). Without `kEquity` no runout is swept: the
+joint weights alone (microseconds) are computed for `kMatchups`, a decision's `action_freq_real` and, on
+blueprints, the values' range averages.
+
+**App rules (C3′).**
+* `three_way_pot(n)`: a postflop node with `flags.pot_players` > 2. `pot_seat_list(n)` gives its three seats
+  (`pot_seats`; a three-seat view's 0, 1, 2 when the engine leaves it empty; an older N-seat file without them lists
+  every seat, as in MC14), `panel_seats(n)` lists them in the node
+  panel, the line view and the graph (a 6-max blueprint's three-handed pot shows those three seats, not six), and
+  `folded_in_pot(n, s)` marks a seat that folded postflop (the node panel's name gets " (folded)").
+* Heads-up-only views stay off in a three-way pot and say why: Runouts, the runout strip, Solve This Flop Exactly
+  and Node Locking get " (heads-up pots only)" in their menu titles (`heads_up_only_suffix`), and
+  `heads_up_only_reason` gives the sentence ("Runouts is for heads-up pots: this node is in a 3-way pot."), shown
+  on the status line when such a view is invoked while it is off (its shortcut, or a button that sends the
+  command). The menus have no tooltips, so the title suffix is the menu's form of the reason. Compare Nodes works seat by seat: when either node is in a three-way
+  pot neither is mapped to `[OOP, IP]`, so a seat index means the same solution seat on both sides. When a new
+  after node switches the pair between the two forms, the chosen seat is carried over as the same solution seat
+  (the actor when that seat has no row in the new form).
+* The node panel's strategy note starts with the badge (`node_badge`: "≈ abstracted · ≈ estimates (sampled) · 3-way
+  pot") at such nodes, so standalone 3-way solves (no seat strip) show it too.
+* A 3-way postflop document (`Workspace::three_way()`: three seats starting on the flop, turn or river) runs on
+  `nlhe_mccfr` whatever `--engine` forces, with the document's engine options only (as preflop documents), a 120 s
+  time stop by default, and `exploitability_pct` as its primary metric (`JobModel::primary_metric()`, overriding
+  `primary_metric_display(engine)`: §4.18's job metric, not the engine's listed one). Node locking is read-only
+  there with the reason.
+
+**C10′.** File ▸ New's third game, "NLHE 3-way postflop" (`Feature::kThreeWayPostflop`, now on), opens
+`three_way_document()` in a window whose Tab 1 is "3-way Postflop Setup and Calculations" (`ThreeWayTab`,
+`ThreeWayState`, `DocumentWindow.three-way`; probe slots 530-549).
 
 ### 4.22 UA5 addition: rake cap tiers and the app's rake structures (C9, C1; 2026-12-09)
 
