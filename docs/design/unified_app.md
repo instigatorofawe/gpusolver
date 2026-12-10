@@ -229,6 +229,34 @@ One window takes a hand from preflop to the river:
   - `--no-restore` and the gates keep a deterministic default (heads-up postflop) unless a flag names the
     kind.
 
+### 3.8 Custom rake structures (added by the user 2026-12-09)
+
+The user wants to enter their own rake structures in the app, not only the None / 50NL / 500NL presets.
+
+**What exists.** The poker core's `RakeRule` already has a percentage, a cap, no-flop-no-drop and cap tiers by
+player count (`players_gte`, counted as players dealt in or players who saw the flop), and `nlhe_mccfr`'s
+settlement already calls `cap_for(dealt, saw_flop)`. The spot layer and the preflop backend refuse
+`game.rake.cap_tiers` as "reserved" (spot_v2.md §4), and the app offers: the heads-up tree tab's Rake % and Rake
+cap fields; the preflop tab's preset choice, whose "Custom" only shows a file's rake read-only.
+
+**Design.**
+
+* **Contract.** Un-reserve `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` with the core's
+  semantics (the last tier whose `players_gte` is at most the count replaces `cap`; no tier: `cap`). Spot check,
+  normalization (keys change only when tiers are present), `nlhe_mccfr` and `pushfold_exact` (if it rakes) accept
+  it; amounts in chips of the spot, shown in bb.
+* **A rake editor** (one sheet, used by both tabs): rake %, cap (or none), no flop no drop, and a tier table
+  (players >= N -> cap, by dealt or saw-flop), with a live line in words ("5%, cap 1 bb heads-up, 2 bb for 3-4
+  players, 3 bb for 5+, no flop no drop"). Validation as `RakeRule::validate`.
+* **Named structures.** Users save structures by name in a rake library (app settings, a JSON file under the
+  config directory), next to the built-in presets; the preflop tab's Rake choice lists them; Custom... opens the
+  editor. A document keeps the rake itself (game.rake), not a reference, so files stay self-contained.
+* **Heads-up postflop spots.** A heads-up pot's cap depends on how many were dealt in. The tree tab gets a
+  "from structure" picker: choose a structure and the players dealt in, and it fills Rake % and cap. MC11's
+  projection derives the cap of a blueprint's flop for the line; check it does so with tiers and records the
+  structure in `derived_from`.
+* **Not in scope:** rounding to the site's smallest unit, jackpot drops, rakeback; noted as later options.
+
 ### 3.7 PLO: keep the shell neutral, build PLO views later
 
 - **No rewrite now.** The NLHE grid, combo arrays and 48 files stay. PL7 (plo_scope.md, 1.5 cycles) builds the
@@ -251,6 +279,7 @@ One window takes a hand from preflop to the river:
 | MC11 | (scheduled) HU bridge: projection, T1/T2/T3 harness, `isolver eval`; plus `Solution::project` in the API (§3.5). "Solve this spot…" moves to UA2 | 1.0 | MC10 |
 | UA2 | **Solve the flop exactly in the GUI.** The command; the linked heads-up window with auto-save; the `derived_from` contract and back links; path translation; root values side by side; Compare Nodes across the two solutions; the cache by `spot_key` with `suit_perm` and target check, plus the in-session table. Gate (§5) | 1.0–1.25 | UA1, MC11 |
 | UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state; the launch window opens on the game chooser with the last kind preselected (§3.6) | 0.6 | MC7b |
+| UA5 | **Custom rake structures** (§3.8, added by the user 2026-12-09). `cap_tiers` un-reserved in the spot layer and engines; the rake editor sheet (%, cap, no flop no drop, tiers by players); named structures in a rake library; the preflop tab's Rake choice lists them; the heads-up tree tab's "from structure" picker; projections carry the tiered cap; tests and gate steps | 0.75 | UA3, MC14 |
 | (later) | Turn/river projections, Study with "All flops" reports, PLO views (PL7) | — | — |
 
 **Total for the unified interface beyond MC7b and MC11: about 3.6–4.35 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
