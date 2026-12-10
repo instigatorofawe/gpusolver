@@ -87,8 +87,9 @@ digits that are wider than '8'.
 | `ua6-*-close` | the window closes without questions |
 
 A sample fails the step if any rectangle moves or resizes by more than 0.5 px, appears or goes, or a tile line's
-fit changes. The step also needs at least 10 samples while Running, four different readouts and an iteration
-that changed length meanwhile, so it cannot pass on a frozen screen.
+fit changes. The step also needs at least 10 samples while Running, four different readouts and a readout field
+(iteration, metric or time) that changed length meanwhile, so it cannot pass on a frozen screen; the Browser step
+also needs combo tile lines to watch.
 
 ## 4. Files
 
@@ -106,6 +107,14 @@ call), `cmake/GpusolverGui.cmake` (three list lines), gui_contracts.md §4.23.
 of values (decade edges included) stay within their templates; `fixed_width` keeps decimals and gives them up
 one by one; the readout's fields and its single-text states; `widest_like` keeps its shape through a tile value's
 range; Run details keeps its labels through a stub Build, Go and finish while its values change.
+
+Results on the box (2026-12-09): `app_ua6` 8/8; full `ctest -j4` 110/110 passed (20 skipped by their own
+conditions, as on main), token lint, app include check and header guards included; the GUI gate under Xvfb
+(`xvfb-run -a -s "-screen 0 1600x1000x24" ./build-gui/isolver-gui --engine hu_postflop_stub --gate gate --report
+gate.txt`) 297 PASS, 0 failure(s). The UA6 steps: heads-up setup tab 135 rectangles steady, Browser 84 rectangles
+and 6 tile lines; preflop setup tab 61 rectangles, Browser 73 rectangles and 12 tile lines; 24 samples each.
+Before the fixes the first run caught the Browser's top row (node info, line view, the two frequency boxes)
+re-splitting by its texts' preferred widths as the iteration stamp grew ("strategy @ it 999" -> "@ it 1,000").
 
 ## 6. Deviations from the plan
 
