@@ -101,6 +101,7 @@ class McStubBackend final : public session::SolveBackend {
     Capabilities c = mccfr_stub_engine_info().caps;
     c.resumable = false;  // the stub cannot save
     c.save_modes = 0;
+    c.node_locking = false;  // nor lock: its lock calls answer kUnsupported (the real engine's live jobs can)
     return c;
   }
   std::string spot_json() const override { return spot_json_; }
@@ -417,7 +418,7 @@ EngineInfo mccfr_stub_engine_info() {
   e.version = "0.0.0-stub";
   e.caps.exact_values = false;
   e.caps.exploitability = false;
-  e.caps.node_locking = false;  // as the real nlhe_mccfr: not advertised until MC18's GUI part
+  e.caps.node_locking = true;  // as the real nlhe_mccfr (MC18); the stub's own capabilities() report false
   e.caps.tree_editing = false;
   e.caps.resumable = true;
   e.caps.isomorphism = true;  // 169 preflop classes, lossless

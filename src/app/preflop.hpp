@@ -159,6 +159,8 @@ struct MetricDisplay {
 // The primary metric of an engine: from engines() when listed, else from the id ("hu_postflop*" ->
 // exploitability_pct, "% pot"; "nlhe_mccfr*" / "pushfold_exact" -> avg_pos_regret_mbb, "mbb/hand").
 MetricDisplay primary_metric_display(std::string_view engine_id);
+// Any metric of a listed engine (MC18: gain_pct_seat<s>, ev_seat<s>); {id, id, ""} when it does not list it.
+MetricDisplay metric_display(std::string_view engine_id, std::string_view metric_id);
 // "12.3 mbb/hand", "0.27% pot".
 std::string format_metric(const MetricDisplay& m, double value);
 

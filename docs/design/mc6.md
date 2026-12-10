@@ -203,6 +203,13 @@ box (`mc6_validate es --seats N --stacks 10 --report 1e9 --sampled-deals 2^28..2
 itself when an MC15 measurement starts) and wait for it (§8 open question 3): it was busy with MC15
 measurements throughout this package (one attempt in a gap was stopped after 26 s by the next measurement).
 
+**Linux box results (2026-12-08/09).** 9 seats at 1e9 iterations (340 s of training, 16 threads) with 2^31
+evaluation deals (13.7 h of evaluation, `v6_9.txt`): sampled NashConv 0.85 mbb (SE 0.022, plug-in 1.03), and
+per-seat gain bounds SB 1.59, BB 2.86, UTG to BTN 0.09-0.83 mbb. **At 9-max V6 certifies seven of nine seats at
+1 mbb; the blinds miss it** (the same pattern as 6-max at 2^30: the blinds have the most cells); certifying them
+would need about 2^33 deals (some 55 h). The 10-seat run was stopped by the user's request on 2026-12-09 after
+21.7 h, still evaluating, with no report: full ring (MC16 / M5) is deferred, so 10 seats stays uncertified.
+
 ### 5.4 V6: reduction tests and invariants (fix round)
 
 `mc6_validate reduction`: an N-seat push/fold spot (10 bb, no ante) in which every seat but the reference's
@@ -282,8 +289,9 @@ by design (they need explicitly generated tables).
    the heads-up engine refuses it with a message naming `nlhe_mccfr` (`isolver solve --continue` picks the
    engine from the header).
 8. **V6 is certified at 6-max only** (every seat ≤ 0.54 mbb at 2^31 deals, §5.3). At 9 and 10 seats the
-   strategies converge (plug-in NashConv 4.7 / 7.5 mbb in total after 1e9 iterations), but the per-seat bound
-   needs far more evaluation deals than the shared Mac could run; pending the Linux box.
+   strategies converge (plug-in NashConv 4.7 / 7.5 mbb in total after 1e9 iterations). On the Linux box at
+   2^31 deals 9-max certifies seven of nine seats (SB 1.59, BB 2.86 mbb; NashConv 0.85 mbb); 10 seats was
+   stopped uncertified, full ring being deferred (§5.3).
 9. **`summary/preflop` has no `action_ev`** (gsol_format.md §8.3 lists it): a sampled action-value pass per
    decision node at save time costs too much (522 nodes on the 6-max tree); the browser samples node values
    on demand. gsol_format.md now marks it as not written by MC6.
@@ -310,8 +318,8 @@ All five were answered by the user on 2026-12-08.
    (49 min on the Mac), 9-10 seats would need about 2^31 too at 13-30x the cost per deal (10-25 h on the Mac,
    §5.3). Run them on the Linux box when it is free for that long, or replace the per-cell Bonferroni bound
    by a tighter one (for example a bound on the phase-A response's gain with a held-out selection)?
-   **Resolved (user, 2026-12-08): run them on the Linux box when it is idle.** Still pending: the box is
-   building MC9's bucket ladder.
+   **Resolved (user, 2026-12-08): run them on the Linux box when it is idle.** Run: 9 seats certifies seven of
+   nine seats at 2^31; 10 seats stopped by the user (2026-12-09) with full ring deferred (§5.3).
 4. V6's "ranges within 0.1 pp" for a sampled solver (§5.4): ES meets the value bound (1e-4 bb) at about 1e8
    iterations, but a near-indifferent class keeps the range percentage 0.2-0.3 pp off at 3 seats even at 3e8.
    Keep 0.1 pp as an exact-solver criterion (V1) and gate ES on values and NashConv, as the fix round does, or

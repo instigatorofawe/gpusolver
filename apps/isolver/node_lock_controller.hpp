@@ -117,6 +117,7 @@ class NodeLockController {
   bool fetching_ = false;
   uint64_t op_gen_ = 0;
   std::string pending_locks_json_;
+  std::string read_only_reason_;  // Workspace::node_lock_access at open (the read-only banner)
   gs::app::ActionFilter action_filter_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   gs::app::QueryWorker worker_;  // last: joined first on destruction

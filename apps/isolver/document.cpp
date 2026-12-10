@@ -533,12 +533,11 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "analysis.node_locking") {
-    // Not for HU-style locking on preflop spots: nlhe_mccfr does not offer node locking to the app yet (its lock
-    // calls wait for MC18's GUI part; an opened HU file still shows its locks read-only). UA1: in a preflop
-    // document the node's flags decide (gui_contracts.md §4.15), and they stay off while the capability is off.
+    // UA1 / MC18 (gui_contracts.md §4.15): in a preflop document the node's flags decide (a live nlhe_mccfr job's
+    // preflop decisions lock by hand class; an opened file shows the locks it holds read-only); heads-up documents
+    // keep the capability gate (an opened HU file still shows its locks read-only).
     const auto* snap = w.browser().snapshot();
-    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision &&
-                (!w.preflop() || snap->node().flags.locks);
+    m.enabled = src && snap && w.node_lock_access(snap->node()).enabled;
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
   } else if (id == "analysis.solve_exact") {  // UA2: at a heads-up postflop node of a blueprint
