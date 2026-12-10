@@ -358,7 +358,7 @@ void add_ua5_steps(const GateHooks& hooks) {
     u->h.record("ua5-tree-library", u->ok, u->verdict(std::string(g.get_summary())));
     u->h.shot(d->window()->window(), "ua5_rake_library.png");
     u->h.clear_events();
-    u->press(d, rake_geo::kDelete, "ua5-tree-delete", [&] { g.invoke_delete(); });
+    u->press(d, rake_geo::kDelete, "ua5-tree-delete", [&] { g.invoke_remove(); });
     return true;
   }, 60);
   add("ua5-tree-delete", [u] {

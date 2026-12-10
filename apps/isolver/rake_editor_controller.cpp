@@ -47,7 +47,7 @@ RakeEditorController::~RakeEditorController() {
   g.on_tier_added([] {});
   g.on_tier_removed([](int) {});
   g.on_save([] {});
-  g.on_delete([] {});
+  g.on_remove([] {});
   g.on_use([] {});
   g.on_close([] {});
   g.on_geometry([](int, float, float, float, float) {});
@@ -125,7 +125,7 @@ void RakeEditorController::bind() {
     if (host_.library) host_.library();
     push_tree(true);
   });
-  g.on_delete([this, open_live] {
+  g.on_remove([this, open_live] {
     if (!open_live() || !model_.can_delete()) return;
     const std::string name = model_.entries()[size_t(model_.selected())].name;
     std::string err;

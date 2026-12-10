@@ -56,7 +56,7 @@ export global RakeEditorState {
     callback tier-added();
     callback tier-removed(int);
     callback save();
-    callback delete();
+    callback remove();
     callback use();
     callback close();
     // Where a library row (index >= 0) or a control (< 0, RakeGeo in rake_editor_controller.hpp) is.
@@ -195,7 +195,7 @@ export component RakeEditorSheet inherits Rectangle {
                                 index: -3;
                                 text: "Delete";
                                 enabled: RakeEditorState.can-delete;
-                                clicked => { RakeEditorState.delete(); }
+                                clicked => { RakeEditorState.remove(); }
                             }
                         }
                     }
