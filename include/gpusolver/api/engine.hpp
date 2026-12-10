@@ -67,7 +67,7 @@ Solution* solution_open(const std::string& file, const OpenOptions& options, Sta
     SWIFT_RETURNS_RETAINED;
 Store* store_open(const std::string& library_root, Status& out) noexcept SWIFT_RETURNS_RETAINED;  // v0.2
 
-// UA3 (unified_app.md §3.6, gui_contracts.md §4.18): the card abstractions a blueprint can name, and whether each is
+// UA3 (unified_app.md §3.6, gui_contracts.md §4.20): the card abstractions a blueprint can name, and whether each is
 // in the abstraction cache ($GPUSOLVER_ABS_DIR, else the user's cache folder; MC9). `gsabs build --preset <id>`
 // builds a preset; a build is deterministic, so a preset's fingerprint is known before it is built.
 struct AbstractionPreset {

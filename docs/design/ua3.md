@@ -88,7 +88,7 @@ MC7b's checkbox became a section under the game settings (`PreflopTabModel`, `pr
   * **Building** while `gsabs build --preset …` runs into the cache;
   * **Synthetic** for test abstractions.
 
-  It comes from the new API call `gs::api::abstraction_cache_entry()` (gui_contracts.md §4.18). `gsabs build`
+  It comes from the new API call `gs::api::abstraction_cache_entry()` (gui_contracts.md §4.20). `gsabs build`
   now leaves a marker file next to its output while it runs. The tab reads the state when the document changes
   and, while the setup tab is shown, every 3 s, so a build in a terminal shows up without a click.
 * The notes are short: this column's captions show one line (they do not wrap; a `visible-width` binding on its

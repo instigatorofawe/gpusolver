@@ -397,6 +397,7 @@ tests, as for C1–C9 (gui.md §6).
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
 | `LbrQuery`, `LbrReport`, `Solution::lbr`; the `gs.lbr/1` report | types.hpp, engine.hpp | **implemented (MC12a, 2026-12-09)** (`mc12a.md`, §4.19) | MC12a | V7 (`mc12a_lbr`); a future exploitability panel |
+| `AbstractionPreset`, `abstraction_presets()`, `AbstractionFileState`, `abstraction_cache_entry()` | engine.hpp | **implemented (UA3, 2026-12-09)** (`ua3.md`, §4.20) | UA3 | the preflop setup tab's Postflop section |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1326,7 +1327,7 @@ convention, so they compare with `gs.flop_eval/1`'s `t1.br`).
 | `unmapped_decisions`, `unmapped_fallback`, `unmapped_actions`, `unmapped_runs`, `unmapped_value_mbb` | with extra sizes: blueprint decisions the translation cannot place (the template has no decision left there, typically its all-in was called where the richer tree leaves chips behind); the blueprint then checks or calls (`unmapped_fallback` `"check_call"`, `unmapped_actions` counts it), the runs that reached one, and their share of `lbr_mbb` |
 | `warnings` | options that were not (fully) used: extra sizes without a postflop blueprint (push/fold, preflop only), size lists the richer tree leaves as they are (a donk street set to `"none"`, one size after a raise); empty otherwise |
 
-### 4.18 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
+### 4.20 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
 
 Additive: free functions in engine.hpp next to `store_open`; nothing in the engines or the file formats changes.
 

@@ -1,4 +1,4 @@
-// UA3 (unified_app.md §3.6, gui_contracts.md §4.18): the card-abstraction presets and their state in the cache, for
+// UA3 (unified_app.md §3.6, gui_contracts.md §4.20): the card-abstraction presets and their state in the cache, for
 // the preflop setup tab's Postflop section. File-system reads only; no abstraction is loaded.
 #include <chrono>
 #include <filesystem>
