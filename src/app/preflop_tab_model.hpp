@@ -42,7 +42,11 @@ class PreflopTabModel {
   void edit_field(int index, const std::string& text);
   void commit_field(int index);
 
-  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf"; "pf.open_limps").
+  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf", "pf.stop_on";
+  // "pf.open_limps"). MC18: "pf.stop_on" is the stop metric, Targets::target_seat: item 0 the primary metric,
+  // then one item per seat whose best-response gain the job reports (gain_pct_seat<s>: locks on an exact game,
+  // the seats it covers; stop_on_seats()). A chosen seat whose gain is not reported keeps its item, marked "not
+  // reported" (the job then stops on the primary metric, and the target's label and unit say so).
   // choice_enabled also answers for the flag "pf.open_limps".
   int choice(std::string_view id) const;
   std::vector<std::string> choice_items(std::string_view id) const;
@@ -68,13 +72,28 @@ class PreflopTabModel {
   // ---- The calculation column, capability-gated.
   std::string engine_line() const;               // "nlhe_mccfr_stub: synthetic preflop engine (stub)"
   MetricDisplay metric() const { return primary_metric_display(ws_.engine_id()); }
-  std::string target_label() const;              // "Stop at average positive regret of", unit after the field
+  std::string target_label() const;              // "Average positive regret (mbb/hand)"; MC18: a seat's gain
+  std::string target_unit() const;               // the stop metric's unit ("mbb/hand"; "% pot" for a gain)
+  // MC18: the metric the job stops on (JobCore's stop_metric): the target seat's gain where the job reports it,
+  // else the primary metric. The target's label, unit and the trace follow it.
+  MetricDisplay stop_metric() const;
+  std::vector<int> stop_on_seats() const;  // the seats of "pf.stop_on" items 1.. (reported gains, the chosen seat)
+  bool gain_reported(int seat) const;      // the job reports gain_pct_seat<seat>
+  bool exact_values() const;               // the job's ev_seat<s> are exact (the exact evaluator: nashconv_mbb)
   struct InfoRow {
     std::string label, value;
     bool warn = false;
   };
   std::vector<InfoRow> tree_rows() const;        // engine, mode, tree size, memory (after Build), capabilities
   std::vector<std::string> capability_notes() const;  // "values are estimates (sampled)", "no node locking", ...
+
+  // ---- MC18: node locks (the calculation column's "Node locks" section). Shown while locks hold or a seat's
+  // gain is the stop metric: the locked nodes, the best-response gains where the engine reports them (exact
+  // games), and the exploit's value per seat: the locked solve's ev_seat<s> against the values from before the
+  // first lock (Workspace::unlocked_values).
+  bool locks_shown() const;
+  std::vector<InfoRow> lock_rows() const;
+  std::string seat_name(int seat) const;  // the seat's position ("BTN"); "Seat 3" past the setup
 
   bool can_build() const;      // no invalid draft and no rule error
   std::string blocked_text() const;

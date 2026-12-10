@@ -276,6 +276,18 @@ export component PreflopTab inherits Rectangle {
                     Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
                 }
                 for n in PreflopState.capability-notes: Caption { text: n; tone: Tone.muted; wrap: word-wrap; }
+                // MC18: node locks: what is locked, the stop metric (a seat's gain), gains and the exploit's value.
+                if PreflopState.locks-shown: VerticalLayout {
+                    spacing: Space.xs;
+                    Rectangle { height: Space.xs; }
+                    SectionHeading { text: "Node locks"; }
+                    ChoiceRow { label: "Stop on"; id: "pf.stop_on"; value: PreflopState.stop-on; items: PreflopState.stop-on-items; slot: 343; }
+                    for r in PreflopState.lock-rows: HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: r.label; width: Size.control-h * 4; }
+                        Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
+                    }
+                }
                 spark-view := Sparkline {
                     height: Size.control-h * 3;
                     background: Surface.sunken;

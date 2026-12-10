@@ -1950,6 +1950,10 @@ class PreflopBackend final : public session::SolveBackend {
       for (int s = 0; s < n; ++s)
         if (!nd.folded[size_t(s)]) v.live_seats.push_back(s);
       api::detail::set_postflop(v.flags, flop_state(w.pre.back()));
+    } else if (nd.kind == McKind::kDecision) {
+      // MC18: preflop decisions take class locks (blueprint postflop nodes do not, v1). The facade clears the flag
+      // where the solution cannot lock (opened files, pushfold_exact).
+      v.flags.locks = true;
     }
     // kCategories: per combo on the node's board (none before the flop: classify_into leaves both empty).
     if (q.fields & api::kCategories) classify_into(v.header.board, v.made_category, v.draw_flags);
@@ -2215,10 +2219,9 @@ api::EngineInfo nlhe_mccfr_info() {
   e.caps.exact_values = false;
   e.caps.exploitability = false;
   // MC18: the lock calls (check_locks / apply_locks / clear_locks / get_locks) work on live jobs at preflop
-  // decisions (hand classes; not blueprint postflop nodes), but the capability stays unadvertised until the GUI
-  // part of MC18 lands (after UA1 / UA3; mc18.md §6-7): the app keys its lock editor, the grid's Lock Strategy
-  // entry and the save sheet's wording on it, and has no seat-aware preflop editor yet.
-  e.caps.node_locking = false;
+  // decisions (hand classes; not blueprint postflop nodes: NodeFlags::locks says where). Opened files and
+  // pushfold_exact report false (capabilities() below).
+  e.caps.node_locking = true;
   e.caps.tree_editing = false;
   e.caps.resumable = true;
   e.caps.isomorphism = true;  // 169 preflop classes, lossless

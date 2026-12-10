@@ -296,6 +296,7 @@ export component NodeLockWindow inherits Window {
     // ---- Header / mode / status
     in property <string> window-title: "Node Locking";
     in property <string> node-heading;
+    in property <string> seat-note;  // MC18: "BTN to act · seat 6 of 6 · locks hold per hand class" (preflop; seats in the engine's order)
     in property <string> banner-text;
     in property <bool> read-only: false;
     in property <bool> solving: false;
@@ -367,6 +368,9 @@ export component NodeLockWindow inherits Window {
 
     // ---- Modals (isomorphism conflict sheet & validation errors)
     in property <bool> conflict-open: false;
+    in property <string> conflict-title: "Suit Isomorphism Conflict";
+    in property <string> conflict-intro: "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
+    in property <bool> conflict-class-mode: false;  // MC18: a hand-class conflict: Cancel only
     in property <[LockConflictRowData]> conflict-rows;
     in property <string> conflict-note;
     in property <string> conflict-memory-text;
@@ -482,6 +486,13 @@ export component NodeLockWindow inherits Window {
                 vertical-alignment: center;
                 overflow: elide;
             }
+        }
+
+        // ---- MC18: the preflop actor (any seat of N) and the class rule
+        if root.seat-note != "": Caption {
+            text: root.seat-note;
+            tone: Tone.muted;
+            overflow: elide;
         }
 
         // ---- Read-only / solving banner
@@ -1147,9 +1158,9 @@ export component NodeLockWindow inherits Window {
                     VerticalLayout {
                         padding: Space.lg;
                         spacing: Space.sm;
-                        PanelHeader { text: "Suit Isomorphism Conflict"; }
+                        PanelHeader { text: root.conflict-title; }
                         Body {
-                            text: "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
+                            text: root.conflict-intro;
                             wrap: word-wrap;
                         }
                         Rectangle {
@@ -1189,7 +1200,7 @@ export component NodeLockWindow inherits Window {
                                 text: "Cancel";
                                 clicked => { root.conflict-cancel(); }
                             }
-                            LockChipButton {
+                            if !root.conflict-class-mode: LockChipButton {
                                 text: "Apply to Whole Class";
                                 enabled: root.conflict-can-apply-class;
                                 tip: root.conflict-can-apply-class
@@ -1197,7 +1208,7 @@ export component NodeLockWindow inherits Window {
                                     : "Not available for board-symmetry conflicts";
                                 clicked => { root.conflict-apply-class(); }
                             }
-                            LockChipButton {
+                            if !root.conflict-class-mode: LockChipButton {
                                 text: root.conflict-rebuild-label;
                                 primary: true;
                                 enabled: root.conflict-can-rebuild;
