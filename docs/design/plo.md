@@ -179,11 +179,18 @@ selected by the variant: `nlhe` keeps range.hpp's syntax unchanged.
 | Pattern | `AA**`, `AK*` | a hand matches if the pattern's cards can be assigned to **distinct** cards of the hand, each matching; a pattern shorter than K is padded with `*` (`AA` = `AA**` in PLO4) |
 | Union | `AA**,KK**` | either |
 | Intersection | `AA**:$ds` | both |
-| Exclusion | `AA**!AAA*` | the first and not the second (binds tighter than `,`, looser than `:`) |
+| Exclusion | `AA**!AAA*` | the first and not the second |
 | Weight | `AA**@0.5`, `(AA**,KK**)@0.25` | the weight of the hands the term matches (default 1); a hand matched by several terms takes the **last** weight, as range.hpp |
 | Group | `( … )` | grouping |
 | Macros | `$ds` double-suited, `$ss` exactly one suited pair (2-1-1), `$r` rainbow, `$np` no pair, `$1p` one pair, `$2p` two pair | provisional names (from memory; PL2 checks) |
 | Top-% | `top15%`, `top15%:plo4_eq_v1` | the first 15% of hands (by combos) in a named ranking (§4.3) |
+
+**Precedence** (the published syntax's: grouping first, then `:` and `!` at one level, left to right, then `,`
+last). `@w` is postfix and binds to the term or group just before it. So `AA**!AAA*:$ds` is
+`(AA**!AAA*):$ds`, exactly two aces and double-suited (864, §4.2); were `:` tighter than `!` it would read
+`AA**!(AAA*:$ds)`, and since three aces always cover three suits `AAA*:$ds` is empty, which leaves all 6,961 of
+`AA**`. Left to right also fixes chains: `$ds!AA**:KK**` is `($ds!AA**):KK**` (858), not `$ds!(AA**:KK**)`
+(36,498), and `X!Y!Z` is `(X!Y)!Z`; `X,Y:Z` is `X,(Y:Z)`.
 
 **Decided (PL0):** weights use `@w` rather than range.hpp's `:w` because `:` is intersection here; PL2 may
 accept `:<number>` as a weight when the published syntax does, but `:` followed by a pattern is always
@@ -196,7 +203,8 @@ intersection.
   checks), not by the parser.
 - `count_hands(variant, expr)` returns the number of matching hands and the weighted count.
 - **Goldens** (plo_scope.md §3.5, checked by PL1 as predicates, pl1.md §4): `AA**` 6,961; exactly two aces
-  (`AA**!AAA*`) 6,768; exactly two aces, double-suited (`AA**!AAA*:$ds`) 864. PL2 adds the macros' counts:
+  (`AA**!AAA*`) 6,768; exactly two aces, double-suited (`AA**!AAA*:$ds`, read `(AA**!AAA*):$ds`) 864;
+  precedence (§4.1): `AAA*:$ds` 0, `$ds!AA**:KK**` 858 (the other grouping would give 36,498). PL2 adds the macros' counts:
   `$ds` 36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808 (PL1 checks these numbers as
   predicates).
 
@@ -364,7 +372,7 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | preflop classes | PLO4 / PLO5 exhaustive orbits; K72r live classes 16,429 | classes | PL1 | done |
 | flop symmetry | AsKh7d 211,876 … AsAhAd 43,761 classes; sum over 1,755 flops = 204,461,673 | classes | PL1 | done |
 | taxonomy | 1,820 rank multisets; suit patterns; pairing | hands | PL1 | done |
-| range goldens | 6,961 / 6,768 / 864 (predicates; grammar in PL2) | hands | PL1 / PL2 | predicates done |
+| range goldens | 6,961 / 6,768 / 864; precedence 0 / 858 (§4.1; predicates, grammar in PL2) | hands | PL1 / PL2 | predicates done |
 | rule traps | 21 hand / board cases with the five cards that must play | rank | PL1 | done |
 | evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI about 19M hands; 1.8e8 + 1e8 in the long run, pl1.md §6) |
 | distinct ranks per river | max 136, mean 106.6981 over 2,598,960 rivers | values | PL1 | done |

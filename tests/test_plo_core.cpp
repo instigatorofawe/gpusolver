@@ -684,12 +684,15 @@ TEST(plo_counts_flop_symmetry) {
 
 // Taxonomy of the 270,725 PLO4 hands (§6 PV0): rank multisets, suit patterns, pairing; and the range goldens of
 // §3.5 as predicates (the grammar itself is PL2): at least two aces 6,961, exactly two 6,768, exactly two and
-// double-suited 864.
+// double-suited 864. The precedence goldens of plo.md §4.1 (`:` and `!` at one level, left to right):
+// `AA**!AAA*:$ds` = (AA**!AAA*):$ds = 864, while AA**!(AAA*:$ds) would be all of AA** because AAA*:$ds is empty;
+// `$ds!AA**:KK**` = ($ds!AA**):KK** = 858, while $ds!(AA**:KK**) = 36,498.
 TEST(plo_counts_taxonomy_and_range_goldens) {
   const HandSpace space(4);
   std::set<std::array<int, 4>> multisets;
   std::map<std::vector<int>, uint32_t> suit_pattern, rank_pattern;
   uint32_t aa_plus = 0, aa_exact = 0, aa_exact_ds = 0;
+  uint32_t aaa_ds = 0, aa_minus_aaa_ds = 0, ds_minus_aa_kk = 0, ds_minus_aakk = 0;
   space.for_each_live(0, [&](HandIndex, const HoleCards& h) {
     std::array<int, 4> ranks{};
     std::array<int, 13> rc{};
@@ -713,7 +716,13 @@ TEST(plo_counts_taxonomy_and_range_goldens) {
     const int aces = rc[12];
     aa_plus += aces >= 2;
     aa_exact += aces == 2;
-    aa_exact_ds += aces == 2 && sp == std::vector<int>{2, 2};
+    const bool ds = sp == std::vector<int>{2, 2};
+    aa_exact_ds += aces == 2 && ds;
+    const int kings = rc[11];
+    aaa_ds += aces >= 3 && ds;                                     // AAA*:$ds
+    aa_minus_aaa_ds += aces >= 2 && !(aces >= 3 && ds);             // AA**!(AAA*:$ds), the rejected reading
+    ds_minus_aa_kk += ds && aces < 2 && kings >= 2;                 // ($ds!AA**):KK**
+    ds_minus_aakk += ds && !(aces >= 2 && kings >= 2);              // $ds!(AA**:KK**), the rejected reading
   });
   CHECK_EQ(multisets.size(), size_t(1820));
   CHECK_EQ(suit_pattern[(std::vector<int>{1, 1, 1, 1})], uint32_t(28561));   // rainbow
@@ -731,4 +740,8 @@ TEST(plo_counts_taxonomy_and_range_goldens) {
   CHECK_EQ(aa_plus, uint32_t(6961));
   CHECK_EQ(aa_exact, uint32_t(6768));
   CHECK_EQ(aa_exact_ds, uint32_t(864));
+  CHECK_EQ(aaa_ds, uint32_t(0));
+  CHECK_EQ(aa_minus_aaa_ds, uint32_t(6961));
+  CHECK_EQ(ds_minus_aa_kk, uint32_t(858));
+  CHECK_EQ(ds_minus_aakk, uint32_t(36498));
 }
