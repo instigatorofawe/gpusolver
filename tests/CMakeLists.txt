@@ -1,34 +1,9 @@
-set(TEST_SOURCES
-  test_main.cpp
-  alloc_counter.cpp
-  test_action_tree.cpp
-  test_hand_categories.cpp
-  test_isomorphism.cpp
-  test_ranges.cpp
-  test_smoke.cpp
-  test_solver_cpu.cpp
-  test_solver_pcs.cpp
-  test_solver_tied.cpp
-  test_solver_ref.cpp
-  test_rake.cpp
-  test_terminal_eval.cpp
-  test_thread_pool.cpp
-  test_tree_config.cpp
-  test_tree_edits.cpp
-  test_tree_layout.cpp
-  test_pio_tree.cpp
-  test_hybrid_host.cpp
-  test_hybrid_pcs.cpp
-  test_canon.cpp
-  test_node_lock.cpp
-  test_poker_core.cpp
-  test_plo_core.cpp
-  test_plo_equity.cpp
-  test_plo_range.cpp
-  test_plo_taxonomy.cpp
-  test_pot_limit.cpp)
+# Every *.cpp of tests/ (cmake/GsSources.cmake) but the shared-core link check's program (below); the Metal
+# tests (*.mm) only with Metal.
+gs_glob_sources(TEST_SOURCES tests EXCLUDE core_link_check.cpp)
 if(GPUSOLVER_ENABLE_METAL)
-  list(APPEND TEST_SOURCES test_metal.mm test_solver_hybrid.mm test_rake_hybrid.mm test_terminal_pipeline.mm)
+  gs_glob_sources(_gs_metal_test_sources tests PATTERNS *.mm)
+  list(APPEND TEST_SOURCES ${_gs_metal_test_sources})
 endif()
 
 add_executable(gpusolver_tests ${TEST_SOURCES})
