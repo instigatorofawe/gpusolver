@@ -658,7 +658,8 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
       a.detail = preset.empty()
                      ? "Not in the abstraction cache (" + e.path + "): Build fails until the file is there."
                      : "Not built yet: run gsabs build --preset " + preset +
-                           " (the default takes about 9 minutes and 3.7 GB). Build fails until it is cached.";
+                           (preset == "default" ? " (about 9 minutes and 3.7 GB)" : "") +
+                           ". Build fails until it is cached.";
       break;
   }
   return a;
