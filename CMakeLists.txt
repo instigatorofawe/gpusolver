@@ -90,6 +90,8 @@ else()
   message(STATUS "CPU target flag: (compiler default)")
 endif()
 
+include(GpusolverSanitize)  # GPUSOLVER_SANITIZE: ASan+UBSan / TSan builds (docs/design/health1.md)
+
 # ---------------------------------------------------------------------------
 # Third-party: OMPEval (hand evaluator; used to precompute river hand ranks)
 # ---------------------------------------------------------------------------

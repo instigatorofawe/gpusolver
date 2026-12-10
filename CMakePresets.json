@@ -26,16 +26,68 @@
       "displayName": "Linux (Clang >= 17, CUDA >= 12.8 hybrid backend)",
       "inherits": "linux-clang",
       "cacheVariables": { "GPUSOLVER_ENABLE_CUDA": "ON" }
+    },
+    {
+      "name": "macos-asan",
+      "displayName": "macOS ASan+UBSan (docs/design/health1.md)",
+      "inherits": "macos",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "GPUSOLVER_SANITIZE": "address,undefined" }
+    },
+    {
+      "name": "macos-tsan",
+      "displayName": "macOS TSan (docs/design/health1.md)",
+      "inherits": "macos",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "GPUSOLVER_SANITIZE": "thread" }
+    },
+    {
+      "name": "linux-clang-asan",
+      "displayName": "Linux ASan+UBSan (docs/design/health1.md)",
+      "inherits": "linux-clang",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "GPUSOLVER_SANITIZE": "address,undefined" }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "displayName": "Linux TSan (docs/design/health1.md)",
+      "inherits": "linux-clang",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "GPUSOLVER_SANITIZE": "thread" }
     }
   ],
   "buildPresets": [
     { "name": "macos", "configurePreset": "macos" },
     { "name": "linux-clang", "configurePreset": "linux-clang" },
-    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda" }
+    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda" },
+    { "name": "macos-asan", "configurePreset": "macos-asan" },
+    { "name": "macos-tsan", "configurePreset": "macos-tsan" },
+    { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" },
+    { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" }
   ],
   "testPresets": [
     { "name": "macos", "configurePreset": "macos", "output": { "outputOnFailure": true } },
     { "name": "linux-clang", "configurePreset": "linux-clang", "output": { "outputOnFailure": true } },
-    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda", "output": { "outputOnFailure": true } }
+    { "name": "linux-clang-cuda", "configurePreset": "linux-clang-cuda", "output": { "outputOnFailure": true } },
+    {
+      "name": "sanitize-asan-env",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "environment": {
+        "ASAN_OPTIONS": "abort_on_error=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:strict_init_order=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
+        "LSAN_OPTIONS": "suppressions=${sourceDir}/tools/sanitizers/lsan.supp",
+        "GPUSOLVER_TEST_TIME_SCALE": "4"
+      }
+    },
+    {
+      "name": "sanitize-tsan-env",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:suppressions=${sourceDir}/tools/sanitizers/tsan.supp",
+        "GPUSOLVER_TEST_TIME_SCALE": "10"
+      }
+    },
+    { "name": "macos-asan", "configurePreset": "macos-asan", "inherits": "sanitize-asan-env" },
+    { "name": "macos-tsan", "configurePreset": "macos-tsan", "inherits": "sanitize-tsan-env" },
+    { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan", "inherits": "sanitize-asan-env" },
+    { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan", "inherits": "sanitize-tsan-env" }
   ]
 }
