@@ -12,10 +12,13 @@
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/hand_indexer.hpp"
+#include "gpusolver/hand_space.hpp"
+#include "gpusolver/omaha_eval.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "gpusolver/variant.hpp"
 
 namespace {
 
@@ -52,6 +55,18 @@ int main() {
   const gs::HandRank ranks[3] = {9000, 5000, 6000};
   const gs::Settlement st = gs::settle_pots(pot, ranks, gs::RakeRule{});
   expect(st.won[0] == 150 && st.won[2] == 100, "settle_pots: main pot 150 to seat 0, side pot 100 to seat 2");
+
+  // gs_poker (PL1): hand_space.cpp, omaha_eval.cpp (OMPEval), the header-only variant table.
+  const gs::HandSpace plo4 = gs::HandSpace::of(gs::Variant::kPlo4);
+  expect(plo4.size() == 270725, "PLO4 hand space has 270,725 hands");
+  const auto quads_board = gs::parse_cards("KsKhKdKc2c");
+  const auto pocket = gs::parse_hole_cards("3s3h9d8c");
+  if (quads_board && pocket) {
+    const gs::OmahaBoardEval ob(*quads_board);
+    expect(gs::rank_category(ob.rank(*pocket)) == gs::RankCategory::kFullHouse &&
+               ob.rank(*pocket) == gs::evaluate_omaha(pocket->cards(), *quads_board),
+           "Omaha: a pocket pair on board quads is a full house");
+  }
 
   // gs_platform: thread_pool.cpp, arena.cpp, build_info.cpp, platform_<os>.cpp.
   gs::ThreadPoolOptions opts;

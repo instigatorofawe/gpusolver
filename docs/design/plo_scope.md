@@ -361,9 +361,12 @@ kernels measured 0.2-0.9 ms per board for the same job under different load: sam
   hands per board, so ES uses the naive path (30 / 63 / 185 ns per hand for PLO4 / 5 / 6, so 60-180 ns
   per HU PLO4 deal, small against a µs-scale traversal).
 - **Ranks fit one byte per hand per board.** Across all 2,598,960 river boards the pair table has 106.7
-  distinct values on average and **at most 136** (worst board 2c2d3c3d4c), checked exhaustively. A u8
-  group id plus a 136-entry value table replaces u16 ranks, and sorting by strength is an O(n) counting
-  sort. **Resolved:** the engines scout's GPU design assumed up to 2,000 distinct ranks; the exhaustive
+  distinct values on average and **at most 136**, checked exhaustively. 136 is a structural bound, not one
+  worst board: 91 hole rank pairs (78 unpaired + 13 pocket pairs) give at most 91 non-flush values, and on a
+  three-flush board the C(10, 2) = 45 suited hole pairs of the flush suit add at most 45 more. PL1 found it
+  reached on **715,128 rivers (27.5%)**, e.g. 2c2d3c3d4c and 6s5s5c2s2c (pl1.md §4.2), so per-board tables
+  are sized for 136 always, not for an average. A u8 group id plus a 136-entry value table replaces u16
+  ranks, and sorting by strength is an O(n) counting sort. **Resolved:** the engines scout's GPU design assumed up to 2,000 distinct ranks; the exhaustive
   count bounds it at 136.
 - **No new dependency.** OMPEval is already a dependency (fetched at configure time, README).
   **Resolved:** the validation scout raised vendoring HenryRLee's PokerHandEvaluator (Apache-2.0, has
@@ -1128,13 +1131,13 @@ abstraction scouts.
 
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
-| PL0 | Contracts `docs/design/plo.md`: variant, limit, range grammar and encodings, pot-limit diagnostics, `hand_space`, `query_hands`, fixtures | 0.5 | MC0 | with PL1 |
-| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, K-generic Burnside / indexer counts, PV0 counts | 1.0 | MC1, MC2 | lane |
+| PL0 | Contracts `docs/design/plo.md`: variant, limit, range grammar and encodings, pot-limit diagnostics, `hand_space`, `query_hands`, fixtures **Code done 2026-12-09** (docs/design/plo.md; branch `wf/pl01`, with PL1; its §8 lists five contract choices for the user) | 0.5 | MC0 | with PL1 |
+| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, K-generic Burnside / indexer counts, PV0 counts **Code done 2026-12-09** (docs/design/pl1.md; branch `wf/pl01`): PV0's count, evaluator and rule-trap parts. **Deferred** (pl1.md §10): PV0's exact hand-vs-hand equity against an external oracle and eq(a vs b) + eq(b vs a) = 1, and the range parser (goldens checked only as predicates), to PL2; `HandSpace` hand lists, masks and subset ids to PL4; the quiet-box throughput rerun, before PL4k's gate | 1.0 | MC1, MC2 | lane |
 | PL1m | Flush-dead merged indexer: ranking function for the merged class space (Waugh-style, merge as pre-canonicalization), lookup microbenchmark (the §9.2 risk), merged-count goldens and round-trip tests | 0.75 | PL1 | alongside PLO-B |
-| PL2 | PLO range grammar (after checking PPT), taxonomy, per-board feature bits and categories, exact hand-vs-hand equity, MC equity, CLI `equity` / `range count` | 1.0 | PL1 | |
+| PL2 | PLO range grammar (after checking PPT), taxonomy, per-board feature bits and categories, exact hand-vs-hand equity, MC equity, CLI `equity` / `range count`. Takes over from PL1 (pl1.md §10): the parser must reproduce plo.md §4.2's goldens (PL1 checked them as predicates), and PV0's hand-vs-hand equity against an external oracle with eq(a vs b) + eq(b vs a) = 1 | 1.0 | PL1 | |
 | PL3 | Pot-limit in `TreeConfig` / `ActionTree` (§2.3), property test, goldens, PLHE ≡ NL (PV1), bench gate | 0.5 | E4b; after E8 | lane |
 | PL3r | Pot-limit rule compiler (MC3 extension): raise maximum, cap vocabulary, `max_postflop_players`, PLO preflop goldens (§2.6) | 0.5 | MC3, PL3 | |
-| PL4 | Engine B K-generic: `HandSpace` in the solver, Omaha showdown / fold kernels (f64 bins, u8 rank groups, counting sort), hand-tiled river workspace, u32 indices, `hu_postflop_omaha`; NLHE bit-identical | 2.0 | PL1, PL3, MC6 | |
+| PL4 | Engine B K-generic: `HandSpace` in the solver (with the hand lists, masks and subset ids PL1 deferred, pl1.md §10), Omaha showdown / fold kernels (f64 bins, u8 rank groups, counting sort), hand-tiled river workspace, u32 indices, `hu_postflop_omaha`; NLHE bit-identical | 2.0 | PL1, PL3, MC6 | |
 | PL4v | PV2-PV4: clairvoyance fixtures, LP tool, full-range river, turn roots, suit symmetry | 0.75 | PL4 | with PL5 |
 | PL4k | CPU terminal-kernel optimization toward fold 2 ns / showdown 5 ns (multi-terminal lanes, tiling, u8 rank groups), bench gate on full-range river and turn roots | 0.5 | PL4 | with PL4v |
 | PL5 | gs.sol/2 PLO exact save/open (river and turn roots need only E7a), No-rivers default for flop roots | 0.75 | PL4, E7a; E12 (after E7b) for flop-root saves only | |
