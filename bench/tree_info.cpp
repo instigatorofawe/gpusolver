@@ -3,12 +3,16 @@
 //
 // Usage:
 //   tree_info [--dump] [--f16] [--hands N0,N1] [--boards TURN,RIVER] [--max-rivers M] [--board CARDS]
-//             [--chunk N] [--ring K]
+//             [--chunk N] [--ring K] [--pl] [--repeat N]
 //             <street f|t|r> <pot> <stack>
 //             <flopBet> <flopRaise> <turnBet> <turnRaise> <riverBet> <riverRaise>
 //             <addAllin> <forceAllin> <merge> [turnDonk] [riverDonk]
 // Empty size strings are written as "". Example (the PLAN §3a "large" tree):
 //   tree_info --hands 372,483 --board QsJh2h f 55 975 "33%,75%" 3x "50%,100%" 3x "50%,100%" 3x 1.5 0.15 0.1
+// --pl builds the pot-limit tree (PL3). --repeat N times N builds of ActionTree and of count_tree_nodes and prints
+// the median and the minimum per build (the PL3 bench check that tree building did not slow down).
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -63,7 +67,8 @@ double gib(size_t b) { return double(b) / double(size_t{1} << 30); }
 }  // namespace
 
 int main(int argc, char** argv) {
-  bool dump = false, f16 = false;
+  bool dump = false, f16 = false, pl = false;
+  int repeat = 0;
   std::array<int, 2> hands{372, 483};
   std::string board_str;
   int chunk = 0, ring = 0, max_rivers = 0;
@@ -74,6 +79,10 @@ int main(int argc, char** argv) {
       dump = true;
     else if (!std::strcmp(argv[i], "--f16"))
       f16 = true;
+    else if (!std::strcmp(argv[i], "--pl"))
+      pl = true;
+    else if (!std::strcmp(argv[i], "--repeat") && i + 1 < argc)
+      repeat = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--hands") && i + 1 < argc)
       std::sscanf(argv[++i], "%d,%d", &hands[0], &hands[1]);
     else if (!std::strcmp(argv[i], "--board") && i + 1 < argc)
@@ -106,6 +115,27 @@ int main(int argc, char** argv) {
     cfg.merging_threshold = std::stod(pos[11]);
     if (pos.size() > 12 && !pos[12].empty()) cfg.donk_sizes[1] = parse_bet_sizes(pos[12], false);
     if (pos.size() > 13 && !pos[13].empty()) cfg.donk_sizes[2] = parse_bet_sizes(pos[13], false);
+    if (pl) cfg.limit = BetLimit::kPotLimit;
+    if (repeat > 0) {
+      auto time_ms = [&](auto&& fn) {
+        std::vector<double> ms;
+        for (int r = 0; r < repeat; ++r) {
+          const auto t0 = std::chrono::steady_clock::now();
+          fn();
+          ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(ms.begin(), ms.end());
+        return std::pair<double, double>{ms[ms.size() / 2], ms.front()};
+      };
+      size_t nodes = 0;
+      const auto build = time_ms([&] { nodes = ActionTree(cfg).size(); });
+      const auto count = time_ms([&] { count_tree_nodes(cfg, int64_t(1) << 40); });
+      std::printf("%s tree, %zu nodes, %d builds: ActionTree median %.3f ms (min %.3f), count_tree_nodes median "
+                  "%.3f ms (min %.3f)\n",
+                  pl ? "pot-limit" : "no-limit", nodes, repeat, build.first, build.second, count.first,
+                  count.second);
+      return 0;
+    }
     ActionTree tree(cfg);
     if (dump) {
       std::vector<std::string> hist;

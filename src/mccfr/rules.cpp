@@ -541,6 +541,13 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   rd.integer(g, "bb", gp, sp.bb, 1, kBig);
   sp.sb = sp.bb / 2 / sp.chip_unit * sp.chip_unit;
   rd.integer(g, "sb", gp, sp.sb, 0, kBig);
+  // game.limit (plo.md §2.1): the rule compiler is no-limit only until PL3r (the pot-limit raise maximum and cap
+  // vocabulary); refuse "pl" instead of compiling it as no-limit.
+  if (g.contains("limit") && !(g["limit"].is_string() && g["limit"].get<std::string>() == "nl"))
+    add(d, Diagnostic::kError, gp + "/limit",
+        g["limit"].is_string() && g["limit"].get<std::string>() == "pl"
+            ? "pot-limit rules trees are not supported yet (preflop-rooted spots are no-limit only)"
+            : "must be \"nl\" (rules trees are no-limit only)");
   if (g.contains("ante")) {
     const json& a = g["ante"];
     if (is_str(a, "mode", "none"))

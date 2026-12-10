@@ -464,7 +464,15 @@ PioImport import_pio_config(const std::string& text, const std::string& base_spo
       diag(1, mode->line, "/tree/cap_mode", "#CapMode: \"" + m + "\" read as NoLimit");
       m = "NoLimit";
     }
-    t["cap_mode"] = m == "Limit" ? "limit" : "nl";
+    // The text is no-limit only; a pot-limit base spot (PL3; plo.md §5.2) keeps its limit, so its NoLimit cap mode
+    // (also the text's default when it has no CapMode line) is written as "max": "nl" is refused under pot-limit.
+    const json* game = member(spot, "game");
+    const json* lim = game ? member(*game, "limit") : nullptr;
+    const bool pot_limit = lim && lim->is_string() && *lim == "pl";
+    if (pot_limit && m == "NoLimit" && mode)
+      diag(0, mode->line, "/tree/cap_mode",
+           "#CapMode: NoLimit read as \"max\": the spot is pot-limit, where the last raise is the maximum raise");
+    t["cap_mode"] = m == "Limit" ? "limit" : pot_limit ? "max" : "nl";
     if (enabled.value_or(false)) {
       if (!cap || *cap < 1 || *cap != std::floor(*cap)) {
         diag(2, kv.count("Cap") ? kv["Cap"].line : kv["CapEnabled"].line, "/tree/raise_cap",
@@ -514,6 +522,13 @@ PioExport export_pio_config(const std::string& spot_json) {
     return r;
   }
   const json n = json::parse(c.normalized_json);
+  // The configuration text has no pot-limit betting (PL3): refuse rather than write a no-limit tree.
+  if (const json* lim = member(n["game"], "limit"); lim && *lim != "nl") {
+    r.status = {api::Code::kInvalidArgument,
+                "the tree configuration text is no-limit only: a pot-limit spot cannot be exported", "/game/limit"};
+    r.diagnostics.push_back({2, "/game/limit", r.status.message, 0});
+    return r;
+  }
   const auto ids = seat_ids(n);
   const json& t = n["tree"];
   std::vector<std::string> out;

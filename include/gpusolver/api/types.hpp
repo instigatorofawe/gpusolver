@@ -22,6 +22,8 @@ using I64Vec = std::vector<int64_t>;
 using U8Vec = std::vector<uint8_t>;
 using U16Vec = std::vector<uint16_t>;
 using StringVec = std::vector<std::string>;
+using U32Vec = std::vector<uint32_t>;  // PL2: K-card hand indices (colex, docs/design/plo.md §3.3)
+using U64Vec = std::vector<uint64_t>;
 
 inline constexpr int32_t kApiVersion = 1, kNumCombos = 1326, kNumClasses = 169;
 
@@ -654,6 +656,16 @@ struct LbrReport {
   double se_mbb = 0;        // its standard error
   int64_t deals = 0;
   double seconds = 0;
+};
+
+// The hand space of per-hand arrays (docs/design/plo.md §3.3, §6.2): which hands, how many, in which order. The
+// default is hold'em's 1326 combos in combos.hpp order. PL2 fills it in HandRangeParse (poker.hpp); Solution and
+// NodeView gain it with the PLO engines (PL4 / PL5).
+struct HandSpace {
+  std::string variant = "nlhe";  // gs.spot/2 game.variant
+  int32_t cards = 2;             // K
+  uint32_t count = 1326;         // C(52, K)
+  std::string order = "combo";   // "combo" (hold'em engines) or "colex"
 };
 
 }  // namespace gs::api

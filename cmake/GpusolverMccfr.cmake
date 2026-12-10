@@ -14,8 +14,10 @@
 add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/blueprint.cpp
   src/mccfr_engine/buckets.cpp
+  src/mccfr_engine/converge.cpp  # MC11c: convergence measures (strategy / EV distances)
   src/mccfr_engine/flop_backend.cpp
   src/mccfr_engine/flop_game.cpp
+  src/mccfr_engine/hu_flops_eval.cpp  # MC11c: exact evaluation over a restricted flop set
   src/mccfr_engine/mccfr_options.cpp
   src/mccfr_engine/lbr.cpp  # MC12a: local best response
   src/mccfr_engine/nlhe_game.cpp
@@ -61,3 +63,28 @@ target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
 add_executable(mc12a_lbr tools/mccfr/mc12a_lbr.cpp)
 target_include_directories(mc12a_lbr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc12a_lbr PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC11c step 1 (docs/design/mc11c.md): convergence curves of preflop trainers at one abstraction (exact abstract-game
+# measures on push/fold, HU preflop with leaves and the reduced K-flop blueprint; distances to a reference; seed spread).
+add_executable(mc11c_converge tools/mccfr/mc11c_converge.cpp)
+target_include_directories(mc11c_converge PRIVATE ${PROJECT_SOURCE_DIR}/bench)  # canonical_flops.hpp
+target_include_directories(mc11c_converge SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc11c_converge PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+# Smoke runs (the measures themselves are tested in gpusolver_mccfr_tests): push/fold against its exact reference
+# with a seed pair, and a tiny reduced blueprint (5 bb, lean menu, synthetic buckets) through the flop-set evaluator.
+add_test(NAME mc11c_converge_pushfold_smoke
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity
+                 --iterations 200000 --snapshots 2 --seeds 2 --threads 2)
+add_test(NAME mc11c_converge_reduced_smoke
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --iterations 50000
+                 --snapshots 1 --threads 2 --eval-threads 2)
+# Snapshots stand for schedule points: full-width class CFR in steps of 300 iterations on a 12-point iteration
+# schedule from 50 crosses several points in its first step; the run reports the points it skipped and pairs its
+# two seeds by point (deterministic: an iteration schedule).
+add_test(NAME mc11c_converge_schedule_points_smoke
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer class-cfr
+                 --cfr-per-step 300 --iterations 3000 --snapshots 12 --first 50 --seeds 2 --threads 2)
+set_tests_properties(mc11c_converge_schedule_points_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "seed 2: no snapshot at schedule points 0 1 2 3 5 .*pair,run,pushfold,class-cfr,1,2,11,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
