@@ -155,6 +155,8 @@ std::string default_engine_for(const std::string& normalized_spot_json) {
   const auto j = nlohmann::json::parse(normalized_spot_json, nullptr, false);
   if (j.is_object() && j.contains("start") && j["start"].is_object() && j["start"].value("street", "") == "preflop")
     return "nlhe_mccfr";
+  // MC14: a postflop spot of three seats is nlhe_mccfr's (abstracted three-way postflop).
+  if (j.is_object() && j.contains("seats") && j["seats"].is_array() && j["seats"].size() == 3) return "nlhe_mccfr";
   return "hu_postflop";
 }
 

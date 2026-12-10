@@ -547,11 +547,37 @@ TEST(mc8_check_spot_leaf_model) {
   bp["tree"]["max_postflop_players"] = 3;
   CHECK(!check_spot(bp.dump()).status.ok() || bp["tree"]["postflop"][0]["when"].contains("players"));
   bp["tree"]["postflop"][0]["when"].erase("players");
+  // MC14, coarse by default: an entry without `players` keeps its (heads-up) sizes for the heads-up roots; the
+  // three-way roots it matches play the coarse three-way menu, and check_spot and estimate say so.
+  const auto coarse_warning = [](const SpotCheck& c) {
+    for (const Diagnostic& d : c.diagnostics)
+      if (d.severity == 1 && d.pointer == "/tree/postflop/0" && d.message.find("coarse three-way") != std::string::npos)
+        return true;
+    return false;
+  };
   const SpotCheck cp = check_spot(bp.dump());
-  CHECK(!cp.status.ok() && cp.status.location == "/tree/postflop/0");
-  CHECK(cp.status.message.find("heads-up") != std::string::npos);
+  CHECK(cp.status.ok());
+  CHECK(coarse_warning(cp));
+  {
+    const Estimate ep = estimate(bp.dump(), {"nlhe_mccfr", 0, Performance::kBalanced,
+                                             R"({"abstraction":{"fingerprint":"synthetic:mod:8,8,8"}})"});
+    CHECK(ep.status.ok());
+    bool warned = false;
+    for (const std::string& w : ep.warnings) warned = warned || w.find("coarse three-way") != std::string::npos;
+    CHECK(warned);
+  }
+  // A heads-up-only option in such an entry concerns its heads-up roots only.
+  json bp3 = bp;
+  bp3["tree"]["postflop"][0]["tree"]["sizes"]["flop"][0]["dont_3bet"] = true;
+  CHECK(check_spot(bp3.dump()).status.ok());
+  // An entry for three-way roots ("players": 3) sets their sizes: heads-up-only options are refused there.
+  bp3["tree"]["postflop"][0]["when"]["players"] = 3;
+  const SpotCheck cd = check_spot(bp3.dump());
+  CHECK(!cd.status.ok() && cd.status.location == "/tree/postflop/0/tree/sizes/flop/0/dont_3bet");
+  CHECK(cd.status.message.find("multiway") != std::string::npos);
   bp["tree"]["postflop"][0]["when"]["players"] = 2;
-  CHECK(check_spot(bp.dump()).status.ok());
+  const SpotCheck c2 = check_spot(bp.dump());
+  CHECK(c2.status.ok() && !coarse_warning(c2));
   const Estimate e = estimate(six.dump(), {"nlhe_mccfr", 0, Performance::kBalanced, ""});
   CHECK(e.status.ok());
   bool named = false;

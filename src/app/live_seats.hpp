@@ -27,6 +27,8 @@ bool flop_root_node(const gs::api::NodeView& n);
 bool flop_root_header(const gs::api::NodeHeader& h);
 
 // Exactly two live seats in an N-seat view (N > 2, or the two not being seats 0 and 1): the view two_seat_view maps.
+// Never inside a three-way pot (NodeFlags::pot_players 3, MC14): two seats left after a postflop fold are no
+// heads-up pot (the folded hand's cards are dead), so the panels and hand math see every seat as at 3 live seats.
 bool has_live_pair(const gs::api::NodeView& n);
 // The seats the panels list: live_seats [OOP, IP] at a postflop node with exactly two of them, else every seat.
 std::vector<int> panel_seats(const gs::api::NodeView& n);
@@ -38,7 +40,8 @@ gs::api::NodeView two_seat_view(const gs::api::NodeView& n);
 int live_row(const gs::api::NodeView& n, int seat);
 
 // The node's badge (unified_app.md §3.1, §3.4): "≈ abstracted" where strategies are per card bucket, "≈ estimates
-// (sampled)" where values are estimated, both joined by " · "; "" otherwise.
+// (sampled)" where values are estimated, and "3-way pot" in a three-way pot (NodeFlags::pot_players 3), joined by
+// " · "; "" otherwise.
 std::string node_badge(const gs::api::NodeView& n);
 
 // The street word of a node header for the seat strip and the line ("Preflop", "Flop", "Turn", "River").

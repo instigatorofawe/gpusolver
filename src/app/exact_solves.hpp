@@ -31,8 +31,9 @@ class Workspace;
 std::optional<std::string> flop_decision_of(const std::string& path);
 
 // Whether Solve This Flop Exactly applies at `node` of a preflop-rooted solution: an answered postflop node (the
-// flop decision or below it) with exactly two live seats, and a flop on the path. The projection itself may still
-// refuse (a root without a postflop tree, an empty range): the command reports that.
+// flop decision or below it) with exactly two live seats, and a flop on the path; never in a three-way pot
+// (NodeFlags::pot_players 3, MC14). The projection itself may still refuse (a root without a postflop tree, an
+// empty range): the command reports that.
 bool exact_solve_applies(const gs::api::NodeView& node);
 
 // provenance.derived_from of a provenance JSON ("" without one or for malformed text), compact.

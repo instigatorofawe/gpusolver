@@ -1,4 +1,4 @@
-// MC19 (gui_contracts.md §4.16): EV standard errors in the app: the "±" text, aggregates' errors, and the
+// MC19 (gui_contracts.md §4.17): EV standard errors in the app: the "±" text, aggregates' errors, and the
 // greyed / "~"-marked uncertain EVs in the grid, the combo table, the tiles and the line view.
 #include <cmath>
 #include <limits>

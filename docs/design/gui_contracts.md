@@ -1283,6 +1283,38 @@ corner ("~"), the combo table (every EV column "~3.2 bb ±0.05 bb"), the combo t
 action EV's "~", the EV view's fill greyed) and the node panel's per-seat EVs (with the upper bound above).
 Compare EV (a difference of two action EVs), the action boxes and the range graph show no error yet.
 
+### 4.18 MC14 additions: three-way pots and standalone three-way spots (C1, C7, C9; 2026-12-09)
+
+Additive. Contract for UA4 (the three-seat browser); engine side in MC14 and its review fixes (mc14.md §5, §6.3,
+§13). The app's two-seat views follow the new flag; three-seat panels are UA4's.
+
+| Addition | Where | What |
+|---|---|---|
+| `NodeFlags::pot_players` | types.hpp | `nlhe_mccfr` postflop nodes: the number of players who saw the flop in this pot (2 or 3; stays 3 after a postflop fold); 0 elsewhere (preflop nodes, `hu_postflop`, stubs) |
+| standalone three-way spots | `job_create("nlhe_mccfr")`, `estimate`, `solution_open` | a gs.spot/2 of three seats starting on the flop, turn or river builds, solves, saves and opens (gs.sol/2 game `nlhe_postflop3`, gsol_format.md §8.7) |
+| metrics | `nlhe_mccfr_info().metrics` | `exploitability_pct` (% pot) and `exploitability_chips` for those spots: sampled best-response estimates; also `gain_pct_seat0..2`, `ev_seat0..2` |
+
+**Three-way pots.** A node with `flags.pot_players` > 2 is not a heads-up node even when `live_seats` has two
+seats (after a postflop fold the folded hand's cards are dead; heads-up hand math would ignore them):
+`live_seat_view()` returns it unchanged, `runout_report` refuses it (`kUnsupported`), and the app's
+`has_live_pair` is false (its panels list every seat, the node badge adds "3-way pot"). `matchups`, `equity`,
+`eqr`, `seat_eqr`, `seat_equity` and `action_freq_real` stay empty there; `seat_ev` and `action_ev_avg` are
+range averages over sampled joint deals. A heads-up pot of a blueprint has `pot_players` 2 and keeps §4.15.
+
+**The node of a standalone three-way spot.** `seats` are the spot's three seats in postflop order with roles
+OOP, MID, IP; `live_seats` `{0, 1, 2}` (two after a fold); `flags.abstracted` true, `runouts`, `locks`,
+`tree_edit` false; `pot_players` 3. Paths are the spot's postflop tokens (`X`, `C`, `F`, `B<n>`, `R<n>`, `A<n>`,
+optionally `SEAT:`-prefixed; `D<card>` at the turn and river chance nodes; the root is `-`, no flop step);
+`r:` node ids are `kUnsupported`. `header.pot` is the contested pot (uncalled chips left out). Strategy,
+`bucket`, `reach` and `present` per seat as blueprint postflop nodes; values (`ev`, `ev_se`, `action_ev`,
+`action_ev_se`) are sampled on demand per seat and combo (`values_estimated`; §4.17's error rules, infinite
+under 32 samples); a folded seat's rows are 0. `chance()` deals one card (`street` the one it starts).
+`Capabilities`: `card_abstraction`, `max_seats` 3, `preflop` false, `runouts` false, `node_locking` false,
+`resumable` and Full saves for live jobs and opened Full files, Standard always. `probe_solution` reports
+`abstraction_available` for `nlhe_postflop3` files as for blueprints. The primary metric of such a job is
+`exploitability_pct` (a target stops it), though `EngineInfo::primary_metric` stays `avg_pos_regret_mbb` (the
+engine's default for preflop spots); `isolver solve` picks `nlhe_mccfr` for three-seat spots.
+
 ### 4.19 MC12a additions: local best response (C1; 2026-12-09)
 
 Additive: two types at the end of types.hpp and one `Solution` method (§4.18 is reserved for MC14). The engine

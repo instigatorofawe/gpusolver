@@ -1,0 +1,20 @@
+{
+  "schema": "gs.spot/2",
+  "game": {"variant": "nlhe", "bb": 100, "chip_unit": 1},
+  "seats": [
+    {"id": "SB", "stack": 6000, "range": "AQ,KQ,JT,99"},
+    {"id": "BB", "stack": 6000, "range": "QJ,KJ,22,A7s"},
+    {"id": "BTN", "stack": 6000, "range": "AA,QT,T9,77"}
+  ],
+  "start": {"street": "river", "board": "QsJh2h7c3d", "pot": 900},
+  "tree": {
+    "kind": "sizes",
+    "syntax": "engine",
+    "sizes": {
+      "river": [
+        {"role": "OOP", "bet": "50%", "raise": "a"},
+        {"role": "IP", "bet": "50%", "raise": "a"}
+      ]
+    }
+  }
+}

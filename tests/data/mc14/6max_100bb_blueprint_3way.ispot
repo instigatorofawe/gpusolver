@@ -1,0 +1,296 @@
+{
+ "schema": "gs.spotdoc/2",
+ "name": "6-max 100bb blueprint with coarse three-way postflop (MC14)",
+ "spot": {
+  "schema": "gs.spot/2",
+  "game": {
+   "variant": "nlhe",
+   "chip_unit": 1,
+   "bb": 100,
+   "sb": 50,
+   "ante": {
+    "mode": "none"
+   },
+   "rake": {
+    "pct": 0
+   }
+  },
+  "seats": [
+   {
+    "id": "SB",
+    "stack": 10000
+   },
+   {
+    "id": "BB",
+    "stack": 10000
+   },
+   {
+    "id": "UTG",
+    "stack": 10000
+   },
+   {
+    "id": "HJ",
+    "stack": 10000
+   },
+   {
+    "id": "CO",
+    "stack": 10000
+   },
+   {
+    "id": "BTN",
+    "stack": 10000
+   }
+  ],
+  "start": {
+   "street": "preflop"
+  },
+  "tree": {
+   "kind": "rules",
+   "max_postflop_players": 3,
+   "preflop": [
+    {
+     "when": {
+      "facing": "unopened",
+      "position": [
+       "SB"
+      ]
+     },
+     "allow": [
+      "fold",
+      "call",
+      "raise"
+     ],
+     "raise": [
+      "3bb"
+     ]
+    },
+    {
+     "when": {
+      "facing": "unopened"
+     },
+     "allow": [
+      "fold",
+      "raise"
+     ],
+     "raise": [
+      "2.5bb"
+     ]
+    },
+    {
+     "when": {
+      "facing": "limp",
+      "position": [
+       "BB"
+      ]
+     },
+     "allow": [
+      "check",
+      "raise"
+     ],
+     "raise": [
+      "4x"
+     ]
+    },
+    {
+     "when": {
+      "level": 1,
+      "position": [
+       "SB",
+       "BB"
+      ]
+     },
+     "allow": [
+      "fold",
+      "call",
+      "raise",
+      "allin"
+     ],
+     "raise": [
+      "4x"
+     ]
+    },
+    {
+     "when": {
+      "level": 1
+     },
+     "allow": [
+      "fold",
+      "call",
+      "raise",
+      "allin"
+     ],
+     "raise": [
+      "3x"
+     ]
+    },
+    {
+     "when": {
+      "level": 2
+     },
+     "allow": [
+      "fold",
+      "call",
+      "raise",
+      "allin"
+     ],
+     "raise": [
+      "2.2x"
+     ]
+    },
+    {
+     "allow": [
+      "fold",
+      "call",
+      "allin"
+     ]
+    }
+   ],
+   "postflop": [
+    {
+     "when": {
+      "pot_type": [
+       "limped",
+       "srp",
+       "3bp",
+       "4bp"
+      ],
+      "players": 2
+     },
+     "tree": {
+      "kind": "sizes",
+      "syntax": "pio",
+      "sizes": {
+       "flop": [
+        {
+         "role": "OOP",
+         "bet": "33,75",
+         "raise": "3x"
+        },
+        {
+         "role": "IP",
+         "bet": "33,75",
+         "raise": "3x"
+        }
+       ],
+       "turn": [
+        {
+         "role": "OOP",
+         "bet": "50,100",
+         "raise": "3x"
+        },
+        {
+         "role": "IP",
+         "bet": "50,100",
+         "raise": "3x"
+        }
+       ],
+       "river": [
+        {
+         "role": "OOP",
+         "bet": "50,100",
+         "raise": "3x"
+        },
+        {
+         "role": "IP",
+         "bet": "50,100",
+         "raise": "3x"
+        }
+       ]
+      },
+      "allin_threshold_pct_stack": 67,
+      "add_allin": {
+       "max_pot_pct": null
+      },
+      "raise_cap": [
+       2,
+       2,
+       2
+      ],
+      "cap_mode": "nl"
+     }
+    },
+    {
+     "when": {
+      "players": 3
+     },
+     "tree": {
+      "kind": "sizes",
+      "syntax": "engine",
+      "sizes": {
+       "flop": [
+        {
+         "role": "OOP",
+         "bet": "50%",
+         "raise": "a"
+        },
+        {
+         "role": "IP",
+         "bet": "50%",
+         "raise": "a"
+        }
+       ],
+       "turn": [
+        {
+         "role": "OOP",
+         "bet": "50%",
+         "raise": "a"
+        },
+        {
+         "role": "IP",
+         "bet": "50%",
+         "raise": "a"
+        }
+       ],
+       "river": [
+        {
+         "role": "OOP",
+         "bet": "50%",
+         "raise": "a"
+        },
+        {
+         "role": "IP",
+         "bet": "50%",
+         "raise": "a"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ },
+ "engine": {
+  "engine_id": "nlhe_mccfr",
+  "threads": 0,
+  "perf": "balanced",
+  "options": {
+   "mode": "hogwild",
+   "seed": 1,
+   "traversals_per_iteration": 16384,
+   "discount": {
+    "kind": "linear",
+    "epoch_iterations": 1048576
+   },
+   "terminal_model": "true_game",
+   "checkpoint_every_s": 1800,
+   "abstraction": {
+    "fingerprint": "sha256:83302f478e69102d490a5a33c2ce6781d8d46fc83fee033336696f384409fed3",
+    "file_hint": "83302f478e69102d490a5a33c2ce6781d8d46fc83fee033336696f384409fed3.gsabs"
+   },
+   "buckets": {
+    "flop": 1000,
+    "turn": 1000,
+    "river": 1000
+   },
+   "pruning": {
+    "enabled": false,
+    "start_round": 2000
+   }
+  }
+ },
+ "targets": {
+  "target_metric": 0,
+  "max_iterations": 0,
+  "max_seconds": 3600
+ }
+}

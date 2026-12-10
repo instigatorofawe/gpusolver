@@ -6,6 +6,9 @@ add_executable(gpusolver_mccfr_tests
   test_preflop_locks.cpp
   test_blueprint.cpp
   test_blueprint_api.cpp
+  test_multiway_tree.cpp
+  test_mc14_blueprint.cpp
+  test_mc14_flop.cpp
   test_bridge_api.cpp  # MC11
   test_mc19_values.cpp
   test_lbr.cpp)  # MC12a

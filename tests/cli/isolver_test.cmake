@@ -1,7 +1,7 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, eval (MC11), includes. Signals and
+# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, threeway, eval (MC11), includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
@@ -498,6 +498,29 @@ elseif(CASE STREQUAL "preflop")
   expect_contains("${OUT}${ERR}" "cannot be dealt together" "check: undealable ranges")
   run(1 solve aa3.json -o z.isol --max-iters 1)
 
+elseif(CASE STREQUAL "threeway")
+  # MC14 review: a postflop spot of three seats solves on nlhe_mccfr by default (abstracted; a limit and an
+  # abstraction are required), reports the sampled exploitability in % pot, saves an nlhe_postflop3 file and
+  # continues from a Full save.
+  set(SPOT3 "${SOURCE_DIR}/tests/data/mc14/flop3.json")
+  set(EJ "{\"traversals_per_iteration\":1024,\"batch\":128,\"mode\":\"deterministic\",\"metric_deals\":256,\"abstraction\":{\"fingerprint\":\"synthetic:mod:8,8,8\"}}")
+  run(0 check "${SPOT3}")
+  expect_contains("${OUT}" "engine nlhe_mccfr" "check picks nlhe_mccfr for three seats")
+  run(2 solve "${SPOT3}" -o t.isol --engine-json "${EJ}")  # a limit is required
+  expect_contains("${ERR}" "% pot" "the limit's unit")
+  run(1 solve "${SPOT3}" -o t.isol --max-iters 2)  # no abstraction
+  expect_contains("${ERR}" "abstraction" "the build names the abstraction")
+  run(0 solve "${SPOT3}" -o t.isol --engine-json "${EJ}" --max-iters 2 --save full --no-autosave)
+  expect_contains("${ERR}" "exploitability_pct" "solve: the primary metric")
+  run(0 info --json t.isol)
+  json_get(game "${OUT}" header game)
+  expect_eq("${game}" "nlhe_postflop3" "three-way file game")
+  json_get(seats "${OUT}" header seats)
+  expect_eq("${seats}" "3" "three-way file seats")
+  run(0 solve --continue t.isol -o t2.isol --max-iters 3 --no-autosave -q)
+  run(0 info --json t2.isol)
+  json_get(it "${OUT}" header provenance iterations)
+  expect_eq("${it}" "3" "continued three-way iterations")
 elseif(CASE STREQUAL "eval")
   # MC11: a small heads-up blueprint (the HU example's preflop at 20 bb, one bet size a street, synthetic buckets)
   # evaluated at one flop root against the exact solve of its projection (T1-T3), the projected spot written as a

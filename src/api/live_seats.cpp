@@ -38,6 +38,9 @@ NodeView live_seat_view(const NodeView& view) noexcept {
     const I32Vec& live = view.live_seats;
     const size_t n = view.seats.size();
     if (!view.status.ok() || live.size() != 2 || n < 2) return view;
+    // MC14: two live seats inside a three-way pot (after a postflop fold) have no heads-up form: the folded
+    // hand's cards are dead.
+    if (view.flags.pot_players > 2) return view;
     if (live[0] < 0 || live[1] < 0 || size_t(live[0]) >= n || size_t(live[1]) >= n || live[0] == live[1])
       return view;
     // Already two-seat form: the heads-up engine ({0, 1} of 2) or a view this function made.

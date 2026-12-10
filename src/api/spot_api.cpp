@@ -32,6 +32,8 @@ SpotCheck check_spot(const std::string& spot_json) noexcept {
     // MC6: a preflop-rooted spot is checked, normalized and keyed for the MCCFR engines (nlhe_mccfr,
     // pushfold_exact) instead of being refused for the heads-up engine (spot.hpp check_preflop).
     if (r.preflop_rooted) r = spot::check_preflop(spot_json);
+    // MC14: a postflop-rooted spot of three seats is nlhe_mccfr's (abstracted three-way postflop).
+    else if (r.multiway && !r.legacy) r = spot::check_multiway(spot_json);
     if (const Diagnostic* e = r.first_error())
       c.status = {r.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
     c.diagnostics = std::move(r.diagnostics);
