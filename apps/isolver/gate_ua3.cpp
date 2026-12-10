@@ -484,6 +484,20 @@ void add_ua3_steps(const GateHooks& hooks) {
       return text && gs::app::write_file_atomic(copy, *text) &&
              gs::app::write_file_atomic(note, json{{"file", ""}, {"saved_at", 1}}.dump());
     };
+    // The folder also holds the autosave copies of the gate's open, edited documents: they are set aside while the
+    // step runs, so the question offers this step's copy alone, and put back at the end.
+    const fs::path aside = u->h.docs / "ua3_recovery_aside";
+    auto set_aside = [&] {
+      std::error_code ec;
+      fs::create_directories(aside, ec);
+      for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().stem() != "ua3_gate_recovery") fs::rename(it->path(), aside / it->path().filename(), ec);
+    };
+    auto put_back = [&] {
+      std::error_code ec;
+      for (fs::directory_iterator it(aside, ec), end; !ec && it != end; it.increment(ec))
+        fs::rename(it->path(), dir / it->path().filename(), ec);
+    };
     auto cleanup = [&] {
       std::error_code ec;
       fs::remove(copy, ec);
@@ -493,7 +507,9 @@ void add_ua3_steps(const GateHooks& hooks) {
     if (w == 0) {
       u->start();
       u->need(!u->h.app->confirm_open(), "no question open before");
+      set_aside();
       u->need(write_copy(), "a recovery copy");
+      u->need(u->h.app->model().recoveries().size() == 1, "one copy to offer");
       gs::app::set_last_game(u->h.app->model().ui_state(), GameKind::kPreflop);
       u->h.clear_events();
       u->mark();
@@ -540,6 +556,7 @@ void add_ua3_steps(const GateHooks& hooks) {
     if (d) u->made.push_back(d);
     u->close_made();
     cleanup();
+    put_back();
     return true;
   }, 40);
   // Settings ▸ Files: the chooser switch and the game used last.
