@@ -282,6 +282,31 @@ width as their digits change, and layouts sized by their text move the controls 
   elements (panels, buttons, table columns) on every tick: no element may move or resize while only values
   change. Run on Linux (Xvfb) and macOS (different fonts).
 
+### 3.10 Configure and build postflop abstractions in the app (added by the user 2026-12-09)
+
+The user: "we also don't have any way to configure our postflop abstractions for solving preflop." Today the
+abstraction is an engine option (`abstraction.fingerprint`, `buckets`) typed by hand or chosen in UA3's Postflop
+section from fixed presets (bring-up, default, b500-b20000) with a read-only build state; building one means
+running `gsabs build` in a terminal, and UA1's panel only finds an existing file.
+
+**Design.**
+
+* **Abstraction library** (a Settings / Library view): every abstraction in the cache directory with its name,
+  fingerprint, buckets per street (flop / turn / river), build parameters, size on disk, date, and whether it is
+  complete; rename, delete, reveal, import a `.gsabs` file.
+* **Custom abstraction** from the Postflop section ("Custom..."): buckets per street, clustering iterations and
+  seed (advanced), starting from a preset; the sheet shows the build's estimated time, memory and disk, and the
+  blueprint's store size with these buckets (the engine's `estimate`), before building.
+* **Build in the app**: a background task (the same code as `gsabs build`, in process or as a child process)
+  with progress, an ETA, cancel, and a notification when done; one build at a time; a preflop document waiting on
+  it shows Building and starts its solve when the build finishes (or on demand). Builds survive closing the
+  window that started them.
+* **Per-street choice in the solve**: a document stores the abstraction by fingerprint (as today); the picker
+  lists presets and library entries; a mismatched or missing file keeps UA1's Missing state with Build and Find
+  buttons.
+* **Not in scope now:** new feature sets or clustering methods (MC9's pipeline is fixed), per-flop abstractions
+  for standalone spots (an MC14 follow-up), and distributed builds.
+
 ### 3.7 PLO: keep the shell neutral, build PLO views later
 
 - **No rewrite now.** The NLHE grid, combo arrays and 48 files stay. PL7 (plo_scope.md, 1.5 cycles) builds the
@@ -306,6 +331,7 @@ width as their digits change, and layouts sized by their text move the controls 
 | UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state; the launch window opens on the game chooser with the last kind preselected (§3.6) | 0.6 | MC7b |
 | UA5 | **Custom rake structures** (§3.8, added by the user 2026-12-09). `cap_tiers` un-reserved in the spot layer and engines; the rake editor sheet (%, cap, no flop no drop, tiers by players); named structures in a rake library; the preflop tab's Rake choice lists them; the heads-up tree tab's "from structure" picker; projections carry the tiered cap; tests and gate steps | 0.75 | UA3, MC14 |
 | UA6 | **Stable layout while solving** (§3.9, added by the user 2026-12-09). Audit every live number; reserved widths from template strings, tabular digits where available, fixed decimals, no text-driven layout in live areas; the geometry-sampling gate step on Linux and macOS | 0.5 | UA3, MC18 GUI (same files) |
+| UA7 | **Configure and build abstractions in the app** (§3.10, added by the user 2026-12-09). Abstraction library view; Custom... sheet (buckets per street, iterations, seed) with time / memory / store-size estimates; in-app background build with progress, cancel and notification; the Postflop section's picker lists library entries; Build button on Missing | 0.75 | UA3 |
 | (later) | Turn/river projections, Study with "All flops" reports, PLO views (PL7) | — | — |
 
 **Total for the unified interface beyond MC7b and MC11: about 3.6–4.35 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
