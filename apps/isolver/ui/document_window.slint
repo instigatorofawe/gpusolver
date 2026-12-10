@@ -92,6 +92,8 @@ export component DocumentWindow inherits Window {
     in property <string> profile-text;        // "Balanced" (opens Solver ▸ Performance)
     in property <bool> perf-enabled: true;
     in property <string> readout-text;        // status bar, right: "it 412 · 0.27% pot · 31.4 s · Running"
+    in property <bool> readout-split;         // UA6: the readout field by field (StatusBar.readout-fields)
+    in property <[string]> readout-fields: ["", "", "", ""];
     in property <SparkData> spark;            // the status bar's trend line
     out property <float> spark-aspect: status.spark-aspect;
     in property <string> status-message;
@@ -517,6 +519,8 @@ export component DocumentWindow inherits Window {
             busy: root.busy;
             message: root.status-message;
             readout-text: root.readout-text;
+            readout-split: root.readout-split;
+            readout-fields: root.readout-fields;
             spark: root.spark;
             can-go: root.can-go;
             can-stop: root.can-stop;

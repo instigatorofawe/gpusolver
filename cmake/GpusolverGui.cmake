@@ -84,6 +84,7 @@ add_library(gpusolver_app STATIC
   src/app/game_chooser.cpp  # UA3: File ▸ New by game, the launch window
   src/app/rake_library.cpp src/app/rake_editor.cpp  # UA5: rake structures, the rake editor
   src/app/three_way.cpp  # UA4: the NLHE 3-way postflop game
+  src/app/live_fields.cpp  # UA6: stable layout while solving (live formats and templates)
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -130,6 +131,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_ua5.cpp  # UA5: custom rake structures
     tests/app/test_app_ua4.cpp  # UA4: 3-way postflop in the app
     tests/app/test_app_mc18.cpp  # MC18: preflop node locking
+    tests/app/test_app_ua6.cpp  # UA6: stable layout while solving
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -256,6 +258,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/rake_editor_controller.cpp apps/isolver/gate_ua5.cpp  # UA5: custom rake structures
   apps/isolver/threeway_tab.cpp apps/isolver/gate_ua4.cpp  # UA4: 3-way postflop in the app
   apps/isolver/gate_mc18.cpp  # MC18: preflop node locking
+  apps/isolver/live_layout.cpp apps/isolver/gate_ua6.cpp  # UA6: stable layout while solving
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

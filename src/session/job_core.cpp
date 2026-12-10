@@ -605,6 +605,7 @@ void JobCore::run_batch() noexcept {
     // continuation, which starts at the saved iteration, not 0.
     const bool warming = first_batch_ && backend_->needs_warmup();
     first_batch_ = false;
+    // A running phase: the GUI's readout reserves room for each (gs::app::live::kRunningPhases, app_ua6 tests).
     if (warming) board_.update([](api::Progress& p) { p.phase = "warming GPU"; });  // one log line, at the end
     const bool simulated = opts_.simulated_ms_per_iteration > 0;
     const double t0 = now_seconds();

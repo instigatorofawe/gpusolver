@@ -111,6 +111,9 @@ struct TileLine {
   bool swatch = false;
   Rgb color{};
   std::string short_label;  // "B18", "X", "EV", "Eq", "W"
+  // UA6: the widest value of this line's shape (live::widest_like, a sign place only where a part can be
+  // negative: "888%  -888.88"); the tile picks the label's form for it, so the form holds while a solve runs.
+  std::string value_template;
 };
 
 // A combo's place among its class's tiles (a sort key; the tiles fill tile_grid() row by row), as the reference

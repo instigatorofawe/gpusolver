@@ -9,6 +9,9 @@
 //    engine cannot do, the trace and the log.
 // Text fields, choices and flags go through TreeState (field index = gs::app::PreflopTabModel::FieldId); the
 // rest through PreflopState. Probe slots 300-349 (apps/isolver/preflop_tab.hpp pf_slot).
+// UA6 (docs/design/ua6.md): the live parts never size anything. The columns split by stretch alone, the metric is
+// a LiveText as wide as its unit's template, the state text keeps two lines, the tree, lock and Run details rows
+// keep a fixed number of lines each. LiveLayout.probes slots 50-95 (apps/isolver/live_layout.hpp).
 import { ScrollView } from "std-widgets.slint";
 import { InfoRow, SparkData } from "types.slint";
 import {
@@ -17,6 +20,7 @@ import {
 } from "tokens/tokens.slint";
 import { Sparkline } from "components/sparkline.slint";
 import { LogPane } from "log_pane.slint";
+import { LiveLayout, LiveProbe, LiveText, LiveRow, LiveLines } from "components/live_text.slint";  // UA6
 import { TreeState } from "tree/tree_state.slint";
 import {
     SetupField, FlagBox, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
@@ -118,6 +122,8 @@ export component PreflopTab inherits Rectangle {
         Column {
             horizontal-stretch: 46;
             min-width: Size.control-h * 16;
+            preferred-width: self.min-width;  // UA6: the stretch alone splits the width
+            LiveProbe { slot: 50; }  // live_slot::kPfLeft
             VerticalLayout {
                 padding: Space.md;
                 spacing: Space.sm;
@@ -224,11 +230,38 @@ export component PreflopTab inherits Rectangle {
                         wrap: word-wrap;
                     }
                     JobStateStrip { phase: TreeState.job-phase; }
-                    Caption { text: TreeState.job-phase-text; wrap: word-wrap; }
+                    // UA6: two lines kept for the state text, two of the font's own lines tall; a longer text
+                    // (an engine's error) elides with a tooltip.
+                    LiveLines {
+                        height: self.lines-height;
+                        text: TreeState.job-phase-text;
+                        lines: 2;
+                        probe: 53;  // live_slot::kPfPhaseText
+                    }
                     HorizontalLayout {
                         spacing: Space.md;
-                        Title { text: PreflopState.metric-text; vertical-alignment: bottom; overflow: elide; }
-                        Caption { text: PreflopState.metric-detail; vertical-alignment: bottom; horizontal-stretch: 1; overflow: elide; }
+                        // UA6: as wide as the metric's template in its unit ("88888 mbb/hand"), right-aligned.
+                        LiveText {
+                            text: PreflopState.metric-text;
+                            template: LiveLayout.metric-template;
+                            font-size: Type.title;
+                            font-weight: Type.semibold;
+                            vertical-alignment: bottom;
+                            min-height: Type.line-title;
+                            probe: 54;  // live_slot::kPfMetric
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            LiveLines {
+                                width: 100%;
+                                height: 100%;
+                                text: PreflopState.metric-detail;
+                                vertical-alignment: bottom;
+                                probe: 55;  // live_slot::kPfMetricDetail
+                            }
+                        }
                     }
                 }
             }
@@ -237,6 +270,8 @@ export component PreflopTab inherits Rectangle {
         Column {
             horizontal-stretch: 20;
             min-width: Size.control-h * 9;
+            preferred-width: self.min-width;  // UA6
+            LiveProbe { slot: 51; }  // live_slot::kPfCentre
             VerticalLayout {
                 padding: Space.md;
                 spacing: Space.sm;
@@ -269,6 +304,8 @@ export component PreflopTab inherits Rectangle {
         Column {
             horizontal-stretch: 28;
             min-width: Size.control-h * 13;
+            preferred-width: self.min-width;  // UA6
+            LiveProbe { slot: 52; }  // live_slot::kPfRight
             VerticalLayout {
                 padding: Space.md;
                 spacing: Space.sm;
@@ -295,11 +332,8 @@ export component PreflopTab inherits Rectangle {
                 ChoiceRow { label: "Mode"; id: "pf.mode"; value: PreflopState.mode; items: PreflopState.mode-items; slot: 308; }
                 SetupField { report-probe: false; index: 10; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
                 ChoiceRow { label: "Profile"; id: "pf.perf"; value: PreflopState.perf; items: ["Balanced", "Background", "Max"]; slot: 309; }
-                for r in PreflopState.tree-rows: HorizontalLayout {
-                    spacing: Space.sm;
-                    Caption { text: r.label; width: Size.control-h * 4; }
-                    Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
-                }
+                // UA6: two lines a row (Memory and Traversals update while solving).
+                for r[i] in PreflopState.tree-rows: LiveRow { label: r.label; value: r.value; lines: 2; probe: i < 6 ? 88 + i : -1; }
                 for n in PreflopState.capability-notes: Caption { text: n; tone: Tone.muted; wrap: word-wrap; }
                 // MC18: node locks: what is locked, the stop metric (a seat's gain), gains and the exploit's value.
                 if PreflopState.locks-shown: VerticalLayout {
@@ -307,11 +341,8 @@ export component PreflopTab inherits Rectangle {
                     Rectangle { height: Space.xs; }
                     SectionHeading { text: "Node locks"; }
                     ChoiceRow { label: "Stop on"; id: "pf.stop_on"; value: PreflopState.stop-on; items: PreflopState.stop-on-items; slot: 343; }
-                    for r in PreflopState.lock-rows: HorizontalLayout {
-                        spacing: Space.sm;
-                        Caption { text: r.label; width: Size.control-h * 4; }
-                        Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
-                    }
+                    // UA6: two lines a row: the gains and exploit values update while solving.
+                    for r[i] in PreflopState.lock-rows: LiveRow { label: r.label; value: r.value; lines: 2; probe: i < 8 ? 60 + i : -1; }
                 }
                 spark-view := Sparkline {
                     height: Size.control-h * 3;
@@ -324,6 +355,7 @@ export component PreflopTab inherits Rectangle {
                     target-y: spark.target-y;
                     description: spark.description;
                     empty-text: "No trace yet";
+                    LiveProbe { slot: 56; }  // live_slot::kPfSpark
                 }
                 Caption { text: PreflopState.trace-caption; wrap: word-wrap; }
                 HorizontalLayout {
@@ -334,13 +366,10 @@ export component PreflopTab inherits Rectangle {
                         clicked => { root.details-open = !root.details-open; }
                     }
                 }
+                // UA6: one line a row; the rows stay the same for the whole solve (gs::app::live::run_detail_rows).
                 if root.details-open: VerticalLayout {
                     spacing: Space.xxs;
-                    for r in stats-rows: HorizontalLayout {
-                        spacing: Space.sm;
-                        Caption { text: r.label; width: Size.control-h * 4; }
-                        Caption { text: r.value; color: Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
-                    }
+                    for r[i] in stats-rows: LiveRow { label: r.label; value: r.value; probe: i < 16 ? 70 + i : -1; }
                 }
                 HorizontalLayout {
                     spacing: Space.xs;
@@ -358,6 +387,7 @@ export component PreflopTab inherits Rectangle {
                     copy-log => { TreeState.copy-log(); }
                     copy-last => { TreeState.action("log.copy_last"); }
                     clear-log => { TreeState.clear-log(); }
+                    LiveProbe { slot: 57; }  // live_slot::kPfLog
                 }
             }
         }

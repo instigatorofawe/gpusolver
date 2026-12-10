@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "app/cards.hpp"
+#include "app/live_fields.hpp"
 #include "app/pk_cards.hpp"
 
 namespace gs::app {
@@ -370,56 +371,72 @@ ComboTiles combo_tiles(const gs::api::NodeView& node, int seat, int cls, const C
         std::string sh = grp.short_label;
         if (grp.actions.size() == 1 && !actions[size_t(grp.actions.front())].token.empty())
           sh = actions[size_t(grp.actions.front())].token;
-        TileLine line{grp.short_label, NumberFormat::percent(p, 0), true, grp.color, std::move(sh)};
+        TileLine line{grp.short_label, NumberFormat::percent(p, 0), true, grp.color, std::move(sh),
+                      live::widest_like(NumberFormat::percent(p, 0), false)};
         if (o.mode == ViewMode::kStrategyEv && grp.actions.size() == 1 &&
             size_t(grp.actions.front()) < r.action_ev.size()) {
           const size_t ai = size_t(grp.actions.front());
           // A tile line has no room for the error: an uncertain EV only gets its "~" (the table has the ±).
-          const bool unsure =
-              ai < r.action_ev_se.size() && o.format.ev_uncertain(std::optional<double>(r.action_ev_se[ai]));
-          line.value += "  " + std::string(unsure ? "~" : "") + o.format.ev(r.action_ev[ai], pot);
+          const bool has_se = ai < r.action_ev_se.size();
+          const bool unsure = has_se && o.format.ev_uncertain(std::optional<double>(r.action_ev_se[ai]));
+          const std::string ev = o.format.ev(r.action_ev[ai], pot);
+          line.value += "  " + std::string(unsure ? "~" : "") + ev;
+          // The "~" comes and goes with the error while a sampled solve runs: its place is kept.
+          line.value_template += "  " + std::string(has_se ? "~" : "") + live::widest_like(ev, true);
         } else if (has_react && grp.actions.size() == 1) {
           const int ai = grp.actions.front();
           if (size_t(ai) < o.react->branches.size() && o.react->branches[size_t(ai)].has_react) {
             const ReactBranch& br = o.react->branches[size_t(ai)];
-            std::string rs;
+            std::string rs, rs_template;
             for (size_t ri = 0; ri < br.reactions.size(); ++ri) {
               const double rp_val = br.combo_prob[ri][size_t(r.combo)];
+              // The template counts every reaction: one that crosses 0.5% while a solve runs keeps the form.
+              rs_template += (ri ? "/" : "") + br.reactions[ri].short_label + " " +
+                             live::widest_like(NumberFormat::percent(rp_val, 0), false);
               if (rp_val < 0.005) continue;
               if (!rs.empty()) rs += "/";
               rs += br.reactions[ri].short_label + " " + NumberFormat::percent(rp_val, 0);
             }
             if (!rs.empty()) line.value += "  (" + rs + ")";
+            if (!rs_template.empty()) line.value_template += "  (" + rs_template + ")";
           }
         }
         tile.lines.push_back(std::move(line));
       }
     }
+    // A value line; `can_be_negative`: its template keeps a sign place (EVs), not for frequencies and weights.
+    const auto value_line = [&](std::string label, std::string value, std::string short_label, bool can_be_negative) {
+      std::string t = live::widest_like(value, can_be_negative);
+      tile.lines.push_back({std::move(label), std::move(value), false, {}, std::move(short_label), std::move(t)});
+    };
     if (o.mode == ViewMode::kStrategyEv || o.mode == ViewMode::kEv || (!actor && !value_view))
-      if (r.ev) tile.lines.push_back({"EV", o.format.ev_pm(*r.ev, r.ev_se, pot), false, {}, "EV"});
+      if (r.ev) {
+        value_line("EV", o.format.ev_pm(*r.ev, r.ev_se, pot), "EV", true);
+        // ev_pm: "~" before the EV only while its error is large; its place is kept (the error is positive).
+        if (r.ev_se)
+          tile.lines.back().value_template = "~" + live::widest_like(o.format.ev(*r.ev, pot), true) + " " +
+                                             live::widest_like(o.format.ev_se(*r.ev_se, pot), false);
+      }
     if (o.mode == ViewMode::kEquity || o.mode == ViewMode::kEv || (!actor && !value_view))
-      if (r.equity) tile.lines.push_back({"Eq", NumberFormat::percent(*r.equity), false, {}, "Eq"});
+      if (r.equity) value_line("Eq", NumberFormat::percent(*r.equity), "Eq", false);
     if (o.mode == ViewMode::kEqr) {
       if (r.eqr)
-        tile.lines.push_back({"EQR", NumberFormat::percent(*r.eqr, 0), false, {}, "EQR"});
+        value_line("EQR", NumberFormat::percent(*r.eqr, 0), "EQR", true);  // a losing hand's EV makes it negative
       else
-        tile.lines.push_back({"EQR", "–", false, {}, "EQR"});
+        value_line("EQR", "–", "EQR", false);
     }
     if (o.mode == ViewMode::kCompareEv && value && std::isfinite(*value)) {
-      tile.lines.push_back({"ΔEV", signed_ev_text(o.format, *value, pot), false, {}, "ΔEV"});
+      value_line("ΔEV", signed_ev_text(o.format, *value, pot), "ΔEV", true);
       if (ca >= 0 && size_t(ca) < r.action_ev.size())
-        tile.lines.push_back({short_action(actions[size_t(ca)]), o.format.ev(r.action_ev[size_t(ca)], pot), false, {},
-                              "A"});
+        value_line(short_action(actions[size_t(ca)]), o.format.ev(r.action_ev[size_t(ca)], pot), "A", true);
       if (cb >= 0 && size_t(cb) < r.action_ev.size())
-        tile.lines.push_back({short_action(actions[size_t(cb)]), o.format.ev(r.action_ev[size_t(cb)], pot), false, {},
-                              "B"});
+        value_line(short_action(actions[size_t(cb)]), o.format.ev(r.action_ev[size_t(cb)], pot), "B", true);
     }
-    if (o.mode == ViewMode::kRange)
-      tile.lines.push_back({"Weight", NumberFormat::fixed(r.reach, 2), false, {}, "W"});
+    if (o.mode == ViewMode::kRange) value_line("Weight", NumberFormat::fixed(r.reach, 2), "W", false);
     // UA1 (unified_app.md §3.4): a blueprint's postflop decision plays per card bucket; the tile names it.
     if (node.bucket.size() == size_t(kNumCombos) && r.state == ComboRow::State::kPresent &&
         node.bucket[size_t(r.combo)] != 0xFFFF)
-      tile.lines.push_back({"Bucket", std::to_string(node.bucket[size_t(r.combo)]), false, {}, "Bk"});
+      value_line("Bucket", std::to_string(node.bucket[size_t(r.combo)]), "Bk", false);
     tile.description = name;
     for (size_t k = 0; k < tile.lines.size(); ++k)
       tile.description += (k ? ", " : ": ") + tile.lines[k].label + " " + tile.lines[k].value;

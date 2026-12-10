@@ -933,7 +933,11 @@ std::vector<PreflopTabModel::InfoRow> PreflopTabModel::tree_rows() const {
   rows.push_back({"Tree", tree.empty() ? "after Build (in the log)" : tree, false});
   if (j.progress().memory_bytes) rows.push_back({"Memory", NumberFormat::bytes(j.progress().memory_bytes), false});
   const JobModel::Stats st = j.stats();
-  if (!st.samples.empty()) rows.push_back({"Traversals", st.samples, false});
+  // UA6: from the Build on for an engine that counts traversals ("–" until counted), so the row does not appear
+  // in the middle of a solve and move the rows below it.
+  const bool counts = metric_display(ws_.engine_id(), "samples").label != "samples";
+  if (!st.samples.empty() || (counts && j.state() != gs::api::JobState::kEmpty))
+    rows.push_back({"Traversals", st.samples.empty() ? std::string("–") : st.samples, false});
   return rows;
 }
 

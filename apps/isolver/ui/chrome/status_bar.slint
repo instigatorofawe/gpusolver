@@ -4,10 +4,16 @@
 // model; on macOS a native popup menu, elsewhere a Slint popup kept inside the window). Middle: status messages and line-break notes. Right: the solve readout ("it 439 · 0.10% pot · 4.7 s
 // · Finished"), a small exploitability sparkline and compact Go / Stop, so a solve can be watched and stopped
 // while browsing (an addition: the familiar layout has its buttons on the tree-building tab only).
+// UA6 (docs/design/ua6.md): nothing in the bar moves while a solve updates it. The readout is a box of fixed
+// width (its four fields' templates: iteration, metric, time, state, each a LiveText) while a job runs, stops
+// or has finished (Running, Stopping, Stopped, Finished; from iteration 0 on); in the other states (no tree,
+// building, ready, failed) the same box holds the status line, elided with a tooltip. The busy mark keeps its place when off,
+// and the message takes what is left (elided; its text never sizes the bar).
 import { MenuEntry, SparkData } from "../types.slint";
 import { Sparkline } from "../components/sparkline.slint";
+import { LiveLayout, LiveProbe, LiveText, LiveLines } from "../components/live_text.slint";  // UA6
 import {
-    Accent, Border, Opacity, Radius, Size, Space, Stroke, Surface, Caption, Tone
+    Accent, Border, Ink, Opacity, Radius, Size, Space, Stroke, Surface, Caption, Tone
 } from "../tokens/tokens.slint";
 
 // A compact push button for the status bar (shorter than PkButton's control height).
@@ -16,6 +22,7 @@ component StatusButton inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <string> tip;
+    in property <int> probe: -1;  // UA6: LiveLayout.probes slot
     callback clicked();
 
     height: Size.row-h - Space.xxs;
@@ -45,6 +52,7 @@ component StatusButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
     if root.tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+    if root.probe >= 0: LiveProbe { slot: root.probe; }
 }
 
 export component StatusBar inherits Rectangle {
@@ -55,6 +63,10 @@ export component StatusBar inherits Rectangle {
     in property <bool> busy;                  // building, stopping, saving, opening
     in property <string> message;             // the last status message
     in property <string> readout-text;        // "it 439 · 0.10% pot · 4.7 s · Finished"
+    // UA6: the readout field by field (gs::app::live::readout): iteration, metric, time, state; shown instead of
+    // readout-text while `readout-split` (Running, Stopping, Stopped or Finished, from iteration 0 on).
+    in property <bool> readout-split;
+    in property <[string]> readout-fields: ["", "", "", ""];
     in property <SparkData> spark;
     in property <bool> can-go;
     in property <bool> can-stop;
@@ -104,6 +116,7 @@ export component StatusBar inherits Rectangle {
                         activated => { root.command(e.id); }
                     }
                 }
+                LiveProbe { slot: 6; }  // live_slot::kStatusProfile
                 profile-link := HorizontalLayout {
                     Caption {
                         text: root.profile-text;
@@ -122,23 +135,65 @@ export component StatusBar inherits Rectangle {
                 }
             }
         }
-        if root.busy: Caption { text: "…"; tone: Tone.link; vertical-alignment: center; }
+        // The busy mark keeps its place when off (UA6: it used to push the message along when it came and went).
+        LiveText { text: root.busy ? "…" : ""; template: "…"; color: Ink.link; horizontal-alignment: center; probe: 5; }
         // A divider, so the messages read as their own field and not as part of the profile.
         VerticalLayout {
             padding-top: Space.xs;
             padding-bottom: Space.xs;
             Rectangle { width: Stroke.hairline; background: Border.subtle; }
         }
-        // ---- Middle: messages and line-break notes.
-        Caption {
-            text: root.message;
-            tone: Tone.primary;
-            vertical-alignment: center;
-            overflow: elide;
+        // ---- Middle: messages and line-break notes (the rest of the bar; the text never sizes it).
+        Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            LiveLines {  // elided, the whole message is its tooltip
+                width: 100%;
+                height: 100%;
+                text: root.message;
+                tone: Tone.primary;
+                vertical-alignment: center;
+                probe: 0;  // live_slot::kStatusMessage
+            }
         }
-        // ---- Right: the readout, the trend line, Go / Stop.
-        Caption { text: root.readout-text; tone: Tone.primary; vertical-alignment: center; horizontal-stretch: 0; }
+        // ---- Right: the readout (a box as wide as its fields' templates), the trend line, Go / Stop.
+        Rectangle {
+            horizontal-stretch: 0;
+            width: readout-row.preferred-width;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.readout-text;
+            Rectangle {
+                visible: root.readout-split;
+                readout-row := HorizontalLayout {
+                    spacing: Space.xs;
+                    Caption { text: "it"; tone: Tone.primary; vertical-alignment: center; }
+                    LiveText { text: root.readout-fields[0]; template: LiveLayout.iteration-template; probe: 7; }
+                    Caption { text: "·"; tone: Tone.primary; vertical-alignment: center; }
+                    LiveText { text: root.readout-fields[1]; template: LiveLayout.metric-template; probe: 8; }
+                    Caption { text: "·"; tone: Tone.primary; vertical-alignment: center; }
+                    LiveText { text: root.readout-fields[2]; template: LiveLayout.elapsed-template; probe: 9; }
+                    Caption { text: "·"; tone: Tone.primary; vertical-alignment: center; }
+                    LiveText {
+                        text: root.readout-fields[3];
+                        template: LiveLayout.state-template;
+                        horizontal-alignment: left;
+                        probe: 10;
+                    }
+                }
+            }
+            if !root.readout-split: Caption {
+                width: 100%;
+                height: 100%;
+                text: root.readout-text;
+                tone: Tone.primary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if !root.readout-split: Tooltip { text: @markdown("\{root.readout-text}"); }
+            LiveProbe { slot: 1; }  // live_slot::kStatusReadout
+        }
         VerticalLayout {
             padding-top: Space.xs;
             padding-bottom: Space.xs;
@@ -153,6 +208,7 @@ export component StatusBar inherits Rectangle {
                 target-y: root.spark.target-y;
                 description: root.spark.description;
                 empty-text: "";
+                LiveProbe { slot: 2; }  // live_slot::kStatusSpark
             }
         }
         HorizontalLayout {
@@ -165,6 +221,7 @@ export component StatusBar inherits Rectangle {
                     primary: true;
                     enabled: root.can-go;
                     tip: root.tip-go;
+                    probe: 3;  // live_slot::kStatusGo
                     clicked => { root.command("solver.go"); }
                 }
             }
@@ -174,6 +231,7 @@ export component StatusBar inherits Rectangle {
                     text: "Stop";
                     enabled: root.can-stop;
                     tip: root.tip-stop;
+                    probe: 4;  // live_slot::kStatusStop
                     clicked => { root.command("solver.stop"); }
                 }
             }

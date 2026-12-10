@@ -5,6 +5,7 @@
 
 #include "app.hpp"
 #include "app/format.hpp"
+#include "app/live_fields.hpp"  // UA6
 #include "app/live_seats.hpp"
 #include "component_adapters.hpp"
 #include "tree_tab.hpp"
@@ -344,12 +345,15 @@ void PreflopTabController::push_job() {
   const auto& pr = job.progress();
   auto& p = window_.global<PreflopState>();
   // The big line is the value in its unit ("115 mbb/hand"); what it measures goes in the caption beside it.
-  p.set_metric_text(ss(s.primary));
+  // UA6: formats that keep to the line's template (gs::app::live).
+  const gs::app::MetricDisplay pmd = gs::app::primary_metric_display(job.engine_id());
+  const auto pv = job.metric(pmd.id);
+  p.set_metric_text(ss(pv ? gs::app::live::metric(pmd, *pv) : std::string()));
   std::string detail;
   if (!s.primary.empty()) {
     std::string what = s.primary_label;
     if (!what.empty()) what[0] = char(std::tolower(static_cast<unsigned char>(what[0])));
-    detail = what + " · it " + std::to_string(pr.iteration) + " · " + NumberFormat::seconds(pr.elapsed_s);
+    detail = what + " · it " + gs::app::live::iteration(pr.iteration) + " · " + gs::app::live::elapsed(pr.elapsed_s);
     if (!s.samples.empty()) detail += " · " + s.samples;
   }
   p.set_metric_detail(ss(detail));
