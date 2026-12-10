@@ -200,8 +200,8 @@ TEST(app_ua5_library) {
   // A broken entry is skipped (counted), a broken file is refused with a reason.
   json j = json::parse(lib.to_json());
   j["structures"].push_back({{"name", "Broken"}, {"pct", "five"}});
-  j["structures"].push_back({{"name", "Unordered"}, {"pct", 5}, {"cap_bb", 1},
-                             {"tiers", {{"by", "dealt"}, {"rows", {{{"players_gte", 4}, {"cap_bb", 1}}, {{"players_gte", 3}, {"cap_bb", 2}}}}}}}});
+  j["structures"].push_back(json::parse(R"({"name":"Unordered","pct":5,"cap_bb":1,"tiers":{"by":"dealt","rows":[)"
+                                        R"({"players_gte":4,"cap_bb":1},{"players_gte":3,"cap_bb":2}]}})"));
   j["structures"].push_back({{"name", "None (rake-free)"}, {"pct", 1}});  // a built-in's name
   { std::ofstream(file) << j.dump(); }
   err.clear();
