@@ -30,7 +30,7 @@ Rake choice and the heads-up tree tab's "from structure" row). The contract is g
 * **Projections** (`postflop_root_spot`, the HU and 3-way pots of a preflop solution): a projected pot gets a flat
   rake whose cap is the one the tiers give that pot (dealt: the source's seats; saw_flop: the pot's live seats),
   without `cap_tiers`, and `provenance.derived_from.rake` keeps the source's `game.rake` when it had tiers.
-* **Pio config export** writes the cap the tiers give (a note at `/game/rake/cap_tiers`).
+* **The solver-configuration text export** (`export_pio_config`) writes the cap the tiers give (a note at `/game/rake/cap_tiers`).
 
 ### 1.2 Rake structures and the library (app core)
 
