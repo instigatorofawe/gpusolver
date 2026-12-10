@@ -52,6 +52,15 @@ void click(slint::Window& w, float x, float y) {
   w.dispatch_pointer_exit_event();  // no hover left behind: a hover line or tooltip is not a value change
 }
 
+// Brings the window's element tree up to date before its probes are read. Slint instantiates the items of a
+// newly shown `if` or `for` (the Run details rows, the Node locks rows, the estimate rows) lazily, when the window
+// draws or takes an input event, and only then do their probes report and the layout around them settle. A
+// window the system does not redraw (macOS: covered, or the display asleep) would otherwise keep stale probes:
+// the Run details header's rectangle from before the rows above it showed (the click lands elsewhere), and no
+// rows at all. An input event does the instantiation (and runs the pending change handlers, so the probes
+// report) whether or not the window draws; a pointer exit changes nothing else.
+void settle(slint::Window& w) { w.dispatch_pointer_exit_event(); }
+
 struct Rect {
   float x = 0, y = 0, w = 0, h = 0;
 };
@@ -153,6 +162,7 @@ struct UA6 {
   // reports again before the next tick), so the reference holds no rectangle of an earlier tab or phase.
   void sample(Document& d) {
     const auto& live = d.window()->global<LiveLayout>();
+    settle(d.window()->window());
     if (!watch.primed) {
       watch.primed = true;
       clear_live_probes(live);
@@ -297,6 +307,7 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     }
     if (st != gs::api::JobState::kReady || u->h.waited() < 2) return false;
     // Run details open (its rows are live too), then Go.
+    settle(d->window()->window());  // the header where it is now, below the build's estimate rows
     const auto& ts = d->window()->global<TreeState>();
     const auto r = tree_probe_rect(ts, preflop ? int(pf_slot::kRunDetails) : int(tree_slot::kRunDetails));
     if (r.x >= 0) click(d->window()->window(), r.cx(), r.cy());
