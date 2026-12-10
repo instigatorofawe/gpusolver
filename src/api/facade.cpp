@@ -597,6 +597,47 @@ FlopEval Solution::evaluate_flop(const FlopEvalQuery& q) noexcept {
   return r;
 }
 
+// MC12a (docs/design/mc12a.md): the backend is held only to copy the strategy into the evaluator (lbr_runner); the
+// deals are played on the caller's thread.
+LbrReport Solution::lbr(const LbrQuery& q) noexcept {
+  LbrReport r;
+  try {
+    session::SolveBackend::LbrRunner run;
+    Status st;
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      try {
+        run = b.lbr_runner(q, st);
+      } catch (const std::bad_alloc&) {
+        st = {Code::kOutOfMemory, "out of memory", q.path};
+      } catch (const std::exception& e) {
+        st = {Code::kInternal, e.what(), q.path};
+      }
+    });
+    if (c != Code::kOk) {
+      r.status = {c, code_message(c), q.path};
+      return r;
+    }
+    if (!run) {
+      r.status = st.ok() ? Status{Code::kUnsupported, "no local best response for this solution", q.path} : st;
+      return r;
+    }
+    r = run(q);
+  } catch (const std::bad_alloc&) {
+    r = LbrReport{};
+    r.status = {Code::kOutOfMemory, "out of memory", q.path};
+  } catch (const std::invalid_argument& e) {
+    r = LbrReport{};
+    r.status = {Code::kInvalidArgument, e.what(), q.path};
+  } catch (const std::exception& e) {
+    r = LbrReport{};
+    r.status = {Code::kInternal, e.what(), q.path};
+  } catch (...) {
+    r = LbrReport{};
+    r.status = {Code::kInternal, "lbr failed", q.path};
+  }
+  return r;
+}
+
 void Solution::cancel_before(uint64_t epoch) noexcept {
   if (impl_->core) impl_->core->cancel_before(epoch);
   else impl_->queue.cancel_before(epoch);

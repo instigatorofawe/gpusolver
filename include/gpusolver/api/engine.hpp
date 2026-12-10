@@ -178,6 +178,12 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // minutes or more on real ones; the backend is held only to copy the projection and the abstract strategy.
   // kUnsupported when the solution has no abstract postflop at that root (not a blueprint, abstraction missing).
   FlopEval evaluate_flop(const FlopEvalQuery& q) noexcept;
+  // MC12a (docs/design/mc12a.md): local best response against a heads-up preflop-rooted solution (an nlhe_mccfr
+  // blueprint or preflop solution, or a pushfold_exact one; live or opened). The strategy is copied out of the
+  // backend (a live job: at the next batch boundary), then the deals are played on the caller's thread with
+  // q.threads workers. Blocking: seconds to minutes. kUnsupported for more than two seats, a heads-up engine's
+  // solution, or a blueprint whose abstraction (or leaf equities) is not at hand; kInvalidArgument for a bad query.
+  LbrReport lbr(const LbrQuery& q) noexcept;
   ~Solution();
 
  private:
