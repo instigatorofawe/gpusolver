@@ -38,6 +38,7 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <random>
@@ -129,6 +130,41 @@ json summary_of(const Abstraction& a) {
   return j;
 }
 
+// UA3: while a named preset builds into the cache folder (or --dir), its marker file says so to the app (the
+// preflop setup tab's abstraction state, docs/design/ua3.md): created at the start, its time refreshed at most
+// every 10 s as the build logs, removed when the build ends (also on an exception).
+class BuildMarker {
+ public:
+  BuildMarker(const std::string& preset, const fs::path& dir) {
+    if (preset.empty() || preset == "custom") return;
+    path_ = build_marker_path(preset, dir);
+    std::error_code ec;
+    fs::create_directories(path_.parent_path(), ec);
+    std::ofstream(path_) << "gsabs build --preset " << preset << "\n";
+    last_ = std::chrono::steady_clock::now();
+  }
+  ~BuildMarker() {
+    std::error_code ec;
+    if (!path_.empty()) fs::remove(path_, ec);
+  }
+  BuildMarker(const BuildMarker&) = delete;
+  BuildMarker& operator=(const BuildMarker&) = delete;
+  void touch() {  // any thread (the build logs from its workers)
+    if (path_.empty()) return;
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_ < std::chrono::seconds(10)) return;
+    last_ = now;
+    std::error_code ec;
+    fs::last_write_time(path_, fs::file_time_type::clock::now(), ec);
+  }
+
+ private:
+  fs::path path_;
+  std::mutex mu_;
+  std::chrono::steady_clock::time_point last_;
+};
+
 int cmd_build(int argc, char** argv) {
   // The preset first (the last --preset wins), then every other option overrides it in any position.
   std::string preset = "bringup";
@@ -192,7 +228,14 @@ int cmd_build(int argc, char** argv) {
            std::to_string(cfg.buckets[1]) + "/" + std::to_string(cfg.buckets[2]) + ", seed " +
            std::to_string(cfg.seed) + ", " + std::to_string(pool.num_threads()) + " threads");
   BuildReport rep;
-  Abstraction a = build_abstraction(cfg, &pool, log_line, &rep);
+  BuildMarker marker(out.empty() ? cfg.preset : std::string(), dir.empty() ? fs::path() : fs::path(dir));
+  Abstraction a = build_abstraction(
+      cfg, &pool,
+      [&marker](const std::string& m) {
+        log_line(m);
+        marker.touch();
+      },
+      &rep);
   json timings = {
       {"total_s", rep.seconds_total},
       {"river_strength_s", rep.seconds_river_strength},

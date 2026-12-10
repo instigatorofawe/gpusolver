@@ -100,6 +100,7 @@ endif()
 include(GpusolverMccfr)
 
 add_library(gpusolver_api STATIC
+  src/api/abstraction_cache.cpp  # UA3: abstraction presets and their cache state
   src/api/bridge.cpp
   src/api/categories.cpp
   src/api/facade.cpp
