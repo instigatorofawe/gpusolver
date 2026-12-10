@@ -10,7 +10,7 @@ namespace isolver {
 // widgets (LiveLayout probes: the status bar's fields, the tabs' columns, metric lines, rows, sparkline and log)
 // and of every probed control (TreeState, ViewsBridge) is sampled, and the step fails if any rectangle moves or
 // resizes, or appears or goes, while only the values change. The values must change meanwhile, in length too (the
-// readout's iteration gains a digit), so the check is not vacuous.
+// iteration, the metric or the time gains a digit), so the check is not vacuous.
 void add_ua6_steps(const GateHooks& h);
 
 }  // namespace isolver

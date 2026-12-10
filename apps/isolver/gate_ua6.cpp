@@ -56,7 +56,7 @@ struct Watch {
   std::map<std::string, int> base_fits;
   int samples = 0;
   std::set<std::string> moved;  // "live:8 x 412->418" (the first change of each key)
-  std::set<std::string> readouts, iteration_widths;
+  std::set<std::string> readouts, widths;  // widths: the fields' lengths "it/metric/time"
   std::string first_readout, last_readout;
   void reset() { *this = Watch{}; }
 };
@@ -146,7 +146,9 @@ struct UA6 {
     const auto f = fits(d);
     const std::string r = readout(d);
     const auto fields = d.window()->get_readout_fields();
-    const std::string it = fields && fields->row_count() > 0 ? std::string(*fields->row_data(0)) : std::string();
+    std::string lengths;
+    for (size_t i = 0; fields && i < 3 && i < fields->row_count(); ++i)
+      lengths += std::to_string(std::string(*fields->row_data(i)).size()) + "/";
     if (watch.samples == 0) {
       watch.base = now;
       watch.base_fits = f;
@@ -183,7 +185,7 @@ struct UA6 {
     ++watch.samples;
     watch.readouts.insert(r);
     watch.last_readout = r;
-    if (!it.empty()) watch.iteration_widths.insert(std::to_string(it.size()));
+    if (!lengths.empty()) watch.widths.insert(lengths);
   }
   // The phase's verdict: no change, enough samples, values that changed (in length too).
   void judge(const std::string& step, const std::string& what) {
@@ -191,7 +193,7 @@ struct UA6 {
     need(watch.samples >= kMinSamples, std::to_string(watch.samples) + " samples while running (want " +
                                            std::to_string(kMinSamples) + ")");
     need(watch.readouts.size() >= 4, "the readout changed " + std::to_string(watch.readouts.size()) + " times");
-    need(watch.iteration_widths.size() >= 2, "the iteration never changed length");
+    need(watch.widths.size() >= 2, "no field changed length (iteration, metric, time)");
     std::string moved;
     int n = 0;
     for (const auto& m : watch.moved)

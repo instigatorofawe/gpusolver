@@ -172,9 +172,12 @@ export component NavBar inherits Rectangle {
             vertical-stretch: 0;
             padding: Space.xs;
             spacing: Space.sm;
+            // UA6: the boxes' preferred widths are fixed, not their texts' (the iteration stamps, frequencies and
+            // notes change while solving), so the row splits the same way on every update.
             info := NodeInfo {
                 horizontal-stretch: compact ? 25 : 15;
                 min-width: compact ? Size.control-h * 9 : Size.control-h * 10;
+                preferred-width: compact ? Size.control-h * 9 : Size.control-h * 18;
                 compact: root.compact;
                 has-source: root.has-source;
                 node-path <=> root.node-path;
@@ -216,6 +219,7 @@ export component NavBar inherits Rectangle {
             if ViewsBridge.show-runout-boxes && !root.compact: TopFreqBox {
                 horizontal-stretch: 10;
                 min-width: Size.control-h * 6;
+                preferred-width: Size.control-h * 10;  // UA6
                 max-height: row-h;
                 heading: "Frequencies vs one combo";
                 subtitle: ViewsBridge.combo-box-subtitle;
@@ -229,6 +233,7 @@ export component NavBar inherits Rectangle {
             if ViewsBridge.show-runout-boxes && ViewsBridge.runouts-shown && !root.compact: TopFreqBox {
                 horizontal-stretch: 10;
                 min-width: Size.control-h * 6;
+                preferred-width: Size.control-h * 10;  // UA6
                 max-height: row-h;
                 heading: "Frequency across runouts";
                 subtitle: ViewsBridge.runout-box-subtitle;
