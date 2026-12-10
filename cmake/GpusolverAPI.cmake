@@ -108,6 +108,7 @@ add_library(gpusolver_api STATIC
   src/api/flop_eval.cpp
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
+  src/api/plo_poker.cpp
   src/api/poker.cpp
   src/api/registry.cpp
   src/api/spot_api.cpp
@@ -216,9 +217,11 @@ add_executable(isolver
   tools/isolver/engine_opts.cpp
   tools/isolver/cmd_chart.cpp
   tools/isolver/cmd_check.cpp
+  tools/isolver/cmd_equity.cpp
   tools/isolver/cmd_eval.cpp
   tools/isolver/cmd_info.cpp
   tools/isolver/cmd_pio.cpp
+  tools/isolver/cmd_range.cpp
   tools/isolver/cmd_solve.cpp)
 target_include_directories(isolver SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(isolver PRIVATE gpusolver_api gpusolver_options)

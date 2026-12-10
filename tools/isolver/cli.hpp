@@ -82,5 +82,7 @@ int cmd_chart(int argc, char** argv, int first);
 int cmd_info(int argc, char** argv, int first);
 int cmd_pio(int argc, char** argv, int first);
 int cmd_eval(int argc, char** argv, int first);  // MC11
+int cmd_equity(int argc, char** argv, int first);  // PL2
+int cmd_range(int argc, char** argv, int first);   // PL2
 
 }  // namespace isolver

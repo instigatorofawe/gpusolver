@@ -1,7 +1,7 @@
 # isolver end-to-end tests (tests/cli/CMakeLists.txt): runs the built binary on the tiny river spot of the gs.sol
 # goldens. One case per ctest entry:
 #   cmake -DISOLVER=<exe> -DSOURCE_DIR=<repo> -DWORK_DIR=<dir> -DCASE=<case> [-DHAS_GPU_DEVICE=ON|OFF] -P isolver_test.cmake
-# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, threeway, eval (MC11), includes. Signals and
+# Cases: usage, check_valid, check_invalid, solve_info, solve_raked, solve_spotdoc, pio, preflop, threeway, eval (MC11), plo (PL2), includes. Signals and
 # the rescue save are shell scripts (isolver_sigint.sh, isolver_rescue.sh).
 cmake_minimum_required(VERSION 3.24)
 
@@ -583,6 +583,59 @@ elseif(CASE STREQUAL "eval")
   run(1 eval bp.isol --path C/X --max-iters 2)
   run(1 eval bp.isol --path C/X/DQsJh2h/X --max-iters 2)
   run(1 eval exact.isol --path C/X/DQsJh2h)
+
+elseif(CASE STREQUAL "plo")
+  # PL2: equity (exact for hands, Monte Carlo for ranges) and range count (plo_scope.md §7.4, pl2.md §8).
+  run(0 equity --variant plo4 AsAhKsKh 9c8d7c6d)
+  expect_contains("${OUT}" "exact over 1,086,008 runouts" "plo equity preflop")
+  expect_contains("${OUT}" "60.0622%" "plo equity AAKK vs 9876")
+  expect_contains("${OUT}" "1304560/2172016" "plo equity share")
+  run(0 equity AsAhKsKh 9c8d7c6d --board Kc9h4c --json)
+  json_get(ex "${OUT}" exact)
+  expect_eq("${ex}" "ON" "plo equity --json exact")
+  json_get(nb "${OUT}" boards)
+  expect_eq("${nb}" "820" "plo equity flop runouts")
+  json_get(s0 "${OUT}" players 0 share)
+  json_get(s1 "${OUT}" players 1 share)
+  json_get(den "${OUT}" denominator)
+  math(EXPR sum "${s0} + ${s1}")
+  expect_eq("${sum}" "${den}" "plo equity shares add up")
+  # Ranges: Monte Carlo, seeded; the same bits for any thread count.
+  run(0 equity "AA**:$ds" "15%" --samples 20000 --seed 7 --threads 1 --json)
+  json_get(e1 "${OUT}" players 0 equity)
+  json_get(se "${OUT}" players 0 se)
+  run(0 equity "AA**:$ds" "15%" --samples 20000 --seed 7 --threads 3 --json)
+  json_get(e3 "${OUT}" players 0 equity)
+  expect_eq("${e3}" "${e1}" "plo equity_mc thread-count independent")
+  run(0 equity --variant nlhe AsAh KdKc --board 2c3c4c)
+  expect_contains("${OUT}" "exact over 990 runouts" "nlhe equity")
+  run(1 equity AsAhKsKh 9c8d7c6d --board Ks9h4c)
+  expect_contains("${ERR}" "shares a card" "plo equity: a hand card on the board")
+  run(1 equity AsAhKsKh AKs)
+  expect_contains("${ERR}" "hold'em hand" "plo equity: a hold'em range in PLO")
+  run(2 equity AsAhKsKh)
+  run(2 equity --variant plo7 AsAhKsKh 9c8d7c6d)
+  # range count: the plo.md §4.4 golden, a top-% range, diagnostics with a caret, hold'em.
+  run(0 range count --variant plo4 "AA**:$ds")
+  expect_contains("${OUT}" "864 hands" "range count AA**:$ds")
+  run(0 range count "AA**!AAA*:$ds" --json)
+  json_get(n "${OUT}" hands)
+  expect_eq("${n}" "864" "range count --json")
+  json_get(norm "${OUT}" normalized)
+  expect_eq("${norm}" "AA**!AAA*:$ds" "range count normalized")
+  run(0 range count "1%")
+  expect_contains("${OUT}" "normalized: 1%plo4_eq_v1" "range count top-%")
+  run(1 range count "AKs")
+  expect_contains("${ERR}" "did you mean AK**?" "range count: hold'em token")
+  expect_contains("${ERR}" "  ^^^" "range count: caret")
+  run(1 range count "AA**:AAAA!AAAA")
+  expect_contains("${ERR}" "the range matches no hands" "range count: empty range")
+  run(0 range count --variant plo5 "AAKK")
+  expect_contains("${OUT}" "of 2,598,960" "range count plo5")
+  run(0 range count --variant nlhe "QQ+,AKs")
+  expect_contains("${OUT}" "22 hands" "range count nlhe")
+  run(2 range count)
+  run(2 range list "AA")
 
 elseif(CASE STREQUAL "includes")
   # isolver uses the public facade only: no engine headers from src/ (multiplatform.md §6).
