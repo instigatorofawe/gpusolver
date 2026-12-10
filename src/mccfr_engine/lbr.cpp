@@ -322,7 +322,7 @@ class Runner {
           v = fp * won + (1 - fp) * (lose + ec * (win - lose));
         }
       }
-      if (v > best + 1e-9 * (1 + std::abs(best))) {
+      if (a == 0 || v > best + 1e-9 * (1 + std::abs(best))) {  // ties: the first
         best = v;
         arg = a;
       }
@@ -477,7 +477,7 @@ class Runner {
           v = fp * won + (1 - fp) * (lose + ec * (win - lose));
         }
       }
-      if (v > best + 1e-9 * (1 + std::abs(best))) {
+      if (a == 0 || v > best + 1e-9 * (1 + std::abs(best))) {  // ties: the first
         best = v;
         arg = a;
       }
