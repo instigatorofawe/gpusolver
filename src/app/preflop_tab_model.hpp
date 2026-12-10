@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "app/preflop.hpp"
+#include "app/rake_library.hpp"
 #include "app/workspace.hpp"
 
 namespace gs::app {
@@ -76,6 +77,18 @@ class PreflopTabModel {
   std::string cap_line() const;                  // the heads-up cap and open limps as settings
   std::string custom_note() const;               // why a profile / rake is "custom", "" otherwise
   std::string diagnostics_text() const;          // the rule compiler's first error or warning, "" when none
+
+  // ---- UA5: the Rake choice ("pf.rake", unified_app.md §3.8): None, 5% cap 4bb (50NL), 5% cap 0.6bb (500NL) (items
+  // 0..2, the presets as before), then the rake library's other structures (the tiered examples, the user's), then
+  // "As in the spot file: <its rake in words>" when the document's rake is none of them, and last "Custom..." (the
+  // controller opens the rake editor sheet; set_choice ignores that item). A structure is written into game.rake in
+  // the spot's chips (one undo step, "Change Rake"); the document keeps the rake, not the structure's name.
+  void set_rake_library(const RakeLibrary* library);  // nullptr: the built-in structures only
+  int rake_editor_item() const;                        // the index of "Custom..."
+  std::optional<RakeStructure> rake_item(int index) const;  // the structure of an item (nullopt: the file's, Custom...)
+  // The document's rake in big blinds, named as the library's structure with the same rake ("" when none has it).
+  RakeStructure current_rake() const;
+  bool apply_rake(const RakeStructure& s);  // the editor's Use: one undo step "Change Rake"; false when nothing changed
 
   // ---- UA3: the Postflop section.
   const std::optional<PostflopMenu>& postflop_menu() const { return menu_; }  // nullopt while postflop is off
@@ -138,6 +151,14 @@ class PreflopTabModel {
   Workspace& ws_;
   PreflopSetup setup_;
   std::optional<PostflopMenu> menu_;  // UA3: tree.postflop as the Postflop section reads it
+  // UA5: the Rake choice's items: a structure, the file's rake, or Custom... (the editor).
+  struct RakeItem {
+    std::string title;
+    std::optional<RakeStructure> structure;
+    bool editor = false;
+  };
+  std::vector<RakeItem> rake_items() const;
+  const RakeLibrary* rake_lib_ = nullptr;
   bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field

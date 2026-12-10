@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/format.hpp"
+#include "app/rake_library.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -256,10 +257,15 @@ std::string PreflopSetup::title() const {
   t += " " + (equal_stacks ? trim_number(stack_bb) + "bb" : std::string("mixed stacks"));
   if (profile == PreflopProfile::kCustom) t += ", custom rules";
   if (postflop) t += ", with postflop";
-  if (rake == RakePreset::kNone)
+  if (rake == RakePreset::kNone) {
     t += ", rake-free";
-  else
+  } else if (rake == RakePreset::kCustom) {
+    // UA5: a structure from the library (or the file's own rake) in words.
+    const std::optional<RakeStructure> r = rake_from_json(custom_rake_json, bb);
+    t += ", rake " + (r ? rake_summary(*r) : std::string(rake_preset_title(rake)));
+  } else {
     t += ", rake " + std::string(rake_preset_title(rake));
+  }
   return t;
 }
 
@@ -346,11 +352,18 @@ std::optional<std::string> patch_preflop_spot(std::string_view text, const Prefl
     for (auto& seat : (*spot)["seats"])
       if (seat.is_object()) seat["stack"] = stack;
   }
-  // Rake: a preset replaces game.rake (in the spot's chips); "as in the file" keeps it.
+  // Rake: a preset replaces game.rake (in the spot's chips); "as in the file" keeps it; UA5: a custom rake given as
+  // JSON (a structure of the rake library, already in the spot's chips) replaces it.
   if (to.rake != from->rake && to.rake != RakePreset::kCustom) {
     ojson& game = (*spot)["game"];
     if (!game.is_object()) return std::nullopt;
     game["rake"] = ojson::parse(rake_json(to.rake, bb).dump());
+  } else if (to.rake == RakePreset::kCustom && !to.custom_rake_json.empty() &&
+             (from->rake != RakePreset::kCustom || to.custom_rake_json != from->custom_rake_json)) {
+    ojson& game = (*spot)["game"];
+    const ojson r = ojson::parse(to.custom_rake_json, nullptr, false);
+    if (!game.is_object() || !r.is_object()) return std::nullopt;
+    game["rake"] = r;
   }
   // The rules tree: the profile's list (a custom list stays), open limps as the tree's setting.
   ojson& tree = (*spot)["tree"];

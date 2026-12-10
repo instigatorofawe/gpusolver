@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <nlohmann/json.hpp>
 
 #include "app/format.hpp"
 #include "app/file_io.hpp"
 #include "app/library.hpp"
 #include "app/paths.hpp"
+#include "app/preflop.hpp"  // spot_big_blind (UA5)
 #include "app/spot_document.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -1077,6 +1080,97 @@ std::string TreeTabModel::sheet_error() const {
                  sheet_->other_weights() == sheet_error_other_weights_
              ? sheet_error_
              : std::string();
+}
+
+}  // namespace gs::app
+
+// ---- UA5: the rake "from structure" picker --------------------------------------------------------------------
+
+namespace gs::app {
+
+namespace {
+const RakeLibrary& library_or_builtins(const RakeLibrary* lib) {
+  static const RakeLibrary kBuiltinsOnly;
+  return lib ? *lib : kBuiltinsOnly;
+}
+}  // namespace
+
+void TreeTabModel::set_rake_library(const RakeLibrary* library) {
+  rake_lib_ = library;
+  ++revision_;
+}
+
+std::vector<std::string> TreeTabModel::rake_structure_items() const {
+  std::vector<std::string> v = {"Choose a structure..."};
+  for (const RakeStructure& s : library_or_builtins(rake_lib_).all()) v.push_back(s.name);
+  return v;
+}
+
+int TreeTabModel::rake_structure() const {
+  if (rake_pick_name_.empty() || !rake_fill_) return 0;
+  // Still what the fill wrote (an edit of Rake % or Rake cap, an undo, another document: no structure shown).
+  const std::string& spot = ws_.document().doc().spot_json;
+  const std::optional<RakeStructure> cur = spot_rake(spot);
+  if (!cur || !cur->tiers.empty()) return 0;
+  const double bb = spot_big_blind(spot);
+  const std::optional<double> cap = cur->cap_bb ? std::optional<double>(*cur->cap_bb * bb) : std::nullopt;
+  const bool same_cap = cap.has_value() == rake_fill_->cap_chips.has_value() &&
+                        (!cap || std::fabs(*cap - *rake_fill_->cap_chips) <= 1e-6 * std::max(1.0, *cap));
+  if (std::fabs(cur->pct - rake_fill_->pct) > 1e-9 || !same_cap) return 0;
+  const std::vector<RakeStructure> all = library_or_builtins(rake_lib_).all();
+  for (size_t i = 0; i < all.size(); ++i)
+    if (all[i].name == rake_pick_name_) return int(i) + 1;
+  return 0;
+}
+
+bool TreeTabModel::set_rake_structure(int index) {
+  if (read_only() || index < 1) return false;
+  const std::vector<RakeStructure> all = library_or_builtins(rake_lib_).all();
+  if (index > int(all.size())) return false;
+  end_edit();
+  const RakeStructure& st = all[size_t(index - 1)];
+  const std::string& spot = ws_.document().doc().spot_json;
+  const FlatRake r = heads_up_rake(st, rake_players_, spot_big_blind(spot));
+  const std::optional<std::string> next = with_flat_rake(spot, r);
+  if (!next) return false;
+  rake_pick_name_ = st.name;
+  rake_fill_ = r;
+  rake_pick_ = index;
+  const bool changed = commit({}, "Rake From Structure", *next);
+  ++revision_;
+  return changed;
+}
+
+bool TreeTabModel::set_rake_players(int players) {
+  players = std::clamp(players, kMinRakeTierPlayers, kMaxRakeTierPlayers);
+  if (players == rake_players_) return false;
+  rake_players_ = players;
+  ++revision_;
+  const int pick = rake_structure();
+  return pick > 0 && set_rake_structure(pick);
+}
+
+std::string TreeTabModel::rake_structure_note() const {
+  const int pick = rake_structure();
+  if (pick == 0)
+    return "A heads-up pot's cap can depend on how many were dealt in: choose a structure and the players dealt in";
+  const std::vector<RakeStructure> all = library_or_builtins(rake_lib_).all();
+  const RakeStructure& st = all[size_t(pick - 1)];
+  if (!(st.pct > 0)) return "No rake";
+  const std::optional<double> cap = rake_cap_for(st, st.by == RakeTierBasis::kSawFlop ? 2 : rake_players_);
+  char pct[32];
+  std::snprintf(pct, sizeof pct, "%g%%", st.pct);
+  std::string capt = "no cap";
+  if (cap) {
+    char c[32];
+    std::snprintf(c, sizeof c, "cap %g bb", *cap);
+    capt = c;
+  }
+  const std::string count = st.tiers.empty() ? std::string()
+                            : st.by == RakeTierBasis::kSawFlop
+                                ? " (two players saw the flop)"
+                                : " with " + std::to_string(rake_players_) + " players dealt in";
+  return std::string(pct) + ", " + capt + count;
 }
 
 }  // namespace gs::app

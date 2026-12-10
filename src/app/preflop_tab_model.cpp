@@ -385,10 +385,9 @@ std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) cons
       v.push_back(n == 2 ? "2 (heads-up)" : n == 6 ? "6 (6-max)" : n == 9 ? "9 (full ring)" : std::to_string(n));
     return v;
   }
-  if (id == "pf.rake") {
+  if (id == "pf.rake") {  // UA5: the presets, the library's other structures, the file's rake, Custom...
     std::vector<std::string> v;
-    for (RakePreset r : {RakePreset::kNone, RakePreset::kLow, RakePreset::kHigh, RakePreset::kCustom})
-      v.emplace_back(rake_preset_title(r));
+    for (const RakeItem& r : rake_items()) v.push_back(r.title);
     return v;
   }
   if (id == "pf.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
@@ -421,7 +420,15 @@ std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) cons
 int PreflopTabModel::choice(std::string_view id) const {
   if (id == "pf.profile") return readable_ ? int(setup_.profile) : int(PreflopProfile::kCustom);
   if (id == "pf.seats") return std::clamp(setup_.seats, 2, 10) - 2;
-  if (id == "pf.rake") return int(setup_.rake);
+  if (id == "pf.rake") {
+    if (setup_.rake != RakePreset::kCustom) return int(setup_.rake);
+    // A custom rake: the structure that has it, else the file's item (the one before Custom...).
+    const std::vector<RakeItem> items = rake_items();
+    const std::optional<RakeStructure> cur = rake_from_json(setup_.custom_rake_json, setup_.bb);
+    for (size_t i = 0; cur && i < items.size(); ++i)
+      if (items[i].structure && same_rake(*items[i].structure, *cur)) return int(i);
+    return std::max(0, int(items.size()) - 2);
+  }
   if (id == "pf.mode") {
     const std::string m = engine_mode(ws_.document().doc());
     return m == "hogwild" ? 1 : m == "deterministic" ? 2 : 0;
@@ -471,10 +478,13 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
     s.seats = index + 2;
     apply("Change Seats", s);
   } else if (id == "pf.rake") {
-    if (index > 2) return;
-    s.rake = RakePreset(index);
-    s.custom_rake_json.clear();
-    apply("Change Rake", s);
+    if (index <= 2) {
+      s.rake = RakePreset(index);
+      s.custom_rake_json.clear();
+      apply("Change Rake", s);
+    } else if (const std::optional<RakeStructure> r = rake_item(index)) {
+      apply_rake(*r);  // UA5: a structure of the library; the file's item and Custom... write nothing
+    }
   } else if (id == "pf.mode") {
     ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
       SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
@@ -632,7 +642,8 @@ std::string PreflopTabModel::custom_note() const {
   std::string t;
   if (setup_.profile == PreflopProfile::kCustom)
     t += "The spot's rules are not one of the profiles: they are kept as they are (the list below). ";
-  if (setup_.rake == RakePreset::kCustom) t += "Its rake is not one of the presets and is kept. ";
+  if (setup_.rake == RakePreset::kCustom && !rake_item(choice("pf.rake")))
+    t += "Its rake is not one of the rake structures and is kept (Custom... edits it). ";
   if (!setup_.equal_stacks)
     t += "Its stacks differ by seat and are kept (the stack and the seat count cannot be edited here). ";
   else if (!setup_.plain_seats)
@@ -643,6 +654,68 @@ std::string PreflopTabModel::custom_note() const {
 }
 
 std::string PreflopTabModel::diagnostics_text() const { return diag_; }
+
+// ---- UA5: the Rake choice ---------------------------------------------------------------------------------------
+
+void PreflopTabModel::set_rake_library(const RakeLibrary* library) {
+  rake_lib_ = library;
+  ++revision_;
+}
+
+std::vector<PreflopTabModel::RakeItem> PreflopTabModel::rake_items() const {
+  static const RakeLibrary kBuiltinsOnly;
+  const RakeLibrary& lib = rake_lib_ ? *rake_lib_ : kBuiltinsOnly;
+  std::vector<RakeItem> v;
+  const std::vector<RakeStructure> all = lib.all();
+  // Items 0..2: the presets (their titles as before); the built-in list starts with the same three.
+  for (RakePreset r : {RakePreset::kNone, RakePreset::kLow, RakePreset::kHigh})
+    v.push_back({std::string(rake_preset_title(r)), all[size_t(r)], false});
+  for (size_t i = 3; i < all.size(); ++i) v.push_back({all[i].name, all[i], false});
+  if (setup_.rake == RakePreset::kCustom) {
+    const std::optional<RakeStructure> cur = rake_from_json(setup_.custom_rake_json, setup_.bb);
+    const bool listed = cur && std::any_of(v.begin(), v.end(), [&](const RakeItem& x) {
+                          return x.structure && same_rake(*x.structure, *cur);
+                        });
+    if (!listed) v.push_back({"As in the spot file" + (cur ? ": " + rake_summary(*cur) : std::string()), {}, false});
+  }
+  v.push_back({"Custom...", {}, true});
+  return v;
+}
+
+int PreflopTabModel::rake_editor_item() const { return int(rake_items().size()) - 1; }
+
+std::optional<RakeStructure> PreflopTabModel::rake_item(int index) const {
+  const std::vector<RakeItem> items = rake_items();
+  if (index < 0 || index >= int(items.size())) return std::nullopt;
+  return items[size_t(index)].structure;
+}
+
+RakeStructure PreflopTabModel::current_rake() const {
+  RakeStructure r = spot_rake(ws_.document().doc().spot_json).value_or(RakeStructure{});
+  r.name.clear();
+  static const RakeLibrary kBuiltinsOnly;
+  if (const RakeStructure* m = (rake_lib_ ? *rake_lib_ : kBuiltinsOnly).match(r)) r.name = m->name;
+  return r;
+}
+
+bool PreflopTabModel::apply_rake(const RakeStructure& r) {
+  if (ws_.browse_mode() || !readable_ || !validate_rake(r).empty()) return false;
+  PreflopSetup s = setup_;
+  // A preset's rake is written as the preset (its JSON as before); anything else as the structure's game.rake.
+  const std::vector<RakeStructure>& builtin = builtin_rake_structures();
+  s.rake = RakePreset::kCustom;
+  s.custom_rake_json = rake_json(r, setup_.bb);
+  for (RakePreset p : {RakePreset::kNone, RakePreset::kLow, RakePreset::kHigh})
+    if (same_rake(builtin[size_t(p)], r) || (p == RakePreset::kNone && !(r.pct > 0) && r.tiers.empty())) {
+      s.rake = p;
+      s.custom_rake_json.clear();
+      break;
+    }
+  if (s.rake == setup_.rake && s.custom_rake_json == setup_.custom_rake_json) return false;
+  const bool changed = apply("Change Rake", s);
+  sync();
+  return changed;
+}
 
 // ---- UA3: the Postflop section -----------------------------------------------------------------------------
 
