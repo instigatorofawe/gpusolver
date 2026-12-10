@@ -167,9 +167,11 @@ and the zeros of a narrowed range compress; its ratio is unmeasured (plo_scope.m
 ## 4. PLO range grammar (contract for PL2)
 
 The syntax is a subset of the generic Omaha range syntax of the odds-calculator family that plo_scope.md
-§3.5 names; **PL2 checks every operator and macro name against that tool's published syntax page before
-implementing**, and where they differ the published spelling wins and this section is updated. The parser is
-selected by the variant: `nlhe` keeps range.hpp's syntax unchanged.
+§3.5 names. **PL2 checked every operator and macro name against a published syntax page of that family
+(2026-12-09, pl2.md §2.1)**; where they differed the published spelling won and this section was updated
+(weights as percentages, the top-% spelling, rank variables, suit-only cards, glued macros, rundowns). The
+parser is selected by the variant: `nlhe` keeps range.hpp's syntax unchanged. Implemented:
+`include/gpusolver/plo_range.hpp` (full grammar in its header comment and pl2.md §2.2).
 
 ### 4.1 Tokens
 
@@ -178,16 +180,19 @@ selected by the variant: `nlhe` keeps range.hpp's syntax unchanged.
 | Specific cards | `AsKsQhJh` | exactly that hand (fewer than K cards: hands containing them) |
 | Rank | `A` | one card of that rank |
 | Wildcard | `*` | any one card |
-| Suit variable | `AxKx`, `AxKxQyJy` | same letter = same suit, different letters = different suits; letters `w x y z` |
-| Rank set / range | `[AKQ]`, `[A-T]` | one card with a rank in the set |
+| Suit | `s`, `ssxx` | one card of that suit (a suit alone is a card spec) |
+| Suit variable | `AxKx`, `AxKxQyJy` | same letter = same suit, different letters = different suits, and none equals a suit named explicitly in the pattern; letters `w x y z` |
+| Rank variable | `RROO`, `AARR` | same letter = same rank, different letters = different ranks, none equal to a rank named explicitly; letters `R O N P` |
+| Rank set / range | `[AKQ]`, `[A,K,Q]`, `[A-T]`, `[A-T,5]` | one card with a rank in the set |
 | Pattern | `AA**`, `AK*` | a hand matches if the pattern's cards can be assigned to **distinct** cards of the hand, each matching; a pattern shorter than K is padded with `*` (the published family's rule, "implicitly topped off with wildcards": `AA` = `AA**`, `QQ` = `QQ**`, `AK` = `AK**` in PLO4) |
 | Union | `AA**,KK**` | either |
 | Intersection | `AA**:$ds` | both |
 | Exclusion | `AA**!AAA*` | the first and not the second |
-| Weight | `AA**@0.5`, `(AA**,KK**)@0.25` | the weight of the hands the term matches (default 1); a hand matched by several terms takes the **last** weight, as range.hpp |
+| Weight | `AA**@50`, `(AA**,KK**)@25` | a **percentage** 0..100 (the published spelling; PL0 had fractions): the weight of the hands the term matches (default 100); a hand matched by several terms of a union takes the **last** weight, as range.hpp; an intersection multiplies, an exclusion keeps the left weight |
 | Group | `( … )` | grouping |
-| Macros | `$ds` double-suited, `$ss` exactly one suited pair (2-1-1), `$r` rainbow, `$np` no pair, `$1p` one pair, `$2p` two pair | provisional names (from memory; PL2 checks) |
-| Top-% | `top15%`, `top15%:plo4_eq_v1` | the first 15% of hands (by combos) in a named ranking (§4.3) |
+| Not | `!AA` | every hand except (a leading `!`) |
+| Macros | `$ds` = `xxyy`, `$ss` = `xxyz`, `$np` = `!RR` (published); `$r` = `wxyz`, `$1p` one pair, `$2p` two pair, `$0g` / `$1g` / `$2g` rundowns, the ace high only (ours) | names case-insensitive; a macro glued to a term intersects it: `AA$ds` = `AA:$ds`. `$s` / `$o` (hold'em) are errors. The suit macros are the hand's suit class, exclusive for every K: `$ss` exactly one suit with two cards, `$ds` exactly two, the rest single (PLO5 `$ss` = `xxyzw`, `$ds` = `xxyyz`; PLO6 `$ds` = `xxyyzw`); where a class cannot occur (`$r` for PLO5 / PLO6, `$ss` for PLO6) the macro is an error |
+| Top-% | `15%`, `5%-15%`, `15%plo4_eq_v1` | the best whole classes of a ranking (§4.3) up to 15% of all hands; a band; a named ranking glued on (default: the variant's, `plo4_eq_v1`) |
 
 **Precedence**: grouping first, then `:` and `!` at one level, left to right, then `,` last. This is the order
 a calculator of the same syntax family publishes (checked 2026-12-09; the original tool's page was unreachable,
@@ -197,9 +202,11 @@ were `:` tighter than `!` it would read `AA**!(AAA*:$ds)`, and since three aces 
 `AAA*:$ds` is empty, which leaves all 6,961 of `AA**`. Left to right also fixes chains: `$ds!AA**:KK**` is
 `($ds!AA**):KK**` (858), not `$ds!(AA**:KK**)` (36,498), and `X!Y!Z` is `(X!Y)!Z`; `X,Y:Z` is `X,(Y:Z)`.
 
-**Decided (PL0):** weights use `@w` rather than range.hpp's `:w` because `:` is intersection here; PL2 may
-accept `:<number>` as a weight when the published syntax does, but `:` followed by a pattern is always
-intersection.
+**Decided (PL0, scale changed by PL2):** weights use `@w` rather than range.hpp's `:w` because `:` is
+intersection here, and `w` is a percentage as the published syntax has it (`@50` is half; `@0.5` parses as 0.5%
+with a warning). `:` is always intersection, and an intersection multiplies its two weights. **Settled (PL2):** the top-% ranking name is glued to the percentage
+(`15%plo4_eq_v1`), as the published family does, so PL0's `top15%:plo4_eq_v1` (which used `:`, the intersection
+operator) is gone; `15%:$ds` is an ordinary intersection.
 
 ### 4.2 Semantics and output
 
@@ -209,16 +216,18 @@ intersection.
 - `count_hands(variant, expr)` returns the number of matching hands and the weighted count.
 - **Goldens** (plo_scope.md §3.5, checked by PL1 as predicates, pl1.md §4): `AA**` 6,961; exactly two aces
   (`AA**!AAA*`) 6,768; exactly two aces, double-suited (`AA**!AAA*:$ds`, read `(AA**!AAA*):$ds`) 864;
-  precedence (§4.1): `AAA*:$ds` 0, `$ds!AA**:KK**` 858 (the other grouping would give 36,498). PL2 adds the macros' counts:
-  `$ds` 36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808 (PL1 checks these numbers as
-  predicates).
+  precedence (§4.1): `AAA*:$ds` 0, `$ds!AA**:KK**` 858 (the other grouping would give 36,498). Macro counts:
+  `$ds` 36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808. All checked through the
+  parser by PL2 (tests/test_plo_range.cpp).
 
 ### 4.3 Top-% rankings
 
 A ranking is a named, versioned order of the preflop classes (§3.6): `plo4_eq_v1` (equity against a random
-hand, exact or Monte Carlo with its sample size in the file) first; blueprint-EV rankings later, named
-`<variant>_bp_<solution id>`. The ranking file and its version enter the normalized spot (the expression keeps
-the name), so changing a ranking changes keys. A ranking name the build does not have is an error.
+hand by Monte Carlo, 100,000 deals per class, compiled into gs_poker with its sample size and seed; pl2.md §3)
+first; blueprint-EV rankings later, named `<variant>_bp_<solution id>`. A top-% term takes whole classes, best
+first, while their hands add up to at most the percentage of all hands. The normalized expression names the
+ranking (`15%` → `15%plo4_eq_v1`), so the name enters the spot key and a changed order needs a new name. A
+ranking name the build does not have is an error; PLO5 / PLO6 have no ranking yet.
 
 ### 4.4 Diagnostics (all at `/seats/<i>/range`, error unless noted)
 
@@ -232,7 +241,8 @@ hold'em player means (write `KsA` for an ace and the K♠).
 | more pattern cards than K | "AAKKQ has 5 cards; PLO4 hands have 4" |
 | a specific card twice in a pattern | "As appears twice" |
 | an unknown macro | "unknown macro $xyz" |
-| a weight outside [0, 1] | "weight 1.5 is outside 0 to 1" |
+| a weight outside [0, 100] | "weight 150 is outside 0 to 100" |
+| (warning) a weight between 0 and 1 | "@0.5 is a weight of 0.5%; weights are percentages (@50 is half)" |
 | an unknown ranking | "unknown ranking plo4_foo" |
 | empty result | "the range matches no hands" |
 | (warning) a term that matches nothing | "KKKK* matches no hands" |
@@ -247,7 +257,11 @@ HandCount count_hands(const std::string& variant, const std::string& expr) noexc
 ```
 
 `parse_range(text)` stays the hold'em parser. `Status.location` holds the byte offset of the offending token
-as a decimal string.
+as a decimal string. **PL2 additions** (at the ends of the structs): `HandRangeParse::hands_matched`,
+`HandRangeParse::diagnostics` and `HandCount::normalized` / `diagnostics`, a list of
+`HandRangeDiagnostic{severity, offset, length, message}` (warnings, and the error). `count_hands` returns ok with
+0 hands for an empty range (its error in `diagnostics`); `parse_hand_range` returns `kParseError` for it. All
+other diagnostics in pl2.md §2.4.
 
 ## 5. Pot-limit betting (contract for PL3, PL3r)
 
@@ -355,7 +369,8 @@ HandTablePage Solution::query_hands(const HandTableQuery&) const noexcept;  // a
 
 - **Group-by keys** (each a function of the hand and the node's board): preflop `pair` (no pair / one pair / two
   pair / trips / quads), `high` (top rank), `top2` (top two ranks), `suits` (rainbow / single-suited /
-  double-suited / three of a suit / monotone), `iso` (preflop class, §3.6), `hand`; postflop also `made` and
+  double-suited / three of a suit / monotone / triple-suited, the last PLO6 only; the same classes as the
+  `$r` / `$ss` / `$ds` macros), `iso` (preflop class, §3.6), `hand`; postflop also `made` and
   `draw` (engine-defined `CategoryDef`s, gui_contracts.md §4.2: the E6 table generalized), `iso_board` (§3.6).
   An unknown key is `kInvalidArgument` at location `group_by/<i>`.
 - Rows aggregate the seat's **present** hands; `freq` and `action_ev` are reach-weighted means; `combos` are
@@ -370,8 +385,11 @@ HandTablePage Solution::query_hands(const HandTableQuery&) const noexcept;  // a
 ### 6.4 Poker services (poker.hpp, additive)
 
 `parse_hand_range`, `count_hands` (§4.5); `hand_text(variant, index)` / `hand_index(variant, text)` (§3.2-§3.3);
-`equity(variant, hands[], board)` exact hand-vs-hand equity (PL2: all C(52 − used, 5 − n) runouts, exact
-fractions). All `noexcept`, callable from any thread.
+`equity(variant, hands[], board)` exact equity of 2 to 10 hands (all C(52 − used, 5 − n) runouts, exact
+fractions: `share[i] / denominator`); `equity_mc(variant, ranges[], board, samples, seed, threads)` seeded Monte
+Carlo equity of 2 to 10 ranges with standard errors, the same bits for any thread count. All `noexcept`,
+callable from any thread; `nlhe` is accepted by the three equity / text functions (implemented by PL2,
+pl2.md §7).
 
 ## 7. Fixtures and goldens
 
@@ -384,11 +402,11 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | preflop classes | PLO4 / PLO5 exhaustive orbits; K72r live classes 16,429 | classes | PL1 | done |
 | flop symmetry | AsKh7d 211,876 … AsAhAd 43,761 classes; sum over 1,755 flops = 204,461,673 | classes | PL1 | done |
 | taxonomy | 1,820 rank multisets; suit patterns; pairing | hands | PL1 | done |
-| range goldens | 6,961 / 6,768 / 864; precedence 0 / 858 (§4.1; predicates, grammar in PL2) | hands | PL1 / PL2 | predicates done |
+| range goldens | 6,961 / 6,768 / 864; precedence 0 / 858 (§4.1); macro counts (§4.2) | hands | PL1 / PL2 | done (predicates PL1; through the parser, tests/test_plo_range.cpp) |
 | rule traps | 21 hand / board cases with the five cards that must play | rank | PL1 | done |
 | evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI about 19M hands; 1.8e8 + 1e8 in the long run, pl1.md §6) |
 | distinct ranks per river | max 136, mean 106.6981 over 2,598,960 rivers | values | PL1 | done |
-| hand-vs-hand equity | e.g. AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards; eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | open |
+| hand-vs-hand equity | AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards = 1,304,560 / 2,172,016 (0.600622, no ties); eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | done (tests/test_plo_equity.cpp vs the independent oracle; once vs PHEvaluator, pl2.md §5.3) |
 | pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 / PL3r | postflop SPR ladder done (PL3, `pl3_golden_spr_ladder`); the preflop ladder waits for PL3r |
 | PLHE ≡ NL | same explicit ≤ pot sizes, all-in rules off: identical trees and solution bits on a river and a turn | nodes, bits | PL3 | done (`spot_pl3_pv1_solution_bits_equal`, pl3.md §5) |
 | spot examples | `schemas/examples/v2/plo4_river_srp.ispot`, `plo4_turn_srp.ispot`, `plo4_hu_preflop.ispot` | gs.spot/2 | PL3 / PL4 / PL8 | open |
@@ -399,7 +417,8 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 
 1. `game.limit` omitted for `nlhe` + `nl` in the normalized spot (§2.1) to keep hold'em spot keys; the
    alternative rebuilds every library index once.
-2. Weight syntax `@w` (§4.1) versus the published syntax's spelling; PL2 confirms.
+2. ~~Weight syntax `@w` (§4.1)~~ decided: percentages as published (`@50`); `@0.5` parses with a warning
+   (pl2.md §12).
 3. `hands_u16_zstd_b64` dense (§3.7) versus an index list; PL5 measures both on narrowed ranges.
 4. `max` under `nl` as an alias of `a` (§5.2): accepted so one menu text works in both limits.
 5. File `game` names `plo4_preflop` / `plo4_blueprint` (§6.1) versus one `mccfr` name with `hand_space`;

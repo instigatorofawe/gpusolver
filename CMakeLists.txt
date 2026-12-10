@@ -134,7 +134,8 @@ endif()
 #   gs_poker     cards, combos, the 169 hand classes, ranges, hand evaluation (over OMPEval), the Waugh hand
 #                indexer, N-seat pot settlement; game-agnostic (any seat count, no HU tree; mc2.md). The
 #                K-card layer beside the hold'em one (PL1, docs/design/pl1.md): variants, HandSpace (colex
-#                hand indices), the Omaha evaluator.
+#                hand indices), the Omaha evaluator; PLO range expressions, top-% rankings, the hand
+#                taxonomy and per-board categories, exact and Monte Carlo equity (PL2, docs/design/pl2.md).
 # The preflop / multiway engines link these two without the HU engine.
 # ---------------------------------------------------------------------------
 set(GS_PLATFORM_HEADERS
@@ -171,6 +172,10 @@ set(GS_POKER_HEADERS
   include/gpusolver/hand_indexer.hpp
   include/gpusolver/hand_space.hpp
   include/gpusolver/omaha_eval.hpp
+  include/gpusolver/plo_equity.hpp
+  include/gpusolver/plo_range.hpp
+  include/gpusolver/plo_ranking.hpp
+  include/gpusolver/plo_taxonomy.hpp
   include/gpusolver/range.hpp
   include/gpusolver/showdown.hpp
   include/gpusolver/variant.hpp)
@@ -179,6 +184,11 @@ set(GS_POKER_SOURCES
   src/core/hand_indexer.cpp
   src/core/hand_space.cpp
   src/core/omaha_eval.cpp
+  src/core/plo_equity.cpp
+  src/core/plo_range.cpp
+  src/core/plo_ranking.cpp
+  src/core/plo_ranking_data.cpp
+  src/core/plo_taxonomy.cpp
   src/core/range.cpp
   src/core/showdown.cpp)
 add_library(gs_poker STATIC ${GS_POKER_SOURCES} ${GS_POKER_HEADERS})

@@ -7,6 +7,8 @@
 //   isolver eval  bp.isol   --path P [options]     a blueprint's flop root against its exact projection (MC11)
 //   isolver pio   import config.txt [-o spot.json]  PioSOLVER tree configuration text -> gs.spot/2
 //   isolver pio   export spot.json  [-o config.txt] gs.spot/2 -> PioSOLVER tree configuration text
+//   isolver equity [--variant plo4] H1 H2 [--board B] all-in equity: exact for hands, Monte Carlo for ranges (PL2)
+//   isolver range count [--variant plo4] EXPR       hands a PLO range matches (PL2)
 //
 // Exit codes: 0 ok, 1 runtime error (bad spot, solve or file error), 2 usage error.
 #include <cstdio>
@@ -36,6 +38,8 @@ const char* const kUsage =
     "  eval  FILE.isol           a blueprint's heads-up flop roots against exact solves (T1-T3)\n"
     "  pio   import CONFIG       convert PioSOLVER tree configuration text to gs.spot/2\n"
     "  pio   export SPOT         convert gs.spot/2 to PioSOLVER tree configuration text\n"
+    "  equity HAND|RANGE ...     all-in equity of PLO or hold'em hands (exact) or ranges (Monte Carlo)\n"
+    "  range count EXPR          count the hands a PLO (or hold'em) range matches\n"
     "  help  [COMMAND]           show help for a command\n"
     "\n"
     "Run 'isolver <command> --help' for the options of a command.\n"
@@ -76,6 +80,8 @@ int dispatch(int argc, char** argv) {
   if (cmd == "chart") return isolver::cmd_chart(argc, argv, 2);
   if (cmd == "pio") return isolver::cmd_pio(argc, argv, 2);
   if (cmd == "eval") return isolver::cmd_eval(argc, argv, 2);
+  if (cmd == "equity") return isolver::cmd_equity(argc, argv, 2);
+  if (cmd == "range") return isolver::cmd_range(argc, argv, 2);
   std::fprintf(stderr, "isolver: unknown command '%s'\n\n%s", cmd.c_str(), kUsage);
   return isolver::kExitUsage;
 }
