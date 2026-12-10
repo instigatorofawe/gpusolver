@@ -44,6 +44,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -95,7 +96,10 @@ class ValueEvaluator {
   void reserve();
   bool has_values() const { return has_values_; }
   uint32_t values_iteration() const { return values_iteration_; }  // solver iteration of the last pass
-  size_t memory_bytes() const;
+  // Bytes of the rows and river indexes allocated so far. Callable from any thread, also while another one runs
+  // a pass or a query (Solution::memory_bytes of a loaded file reads it on the caller's thread while the query
+  // thread builds an index lazily): the count is published after each allocation (docs/design/health1.md).
+  size_t memory_bytes() const { return bytes_.load(std::memory_order_relaxed); }
 
   // Values of `player` at `at`. kValues / kActionValues at a flop / turn instance need a value pass (throws
   // std::logic_error otherwise); river instances are evaluated now. reach and matchups are always filled.
@@ -138,6 +142,8 @@ class ValueEvaluator {
   HandPermutations perms_;
   std::unique_ptr<RiverBoardSet> rbs_;
   std::array<std::unique_ptr<RiverTerminalIndex>, 2> rix_;
+  std::atomic<size_t> bytes_{0};  // memory_bytes(), refreshed by publish_bytes() on the evaluating thread
+  void publish_bytes();
 };
 
 }  // namespace gs
