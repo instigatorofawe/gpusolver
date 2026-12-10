@@ -415,6 +415,8 @@ TEST(app_ua4_standalone_solve_browse) {
   const auto lock = w.node_lock_access(n);
   CHECK(!lock.editable && lock.reason.find("3-way") != std::string::npos);
   CHECK(!exact_solve_applies(n));
+  // `n` lives in the root's snapshot, which the view change below replaces (and frees): keep what is needed later.
+  std::string path = n.header.path == "-" ? std::string() : n.header.path;
   // The Equity view asks for the 3-way equity (the GUI's graph and explorer ask for it in every view).
   {
     auto v = w.browser().view();
@@ -432,7 +434,6 @@ TEST(app_ua4_standalone_solve_browse) {
   CHECK(ne.seat_equity.size() == 3);
   if (ne.seat_equity.size() == 3) CHECK_NEAR(ne.seat_equity[0] + ne.seat_equity[1] + ne.seat_equity[2], 1.0, 1e-3);
   // Down the tree: OOP checks, MID bets, IP folds; the folded seat stays listed, marked.
-  std::string path = n.header.path == "-" ? std::string() : n.header.path;
   auto take = [&](api::ActionKind k) {
     const auto* s = w.browser().snapshot();
     for (const auto& a : s->node().header.actions)
