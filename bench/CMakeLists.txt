@@ -37,6 +37,18 @@ endif()
 add_executable(poker_core_bench poker_core_bench.cpp)
 target_link_libraries(poker_core_bench PRIVATE gs_poker ompeval gpusolver_options)
 
+# PL1 Omaha evaluator (docs/design/pl1.md §5, §6): throughput, and the long PV0 checks (--check, --distinct)
+# with the tests' independent oracle (tests/omaha_oracle.hpp).
+add_executable(plo_eval_bench plo_eval_bench.cpp)
+target_link_libraries(plo_eval_bench PRIVATE gs_poker gpusolver_options)
+target_include_directories(plo_eval_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+find_package(Threads REQUIRED)
+target_link_libraries(plo_eval_bench PRIVATE Threads::Threads)
+if(GPUSOLVER_BUILD_TESTS)
+  # Smoke: a few boards and deals through the PV0 check (the full run is in pl1.md §6).
+  add_test(NAME plo_eval_bench_check_smoke COMMAND plo_eval_bench --check --boards 2 --pairs 20000 --threads 2)
+endif()
+
 # ES-MCCFR throughput microbenchmark (docs/design/mc4.md §3). The NLHE benchmark game borrows the
 # nlhe_mccfr_stub's preflop tree (gpusolver_api) and the HU ActionTree; the MCCFR core itself is gs_mccfr.
 if(GPUSOLVER_BUILD_API)

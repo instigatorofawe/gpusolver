@@ -626,4 +626,28 @@ struct FlopEval {
   double blueprint_exploitability_pct = 0;  // T1
 };
 
+// Solution::lbr (MC12a, docs/design/mc12a.md; preflop_scope.md §6 V7): a local best response (Lisý & Bowling 2017)
+// against a heads-up preflop-rooted solution, played on sampled deals: a lower bound on its exploitability
+// (gui_contracts.md §4.19).
+struct LbrQuery {
+  int64_t deals = 100000;        // deals sampled; each is played twice (the responder in either seat)
+  uint64_t seed = 1;
+  int32_t threads = 0;           // 0 = all cores
+  double max_seconds = 0;        // 0 = no cap (the result is then the same bits for any thread count)
+  std::string extra_sizes;       // the responder's extra bet sizes, pot percentages ("25,150"); "" = the solution's
+  std::string preflop = "call";  // "call": check or call preflop (the paper's default); "lbr": the local rule too
+                                 // (V7's headline with "calling_range"; ignored in a subgame)
+  std::string equity = "range";  // a bet's called branch: "range" (the paper's) or "calling_range"
+  std::string path;              // "": the whole game; a flop decision "<flop root>/D<flop>": that subgame only
+  std::string tables_dir;        // preflop "lbr": the directory of hu_class.gseq ("" = the gs_equity cache)
+};
+struct LbrReport {
+  Status status;
+  std::string report_json;  // gs.lbr/1 (gui_contracts.md §4.19, mc12a.md §2.4)
+  double lbr_mbb = 0;       // the responder's mean winnings over both seats, mbb per hand (no rake: <= exploitability)
+  double se_mbb = 0;        // its standard error
+  int64_t deals = 0;
+  double seconds = 0;
+};
+
 }  // namespace gs::api

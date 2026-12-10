@@ -17,6 +17,7 @@ add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/flop_backend.cpp
   src/mccfr_engine/flop_game.cpp
   src/mccfr_engine/mccfr_options.cpp
+  src/mccfr_engine/lbr.cpp  # MC12a: local best response
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
   src/mccfr_engine/nlhe_values.cpp
@@ -54,3 +55,9 @@ target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_o
 add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
 target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
+
+# MC12a (docs/design/mc12a.md): local best response against heads-up blueprints, at training points of a blueprint
+# trained in process (train) or on a saved solution through gs::api (file).
+add_executable(mc12a_lbr tools/mccfr/mc12a_lbr.cpp)
+target_include_directories(mc12a_lbr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc12a_lbr PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)

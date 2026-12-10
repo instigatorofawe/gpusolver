@@ -24,6 +24,7 @@
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
+#include "mccfr_engine/lbr.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/mccfr_options.hpp"
@@ -226,6 +227,141 @@ std::shared_ptr<const nlhe::LeafEquity> load_leaf_equity(const rules::PreflopTre
   if (log)
     log(std::string("EQR leaves: class equities (heads-up") + (three ? ", three-way" : "") + ")");
   return nlhe::make_leaf_equity(hu, std::move(three));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// MC12a: the LBR evaluator's copy of a solution
+
+// Every postflop decision's rows (each bucket, f32), copied from a policy so that an LBR evaluation runs off the
+// backend's thread while a live job trains on.
+class RowsPolicy final : public nlhe::PostflopPolicy {
+ public:
+  RowsPolicy(const nlhe::PreflopGame& g, const nlhe::PostflopPolicy& src) : n_pre_(g.preflop_nodes()) {
+    const mccfr::PublicTree& pt = g.tree();
+    first_.assign(pt.size() - n_pre_, 0);
+    k_.assign(pt.size() - n_pre_, 0);
+    size_t total = 0;
+    for (uint32_t i = n_pre_; i < pt.size(); ++i)
+      if (pt.node(i).kind == mccfr::NodeKind::kDecision) total += size_t(pt.node(i).num_classes) * pt.node(i).num_children;
+    rows_.reserve(total);
+    std::vector<double> row(mccfr::kMaxActions);
+    for (uint32_t i = n_pre_; i < pt.size(); ++i) {
+      const mccfr::PublicNode& n = pt.node(i);
+      if (n.kind != mccfr::NodeKind::kDecision) continue;
+      first_[i - n_pre_] = rows_.size();
+      k_[i - n_pre_] = uint8_t(n.num_children);
+      for (uint32_t b = 0; b < n.num_classes; ++b) {
+        src.row(i, b, row.data());
+        for (uint32_t a = 0; a < n.num_children; ++a) rows_.push_back(float(row[a]));
+      }
+    }
+  }
+  void row(uint32_t node, uint32_t bucket, double* out) const override {
+    const size_t i = node - n_pre_;
+    const float* p = rows_.data() + first_[i] + size_t(bucket) * k_[i];
+    for (int a = 0; a < k_[i]; ++a) out[a] = double(p[a]);
+  }
+
+ private:
+  uint32_t n_pre_ = 0;
+  std::vector<size_t> first_;
+  std::vector<uint8_t> k_;
+  std::vector<float> rows_;
+};
+
+// Everything an LBR evaluation needs, owned (the backend may be rebuilt or closed while it runs).
+struct LbrSnapshot {
+  std::shared_ptr<const rules::PreflopTree> tree;
+  nlhe::GameSettings settings;  // its raw pointers point into the holders below
+  std::shared_ptr<const pushfold::ClassTables> tables;
+  std::shared_ptr<const equity::HuComboTable> hu_combo;
+  std::vector<double> profile;
+  std::unique_ptr<RowsPolicy> post;
+  int32_t root = -1;  // a subgame's flop root (preflop node id) and its flop
+  std::array<Card, 3> flop{};
+  json source;  // the report's "source"
+};
+
+api::LbrReport run_lbr(const LbrSnapshot& s, const api::LbrQuery& q) {
+  api::LbrReport out;
+  nlhe::LbrOptions o;
+  o.deals = q.deals;
+  o.seed = q.seed;
+  o.max_seconds = q.max_seconds;
+  o.extra_bets = q.extra_sizes;
+  o.root = s.root;
+  o.flop = s.flop;
+  if (q.preflop == "lbr") o.preflop = nlhe::LbrPreflop::kLbr;
+  else if (q.preflop != "call") throw std::invalid_argument("lbr: preflop is \"call\" or \"lbr\"");
+  if (q.equity == "calling_range") o.equity = nlhe::LbrEquity::kCallingRange;
+  else if (q.equity != "range") throw std::invalid_argument("lbr: equity is \"range\" or \"calling_range\"");
+  std::unique_ptr<equity::HuClassTable> table;
+  if (o.preflop == nlhe::LbrPreflop::kLbr && s.root < 0) {
+    try {
+      const std::filesystem::path f =
+          q.tables_dir.empty() ? equity::ensure_table(equity::TableKind::kHuClass)
+                               : std::filesystem::path(q.tables_dir) / equity::table_file_name(equity::TableKind::kHuClass);
+      table = std::make_unique<equity::HuClassTable>(equity::read_hu_class(f));
+    } catch (const std::exception& e) {
+      out.status = {Code::kUnsupported, std::string("lbr: preflop \"lbr\" needs the heads-up class table: ") + e.what(), ""};
+      return out;
+    }
+    o.preflop_table = table.get();
+  }
+  const nlhe::PreflopGame game(*s.tree, s.settings);
+  ThreadPool pool(ThreadPoolOptions{q.threads > 0 ? q.threads : 0, 0, ThreadQos::kUserInitiated});
+  const nlhe::LbrResult r = nlhe::local_best_response(game, nlhe::Policy{s.profile, s.post.get()}, o, &pool);
+  const double mbb = 1000.0 / r.bb;
+  json rep;
+  rep["schema"] = "gs.lbr/1";
+  rep["source"] = s.source;
+  rep["query"] = {{"deals", q.deals},          {"seed", q.seed},     {"threads", pool.num_threads()},
+                  {"max_seconds", q.max_seconds}, {"extra_sizes", q.extra_sizes}, {"preflop", q.preflop},
+                  {"equity", q.equity},        {"path", q.path}};
+  rep["units"] = {{"mbb", "thousandths of a big blind per hand"},
+                  {"values", s.root >= 0 ? "the responder's winnings relative to half the root's pot (the exact "
+                                           "engine's convention)"
+                                         : "the responder's net winnings per hand"}};
+  json seats = json::array();
+  for (int p = 0; p < 2; ++p)
+    seats.push_back({{"seat", s.source["seats"].is_array() && s.source["seats"].size() == 2 ? s.source["seats"][size_t(p)]
+                                                                                          : json(p)},
+                     {"value_mbb", r.value[size_t(p)] * mbb},
+                     {"se_mbb", r.se[size_t(p)] * mbb}});
+  rep["seats"] = seats;
+  rep["lbr_mbb"] = r.lbr * mbb;
+  rep["se_mbb"] = r.lbr_se * mbb;
+  rep["deals"] = r.deals;
+  rep["seconds"] = r.seconds;
+  rep["deals_per_s"] = r.seconds > 0 ? double(r.deals) / r.seconds : 0.0;
+  rep["timed_out"] = r.timed_out;
+  const bool raked = s.settings.rake.raked();
+  rep["raked"] = raked;
+  rep["note"] = raked ? "with rake the game is not zero-sum: lbr_mbb is the responder's mean winnings, not a bound on "
+                        "the exploitability"
+                      : "lbr_mbb <= the exploitability (NashConv / 2) up to its standard error";
+  json acts = json::object();
+  const char* streets[4] = {"preflop", "flop", "turn", "river"};
+  for (int st = 0; st < 4; ++st)
+    acts[streets[st]] = {{"fold", r.actions[size_t(st)][0]},
+                         {"check_call", r.actions[size_t(st)][1]},
+                         {"bet_raise", r.actions[size_t(st)][2]}};
+  rep["responder_actions"] = acts;
+  rep["unmapped_decisions"] = r.unmapped;
+  rep["unmapped_fallback"] = "check_call";
+  rep["unmapped_actions"] = {{"fold", r.unmapped_actions[0]},
+                             {"check_call", r.unmapped_actions[1]},
+                             {"bet_raise", r.unmapped_actions[2]}};
+  rep["unmapped_runs"] = r.unmapped_runs;
+  rep["unmapped_value_mbb"] = r.unmapped_value * mbb;
+  rep["rich_nodes"] = {r.rich_nodes[0], r.rich_nodes[1]};
+  rep["warnings"] = r.warnings;
+  out.report_json = rep.dump();
+  out.lbr_mbb = r.lbr * mbb;
+  out.se_mbb = r.lbr_se * mbb;
+  out.deals = r.deals;
+  out.seconds = r.seconds;
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -893,6 +1029,59 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     return p;
+  }
+
+  // MC12a: the LBR evaluator, with a copy of the current strategy (a query: runs on the worker between batches).
+  LbrRunner lbr_runner(const api::LbrQuery& q, Status& out) override {
+    const rules::PreflopTree& t = *spot_.tree;
+    if (t.seats() != 2) {
+      out = {Code::kUnsupported, "local best response needs a heads-up solution (this one has " +
+                                     std::to_string(t.seats()) + " seats)", ""};
+      return {};
+    }
+    if (!missing_abs_.empty() || !no_values_.empty()) {
+      out = {Code::kUnsupported, "lbr: " + (!missing_abs_.empty() ? missing_abs_ : no_values_), ""};
+      return {};
+    }
+    if (q.deals < 1) {
+      out = {Code::kInvalidArgument, "lbr: deals must be at least 1", ""};
+      return {};
+    }
+    auto snap = std::make_shared<LbrSnapshot>();
+    if (!q.path.empty() && q.path != "-") {
+      const Walk w = walk(q.path, out);
+      if (w.empty()) return {};
+      if (w.root < 0 || w.post.size() != 1) {
+        out = {Code::kInvalidArgument, "lbr: a subgame is a flop decision, <flop root>/D<flop>", q.path};
+        return {};
+      }
+      snap->root = bp_->root(w.root).pre;
+      for (int i = 0; i < 3; ++i) snap->flop[size_t(i)] = w.board[size_t(i)];
+    }
+    const nlhe::PreflopGame* g = engine_ ? &engine_->game() : value_game_.get();
+    if (!g) {
+      out = {Code::kUnsupported, "lbr: no strategy to measure yet", ""};
+      return {};
+    }
+    snap->tree = std::make_shared<rules::PreflopTree>(t);
+    snap->tables = tables_;
+    snap->hu_combo = hu_combo_;
+    snap->settings = game_settings();
+    snap->settings.tables = snap->tables.get();
+    snap->settings.hu_combo = snap->hu_combo.get();
+    snap->profile = profile();
+    if (g->has_postflop()) snap->post = std::make_unique<RowsPolicy>(*g, *post_policy());
+    json src = {{"engine", engine_id()}, {"iteration", iteration()}, {"spot_key", spot_.key}};
+    src["solution_id"] = kind_ == Kind::kLoaded ? loaded_id_ : std::string();
+    if (bk_) src["abstraction"] = bk_->fingerprint();
+    json seats = json::array();
+    const json sp = json::parse(spot_.normalized, nullptr, false);
+    if (sp.is_object() && sp.contains("seats"))
+      for (const json& s : sp["seats"]) seats.push_back(s.value("id", std::string()));
+    src["seats"] = seats;
+    src["bb"] = t.spot().bb;
+    snap->source = std::move(src);
+    return [snap](const api::LbrQuery& query) { return run_lbr(*snap, query); };
   }
 
   // ---- Save
@@ -2128,6 +2317,7 @@ class MccfrBackend final : public session::SolveBackend {
   std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override {
     return b_->abstract_policy(path, out);
   }
+  LbrRunner lbr_runner(const api::LbrQuery& q, Status& out) override { return b_->lbr_runner(q, out); }  // MC12a
 
  private:
   std::unique_ptr<session::SolveBackend> b_;
