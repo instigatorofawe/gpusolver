@@ -143,6 +143,7 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       [this] { refresh_menus(); }, [this] { drop_hover(); }});
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
+  bind_game_chooser();                                        // UA3
   tree_editor_ = std::make_unique<TreeEditorController>(
       app_, ws,
       [this] {
@@ -225,6 +226,15 @@ Document::~Document() {
   window_->on_line_action_clicked([](int, int) {});
   window_->on_line_chance_clicked([](int) {});
   window_->on_line_box_clicked([](int) {});
+  {
+    auto& g = window_->global<GameChooserState>();  // UA3
+    g.on_row_clicked([](int) {});
+    g.on_row_double_clicked([](int) {});
+    g.on_moved([](int) {});
+    g.on_accepted([] {});
+    g.on_cancelled([] {});
+    g.on_geometry([](int, float, float, float, float) {});
+  }
   window_->on_copy_log([] {});
   window_->on_copy_last_log([] {});
   window_->on_clear_log([] {});
@@ -533,12 +543,11 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "analysis.node_locking") {
-    // Not for HU-style locking on preflop spots: nlhe_mccfr does not offer node locking to the app yet (its lock
-    // calls wait for MC18's GUI part; an opened HU file still shows its locks read-only). UA1: in a preflop
-    // document the node's flags decide (gui_contracts.md §4.15), and they stay off while the capability is off.
+    // UA1 / MC18 (gui_contracts.md §4.15): in a preflop document the node's flags decide (a live nlhe_mccfr job's
+    // preflop decisions lock by hand class; an opened file shows the locks it holds read-only); heads-up documents
+    // keep the capability gate (an opened HU file still shows its locks read-only).
     const auto* snap = w.browser().snapshot();
-    m.enabled = src && snap && snap->node().header.kind == gs::api::NodeKind::kDecision &&
-                (!w.preflop() || snap->node().flags.locks);
+    m.enabled = src && snap && w.node_lock_access(snap->node()).enabled;
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
   } else if (id == "analysis.solve_exact") {  // UA2: at a heads-up postflop node of a blueprint
@@ -1152,6 +1161,120 @@ void Document::close_now() {
   Outcome o = ws_->request_close();
   if (o.kind == Outcome::Kind::kPrompt) o = ws_->answer(Answer::kDiscard);
   close_confirmed();
+}
+
+// ---- UA3: File ▸ New's game chooser ------------------------------------------------------------------------
+
+void Document::bind_game_chooser() {
+  auto& g = window_->global<GameChooserState>();
+  std::weak_ptr<bool> alive = alive_;
+  auto live = [this, alive] { return !alive.expired() && ws_ && !closing_ && chooser_; };
+  g.on_row_clicked([this, live](int i) {
+    if (!live() || !chooser_->select(i)) return;
+    emit("game-chooser:select:" + std::string(gs::app::game_key(chooser_->selected_kind())));
+    push_game_chooser();
+  });
+  g.on_row_double_clicked([this, live](int i) {
+    if (!live() || !chooser_->select(i)) return;
+    accept_game_chooser();
+  });
+  g.on_moved([this, live](int delta) {
+    if (!live()) return;
+    chooser_->move(delta);
+    emit("game-chooser:select:" + std::string(gs::app::game_key(chooser_->selected_kind())));
+    push_game_chooser();
+  });
+  g.on_accepted([this, live] {
+    if (live()) accept_game_chooser();
+  });
+  g.on_cancelled([this, live] {
+    if (!live()) return;
+    emit("game-chooser:cancel");
+    close_game_chooser();
+  });
+  g.on_geometry([this, alive](int i, float x, float y, float width, float height) {
+    if (alive.expired()) return;
+    const TabGeometry r{x, y, width, height};
+    if (i == -1) {
+      chooser_open_geometry_ = r;
+    } else if (i == -2) {
+      chooser_cancel_geometry_ = r;
+    } else if (i >= 0) {
+      if (size_t(i) >= chooser_rows_geometry_.size()) chooser_rows_geometry_.resize(size_t(i) + 1);
+      chooser_rows_geometry_[size_t(i)] = r;
+    }
+  });
+}
+
+void Document::push_game_chooser() {
+  auto& g = window_->global<GameChooserState>();
+  if (!chooser_) {
+    g.set_open(false);
+    return;
+  }
+  std::vector<GameRow> rows;
+  for (const auto& e : chooser_->rows())
+    rows.push_back(GameRow{ss(std::string(e.title)), ss(std::string(e.detail)), ss(std::string(e.opens))});
+  auto cur = g.get_rows();
+  bool same = cur && cur->row_count() == rows.size();
+  for (size_t i = 0; same && i < rows.size(); ++i) same = *cur->row_data(i) == rows[i];
+  if (!same) g.set_rows(std::make_shared<slint::VectorModel<GameRow>>(rows));
+  g.set_title(ss(chooser_->title()));
+  g.set_message(ss(chooser_->message()));
+  g.set_selected(chooser_->selected());
+  g.set_open(true);
+}
+
+void Document::show_game_chooser(gs::app::GameKind preselect, bool launch_window) {
+  if (!ws_ || closing_) return;
+  const bool was_open = chooser_.has_value();
+  chooser_.emplace(preselect);
+  launch_window_ = launch_window;
+  push_game_chooser();
+  if (!was_open) drop_hover();  // no tooltip of the control under the pointer over the sheet
+  window_->invoke_focus_game_chooser();
+  emit(std::string("game-chooser:open:") + std::string(gs::app::game_key(chooser_->selected_kind())) +
+       (launch_window ? ":launch" : ""));
+}
+
+void Document::close_game_chooser() {
+  if (!chooser_) return;
+  chooser_.reset();
+  push_game_chooser();
+  if (closing_) return;
+  if (ws_ && ws_->tab() == Tab::kBrowser)
+    window_->invoke_focus_browser();
+  else
+    window_->invoke_focus_tree_tab();
+}
+
+void Document::accept_game_chooser() {
+  if (!chooser_) return;
+  const gs::app::GameKind kind = chooser_->selected_kind();
+  const bool launch = launch_window_;
+  emit("game-chooser:accept:" + std::string(gs::app::game_key(kind)));
+  close_game_chooser();
+  app_.game_chosen(*this, kind, launch);  // may close this window (a pristine launch window gives way)
+}
+
+std::optional<Document::TabGeometry> Document::game_chooser_geometry(int index) const {
+  if (!chooser_) return std::nullopt;
+  if (index == -1) return chooser_open_geometry_;
+  if (index == -2) return chooser_cancel_geometry_;
+  if (index < 0 || size_t(index) >= chooser_rows_geometry_.size() || size_t(index) >= chooser_->rows().size())
+    return std::nullopt;
+  const TabGeometry& r = chooser_rows_geometry_[size_t(index)];
+  if (r.width <= 0 || r.height <= 0) return std::nullopt;
+  return r;
+}
+
+bool Document::pristine() const {
+  if (!ws_ || closing_ || ws_->browse_mode() || dirty() || !ws_->document().file().empty()) return false;
+  return ws_->job().state() == JobState::kEmpty && !ws_->browser().source();
+}
+
+gs::app::GameKind Document::game_kind() const {
+  return ws_ && ws_->preflop() ? gs::app::GameKind::kPreflop : gs::app::GameKind::kHeadsUpPostflop;
 }
 
 // ---- Polling ---------------------------------------------------------------------------------------------

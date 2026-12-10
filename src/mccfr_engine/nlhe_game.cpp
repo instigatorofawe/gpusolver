@@ -237,30 +237,60 @@ void PreflopGame::build_postflop() {
   prune_.assign(total - n_pre_, 0.f);
   post_street_.assign(total - n_pre_, 0);
   post_cap_ = settings_.rake.cap_for(n_, 2);
+  const auto dead = tree_->dead();
   for (int r = 0; r < int(bp.roots().size()); ++r) {
     const PostflopRoot& root = bp.root(r);
-    const ActionTree& at = bp.tree_of(r);
+    const spot::MultiwayTree& mt = bp.mw_tree_of(r);
+    const int np = root.players;
     if (pub_.size() != root.first) throw std::logic_error("blueprint numbering");
     pub_.set_child(uint32_t(root.pre), 0, root.first);
-    const uint32_t others = all & ~(1u << root.oop) & ~(1u << root.ip);
-    for (uint32_t i = 0; i < at.size(); ++i) {
-      const TreeNode& tn = at.node(i);
+    uint32_t in_pot = 0;
+    for (int k = 0; k < np; ++k) in_pot |= 1u << root.seat[size_t(k)];
+    const uint32_t others = all & ~in_pot;
+    // Template players' folds -> seats.
+    auto folded_seats = [&](uint16_t folded) {
+      uint32_t m = 0;
+      for (int k = 0; k < np; ++k)
+        if ((folded >> k) & 1) m |= 1u << root.seat[size_t(k)];
+      return m;
+    };
+    for (uint32_t i = 0; i < mt.size(); ++i) {
+      const spot::MwNode& tn = mt.node(i);
       const size_t j = root.first + i - n_pre_;
       post_street_[j] = uint8_t(street_index(tn.street));
       PublicNode p;
-      p.exited = others;
+      // Heads-up: the seats outside the pot (as in MC10). Three-way: also the seats that folded postflop, at
+      // every node below the fold (the hand goes on without them).
+      p.exited = np == 2 ? others : others | folded_seats(tn.folded);
       switch (tn.kind) {
         case gs::NodeKind::kDecision: {
           const int slot = street_index(tn.street);
           p.kind = NodeKind::kDecision;
           p.average = AverageKind::kSwa;
-          p.actor = tn.player == 0 ? root.oop : root.ip;
+          p.actor = root.seat[tn.player];
           p.num_children = tn.num_children;
           p.num_classes = buckets_->buckets(slot);
           p.aux = uint32_t(1 + slot);
           if (tn.street != Street::kRiver) {
-            const int64_t behind = root.eff - std::max(tn.commit[0], tn.commit[1]);
-            const double delta = double(at.pot(i)) + double(std::max<int64_t>(behind, 0));
+            // C_I = -c x (pot + effective stack behind). Heads-up: eff - the larger commitment; three-way: the
+            // second largest stack behind among the seats still in (what the largest can lose at most).
+            int64_t behind = 0;
+            if (np == 2) {
+              behind = root.eff - std::max(tn.commit[0], tn.commit[1]);
+            } else {
+              int64_t first = 0;
+              for (int k = 0; k < np; ++k) {
+                if ((tn.folded >> k) & 1) continue;
+                const int64_t rem = root.behind[size_t(k)] - tn.commit[size_t(k)];
+                if (rem > first) {
+                  behind = first;
+                  first = rem;
+                } else if (rem > behind) {
+                  behind = rem;
+                }
+              }
+            }
+            const double delta = double(mt.pot(i)) + double(std::max<int64_t>(behind, 0));
             prune_[j] = float(-settings_.prune_c * delta);
           }
           break;
@@ -270,21 +300,48 @@ void PreflopGame::build_postflop() {
           p.num_children = 1;
           break;
         default: {
-          PostTerm t;
-          t.root = uint16_t(r);
-          t.showdown = tn.kind == gs::NodeKind::kShowdown ? 1 : 0;
-          t.folder = tn.kind == gs::NodeKind::kFold ? (tn.player == 0 ? root.oop : root.ip) : 0;
-          t.post = tn.commit;
           p.kind = NodeKind::kTerminal;
-          p.aux = kPostTerm | uint32_t(post_terms_.size());
-          post_terms_.push_back(t);
+          if (np == 2) {
+            PostTerm t;
+            t.root = uint16_t(r);
+            t.showdown = tn.kind == gs::NodeKind::kShowdown ? 1 : 0;
+            t.folder = tn.kind == gs::NodeKind::kFold ? root.seat[tn.player] : 0;
+            t.post = {tn.commit[0], tn.commit[1]};
+            p.aux = kPostTerm | uint32_t(post_terms_.size());
+            post_terms_.push_back(t);
+            break;
+          }
+          // Three-way: a Terminal like a preflop one, from each seat's chips since the hand began.
+          const auto pre_commit = tree_->commit(root.pre);
+          Terminal t;
+          t.node = int32_t(root.first + i);
+          t.kind = tn.kind == gs::NodeKind::kFold ? rules::NodeKind::kFold : rules::NodeKind::kShowdown;
+          const uint32_t gone = others | folded_seats(tn.folded);
+          t.live = SeatMask(all & ~gone);
+          t.input.num_seats = n_;
+          for (int s = 0; s < n_; ++s) {
+            const int k = root.player_of(s);
+            t.input.committed[size_t(s)] = pre_commit[size_t(s)] + (k >= 0 ? tn.commit[size_t(k)] : 0);
+            t.input.dead[size_t(s)] = dead[size_t(s)];
+            t.paid[size_t(s)] = double(t.input.committed[size_t(s)] + dead[size_t(s)]);
+          }
+          t.input.folded = SeatMask(gone);
+          t.input.saw_flop = true;
+          t.input.players_saw_flop = np;
+          t.input.odd_chip_unit = tree_->spot().chip_unit;
+          t.pots = build_pots(t.input);
+          const RakeRule& rr = settings_.rake;
+          t.raked = rr.raked() && t.pots.total > 0;
+          t.cap = rr.cap_for(n_, np);
+          p.aux = kPostTermN | uint32_t(post_terms_n_.size());
+          post_terms_n_.push_back(t);
           break;
         }
       }
       pub_.add(p);
     }
-    for (uint32_t i = 0; i < at.size(); ++i) {
-      const auto kids = at.children(i);
+    for (uint32_t i = 0; i < mt.size(); ++i) {
+      const auto kids = mt.children(i);
       for (uint32_t a = 0; a < kids.size(); ++a) pub_.set_child(root.first + i, a, root.first + kids[a]);
     }
   }
@@ -564,9 +621,11 @@ double PreflopGame::seat_net_eqr(const Terminal& t, int p, const Deal& d) const 
 // returned, the winner (or both, split, odd units to the first seat in seat order) pays the rake.
 double PreflopGame::post_utility(uint32_t node, int p, Deal& d) const {
   const PublicNode& nd = pub_.nodes[node];
-  if (nd.kind != NodeKind::kTerminal) {  // p has left the hand before the flop
-    const auto [r, at] = bp_->locate(node);
-    return -paid_[size_t(bp_->root(r).pre)][size_t(p)];
+  if (nd.kind != NodeKind::kTerminal) return -paid_at(node, p);  // p has left the hand (before or after the flop)
+  if (nd.aux & kPostTermN) {
+    const Terminal& t = post_terms_n_[nd.aux & ~kPostTermN];
+    if (!((uint32_t(t.live) >> p) & 1)) return -t.paid[size_t(p)];
+    return seat_net(t, p, d);
   }
   const PostTerm& t = post_terms_[nd.aux & ~kPostTerm];
   const PostflopRoot& root = bp_->root(t.root);
@@ -600,9 +659,8 @@ double PreflopGame::paid_at(uint32_t node, int seat) const {
   const auto [r, at] = bp_->locate(node);
   const PostflopRoot& root = bp_->root(r);
   const double pre = paid_[size_t(root.pre)][size_t(seat)];
-  if (seat == root.oop) return pre + bp_->tree_of(r).node(at).commit[0];
-  if (seat == root.ip) return pre + bp_->tree_of(r).node(at).commit[1];
-  return pre;
+  const int k = root.player_of(seat);
+  return k < 0 ? pre : pre + bp_->mw_tree_of(r).node(at).commit[size_t(k)];
 }
 
 double PreflopGame::utility(uint32_t node, int p, Deal& d) const {

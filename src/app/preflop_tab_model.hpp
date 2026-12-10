@@ -7,6 +7,10 @@
 // capabilities and metrics (stop conditions in the primary metric's unit, engine mode, threads, profile, the
 // tree and memory figures, the trace and the log).
 //
+// UA3 (unified_app.md §3.6): the Postflop section under the game (MC7b's "Play postflop" made a section): on or off,
+// the bet and raise sizes of each street in the HU tree tab's sizes grammar, the betting cap, and the card abstraction
+// preset with its build state (cached / missing / building).
+//
 // Every edit is one undo step of the document (DocumentModel::update). A field keeps an invalid draft (shown
 // with its message, Build blocked) until it is fixed or another edit replaces it. UI thread only.
 #pragma once
@@ -29,6 +33,10 @@ class PreflopTabModel {
   enum FieldId : int {
     kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetOop, kFourbet,  // the game
     kMaxSeconds, kMaxIterations, kTarget, kThreads,                              // the calculation
+    // UA3: the Postflop section (tree.postflop's sizes, both roles; the betting cap of every street, in bets:
+    // tree.raise_cap + 1, as the HU tree tab shows it).
+    kPostflopFlopBet, kPostflopFlopRaise, kPostflopTurnBet, kPostflopTurnRaise, kPostflopRiverBet,
+    kPostflopRiverRaise, kPostflopRaiseCap,
     kFieldCount
   };
   struct Field {
@@ -42,7 +50,11 @@ class PreflopTabModel {
   void edit_field(int index, const std::string& text);
   void commit_field(int index);
 
-  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf"; "pf.open_limps").
+  // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf", "pf.abstraction" (UA3),
+  // "pf.stop_on" (MC18); "pf.open_limps", "pf.postflop"). MC18: "pf.stop_on" is the stop metric, Targets::target_seat:
+  // item 0 the primary metric, then one item per seat whose best-response gain the job reports (gain_pct_seat<s>:
+  // locks on an exact game, the seats it covers; stop_on_seats()). A chosen seat whose gain is not reported keeps its
+  // item, marked "not reported" (the job then stops on the primary metric, and the target's label and unit say so).
   // choice_enabled also answers for the flag "pf.open_limps".
   int choice(std::string_view id) const;
   std::vector<std::string> choice_items(std::string_view id) const;
@@ -65,16 +77,44 @@ class PreflopTabModel {
   std::string custom_note() const;               // why a profile / rake is "custom", "" otherwise
   std::string diagnostics_text() const;          // the rule compiler's first error or warning, "" when none
 
+  // ---- UA3: the Postflop section.
+  const std::optional<PostflopMenu>& postflop_menu() const { return menu_; }  // nullopt while postflop is off
+  bool postflop_editable() const;  // the sizes and betting cap fields take edits
+  std::string postflop_note() const;  // the section's line: what it edits, or why it only shows
+  // The card abstraction the engine options name, and its state in the abstraction cache (read when asked: a stat or
+  // two, so the tab can refresh it on its timer while a `gsabs build` runs).
+  struct AbstractionState {
+    gs::api::AbstractionFileState state = gs::api::AbstractionFileState::kMissing;
+    std::string label;   // "Cached", "Missing", "Building", "" when postflop is off
+    std::string detail;  // the file, or how to build it
+  };
+  AbstractionState abstraction_state() const;
+
   // ---- The calculation column, capability-gated.
   std::string engine_line() const;               // "nlhe_mccfr_stub: synthetic preflop engine (stub)"
   MetricDisplay metric() const { return primary_metric_display(ws_.engine_id()); }
-  std::string target_label() const;              // "Stop at average positive regret of", unit after the field
+  std::string target_label() const;              // "Average positive regret (mbb/hand)"; MC18: a seat's gain
+  std::string target_unit() const;               // the stop metric's unit ("mbb/hand"; "% pot" for a gain)
+  // MC18: the metric the job stops on (JobCore's stop_metric): the target seat's gain where the job reports it,
+  // else the primary metric. The target's label, unit and the trace follow it.
+  MetricDisplay stop_metric() const;
+  std::vector<int> stop_on_seats() const;  // the seats of "pf.stop_on" items 1.. (reported gains, the chosen seat)
+  bool gain_reported(int seat) const;      // the job reports gain_pct_seat<seat>
+  bool exact_values() const;               // the job's ev_seat<s> are exact (the exact evaluator: nashconv_mbb)
   struct InfoRow {
     std::string label, value;
     bool warn = false;
   };
   std::vector<InfoRow> tree_rows() const;        // engine, mode, tree size, memory (after Build), capabilities
   std::vector<std::string> capability_notes() const;  // "values are estimates (sampled)", "no node locking", ...
+
+  // ---- MC18: node locks (the calculation column's "Node locks" section). Shown while locks hold or a seat's
+  // gain is the stop metric: the locked nodes, the best-response gains where the engine reports them (exact
+  // games), and the exploit's value per seat: the locked solve's ev_seat<s> against the values from before the
+  // first lock (Workspace::unlocked_values).
+  bool locks_shown() const;
+  std::vector<InfoRow> lock_rows() const;
+  std::string seat_name(int seat) const;  // the seat's position ("BTN"); "Seat 3" past the setup
 
   bool can_build() const;      // no invalid draft and no rule error
   std::string blocked_text() const;
@@ -91,8 +131,13 @@ class PreflopTabModel {
   std::string field_text_from_doc(int i) const;
   std::string validate(int i, const std::string& text) const;
 
+  bool postflop_field(int i) const { return i >= kPostflopFlopBet && i <= kPostflopRaiseCap; }
+  bool abstraction_active() const;  // postflop on, not push/fold: the abstraction choice and its state apply
+  bool commit_postflop(int i, const std::string& text);
+
   Workspace& ws_;
   PreflopSetup setup_;
+  std::optional<PostflopMenu> menu_;  // UA3: tree.postflop as the Postflop section reads it
   bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field

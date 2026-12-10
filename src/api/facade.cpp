@@ -281,8 +281,9 @@ Capabilities Solution::capabilities() const noexcept {
     c = impl_->caps;
   }
   // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
-  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10).
-  if (!c.preflop) c.runouts = true;
+  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do standalone
+  // three-way postflop spots (MC14: max_seats 3, runout reports are heads-up).
+  if (!c.preflop && c.max_seats <= 2) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
@@ -777,7 +778,8 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.solution_id = str("solution_id");
     p.save_mode = str("save_mode");
     p.resumable = p.save_mode == "full";
-    if (str("game") == "nlhe_blueprint") p.abstraction_available = mccfr_engine::abstraction_available(h.header_json, file);
+    if (str("game") == "nlhe_blueprint" || str("game") == "nlhe_postflop3")
+      p.abstraction_available = mccfr_engine::abstraction_available(h.header_json, file);
   } catch (const std::bad_alloc&) {
     p.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)

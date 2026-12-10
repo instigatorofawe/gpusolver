@@ -53,6 +53,13 @@
 // game (the reduced blueprint of MC11c's convergence harness), never set by the backend; the sampled value
 // estimators (node_values, root_values) do not apply it.
 //
+// MC14, three-way postflop (docs/design/mc14.md §4): a root of three live seats plays its N-seat template
+// (spot::MultiwayTree): the actor is the template player's seat, a seat that folds postflop joins `exited` (the
+// hand goes on between the other two), and every three-way terminal is a Terminal record settled by seat_net,
+// i.e. exactly gs::settle_pots on the dealt cards: main and side pots from each seat's preflop plus postflop
+// chips, folded seats' chips dead, rake on the whole pot (cap of a three-way flop). Folded seats' cards stay out
+// of the deck (one deal). Heads-up roots keep the closed form above.
+//
 // Utilities are chips (the spot's chip unit), zero-sum without rake. The game is copyable data plus pointers
 // to the tree and the tables, which must outlive it.
 #pragma once
@@ -219,6 +226,13 @@ class PreflopGame {
   // with postflop and postflop nodes.
   int32_t terminal_of(uint32_t node) const { return node < n_pre_ ? terminal_of_[node] : -1; }
   const std::vector<Terminal>& terminals() const { return terminals_; }
+  // MC14: the Terminal record of a three-way postflop terminal node, null for any other node.
+  const Terminal* multiway_terminal(uint32_t node) const {
+    if (node < n_pre_ || node >= pub_.size()) return nullptr;
+    const PublicNode& p = pub_.nodes[node];
+    if (p.kind != NodeKind::kTerminal || !(p.aux & kPostTermN)) return nullptr;
+    return &post_terms_n_[p.aux & ~kPostTermN];
+  }
 
  private:
   bool try_holes(RngStream& rng, Deal& d, CardMask& used) const;
@@ -240,6 +254,8 @@ class PreflopGame {
     std::array<int32_t, 2> post{};  // chips OOP, IP put in since the flop root
   };
   static constexpr uint32_t kPostTerm = 0x80000000u;  // PublicNode::aux of a postflop terminal: flag | index
+  // MC14: a three-way postflop terminal: flag | index into post_terms_n_ (a Terminal settled by seat_net).
+  static constexpr uint32_t kPostTermN = 0x40000000u;
 
   const rules::PreflopTree* tree_;
   GameSettings settings_;
@@ -262,6 +278,7 @@ class PreflopGame {
   const Bucketing* buckets_ = nullptr;
   uint32_t n_pre_ = 0;  // preflop nodes (the rules tree's size)
   std::vector<PostTerm> post_terms_;
+  std::vector<Terminal> post_terms_n_;  // MC14
   std::vector<float> prune_;          // per postflop node: C_I
   std::vector<uint8_t> post_street_;  // per postflop node: street slot
   std::array<double, kMaxSeats> antes_{};  // dead money per seat (antes)

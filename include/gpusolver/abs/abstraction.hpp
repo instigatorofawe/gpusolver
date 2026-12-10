@@ -161,6 +161,11 @@ std::string normalize_fingerprint(std::string_view fingerprint);
 std::filesystem::path default_cache_dir();
 // The file of `fingerprint` ("sha256:<hex>" or bare hex) in `dir` (default_cache_dir() if empty).
 std::filesystem::path cache_path(std::string_view fingerprint, const std::filesystem::path& dir = {});
+// UA3 (docs/design/ua3.md): the marker `gsabs build --preset P` keeps in its output folder (`dir`, default_cache_dir()
+// if empty) while it builds P there: "<P>.gsabs-building", its modification time refreshed as the build logs. A
+// preset's fingerprint is known only once its tables exist, so the app shows "building" by preset while the marker
+// is recent (a crashed build leaves a stale marker, which ages out).
+std::filesystem::path build_marker_path(std::string_view preset, const std::filesystem::path& dir = {});
 
 // ---- Flop canonicalization (the 1,755 flop classes of flop_indexer(), the blueprint's flop roots).
 struct FlopClass {

@@ -99,8 +99,9 @@ SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json) 
 
 SpotKeyResult spot_key(const std::string& spot_json) {
   CheckResult chk = check(spot_json);
-  if (chk.preflop_rooted) {  // MC6: the normalized preflop spot hashed as is (spot.hpp check_preflop)
-    chk = check_preflop(spot_json);
+  // MC6: the normalized preflop spot hashed as is (spot.hpp check_preflop); MC14: so is a three-seat postflop spot.
+  if (chk.preflop_rooted || (chk.multiway && !chk.legacy)) {
+    chk = chk.preflop_rooted ? check_preflop(spot_json) : check_multiway(spot_json);
     SpotKeyResult out;
     if (const api::Diagnostic* err = chk.first_error())
       out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};

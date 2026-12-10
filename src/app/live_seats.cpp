@@ -17,6 +17,7 @@ bool postflop_node(const gs::api::NodeView& n) { return n.status.ok() && n.heade
 
 bool has_live_pair(const gs::api::NodeView& n) {
   if (!n.status.ok() || n.live_seats.size() != 2) return false;
+  if (n.flags.pot_players > 2) return false;  // MC14: two left in a three-way pot (a folded hand's cards are dead)
   const int a = n.live_seats[0], b = n.live_seats[1];
   if (a < 0 || b < 0 || a == b || size_t(a) >= n.seats.size() || size_t(b) >= n.seats.size()) return false;
   return n.seats.size() > 2 || a != 0 || b != 1;
@@ -46,6 +47,8 @@ std::string node_badge(const gs::api::NodeView& n) {
   std::string b;
   if (n.flags.abstracted) b = "≈ abstracted";
   if (n.values_estimated) b += std::string(b.empty() ? "" : " · ") + "≈ estimates (sampled)";
+  // MC14: a three-way pot, also after a postflop fold (the heads-up views fall back to every seat there).
+  if (n.flags.pot_players > 2) b += std::string(b.empty() ? "" : " · ") + "3-way pot";
   return b;
 }
 

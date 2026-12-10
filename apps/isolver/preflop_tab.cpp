@@ -215,6 +215,7 @@ void PreflopTabController::tick() {
   if (!ws_ || !model_) return;
   window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
   push_job();
+  if (ws_->tab() == gs::app::Tab::kTree) push_abstraction_state(false);  // UA3: a build in a terminal shows up
   // The solution the Browser shows changed (a rebuild): the spot list belongs to the old tree.
   const auto& src = ws_->browser().source();
   if (spots_for_ && src.get() != spots_for_ && !walking_) {
@@ -227,10 +228,26 @@ void PreflopTabController::tick() {
 
 // ---- Model -> window ------------------------------------------------------------------------------------
 
+// UA3: the card abstraction's state in the cache (missing / cached / building): on each model change, and every
+// few seconds otherwise (a `gsabs build` in a terminal finishes, or its marker goes stale).
+void PreflopTabController::push_abstraction_state(bool now) {
+  const auto t = std::chrono::steady_clock::now();
+  if (!now && t - abs_checked_ < std::chrono::seconds(3)) return;
+  abs_checked_ = t;
+  const auto st = model_->abstraction_state();
+  auto& p = window_.global<PreflopState>();
+  p.set_abstraction_state(ss(st.label));
+  p.set_abstraction_state_kind(st.label == "Cached" ? 1 : st.label == "Building" ? 2 : st.label == "Synthetic" ? 3 : 0);
+  p.set_abstraction_detail(ss(st.detail));
+}
+
 void PreflopTabController::push() {
   if (!ws_ || !model_) return;
   push_job();
-  if (model_->revision() == pushed_) return;
+  if (model_->revision() == pushed_) {
+    push_abstraction_state(false);
+    return;
+  }
   pushed_ = model_->revision();
   auto& g = window_.global<TreeState>();
   g.set_editable(!ws_->browse_mode());
@@ -257,6 +274,14 @@ void PreflopTabController::push() {
   p.set_open_limps(model_->flag("pf.open_limps"));
   p.set_postflop(model_->flag("pf.postflop"));
   p.set_postflop_enabled(model_->choice_enabled("pf.postflop"));
+  // UA3: the Postflop section (the abstraction's build state also refreshes on its own, push_abstraction_state).
+  p.set_postflop_note(ss(model_->postflop_note()));
+  p.set_postflop_editable(model_->postflop_editable());
+  sync_strings(window_, p.get_abstraction_items(), model_->choice_items("pf.abstraction"),
+               [&](auto m) { p.set_abstraction_items(m); });
+  p.set_abstraction(model_->choice("pf.abstraction"));
+  p.set_abstraction_enabled(model_->choice_enabled("pf.abstraction"));
+  push_abstraction_state(true);
   p.set_seats_enabled(model_->choice_enabled("pf.seats"));
   p.set_game_enabled(model_->choice_enabled("pf.rake"));
   p.set_seats_line(ss(model_->seats_line()));
@@ -266,9 +291,14 @@ void PreflopTabController::push() {
   p.set_diag_text(ss(model_->diagnostics_text()));
   p.set_diag_error(model_->diagnostics_text().starts_with("Error"));
   p.set_engine_line(ss(model_->engine_line()));
-  const gs::app::MetricDisplay md = model_->metric();
+  // MC18: the stop metric (a seat's gain where the job reports it, else the primary metric); the job's trace
+  // records the stop metric too.
+  const gs::app::MetricDisplay md = model_->stop_metric();
   p.set_target_label(ss("Target: " + model_->target_label() + (md.lower_is_better ? ", lower is better" : "")));
-  p.set_target_unit(ss(md.unit));
+  p.set_target_unit(ss(model_->target_unit()));  // MC18: "% pot" when a seat's gain is the stop metric
+  sync_strings(window_, p.get_stop_on_items(), model_->choice_items("pf.stop_on"),
+               [&](auto m) { p.set_stop_on_items(m); });
+  p.set_stop_on(model_->choice("pf.stop_on"));
   p.set_trace_caption(ss(md.label + (md.unit.empty() ? "" : " in " + md.unit) +
                          " vs time (log scale); the line is the target"));
 }
@@ -317,6 +347,15 @@ void PreflopTabController::push_job() {
   if (!same) p.set_tree_rows(std::make_shared<slint::VectorModel<InfoRow>>(rows));
   sync_strings(window_, p.get_capability_notes(), model_->capability_notes(),
                [&](auto m) { p.set_capability_notes(m); });
+  // MC18: the node locks section (locked nodes, gains, the exploit's value); it follows the job and the locks.
+  p.set_locks_shown(model_->locks_shown());
+  std::vector<InfoRow> lrows;
+  if (model_->locks_shown())
+    for (const auto& r : model_->lock_rows()) lrows.push_back(InfoRow{ss(r.label), ss(r.value)});
+  auto lcur = p.get_lock_rows();
+  bool lsame = lcur && lcur->row_count() == lrows.size();
+  for (size_t i = 0; lsame && i < lrows.size(); ++i) lsame = *lcur->row_data(i) == lrows[i];
+  if (!lsame) p.set_lock_rows(std::make_shared<slint::VectorModel<InfoRow>>(lrows));
   window_.set_can_build(ws_->can("tree.build") && model_->can_build());
 }
 

@@ -276,21 +276,26 @@ std::string JobModel::status_line(const std::vector<std::string>& seat_labels) c
   // The engine's primary metric in its unit (MC7: "12.3 mbb/hand" for the MCCFR engines, "0.27% pot" HU).
   const MetricDisplay md = primary_metric_display(engine_id_);
   if (const auto v = metric(md.id)) s += " | " + format_metric(md, *v);
-  const auto g0 = metric("gain_pct_seat0");
-  const auto g1 = metric("gain_pct_seat1");
-  if (g0 || g1) {
-    s += " (";
-    if (g0) s += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "%";
-    if (g0 && g1) s += " / ";
-    if (g1) s += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "%";
-    s += ")";
-  }
+  // Best-response gains per seat (locks or rake; MC18: any seat of an N-seat exact game).
+  if (const std::string g = gains_text(seat_labels, " / ", "%"); !g.empty()) s += " (" + g + ")";
   s += " | " + NumberFormat::seconds(p.elapsed_s);
   if (p.state == JobState::kRunning && !p.phase.empty()) s += " | " + p.phase;
   if (p.state == JobState::kStopping) s += " | stopping";
   if (p.state == JobState::kStopped) s += " | stopped";
   if (p.state == JobState::kFinished) s += " | finished";
   return s;
+}
+
+std::string JobModel::gains_text(const std::vector<std::string>& seat_labels, std::string_view sep,
+                                 std::string_view unit) const {
+  std::string out;
+  for (size_t seat = 0; seat < kMaxGainSeats; ++seat) {
+    const auto g = metric("gain_pct_seat" + std::to_string(seat));
+    if (!g) continue;
+    if (!out.empty()) out += sep;
+    out += seat_label_at(seat_labels, seat_labels_, seat) + " " + NumberFormat::fixed(*g, 2) + std::string(unit);
+  }
+  return out;
 }
 
 Status JobModel::save_solution(const std::filesystem::path& file, gs::api::SaveMode mode) {
@@ -379,13 +384,7 @@ JobModel::Stats JobModel::stats(const std::vector<std::string>& seat_labels) con
   st.profile = kProfiles[size_t(p.perf) < 3 ? size_t(p.perf) : 1];
   st.stop_reason = p.stop_reason;
   if (p.values_iteration > 0) st.values_at = "values @ it " + std::to_string(p.values_iteration);
-  const auto g0 = metric("gain_pct_seat0");
-  const auto g1 = metric("gain_pct_seat1");
-  if (g0 || g1) {
-    if (g0) st.gains += seat_label_at(seat_labels, seat_labels_, 0) + " " + NumberFormat::fixed(*g0, 2) + "% pot";
-    if (g0 && g1) st.gains += "  ·  ";
-    if (g1) st.gains += seat_label_at(seat_labels, seat_labels_, 1) + " " + NumberFormat::fixed(*g1, 2) + "% pot";
-  }
+  st.gains = gains_text(seat_labels, "  ·  ", "% pot");
   return st;
 }
 

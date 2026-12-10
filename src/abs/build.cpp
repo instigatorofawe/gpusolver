@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 
@@ -140,6 +141,47 @@ BuildConfig preset_config(const std::string& name) {
                                 "' (bringup, default, b500, b2000, b5000, b10000, b20000)");
   c.buckets = {k, k, k};
   return c;
+}
+
+std::string effective_preset(const BuildConfig& cfg) {
+  BuildConfig p;
+  try {
+    p = preset_config(cfg.preset);
+  } catch (const std::invalid_argument&) {
+    return "custom";
+  }
+  const bool same = cfg.buckets == p.buckets && cfg.max_iters == p.max_iters && cfg.seed == p.seed &&
+                    cfg.init_sample == p.init_sample && cfg.lloyd_sample == p.lloyd_sample &&
+                    cfg.lloyd_per_bucket == p.lloyd_per_bucket && cfg.ochs_clusters == p.ochs_clusters &&
+                    cfg.hamerly == p.hamerly;
+  return same ? cfg.preset : std::string("custom");
+}
+
+BuildMarker::BuildMarker(const std::string& preset, const std::filesystem::path& dir,
+                         std::chrono::milliseconds heartbeat) {
+  if (preset.empty() || preset == "custom") return;
+  path_ = build_marker_path(preset, dir);
+  std::error_code ec;
+  std::filesystem::create_directories(path_.parent_path(), ec);
+  std::ofstream(path_) << "gsabs build --preset " << preset << "\n";
+  beat_ = std::thread([this, heartbeat] {
+    std::unique_lock<std::mutex> lock(mu_);
+    while (!cv_.wait_for(lock, heartbeat, [this] { return stop_; })) {
+      std::error_code e;
+      std::filesystem::last_write_time(path_, std::filesystem::file_time_type::clock::now(), e);
+    }
+  });
+}
+
+BuildMarker::~BuildMarker() {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    stop_ = true;
+  }
+  cv_.notify_all();
+  if (beat_.joinable()) beat_.join();
+  std::error_code ec;
+  if (!path_.empty()) std::filesystem::remove(path_, ec);
 }
 
 Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const BuildLog& log,

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -30,10 +31,12 @@ enum : int {
   kOpenLimps = 307, kMode = 308, kPerf = 309,
   kPreset0 = 310,  // + preset row (< 40)
   kRunDetails = 342,
+  kStopOn = 343,   // MC18: the Node locks section's Stop on choice
   kSpots = 390,    // Spots ▾
   kPostflop = 391,  // MC7b: the "Play postflop" flag
   // UA1: the flop picker's Random flop / Last flop (nav_card_picker.slint), the strip's flop root row.
   kPickRandomFlop = 392, kPickLastFlop = 393, kChooseFlop = 394, kRandomFlop = 395, kFindAbstraction = 396,
+  kAbstraction = 397,  // UA3: the Postflop section's abstraction preset
   kChip0 = 400,    // + chip
   kSpot0 = 440,    // + Spots row (< 60)
 };
@@ -71,6 +74,7 @@ class PreflopTabController {
   void bind();
   void push();
   void push_job();
+  void push_abstraction_state(bool now);  // UA3
   void push_spots();
   void start_walk();
   void stop_walk();
@@ -86,6 +90,7 @@ class PreflopTabController {
   std::shared_ptr<slint::VectorModel<TreeFieldData>> fields_;
   std::shared_ptr<slint::VectorModel<TreeProbe>> control_probes_, field_probes_;
   uint64_t pushed_ = ~uint64_t(0);
+  std::chrono::steady_clock::time_point abs_checked_{};  // UA3: when the abstraction state was last read
   size_t doc_rev_ = ~size_t(0);
   bool doc_edited_ = false;
   int probe_epoch_ = 0;

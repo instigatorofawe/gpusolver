@@ -140,12 +140,13 @@ TEST(mc18_locks_checks_and_refusals) {
   CHECK(job && build(*job.p, hu_pushfold(10)));
   if (!job) return;
   SolRef live(job->solution());
-  // The capability is not advertised until MC18's GUI part (the app keys its lock editor on it), in the registry
-  // nor on the live solution, while the calls below work.
-  CHECK(live && !live->capabilities().node_locking);
+  // The capability (MC18's GUI part advertises it), in the registry and on the live solution; the root decision's
+  // flag says it locks.
+  CHECK(live && live->capabilities().node_locking);
   for (const EngineInfo& e : engines())
-    if (e.id == "nlhe_mccfr") CHECK(!e.caps.node_locking);
+    if (e.id == "nlhe_mccfr") CHECK(e.caps.node_locking);
   const NodeView root = node(*live.p, "-");
+  CHECK(root.flags.locks);
   const std::vector<std::string> acts = tokens(root);
   CHECK_EQ(acts.size(), size_t(2));
   const std::string push = acts.back();
@@ -426,6 +427,7 @@ TEST(mc18_locks_save_continue_and_clear) {
   if (opened) {
     CHECK(opened->locks_json() == kept);
     CHECK(!opened->capabilities().node_locking);
+    CHECK(!node(*opened.p, "-").flags.locks);  // the capability bounds the node flag (read-only in the app)
   }
 
   JobRef b(job_create("nlhe_mccfr", st));

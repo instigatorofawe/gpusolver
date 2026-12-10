@@ -37,6 +37,17 @@ constexpr FieldSpec kFields[] = {
      "Stop when the engine's primary metric reaches this value (empty: stop by time or iterations, the usual "
      "case for sampled engines)"},
     {"pf.threads", "Threads", "auto", "Solver threads (empty: the profile's default)"},
+    // UA3: the Postflop section (the HU tree tab's sizes grammar: % of the pot, "3x" raises, "a" all-in).
+    {"pf.post.flop.bet", "Flop bets", "33,75", "Flop bet sizes in % of the pot, both players (e.g. 33,75)"},
+    {"pf.post.flop.raise", "Flop raises", "3x", "Flop raise sizes, both players (3x: three times the bet)"},
+    {"pf.post.turn.bet", "Turn bets", "50,100", "Turn bet sizes in % of the pot, both players"},
+    {"pf.post.turn.raise", "Turn raises", "3x", "Turn raise sizes, both players"},
+    {"pf.post.river.bet", "River bets", "50,100", "River bet sizes in % of the pot, both players"},
+    {"pf.post.river.raise", "River raises", "3x", "River raise sizes, both players"},
+    // tree.raise_cap with cap_mode "nl", shown as the HU tree tab's betting cap: N bets = raise_cap N - 1.
+    {"pf.post.raise_cap", "Betting cap", "none",
+     "Bets a street, the opening bet included; the last one allowed is all-in only (3: a bet, a raise, then an "
+     "all-in; 1: every bet is all-in). One number for every street, or flop / turn / river; empty: no cap"},
 };
 static_assert(std::size(kFields) == PreflopTabModel::kFieldCount);
 
@@ -85,14 +96,16 @@ std::string& size_of(PreflopSizes& z, int i) {
 std::string engine_mode(const SpotDocument& d) {
   if (!d.engine) return "";
   const json o = json::parse(d.engine->options_json, nullptr, false);
-  return o.is_object() ? o.value("mode", std::string()) : std::string();
+  const auto m = o.is_object() ? o.find("mode") : o.end();
+  return o.is_object() && m != o.end() && m->is_string() ? m->get<std::string>() : std::string();
 }
 
 // One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb").
 std::string rule_text(const json& r) {
   std::string when;
   auto add = [&](const std::string& t) { when += (when.empty() ? "" : ", ") + t; };
-  const json w = r.value("when", json::object());
+  if (!r.is_object()) return r.dump();
+  const json w = r.contains("when") ? r["when"] : json::object();
   if (w.is_object()) {
     for (const auto& [k, v] : w.items()) {
       if (k == "facing" && v.is_string()) {
@@ -114,13 +127,13 @@ std::string rule_text(const json& r) {
     }
   }
   std::string allow;
-  const json a = r.value("allow", json::array());
+  const json a = r.contains("allow") && r["allow"].is_array() ? r["allow"] : json::array();
   for (const auto& x : a) {
     if (!x.is_string()) continue;
     std::string t = x;
     if (t == "raise") {
       std::string sizes;
-      for (const auto& z : r.value("raise", json::array()))
+      for (const auto& z : r.contains("raise") && r["raise"].is_array() ? r["raise"] : json::array())
         if (z.is_string()) sizes += (sizes.empty() ? "" : " / ") + z.get<std::string>();
       if (!sizes.empty()) t += " " + sizes;
     } else if (t == "allin") {
@@ -170,6 +183,16 @@ std::string PreflopTabModel::field_text_from_doc(int i) const {
       return t.target_metric > 0 ? num_text(t.target_metric) : std::string();
     case kThreads:
       return d.engine && d.engine->threads > 0 ? std::to_string(d.engine->threads) : std::string();
+    case kPostflopFlopBet:
+    case kPostflopTurnBet:
+    case kPostflopRiverBet:
+      return menu_ ? menu_->bet[size_t((i - kPostflopFlopBet) / 2)] : std::string();
+    case kPostflopFlopRaise:
+    case kPostflopTurnRaise:
+    case kPostflopRiverRaise:
+      return menu_ ? menu_->raise[size_t((i - kPostflopFlopRaise) / 2)] : std::string();
+    case kPostflopRaiseCap:
+      return menu_ ? betting_cap_text(menu_->raise_cap) : std::string();
     default:
       return {};
   }
@@ -182,13 +205,17 @@ void PreflopTabModel::sync() {
   const std::optional<PreflopSetup> read = preflop_setup_from_spot(d.spot_json);
   readable_ = read.has_value();
   setup_ = read.value_or(PreflopSetup{});
+  menu_ = readable_ && setup_.postflop ? gs::app::postflop_menu(d.spot_json) : std::nullopt;
   const bool standard = setup_.profile == PreflopProfile::kStandard;
   for (int i = 0; i < kFieldCount; ++i) {
     Field& f = fields_[size_t(i)];
     const bool game = i <= kFourbet;
-    f.enabled = !ws_.browse_mode() && (i == kStack ? readable_ && setup_.equal_stacks
-                                       : game      ? readable_ && standard
-                                                   : true);
+    f.enabled = !ws_.browse_mode() && (i == kStack       ? readable_ && setup_.equal_stacks
+                                       : game            ? readable_ && standard
+                                       : postflop_field(i) ? postflop_editable()
+                                                         : true);
+    // A postflop draft goes with the section (postflop turned off, a push/fold preset): it would block Build unseen.
+    if (postflop_field(i) && !f.enabled) drafts_[size_t(i)].reset();
     if (drafts_[size_t(i)]) continue;  // the user's text stays until committed or replaced
     const std::string t = field_text_from_doc(i);
     if (t != f.text) {
@@ -219,6 +246,15 @@ std::string PreflopTabModel::validate(int i, const std::string& raw) const {
     return {};
   }
   if (i >= kOpen && i <= kFourbet) return check_size(t);
+  if (postflop_field(i)) {
+    if (i == kPostflopRaiseCap) {
+      std::string err;
+      return parse_betting_cap(t, &err) ? std::string() : err;
+    }
+    const bool raise = (i - kPostflopFlopBet) % 2 == 1;
+    const gs::api::SizeParse r = gs::api::parse_sizes(t, raise, !menu_ || menu_->pio_syntax);
+    return r.status.ok() ? std::string() : r.status.message;
+  }
   if (t.empty()) return {};  // the calculation fields: empty = none / auto
   const auto v = number(t);
   if (!v || *v < 0) return "a number of at least 0";
@@ -251,7 +287,9 @@ void PreflopTabModel::commit_field(int i) {
     return;  // stays a draft with its message; Build is blocked
   }
   drafts_[size_t(i)].reset();
-  if (i == kStack || (i >= kOpen && i <= kFourbet)) {
+  if (postflop_field(i)) {
+    commit_postflop(i, text);
+  } else if (i == kStack || (i >= kOpen && i <= kFourbet)) {
     if (!readable_ || !fields_[size_t(i)].enabled) {
       sync();
       ++fields_[size_t(i)].rev;
@@ -271,6 +309,26 @@ void PreflopTabModel::commit_field(int i) {
   sync();
   // The view shows what was committed (the document's text, trimmed), whatever its editor last displayed.
   ++fields_[size_t(i)].rev;
+}
+
+bool PreflopTabModel::commit_postflop(int i, const std::string& text) {
+  if (!postflop_editable() || !menu_) return false;
+  PostflopMenu m = *menu_;
+  if (i == kPostflopRaiseCap) {
+    const auto cap = parse_betting_cap(text);
+    if (!cap) return false;
+    m.raise_cap = *cap;
+  } else if ((i - kPostflopFlopBet) % 2 == 0) {
+    m.bet[size_t((i - kPostflopFlopBet) / 2)] = text;
+  } else {
+    m.raise[size_t((i - kPostflopFlopRaise) / 2)] = text;
+  }
+  if (m == *menu_) return false;
+  const std::optional<std::string> spot = patch_postflop_menu(ws_.document().doc().spot_json, m);
+  if (!spot) return false;
+  // The document's name names the game ("…, with postflop, …"), not the menu: it stays.
+  return ws_.document().update(std::string("Edit Postflop ") + kFields[i].label,
+                               [&](SpotDocument& d) { d.spot_json = *spot; });
 }
 
 bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string&) {
@@ -334,7 +392,29 @@ std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) cons
     return v;
   }
   if (id == "pf.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
+  if (id == "pf.abstraction") {  // UA3: the presets of gsabs build, then what the document names when it is another
+    std::vector<std::string> v;
+    for (const auto& p : gs::api::abstraction_presets()) v.push_back(abstraction_preset_title(p));
+    const SpotDocument& d = ws_.document().doc();
+    const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+    if (b.preset < 0 && !b.fingerprint.empty()) {
+      const bool synthetic = b.fingerprint.starts_with("synthetic:");
+      v.push_back((synthetic ? "Synthetic (testing): " : "From the document: ") +
+                  (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
+                                : std::string("bucket counts not given")));
+    } else if (b.fingerprint.empty() && abstraction_active()) {
+      v.push_back("None: choose one");  // what the options say; any preset (Default too) then writes itself
+    }
+    return v;
+  }
   if (id == "pf.perf") return {"Balanced", "Background", "Max"};
+  if (id == "pf.stop_on") {
+    const MetricDisplay m = metric();
+    std::vector<std::string> v = {m.label + (m.unit.empty() ? "" : " (" + m.unit + ")")};
+    for (int seat : stop_on_seats())
+      v.push_back(seat_name(seat) + " gain " + (gain_reported(seat) ? "(% pot)" : "(not reported)"));
+    return v;
+  }
   return {};
 }
 
@@ -347,6 +427,24 @@ int PreflopTabModel::choice(std::string_view id) const {
     return m == "hogwild" ? 1 : m == "deterministic" ? 2 : 0;
   }
   if (id == "pf.perf") return ws_.is_on("solver.perf.background") ? 1 : ws_.is_on("solver.perf.max") ? 2 : 0;
+  if (id == "pf.abstraction") {
+    const SpotDocument& d = ws_.document().doc();
+    const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+    if (b.preset >= 0) return b.preset;
+    // Another abstraction, or none named while postflop is on, is the extra last item ("From the document", "None");
+    // with postflop off (the control disabled) the default is shown.
+    if (!b.fingerprint.empty() || abstraction_active()) return int(gs::api::abstraction_presets().size());
+    const auto presets = gs::api::abstraction_presets();
+    for (size_t i = 0; i < presets.size(); ++i)
+      if (presets[i].id == "default") return int(i);
+    return 0;
+  }
+  if (id == "pf.stop_on") {
+    const int32_t seat = ws_.go_targets().target_seat;
+    const std::vector<int> seats = stop_on_seats();
+    const auto it = std::find(seats.begin(), seats.end(), int(seat));
+    return seat >= 0 && it != seats.end() ? int(it - seats.begin()) + 1 : 0;
+  }
   return 0;
 }
 
@@ -357,6 +455,7 @@ bool PreflopTabModel::choice_enabled(std::string_view id) const {
   if (id == "pf.seats") return readable_ && setup_.plain_seats && setup_.profile != PreflopProfile::kCustom;
   if (id == "pf.profile" || id == "pf.rake" || id == "pf.open_limps") return readable_;
   if (id == "pf.postflop") return readable_ && setup_.profile != PreflopProfile::kPushFold;
+  if (id == "pf.abstraction") return abstraction_active();
   return true;
 }
 
@@ -392,6 +491,28 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
   } else if (id == "pf.perf") {
     static const char* kPerf[] = {"solver.perf.balanced", "solver.perf.background", "solver.perf.max"};
     if (index < 3) ws_.perform(kPerf[index]);
+  } else if (id == "pf.abstraction") {
+    const auto presets = gs::api::abstraction_presets();
+    // The extra item ("From the document", "None") is what the options already say: nothing to write.
+    if (size_t(index) >= presets.size() || presets[size_t(index)].fingerprint.empty()) return;
+    ws_.document().update("Change Card Abstraction", [&](SpotDocument& d) {
+      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+      if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
+      e.options_json = with_abstraction_preset(e.options_json, size_t(index));
+      d.engine = e;
+    });
+  } else if (id == "pf.stop_on") {
+    // Targets::target_seat (one undo step). The target's value keeps its number: its unit changes with the
+    // metric (the field's unit says which).
+    const std::vector<int> seats = stop_on_seats();
+    if (size_t(index) > seats.size()) return;
+    const int32_t seat = index == 0 ? -1 : int32_t(seats[size_t(index - 1)]);
+    const gs::api::Targets cur = ws_.go_targets();
+    ws_.document().update("Change Stop Metric", [&](SpotDocument& d) {
+      gs::api::Targets t = d.targets.value_or(cur);
+      t.target_seat = seat;
+      d.targets = t;
+    });
   }
   sync();
 }
@@ -455,13 +576,16 @@ std::string PreflopTabModel::seats_line() const {
   if (!spot->is_object() || !spot->contains("seats") || !(*spot)["seats"].is_array()) return {};
   const json& seats = (*spot)["seats"];
   double bb = 100;
-  if (spot->contains("game") && (*spot)["game"].is_object()) bb = (*spot)["game"].value("bb", 100.0);
+  if (spot->contains("game") && (*spot)["game"].is_object() && (*spot)["game"].contains("bb") &&
+      (*spot)["game"]["bb"].is_number() && (*spot)["game"]["bb"].get<double>() > 0)
+    bb = (*spot)["game"]["bb"].get<double>();
   const auto names = position_names(int(seats.size()));
   std::string out;
   for (const int i : preflop_order(int(seats.size()))) {
     const json& x = seats[size_t(i)];
-    const double st = x.is_object() ? x.value("stack", 0.0) : 0.0;
-    std::string id = x.is_object() ? x.value("id", std::string()) : std::string();
+    const double st = x.is_object() && x.contains("stack") && x["stack"].is_number() ? x["stack"].get<double>() : 0.0;
+    std::string id =
+        x.is_object() && x.contains("id") && x["id"].is_string() ? x["id"].get<std::string>() : std::string();
     std::string name = names[size_t(i)];
     if (!id.empty() && id != name) name += " (" + id + ")";
     out += (out.empty() ? "" : " · ") + name + " " + num_text(st / bb) + "bb";
@@ -474,7 +598,10 @@ std::vector<std::string> PreflopTabModel::rule_lines() const {
   if (!readable_) return out;
   const json s = json::parse(preflop_spot_json(setup_), nullptr, false);
   if (!s.is_object()) return out;
-  for (const auto& r : s["tree"].value("preflop", json::array())) out.push_back(rule_text(r));
+  const json* rules =
+      s.contains("tree") && s["tree"].is_object() && s["tree"].contains("preflop") ? &s["tree"]["preflop"] : nullptr;
+  if (rules && rules->is_array())
+    for (const auto& r : *rules) out.push_back(rule_text(r));
   return out;
 }
 
@@ -491,8 +618,8 @@ std::string PreflopTabModel::cap_line() const {
            : " Open limps: off (only the small blind completes when folded to).";
   t += " Both are settings of the spot's rules, not of the tree's shape.";
   t += setup_.postflop
-           ? " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; flop 33 / 75 %, "
-             "turn and river 50 / 100 %, raises 3x), with the default card abstraction."
+           ? " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; its sizes and card "
+             "abstraction are in the Postflop section)."
            : " Postflop: not played; a pot that reaches the flop is paid at its equity.";
   return t;
 }
@@ -517,6 +644,71 @@ std::string PreflopTabModel::custom_note() const {
 
 std::string PreflopTabModel::diagnostics_text() const { return diag_; }
 
+// ---- UA3: the Postflop section -----------------------------------------------------------------------------
+
+bool PreflopTabModel::abstraction_active() const {
+  return readable_ && setup_.postflop && setup_.profile != PreflopProfile::kPushFold;
+}
+
+bool PreflopTabModel::postflop_editable() const {
+  return !ws_.browse_mode() && readable_ && setup_.postflop && setup_.profile != PreflopProfile::kPushFold && menu_ &&
+         menu_->editable;
+}
+
+std::string PreflopTabModel::postflop_note() const {
+  if (!readable_) return {};
+  if (setup_.profile == PreflopProfile::kPushFold) return "Push / fold trees end before the flop.";
+  if (!setup_.postflop)
+    return "Off: a pot that reaches the flop is paid at its equity.";
+  if (!menu_) return "Postflop rules not readable here: kept as the file has them.";
+  if (!menu_->editable) return menu_->note;
+  return menu_->pio_syntax ? "Heads-up pots, both players. Bets in % of the pot, raises as 3x."
+                           : "Heads-up pots, both players. Sizes in the engine's syntax.";
+}
+
+PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
+  AbstractionState a;
+  if (!abstraction_active()) return a;
+  const SpotDocument& d = ws_.document().doc();
+  const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+  if (b.fingerprint.starts_with("synthetic:")) {
+    a.state = gs::api::AbstractionFileState::kCached;
+    a.label = "Synthetic";
+    a.detail = "Buckets from the hand index (tests): nothing to build.";
+    return a;
+  }
+  if (b.fingerprint.empty()) {
+    a.label = "None";
+    a.detail = "No card abstraction in the engine options: choose one above.";
+    return a;
+  }
+  const auto presets = gs::api::abstraction_presets();
+  const std::string preset = b.preset >= 0 ? presets[size_t(b.preset)].id : std::string();
+  const gs::api::AbstractionCacheEntry e = gs::api::abstraction_cache_entry(b.fingerprint, preset);
+  a.state = e.state;
+  switch (e.state) {
+    case gs::api::AbstractionFileState::kCached:
+      a.label = "Cached";
+      a.detail = e.path;
+      break;
+    case gs::api::AbstractionFileState::kBuilding:
+      a.label = "Building";
+      a.detail = "gsabs build --preset " + preset + " is running.";
+      break;
+    case gs::api::AbstractionFileState::kMissing:
+      a.label = "Missing";
+      if (!preset.empty()) {
+        a.detail = "Run gsabs build --preset " + preset + (preset == "default" ? " (about 9 min, 3.7 GB)" : "");
+        // A fingerprint not yet confirmed by a preset build: the build may write another file (open in ua3.md).
+        if (!presets[size_t(b.preset)].verified) a.detail += " (its fingerprint is unverified)";
+      } else {
+        a.detail = e.path.empty() ? "Not a valid fingerprint: " + b.fingerprint : "Not in the cache: " + e.path;
+      }
+      break;
+  }
+  return a;
+}
+
 // ---- Calculation column ------------------------------------------------------------------------------------
 
 std::string PreflopTabModel::engine_line() const {
@@ -526,9 +718,115 @@ std::string PreflopTabModel::engine_line() const {
   return id;
 }
 
+bool PreflopTabModel::gain_reported(int seat) const {
+  return seat >= 0 && size_t(seat) < JobModel::kMaxGainSeats &&
+         ws_.job().metric("gain_pct_seat" + std::to_string(seat)).has_value();
+}
+
+bool PreflopTabModel::exact_values() const { return ws_.job().metric("nashconv_mbb").has_value(); }
+
+std::vector<int> PreflopTabModel::stop_on_seats() const {
+  std::vector<int> seats;
+  const int32_t chosen = ws_.go_targets().target_seat;
+  for (int seat = 0; seat < ws_.seat_count(); ++seat)
+    if (seat == chosen || gain_reported(seat)) seats.push_back(seat);
+  return seats;
+}
+
+MetricDisplay PreflopTabModel::stop_metric() const {
+  const int32_t seat = ws_.go_targets().target_seat;
+  if (!gain_reported(seat)) return metric();  // JobCore stops on the primary metric where the gain is not reported
+  MetricDisplay m;
+  m.id = "gain_pct_seat" + std::to_string(seat);
+  m.label = seat_name(seat) + "'s best-response gain";
+  m.unit = "% pot";
+  m.lower_is_better = true;
+  return m;
+}
+
 std::string PreflopTabModel::target_label() const {
-  const MetricDisplay m = metric();
+  // Short: the field's line is narrow. Where the chosen seat's gain is not reported (no locks yet, or not an exact
+  // game) the job stops on the primary metric; the Node locks section's Gain row says why.
+  const MetricDisplay m = stop_metric();
   return m.label + (m.unit.empty() ? "" : " (" + m.unit + ")");
+}
+
+std::string PreflopTabModel::target_unit() const { return stop_metric().unit; }
+
+std::string PreflopTabModel::seat_name(int seat) const {
+  const auto names = position_names(ws_.seat_count());
+  return seat >= 0 && size_t(seat) < names.size() ? names[size_t(seat)] : "Seat " + std::to_string(seat);
+}
+
+bool PreflopTabModel::locks_shown() const {
+  int32_t seat = ws_.go_targets().target_seat;
+  return !ws_.locks_doc().empty() || seat >= 0;
+}
+
+std::vector<PreflopTabModel::InfoRow> PreflopTabModel::lock_rows() const {
+  std::vector<InfoRow> rows;
+  const LockDoc& doc = ws_.locks_doc();
+  int nodes = 0;
+  std::string paths;
+  for (const auto& e : doc.locks) {
+    if (!e.lock) continue;
+    ++nodes;
+    if (nodes <= 3) paths += (paths.empty() ? "" : ", ") + (e.path == "-" ? std::string("the root") : e.path);
+  }
+  if (nodes == 0) {
+    rows.push_back({"Locked", "no node", false});
+  } else {
+    std::string v = std::to_string(nodes) + (nodes == 1 ? " node: " : " nodes: ") + paths + (nodes > 3 ? ", …" : "");
+    if (ws_.browse_mode()) v += " (read-only: an opened file)";
+    rows.push_back({"Locked", v, false});
+  }
+  const JobModel& j = ws_.job();
+  std::vector<std::string> labels;
+  for (int s = 0; s < ws_.seat_count(); ++s) labels.push_back(seat_name(s));
+  if (!ws_.browse_mode()) {
+    std::string g = j.gains_text(labels, "  ·  ", "% pot");
+    if (g.empty()) {
+      if (!exact_values())
+        g = j.metric_iteration("ev_seat0")
+                ? "not reported here: best-response gains need an exact game (2-3 seat push / fold, full ranges, "
+                  "no rake)"
+                : "not measured yet";
+      else if (nodes == 0)
+        g = ws_.can_lock_nodes() ? "reported once a lock is applied (this game is exact)"
+                                 : "not reported here: locking needs the nlhe_mccfr engine";
+      else
+        g = "waiting for the next measure after Apply";
+    }
+    rows.push_back({"Gain", g, false});
+  }
+  if (nodes == 0 || ws_.browse_mode()) return rows;
+  // The exploit's value: what each seat wins (or loses) against the locked strategy, measured against the
+  // values the same job reported before the first lock.
+  const auto& before = ws_.unlocked_values();
+  if (!before) {
+    rows.push_back({"Exploit value", "unknown: the values from before the locks are not kept (a continued file, or "
+                                     "locks applied before any value was measured)",
+                    false});
+    return rows;
+  }
+  // Outside exact games ev_seat<s> are sampled estimates (Progress carries no standard error for them), so the
+  // difference is marked "≈" and called an estimate.
+  const bool exact = exact_values();
+  const std::string approx = exact ? "" : "≈ ";
+  for (int s = 0; s < ws_.seat_count(); ++s) {
+    const auto now = j.metric("ev_seat" + std::to_string(s));
+    if (!now || size_t(s) >= before->ev.size() || !before->ev[size_t(s)]) continue;
+    const MetricDisplay md = metric_display(ws_.engine_id(), "ev_seat" + std::to_string(s));
+    const double was = *before->ev[size_t(s)];
+    const double d = *now - was;
+    rows.push_back({seat_name(s) + " exploit",
+                    approx + std::string(d > 0 ? "+" : "") + format_metric(md, d) + " (locked " + approx +
+                        format_metric(md, *now) + ", before the locks " + approx + format_metric(md, was) +
+                        " at iteration " + std::to_string(before->iteration) +
+                        (exact ? std::string(")") : std::string("; sampled estimates)")),
+                    false});
+  }
+  return rows;
 }
 
 std::vector<PreflopTabModel::InfoRow> PreflopTabModel::tree_rows() const {
@@ -576,7 +874,9 @@ std::vector<std::string> PreflopTabModel::capability_notes() const {
   if (caps->sampled) out.push_back("Sampled: values and metrics are estimates (≈).");
   if (!caps->exploitability) out.push_back("No exact exploitability: the solve stops by time or iterations.");
   if (caps->card_abstraction) out.push_back("Abstracted postflop: hands in a bucket share a strategy (≈).");
-  if (!caps->node_locking) out.push_back("No node locking.");
+  if (!caps->node_locking)
+    out.push_back(ws_.engine_id() == "nlhe_mccfr" ? "No node locking."
+                                                  : "No node locking: locking needs the nlhe_mccfr engine.");
   if (!caps->runouts) out.push_back("No runout reports.");
   if (caps->save_modes == 0) out.push_back("This engine cannot save solutions.");
   return out;

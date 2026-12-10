@@ -29,6 +29,7 @@ target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_
 add_library(gpusolver_spot STATIC
   src/spot/canonical.cpp
   src/spot/engine.cpp
+  src/spot/multiway_tree.cpp
   src/spot/pio_config.cpp
   src/spot/rich_tree.cpp  # MC11's T2 translation, shared with MC12a's LBR
   src/spot/sizes.cpp
@@ -101,6 +102,7 @@ endif()
 include(GpusolverMccfr)
 
 add_library(gpusolver_api STATIC
+  src/api/abstraction_cache.cpp  # UA3: abstraction presets and their cache state
   src/api/bridge.cpp
   src/api/categories.cpp
   src/api/facade.cpp

@@ -209,6 +209,14 @@ TEST(api_ua1_live_seat_view) {
   NodeView err = v;
   err.status = {Code::kNotFound, "x", ""};
   CHECK(live_seat_view(err).seats.size() == 3);
+  // MC14: two seats left in a three-way pot (a postflop fold) have no two-seat form.
+  NodeView pot3 = v;
+  pot3.flags.pot_players = 3;
+  const NodeView p3 = live_seat_view(pot3);
+  CHECK(p3.status.ok() && p3.seats.size() == 3 && p3.reach.size() == 3 * N && p3.header.actor == 2);
+  NodeView pot2 = v;
+  pot2.flags.pot_players = 2;
+  CHECK(live_seat_view(pot2).seats.size() == 2);
 }
 
 // The C7 fixtures carry the new fields (dump_fixtures writes them; the reproduce checks keep them current).

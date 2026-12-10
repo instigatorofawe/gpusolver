@@ -397,6 +397,7 @@ tests, as for C1–C9 (gui.md §6).
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
 | `LbrQuery`, `LbrReport`, `Solution::lbr`; the `gs.lbr/1` report | types.hpp, engine.hpp | **implemented (MC12a, 2026-12-09)** (`mc12a.md`, §4.19) | MC12a | V7 (`mc12a_lbr`); a future exploitability panel |
+| `AbstractionPreset`, `abstraction_presets()`, `AbstractionFileState`, `abstraction_cache_entry()` | engine.hpp | **implemented (UA3, 2026-12-09)** (`ua3.md`, §4.20) | UA3 | the preflop setup tab's Postflop section |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1052,10 +1053,11 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 #### 4.13.1 MC18 addition: node locking on `nlhe_mccfr` (2026-12-09)
 
 `nlhe_mccfr` implements the same calls on preflop decision nodes of live jobs (mc18.md); opened files and
-`pushfold_exact` answer `kUnsupported`. `Capabilities.node_locking` stays **false** for `nlhe_mccfr` (registry
-and live solutions) until MC18's GUI part lands (after UA1 / UA3): the app keys its lock editor, the grid's
-Lock Strategy entry and the save sheet's wording on that flag, and has no seat-aware preflop editor yet. The GUI
-part flips it. What differs from the heads-up engine:
+`pushfold_exact` answer `kUnsupported`. `Capabilities.node_locking` is **true** for `nlhe_mccfr` since MC18's
+GUI part (registry and live solutions; false for opened files, `pushfold_exact` and the stub's live jobs), and
+`NodeFlags::locks` is set at preflop decisions (not at blueprint postflop nodes or flop roots), bounded by the
+capability like every flag (§4.15). The app's preflop documents gate the lock editor by that flag; its class
+editor and the rules it follows are in mc18.md §8. What differs from the heads-up engine:
 
 * **Hand classes.** The engine's infoset is (node, the actor's hand class of 169), so a lock is a class lock. The
   document still gives 1,326 combos per action. Within each class the combos in the actor's range must be all
@@ -1131,7 +1133,7 @@ gate by the node alone.
 | Backend | `abstracted` | `runouts` | `locks` / `tree_edit` | `live_seats` | `postflop` |
 |---|---|---|---|---|---|
 | `hu_postflop` / hybrid (live and opened), `hu_postflop_stub` | false | a turn or river deal on the node's line, or the node is before the river | decisions (bounded: an opened file cannot lock; the stub cannot edit) | `{0, 1}` everywhere | `kNone` |
-| `nlhe_mccfr`, preflop nodes | false | false | false | empty; at a flop root the seats still in | at a flop root: `kAvailable`, `kMultiway`, `kNoPostflop` or `kAbstractionMissing` |
+| `nlhe_mccfr`, preflop nodes | false | false | `locks` at decisions (MC18; live jobs only) | empty; at a flop root the seats still in | at a flop root: `kAvailable`, `kMultiway`, `kNoPostflop` or `kAbstractionMissing` |
 | `nlhe_mccfr`, blueprint postflop nodes | true | true | false | `[OOP, IP]` of the pot | `kNone` |
 | `pushfold_exact`, `nlhe_mccfr_stub` | false | false | false | as `nlhe_mccfr` (the stub has no postflop: `kMultiway` / `kNoPostflop` at flop roots) | as left |
 
@@ -1162,7 +1164,8 @@ and for the template node, and refuses a flop deal (`kUnsupported`: reports deal
 **UI rules.** Show the flop picker only where `flags.postflop_available`; otherwise show `postflop_reason` at the
 flop root (and, for `kAbstractionMissing`, the find / build actions of unified_app.md §3.4). Badge
 `flags.abstracted` nodes. A UI may enable Analysis ▸ Runouts, the lock editor and tree editing by the node's
-flags within the capabilities. The app (UA1 stage 2) does so for runouts and locks in preflop documents only:
+flags within the capabilities. The app (UA1 stage 2; locks by MC18, `Workspace::node_lock_access`) does so for
+runouts and locks in preflop documents only (an opened preflop file shows its locks read-only where they hold):
 heads-up documents keep the capability gate (`Capabilities.runouts`, `node_locking`; a river-start spot still
 offers Runouts though no node there has `flags.runouts`), and tree editing follows `Capabilities.tree_editing`
 in every document (`flags.tree_edit` is filled but not read yet; ua1.md §2.7, question 3). Hand math, runout
@@ -1282,6 +1285,38 @@ corner ("~"), the combo table (every EV column "~3.2 bb ±0.05 bb"), the combo t
 action EV's "~", the EV view's fill greyed) and the node panel's per-seat EVs (with the upper bound above).
 Compare EV (a difference of two action EVs), the action boxes and the range graph show no error yet.
 
+### 4.18 MC14 additions: three-way pots and standalone three-way spots (C1, C7, C9; 2026-12-09)
+
+Additive. Contract for UA4 (the three-seat browser); engine side in MC14 and its review fixes (mc14.md §5, §6.3,
+§13). The app's two-seat views follow the new flag; three-seat panels are UA4's.
+
+| Addition | Where | What |
+|---|---|---|
+| `NodeFlags::pot_players` | types.hpp | `nlhe_mccfr` postflop nodes: the number of players who saw the flop in this pot (2 or 3; stays 3 after a postflop fold); 0 elsewhere (preflop nodes, `hu_postflop`, stubs) |
+| standalone three-way spots | `job_create("nlhe_mccfr")`, `estimate`, `solution_open` | a gs.spot/2 of three seats starting on the flop, turn or river builds, solves, saves and opens (gs.sol/2 game `nlhe_postflop3`, gsol_format.md §8.7) |
+| metrics | `nlhe_mccfr_info().metrics` | `exploitability_pct` (% pot) and `exploitability_chips` for those spots: sampled best-response estimates; also `gain_pct_seat0..2`, `ev_seat0..2` |
+
+**Three-way pots.** A node with `flags.pot_players` > 2 is not a heads-up node even when `live_seats` has two
+seats (after a postflop fold the folded hand's cards are dead; heads-up hand math would ignore them):
+`live_seat_view()` returns it unchanged, `runout_report` refuses it (`kUnsupported`), and the app's
+`has_live_pair` is false (its panels list every seat, the node badge adds "3-way pot"). `matchups`, `equity`,
+`eqr`, `seat_eqr`, `seat_equity` and `action_freq_real` stay empty there; `seat_ev` and `action_ev_avg` are
+range averages over sampled joint deals. A heads-up pot of a blueprint has `pot_players` 2 and keeps §4.15.
+
+**The node of a standalone three-way spot.** `seats` are the spot's three seats in postflop order with roles
+OOP, MID, IP; `live_seats` `{0, 1, 2}` (two after a fold); `flags.abstracted` true, `runouts`, `locks`,
+`tree_edit` false; `pot_players` 3. Paths are the spot's postflop tokens (`X`, `C`, `F`, `B<n>`, `R<n>`, `A<n>`,
+optionally `SEAT:`-prefixed; `D<card>` at the turn and river chance nodes; the root is `-`, no flop step);
+`r:` node ids are `kUnsupported`. `header.pot` is the contested pot (uncalled chips left out). Strategy,
+`bucket`, `reach` and `present` per seat as blueprint postflop nodes; values (`ev`, `ev_se`, `action_ev`,
+`action_ev_se`) are sampled on demand per seat and combo (`values_estimated`; §4.17's error rules, infinite
+under 32 samples); a folded seat's rows are 0. `chance()` deals one card (`street` the one it starts).
+`Capabilities`: `card_abstraction`, `max_seats` 3, `preflop` false, `runouts` false, `node_locking` false,
+`resumable` and Full saves for live jobs and opened Full files, Standard always. `probe_solution` reports
+`abstraction_available` for `nlhe_postflop3` files as for blueprints. The primary metric of such a job is
+`exploitability_pct` (a target stops it), though `EngineInfo::primary_metric` stays `avg_pos_regret_mbb` (the
+engine's default for preflop spots); `isolver solve` picks `nlhe_mccfr` for three-seat spots.
+
 ### 4.19 MC12a additions: local best response (C1; 2026-12-09)
 
 Additive: two types at the end of types.hpp and one `Solution` method (§4.18 is reserved for MC14). The engine
@@ -1325,3 +1360,27 @@ convention, so they compare with `gs.flop_eval/1`'s `t1.br`).
 | `rich_nodes` | the largest richer tree per responder position (OOP, IP); 0 without extra sizes |
 | `unmapped_decisions`, `unmapped_fallback`, `unmapped_actions`, `unmapped_runs`, `unmapped_value_mbb` | with extra sizes: blueprint decisions the translation cannot place (the template has no decision left there, typically its all-in was called where the richer tree leaves chips behind); the blueprint then checks or calls (`unmapped_fallback` `"check_call"`, `unmapped_actions` counts it), the runs that reached one, and their share of `lbr_mbb` |
 | `warnings` | options that were not (fully) used: extra sizes without a postflop blueprint (push/fold, preflop only), size lists the richer tree leaves as they are (a donk street set to `"none"`, one size after a raise); empty otherwise |
+
+### 4.20 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
+
+Additive: free functions in engine.hpp next to `store_open`; nothing in the engines or the file formats changes.
+
+| Name | What |
+|---|---|
+| `AbstractionPreset {id, buckets, fingerprint, verified}` | one MC9 preset: `bringup`, `default`, `b500`, `b2000`, `b5000`, `b10000`, `b20000`; `verified` false for b20000, whose fingerprint no `--preset b20000` build has confirmed yet (ua3.md §5) |
+| `abstraction_presets()` | the presets in that order, each with the fingerprint its build gives (builds are deterministic) |
+| `AbstractionFileState` | `kMissing`, `kCached`, `kBuilding` |
+| `abstraction_cache_entry(fingerprint, preset_id)` | the file's state in the cache, and its path |
+
+**Meaning.** `kCached`: the cache (`$GPUSOLVER_ABS_DIR`, else the user's cache folder, MC9) holds
+`<hex>.gsabs` of the fingerprint (files are named by their fingerprint, so a build that gives another fingerprint,
+for instance if b20000's entry is wrong, is never reported as that preset's file). Otherwise `kBuilding` while
+`gsabs build --preset <preset_id>` runs into that cache: the tool keeps a marker `<preset>.gsabs-building` next to
+the output. A thread of its own refreshes the marker's time every 10 s, whether or not the build logs; the tool
+removes it when the build ends, on an exception, and on Ctrl-C or SIGTERM. A marker not refreshed for
+`kAbstractionBuildFreshSeconds` (60 s) was left by a build that was killed and counts as `kMissing`. The marker is
+named after the preset only when every setting that shapes the tables is the preset's (`effective_preset()`,
+build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or `--buckets` make the build
+"custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
+is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
+preset (ua3.md §1.3).

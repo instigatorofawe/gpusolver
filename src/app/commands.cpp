@@ -54,7 +54,7 @@ constexpr std::array kCommands = {
     C("app.settings", M::kApp, "Settings...", P("Comma"), 1, false, R::kPreferences),
     C("app.quit", M::kApp, "Quit iSolver", P("Q"), 2, false, R::kQuit),
 
-    C("file.new", M::kFile, "New Spot", P("N"), 0),
+    C("file.new", M::kFile, "New...", P("N"), 0),  // UA3: the game chooser (unified_app.md §3.6)
     FEAT(C("file.new_from_template", M::kFile, "New from Template...", PS("N"), 0), Feature::kTemplateChooser),
     C("file.open", M::kFile, "Open...", P("O"), 0),
     C("file.open_recent", M::kFile, "Open Recent", {}, 0),
