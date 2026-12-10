@@ -257,6 +257,31 @@ cap fields; the preflop tab's preset choice, whose "Custom" only shows a file's 
   structure in `derived_from`.
 * **Not in scope:** rounding to the site's smallest unit, jackpot drops, rakeback; noted as later options.
 
+### 3.9 Stable layout while solving (added by the user 2026-12-09)
+
+The user: "when solving, the numbers changing often shift the UI layout. We should prevent that." Live numbers
+(iteration, time, exploitability and the other metrics, EVs, frequencies, combo counts, progress text) change
+width as their digits change, and layouts sized by their text move the controls around them.
+
+**Rules.**
+
+* **Reserved width.** Every live number sits in a box whose width does not depend on its current value: the
+  width of a template string for its format ("-888.88 bb", "100.0%", "8,888,888", "88:88:88") in the same font,
+  measured once per font and scale (an invisible template Text, or a token in the design system), not a literal
+  pixel count. Numbers right-align (or align on the decimal point in tables).
+* **Same-width digits.** Use the font's tabular figures where the renderer supports them; otherwise the reserved
+  width above covers proportional digits. Signs and units take fixed slots ("+"/"-" always reserved when a value can
+  be negative).
+* **Stable formats.** A value keeps its number of decimals while it updates (no 9.5 -> 10 -> 9.98 changes in
+  length); a unit switch (bb / chips / % pot) or a magnitude change (k, M) happens only on a user action or a
+  threshold with hysteresis.
+* **No text-driven layout in live areas.** Status bar, solve panel, metric rows, node panel, combo table and
+  grid corners are laid out by fixed or stretch sizes, never by the preferred width of changing text. Elided
+  text gets a tooltip.
+* **Regression gate.** A gate step solves for a few seconds and samples the geometry of the window's main
+  elements (panels, buttons, table columns) on every tick: no element may move or resize while only values
+  change. Run on Linux (Xvfb) and macOS (different fonts).
+
 ### 3.7 PLO: keep the shell neutral, build PLO views later
 
 - **No rewrite now.** The NLHE grid, combo arrays and 48 files stay. PL7 (plo_scope.md, 1.5 cycles) builds the
@@ -280,6 +305,7 @@ cap fields; the preflop tab's preset choice, whose "Custom" only shows a file's 
 | UA2 | **Solve the flop exactly in the GUI.** The command; the linked heads-up window with auto-save; the `derived_from` contract and back links; path translation; root values side by side; Compare Nodes across the two solutions; the cache by `spot_key` with `suit_perm` and target check, plus the in-session table. Gate (§5) | 1.0–1.25 | UA1, MC11 |
 | UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state; the launch window opens on the game chooser with the last kind preselected (§3.6) | 0.6 | MC7b |
 | UA5 | **Custom rake structures** (§3.8, added by the user 2026-12-09). `cap_tiers` un-reserved in the spot layer and engines; the rake editor sheet (%, cap, no flop no drop, tiers by players); named structures in a rake library; the preflop tab's Rake choice lists them; the heads-up tree tab's "from structure" picker; projections carry the tiered cap; tests and gate steps | 0.75 | UA3, MC14 |
+| UA6 | **Stable layout while solving** (§3.9, added by the user 2026-12-09). Audit every live number; reserved widths from template strings, tabular digits where available, fixed decimals, no text-driven layout in live areas; the geometry-sampling gate step on Linux and macOS | 0.5 | UA3, MC18 GUI (same files) |
 | (later) | Turn/river projections, Study with "All flops" reports, PLO views (PL7) | — | — |
 
 **Total for the unified interface beyond MC7b and MC11: about 3.6–4.35 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
