@@ -206,3 +206,44 @@ json.dump(d, open('6max_tiers.ispot', 'w'))
 EOF
 flock ~/gpusolver/.measure.lock build/isolver solve 6max_tiers.ispot --engine nlhe_mccfr --max-seconds 1800 -o 6max_tiers.isol
 ```
+
+## 7. Review fixes (2026-12-10)
+
+The independent review (1 major, 2 minor, 2 nits) and its scope gap, after merging main (PL2, PL3, MC11c step 1):
+
+* **Pots that end before the flop, tiers by `saw_flop` (major).** The docs said such a pot counts the players dealt
+  in; the engine gave it the base `cap`. The rule is now the engine's, stated once (spot_v2.md §4, gui_contracts.md
+  §4.22, the schema's description): with no flop no drop the pot is not raked at all; with it off, nobody saw the
+  flop, so by `saw_flop` the count is 0, no tier applies and `cap` does (none: uncapped), and by `dealt` the count
+  is the seats as for any pot. `settle_pots` now reads `players_saw_flop` only when `saw_flop` (0 otherwise, so no
+  caller can get a tier for a flop nobody saw); `nlhe_mccfr`'s game already counted 0. The other engines that settle
+  rake (`hu_postflop`, the 3-way flop game, MC10's heads-up subtrees, LBR) only settle pots that saw a flop;
+  `pushfold_exact` refuses rake. A preflop-rooted spot with tiers by `saw_flop`, no flop no drop off and no `cap`
+  warns at `/game/rake/cap` (those pots are raked uncapped). `rake_summary` says what such pots get ("preflop pots
+  raked too (cap 1 bb)"). Tests: `poker_showdown_hand_picked` (the core: no drop, base cap, uncapped, by dealt, whatever
+  `players_saw_flop` holds), `nlhe_game_ua5_rake_cap_tiers_settle` (five cases: by dealt / saw_flop, no flop no drop
+  on / off, with and without a base cap; every terminal's cap and utilities against `settle_pots`),
+  `spot_ua5_cap_tiers_warnings`, `app_ua5_structures`.
+* **The heads-up tree tab's Rake cap (minor).** The field shows the cap the solve uses: for a spot with `cap_tiers`
+  by `saw_flop`, the tier for two players (`SpotSetup::value("rake.cap")`); typing a cap writes `cap` and removes
+  `cap_tiers`, so the field and the compiled tree always agree; the From structure row's note says the tiers give
+  the cap; diagnostics under `/game/rake/cap_tiers` show at the field. Test: `app_ua5_tree_tab_rake_cap_follows_tiers`
+  (shown 15 of base 30, the export's cap 15; typed 20: cap 20, no tiers, export 20; undo; Rake % keeps the tiers; a
+  tier only above two shows the base cap).
+* **The library never loses structures (minor).** A `rake_structures.json` that cannot be read or is not a library
+  is kept as it is: the load message says so and names the backup, the editor's save note says it too, and the
+  next Save or Delete first renames it to `rake_structures.unreadable.json` (the first free of `.unreadable-2.json`,
+  ...), then writes; when the rename fails nothing is written. Entries the load cannot list (unreadable, invalid, a
+  repeated name, a built-in's name) are kept and written back by every save, as they were. Test:
+  `app_ua5_library_keeps_user_structures` (a trailing comma: refused, unchanged; Save through the editor: backup
+  byte-identical, the new file, the note; a second broken file: `-2`; three unlisted entries survive a save).
+* **Nits.** schemas/diagnostics.md quotes the real `by: dealt` message (tested verbatim). A postflop-rooted spot
+  whose tiers give it a cap of 0 with a rake warns at `/game/rake/cap_tiers/tiers/<i>/cap`; a base cap of 0 that a
+  tier replaces no longer warns (tests: `spot_ua5_cap_tiers_warnings`, `mc14_ua5_rake_cap_tiers_three_way`).
+* **Scope gap.** tools/mccfr/mc10_blueprint.cpp and mc12a_lbr.cpp build their `RakeRule` with `spot::rake_rule`, so
+  they settle tiers too.
+
+Results on the box (Release, clang, CUDA off, -j6 builds): `gpusolver_tests spot_` 43 of 43 (`spot_ua5` 3 of 3),
+`rake` 11 of 11, `poker_` 11 of 11; `gpusolver_mccfr_tests ua5` 4 of 4, `nlhe_game` 5 of 5, `rake` 5 of 5;
+`gpusolver_app_tests` 295 of 295 (`app_ua5` 8 of 8); `ctest -j4 --output-on-failure` 115 of 115 passed (20 skipped
+as usual); the GUI gate (Xvfb 1600x1000, `hu_postflop_stub`): 0 failures, 301 PASS lines, all `ua5-*` steps.
