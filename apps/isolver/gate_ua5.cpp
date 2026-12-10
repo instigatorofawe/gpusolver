@@ -81,7 +81,7 @@ struct UA5 {
     if (alive(d)) d->close_now();
     d = nullptr;
   }
-  RakeEditorState& rs(Document* d) { return d->window()->global<RakeEditorState>(); }
+  const RakeEditorState& rs(Document* d) { return d->window()->global<RakeEditorState>(); }
   // Clicks a control of the sheet or the tree row (rake_geo) at its reported rectangle; false while not drawn.
   bool click_at(Document* d, int id) {
     if (!alive(d) || !d->rake_editor()) return false;
