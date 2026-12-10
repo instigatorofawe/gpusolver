@@ -103,6 +103,15 @@ that changed length meanwhile, so it cannot pass on a frozen screen. The setup t
 its reference (the click opened the section); the Browser step needs the clicked class pinned and combo tile lines
 to watch.
 
+Before it reads a probe (the Run details header it clicks, each sample) the gate dispatches a pointer exit to the
+window (`settle()`): Slint instantiates a newly shown `if` or `for` (the estimate rows after Build, the Node locks
+rows after Go, the Run details rows) only when the window draws or takes an input event, and only then do those
+probes report and the layout around them settle. On Linux (Xvfb) the window draws every frame; on macOS a window
+the system does not redraw (covered, or the display asleep) kept stale probes: the header's rectangle from before
+the estimate rows showed, so the click landed above it and the section stayed closed (heads-up), and rows whose
+probes never reported (preflop: the section open, no row in the reference). Found on the Mac gate of 2026-12-10
+(`ua6-hu-setup-tab`, `ua6-preflop-setup-tab`: "no Run details row in the window").
+
 ## 4. Files
 
 New: `src/app/live_fields.{hpp,cpp}`, `tests/app/test_app_ua6.cpp`, `apps/isolver/live_layout.{hpp,cpp}`,
