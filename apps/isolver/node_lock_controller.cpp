@@ -470,7 +470,9 @@ void NodeLockController::push_header_and_status() {
   auto& w = *(*window_);
   const auto form = app_.settings().data.node_id;
   std::string id;
-  if (form == gs::app::NodeIdForm::kPio && !model_.node().header.pio_id.empty()) {
+  // A preflop node has no legacy-format id (MC7), even where the engine fills one for a heads-up tree.
+  if (form == gs::app::NodeIdForm::kPio && !model_.node().header.pio_id.empty() &&
+      model_.node().header.street != gs::api::Street::kPreflop) {
     id = model_.node().header.pio_id;
   } else {
     id = gs::app::display_node_id(model_.node_path(), form);

@@ -8,6 +8,7 @@
 // are saved (Full) and the file opens with its locks read-only.
 #include "gate_mc18.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <nlohmann/json.hpp>
 
@@ -33,7 +34,9 @@ struct MC18 {
   bool ok = true;
   std::string why;
   int q2o = -1;
+  int other = 0;            // the seat that is not locked (the big blind; seat ids follow the engine)
   double ev_bb_before = 0;  // the big blind's exploit value right after Apply
+  std::string seat(int s) const { return "ev_seat" + std::to_string(s); }
 
   bool alive(const Document* d) const {
     if (!d) return false;
@@ -72,6 +75,24 @@ struct MC18 {
     return {};
   }
 };
+
+// The all-in share of class `cls` at `v` (the smallest over its in-range combos; -1 when none is in range).
+double class_push(const gs::api::NodeView& v, int cls) {
+  int allin = -1;
+  for (size_t a = 0; a < v.header.actions.size(); ++a)
+    if (v.header.actions[a].kind == gs::api::ActionKind::kAllIn) allin = int(a);
+  if (allin < 0 || cls < 0) return -1;
+  const auto& info = gs::app::class_table()[size_t(cls)];
+  const size_t n = size_t(gs::app::kNumCombos), base = size_t(v.header.actor) * n;
+  double lo = -1;
+  for (int i = 0; i < info.count; ++i) {
+    const size_t c = size_t(info.combos[size_t(i)]);
+    if (v.reach.size() > base + c && !(v.reach[base + c] > 0)) continue;
+    const double f = double(v.strategy[size_t(allin) * n + c]);
+    lo = lo < 0 ? f : std::min(lo, f);
+  }
+  return lo;
+}
 
 gs::app::SpotDocument pushfold_on_mccfr() {
   gs::app::SpotDocument d = gs::app::preflop_document(gs::app::find_preflop_preset("pf_2_10bb")->setup);
@@ -160,6 +181,8 @@ void add_mc18_steps(const GateHooks& hooks) {
     u->start();
     u->need(node.header.kind == gs::api::NodeKind::kDecision && node.flags.locks, "a lockable preflop decision");
     u->need(u->P->menu_state("analysis.node_locking").enabled, "Analysis ▸ Node Locking… enabled");
+    u->other = 1 - node.header.actor;
+    u->need(node.header.actor == 0 || node.header.actor == 1, "a heads-up actor");
     u->h.record("mc18-nodelock-enabled", u->ok, u->verdict("root '" + node.header.path + "', actor " + std::to_string(node.header.actor)));
     u->P->command("analysis.node_locking");
     return true;
@@ -222,25 +245,30 @@ void add_mc18_steps(const GateHooks& hooks) {
     }
     auto& ws = *u->P->workspace();
     // The job re-measures at once; the preflop tab shows the gains and the exploit's value.
-    if (!ws.job().metric("gain_pct_seat1") && u->h.waited() < 100) return false;
+    if (!ws.job().metric("gain_pct_seat" + std::to_string(u->other)) && u->h.waited() < 100) return false;
     if (ws.tab() != gs::app::Tab::kTree) u->P->command("view.tab.tree");
     if (u->h.waited() < 3) return false;
     u->start();
     auto* pf = u->P->preflop_tab();
     const auto& tab = pf->model();
     u->need(!ws.locks_doc().empty() && ws.unlocked_values().has_value(), "locks and the values before them");
+    if (const auto* snap = u->P->browser().snapshot(); snap && snap->node().header.path == "-") {
+      const double q = class_push(snap->node(), u->q2o);
+      u->need(q > 0.999, "Q2o pushes always at the root (" + std::to_string(q) + ")");
+    }
     u->need(u->P->window()->global<PreflopState>().get_locks_shown(), "the Node locks section");
     const std::string gain = u->lock_row(u->P, "Gain");
     u->need(gain.find("% pot") != std::string::npos, "the gains ('" + gain + "')");
-    const std::string bb = u->lock_row(u->P, tab.seat_name(1) + " exploit");
+    const std::string bb = u->lock_row(u->P, tab.seat_name(u->other) + " exploit");
     u->need(!bb.empty() && bb.find("before the locks") != std::string::npos, "the big blind's exploit value ('" + bb + "')");
-    if (const auto e1 = ws.job().metric("ev_seat1"); e1 && ws.unlocked_values() && ws.unlocked_values()->ev.size() > 1 &&
-                                                      ws.unlocked_values()->ev[1])
-      u->ev_bb_before = *e1 - *ws.unlocked_values()->ev[1];
+    const size_t o = size_t(u->other);
+    if (const auto e1 = ws.job().metric(u->seat(u->other)); e1 && ws.unlocked_values() && ws.unlocked_values()->ev.size() > o &&
+                                                           ws.unlocked_values()->ev[o])
+      u->ev_bb_before = *e1 - *ws.unlocked_values()->ev[o];
     u->h.record("mc18-applied", u->ok, u->verdict(u->lock_rows(u->P)));
     // Stop on the big blind's gain (Targets::target_seat), and more iterations.
     auto& ts = u->P->window()->global<TreeState>();
-    ts.invoke_choice_set(slint::SharedString("pf.stop_on"), 2);
+    ts.invoke_choice_set(slint::SharedString("pf.stop_on"), u->other + 1);
     ts.invoke_field_edited(gs::app::PreflopTabModel::kMaxIterations, "48");
     ts.invoke_field_done(gs::app::PreflopTabModel::kMaxIterations);
     return true;
@@ -251,7 +279,7 @@ void add_mc18_steps(const GateHooks& hooks) {
     auto& ws = *u->P->workspace();
     u->start();
     const auto& ps = u->P->window()->global<PreflopState>();
-    u->need(ws.go_targets().target_seat == 1 && ps.get_stop_on() == 2, "Stop on the big blind's gain");
+    u->need(ws.go_targets().target_seat == u->other && ps.get_stop_on() == u->other + 1, "Stop on the big blind's gain");
     u->need(ps.get_target_unit() == "% pot", "the target in % pot ('" + std::string(ps.get_target_unit()) + "')");
     u->need(ws.go_targets().max_iterations == 48, "48 iterations");
     u->h.shot(u->P->window()->window(), "mc18_preflop_locks_applied.png");
@@ -267,20 +295,27 @@ void add_mc18_steps(const GateHooks& hooks) {
         u->h.record("mc18-solve-locked", false, "failed: " + ws.job().progress().error.message);
         return true;
       }
+      // Finished early (the gain reached its target?): say so rather than time out.
+      if (ws.job().state() == gs::api::JobState::kFinished && ws.job().progress().iteration > 8 && u->h.waited() > 20) {
+        u->h.record("mc18-solve-locked", false, "stopped at iteration " + std::to_string(ws.job().progress().iteration) +
+                                                    ": " + ws.job().status_line());
+        return true;
+      }
       return false;
     }
     if (u->h.waited() < 3) return false;
     u->start();
     const auto& tab = u->P->preflop_tab()->model();
-    const std::string bb = u->lock_row(u->P, tab.seat_name(1) + " exploit");
-    const auto e1 = ws.job().metric("ev_seat1");
+    const std::string bb = u->lock_row(u->P, tab.seat_name(u->other) + " exploit");
+    const auto e1 = ws.job().metric(u->seat(u->other));
+    const size_t o = size_t(u->other);
     double now = 0;
-    if (e1 && ws.unlocked_values() && ws.unlocked_values()->ev.size() > 1 && ws.unlocked_values()->ev[1])
-      now = *e1 - *ws.unlocked_values()->ev[1];
+    if (e1 && ws.unlocked_values() && ws.unlocked_values()->ev.size() > o && ws.unlocked_values()->ev[o])
+      now = *e1 - *ws.unlocked_values()->ev[o];
     u->need(bb.starts_with("+"), "the big blind wins against the lock ('" + bb + "')");
     u->need(now > u->ev_bb_before, "its exploit value grew (" + std::to_string(u->ev_bb_before) + " -> " +
                                        std::to_string(now) + " mbb/hand)");
-    const auto g1 = ws.job().metric("gain_pct_seat1");
+    const auto g1 = ws.job().metric("gain_pct_seat" + std::to_string(u->other));
     u->need(g1 && *g1 < 1.0, "the big blind's gain small");
     u->need(!ws.job().stats().gains.empty(), "the run details list the gains");
     u->h.shot(u->P->window()->window(), "mc18_preflop_locks_solved.png");
@@ -351,6 +386,8 @@ void add_mc18_steps(const GateHooks& hooks) {
     u->need(w->get_read_only() && !w->get_can_edit() && !w->get_can_save(), "read-only");
     u->need(banner.find("opened solution files") != std::string::npos, "the banner ('" + banner + "')");
     u->need(nl->model().locked_classes().size() == 169, "the locked classes shown");
+    const double q = class_push(nl->model().node(), u->q2o);
+    u->need(q > 0.999, "the file's root: Q2o pushes always (" + std::to_string(q) + ")");
     u->h.shot(w->window(), "mc18_nodelock_read_only.png");
     u->h.record("mc18-read-only", u->ok, u->verdict(banner));
     nl->close();

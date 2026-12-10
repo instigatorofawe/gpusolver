@@ -548,9 +548,9 @@ std::string PreflopTabModel::engine_line() const {
 
 std::string PreflopTabModel::target_label() const {
   const int32_t seat = ws_.go_targets().target_seat;
-  if (seat >= 0 && seat < ws_.seat_count())
-    return seat_name(seat) + "'s best-response gain (% pot; reported with locks on exact games, else the solve "
-           "stops on " + metric().label + ")";
+  // Short: the field's line is narrow. Where the gain is not reported (no locks, or not an exact game) the job
+  // stops on the primary metric; the Node locks section's Gain row says why.
+  if (seat >= 0 && seat < ws_.seat_count()) return seat_name(seat) + "'s best-response gain (% pot)";
   const MetricDisplay m = metric();
   return m.label + (m.unit.empty() ? "" : " (" + m.unit + ")");
 }

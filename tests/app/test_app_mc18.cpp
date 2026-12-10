@@ -450,6 +450,11 @@ TEST(app_mc18_locks_save_open_and_continue) {
   NodeLockModel ro;
   CHECK(open_editor(ro, *b, br));
   CHECK(ro.read_only() && !ro.can_edit() && ro.locked_classes() == sorted);
+  {  // the file's root plays the lock: Q2o always all-in
+    const int allin = engine_index_of(br, api::ActionKind::kAllIn);
+    for (int i = 0; i < class_table()[size_t(q2o)].count; ++i)
+      CHECK(br.strategy[size_t(allin) * N + size_t(class_table()[size_t(q2o)].combos[size_t(i)])] > 0.999f);
+  }
   PreflopTabModel btab(*b);
   const auto brows = btab.lock_rows();
   CHECK(row_named(brows, "Locked") && row_named(brows, "Locked")->value.find("read-only") != std::string::npos);
