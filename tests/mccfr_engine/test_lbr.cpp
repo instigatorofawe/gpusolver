@@ -492,6 +492,17 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
               t1["exploitability_chips"].get<double>());
   CHECK(lbr_chips <= t1["exploitability_chips"].get<double>() + 3 * lbr_se);
   CHECK(lbr_chips > 3 * lbr_se);
+  // The same subgame with preflop "lbr" (one LBR configuration for the whole game and its subgames): a subgame never
+  // uses the preflop rule, so it needs no class table (none in this directory) and gives the same bits.
+  {
+    LbrQuery x = sq;
+    x.preflop = "lbr";
+    x.tables_dir = scratch("no_tables").string();
+    const LbrReport xr = sol->lbr(x);
+    CHECK(xr.status.ok());
+    if (!xr.status.ok()) std::fprintf(stderr, "  subgame lbr, preflop lbr: %s\n", xr.status.message.c_str());
+    CHECK(xr.lbr_mbb == sr.lbr_mbb && xr.se_mbb == sr.se_mbb && xr.deals == sr.deals);
+  }
 
   // Errors.
   {

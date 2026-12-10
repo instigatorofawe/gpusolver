@@ -61,7 +61,8 @@ struct LbrOptions {
   std::string extra_bets;
   LbrPreflop preflop = LbrPreflop::kCall;
   LbrEquity equity = LbrEquity::kRange;
-  // LbrPreflop::kLbr: the heads-up class table (deal counts and all-in equities of class pairs). Not owned.
+  // LbrPreflop::kLbr: the heads-up class table (deal counts and all-in equities of class pairs). Not owned. Not
+  // needed in a subgame (root >= 0), which never uses the preflop rule.
   const equity::HuClassTable* preflop_table = nullptr;
   // A subgame: the preflop node id of a flop root with postflop and its flop (three distinct cards). Deals are the
   // two seats' hands drawn from their reach at the root (initial weight x their own preflop actions on the line,

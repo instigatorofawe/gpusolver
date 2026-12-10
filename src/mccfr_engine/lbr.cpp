@@ -552,7 +552,8 @@ void build(Setup& s) {
     s.pre_cc[size_t(id)] = c;
     s.pre_fold[size_t(id)] = f;
   }
-  if (s.o.preflop == LbrPreflop::kLbr) {
+  // A subgame starts at a flop root and never uses the preflop rule, so it needs no class table.
+  if (s.o.preflop == LbrPreflop::kLbr && s.o.root < 0) {
     if (!s.o.preflop_table) throw std::invalid_argument("LBR: preflop \"lbr\" needs the heads-up class table");
     s.eqc.resize(size_t(K) * K);
     for (int i = 0; i < K; ++i)
