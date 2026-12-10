@@ -7,7 +7,7 @@ namespace gs::mccfr::nlhe {
 
 FullWidthTrainer::FullWidthTrainer(const rules::PreflopTree& tree, GameSettings settings, pushfold::ClassTables tables,
                                    FwOptions options)
-    : tree_(&tree), settings_(std::move(settings)), tables_(std::move(tables)) {
+    : settings_(std::move(settings)), tables_(std::move(tables)) {
   if (tree.seats() != 2) throw std::invalid_argument("full-width trainer: heads-up trees only");
   cg_ = std::make_unique<pushfold::ClassGame>(tree, tables_, TerminalModel::kTrueGame);
   if (settings_.blueprint && !settings_.blueprint->empty())
@@ -30,6 +30,7 @@ std::vector<float> FullWidthTrainer::current_postflop() const {
 std::array<double, 2> FullWidthTrainer::current_values() { return pre_->current_values(); }
 const pushfold::ClassGame& FullWidthTrainer::class_game() const { return *cg_; }
 const TiedRootValues* FullWidthTrainer::postflop() const { return post_.get(); }
+double FullWidthTrainer::preflop_seconds() const { return pre_->preflop_seconds(); }
 uint64_t FullWidthTrainer::memory_bytes() const {
   return (post_ ? post_->memory_bytes() : 0) + uint64_t(3 * cg_->profile_size() * sizeof(double));
 }
