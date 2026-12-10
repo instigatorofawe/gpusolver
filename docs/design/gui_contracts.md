@@ -1384,3 +1384,29 @@ build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or
 "custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
 is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
 preset (ua3.md §1.3).
+
+### 4.23 UA6 additions: live fields that keep their place (C3′ / C10′; 2026-12-09)
+
+Additive; ua6.md has the audit. §4.21 and §4.22 are UA4's and UA5's.
+
+| Name | What |
+|---|---|
+| `gs::app::live` (`src/app/live_fields.hpp`) | the live-number formats and their templates; pure, no Slint |
+| `kIterationTemplate`, `kElapsedTemplate`, `kStateTemplate`, `kExploitTemplate`, `kNone` | "8,888,888", "88 min 88 s", "Running (warm-up)", "Exploitable for 888.888 % of the pot per hand", "–" |
+| `metric_template(MetricDisplay)`, `readout_metric_template(engine_id)` | the widest text of a metric's format ("888.88% pot", "888.8%", "88888 <unit>", "-" first when higher is better); the readout's: the wider of the engine's primary metric and "888.88% pot" |
+| `iteration(n)`, `elapsed(s)`, `fixed_width(v, int_digits, decimals)`, `metric(md, v)` | formats that stay within their template: "12.3M" past 10 M iterations, "123 h" past 100 h, decimals dropped one by one as the integer part grows, three significant digits then "k" / "M" |
+| `fits(value, tmpl)` | the tests' model: no more digits and no more code points than the template |
+| `widest_like(value)` | each number as "-" and at least three 8s with its decimals: a combo tile line's value template |
+| `ReadoutInput`, `Readout`, `readout(in)` | the status bar's readout as fields (iteration, metric, time, state) once a solve has iterations, else one text |
+| `run_detail_rows(job, targets)` | Run details: the same labels in the same order for a job's life ("–" until reported) |
+
+**Slint.** `components/live_text.slint`: `LiveText` (its width from `template` in its own font, right-aligned by
+default, tooltip when elided), `LiveRow` ("label value", fixed `lines`, wrapped then elided), `global LiveLayout`
+(the templates C++ pushes; probes) and `LiveProbe`. `StatusBar` gains `readout-split` and `readout-fields`
+(DocumentWindow passes them). `TileLineData` gains `value-template`: a tile line chooses its label form for the
+template's width when that fits, so the form does not switch as the value's digits change. A new live number in the
+UI goes in a LiveText or LiveRow with a template from `gs::app::live`, never in a box sized by its text.
+
+**Probes.** `apps/isolver/live_layout.hpp` `live_slot`: status bar 0-10, tree tab 20-45, preflop tab 50-93
+(`kCount` 96); on under `--gate`, `--e2e` and `--perf`. The UA6 gate (gate_ua6.cpp) samples them with TreeState's
+and ViewsBridge's probes and fails on any move.

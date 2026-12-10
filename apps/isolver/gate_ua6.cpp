@@ -33,7 +33,8 @@ namespace {
 namespace fs = std::filesystem;
 
 // How long each phase samples (ticks of the gate, 150 ms) and the tolerance of a "move" (logical px).
-constexpr int kSampleTicks = 24;
+constexpr int kSampleTicks = 24;  // at least; then on until a field changed length (at most kMaxSampleTicks)
+constexpr int kMaxSampleTicks = 80;
 constexpr int kMinSamples = 10;
 constexpr float kTolerance = 0.5f;
 
@@ -57,6 +58,7 @@ struct Watch {
   std::set<std::string> moved;  // "live:8 x 412->418" (the first change of each key)
   std::set<std::string> readouts, widths;  // widths: the fields' lengths "it/metric/time"
   std::string first_readout, last_readout;
+  int clicked_at = -1;  // the Browser phase: the tick its class was clicked
   void reset() { *this = Watch{}; }
 };
 
@@ -187,12 +189,13 @@ struct UA6 {
     if (!lengths.empty()) watch.widths.insert(lengths);
   }
   // The phase's verdict: no change, enough samples, values that changed (in length too).
-  void judge(const std::string& step, const std::string& what) {
+  void judge(const std::string& step, const std::string& what, bool tiles = false) {
     start();
     need(watch.samples >= kMinSamples, std::to_string(watch.samples) + " samples while running (want " +
                                            std::to_string(kMinSamples) + ")");
     need(watch.readouts.size() >= 4, "the readout changed " + std::to_string(watch.readouts.size()) + " times");
     need(watch.widths.size() >= 2, "no field changed length (iteration, metric, time)");
+    if (tiles) need(!watch.base_fits.empty(), "no combo tile lines to watch (the clicked class shows none)");
     std::string moved;
     int n = 0;
     for (const auto& m : watch.moved)
@@ -220,7 +223,7 @@ gs::app::SpotDocument hu_spot(const fs::path& docs) {
   gs::api::Targets t;
   t.target_metric = 0;  // no early stop: the time limit ends it
   t.max_iterations = 0;
-  t.max_seconds = 16;
+  t.max_seconds = 40;
   d.targets = t;
   return d;
 }
@@ -231,7 +234,7 @@ gs::app::SpotDocument preflop_spot() {
   gs::api::Targets t = d.targets.value_or(gs::api::Targets{});
   t.target_metric = 0;
   t.max_iterations = 0;
-  t.max_seconds = 16;
+  t.max_seconds = 40;
   t.target_seat = 0;  // a seat's gain as the stop metric: the Node locks section shows (MC18)
   d.targets = t;
   return d;
@@ -291,6 +294,7 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     if (u->watch.samples == 0 && (!measured || u->h.waited() < 3)) return false;
     u->sample(*d);
     if (u->watch.samples < kSampleTicks) return false;
+    if (u->watch.widths.size() < 2 && u->watch.samples < kMaxSampleTicks) return false;
     u->h.shot(d->window()->window(), p + "_setup_tab.png");
     u->judge(p + "-setup-tab", "setup tab while solving");
     d->command("view.tab.browser");
@@ -309,7 +313,7 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     }
     if (u->watch.samples == 0) {
       if (d->browser().loading() || !d->browser().snapshot() || u->h.waited() < 4) return false;
-      if (u->h.waited() == 4) {
+      if (u->watch.clicked_at < 0) {
         // The first class in the acting seat's range; clicked, it stays the combo detail's class.
         const auto& vb = d->window()->global<ViewsBridge>();
         const auto cells = vb.get_grid_cells();
@@ -318,14 +322,19 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
           if (cells->row_data(size_t(k))->state == 0) pick = k;
         vb.invoke_cell_clicked(pick);
         d->window()->window().dispatch_pointer_exit_event();
+        u->watch.clicked_at = u->h.waited();
+        u->h.info(p + "-pick", "clicked class " + std::to_string(pick) + " of " +
+                                   std::to_string(cells->row_count()) + " cells; pinned " +
+                                   std::to_string(vb.get_pinned_cell()));
         return false;
       }
-      if (u->h.waited() < 7) return false;
+      if (u->h.waited() < u->watch.clicked_at + 3 || d->browser().loading()) return false;
     }
     u->sample(*d);
     if (u->watch.samples < kSampleTicks) return false;
+    if (u->watch.widths.size() < 2 && u->watch.samples < kMaxSampleTicks) return false;
     u->h.shot(d->window()->window(), p + "_browser.png");
-    u->judge(p + "-browser", "Browser while solving");
+    u->judge(p + "-browser", "Browser while solving", true);
     return true;
   }, 200);
   add(p + "-close", [u, doc] {
