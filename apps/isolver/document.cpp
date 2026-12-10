@@ -22,6 +22,7 @@
 #include "node_lock_controller.hpp"  // U11
 #include "png.hpp"             // U15: Grid Image export
 #include "solution_files.hpp"  // S2 U4a
+#include "shell_catalog.hpp"   // UA4: heads-up-only titles
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "app/preflop.hpp"
@@ -511,7 +512,8 @@ MenuState Document::menu_state(std::string_view id) const {
   // UA4 (gui_contracts.md §4.21): a heads-up-only view says why it is off at a node in a 3-way pot, in its title.
   auto hu_only = [&](const gs::api::NodeView& n) {
     const std::string suf = gs::app::heads_up_only_suffix(n);
-    if (c && !suf.empty()) m.title = std::string(c->title) + suf;
+    if (suf.empty()) return;
+    if (const auto sc = find_shell_command(id)) m.title = sc->menu_title() + suf;  // the shell's items (Analysis)
   };
   if (id == "edit.undo") {
     m.title = w.document().undo_stack().undo_title();
