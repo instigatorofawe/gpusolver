@@ -260,7 +260,7 @@ RefResult reference_settle(const PotInput& in, const std::vector<uint32_t>& keys
   }
   const bool on = rake.rate > 0 && (in.saw_flop || !rake.no_flop_no_drop) && total > 0;
   if (on) {
-    const int count = rake.tier_by == RakeTierBy::kDealt ? n : in.players_saw_flop;
+    const int count = rake.tier_by == RakeTierBy::kDealt ? n : in.saw_flop ? in.players_saw_flop : 0;
     double cap = rake.cap;
     for (int i = 0; i < rake.num_tiers; ++i)
       if (rake.tiers[size_t(i)].players_gte <= count) cap = rake.tiers[size_t(i)].cap;
@@ -811,6 +811,30 @@ TEST(poker_showdown_hand_picked) {
     rk.rate = 0.05;
     rk.cap = std::numeric_limits<double>::quiet_NaN();
     CHECK(!rk.validate().empty());
+  }
+  // A pot that ends before the flop (UA5, spot_v2.md §4): not raked with no flop no drop; with it off, tiers by
+  // players who saw the flop count 0 (no tier: `cap`, uncapped when none), whatever players_saw_flop holds; tiers by
+  // players dealt in count the seats.
+  {
+    PotInput in = make_input(6, {10, 200, 200, 0, 0, 0}, 0b111011);  // a 3-bet pot folded preflop: 410 chips
+    in.players_saw_flop = 6;                                         // not read without a flop
+    RakeRule rk;
+    rk.rate = 0.05;
+    rk.cap = 4;
+    rk.num_tiers = 2;
+    rk.tiers[0] = {2, 8};
+    rk.tiers[1] = {5, 12};
+    rk.tier_by = RakeTierBy::kSawFlop;
+    CHECK_NEAR(settle_pots(in, {}, rk).rake, 0.0, 0);  // no flop, no drop
+    rk.no_flop_no_drop = false;
+    CHECK_NEAR(settle_pots(in, {}, rk).rake, 4.0, 1e-12);  // nobody saw the flop: the base cap
+    rk.cap = std::numeric_limits<double>::infinity();
+    CHECK_NEAR(settle_pots(in, {}, rk).rake, 20.5, 1e-12);  // no base cap: 5% uncapped
+    rk.tier_by = RakeTierBy::kDealt;
+    CHECK_NEAR(settle_pots(in, {}, rk).rake, 12.0, 1e-12);  // six dealt in: the 5+ tier
+    in.saw_flop = true;                                     // (a flop seen by all six, for contrast)
+    rk.tier_by = RakeTierBy::kSawFlop;
+    CHECK_NEAR(settle_pots(in, {}, rk).rake, 12.0, 1e-12);
   }
 }
 

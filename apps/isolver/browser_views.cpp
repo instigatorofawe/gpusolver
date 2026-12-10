@@ -1107,6 +1107,7 @@ void BrowserViews::apply_combo() {
       x.swatch = l.swatch;
       x.color = pk::color(l.color);
       x.short_label = str(l.short_label);
+      x.value_template = str(l.value_template);  // UA6: the label's form holds (TileLine::value_template)
       lines.push_back(x);
     }
     d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);

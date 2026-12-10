@@ -23,11 +23,14 @@
 #include "png.hpp"             // U15: Grid Image export
 #include "solution_files.hpp"  // S2 U4a
 #include "shell_catalog.hpp"   // UA4: heads-up-only titles
+#include "app/live_fields.hpp"  // UA6: live formats
+#include "live_layout.hpp"      // UA6: live templates and probes
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "app/preflop.hpp"
 #include "platform.hpp"
 #include "preflop_tab.hpp"             // MC7
+#include "rake_editor_controller.hpp"  // UA5
 #include "threeway_tab.hpp"            // UA4
 #include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
@@ -54,8 +57,6 @@ std::vector<InfoRow> info_rows_vec(const std::vector<std::pair<std::string, std:
   for (const auto& [k, v] : rows) out.push_back(InfoRow{ss(k), ss(v)});
   return out;
 }
-
-std::string fmt(double v, int decimals) { return NumberFormat::fixed(v, decimals); }
 
 // Tooltips carry the shortcut (gui.md §2.12: "every button's tooltip shows its shortcut").
 std::string tip(std::string_view id, const std::string& text) {
@@ -177,6 +178,29 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
   bind_game_chooser();                                        // UA3
+  // UA5: the rake editor sheet (preflop: Rake ▸ Custom...) and the heads-up tree tab's "from structure" row.
+  rake_ = std::make_unique<RakeEditorController>(app_.model().rake_library(), *window_, RakeEditorController::Host{
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+      [this]() -> gs::app::PreflopTabModel* { return pf_ && ws_ && !closing_ ? &pf_->model() : nullptr; },
+      [this]() -> gs::app::TreeTabModel* { return tree_ && ws_ && !closing_ ? &tree_->model() : nullptr; },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (tree_) tree_->refresh();
+        if (pf_) pf_->refresh();
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+        refresh_menus();
+      },
+      [this] {
+        if (pf_ && ws_ && !closing_) pf_->push_rake();
+      },
+      [this] { drop_hover(); },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (pf_) pf_->push_rake();
+        window_->invoke_focus_tree_tab();
+      }});
   tree_editor_ = std::make_unique<TreeEditorController>(
       app_, ws,
       [this] {
@@ -309,6 +333,7 @@ void Document::bind_window() {
   w.set_line_boxes(line_.boxes);
   w.set_log_lines(log_);
   w.set_stats_rows(stats_rows_);
+  init_live_layout(w.global<LiveLayout>());  // UA6
   // L1: the tab strip (document_tabs(), Browser first) and the Linux Settings ▸ Theme submenu.
   tabs_ = std::make_shared<slint::VectorModel<TabEntry>>();
   for (const auto& t : document_tabs()) {
@@ -913,6 +938,10 @@ bool Document::shell_command(std::string_view id) {
     return false;
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree");
+  } else if (id == "rake.editor" || id == "rake.editor.library") {  // UA5: the preflop tab's Rake ▸ Custom...
+    if (rake_)
+      rake_->open(id == "rake.editor" && pf_ ? gs::app::RakeEditorModel::Purpose::kPreflop
+                                             : gs::app::RakeEditorModel::Purpose::kLibrary);
   } else {
     return false;
   }
@@ -1201,6 +1230,7 @@ void Document::close_confirmed() {
   if (node_lock_) node_lock_->detach();
   if (compare_nodes_) compare_nodes_->detach();
   if (pf_) pf_->detach();
+  if (rake_) rake_->detach();
   if (tw_) tw_->detach();  // UA4
   frame_at_close_ = current_frame();
   window_->hide();
@@ -1445,6 +1475,7 @@ void Document::tick() {
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   if (pf_) pf_->tick();      // MC7
+  if (rake_) rake_->tick();  // UA5: the library from another window, the tree tab's row
   if (tw_) tw_->tick();      // UA4
   sync_link_bar();           // UA2
   sync_status();
@@ -1627,6 +1658,7 @@ void Document::refresh_job_view(bool update_menus) {
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
   w.set_stale(job.stale());
+  w.set_readout_split(false);  // UA6: the fields only while a job runs, stops or has finished (below)
   if (ws.parked()) {
     w.set_connection_text(ss("Parked (focus to reload)"));
     w.set_readout_text(ss("Parked to save memory"));
@@ -1656,15 +1688,36 @@ void Document::refresh_job_view(bool update_menus) {
   }
   const auto state = job.state();
   const auto& pr = job.progress();
-  std::string state_text(gs::app::state_name(state));
-  if (!state_text.empty()) state_text[0] = char(std::toupper(static_cast<unsigned char>(state_text[0])));
-  if (state == JobState::kFailed && !pr.error.message.empty()) state_text += ": " + pr.error.message;
-  if (job.saving()) state_text += " (saving)";
-  const auto st = job.stats();
   // MC7: the engine's primary metric (exploitability for the HU engine, average positive regret for MCCFR).
-  const std::string metric_text = !st.exploitability.empty() ? st.exploitability : st.primary;
-  w.set_readout_text(ss(solve_readout({state, job.status_line(), st.iteration, metric_text, st.elapsed,
-                                       pr.phase, job.saving()})));
+  // UA6: field by field in boxes as wide as their templates (gs::app::live), so the bar never moves.
+  {
+    gs::app::live::ReadoutInput in;
+    in.state = state;
+    in.status_line = job.status_line();
+    in.iteration = pr.iteration;
+    in.elapsed_s = pr.elapsed_s;
+    in.phase = pr.phase;
+    in.saving = job.saving();
+    if (const auto pct = job.metric("exploitability_pct")) {
+      in.has_metric = true;
+      in.metric_display = {"exploitability_pct", "Exploitability", "% pot", true, true};
+      in.metric_value = *pct;
+    } else {
+      in.metric_display = job.primary_metric();  // UA4: a 3-way document overrides the engine's metric
+      if (const auto v = job.metric(in.metric_display.id)) in.has_metric = true, in.metric_value = *v;
+    }
+    const gs::app::live::Readout r = gs::app::live::readout(in);
+    push_live_templates(w.global<LiveLayout>(), job.engine_id());
+    w.set_readout_text(ss(r.text));
+    w.set_readout_split(r.split);
+    if (r.split) {
+      const std::vector<slint::SharedString> f = {ss(r.iteration), ss(r.metric), ss(r.elapsed), ss(r.state)};
+      auto cur = w.get_readout_fields();
+      bool same = cur && cur->row_count() == f.size();
+      for (size_t i = 0; same && i < f.size(); ++i) same = cur->row_data(i) == f[i];
+      if (!same) w.set_readout_fields(std::make_shared<slint::VectorModel<slint::SharedString>>(f));
+    }
+  }
   w.set_connection_text(ss(connection()));
   w.set_busy(state == JobState::kBuilding || state == JobState::kStopping || job.saving());
   if (node_lock_) node_lock_->sync_solving(solving());
@@ -1719,33 +1772,8 @@ void Document::refresh_job_view(bool update_menus) {
     return;
   }
   tree_job_dirty_ = false;
-  const auto& s = st;
-  std::vector<std::pair<std::string, std::string>> rows;
-  rows.emplace_back("State", state_text);
-  if (!s.iteration.empty()) rows.emplace_back("Iteration", s.iteration);
-  if (!s.exploitability.empty())
-    rows.emplace_back(
-        "Exploitability",
-        s.exploitability + (s.exploitability_chips.empty() ? "" : "  (" + s.exploitability_chips + ")"));
-  if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
-  if (s.exploitability.empty() && !s.primary.empty()) rows.emplace_back(s.primary_label, s.primary);
-  if (!s.samples.empty()) rows.emplace_back("Traversals", s.samples);
-  const gs::app::MetricDisplay md = job.primary_metric();
-  std::string tgt = target > 0 ? gs::app::format_metric(md, target) : std::string("none");
-  if (targets.max_iterations) tgt += ", max " + std::to_string(targets.max_iterations) + " it";
-  if (targets.max_seconds > 0) tgt += ", max " + fmt(targets.max_seconds, 0) + " s";
-  rows.emplace_back("Target", tgt);
-  if (!s.elapsed.empty()) rows.emplace_back("Elapsed", s.elapsed);
-  if (!s.it_per_s.empty()) rows.emplace_back("Speed", s.it_per_s);
-  if (!s.eta.empty()) rows.emplace_back("ETA", s.eta);
-  if (!s.memory.empty()) rows.emplace_back("Memory", s.memory);
-  std::string backend = s.backend;
-  if (!s.threads.empty()) backend += (backend.empty() ? "" : ", ") + s.threads;
-  if (!s.profile.empty()) backend += (backend.empty() ? "" : ", ") + s.profile;
-  if (!backend.empty()) rows.emplace_back("Backend", backend);
-  if (!s.values_at.empty()) rows.emplace_back("Values", s.values_at);
-  if (!s.stop_reason.empty()) rows.emplace_back("Stopped", s.stop_reason);
-  pk::sync(*stats_rows_, info_rows_vec(rows));
+  // UA6: the same rows for the whole solve ("–" until reported), one line each (gs::app::live).
+  pk::sync(*stats_rows_, info_rows_vec(gs::app::live::run_detail_rows(job, targets)));
   if (update_menus) refresh_menus();
 }
 

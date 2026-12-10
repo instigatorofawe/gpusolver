@@ -86,6 +86,110 @@ double number(Ctx& c, const json& o, const char* key, const std::string& ptr, do
   return x;
 }
 
+// UA5: game.rake.cap_tiers {by: "dealt" | "saw_flop", tiers: [{players_gte, cap}]} (spot_v2.md §4), the poker
+// core's RakeRule tiers: the last tier whose players_gte is at most the count replaces `cap`; none: `cap`.
+struct CapTiersIn {
+  bool by_saw_flop = false;
+  std::vector<std::pair<int, double>> tiers;  // ascending players_gte, cap in the spot's chips
+  std::optional<double> cap_for(std::optional<double> cap, int count) const {
+    for (const auto& [gte, c] : tiers)
+      if (gte <= count) cap = c;
+    return cap;
+  }
+  json to_json() const {
+    json t = json::array();
+    for (const auto& [gte, c] : tiers) t.push_back({{"players_gte", gte}, {"cap", c}});
+    return {{"by", by_saw_flop ? "saw_flop" : "dealt"}, {"tiers", t}};
+  }
+};
+
+// Reads rake.cap_tiers (absent or null: nullopt, no diagnostic). Errors at the member that is wrong; a tier that can
+// never apply to a spot of `seats` seats (players_gte above it) is a warning. nullopt on any error.
+std::optional<CapTiersIn> read_cap_tiers(Ctx& c, const json& rake, const std::string& ptr, int seats) {
+  const json* ct = member(rake, "cap_tiers");
+  if (!ct) return std::nullopt;
+  const int before = c.errors;
+  if (!ct->is_object()) {
+    c.err(ptr, "must be an object {by, tiers}");
+    return std::nullopt;
+  }
+  unknown_keys(c, *ct, ptr, {"by", "tiers"});
+  CapTiersIn out;
+  const json* by = member(*ct, "by");
+  if (!by)
+    c.err(ptr + "/by", "missing: \"dealt\" (players dealt in) or \"saw_flop\" (players who saw the flop)");
+  else if (!by->is_string() || (*by != "dealt" && *by != "saw_flop"))
+    c.err(ptr + "/by", "must be \"dealt\" or \"saw_flop\"");
+  else
+    out.by_saw_flop = *by == "saw_flop";
+  const json* tiers = member(*ct, "tiers");
+  if (!tiers || !tiers->is_array()) {
+    c.err(ptr + "/tiers", "missing or not an array of {players_gte, cap}");
+  } else if (tiers->empty()) {
+    c.err(ptr + "/tiers", "needs at least one tier (no tiers: leave cap_tiers out)");
+  } else if (int(tiers->size()) > kMaxRakeTiers) {
+    c.err(ptr + "/tiers", "at most " + std::to_string(kMaxRakeTiers) + " tiers");
+  } else {
+    int prev = 0;
+    for (size_t i = 0; i < tiers->size(); ++i) {
+      const json& t = (*tiers)[i];
+      const std::string tp = ptr + "/tiers/" + std::to_string(i);
+      if (!t.is_object()) {
+        c.err(tp, "must be an object {players_gte, cap}");
+        continue;
+      }
+      unknown_keys(c, t, tp, {"players_gte", "cap"});
+      const json* g = member(t, "players_gte");
+      int gte = 0;
+      if (!g)
+        c.err(tp + "/players_gte", "missing");
+      else if (!g->is_number() || g->get<double>() != std::floor(g->get<double>()) || g->get<double>() < 2 ||
+               g->get<double>() > 10)
+        c.err(tp + "/players_gte", "must be a whole number of players from 2 to 10");
+      else
+        gte = int(g->get<double>());
+      if (gte > 0 && gte <= prev)
+        c.err(tp + "/players_gte", "tiers must be in strictly ascending players_gte (" + std::to_string(gte) +
+                                       " follows " + std::to_string(prev) + ")");
+      if (gte > 0 && seats > 0 && gte > seats)
+        c.warn(tp + "/players_gte", "never applies: the spot has " + std::to_string(seats) + " seats");
+      if (!member(t, "cap")) c.err(tp + "/cap", "missing (chips; a tier always has a cap)");
+      const double cap = number(c, t, "cap", tp + "/cap", 0, 0, false);
+      if (gte > 0) {
+        out.tiers.push_back({gte, cap});
+        prev = std::max(prev, gte);
+      }
+    }
+  }
+  if (c.errors > before) return std::nullopt;
+  return out;
+}
+
+// Postflop-rooted spots (heads-up, three-way): every pot was seen by all `seats` seats, so tiers by players who saw
+// the flop give one cap; tiers by players dealt in need a number the spot does not record: refused, with the way out.
+// With a rake, a tier cap of 0 for this spot warns as a plain cap of 0 does (the spot is solved rake-free);
+// *applied says whether a tier replaced `cap`.
+std::optional<double> postflop_tier_cap(Ctx& c, const CapTiersIn& t, std::optional<double> cap, int seats,
+                                        double pct, const std::string& ptr, bool* applied) {
+  *applied = false;
+  if (!t.by_saw_flop) {
+    c.err(ptr + "/by", "a postflop spot does not record how many players were dealt in: use tiers by \"saw_flop\", "
+                       "or set the cap of the table size (the tree tab's From structure picker)");
+    return cap;
+  }
+  int tier = -1;
+  for (size_t i = 0; i < t.tiers.size(); ++i)
+    if (t.tiers[i].first <= seats) tier = int(i);
+  if (tier < 0) return cap;
+  *applied = true;
+  const double tc = t.tiers[size_t(tier)].second;
+  if (pct > 0 && tc == 0)
+    c.warn(ptr + "/tiers/" + std::to_string(tier) + "/cap",
+           "the tier for " + std::to_string(seats) + " players who saw the flop has cap 0, which means no rake: this "
+           "spot is solved rake-free");
+  return tc;
+}
+
 bool multiple_of(double v, double unit) {
   const double q = v / unit;
   return std::fabs(q - std::round(q)) <= 1e-9 * std::max(1.0, std::fabs(q));
@@ -430,6 +534,8 @@ CheckResult check(const std::string& text) {
   std::string ante_mode = "none";
   bool no_flop_no_drop = true;
   std::optional<double> rake_cap;
+  std::optional<CapTiersIn> cap_tiers;  // UA5
+  std::optional<double> tier_cap;      // the cap the tiers give this spot (rake_cap without tiers)
   BetLimit limit = BetLimit::kNoLimit;  // PL3: pot-limit hold'em solves on the HU engine too
   const json* game = member(s, "game");
   if (!game || !game->is_object()) {
@@ -469,16 +575,22 @@ CheckResult check(const std::string& text) {
         unknown_keys(c, *rake, "/game/rake", {"pct", "cap", "no_flop_no_drop", "cap_tiers"});
         rake_pct = number(c, *rake, "pct", "/game/rake/pct", 0, 0, false, 100);
         if (member(*rake, "cap")) rake_cap = number(c, *rake, "cap", "/game/rake/cap", 0, 0, false);
-        if (rake_pct > 0 && rake_cap && *rake_cap == 0)
-          c.warn("/game/rake/cap", "cap 0 means no rake (postflop-solver rule); use null for no cap");
         if (const json* nf = member(*rake, "no_flop_no_drop")) {
           if (!nf->is_boolean())
             c.err("/game/rake/no_flop_no_drop", "must be true or false");
           else
             no_flop_no_drop = nf->get<bool>();
         }
-        if (member(*rake, "cap_tiers"))
-          c.err("/game/rake/cap_tiers", "reserved: rake cap tiers are not supported yet");
+        // UA5: tiers by players who saw the flop give a heads-up postflop spot one cap (2 saw it).
+        const json* sj = member(s, "seats");
+        const int nseats = sj && sj->is_array() ? int(sj->size()) : 0;
+        cap_tiers = read_cap_tiers(c, *rake, "/game/rake/cap_tiers", nseats);
+        bool tier_applied = false;
+        if (cap_tiers)
+          tier_cap = postflop_tier_cap(c, *cap_tiers, rake_cap, nseats > 0 ? nseats : 2, rake_pct,
+                                       "/game/rake/cap_tiers", &tier_applied);
+        if (rake_pct > 0 && rake_cap && *rake_cap == 0 && !tier_applied)
+          c.warn("/game/rake/cap", "cap 0 means no rake (postflop-solver rule); use null for no cap");
       }
     }
   }
@@ -1066,7 +1178,7 @@ CheckResult check(const std::string& text) {
   hs.effective_stack = eff;
   hs.rake_pct = rake_pct;
   for (int p = 0; p < 2; ++p) hs.start_committed[p] = committed_of(seat_of[p]);
-  hs.rake_cap = rake_cap;
+  hs.rake_cap = cap_tiers ? tier_cap : rake_cap;  // UA5: the cap the tiers give two players who saw the flop
 
   // Effective Pio flags per street (streets before the start are dropped).
   std::array<std::array<bool, 2>, 3> eff_add{};  // [street][engine player]
@@ -1084,7 +1196,7 @@ CheckResult check(const std::string& text) {
     tc.limit = limit;
     // Rake (E15, docs/design/rake.md): gs.spot/2 pct -> rate, cap in display chips -> engine chips, null = none.
     tc.rake_rate = rake_pct / 100;
-    tc.rake_cap = rake_cap ? *rake_cap / chip_unit : std::numeric_limits<double>::infinity();
+    tc.rake_cap = hs.rake_cap ? *hs.rake_cap / chip_unit : std::numeric_limits<double>::infinity();
     for (int st = street; st < 3; ++st) {
       for (int p = 0; p < 2; ++p) {
         const SeatSizesIn& in = sz[st][seat_of[p]];
@@ -1215,6 +1327,7 @@ CheckResult check(const std::string& text) {
   if (ante_mode != "none") n["game"]["ante"]["amount"] = ante_amount;
   n["game"]["rake"] = {{"pct", rake_pct}, {"no_flop_no_drop", no_flop_no_drop}};
   if (rake_cap) n["game"]["rake"]["cap"] = *rake_cap;
+  if (cap_tiers) n["game"]["rake"]["cap_tiers"] = cap_tiers->to_json();  // UA5: keys change only with tiers
   n["seats"] = json::array();
   for (int i = 0; i < 2; ++i)
     n["seats"].push_back({{"id", seats[i].id},
@@ -1428,7 +1541,17 @@ CheckResult check_preflop(const std::string& text) {
         rake["cap"] = *x;
       }
       if (const json* x = member(*rk, "no_flop_no_drop"); x && x->is_boolean()) rake["no_flop_no_drop"] = *x;
-      if (const json* x = member(*rk, "cap_tiers"); x && !x->is_null()) rake["cap_tiers"] = *x;
+      // UA5: cap tiers by players dealt in or who saw the flop (nlhe_mccfr settles them with RakeRule::cap_for).
+      if (const std::optional<CapTiersIn> t = read_cap_tiers(c, *rk, base + "/game/rake/cap_tiers", r.seats())) {
+        rake["cap_tiers"] = t->to_json();
+        // A pot that ends before the flop was seen by no one: tiers by saw_flop never apply to it, `cap` does
+        // (spot_v2.md §4). Raked (no flop no drop off) and without a cap, such pots pay the percentage uncapped.
+        const json& p = rake["pct"];
+        if (t->by_saw_flop && !rake["no_flop_no_drop"].get<bool>() && !rake.contains("cap") && p.is_number() &&
+            p.get<double>() > 0)
+          c.warn(base + "/game/rake/cap", "no cap: pots that end before the flop are raked uncapped (nobody saw the "
+                                          "flop, so no tier by \"saw_flop\" applies to them)");
+      }
     }
   n["game"]["rake"] = rake;
   n["seats"] = json::array();
@@ -1599,6 +1722,46 @@ CheckResult check_preflop(const std::string& text) {
   return res;
 }
 
+// UA5: game.rake of a projected flop root: a flat rake whose cap is the one cap_tiers give this pot (`dealt` players
+// dealt in, `saw` of them at the flop), so the projected spot settles as the blueprint's root does.
+static json projected_rake(const json& game, int dealt, int saw) {
+  json rake = game.contains("rake") && game["rake"].is_object() ? game["rake"] : json::object();
+  if (member(rake, "cap_tiers")) {
+    const double cap = rake_rule(rake.dump()).cap_for(dealt, saw);
+    if (std::isfinite(cap))
+      rake["cap"] = cap;
+    else
+      rake.erase("cap");
+  }
+  rake.erase("cap_tiers");
+  return rake;
+}
+
+RakeRule rake_rule(const std::string& rake_json, double chip_unit) {
+  const json r = json::parse(rake_json.empty() ? "{}" : rake_json);
+  if (!r.is_object()) throw std::invalid_argument("game.rake must be an object");
+  if (!(chip_unit > 0)) throw std::invalid_argument("rake_rule: chip_unit must be > 0");
+  RakeRule out;
+  if (const json* p = member(r, "pct")) out.rate = p->get<double>() / 100.0;
+  if (const json* c = member(r, "cap")) out.cap = c->get<double>() / chip_unit;
+  if (const json* f = member(r, "no_flop_no_drop")) out.no_flop_no_drop = f->get<bool>();
+  if (const json* ct = member(r, "cap_tiers")) {
+    const std::string by = ct->at("by").get<std::string>();
+    if (by != "dealt" && by != "saw_flop") throw std::invalid_argument("game.rake.cap_tiers.by: " + by);
+    out.tier_by = by == "saw_flop" ? RakeTierBy::kSawFlop : RakeTierBy::kDealt;
+    const json& ts = ct->at("tiers");
+    if (!ts.is_array() || ts.size() > size_t(kMaxRakeTiers))
+      throw std::invalid_argument("game.rake.cap_tiers.tiers: at most 10");
+    for (const json& t : ts) {
+      RakeTier& rt = out.tiers[size_t(out.num_tiers++)];
+      rt.players_gte = t.at("players_gte").get<int>();
+      rt.cap = t.at("cap").get<double>() / chip_unit;
+    }
+  }
+  if (std::string why = out.validate(); !why.empty()) throw std::invalid_argument("game.rake: " + why);
+  return out;
+}
+
 const char* const kFullRangeText =
     "22+,A2s+,K2s+,Q2s+,J2s+,T2s+,92s+,82s+,72s+,62s+,52s+,42s+,32s,A2o+,K2o+,Q2o+,J2o+,T2o+,92o+,82o+,72o+,62o+,"
     "52o+,42o+,32o";
@@ -1636,9 +1799,7 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
   sp["schema"] = "gs.spot/2";
   const json& g = n.at("game");
   sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
-  json rake = g.contains("rake") ? g["rake"] : json::object();
-  rake.erase("cap_tiers");
-  sp["game"]["rake"] = rake;
+  sp["game"]["rake"] = projected_rake(g, tree.seats(), 2);  // UA5: the tiers' cap for this pot
   const json& seats = n.at("seats");
   sp["seats"] = json::array();
   for (int k = 0; k < 2; ++k) {
@@ -1689,9 +1850,7 @@ std::string postflop_root_spot_n(const std::string& normalized_spot_json, const 
   sp["schema"] = "gs.spot/2";
   const json& g = n.at("game");
   sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
-  json rake = g.contains("rake") ? g["rake"] : json::object();
-  rake.erase("cap_tiers");
-  sp["game"]["rake"] = rake;
+  sp["game"]["rake"] = projected_rake(g, tree.seats(), int(live.size()));  // UA5: the tiers' cap for this pot
   const json& seats = n.at("seats");
   sp["seats"] = json::array();
   for (size_t k = 0; k < live.size(); ++k) {
@@ -2030,6 +2189,8 @@ CheckResult check_multiway(const std::string& text) {
   std::string ante_mode = "none";
   bool no_flop_no_drop = true;
   std::optional<double> rake_cap;
+  std::optional<CapTiersIn> cap_tiers;  // UA5
+  std::optional<double> tier_cap;
   const json* game = member(s, "game");
   if (!game || !game->is_object()) {
     c.err("/game", "missing or not an object");
@@ -2063,7 +2224,14 @@ CheckResult check_multiway(const std::string& text) {
           if (!nf->is_boolean()) c.err("/game/rake/no_flop_no_drop", "must be true or false");
           else no_flop_no_drop = nf->get<bool>();
         }
-        if (member(*rake, "cap_tiers")) c.err("/game/rake/cap_tiers", "reserved: rake cap tiers are not supported yet");
+        // UA5: tiers by players who saw the flop give a three-way postflop spot one cap (all its seats saw it).
+        const json* sj = member(s, "seats");
+        const int nseats = sj && sj->is_array() ? int(sj->size()) : 0;
+        cap_tiers = read_cap_tiers(c, *rake, "/game/rake/cap_tiers", nseats);
+        bool tier_applied = false;
+        if (cap_tiers)
+          tier_cap = postflop_tier_cap(c, *cap_tiers, rake_cap, nseats > 0 ? nseats : 3, rake_pct,
+                                       "/game/rake/cap_tiers", &tier_applied);
       }
     }
   }
@@ -2248,7 +2416,7 @@ CheckResult check_multiway(const std::string& text) {
   mw.bb = bb;
   mw.pot = pot;
   mw.rake_pct = rake_pct;
-  mw.rake_cap = rake_cap;
+  mw.rake_cap = cap_tiers ? tier_cap : rake_cap;  // UA5: the cap the tiers give the seats who saw the flop
   mw.no_flop_no_drop = no_flop_no_drop;
   mw.tree = cfg;
   json n;
@@ -2259,6 +2427,7 @@ CheckResult check_multiway(const std::string& text) {
   if (ante_mode != "none") n["game"]["ante"]["amount"] = ante_amount;
   n["game"]["rake"] = {{"pct", rake_pct}, {"no_flop_no_drop", no_flop_no_drop}};
   if (rake_cap) n["game"]["rake"]["cap"] = *rake_cap;
+  if (cap_tiers) n["game"]["rake"]["cap_tiers"] = cap_tiers->to_json();  // UA5
   n["seats"] = json::array();
   for (size_t i = 0; i < seats.size(); ++i) {
     const double committed = !any_committed ? pot / double(seats.size()) : seats[i].committed.value_or(0.0);

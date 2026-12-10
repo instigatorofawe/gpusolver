@@ -20,6 +20,7 @@
 #include "app/library.hpp"
 #include "app/library_model.hpp"  // StoreRef
 #include "app/query_worker.hpp"
+#include "app/rake_library.hpp"
 #include "app/recent_files.hpp"
 #include "app/settings.hpp"
 #include "app/solver_registry.hpp"
@@ -35,7 +36,9 @@ struct AppPaths {
   std::filesystem::path state_file;     // state.json (UiStateStore)
   std::filesystem::path recovery_dir;   // crash-recovery copies of edited documents
   std::filesystem::path templates_dir;  // built-in templates (schemas/examples shipped with the app)
-  // settings_dir() / {settings.json, recent.json, state.json, Recovery}; templates_dir stays empty.
+  std::filesystem::path rake_file;      // UA5: the user's rake structures (rake_structures.json)
+  // settings_dir() / {settings.json, recent.json, state.json, Recovery, rake_structures.json}; templates_dir stays
+  // empty.
   static AppPaths defaults();
   // Everything under `dir` (tests, portable mode).
   static AppPaths under(const std::filesystem::path& dir);
@@ -57,6 +60,7 @@ class AppModel {
   RecentFiles& recent() { return recent_; }
   UiStateStore& ui_state() { return ui_state_; }
   Favorites& favorites() { return favorites_; }
+  RakeLibrary& rake_library() { return rake_library_; }  // UA5: built-in and user rake structures
   SolverRegistry& registry() { return registry_; }
   const SolverRegistry& registry() const { return registry_; }
   std::filesystem::path library_root() const { return settings_.current().library_root_path(); }
@@ -199,6 +203,7 @@ class AppModel {
   RecentFiles recent_;
   UiStateStore ui_state_;
   Favorites favorites_;
+  RakeLibrary rake_library_;  // UA5
   SolverRegistry registry_;
   std::vector<std::unique_ptr<Workspace>> windows_;
   std::vector<std::string> load_errors_;

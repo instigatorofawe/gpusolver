@@ -42,6 +42,7 @@ class NavController;            // S2 U4a: browser_nav.hpp
 class SolutionFilesController;  // S2 U4a: solution_files.hpp
 class NodeLockController;       // U11: node_lock_controller.hpp
 class CompareNodesController;   // U11: compare_nodes_controller.hpp
+class RakeEditorController;     // UA5: rake_editor_controller.hpp
 
 class Document {
  public:
@@ -116,6 +117,7 @@ class Document {
   void set_status(const std::string& message);
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed and for preflop documents
   PreflopTabController* preflop_tab() { return pf_.get(); }  // MC7; null for HU documents and once closed
+  RakeEditorController* rake_editor() { return rake_.get(); }  // UA5: the rake editor sheet, the tree tab's row
   ThreeWayTabController* three_way_tab() { return tw_.get(); }  // UA4; null for other documents and once closed
   TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
@@ -274,6 +276,7 @@ class Document {
   // ---- end U4a
   std::unique_ptr<NodeLockController> node_lock_;  // U11
   std::unique_ptr<CompareNodesController> compare_nodes_;  // U11
+  std::unique_ptr<RakeEditorController> rake_;  // UA5
 };
 
 }  // namespace isolver

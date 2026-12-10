@@ -124,9 +124,7 @@ Loaded load(const std::string& file) {
   l.bp = std::make_shared<const nlhe::Blueprint>(*l.tree, l.normalized);
   const json n = json::parse(l.normalized);
   const json& rk = n["game"]["rake"];
-  l.settings.rake.rate = rk.value("pct", 0.0) / 100.0;
-  l.settings.rake.cap = rk.contains("cap") ? rk["cap"].get<double>() : std::numeric_limits<double>::infinity();
-  l.settings.rake.no_flop_no_drop = rk.value("no_flop_no_drop", true);
+  l.settings.rake = gs::spot::rake_rule(rk.dump());  // pct, cap, no flop no drop and cap tiers (UA5)
   for (const json& s : n["seats"])
     if (s.contains("range")) throw std::runtime_error("mc10_blueprint: full ranges only");
   return l;

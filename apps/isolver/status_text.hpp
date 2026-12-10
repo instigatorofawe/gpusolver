@@ -30,10 +30,11 @@ struct ReadoutInput {
   std::string iteration;       // JobModel::Stats: "439", "1,204"
   std::string exploitability;  // "0.10% pot", "" before the first measurement
   std::string elapsed;         // "4.7 s"
-  std::string phase;           // the running phase ("warm-up"), may be ""
+  std::string phase;           // the running phase ("warming GPU"), may be ""
   bool saving = false;
 };
-// "it 439 · 0.10% pot · 4.7 s · Finished" once the solve has iterations; the status line before.
+// "it 439 · 0.10% pot · 4.7 s · Finished" while the job runs, stops or has finished (from iteration 0 on); the
+// status line in the other states.
 std::string solve_readout(const ReadoutInput& in);
 
 }  // namespace isolver

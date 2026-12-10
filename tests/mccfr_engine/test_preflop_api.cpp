@@ -741,3 +741,30 @@ TEST(mc8_pushfold_exact_refuses_postflop_trees) {
   const Progress pk = run(*k.p, s.dump(), "pushfold_exact", dir, 2);
   CHECK(pk.state == JobState::kFinished);
 }
+
+// UA5: nlhe_mccfr builds and solves a spot with rake cap tiers (it threw "reserved" before); pushfold_exact still
+// refuses any rake, tiers included.
+TEST(ua5_nlhe_mccfr_rake_cap_tiers_job) {
+  json s = json::parse(slurp(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas/examples/v2/6max_100bb.ispot"));
+  s["spot"]["game"]["rake"] = {
+      {"pct", 5},
+      {"cap", 300},
+      {"cap_tiers", {{"by", "dealt"}, {"tiers", {{{"players_gte", 2}, {"cap", 100}}, {{"players_gte", 5}, {"cap", 300}}}}}}};
+  Status st;
+  JobRef j(job_create("nlhe_mccfr", st));
+  CHECK(bool(j));
+  if (!j) return;
+  const Progress p = run(*j.p, s.dump(), "nlhe_mccfr",
+                         R"({"traversals_per_iteration":1024,"batch":256,"value_deals":1024,"metric_deals":512})", 1);
+  CHECK(p.state == JobState::kFinished);
+  if (p.state != JobState::kFinished) std::fprintf(stderr, "  state %d: %s\n", int(p.state), p.error.message.c_str());
+  JobRef pf(job_create("pushfold_exact", st));
+  json hu = json::parse(hu_pushfold(10));
+  hu["game"]["rake"] = {{"pct", 5}, {"cap", 50}, {"cap_tiers", {{"by", "dealt"}, {"tiers", {{{"players_gte", 2}, {"cap", 30}}}}}}};
+  CHECK(check_spot(hu.dump()).status.ok());
+  const std::string dir = R"({"tables_dir":")" + kTables.string() + "\"}";
+  if (pf->build(hu.dump(), {"pushfold_exact", 1, Performance::kBalanced, dir}).ok()) {
+    const Progress pp = wait_for(*pf.p, JobState::kFailed);
+    CHECK(pp.state == JobState::kFailed && pp.error.message.find("no rake") != std::string::npos);
+  }
+}

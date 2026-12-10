@@ -77,7 +77,7 @@
     "rake": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Rake as a percentage of the pot, capped. Default: no rake (the reference game is rake-free; user decision 2026-12-07). Real online structures are user input copied from reference solutions (preflop_scope.md section 9.1 #3); cap_tiers is the reserved shape for them.",
+      "description": "Rake as a percentage of the pot, capped. Default: no rake (the reference game is rake-free; user decision 2026-12-07). Real online structures are user input copied from reference solutions (preflop_scope.md section 9.1 #3); cap_tiers holds a site's caps by the number of players (UA5, spot_v2.md section 4).",
       "properties": {
         "pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
         "cap": { "type": ["number", "null"], "minimum": 0, "default": null, "description": "chips; null = uncapped" },
@@ -86,12 +86,13 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["by", "tiers"],
-          "description": "RESERVED (preflop_scope.md section 2.2): site cap tiers, in ascending players_gte. The last tier whose players_gte is <= the count applies; `cap` is used when none does",
+          "description": "Site cap tiers (UA5), in strictly ascending players_gte, at most 10. The last tier whose players_gte is <= the count applies; `cap` is used when none does. A pot that ends before the flop (raked only with no_flop_no_drop false) counts 0 players who saw the flop (by saw_flop: `cap` applies) and the players dealt in (by dealt). Postflop-rooted spots accept by saw_flop only (one constant cap for their seat count)",
           "properties": {
             "by": { "enum": ["dealt", "saw_flop"], "description": "what is counted: players dealt in, or players who saw the flop" },
             "tiers": {
               "type": "array",
               "minItems": 1,
+              "maxItems": 10,
               "items": {
                 "type": "object",
                 "additionalProperties": false,

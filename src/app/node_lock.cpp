@@ -10,6 +10,7 @@
 #include "app/cards.hpp"
 #include "app/hand_math.hpp"
 #include "app/line_view.hpp"
+#include "app/live_fields.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -1597,7 +1598,8 @@ LockTileView NodeLockModel::combo_tiles(int cls) const {
     tv.locked.push_back(c >= 0 && c < kCombos ? locked_[size_t(c)] : 0);
     if (presentation_ == LockPresentation::kEvMistakes && tile.state == 0 && c >= 0 && c < kCombos &&
         !node_.action_ev.empty()) {
-      tile.lines.push_back({"Mistake", format_.ev(double(mistakes[size_t(c)]), pot), false, {}, "Err"});
+      const std::string v = format_.ev(double(mistakes[size_t(c)]), pot);  // an EV loss: never negative
+      tile.lines.push_back({"Mistake", v, false, {}, "Err", live::widest_like(v, false)});
     }
   }
   return tv;

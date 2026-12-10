@@ -24,7 +24,8 @@ W0 `gs.spot/1` / `gs.spotdoc/1`, which were deleted without a converter. JSON Sc
 - **Chips** are numbers in the spot's unit (`game.chip_unit`, default 1); `start.pot` includes all pre-spot
   money; `seats[].committed` records what each seat put in before the spot (default: half the pot each; the
   HU engine needs only the pot).
-- **Rake** is `game.rake {pct, cap, no_flop_no_drop}` (cap in chips, null = none; `cap_tiers` is reserved). The HU engine applies it from E15 with
+- **Rake** is `game.rake {pct, cap, no_flop_no_drop, cap_tiers}` (cap in chips, null = none; `cap_tiers` since UA5:
+  caps by players dealt in or players who saw the flop, docs/design/spot_v2.md §4). The HU engine applies it from E15 with
   postflop-solver's semantics (docs/design/rake.md): `TreeConfig::rake_rate = pct / 100`, `rake_cap = cap`
   (null = +infinity). As in pfs, `cap: 0` means no rake even when `pct > 0`.
 - **Tree** is a tagged union on `kind`: `sizes` (Pio-style size lists per street and seat: postflop-rooted

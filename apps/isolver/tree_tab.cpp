@@ -9,6 +9,7 @@
 #include "app/features.hpp"
 #include "app/format.hpp"
 #include "app/library.hpp"
+#include "app/live_fields.hpp"  // UA6
 #include "app/paths.hpp"
 #include "app/pk_combo.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -91,6 +92,7 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   model_ = std::make_unique<TreeTabModel>(ws, app_.settings(), [](gs::app::UiTask t) {
     slint::invoke_from_event_loop(std::move(t));
   });
+  model_->set_rake_library(&app_.model().rake_library());  // UA5: the rake "from structure" row
   std::weak_ptr<bool> alive = alive_;
   model_->on_changed = [this, alive] {
     if (alive.lock() && ws_) push();
@@ -1328,11 +1330,13 @@ void TreeTabController::push_job() {
   const auto& pr = job.progress();
   const bool solved_state = st == gs::api::JobState::kRunning || st == gs::api::JobState::kStopping ||
                             st == gs::api::JobState::kStopped || st == gs::api::JobState::kFinished;
-  g.set_exploit_text(ss(pct && solved_state ? "Exploitable for " + NumberFormat::fixed(*pct, 3) + " % of the pot per hand"
-                                            : std::string()));
+  // UA6: widths that hold while the numbers change (gs::app::live; the line's box is as wide as its template).
+  g.set_exploit_text(ss(pct && solved_state
+                            ? "Exploitable for " + gs::app::live::fixed_width(*pct, 3, 3) + " % of the pot per hand"
+                            : std::string()));
   const std::string gains = job.stats().gains;
-  g.set_exploit_detail(ss(pct && solved_state ? "it " + std::to_string(pr.iteration) + " · " +
-                                                    NumberFormat::seconds(pr.elapsed_s) +
+  g.set_exploit_detail(ss(pct && solved_state ? "it " + gs::app::live::iteration(pr.iteration) + " · " +
+                                                    gs::app::live::elapsed(pr.elapsed_s) +
                                                     (gains.empty() ? "" : " · " + gains) +
                                                     (pr.stop_reason.empty() ? "" : " · " + pr.stop_reason)
                                               : std::string()));

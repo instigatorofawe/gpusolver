@@ -24,6 +24,8 @@ import { Sparkline } from "components/sparkline.slint";
 import { RangeGrid } from "components/range_grid.slint";
 import { BoardSlots } from "components/board.slint";
 import { LogPane } from "log_pane.slint";
+import { RakeStructureRow } from "files/rake_editor.slint";  // UA5
+import { LiveLayout, LiveProbe, LiveText, LiveRow, LiveLines } from "components/live_text.slint";  // UA6
 import { TreeState, TreeSeat, TreeSizeBox, TreeConfigRow } from "tree/tree_state.slint";
 import {
     SetupField, FlagBox, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
@@ -42,6 +44,10 @@ import { EstimateSheet, ConfigSaveSheet, HelpSheet } from "tree/tree_dialogs.sli
 // 35 Clear log, 36 Copy log, 37-41 sheets (tree_dialogs.slint), 42 Run details, 43 Stop on;
 // 50 + 4 seat + {0 Edit…, 1 Load ▾, 2 Save…, 3 thumbnail}; 100 + 2 box + {0 Add allin, 1 Don't 3-bet};
 // 200 + row: Trees list rows.
+// UA6 (docs/design/ua6.md): the live parts (the exploitability line, the state text, Run details, the sparkline,
+// the log) never size anything: the columns split the width by their stretch alone (preferred width = minimum
+// width, not their contents'), the big line is a LiveText as wide as its template, the state text keeps two
+// lines, and Run details keeps one line a row. LiveLayout.probes slots 20-49 (apps/isolver/live_layout.hpp).
 
 component Column inherits Rectangle {
     background: Surface.raised;
@@ -279,6 +285,8 @@ export component TreeTab inherits Rectangle {
         Column {
             horizontal-stretch: 52;
             min-width: Size.control-h * 26;
+            preferred-width: self.min-width;  // UA6: the stretch alone splits the width
+            LiveProbe { slot: 20; }  // live_slot::kTreeLeft
             VerticalLayout {
                 Rectangle {
                     vertical-stretch: 1;
@@ -570,6 +578,7 @@ export component TreeTab inherits Rectangle {
                                     SetupField { index: 7; label: "Rake %"; label-width: Size.control-h * 3; }  // field: rake.pct
                                     SetupField { index: 8; label: "Rake cap"; label-width: Size.control-h * 3; placeholder: "none"; }  // field: rake.cap
                                 }
+                                RakeStructureRow { enabled: TreeState.editable; }  // UA5: fills Rake % and Rake cap
                                 HorizontalLayout {
                                     spacing: Space.md;
                                     SetupField { index: 29; label: "Add all-in SPR"; label-width: Size.control-h * 4; }  // field: opt.add_allin_spr
@@ -643,11 +652,39 @@ export component TreeTab inherits Rectangle {
                         wrap: word-wrap;
                     }
                     JobStateStrip { phase: TreeState.job-phase; }
-                    Caption { text: TreeState.job-phase-text; wrap: word-wrap; }
+                    // UA6: two lines kept for the state text ("Finished: <why>." no longer adds one at the end),
+                    // two of the font's own lines tall; a longer text (an engine's error) elides with a tooltip.
+                    LiveLines {
+                        height: self.lines-height;
+                        text: TreeState.job-phase-text;
+                        lines: 2;
+                        probe: 23;  // live_slot::kTreePhaseText
+                    }
                     HorizontalLayout {
                         spacing: Space.md;
-                        Title { text: TreeState.exploit-text; vertical-alignment: bottom; overflow: elide; }
-                        Caption { text: TreeState.exploit-detail; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        // UA6: as wide as "Exploitable for 888.888 % of the pot per hand" in the Title font.
+                        LiveText {
+                            text: TreeState.exploit-text;
+                            template: LiveLayout.exploit-template;
+                            font-size: Type.title;
+                            font-weight: Type.semibold;
+                            horizontal-alignment: left;
+                            vertical-alignment: bottom;
+                            min-height: Type.line-title;
+                            probe: 24;  // live_slot::kTreeExploit
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            LiveLines {
+                                width: 100%;
+                                height: 100%;
+                                text: TreeState.exploit-detail;
+                                vertical-alignment: bottom;
+                                probe: 25;  // live_slot::kTreeExploitDetail
+                            }
+                        }
                     }
                 }
             }
@@ -656,6 +693,8 @@ export component TreeTab inherits Rectangle {
         Column {
             horizontal-stretch: 20;
             min-width: Size.control-h * 9;
+            preferred-width: self.min-width;  // UA6
+            LiveProbe { slot: 21; }  // live_slot::kTreeCentre
             VerticalLayout {
                 padding: Space.md;
                 spacing: Space.sm;
@@ -698,6 +737,8 @@ export component TreeTab inherits Rectangle {
         Column {
             horizontal-stretch: 28;
             min-width: Size.control-h * 13;
+            preferred-width: self.min-width;  // UA6
+            LiveProbe { slot: 22; }  // live_slot::kTreeRight
             VerticalLayout {
                 padding: Space.md;
                 spacing: Space.sm;
@@ -800,6 +841,7 @@ export component TreeTab inherits Rectangle {
                     target-y: spark.target-y;
                     description: spark.description;
                     empty-text: "No trace yet";
+                    LiveProbe { slot: 26; }  // live_slot::kTreeSpark
                 }
                 Caption {
                     text: "Exploitability in % of the starting pot vs time (log scale); the line is the target";
@@ -813,13 +855,11 @@ export component TreeTab inherits Rectangle {
                         clicked => { root.details-open = !root.details-open; }
                     }
                 }
+                // UA6: one line a row (elided, the whole value as its tooltip); the rows stay the same for the whole
+                // solve (gs::app::live::run_detail_rows).
                 if root.details-open: VerticalLayout {
                     spacing: Space.xxs;
-                    for r in stats-rows: HorizontalLayout {
-                        spacing: Space.sm;
-                        Caption { text: r.label; width: Size.control-h * 4; }
-                        Caption { text: r.value; color: Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
-                    }
+                    for r[i] in stats-rows: LiveRow { label: r.label; value: r.value; probe: i < 16 ? 30 + i : -1; }
                 }
                 HorizontalLayout {
                     spacing: Space.xs;
@@ -837,6 +877,7 @@ export component TreeTab inherits Rectangle {
                     copy-log => { TreeState.copy-log(); }
                     copy-last => { TreeState.action("log.copy_last"); }
                     clear-log => { TreeState.clear-log(); }
+                    LiveProbe { slot: 27; }  // live_slot::kTreeLog
                 }
             }
         }

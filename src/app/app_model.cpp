@@ -32,6 +32,7 @@ AppPaths AppPaths::under(const fs::path& dir) {
   p.recent_file = dir / "recent.json";
   p.state_file = dir / "state.json";
   p.recovery_dir = dir / "Recovery";
+  p.rake_file = dir / "rake_structures.json";  // UA5
   return p;
 }
 
@@ -68,6 +69,9 @@ void AppModel::load() {
   if (!recent_.load(&err)) load_errors_.push_back("Recent files: " + err);
   err.clear();
   if (!ui_state_.load(&err)) load_errors_.push_back("Window state: " + err);
+  err.clear();
+  rake_library_ = RakeLibrary(paths_.rake_file);  // UA5
+  if (!rake_library_.load(&err) || !err.empty()) load_errors_.push_back("Rake structures: " + err);
   err.clear();
   const fs::path root = library_root();
   if (!ensure_library(root, &err)) load_errors_.push_back("Library: " + err);

@@ -27,6 +27,7 @@ import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 import { GameChooserSheet, GameChooserState } from "files/game_chooser.slint";  // UA3
+import { RakeEditorSheet, RakeEditorState } from "files/rake_editor.slint";  // UA5
 
 export component DocumentWindow inherits Window {
     title: window-title;
@@ -91,6 +92,8 @@ export component DocumentWindow inherits Window {
     in property <string> profile-text;        // "Balanced" (opens Solver ▸ Performance)
     in property <bool> perf-enabled: true;
     in property <string> readout-text;        // status bar, right: "it 412 · 0.27% pot · 31.4 s · Running"
+    in property <bool> readout-split;         // UA6: the readout field by field (StatusBar.readout-fields)
+    in property <[string]> readout-fields: ["", "", "", ""];
     in property <SparkData> spark;            // the status bar's trend line
     out property <float> spark-aspect: status.spark-aspect;
     in property <string> status-message;
@@ -220,6 +223,7 @@ export component DocumentWindow inherits Window {
     public function focus-card-picker() { browser.focus-card-picker(); }
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
     public function focus-game-chooser() { game-chooser.focus-sheet(); }  // UA3
+    public function focus-rake-editor() { rake-editor.focus-sheet(); }  // UA5
     // ---- end U4a
 
     // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
@@ -515,6 +519,8 @@ export component DocumentWindow inherits Window {
             busy: root.busy;
             message: root.status-message;
             readout-text: root.readout-text;
+            readout-split: root.readout-split;
+            readout-fields: root.readout-fields;
             spark: root.spark;
             can-go: root.can-go;
             can-stop: root.can-stop;
@@ -533,5 +539,10 @@ export component DocumentWindow inherits Window {
     game-chooser := GameChooserSheet {
         x: 0; y: 0; width: root.width; height: root.height;
         visible: GameChooserState.open;
+    }
+    // ---- UA5: the rake editor sheet (the preflop tab's Rake ▸ Custom..., the tree tab's Edit structures…).
+    rake-editor := RakeEditorSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: RakeEditorState.open;
     }
 }

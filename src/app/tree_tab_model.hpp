@@ -27,6 +27,7 @@
 
 #include "app/pk_cards.hpp"
 #include "app/query_worker.hpp"
+#include "app/rake_library.hpp"
 #include "app/range_sheet.hpp"
 #include "app/settings.hpp"
 #include "app/spot_estimate.hpp"
@@ -164,6 +165,19 @@ class TreeTabModel {
   const std::vector<std::string>& notes() const { return notes_; }
   std::string spr_text() const;  // "SPR 17.7"
 
+  // ---- UA5: the rake "from structure" picker (More (iSolver); unified_app.md §3.8). A heads-up pot's cap depends on
+  // how many were dealt in: choosing a structure of the rake library and the players dealt in fills Rake % and Rake
+  // cap (heads_up_rake: tiers by players who saw the flop count the two in the pot; cap_tiers removed), one undo step
+  // "Rake From Structure". Structure item 0 is "Choose a structure..." (none).
+  void set_rake_library(const RakeLibrary* library);
+  std::vector<std::string> rake_structure_items() const;
+  // The structure the rake fields were filled from; 0 when none was, or the rake was changed since.
+  int rake_structure() const;
+  bool set_rake_structure(int index);  // fills the fields (index >= 1); false when nothing changed
+  int rake_players() const { return rake_players_; }  // 2..10 (default 6)
+  bool set_rake_players(int players);  // refills while a structure is chosen
+  std::string rake_structure_note() const;  // what the fill means: "5%, cap 2 bb with 6 players dealt in"
+
   // ---- Re-reading the document after changes made elsewhere. Returns whether anything changed.
   bool sync();
   // The timer (the shell's 10 Hz poll): submits a debounced estimate. Returns whether one was submitted.
@@ -242,6 +256,12 @@ class TreeTabModel {
   std::string sheet_error_;
   std::vector<float> sheet_error_weights_;
   std::vector<float> sheet_error_other_weights_;
+  // UA5: the rake picker.
+  const RakeLibrary* rake_lib_ = nullptr;
+  int rake_pick_ = 0;
+  int rake_players_ = 6;
+  std::string rake_pick_name_;         // the structure chosen (its index moves when the library changes)
+  std::optional<FlatRake> rake_fill_;  // what the fill wrote
 };
 
 }  // namespace gs::app
