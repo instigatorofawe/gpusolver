@@ -30,6 +30,12 @@ void add_ua1_steps(const GateHooks& h);
 // heads-up window (the stub engine) that saves itself; its root values side by side, From Blueprint at a
 // translated turn node, Compare with Blueprint…, and the saved solve found again (also from an isomorphic flop).
 void add_ua2_steps(const GateHooks& h);
+// UA3 (docs/design/ua3.md; gate_ua3.cpp): one way to start any solve. File ▸ New's game chooser (⌘N, a click,
+// Return, ↑, Escape) opens each game with a valid spot; the next launch preselects the kind used last and Return
+// opens it; files, a restored session, --no-restore and --new-game skip the chooser; the preflop setup tab's
+// Postflop section edits the spot and shows the abstraction's cache state; that blueprint solves briefly on the real
+// engine and browses into a flop.
+void add_ua3_steps(const GateHooks& h);
 // One iteration of `spot_file` (a gs.spotdoc/2 example) with its own engine and `extra` merged into its options,
 // `edit` applied to its spot, saved Standard to `out`. Empty on success, else what failed. Blocking.
 std::string make_gate_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,

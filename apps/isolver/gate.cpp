@@ -2684,6 +2684,7 @@ void Gate::build_steps() {
   add_mc7b_steps(h);
   add_ua1_steps(h);
   add_ua2_steps(h);  // UA2: Solve This Flop Exactly (gate_ua2.cpp)
+  add_ua3_steps(h);  // UA3: File ▸ New by game, the launch window, the Postflop section (gate_ua3.cpp)
 }
 
 }  // namespace
