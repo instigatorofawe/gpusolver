@@ -6,6 +6,8 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -26,6 +28,26 @@ constexpr int KC = 169;
 constexpr int kTurns = 49;     // cards left after a flop
 constexpr int kRivers = 48;    // cards left after a flop and a turn
 constexpr int kValid5 = 1081;  // hands that miss a five-card board: C(47, 2)
+
+// Time per kind of work, printed after each evaluate() when GS_FLOPS_EVAL_PROFILE is set (where the minutes go).
+enum ProfKind { kPFold, kPShowdown, kPAllin, kPOppScale, kPOppSum, kPOwn, kPMix, kPCombinePr, kPCombineIr, kPExpand,
+                kPCollapse, kPRecord, kPNum };
+const char* const kProfName[kPNum] = {"fold",     "showdown",   "allin",      "opp_scale", "opp_sum",  "own_reach",
+                                      "value_mix", "combine_pr", "combine_ir", "expand",    "collapse", "record"};
+std::array<std::atomic<uint64_t>, kPNum> g_prof{};
+const bool g_prof_on = std::getenv("GS_FLOPS_EVAL_PROFILE") != nullptr;
+struct ProfScope {
+  ProfKind k;
+  std::chrono::steady_clock::time_point t0;
+  explicit ProfScope(ProfKind kind) : k(kind) {
+    if (g_prof_on) t0 = std::chrono::steady_clock::now();
+  }
+  ~ProfScope() {
+    if (g_prof_on)
+      g_prof[size_t(k)] += uint64_t(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+  }
+};
 
 template <class F>
 void par(ThreadPool* pool, size_t n, size_t grain, F&& f) {
@@ -523,6 +545,7 @@ void HuFlopsEvaluator::Impl::Pass::showdown_kernel(size_t b2, const double* r, d
 }
 
 Buf HuFlopsEvaluator::Impl::Pass::expand(int L, const double* r, double scale) {
+  const ProfScope ps_(kPExpand);
   Buf out = pool_.get(L + 1);
   double* o = out.get();
   const int nn = L == 0 ? kTurns : kRivers;
@@ -540,6 +563,7 @@ Buf HuFlopsEvaluator::Impl::Pass::expand(int L, const double* r, double scale) {
 }
 
 Buf HuFlopsEvaluator::Impl::Pass::collapse(int L, const double* u) {
+  const ProfScope ps_(kPCollapse);
   Buf out = pool_.get(L);
   double* o = out.get();
   const int nn = L == 0 ? kTurns : kRivers;
@@ -561,6 +585,7 @@ Buf HuFlopsEvaluator::Impl::Pass::terminal(uint32_t node, int L, const double* r
   Buf u = pool_.get(L);
   double* ux = u.get();
   if (tp.kind == 0) {
+    const ProfScope ps_(kPFold);
     const double V = tp.win[size_t(p)];
     par(I.pool, I.nb[size_t(L)], 16, [&](size_t b0, size_t b1) {
       for (size_t b = b0; b < b1; ++b) fold_kernel(L, b, r, V, ux);
@@ -590,6 +615,7 @@ Buf HuFlopsEvaluator::Impl::Pass::terminal(uint32_t node, int L, const double* r
     return u;
   }
   const double W = tp.win[size_t(p)], Lo = tp.lose[size_t(p)], T = tp.tie[size_t(p)];
+  const ProfScope ps_(L == 2 ? kPShowdown : kPAllin);
   if (L == 2) {
     par(I.pool, I.nb[2], 16, [&](size_t b0, size_t b1) {
       for (size_t b = b0; b < b1; ++b) {
@@ -644,6 +670,7 @@ Buf HuFlopsEvaluator::Impl::Pass::opponent_mass(const double* r) {
 // action's value for every member.
 void HuFlopsEvaluator::Impl::Pass::combine(const Groups& G, const std::vector<const double*>& U, const double* own,
                                            double* out, std::vector<uint8_t>* pick) const {
+  const ProfScope ps_(own ? kPCombineIr : kPCombinePr);
   const size_t k = U.size();
   const size_t ng = G.size();
   par(I.pool, ng, ng > 4096 ? 1024 : 1, [&](size_t g0, size_t g1) {
@@ -709,11 +736,15 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
       });
     };
     for (uint32_t a = 0; a < k; ++a) {
-      par(I.pool, nb, 16, [&](size_t b0, size_t b1) {
-        for (size_t i = b0 * H; i < b1 * H; ++i)
-          rax[i] = r[i] == 0 ? 0.0 : r[i] * sig[size_t(key(node, L, i)) * k + a];
-      });
+      {
+        const ProfScope ps_(kPOppScale);
+        par(I.pool, nb, 16, [&](size_t b0, size_t b1) {
+          for (size_t i = b0 * H; i < b1 * H; ++i)
+            rax[i] = r[i] == 0 ? 0.0 : r[i] * sig[size_t(key(node, L, i)) * k + a];
+        });
+      }
       Outs oa = walk(t.child(node, a), L, rax, own);
+      const ProfScope ps_(kPOppSum);
       Buf* A[3] = {&acc.val, &acc.pr, &acc.ir};
       const Buf* C[3] = {&oa.val, &oa.pr, &oa.ir};
       if (a == 0) {
@@ -743,6 +774,7 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
   for (uint32_t a = 0; a < k; ++a) {
     Buf owna;
     if (want_ir) {
+      const ProfScope ps_(kPOwn);
       owna = pool_.get(L);
       double* ox = owna.get();
       const std::vector<uint8_t>* pv = prev ? &(*prev)[node] : nullptr;
@@ -762,6 +794,7 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
   }
   Outs out;
   if (want_val) {
+    const ProfScope ps_(kPMix);
     out.val = pool_.get(L);
     double* vx = out.val.get();
     par(I.pool, nb, 16, [&](size_t b0, size_t b1) {
@@ -921,6 +954,11 @@ FlopsEval HuFlopsEvaluator::Impl::evaluate(const Policy& pol, const FlopsEvalOpt
   while (bp.peak() > pk && !peak.compare_exchange_weak(pk, bp.peak())) {
   }
   ev.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  if (g_prof_on) {
+    std::fprintf(stderr, "flop-set evaluator profile (%.2f s, cumulative):", ev.seconds);
+    for (int i = 0; i < kPNum; ++i) std::fprintf(stderr, " %s %.2f", kProfName[i], double(g_prof[size_t(i)]) * 1e-9);
+    std::fprintf(stderr, "\n");
+  }
   return ev;
 }
 
