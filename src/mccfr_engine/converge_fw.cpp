@@ -99,13 +99,16 @@ FwOptions fw_options(FwGame game, const FwArgs& a, uint64_t seed, std::vector<Ga
   else bad("--fw-preflop dcfr|cfr+, not " + a.preflop);
   if (a.backend != "cpu" && a.backend != "hybrid") bad("--backend cpu|hybrid, not " + a.backend);
   if (!fw_backend_available(a.backend)) bad("this build has no GPU device (--backend " + a.backend + ")");
+  if (!(a.gpu_fraction <= 1) || !(a.gpu_memory_gb >= 0) || !std::isfinite(a.gpu_memory_gb))
+    bad("--gpu-fraction in [0, 1], --gpu-memory-gb >= 0");
   if (a.backend != "hybrid" && (a.gpu_fraction >= 0 || a.gpu_memory_gb > 0))
     bad("--gpu-fraction and --gpu-memory-gb need --backend hybrid");
-  if (a.gpu_fraction > 1 || !(a.gpu_memory_gb >= 0) || !std::isfinite(a.gpu_memory_gb))
-    bad("--gpu-fraction in [0, 1], --gpu-memory-gb >= 0");
   if (a.flops_per_iteration < 0 || a.resident < 0) bad("--flops-per-iter and --resident must be >= 0");
   if (game == FwGame::kClass && (a.flops_per_iteration > 0 || a.resident > 0))
     bad("--flops-per-iter and --resident apply to the blueprint games (reduced, full): this game has no postflop");
+  if (game == FwGame::kClass && a.backend != "cpu")
+    bad("--backend, --gpu-fraction and --gpu-memory-gb apply to the blueprint games (reduced, full): this game has "
+        "no postflop engines");
   if (game == FwGame::kFull) {
     if (a.flops_per_iteration <= 0 || a.resident <= 0)
       bad("--game full needs --flops-per-iter m and --resident R (full width over the 1,755 flops does not fit: "
@@ -153,9 +156,12 @@ std::string fw_describe(const FullWidthTrainer& t, const FwOptions& o) {
                                  : std::string(", every engine resident");
     s += "; backend " + o.postflop.engines.backend;
     if (o.postflop.engines.backend == "hybrid") {
-      char b[96];
-      std::snprintf(b, sizeof b, " (gpu fraction %g, device budget %g GB)", o.postflop.engines.gpu_fraction,
-                    o.postflop.engines.gpu_memory_gb);
+      // The budget the engines were built with: --gpu-memory-gb, or the device's free memory at construction
+      // (TiedRootValues resolves 0; 0 stays 0 on a device without its own memory: Metal).
+      const FwEngineOptions& e = p->options().engines;
+      char b[128];
+      std::snprintf(b, sizeof b, " (gpu fraction %g, device budget %.2f GiB%s over every engine)", e.gpu_fraction,
+                    e.gpu_memory_gb, o.postflop.engines.gpu_memory_gb > 0 ? "" : " = the free memory");
       s += b;
     }
     s += o.postflop.engines.threads > 0 ? ", " + std::to_string(o.postflop.engines.threads) + " threads an engine"

@@ -59,10 +59,11 @@ struct HookFlops {
   HookFlops() {
     for (const auto& b : boards) hands.push_back(hands_for(kBruteFlopOop, kBruteFlopIp, b));
   }
-  std::unique_ptr<TiedTrainer> trainer(int per_iteration, uint64_t seed = 3) {
+  std::unique_ptr<TiedTrainer> trainer(int per_iteration, uint64_t seed = 3, int resident = 0) {
     TiedOptions o;
     o.flops_per_iteration = per_iteration;
     o.seed = seed;
+    o.resident = resident;
     return std::make_unique<TiedTrainer>(
         tree, std::vector<double>{1.0, 2.0, 1.5},
         [this](int f) { return std::make_unique<CpuSolver>(tree, boards[size_t(f)], hands[size_t(f)], hook_opts()); },
@@ -194,6 +195,43 @@ TEST(tied_hooks_initial_root_reach_changes_nothing) {
     threw = true;
   }
   CHECK(threw);
+}
+
+// Hooks::skip skips a member before its engine is acquired: the same tables as before() returning false, no
+// build for it under a resident cap, and it does not count as a flop traversal.
+TEST(tied_hooks_skip_builds_nothing) {
+  HookFlops g;
+  auto a = g.trainer(0, 3, 1);  // one engine resident: every member change is a build
+  auto b = g.trainer(0, 3, 1);
+  const uint64_t a0 = a->stats().builds, b0 = b->stats().builds;
+  for (int i = 0; i < 3; ++i) {
+    a->begin_iteration();
+    b->begin_iteration();
+    for (int p = 0; p < 2; ++p) {
+      TiedTrainer::Hooks ha, hb;
+      ha.before = [](int f, TiedAccess&) { return f != 1; };
+      hb.skip = [](int f) { return f == 1; };
+      a->train_player(p, ha);
+      b->train_player(p, hb);
+    }
+    a->end_iteration();
+    b->end_iteration();
+  }
+  CHECK(same_tables(*a, *b));
+  const uint64_t ba = a->stats().builds - a0, bb = b->stats().builds - b0;
+  std::printf("    builds over 3 iterations: before() = false %llu, skip() %llu\n", (unsigned long long)ba,
+              (unsigned long long)bb);
+  CHECK(bb < ba);
+  CHECK_EQ(a->stats().flop_traversals, uint64_t(3 * 2));
+  CHECK_EQ(b->stats().flop_traversals, uint64_t(3 * 2));
+  // evaluate_player honours skip too.
+  std::vector<int> seen;
+  TiedTrainer::Hooks h;
+  h.skip = [](int f) { return f == 0; };
+  h.after = [&seen](int f, double, TiedAccess&) { seen.push_back(f); };
+  b->evaluate_player(0, h);
+  CHECK(std::find(seen.begin(), seen.end(), 0) == seen.end());
+  CHECK_EQ(seen.size(), size_t(2));
 }
 
 TEST(tied_hooks_root_cfv_is_root_values) {

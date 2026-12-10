@@ -227,6 +227,8 @@ TEST(mc11c_fw_harness_options) {
   c.backend = "cpu";
   c.gpu_fraction = 0.5;
   CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "need --backend hybrid"));
+  c.gpu_fraction = std::nan("");  // NaN passes neither check silently
+  CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "--gpu-fraction"));
   c.gpu_fraction = -1;
   c.gpu_memory_gb = 4;
   CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "need --backend hybrid"));
@@ -239,6 +241,14 @@ TEST(mc11c_fw_harness_options) {
     CHECK_EQ(h.postflop.engines.gpu_memory_gb, 4.0);
     c.gpu_fraction = 1.5;
     CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "--gpu-fraction"));
+    c.gpu_fraction = std::nan("");
+    CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "--gpu-fraction"));
+    // The class games have no engines: the GPU options are refused, not ignored.
+    c.gpu_fraction = 0.5;
+    CHECK(throws_invalid([&] { (void)cv::fw_options(G::kClass, c, 1); }, "no postflop engines"));
+    c.gpu_fraction = -1;
+    c.gpu_memory_gb = 0;
+    CHECK(throws_invalid([&] { (void)cv::fw_options(G::kClass, c, 1); }, "no postflop engines"));
   } else {
     CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "no GPU device"));
   }

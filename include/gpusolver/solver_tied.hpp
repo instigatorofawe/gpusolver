@@ -145,7 +145,8 @@ struct TiedOptions {
 // Timings of the training (seconds, wall clock of the calling thread).
 //   flop_traversals  flop-iterations: one per flop trained in an iteration (both players' traversals of it count
 //                    one, as an exact engine's iteration of one flop; a flop drawn twice in one iteration is
-//                    trained once, with weight 2/m, and counts one);
+//                    trained once, with weight 2/m, and counts one; counted on player 0's pass, so a member the
+//                    hooks skip for player 0 does not count);
 //   builds, build_s  engine builds of the construction and the training (resident cap);
 //   eval_builds, eval_build_s  engine builds of exploitability() / member_exploitability() under a resident
 //                    cap (not part of the training).
@@ -161,11 +162,14 @@ struct TiedStats {
 class TiedTrainer {
  public:
   using Factory = std::function<std::unique_ptr<Solver>(int member)>;
-  // MC11c coupling: called around each member's traversal in train_player(). `before(member, access)` may set the
-  // root reach (TiedAccess::set_root_reach) and returns false to skip the member this half-iteration (its
-  // regrets would be 0: an opponent root reach of 0); `after(member, weight, access)` reads the root values
-  // (TiedAccess::root_cfv), weight = the member's weight in this iteration's update (w_f, or c / m when sampling).
+  // MC11c coupling: called around each member's traversal in train_player(). `skip(member)`, if set, is asked
+  // first: true skips the member this half-iteration without acquiring its engine (no build under a resident
+  // cap); `before(member, access)` may set the root reach (TiedAccess::set_root_reach) and returns false to skip
+  // the member (its regrets would be 0: an opponent root reach of 0); `after(member, weight, access)` reads the
+  // root values (TiedAccess::root_cfv), weight = the member's weight in this iteration's update (w_f, or c / m
+  // when sampling). Skipped members do not count in TiedStats::flop_traversals.
   struct Hooks {
+    std::function<bool(int member)> skip;
     std::function<bool(int member, TiedAccess& access)> before;
     std::function<void(int member, double weight, TiedAccess& access)> after;
   };

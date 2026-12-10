@@ -49,6 +49,11 @@ struct FwPostflopOptions {
   int resident = 0;              // engines kept built per root (0 = all)
   uint64_t seed = 1;             // the flop draw
   int threads = 0;               // T0's apply pools (<= 0: the hardware threads)
+  // Host memory the engines may take, in bytes (0: the machine's physical memory, platform::physical_memory_bytes).
+  // Before building any engine, the constructor estimates the engines' arenas (TreeLayout's estimate: per root, the
+  // resident engines or one per flop) and refuses (std::runtime_error) a game above it: the arenas commit lazily,
+  // so an oversized game would otherwise build and then be killed or swap in its first traversals.
+  uint64_t host_memory_limit = 0;
   // The flop set when the game has none (GameSettings::flops empty: the whole deal): the canonical flops with
   // their class sizes as weights (bench/canonical_flops.hpp).
   std::vector<GameSettings::Flop> all_flops;
@@ -64,7 +69,10 @@ class TiedRootValues final : public FwRootValues {
   // `game` is the ClassGame of the trainer (its tree compiled from the blueprint's spot, its tables the game's:
   // the full deck's, or flop_set_class_tables of GameSettings::flops); `settings` the game ES trains (blueprint,
   // buckets, flops). Both must outlive this object. Builds every root's engines (up to `resident` per root).
-  // Throws std::invalid_argument: no blueprint or buckets, three-way roots, rake, weighted ranges, no flop set.
+  // Throws std::invalid_argument: no blueprint or buckets, three-way roots, rake, weighted ranges, no flop set;
+  // std::runtime_error: the engines' estimated memory exceeds FwPostflopOptions::host_memory_limit.
+  // Backend hybrid with engines.gpu_memory_gb = 0 on a device with its own memory: the device's free memory at
+  // construction becomes the budget, split evenly over the engines (options() reports it).
   TiedRootValues(const pushfold::ClassGame& game, const GameSettings& settings, FwPostflopOptions opt = {});
   ~TiedRootValues() override;
 
@@ -73,6 +81,9 @@ class TiedRootValues final : public FwRootValues {
   void end_iteration() override;
   void seat_rows(int s, std::span<const double> opp_reach, bool train, std::span<double> rows) override;
 
+  const FwPostflopOptions& options() const;  // as given, with the device budget resolved (see the constructor)
+  // The engines' estimated host memory (TreeLayout arenas of every engine kept built), as checked at construction.
+  uint64_t estimated_engine_bytes() const;
   int roots() const;  // == root_nodes().size(); root i is Blueprint root i
   int flops() const;  // members per root
   // Postflop rows in the game's store order (TablePolicy's: every postflop decision of PreflopGame in public-node

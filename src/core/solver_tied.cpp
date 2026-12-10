@@ -481,11 +481,9 @@ struct TiedTrainer::Impl {
     // walk are still built.
     for (size_t j = 0; j < list.size(); ++j) {
       const auto [f, wt] = list[p == 0 ? j : list.size() - 1 - j];
+      if (hooks && hooks->skip && hooks->skip(f)) continue;  // before acquire: no engine build for it
       Member& x = acquire(f);
-      if (hooks && hooks->before && !hooks->before(f, *x.access)) {
-        if (p == 0) ++stats.flop_traversals;
-        continue;
-      }
+      if (hooks && hooks->before && !hooks->before(f, *x.access)) continue;
       auto t0 = std::chrono::steady_clock::now();
       for (int q = 0; q < 2; ++q)
         if (x.ver[size_t(q)] != version[size_t(q)]) {
@@ -514,6 +512,7 @@ struct TiedTrainer::Impl {
     if (p < 0 || p > 1) throw std::invalid_argument("TiedTrainer: player 0 or 1");
     for (int f = 0; f < int(m.size()); ++f) {
       if (!(w[size_t(f)] > 0)) continue;
+      if (hooks.skip && hooks.skip(f)) continue;
       Member& x = acquire(f);
       if (hooks.before && !hooks.before(f, *x.access)) continue;
       for (int q = 0; q < 2; ++q)

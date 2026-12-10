@@ -2,6 +2,7 @@
 #include "mccfr_engine/fw_engines.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 
@@ -25,8 +26,13 @@ std::unique_ptr<Solver> make_fw_engine(const FwEngineOptions& o, const ActionTre
     ho.use_isomorphism = false;
     ho.num_threads = o.threads;
     ho.gpu_fraction = o.gpu_fraction;
-    if (o.gpu_memory_gb > 0)
-      ho.gpu_memory_budget = size_t(o.gpu_memory_gb * double(uint64_t(1) << 30) / double(std::max(engines_total, 1)));
+    if (o.gpu_memory_gb > 0) {
+      // A budget above the device's free memory is capped to it (HybridSolverOptions): clamp before converting
+      // (a double beyond size_t's range is undefined behaviour).
+      const double bytes = o.gpu_memory_gb * double(uint64_t(1) << 30) / double(std::max(engines_total, 1));
+      constexpr double kMax = double(uint64_t(1) << 62);
+      ho.gpu_memory_budget = bytes >= kMax || !std::isfinite(bytes) ? size_t(uint64_t(1) << 62) : size_t(bytes);
+    }
     return std::make_unique<HybridSolver>(tree, std::move(board), std::move(hands), ho);
 #else
     (void)engines_total;

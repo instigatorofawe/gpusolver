@@ -113,3 +113,10 @@ add_test(NAME mc11c_converge_fw_full_needs_sampling
                  --abstraction synthetic:mod:4,4,4 --trainer fw --iterations 4)
 set_tests_properties(mc11c_converge_fw_full_needs_sampling PROPERTIES
                      PASS_REGULAR_EXPRESSION "--game full needs --flops-per-iter m and --resident R")
+# 32 flops at 100 bb, full width: about 560 GB of engines, refused before any engine is built (no machine it runs on
+# has that much memory).
+add_test(NAME mc11c_converge_fw_memory_refusal
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --lean --flops 32 --trainer fw --iterations 4 --threads 2)
+set_tests_properties(mc11c_converge_fw_memory_refusal PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the engines need about [0-9.]+ GB of host memory")

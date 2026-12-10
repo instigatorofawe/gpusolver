@@ -56,7 +56,7 @@ struct FwArgs {
   std::string preflop = "dcfr";  // --fw-preflop dcfr|cfr+ (pushfold_exact's algorithms, their default parameters)
   std::string backend = "cpu";   // --backend cpu|hybrid
   double gpu_fraction = -1;      // --gpu-fraction (hybrid; < 0: the device default)
-  double gpu_memory_gb = 0;      // --gpu-memory-gb (hybrid; over all engines; 0: each engine's default)
+  double gpu_memory_gb = 0;      // --gpu-memory-gb (hybrid; over all engines; 0: the device's free memory)
   int flops_per_iteration = 0;   // --flops-per-iter m (0: full width over the flop set)
   int resident = 0;              // --resident R (engines kept built per root; 0: all)
   int threads = 0;               // --fw-threads (each engine's pool and T0's apply pool; <= 0: the hardware threads)
@@ -64,7 +64,8 @@ struct FwArgs {
 
 // Validates `a` for `game` and builds the trainer's options; throws std::invalid_argument naming the problem:
 // unknown preflop algorithm or backend, a backend this build lacks (fw_backend_available), GPU options without
-// --backend hybrid or out of range, negative m or R, flop sampling or residency on a game without postflop (kClass),
+// --backend hybrid or out of range (NaN included), negative m or R, flop sampling, residency or GPU options on a game
+// without postflop (kClass),
 // kFull without m > 0 and R > 0 (§10.5: (d) at full width does not fit) or without `all_flops`. `seed`: the flop
 // draw's. `all_flops`: kFull's flop set (the canonical flops with their class sizes), ignored otherwise.
 FwOptions fw_options(FwGame game, const FwArgs& a, uint64_t seed, std::vector<GameSettings::Flop> all_flops = {});

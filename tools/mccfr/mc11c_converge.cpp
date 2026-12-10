@@ -18,7 +18,8 @@
 //   §10: the full-width blueprint trainer, every game; --cfr-per-step n iterations a step). fw's class tables: the
 //   full deck's on pushfold, hu-leaf and full, the flop set's on reduced (flop_set_class_tables, built once). fw
 //   options: --fw-preflop dcfr|cfr+ (default dcfr), --backend cpu|hybrid (the flop-root engines; hybrid: the
-//   build's GPU device) with --gpu-fraction f --gpu-memory-gb g (hybrid only; the budget over all engines),
+//   build's GPU device) with --gpu-fraction f --gpu-memory-gb g (hybrid only; the budget over all engines, split
+//   evenly; default: the device's free memory when the engines are built),
 //   --flops-per-iter m (flops drawn an iteration, the same for every root; 0 = full width over the flop set),
 //   --resident R (engines kept built per root; 0 = all), --fw-threads t (each engine's and T0's pools; default
 //   --threads). --game full needs both --flops-per-iter and --resident (the 1,755 canonical flops at full width do

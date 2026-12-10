@@ -7,6 +7,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <numeric>
 #include <stdexcept>
@@ -16,8 +17,10 @@
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/hand_eval.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/solver_tied.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "spot/spot.hpp"
 
 namespace gs::mccfr::nlhe {
 
@@ -213,6 +216,7 @@ struct TiedRootValues::Impl {
   };
   std::vector<Root> roots;
   std::array<uint32_t, kNumStreets> nb{};
+  uint64_t engine_bytes = 0;  // estimated arenas of the engines kept built (the constructor's memory check)
   FwPostflopStats stats;
   bool in_iteration = false;
   // Seat pass scratch.
@@ -274,6 +278,33 @@ struct TiedRootValues::Impl {
     const int nroots = int(bp.roots().size());
     const int per_root = opt.resident > 0 ? std::min(opt.resident, int(flops.size())) : int(flops.size());
     const int engines = nroots * per_root;
+    // Host memory, before any engine is built (the arenas commit lazily: an oversized game would build, then be
+    // killed or swap in its first traversals). Every flop deals the same 49 x 48 turn and river boards to the same
+    // 1,081 hands (no isomorphism), so one estimate per root covers its engines.
+    {
+      const std::array<PrivateHands, 2> hh{flops[0].hands, flops[0].hands};
+      for (int r = 0; r < nroots; ++r)
+        if (bp.root(r).players == 2)
+          engine_bytes += uint64_t(per_root) * spot::arena_bytes(bp.tree_of(r), flops[0].board, hh, false);
+      const uint64_t limit = opt.host_memory_limit > 0 ? opt.host_memory_limit : platform::physical_memory_bytes();
+      if (limit > 0 && engine_bytes > limit) {
+        char m[320];
+        std::snprintf(m, sizeof m,
+                      "%s: the engines need about %.1f GB of host memory (%d roots x %d engines a root), above the "
+                      "%.1f GB %s; fewer flops, or flop sampling with a resident cap (flops_per_iteration, resident: "
+                      "mc11c_converge --flops-per-iter m --resident R)",
+                      who, double(engine_bytes) / 1e9, nroots, per_root, double(limit) / 1e9,
+                      opt.host_memory_limit > 0 ? "limit" : "of physical memory");
+        throw std::runtime_error(m);
+      }
+    }
+    // The device budget: 0 would let each hybrid engine size its share from the free memory at its own setup, so
+    // the first engines take it all and a later one cannot hold a river board. The free memory now, split evenly.
+    if (opt.engines.backend == "hybrid" && !opt.engines.make_solver && !(opt.engines.gpu_memory_gb > 0)) {
+      const spot::GpuLimits g = spot::gpu_limits();
+      if (g.resident && g.memory_available > 0)
+        opt.engines.gpu_memory_gb = double(g.memory_available) / double(uint64_t(1) << 30);
+    }
     for (int r = 0; r < nroots; ++r) {
       const PostflopRoot& pr = bp.root(r);
       if (pr.players != 2) bad("three-way roots are not supported");
@@ -336,11 +367,12 @@ struct TiedRootValues::Impl {
       }
       acc.fill(0.0);
       TiedTrainer::Hooks h;
-      h.before = [this, q, any](int f, TiedAccess& a) {
-        if (!any) {
-          ++stats.skipped;  // every regret and value of this traversal would be 0
-          return false;
-        }
+      if (!any)  // every regret and value of these traversals would be 0: skip them, before any engine build
+        h.skip = [this](int) {
+          ++stats.skipped;
+          return true;
+        };
+      h.before = [this, q](int f, TiedAccess& a) {
         const FlopInfo& fi = flops[size_t(f)];
         w.resize(fi.cls.size());
         for (size_t j = 0; j < fi.cls.size(); ++j) w[j] = float(ro[size_t(fi.cls[j])]);
@@ -438,6 +470,8 @@ void TiedRootValues::seat_rows(int s, std::span<const double> opp_reach, bool tr
   impl_->seat_rows(s, opp_reach, train, rows);
 }
 
+const FwPostflopOptions& TiedRootValues::options() const { return impl_->opt; }
+uint64_t TiedRootValues::estimated_engine_bytes() const { return impl_->engine_bytes; }
 int TiedRootValues::roots() const { return int(impl_->roots.size()); }
 int TiedRootValues::flops() const { return int(impl_->flops.size()); }
 std::vector<float> TiedRootValues::average_postflop() const { return impl_->postflop_rows(false); }

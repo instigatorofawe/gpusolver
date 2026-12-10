@@ -90,9 +90,12 @@ struct FwGame {
   std::unique_ptr<nlhe::PreflopGame> game;
   pf::ClassTables tables;
   std::unique_ptr<pf::ClassGame> cg;
+  // chip_unit > 0: the spot's chip unit (the example's is 1; its blinds and stacks are multiples of 10 and 50).
   FwGame(double stack_bb, bool lean, std::shared_ptr<const nlhe::Bucketing> buckets,
-         std::vector<nlhe::GameSettings::Flop> flops, gs::ThreadPool* pool) {
+         std::vector<nlhe::GameSettings::Flop> flops, gs::ThreadPool* pool, int64_t chip_unit = 0, int64_t bb_ante = 0) {
     json spot = fw_example_spot();
+    if (chip_unit > 0) spot["game"]["chip_unit"] = chip_unit;
+    if (bb_ante > 0) spot["game"]["ante"] = {{"mode", "bb"}, {"amount", bb_ante}};
     if (stack_bb > 0) {
       const int64_t bb = spot["game"].value("bb", int64_t(100));
       for (json& seat : spot["seats"]) seat["stack"] = int64_t(std::llround(stack_bb * double(bb)));
@@ -399,52 +402,106 @@ TEST(mc11c_fw_coupling_class_tables_full_deck) {
 
 // Gate 2: the driver's current values (class game + engine root rows) = the evaluator's values of the same current
 // profile, at iteration 0 (uniform) and after a few iterations. Also: store-order rows of the game's size, the
-// roots and their nodes, a zero-sum game.
-TEST(mc11c_fw_coupling_values_match_evaluator) {
-  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
-  FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+// roots and their nodes, a zero-sum game. Games: one flop (P(f) = 1); three flops of weights 1 / 2.5 / 0.7 (the sum
+// over flops of P(f) x root values against the evaluator's deal: a wrong flop weighting or normalization shows); a
+// big-blind ante (dead money at the flop roots: the rows' offset_s = fixed + pot / 2 is not 0); chip unit 10 (the
+// rows' S x chip_unit scale and the pot check in engine units). The chip-unit game is compared with the same game at
+// chip unit 1 (same chips, engine trees in units of 10 chips), not with the evaluator: PreflopGame's heads-up
+// postflop terminals add the template's commitments (engine units) to the preflop chips, so the evaluator's
+// values are not the game's when chip_unit != 1 (pre-existing, mc11c.md §10.9.6); and only at iterations 0 and 1
+// (afterwards f32 rounding in other units flips near-tied regret matching, as the CPU and the GPU do).
+// Tolerance: absolute, 2e-6 of the 400-chip stack (8e-4 chips), as the zero-sum check: the engines' rows are f32
+// (measured worst 2.5e-4 to 3e-4 chips), and a relative tolerance would depend on the game's value.
+namespace {
+constexpr double kGate2Tol = 2e-6 * 400;
+
+std::vector<std::array<double, 2>> gate2(const FwGame& gm, const char* label, int flops,
+                                         const std::vector<int>& upto_list, gs::ThreadPool& pool,
+                                         const std::vector<std::array<double, 2>>* ref = nullptr) {
   nlhe::FwPostflopOptions po;
   po.threads = 2;
   po.engines.threads = 2;
   double t0 = now_s();
   nlhe::TiedRootValues rv(*gm.cg, gm.settings, po);
-  std::printf("  game (c) 4 bb lean, 1 flop, synthetic 6/6/6: %d roots, %d flops, built in %.2f s, tables %.2f MB, "
-              "memory %.1f MB\n",
-              rv.roots(), rv.flops(), now_s() - t0, double(rv.table_bytes()) / 1e6, double(rv.memory_bytes()) / 1e6);
+  std::printf("  %s: %d roots, %d flops, built in %.2f s, tables %.2f MB, memory %.1f MB (engine arenas estimated "
+              "%.1f MB)\n",
+              label, rv.roots(), rv.flops(), now_s() - t0, double(rv.table_bytes()) / 1e6,
+              double(rv.memory_bytes()) / 1e6, double(rv.estimated_engine_bytes()) / 1e6);
   const nlhe::Blueprint& bp = *gm.settings.blueprint;
   CHECK_EQ(rv.roots(), int(bp.roots().size()));
-  CHECK_EQ(rv.flops(), 1);
+  CHECK_EQ(rv.flops(), flops);
+  CHECK(rv.estimated_engine_bytes() > 0 && rv.estimated_engine_bytes() <= rv.memory_bytes());
   for (int r = 0; r < rv.roots(); ++r) CHECK_EQ(rv.root_nodes()[size_t(r)], bp.root(r).pre);
   CHECK_EQ(uint64_t(rv.current_postflop().size()), nlhe::TablePolicy::size_for(*gm.game));
   CHECK_EQ(uint64_t(rv.average_postflop().size()), nlhe::TablePolicy::size_for(*gm.game));
   const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
   Driver d(*gm.cg, &rv);
-  double worst = 0;
-  for (const int upto : {0, 1, 3, 8}) {
+  std::vector<std::array<double, 2>> out;
+  double worst = 0, worst_rel = 0;
+  for (const int upto : upto_list) {
     while (d.it < upto) d.step();
     const std::array<double, 2> mine = d.current_values();
-    const nlhe::FlopsEval e = eval_profile(ev, *gm.game, d.sigma, rv.current_postflop(), false);
-    for (int s = 0; s < 2; ++s) {
-      const double rel = std::fabs(mine[size_t(s)] - e.value[size_t(s)]) / std::max(1.0, std::fabs(e.value[size_t(s)]));
-      worst = std::max(worst, rel);
+    std::array<double, 2> other{};
+    if (ref) {
+      other = (*ref)[out.size()];
+    } else {
+      const nlhe::FlopsEval e = eval_profile(ev, *gm.game, d.sigma, rv.current_postflop(), false);
+      other = {e.value[0], e.value[1]};
     }
-    std::printf("  iteration %d: driver values %.8f / %.8f chips, evaluator %.8f / %.8f\n", upto, mine[0], mine[1],
-                e.value[0], e.value[1]);
+    out.push_back(mine);
+    for (int s = 0; s < 2; ++s) {
+      const double diff = std::fabs(mine[size_t(s)] - other[size_t(s)]);
+      worst = std::max(worst, diff);
+      worst_rel = std::max(worst_rel, diff / std::max(1.0, std::fabs(other[size_t(s)])));
+    }
+    std::printf("    iteration %d: driver values %.8f / %.8f chips, %s %.8f / %.8f\n", upto, mine[0], mine[1],
+                ref ? "chip unit 1" : "evaluator", other[0], other[1]);
     // Zero-sum up to the engines' f32 rows (the evaluator's sums are f64): 2e-6 of the stack (400 chips).
-    CHECK(std::fabs(mine[0] + mine[1]) <= 2e-6 * 400);
+    CHECK(std::fabs(mine[0] + mine[1]) <= kGate2Tol);
   }
-  std::printf("  worst relative difference %.3g (gate 1e-5)\n", worst);
-  CHECK(worst < 1e-5);
+  std::printf("    worst difference %.3g chips (gate %.3g), %.3g relative\n", worst, kGate2Tol, worst_rel);
+  CHECK(worst <= kGate2Tol);
   // Values only: no state change.
   const auto before = rv.tied(0).regrets();
   d.current_values();
   CHECK(rv.tied(0).regrets() == before);
   const nlhe::FwPostflopStats st = rv.stats();
-  std::printf("  stats: %.3f s in roots (%.3f traverse, %.3f expand, %.3f contract, %.3f apply), %llu flop traversals, "
-              "%llu skipped\n",
+  std::printf("    stats: %.3f s in roots (%.3f traverse, %.3f expand, %.3f contract, %.3f apply), %llu flop "
+              "traversals, %llu skipped\n",
               st.seconds, st.traverse_s, st.expand_s, st.contract_s, st.apply_s, (unsigned long long)st.flop_traversals,
               (unsigned long long)st.skipped);
-  CHECK_EQ(st.flop_traversals, uint64_t(8 * rv.roots()));
+  // One per (root, flop, iteration), less the members skipped on seat 0's passes (zero opponent reach).
+  const uint64_t all = uint64_t(d.it) * uint64_t(rv.roots()) * uint64_t(flops);
+  CHECK(st.flop_traversals <= all && st.flop_traversals + st.skipped >= all);
+  return out;
+}
+}  // namespace
+
+TEST(mc11c_fw_coupling_values_match_evaluator) {
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
+  std::vector<std::array<double, 2>> unit1;
+  {
+    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+    unit1 = gate2(gm, "game (c) 4 bb lean, 1 flop, synthetic 6/6/6", 1, {0, 1, 3, 8}, pool);
+  }
+  {
+    FwGame gm(4, true, synth(6),
+              {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 2.5}, {fw_cards3("AhQh3d"), 0.7}}, &pool);
+    gate2(gm, "3 flops (weights 1 / 2.5 / 0.7)", 3, {0, 1, 3, 8}, pool);
+  }
+  {
+    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 0, 40);
+    bool dead = false;  // the ante is the big blind's alone: the flop roots' pots hold chips the seats did not match
+    for (const auto& r : gm.settings.blueprint->roots()) dead |= r.pot != 2 * r.c_pre;
+    CHECK(dead);
+    gate2(gm, "big-blind ante of 40, 1 flop", 1, {0, 1, 3}, pool);
+  }
+  {
+    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 10);
+    CHECK_EQ(int64_t(gm.tree->spot().chip_unit), int64_t(10));
+    CHECK_EQ(int64_t(gm.settings.blueprint->tree_of(0).config().starting_pot) * 10, gm.settings.blueprint->root(0).pot);
+    gate2(gm, "chip unit 10 against chip unit 1, 1 flop", 1, {0, 1}, pool, &unit1);
+  }
 }
 
 // Gate 4 (synthetic buckets, always on): the evaluator's IR NashConv of the average falls over iterations.
@@ -570,6 +627,30 @@ TEST(mc11c_fw_coupling_refusals) {
   CHECK(with([](nlhe::GameSettings& s) { s.weights.resize(2); }));
   CHECK(with([](nlhe::GameSettings& s) { s.flops.clear(); }));
   CHECK(with([](nlhe::GameSettings& s) { s.flops[0].weight = 0; }));
+  // The host memory check, before any engine is built: a limit below the engines' estimate refuses with a
+  // runtime_error naming the estimate; at the estimate it builds.
+  {
+    nlhe::FwPostflopOptions o = po;
+    o.host_memory_limit = 1 << 20;
+    std::string what;
+    try {
+      nlhe::TiedRootValues rv(*gm.cg, gm.settings, o);
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    std::printf("  1 MiB limit: %s\n", what.c_str());
+    CHECK(what.find("host memory") != std::string::npos);
+    const nlhe::TiedRootValues ok(*gm.cg, gm.settings, po);
+    o.host_memory_limit = ok.estimated_engine_bytes();
+    const nlhe::TiedRootValues at(*gm.cg, gm.settings, o);
+    CHECK_EQ(at.estimated_engine_bytes(), ok.estimated_engine_bytes());
+    // The estimate is the engines' arenas (TreeLayout), as built.
+    uint64_t arenas = 0;
+    for (int r = 0; r < ok.roots(); ++r)
+      for (int f = 0; f < ok.flops(); ++f)  // every engine resident: solver() builds nothing
+        arenas += const_cast<gs::TiedTrainer&>(ok.tied(r)).solver(f).arena_bytes();
+    CHECK_EQ(arenas, ok.estimated_engine_bytes());
+  }
   // The flop set from all_flops when the game has none.
   {
     nlhe::GameSettings s = gm.settings;

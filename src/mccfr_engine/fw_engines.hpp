@@ -24,7 +24,10 @@ struct FwEngineOptions {
       make_solver;
   int threads = 0;            // each engine's pool (<= 0: the hardware threads)
   double gpu_fraction = -1;   // hybrid: share of each turn's river boards on the device (< 0: the device default)
-  double gpu_memory_gb = 0;   // hybrid: device budget over all engines, split evenly (0: each engine's default)
+  // hybrid: device budget in GiB over all engines, split evenly. 0: each engine's default (the free device memory
+  // at its own construction, so the first engines can take it all); TiedRootValues replaces 0 by the device's free
+  // memory before building any engine (gs::spot::gpu_limits(); devices with their own memory, i.e. CUDA).
+  double gpu_memory_gb = 0;
 };
 
 // True if `backend` can be built here ("cpu" always; "hybrid" when the build has a GPU device).
