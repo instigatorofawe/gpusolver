@@ -49,6 +49,15 @@ if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_eval_bench_check_smoke COMMAND plo_eval_bench --check --boards 2 --pairs 20000 --threads 2)
 endif()
 
+# PL2 equity, ranges and categories (docs/design/pl2.md §5, §6): throughput report, the long PV0 equity check
+# against the tests' oracle (--check), and the plo4_eq_v1 ranking generator (--ranking).
+add_executable(plo_equity_bench plo_equity_bench.cpp)
+target_link_libraries(plo_equity_bench PRIVATE gs_poker gpusolver_options Threads::Threads)
+target_include_directories(plo_equity_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME plo_equity_bench_smoke COMMAND plo_equity_bench --smoke)
+endif()
+
 # ES-MCCFR throughput microbenchmark (docs/design/mc4.md §3). The NLHE benchmark game borrows the
 # nlhe_mccfr_stub's preflop tree (gpusolver_api) and the HU ActionTree; the MCCFR core itself is gs_mccfr.
 if(GPUSOLVER_BUILD_API)
