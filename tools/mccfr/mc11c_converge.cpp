@@ -700,7 +700,7 @@ int run(const Args& a) {
       std::printf("# fw seed %llu: built in %.2f s, %lld iterations a step\n", (unsigned long long)seed, build_s,
                   (long long)std::max<int64_t>(a.cfr_per_step, 1));
       fw_info["seeds"].push_back({{"seed", seed}, {"build_s", build_s}});
-      if (si == 0 && fw) fw_info["setup"] = cv::fw_describe(*fw, fwo);
+      if (si == 0 && fw) fw_info["setup"] = cv::fw_describe(*fw, fwo).substr(6);  // without "# fw: "
     } else if (a.trainer == "class-cfr") {
       pf::SolveOptions so;
       so.pool = &train_pool;
