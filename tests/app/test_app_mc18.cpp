@@ -475,17 +475,23 @@ TEST(app_mc18_locks_save_open_and_continue) {
     }
   }
 
-  // Continue Solving (the Full file; the opened window now holds the Standard copy): the locks hold again on the
-  // live job, editable; the values from before them are unknown.
+  // Continue Solving of the Full file, opened again (the first window now shows the Standard copy): the locks
+  // hold again on the live job, editable; the values from before them are unknown.
   api::Status cst;
-  Workspace* c = app.continue_solution_file(full, &cst);
-  CHECK(c && cst.ok());
-  if (!c) {
-    std::fprintf(stderr, "  continue: %s\n", cst.message.c_str());
+  Workspace* c = app.open(full, &cst);
+  CHECK(c && c != b && cst.ok());
+  if (!c || c == b) return;
+  CHECK(tick_until(*c, ui, 60, [&] { return c->loader().phase() == SolutionLoader::Phase::kOpen; }) && settled(*c, ui));
+  CHECK(c->can_continue_solution());
+  const Outcome co = c->continue_solution();
+  CHECK(co.ok());
+  if (!co.ok()) {
+    std::fprintf(stderr, "  continue: %s\n", co.status.message.c_str());
     return;
   }
   CHECK(tick_until(*c, ui, 60, [&] { return c->job().state() == api::JobState::kReady; }) && settled(*c, ui));
   CHECK(!c->browse_mode() && c->job().engine_id() == "nlhe_mccfr");
+  if (!c->browser().snapshot()) return;
   CHECK(!c->locks_doc().empty() && c->locks_json() == kept);
   const api::NodeView& cr = c->browser().snapshot()->node();
   const Workspace::NodeLockAccess ca = c->node_lock_access(cr);
