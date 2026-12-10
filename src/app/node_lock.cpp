@@ -530,7 +530,7 @@ void NodeLockModel::symmetrize_classes(std::vector<float>& rows) const {
   // The in-range combos of a class share the actor's reach preflop, so the plain mean keeps the class's
   // reach-weighted frequencies (what the sliders show).
   const auto& tab = class_table();
-  std::vector<double> mean(size_t(k));
+  std::vector<double> mean(static_cast<size_t>(k));
   for (int cl = 0; cl < kClasses; ++cl) {
     const auto& info = tab[size_t(cl)];
     std::fill(mean.begin(), mean.end(), 0.0);
