@@ -583,6 +583,67 @@ Time: the class game costs 0.47 ms per iteration on (b) (both seats, 1 thread), 
 the preflop half is negligible next to the roots. Test wall time 19.7 s, of which gate (2) is 16.7 s (it may belong
 in the sanitizer fast-skip list, `tools/sanitizers/fast_skip.txt`, not edited here).
 
+#### 10.9.2 U2: the flop-root coupling, CPU path (Mac, 2026-12-10)
+
+Code: `src/mccfr_engine/fw_coupling.cpp` (TiedRootValues, flop_set_class_tables); tests
+`tests/mccfr_engine/test_mc11c_fw_coupling.cpp` (filter `mc11c_fw_coupling`) and `tests/test_solver_tied_hooks.cpp`
+(filter `tied_hooks`). No shared header changed. Until U1 lands the coupling tests drive TiedRootValues through a
+local copy of §10.3's preflop arithmetic (pushfold_exact's Solver::step with the root rows substituted), the
+FwRootValues contract exactly as FwPreflopCfr will call it.
+
+Implementation notes. One TiedTrainer per Blueprint root, members = the flops (GameSettings::flops, else
+`all_flops`), engines from `make_fw_engine` over every combo off the flop (weight 1, combo order), buckets from
+`Bucketing::board_buckets`. `seat_rows(s)`: per root, s's engine player p = the root's seat order, the opponent's
+reach per class written as each member's root reach (hooks.before; a root whose opponent reach is 0 everywhere
+skips its traversals: `stats().skipped`), the root cfvs summed per class times the member weight (hooks.after), then
+the row of §10.2 with S = ClassGame::total_weight, chip_unit = the rules spot's and the offset from the class
+game's TerminalInfo (0 here: no dead money). The constructor checks the root's engine pot x chip_unit against the
+terminal's contested pot. `flop_set_class_tables` sweeps each runout's hands in rank order with running counts per
+class and per (card, class) (wins = lower hands minus the two cards' blocked ones; ties the same over the rank
+group): integer counters per worker, exact and pool-independent, 0.08 s per flop on one thread, 0.023 s on four.
+
+Gates (all pass):
+
+* (1) tables: `w2 / total` = `HuFlopsEvaluator::class_pair_prob()` within 3.4e-16 relative (two flops, weights 1 and
+  2.5); eq2 equals a brute force over hands and runouts for eight class pairs (1e-12; flop-blocked classes and
+  same-class pairs included), eq[i][j] + eq[j][i] = 1, the same tables on 1 and 4 threads. The full sum
+  (opt-in, `MC11C_FW_FULL_TABLES=1`, 40 s on 4 threads): over the 1,755 canonical flops with their class sizes the
+  tables are the committed heads-up class table, w2 within 2.5e-14 relative and eq2 within 2.2e-14.
+* (2) values: game (c) at 4 bb, lean, one flop, synthetic 6 / 6 / 6 buckets (2 roots): the driver's current values
+  (class game + engine rows) against the flop-set evaluator's value of (sigma, `current_postflop()` as a
+  TablePolicy) at iterations 0, 1, 3, 8: worst relative difference 7.6e-6 (gate 1e-5; about 2e-4 chips on 30 - 45
+  chip values, 5e-7 of the 400-chip stack: the engines' f32 rows); the store-order rows have
+  `TablePolicy::size_for(game)` entries; values-only calls change nothing.
+* (3) T0 hooks: begin / train_player(0) / train_player(1) / end with empty hooks and with read-only hooks equals
+  iterate() bit for bit (full width and 2 of 3 flops drawn); set_root_reach with the initial weights changes
+  nothing (bit for bit); root_cfv equals root_values()' per-hand EV (cfv x N / compatible weight + pot / 2) within
+  7.6e-8 pot for the current strategy of arbitrary tied regrets written as the average (flop and turn spot); a root
+  reach w gives the root cfvs (x N) of an engine built with w as its initial weights (1.6e-7 relative).
+* (4) IR NashConv falls: synthetic buckets (always on, 4 bb): 160.2 / 17.9 / 2.6 chips at 1 / 8 / 32 iterations.
+  Default abstraction (opt-in `MC11C_FW_ABS_DIR`), game (c) K = 1 (first canonical flop), 100 bb, lean: IR NashConv
+  of the average 28.71 / 18.12 / 2.95 / 1.07 bb at 1 / 4 / 16 / 32 iterations.
+* (5) flop sampling: m = 3 draws of two flops holding both flops = full width with weights c / m for that iteration
+  (preflop regrets, sigma, average and every root's R and C bit for bit; one engine resident per root, rebuilt as
+  needed), every root draws the same flops, the same seed gives the same run and another seed another draw.
+
+Memory and speed (Mac M-series, CPU, 4 engine threads + 4 apply threads, one run each, the Mac shared with other
+work; engine memory = Solver::memory_bytes, arenas of the full-menu engines from TreeLayout's estimate with
+CpuSolver's layout options, 4% under the built lean engines):
+
+| game (c), 100 bb, default abstraction (1000 / 1000 / 1000) | engines | tables | s / iteration |
+| --- | --- | --- | --- |
+| lean, K = 1 (7 roots; templates 89 - 293 nodes) | 18.3 GB (4.2 GB per 293-node root) | 30 MB | 2.27 (traverse 0.95, contract 1.06, expand 0.26) |
+| lean, K = 4, full width | 73 GB (4 x 18.3): does not fit the Mac (48 GB) | 30 MB | ~9 (4 x K = 1, not run) |
+| lean, K = 4, resident 1 per root | 18.3 GB | 30 MB | 28.0 (builds 17.7 of it: 44 per iteration) |
+| full menu, K = 1 (templates 133 - 4,577 nodes) | 186 GB per flop (root 0 alone 85 GB) | not built | not run |
+
+Findings for U3 / U4: (i) the engines, not the tables, decide what fits: a full-range flop engine of the 100 bb lean
+template is 4.2 GB, the full menu's largest 85 GB, so the full menu cannot run full width per flop on the Mac or a
+12 GB device, and K = 4 lean needs a resident cap (rebuilds cost more than the traversals) or flop sampling;
+(ii) T0's contract costs as much as the traversal at 1,000 buckets (34 of 73 s); (iii) the preflop is free
+(0.02 s of 73 s). TiedTrainer::exploitability() of a root after coupled training evaluates with the last root reach
+as the engines' weights (set_root_reach persists), not the full ranges.
+
 ### 10.10 Engine option
 
 Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
