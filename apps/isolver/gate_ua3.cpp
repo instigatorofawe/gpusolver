@@ -1,7 +1,7 @@
 // UA3: the gate's "one way to start any solve" checks (iSolver --gate; docs/design/ua3.md, unified_app.md §3.6).
 // * File ▸ New (⌘N) shows the game chooser over the frontmost window: preflop / blueprint first, then heads-up
-//   postflop (the 3-way game hidden). A pointer click and Return open each game; both build a valid spot. Escape
-//   closes the chooser. New from Template still opens its template.
+//   postflop, then 3-way postflop (on since UA4; gate_ua4.cpp opens it). A pointer click and Return open each game;
+//   both build a valid spot. Escape closes the chooser. New from Template still opens its template.
 // * The kind used last is stored with the window state: after a preflop window, the next launch (App::launch, as at
 //   start-up with nothing to reopen) opens on the chooser with preflop selected, and Return keeps that preflop
 //   window; another game replaces the pristine launch window in place.
@@ -232,15 +232,15 @@ void add_ua3_steps(const GateHooks& hooks) {
     u->need(c != nullptr, "the chooser is open");
     u->need(u->added().empty(), "no new window yet");
     if (c) {
-      u->need(c->rows().size() == 2 && c->rows()[0].kind == GameKind::kPreflop &&
-                  c->rows()[1].kind == GameKind::kHeadsUpPostflop,
-              "preflop / blueprint, then heads-up postflop (no 3-way)");
+      u->need(c->rows().size() == 3 && c->rows()[0].kind == GameKind::kPreflop &&
+                  c->rows()[1].kind == GameKind::kHeadsUpPostflop && c->rows()[2].kind == GameKind::kThreeWayPostflop,
+              "preflop / blueprint, heads-up postflop, then 3-way postflop (UA4)");
       const GameKind pre = u->h.app->last_game().value_or(gs::app::kDefaultGame);
       u->need(c->selected_kind() == pre, "the kind used last preselected (" + u->last() + ")");
       u->need(!u->host->launch_window(), "not a launch window (File ▸ New opens a new one)");
     }
     const auto rows = u->host->window()->global<GameChooserState>().get_rows();
-    u->need(rows && rows->row_count() == 2 && std::string(rows->row_data(0)->title) == "NLHE preflop / blueprint",
+    u->need(rows && rows->row_count() == 3 && std::string(rows->row_data(0)->title) == "NLHE preflop / blueprint",
             "the sheet's rows");
     u->h.record("ua3-chooser", u->ok, u->verdict("⌘N: the chooser, " + u->last() + " selected"));
     u->h.shot(u->host->window()->window(), "ua3_chooser.png");
@@ -574,7 +574,7 @@ void add_ua3_steps(const GateHooks& hooks) {
       auto& w = **sw;
       const auto names = w.get_game_names();
       u->need(w.get_show_game_chooser() && u->h.app->settings().files.show_game_chooser, "the chooser on by default");
-      u->need(names && names->row_count() == 2 && std::string(*names->row_data(0)) == "NLHE preflop / blueprint",
+      u->need(names && names->row_count() == 3 && std::string(*names->row_data(0)) == "NLHE preflop / blueprint",
               "the games");
       gs::app::set_last_game(u->h.app->model().ui_state(), GameKind::kHeadsUpPostflop);
       w.invoke_last_game_picked(0);  // preflop / blueprint

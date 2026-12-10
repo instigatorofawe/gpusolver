@@ -336,6 +336,7 @@ TEST(app_ua4_live_seat_adapter_three_seats) {
   CHECK_EQ(nv.seats.size(), size_t(3));
   CHECK(nv.seats[0].name.find("BB") != std::string::npos && nv.seats[2].name.find("BTN") != std::string::npos);
   CHECK(nv.seats[0].acting && nv.seats[0].equity == "30.0%" && nv.seats[2].equity == "40.0%");
+  CHECK(nv.strategy_note.starts_with("≈ abstracted · 3-way pot · strategy @ it"));  // the badge in the node panel
   // After a postflop fold: still the pot's three seats, the folded one marked (equity 0), no heads-up pair.
   const api::NodeView fv = six_seat_three_way_pot(true);
   CHECK(panel_seats(fv) == (std::vector<int>{1, 3, 5}) && folded_in_pot(fv, 3) && !folded_in_pot(fv, 5));
