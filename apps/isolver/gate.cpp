@@ -1,56 +1,19 @@
 #include "gate.hpp"
 
-#include <cmath>
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
-#include <functional>
 #include <map>
 #include <memory>
-#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "app.hpp"
-#include "app/cards.hpp"
-#include "app/commands.hpp"
-#include "app/features.hpp"
-#include "app/file_io.hpp"
-#include "app/line_view.hpp"
-#include "app/pk_combo.hpp"
-#include "app/settings.hpp"
-#include "app/spot_document.hpp"
-#include "app/views.hpp"
-#include "document.hpp"
-#include "file_dialog.hpp"
-#include "gate_tree.hpp"  // S2 U3
-#include "gate_nav.hpp"  // S2 U4a
-#include "gate_u5.hpp"   // U5
-#include "gate_u7.hpp"   // U7
-#include "gate_u8.hpp"   // U8
-#include "gate_u9.hpp"   // U9
-#include "gate_u10.hpp"  // U10
-#include "gate_u11.hpp"  // U11
-#include "gate_u15.hpp"  // U15
-#include "gate_mc7.hpp"  // MC7
-#include "gate_ua4.hpp"  // UA4
-#include "gate_mc18.hpp"  // MC18
-#include "gate_ua6.hpp"  // UA6
-#include "platform.hpp"
-#include "shell_catalog.hpp"
+#include "gate_core.hpp"
 
-namespace isolver {
+namespace isolver::gate_core {
 
-namespace fs = std::filesystem;
-namespace kc = slint::platform::key_codes;
-
-namespace {
-
-constexpr int kTickMs = 150;
-
-slint::SharedString u8(std::u8string_view s) { return slint::SharedString(s); }
-
-// The text a key event carries for a Slint Key name ("Digit1" -> "1", "UpArrow" -> U+F700).
 slint::SharedString key_text(std::string_view name) {
   struct M {
     std::string_view name;
@@ -82,7 +45,6 @@ void press(slint::Window& w, const slint::SharedString& k) {
   w.dispatch_key_release_event(k);
 }
 
-// A chord through the window's key path (Slint's menu-bar shortcut handling, then the focused item).
 void chord(slint::Window& w, const gs::app::Shortcut& s) {
   std::vector<slint::SharedString> mods;
   if (s.primary) mods.push_back(u8(kc::Control));
@@ -94,17 +56,13 @@ void chord(slint::Window& w, const gs::app::Shortcut& s) {
   for (auto it = mods.rbegin(); it != mods.rend(); ++it) w.dispatch_key_release_event(*it);
 }
 
-void click(slint::Window& w, float x, float y, slint::PointerEventButton b = slint::PointerEventButton::Left) {
+void click(slint::Window& w, float x, float y, slint::PointerEventButton b) {
   const slint::LogicalPosition p(slint::Point<float>{x, y});
   w.dispatch_pointer_move_event(p);
   w.dispatch_pointer_press_event(p, b);
   w.dispatch_pointer_release_event(p, b);
 }
 
-struct Pixels {
-  int width = 0, height = 0;
-  std::vector<uint8_t> rgba;
-};
 std::optional<Pixels> grab(const slint::Window& w) {
   const auto buf = w.take_snapshot();
   if (!buf) return std::nullopt;
@@ -115,7 +73,6 @@ std::optional<Pixels> grab(const slint::Window& w) {
   p.rgba.assign(b, b + size_t(p.width) * size_t(p.height) * 4);
   return p;
 }
-// Pixels that differ in a rectangle (physical pixels).
 int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) {
   if (a.width != b.width || a.height != b.height) return -1;
   int n = 0;
@@ -129,11 +86,7 @@ int differing(const Pixels& a, const Pixels& b, int x0, int y0, int x1, int y1) 
   return n;
 }
 
-// The bounding box of the pixels that differ below row y_min (physical pixels); empty (x1 <= x0) when none do.
-struct PxBox {
-  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-};
-[[maybe_unused]] PxBox differing_box(const Pixels& a, const Pixels& b, int y_min = 0) {
+PxBox differing_box(const Pixels& a, const Pixels& b, int y_min) {
   PxBox r{a.width, a.height, 0, 0};
   if (a.width != b.width || a.height != b.height) return {};
   for (int y = std::max(0, y_min); y < a.height; ++y)
@@ -151,280 +104,46 @@ struct PxBox {
   return r.x1 > r.x0 ? r : PxBox{};
 }
 
-struct Gate {
-  Gate(App& a, std::string d) : app(a), dir(std::move(d)), docs(fs::path(dir) / "docs") {}
-  App& app;
-  std::string dir;
-  fs::path docs;
-  std::vector<std::string> events, lines;
-  int deferred_close = -1;  // the deferred close's done(): -1 not yet, 0 cancelled, 1 closed
-  int failures = 0;
-  slint::Timer timer;
-  size_t step = 0;
-  int waited = 0;
-  struct Step {
-    std::string name;
-    std::function<bool()> run;  // true: done, go on; false: run again next tick
-    int max_ticks = 60;
+GateHooks Gate::hooks() {
+  GateHooks h;
+  h.app = &app;
+  h.doc = A;
+  h.docs = docs;
+  h.add = [this](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
+  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
+  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
+  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
+  h.saw = [this](const std::string& e) { return saw(e); };
+  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
+  h.clear_events = [this] { events.clear(); };
+  h.waited = [this] { return waited; };
+  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
+  h.answer_dialog = [this](fs::path p) {
+    if (scripted) scripted->answers.push_back(std::move(p));
   };
-  std::vector<Step> steps;
-  Document* A = nullptr;  // S3_QsJh2h.ispot, solved with the stub engine
-  Document* B = nullptr;  // S4_QsJh2h.ispot (scripted Open)
-  Document* C = nullptr;  // S3_QsJh2d.ispot (in-app path dialog), then reopened for window state
-  ScriptedDialogs* scripted = nullptr;
-  PathDialog* path_dialog = nullptr;
-  std::optional<Pixels> before;
-  std::string saved_clipboard;
-  std::vector<std::pair<std::string, bool>> expected_keys;  // command id -> should fire
-  int native_unsupported = 0;
-  std::map<std::string, int> native_result;
-  std::vector<std::string> expected_clicks;
-  gs::app::WindowFrame c_frame;
-  int clicked_cls = -1;
-  // S2 U4b.
-  const ViewsBridge& vb() const { return A->window()->global<ViewsBridge>(); }
-  bool u4b_ok = false;
-  float u4b_menu_x = 0, u4b_menu_y = 0;
-  std::string u4b_folded_path = "X/B18";
-  int u4b_row = 0, u4b_other = 1, u4b_palette_before = 0;
-  ViewsProbeRect probe(int slot) const { return views_probe(vb(), slot); }
-  // Moves the pointer to the centre of grid cell `cell` (the grid's columns from the model, rows from the
-  // count).
-  void hover_cell(int cell) {
-    if (cell < 0) return;
-    const auto& v = vb();
-    const auto gr = v.get_geometry().grid;
-    const int cols = std::max(1, int(v.get_grid_columns()));
-    const int rows = std::max(1, (int(v.get_grid_cells()->row_count()) + cols - 1) / cols);
-    win(A).dispatch_pointer_move_event(slint::LogicalPosition(
-        slint::Point<float>{gr.x + (float(cell % cols) + 0.5f) * gr.width / float(cols),
-                            gr.y + (float(cell / cols) + 0.5f) * gr.height / float(rows)}));
-  }
-  // The first grid cell of a class of `kind` in the shown range (any of the kind when none is).
-  int cell_of_kind(gs::app::ClassKind kind) const {
-    const auto cells = vb().get_grid_cells();
-    for (const bool in_range : {true, false})
-      for (int k = 0; k < int(cells->row_count()); ++k)
-        if (gs::app::class_table()[size_t(k)].kind == kind &&
-            (!in_range || cells->row_data(size_t(k))->state == 0))
-          return k;
-    return -1;
-  }
-  // How the combo tiles' lines fit (ComboTile line-fit, views_tile_fit): lines with their label, the short
-  // label, the swatch alone, the value elided (a failure), left for "+N", and shown lines never reported (a
-  // failure).
-  struct TileText {
-    int tiles = 0, label = 0, short_label = 0, swatch = 0, elided = 0, more = 0, unreported = 0;
-    bool ok() const { return elided == 0 && unreported == 0; }
-    std::string str() const {
-      return std::to_string(tiles) + " tiles: " + std::to_string(label) + " lines with the label, " +
-             std::to_string(short_label) + " short, " + std::to_string(swatch) + " swatch only, " +
-             std::to_string(elided) + " elided, " + std::to_string(more) + " in +N" +
-             (unreported ? ", " + std::to_string(unreported) + " NOT reported" : "");
-    }
+  auto snaps = std::make_shared<std::map<int, Pixels>>();
+  h.grab = [snaps](const slint::Window& w, int slot) {
+    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
   };
-  TileText tile_text() const {
-    TileText r;
-    const auto tiles = vb().get_tiles();
-    r.tiles = int(tiles->row_count());
-    for (int i = 0; i < r.tiles && i < views_slot::kTileProbes; ++i) {
-      const auto t = tiles->row_data(size_t(i));
-      if (!t) continue;
-      for (int k = 0; k < int(t->lines->row_count()) && k < views_slot::kTileLineProbes; ++k)
-        switch (views_tile_fit(vb(), i, k)) {
-          case 0:
-            ++r.more;
-            break;
-          case 1:
-            ++r.label;
-            break;
-          case 2:
-            ++r.short_label;
-            break;
-          case 3:
-            ++r.swatch;
-            break;
-          case 4:
-            ++r.elided;
-            break;
-          default:
-            ++r.unreported;
-            break;
-        }
-    }
-    return r;
-  }
-  // L2.
-  int l2_cell = -1;
-  std::map<std::string, std::string> l2_text;  // theme -> the scenes' tile text
-  std::map<std::string, bool> l2_text_ok;
-  bool l2_ok = false, l2_hover_before = true;
-  std::string l2_detail, l2_turn_path = "X/X/D8d";
-  std::optional<gs::app::UiTheme> l2_theme_before;
-  // Browser follow-up (docs/design/ui_browser_followup.md).
-  std::optional<gs::app::UiTheme> fu_theme_before;
-  bool fu_ok = false, fu_node_ok = false;
-  std::string fu_detail, fu_node_detail, fu_chance_path = "X/X";
-  // The pixel at (x, y) in logical px of window A against `want` (per channel, `tol`): "#rrggbb" and a match.
-  std::pair<std::string, bool> pixel_at(float x, float y, const slint::Color& want, int tol) {
-    const auto px = grab(win(A));
-    const float sc = win(A).scale_factor() > 0 ? win(A).scale_factor() : 1.0f;
-    if (!px) return {"no snapshot", false};
-    const int ix = int(x * sc), iy = int(y * sc);
-    if (ix < 0 || iy < 0 || ix >= px->width || iy >= px->height) return {"outside", false};
-    const size_t i = (size_t(iy) * size_t(px->width) + size_t(ix)) * 4;
-    char buf[8];
-    std::snprintf(buf, sizeof buf, "#%02x%02x%02x", px->rgba[i], px->rgba[i + 1], px->rgba[i + 2]);
-    return {buf, std::abs(px->rgba[i] - want.red()) <= tol && std::abs(px->rgba[i + 1] - want.green()) <= tol &&
-                     std::abs(px->rgba[i + 2] - want.blue()) <= tol};
-  }
-  slint::PhysicalSize l2_size{}, l2_size0{};
-  // The window has a size the gate did not ask for (a tiling window manager such as AeroSpace overrides
-  // set_size): the requested logical size is l2_want.
-  float l2_want_w = 1280, l2_want_h = 840;
-  bool l2_wm_sized() {
-    const float sf = win(A).scale_factor(), W = float(win(A).size().width) / sf,
-                H = float(win(A).size().height) / sf;
-    return std::abs(W - l2_want_w) > 2 || std::abs(H - l2_want_h) > 2;
-  }
-  // The Browser's proportions (ui_layout_plan.md §3.2): square cells, the top row about 120 px whatever the
-  // window's height (the grid takes the rest). "" when they hold, else what is off.
-  std::string l2_proportions(float* cw_out = nullptr, float* ch_out = nullptr, float* row_out = nullptr) {
-    const auto& v = vb();
-    const auto g = v.get_geometry();
-    const int n = std::max(1, v.get_grid_columns());
-    const float cw = g.grid.width / float(n),
-                ch = g.grid.height / float(std::max(1, (int(v.get_grid_cells()->row_count()) + n - 1) / n));
-    const auto info_box = probe(views_slot::kNodeInfo);
-    if (cw_out) *cw_out = cw;
-    if (ch_out) *ch_out = ch;
-    if (row_out) *row_out = info_box.h;
-    // Square cells need a landscape window like the gate's 1280 x 840 (a window manager may keep another
-    // shape: the caller then reports the cells as INFO); the top row's height holds at any size.
-    std::string bad;
-    if (!(ch > 0 && cw / ch > 0.85f && cw / ch < 1.15f) && !l2_wm_sized()) bad += "square cells (0.85-1.15)";
-    if (!info_box.valid() || info_box.h > 140.0f)
-      bad += std::string(bad.empty() ? "" : ", ") + "top row <= 140 px";
-    return bad;
-  }
-  // L1: the tab strip's highlighted tab (its command id) and the checked Solver ▸ Performance item.
-  std::string strip_active() const {
-    const auto tabs = A->window()->get_tabs();
-    for (size_t i = 0; i < tabs->row_count(); ++i)
-      if (tabs->row_data(i)->active) return std::string(tabs->row_data(i)->id);
-    return "";
-  }
-  std::string perf_checked() const {
-    const auto items = A->window()->get_sub_perf();
-    std::string out;
-    for (size_t i = 0; i < items->row_count(); ++i)
-      if (items->row_data(i)->checked) out += std::string(items->row_data(i)->title);
-    return out;
-  }
-  std::optional<gs::app::UiTheme> theme_before;
-  // L4: the app's dialogs in both themes (screens, shots written, failures).
-  struct L4Screen {
-    std::string name;
-    std::function<bool(bool dark)> open;           // shows it in that theme; false = not there yet
-    std::function<const slint::Window*()> window;
-    std::function<void()> close;
+  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
+    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
+    const float sc = w.scale_factor();
+    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
   };
-  std::vector<L4Screen> l4_screens;
-  std::vector<std::string> l4_shots, l4_missing;
-  bool path_dark = false;
-  PxBox perf_popup;
-  bool theme_ok = false;
-  std::string theme_detail;
-  // The tab strip's background right of the last tab against the theme's Surface.base: "#rrggbb (want
-  // #rrggbb)", with "MISMATCH" when a channel is off by more than 4.
-  std::string chrome_sample() {
-    auto& w = *A->window();
-    const auto px = grab(win(A));
-    const float sc = win(A).scale_factor();
-    const slint::Color want = w.get_chrome_base();
-    if (!px) return "MISMATCH (no snapshot)";
-    const int x = px->width - int(24 * sc), y = int((w.get_tab_strip_y() + w.get_tab_strip_height() / 2) * sc);
-    if (x < 0 || y < 0 || y >= px->height) return "MISMATCH (outside)";
-    const size_t i = (size_t(y) * size_t(px->width) + size_t(x)) * 4;
-    auto hex = [](int r, int g, int b) {
-      char buf[8];
-      std::snprintf(buf, sizeof buf, "#%02x%02x%02x", r, g, b);
-      return std::string(buf);
-    };
-    const bool ok = std::abs(px->rgba[i] - want.red()) <= 4 && std::abs(px->rgba[i + 1] - want.green()) <= 4 &&
-                    std::abs(px->rgba[i + 2] - want.blue()) <= 4;
-    return hex(px->rgba[i], px->rgba[i + 1], px->rgba[i + 2]) + " (want " + hex(want.red(), want.green(), want.blue()) +
-           ")" + (ok ? "" : " MISMATCH");
-  }
-  bool tab_clicks_ok = false;
-  std::string tab_clicks_detail;
-  Document* J = nullptr;  // bare_spot.json (gs.spot/2): File ▸ Save goes through Save As
-  Document* L = nullptr;  // MC0b: old_solution.isol (gs.sol/1), its open fails in the window
-  bool legacy_spot_refused = false;
-  std::string legacy_spot_msg;
-  int template_index = 0;  // Tree ▸ Templates: one whose tree differs from C's
-
-  void record(const std::string& feature, bool pass, const std::string& detail) {
-    char buf[900];
-    std::snprintf(buf, sizeof buf, "GATE %-22s %s  %s", feature.c_str(), pass ? "PASS" : "FAIL", detail.c_str());
-    lines.emplace_back(buf);
-    failures += !pass;
-    std::printf("%s\n", buf);
-    std::fflush(stdout);
-  }
-  void info(const std::string& feature, const std::string& detail) {
-    char buf[900];
-    std::snprintf(buf, sizeof buf, "GATE %-22s INFO  %s", feature.c_str(), detail.c_str());
-    lines.emplace_back(buf);
-    std::printf("%s\n", buf);
-    std::fflush(stdout);
-  }
-  bool saw(const std::string& e) const {
-    for (const auto& x : events)
-      if (x == e) return true;
-    return false;
-  }
-  bool saw_prefix(const std::string& p) const {
-    for (const auto& x : events)
-      if (x.starts_with(p)) return true;
-    return false;
-  }
-  slint::Window& win(Document* d) { return d->window()->window(); }
-  bool shot(const slint::Window& w, const std::string& name) {
-    std::string err;
-    const bool ok = snapshot_window(w, dir + "/" + name, &err);
-    info("screenshot", name + (ok ? " written" : " failed: " + err));
-    return ok;
-  }
-  bool alive(Document* d) const {
-    for (auto* x : app.documents())
-      if (x == d) return true;
-    return false;
-  }
-
-  void build_steps();
-  // One step per tick, so Slint renders and processes events in between.
-  bool tick() {
-    if (step >= steps.size()) return false;
-    auto& s = steps[step];
-    if (s.run()) {
-      ++step;
-      waited = 0;
-    } else if (++waited > s.max_ticks) {
-      record(s.name, false, "timed out after " + std::to_string(waited * kTickMs) + " ms");
-      ++step;
-      waited = 0;
-    }
-    return step < steps.size();
-  }
-};
+  h.dir = dir;
+  h.events = &events;
+  h.gate = this;
+  return h;
+}
 
 void Gate::build_steps() {
-  using gs::app::Tab;
-  auto add = [&](std::string name, std::function<bool()> f, int max_ticks = 60) {
-    steps.push_back({std::move(name), std::move(f), max_ticks});
-  };
+  const GateHooks h = hooks();
+  for (const GateStepSet& s : gate_step_sets()) s.add(h);
+}
 
+// S1: the shell (tabs, menus, keys, text focus, components, clipboard, tooltip) with L1's tab strip, status bar
+// and chrome in both themes (gate_s1.cpp).
+void Gate::steps_s1() {
   add("solve-finished", [this] {
     if (A->solving()) return false;
     record("document-window",
@@ -1028,7 +747,11 @@ void Gate::build_steps() {
     app.set_settings(s);
     return true;
   });
+}
+const GateStepRegistration kGateSteps_s1(100, "s1", [](const GateHooks& h) { h.gate->steps_s1(); });
 
+// L4: the app windows and dialogs in both themes, the new Settings controls (gate_l4.cpp).
+void Gate::steps_l4() {
   // ---- L4 (ui_layout_plan.md §3.7): the app windows and dialogs in both themes -----------------------------
   // Settings (each tab), About, Keyboard Shortcuts, What the Numbers Mean and the confirmation dialog, each
   // switched to Light and to Dark on its own window (globals are per window; the stored setting is not
@@ -1187,6 +910,11 @@ void Gate::build_steps() {
     return true;
   });
 
+}
+const GateStepRegistration kGateSteps_l4(200, "l4", [](const GateHooks& h) { h.gate->steps_l4(); });
+
+// S2 U4b: the browser's content views (gate_u4b.cpp).
+void Gate::steps_u4b() {
   // ---- S2 U4b, L2: the browser's content views (ui/browser/views.slint, browser_views.cpp) ---------------
   // Driven through pointer and key events on the window: the data buttons (a seat's EV, a seat's Range, the
   // strategy view), the node info box's Refresh, the right column's tabs, the cell context menu (a real right
@@ -1462,6 +1190,11 @@ void Gate::build_steps() {
     return true;
   });
   // ---- end S2 U4b ----------------------------------------------------------------------------------------
+}
+const GateStepRegistration kGateSteps_u4b(300, "u4b", [](const GateHooks& h) { h.gate->steps_u4b(); });
+
+// L2: the Browser layout (gate_l2.cpp).
+void Gate::steps_l2() {
   // ---- L2: the Browser layout (ui_layout_plan.md §3.2) ---------------------------------------------------
   // The three columns and the top row where Pio puts them, the node info box (heading, node id, Board, pot,
   // stacks, Refresh), the data buttons and options, the combo tiles (every combo at once), the board's card
@@ -1957,6 +1690,11 @@ void Gate::build_steps() {
     });
   }
   // ---- end L2 ---------------------------------------------------------------------------------------------
+}
+const GateStepRegistration kGateSteps_l2(400, "l2", [](const GateHooks& h) { h.gate->steps_l2(); });
+
+// Browser follow-up: the reference product's 3.8 deltas (gate_followup.cpp).
+void Gate::steps_followup() {
   // ---- Browser follow-up (docs/design/ui_browser_followup.md): the reference product's 3.8 deltas ----------
   // At the root in Strategy and chips: the bet's size in % of the pot on its line chip and its action box; the
   // pointer on a box shows the box's hover line in the mix bar's place; a click selects the box and draws a
@@ -2124,32 +1862,12 @@ void Gate::build_steps() {
                (cleared ? "cleared" : "NOT cleared"));
     return true;
   });
-  GateHooks h;
-  h.app = &app;
-  h.doc = A;
-  h.docs = docs;
-  h.add = [add](std::string n, std::function<bool()> f, int t) { add(std::move(n), std::move(f), t); };
-  h.record = [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); };
-  h.info = [this](const std::string& f, const std::string& d) { info(f, d); };
-  h.shot = [this](const slint::Window& w, const std::string& n) { return shot(w, n); };
-  h.saw = [this](const std::string& e) { return saw(e); };
-  h.saw_prefix = [this](const std::string& e) { return saw_prefix(e); };
-  h.clear_events = [this] { events.clear(); };
-  h.waited = [this] { return waited; };
-  h.chord = [](slint::Window& w, const gs::app::Shortcut& s) { chord(w, s); };
-  h.answer_dialog = [this](fs::path p) {
-    if (scripted) scripted->answers.push_back(std::move(p));
-  };
-  auto snaps = std::make_shared<std::map<int, Pixels>>();
-  h.grab = [snaps](const slint::Window& w, int slot) {
-    if (auto p = grab(w)) (*snaps)[slot] = std::move(*p);
-  };
-  h.differ = [snaps](const slint::Window& w, int a, int b, float x0, float y0, float x1, float y1) {
-    if (!snaps->contains(a) || !snaps->contains(b)) return -1;
-    const float sc = w.scale_factor();
-    return differing(snaps->at(a), snaps->at(b), int(x0 * sc), int(y0 * sc), int(x1 * sc), int(y1 * sc));
-  };
-  add_u7_steps(h);  // U7: the graph and the Range Explorer (gate_u7.cpp)
+}
+const GateStepRegistration kGateSteps_followup(500, "followup", [](const GateHooks& h) { h.gate->steps_followup(); });
+
+// S1: context menu, Settings, About, Shortcuts, Numbers, Save As / Open / the path dialog, window state,
+// undo, the close guard, gs.spot/2 and legacy files (gate_s1_windows.cpp).
+void Gate::steps_s1_windows() {
 #ifndef __APPLE__
   add("context-menu-tab", [this] {
     A->command("view.tab.tree");  // the tab's log (right column)
@@ -2661,40 +2379,42 @@ void Gate::build_steps() {
         return true;
       },
       300);
-  // S2 U3: Tab 1, "Tree building & calculation" (gate_tree.cpp).
-  add_tree_tab_gate_steps({app, dir, add, [this](const std::string& f, bool p, const std::string& d) { record(f, p, d); },
-                           [this](const std::string& f, const std::string& d) { info(f, d); },
-                           [this](const slint::Window& w, const std::string& n) { return shot(w, n); },
-                           [this] { return waited; }, &events});
-  // ---- S2 U4a: browser navigation and the solution files (gate_nav.cpp), on the solved first window.
-  add_u4a_steps(h);
-  // ---- end U4a
-  // ---- U5: Save Full, Continue Solving, Library, Favorites, deep links, parking (gate_u5.cpp).
-  add_u5_steps(h);
-  // ---- U9: Tree Editor (gate_u9.cpp).
-  add_u9_steps(h);
-  // ---- U10: Runouts (Hotness), card-picker metric colouring, top-right boxes, Line Frequency Overlay, Runout Strip.
-  add_u10_steps(h);
-  // ---- U8: Double Grid, persistent splitters, Small compact layout, Auto layout switching & Settings sync.
-  add_u8_steps(h);
-  // ---- U11: Node Locking, Compare Nodes, Browser lock marks, Tree stop-on-gain (gate_u11.cpp).
-  add_u11_steps(h);
-  // ---- U15: browser extras (EQR, Compare, Strategy+React, real freq, fills, grouping, exports, cache, line memory).
-  add_u15_steps(h);
-  // MC7: the preflop setup tab and spot selector (gate_mc7.cpp), last: its window takes and gives back the
-  // key window, which the macOS app-window menu steps above depend on.
-  add_mc7_steps(h);
-  add_mc7b_steps(h);
-  add_ua1_steps(h);
-  add_ua2_steps(h);  // UA2: Solve This Flop Exactly (gate_ua2.cpp)
-  add_ua3_steps(h);  // UA3: File ▸ New by game, the launch window, the Postflop section (gate_ua3.cpp)
-  add_ua5_steps(h);  // UA5: custom rake structures (gate_ua5.cpp)
-  add_ua4_steps(h);  // UA4: 3-way postflop: a blueprint's 3-way flop, File ▸ New ▸ 3-way, a solve (gate_ua4.cpp)
-  add_mc18_steps(h);  // MC18: preflop node locking on a live nlhe_mccfr job (gate_mc18.cpp)
-  add_ua6_steps(h);  // UA6: stable layout while solving (gate_ua6.cpp)
+}
+const GateStepRegistration kGateSteps_s1_windows(800, "s1-windows",
+                                                 [](const GateHooks& h) { h.gate->steps_s1_windows(); });
+
+}  // namespace isolver::gate_core
+
+namespace isolver {
+
+namespace fs = std::filesystem;
+using gate_core::Gate;
+using gate_core::kTickMs;
+
+namespace {
+
+std::vector<GateStepSet>& registered_sets() {
+  static std::vector<GateStepSet> sets;
+  return sets;
 }
 
 }  // namespace
+
+GateStepRegistration::GateStepRegistration(int order, const char* name, GateStepsFn add) {
+  registered_sets().push_back({order, name, add});
+}
+
+std::vector<GateStepSet> gate_step_sets() {
+  std::vector<GateStepSet> sets = registered_sets();
+  std::sort(sets.begin(), sets.end(), [](const GateStepSet& a, const GateStepSet& b) { return a.order < b.order; });
+  for (size_t i = 1; i < sets.size(); ++i)
+    if (sets[i].order == sets[i - 1].order) {
+      std::fprintf(stderr, "isolver-gui: gate: the step sets '%s' and '%s' have the same key %d (gate_steps.hpp)\n",
+                   sets[i - 1].name, sets[i].name, sets[i].order);
+      std::abort();
+    }
+  return sets;
+}
 
 fs::path prepare_gate(const std::string& dir) {
   const fs::path d(dir);

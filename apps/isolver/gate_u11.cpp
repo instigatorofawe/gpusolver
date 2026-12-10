@@ -1,6 +1,6 @@
 // U11: gate verification for Node Locking, Compare Nodes, Browser lock marks, Tree stop-on-gain,
 // isomorphism conflict sheet, re-apply after rebuild, read-only browse mode, and Light/Dark screenshots.
-#include "gate_u11.hpp"
+#include "gate_steps.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -706,5 +706,8 @@ void add_u11_steps(const GateHooks& h) {
       },
       50);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1500, "u11", add_u11_steps);
 
 }  // namespace isolver

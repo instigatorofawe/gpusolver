@@ -1,9 +1,9 @@
 // U7: the gate's graph and Range Explorer checks (iSolver --gate; docs/design/ui_u7.md §3.2). Driven through the
 // window's input path where the control is a plain Slint element (row clicks and right clicks, the action
 // boxes, the suit chips, row hover), through the field's callback for typed expressions, and through the
-// catalog for menu items (⇧⌘X, ⇧⌘E with a scripted save dialog). gate.cpp calls add_u7_steps after its
-// follow-up steps, on the solved first document A.
-#include "gate_u7.hpp"
+// catalog for menu items (⇧⌘X, ⇧⌘E with a scripted save dialog). Its step set (gate_steps.hpp) runs after the
+// browser follow-up steps, on the solved first document A.
+#include "gate_steps.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -674,5 +674,8 @@ void add_u7_steps(const GateHooks& hooks) {
     return true;
   });
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(700, "u7", add_u7_steps);
 
 }  // namespace isolver

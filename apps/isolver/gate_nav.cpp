@@ -488,4 +488,7 @@ void add_u4a_steps(const GateHooks& hooks) {
   });
 }
 
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1000, "u4a", add_u4a_steps);
+
 }  // namespace isolver

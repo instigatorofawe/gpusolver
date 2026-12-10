@@ -19,7 +19,7 @@
 #include "app/three_way.hpp"
 #include "document.hpp"
 #include "gate_mc7.hpp"
-#include "gate_ua4.hpp"
+#include "gate_steps.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "threeway_tab.hpp"
@@ -475,5 +475,8 @@ void add_ua4_steps(const GateHooks& hooks) {
     return true;
   }, 320);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(2100, "ua4", add_ua4_steps);
 
 }  // namespace isolver

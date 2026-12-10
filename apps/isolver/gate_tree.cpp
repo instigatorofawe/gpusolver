@@ -16,6 +16,7 @@
 #include "app/spot_setup.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "document.hpp"
+#include "gate_steps.hpp"
 #include "shell_catalog.hpp"
 #include "tree_tab.hpp"
 
@@ -1938,5 +1939,10 @@ void add_tree_tab_gate_steps(const TreeGateHost& h) {
     return true;
   });
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp): U3 after the S1 shell's steps.
+const GateStepRegistration kGateSteps(900, "u3", [](const GateHooks& h) {
+  add_tree_tab_gate_steps({*h.app, h.dir, h.add, h.record, h.info, h.shot, h.waited, h.events});
+});
 
 }  // namespace isolver
