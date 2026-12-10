@@ -14,6 +14,8 @@
 add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/blueprint.cpp
   src/mccfr_engine/buckets.cpp
+  src/mccfr_engine/converge.cpp  # MC11c: convergence measures (strategy / EV distances)
+  src/mccfr_engine/hu_flops_eval.cpp  # MC11c: exact evaluation over a restricted flop set
   src/mccfr_engine/lbr.cpp  # MC12a: local best response
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp

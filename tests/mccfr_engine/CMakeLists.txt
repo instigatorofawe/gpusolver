@@ -8,7 +8,8 @@ add_executable(gpusolver_mccfr_tests
   test_blueprint_api.cpp
   test_bridge_api.cpp  # MC11
   test_mc19_values.cpp
-  test_lbr.cpp)  # MC12a
+  test_lbr.cpp  # MC12a
+  test_mc11c.cpp)  # MC11c: flop-set evaluator, convergence distances
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
