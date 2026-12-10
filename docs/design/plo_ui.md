@@ -706,7 +706,7 @@ PL12 flips its switch.
 
 ## 9. Tests and gate steps
 
-### 9.1 App core (`tests/app/test_app_pl7_*.cpp`, `TEST(app_pl7_<what>)`, registered in cmake/GpusolverGui.cmake)
+### 9.1 App core (`tests/app/test_app_pl7_*.cpp`, `TEST(app_pl7_<what>)`; built by the tests/app glob, gui_contracts.md §3.5)
 
 - `app_pl7_game_chooser`: PLO rows hidden with the switch off, offered on; `game_kind_of_spot` reads
   `game.variant` (missing = nlhe); `--new-game plo_hu_postflop`; last-kind fallback.
@@ -736,7 +736,7 @@ Made × draw with label strips, K-card tiles with the header line, the Hands tab
 light and dark. `ComponentTestbed` instances drive the treegrid keys and pointer input
 (`isolver_components_input`). Constant `accessible-role`; one `ThemeSync`; generated structs value-initialised.
 
-### 9.3 GUI gate (`apps/isolver/gate_pl7.cpp`, `add_pl7_steps(const GateHooks&)`, registered in gate.cpp)
+### 9.3 GUI gate (`apps/isolver/gate_pl7.cpp`, `add_pl7_steps(const GateHooks&)`, self-registered: gui_contracts.md §3.5)
 
 Runs with `--engine hu_postflop_omaha_stub --gate` under Xvfb at 1600 × 1000 in CI. Probe slots: claim
 `views_slot` 211-260 for the hand-view tabs, table rows, breadcrumb, group-by boxes, suit-class chips, detail

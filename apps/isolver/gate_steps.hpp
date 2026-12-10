@@ -1,7 +1,7 @@
-// The GUI gate's step sets (iSolver --gate; docs/design/gui_contracts.md "Gate steps"). Every gate file registers
-// its own steps: at namespace scope of gate_<pkg>.cpp,
+// The GUI gate's step sets (iSolver --gate; docs/design/gui_contracts.md §3.5). Every gate file registers its own
+// steps: at namespace scope of gate_<pkg>.cpp,
 //
-//   const GateStepRegistration kRegistered(2400, "ua7", add_ua7_steps);
+//   const GateStepRegistration kGateSteps(2400, "ua7", add_ua7_steps);
 //
 // and the gate (gate.cpp) adds the registered sets in the order of their keys, once the first document has a
 // grid. A new package adds its file and edits nothing shared. The keys are fixed numbers (not link or
