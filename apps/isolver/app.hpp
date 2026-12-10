@@ -17,6 +17,7 @@
 #include "app.h"
 #include "app/app_model.hpp"
 #include "app/deep_link.hpp"
+#include "app/game_chooser.hpp"
 #include "app/library.hpp"
 #include "app/paths.hpp"
 #include "app/settings.hpp"
@@ -53,6 +54,20 @@ struct LaunchOptions {
   // No file on the command line: open an untitled spot only if the OS does not hand over documents at
   // launch (macOS: Finder / `open -a` deliver them as an Apple Event once the event loop runs).
   bool defer_untitled = true;
+  // UA3 --new-game KIND: the untitled launch window is of this game, without the chooser.
+  std::optional<gs::app::GameKind> new_game;
+};
+
+// UA3 (unified_app.md §3.6): what a launch opens. Its files and links; else the session to restore; then, when
+// those opened nothing, the untitled window gs::app::plan_launch() asks for (the game chooser over it).
+struct LaunchRequest {
+  std::vector<std::filesystem::path> files;
+  std::vector<std::string> urls;
+  std::vector<std::filesystem::path> restore;  // the documents open at the last quit (empty: none, or --no-restore)
+  bool restore_state = true;                   // false: --no-restore
+  std::optional<gs::app::GameKind> game;       // --new-game
+  bool defer_untitled = false;  // macOS: the untitled window waits for documents the OS hands over at launch
+  std::function<void()> before_untitled;  // start(): the crash-recovery offer, after the files and the session
 };
 
 // The shell's three-button question (ui/confirm_dialog.slint). The app core's prompts (gs::app::Prompt) map
@@ -70,8 +85,13 @@ class App {
   App(const App&) = delete;
   App& operator=(const App&) = delete;
 
-  // Opens the launch files (or one untitled spot from the first template) and starts the auto-quit timer.
+  // Opens the launch files (or the session to restore, else the untitled window on the game chooser; UA3) and starts
+  // the auto-quit timer.
   void start();
+  // UA3: one launch's documents (start() runs it once; the gate runs it again to check each case). Returns the plan it
+  // carried out: `untitled` false when files, links or the restored session opened something.
+  gs::app::LaunchPlan launch(const LaunchRequest& r);
+  const gs::app::LaunchPlan& last_launch() const { return last_launch_; }
   // Runs the event loop until quit; returns the exit code.
   int run();
 
@@ -80,6 +100,15 @@ class App {
   Document* new_spot();                                 // the default document (first template, untitled)
   Document* new_from_template(size_t index);
   Document* new_preflop(const std::string& preset_key);  // MC7: gs::app::preflop_presets()
+  // UA3: File ▸ New by game. new_game opens an untitled window of the game (gs::app::new_game_document); with
+  // `remember` it becomes the kind used last. choose_new_game shows the game chooser over `from` (else the frontmost
+  // window; with no window, over a new launch-style window), preselecting the kind used last. game_chosen is the
+  // chooser's answer: a new window of that game, or, in a launch window still pristine, that window itself (the same
+  // game) or its replacement (another game, at the same place).
+  Document* new_game(gs::app::GameKind kind, bool remember = true);
+  void choose_new_game(Document* from);
+  void game_chosen(Document& from, gs::app::GameKind kind, bool launch_window);
+  std::optional<gs::app::GameKind> last_game() { return gs::app::last_game(model_.ui_state()); }
   Document* edit_as_new(Document& from);  // File ▸ Edit Spot as New…
   Document* open_url(std::string_view url);           // U5: isolver://open or isolver://solve
   Document* open_favorite(size_t index);              // U5: Favorites ▸ <item>
@@ -185,7 +214,9 @@ class App {
                                const gs::api::Status& st);
   Document* route_link_nonblocking(const std::string& label, const gs::app::DeepLink& link);
   void quit_next(std::vector<int> serials);
-  Document* add_document(gs::app::Workspace* ws);
+  // `at`: the window's frame (a launch window's replacement takes its place); else the last Spot window's, cascaded.
+  Document* add_document(gs::app::Workspace* ws, std::optional<gs::app::WindowFrame> at = std::nullopt);
+  void remember_game(gs::app::GameKind kind);  // UA3: the kind used last (state.json; not with --no-restore)
   Document* find_document(const gs::app::Workspace* ws) const;
   void reload_templates_and_ranges();
   void offer_recovery();
@@ -219,6 +250,8 @@ class App {
   int exit_code_ = 0;
   slint::Timer auto_quit_timer_;
   std::string pending_open_error_;
+  bool restoring_ = false;              // UA3: session restore opens files without making them the kind used last
+  gs::app::LaunchPlan last_launch_;     // UA3: what the last launch() did
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

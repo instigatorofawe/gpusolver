@@ -150,9 +150,34 @@ export component PreflopTab inherits Rectangle {
                         }
                         ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
                         FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
-                        FlagBox { id: "pf.postflop"; value: PreflopState.postflop; text: "Play postflop (card buckets)"; allowed: PreflopState.postflop-enabled; slot: 391; }
                         Caption { text: PreflopState.cap-line; wrap: word-wrap; }
                         if PreflopState.custom-note != "": Caption { text: PreflopState.custom-note; tone: Tone.muted; wrap: word-wrap; }
+                        // ---- UA3: the Postflop section (MC7b's checkbox made a section).
+                        Rectangle { height: Space.xs; }
+                        SectionHeading { text: "Postflop"; }
+                        FlagBox { id: "pf.postflop"; value: PreflopState.postflop; text: "Play postflop (card buckets)"; allowed: PreflopState.postflop-enabled; slot: 391; }
+                        if PreflopState.postflop-note != "": Caption { text: PreflopState.postflop-note; tone: Tone.muted; wrap: word-wrap; }
+                        if PreflopState.postflop: Group {
+                            title: "Bet sizes (flop, turn, river)";
+                            dimmed: !PreflopState.postflop-editable;
+                            SetupField { report-probe: false; index: 11; label: "Flop bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 12; label: "Flop raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 13; label: "Turn bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 14; label: "Turn raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 15; label: "River bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 16; label: "River raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 17; label: "Raise cap"; label-width: Size.control-h * 5; show-summary: false; }
+                        }
+                        if PreflopState.postflop: ChoiceRow { label: "Abstraction"; id: "pf.abstraction"; value: PreflopState.abstraction; items: PreflopState.abstraction-items; allowed: PreflopState.abstraction-enabled; slot: 397; }
+                        if PreflopState.postflop && PreflopState.abstraction-state != "": HorizontalLayout {
+                            spacing: Space.sm;
+                            Caption {
+                                text: PreflopState.abstraction-state;
+                                min-width: Size.control-h * 4;
+                                tone: PreflopState.abstraction-state-kind == 1 ? Tone.primary : Tone.muted;
+                            }
+                            Caption { text: PreflopState.abstraction-detail; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
                         Rectangle { height: Space.xs; }
                         SectionHeading { text: "Rules tree"; }
                         for r in PreflopState.rule-lines: Caption { text: r; wrap: word-wrap; }

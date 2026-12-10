@@ -249,8 +249,6 @@ void App::start() {
     if (dry_run) return;
     request_quit();
   });
-  for (const auto& f : opt_.files) open_path(f);
-  for (const auto& u : opt_.urls) open_url(u);
   // Start the background Library Store scan once the main-thread event loop is running (macOS requires
   // winit's EventLoop to be initialized on the main thread before any worker calls invoke_from_event_loop).
   {
@@ -259,19 +257,17 @@ void App::start() {
       if (!alive.expired() && library_) library_->start();
     });
   }
-  // Session restore (Settings ▸ Files ▸ reopen documents): only when nothing was asked for.
-  if (opt_.files.empty() && opt_.urls.empty() && opt_.restore_state)
-    for (const auto& f : model_.documents_to_reopen()) open_path(f);
-  offer_recovery();
-  if (docs_.empty()) {
-    if (opt_.defer_untitled) {
-      when_launched([this] {
-        if (docs_.empty() && !quitting_) new_spot();
-      });
-    } else {
-      new_spot();
-    }
-  }
+  // The files and links asked for; else the session to restore (Settings ▸ Files ▸ reopen documents); else the
+  // untitled window on File ▸ New's game chooser (UA3, unified_app.md §3.6).
+  LaunchRequest r;
+  r.files = opt_.files;
+  r.urls = opt_.urls;
+  if (opt_.restore_state) r.restore = model_.documents_to_reopen();
+  r.restore_state = opt_.restore_state;
+  r.game = opt_.new_game;
+  r.defer_untitled = opt_.defer_untitled;
+  r.before_untitled = [this] { offer_recovery(); };
+  last_launch_ = launch(r);
   if (opt_.auto_quit_s > 0) {
     auto_quit_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(int64_t(opt_.auto_quit_s * 1000)),
                            [this] {
@@ -279,6 +275,47 @@ void App::start() {
                              quit_now(exit_code_);
                            });
   }
+}
+
+gs::app::LaunchPlan App::launch(const LaunchRequest& r) {
+  bool opened = false;
+  for (const auto& f : r.files) opened = open_path(f) != nullptr || opened;
+  for (const auto& u : r.urls) opened = open_url(u) != nullptr || opened;
+  const bool asked = !r.files.empty() || !r.urls.empty();
+  bool restored = false;
+  if (!asked) {
+    restoring_ = true;
+    for (const auto& f : r.restore) restored = open_path(f) != nullptr || restored;
+    restoring_ = false;
+  }
+  const size_t open_before = docs_.size();
+  if (r.before_untitled) r.before_untitled();  // crash recovery: the documents it brings back count as restored
+  gs::app::LaunchInputs in;
+  in.files_or_urls = opened;
+  in.restored = restored || docs_.size() > open_before;
+  // A file or link asked for that did not open (or a link still being looked up): the default window, as before
+  // UA3, with the error on its status line; no chooser.
+  in.restore_state = r.restore_state && !asked;
+  in.forced = r.game;
+  in.last = last_game();
+  const gs::app::LaunchPlan plan = gs::app::plan_launch(in);
+  if (!plan.untitled) return plan;
+  auto open = [this, plan] {
+    Document* d = new_game(plan.kind, /*remember=*/false);
+    if (!d) d = new_spot();
+    if (d && plan.chooser) d->show_game_chooser(plan.kind, /*launch_window=*/true);
+    event(std::string("launch-window:") + std::string(gs::app::game_key(plan.kind)) +
+          (plan.chooser ? ":chooser" : ""));
+  };
+  if (r.defer_untitled) {
+    // Documents the OS hands over at launch (macOS Apple Events) replace the untitled window.
+    when_launched([this, open] {
+      if (docs_.empty() && !quitting_) open();
+    });
+  } else {
+    open();
+  }
+  return plan;
 }
 
 int App::run() {
@@ -358,7 +395,7 @@ bool App::any_document_saving() const {
   return std::any_of(docs_.begin(), docs_.end(), [](const auto& d) { return d->saving_solution(); });
 }
 
-Document* App::add_document(gs::app::Workspace* ws) {
+Document* App::add_document(gs::app::Workspace* ws, std::optional<gs::app::WindowFrame> at) {
   auto d = std::make_unique<Document>(*this, *ws, next_serial_++);
   push_theme_and_data_colors(*d->window(), settings());
   Document* p = d.get();
@@ -366,7 +403,9 @@ Document* App::add_document(gs::app::Workspace* ws) {
   // The last closed Spot window's frame (UiStateStore "spot"), cascaded while another window sits there.
   std::optional<gs::app::WindowFrame> frame;
   if (opt_.restore_state) frame = model_.ui_state().frame("spot");
-  if (frame && frame->valid()) {
+  if (at && at->valid()) {
+    frame = at;  // UA3: in place of the launch window it replaces
+  } else if (frame && frame->valid()) {
     for (int n = 1; n < 12; ++n) {
       const bool taken = std::any_of(docs_.begin(), docs_.end(), [&](const auto& o) {
         if (o.get() == p) return false;
@@ -419,7 +458,10 @@ Document* App::open_path(const fs::path& p) {
     open_failed(abs, st);
     return nullptr;
   }
-  return add_document(w);
+  Document* d = add_document(w);
+  // UA3: a file the user opens is the game used last (a restored session is not a choice).
+  if (d && !restoring_) remember_game(d->game_kind());
+  return d;
 }
 
 Document* App::new_spot() {
@@ -434,13 +476,70 @@ Document* App::new_from_template(size_t index) {
     open_failed(templates_[index].path, st);
     return nullptr;
   }
-  return add_document(w);
+  Document* d = add_document(w);
+  if (d) remember_game(d->game_kind());  // UA3: New from Template is a game chosen too
+  return d;
 }
 
 Document* App::new_preflop(const std::string& key) {
   const gs::app::PreflopPreset* p = gs::app::find_preflop_preset(key);
   if (!p) return nullptr;
-  return add_document(model_.new_window(gs::app::preflop_document(p->setup)));
+  Document* d = add_document(model_.new_window(gs::app::preflop_document(p->setup)));
+  if (d) remember_game(gs::app::GameKind::kPreflop);  // UA3
+  return d;
+}
+
+// ---- UA3: File ▸ New by game (unified_app.md §3.6) -----------------------------------------------------------
+
+Document* App::new_game(gs::app::GameKind kind, bool remember) {
+  std::optional<gs::app::SpotDocument> doc = gs::app::new_game_document(kind, model_.paths().templates_dir);
+  if (!doc) return nullptr;
+  Document* d = add_document(model_.new_window(std::move(*doc)));
+  if (d && remember) remember_game(kind);
+  return d;
+}
+
+void App::remember_game(gs::app::GameKind kind) {
+  if (!opt_.restore_state) return;  // --no-restore: nothing recorded
+  const std::string before = model_.ui_state().last_new_game();
+  gs::app::set_last_game(model_.ui_state(), kind);
+  if (model_.ui_state().last_new_game() != before) save_ui_state();  // the next launch reads it, also after a crash
+}
+
+void App::choose_new_game(Document* from) {
+  Document* d = from && !from->closing() && from->workspace() ? from : frontmost();
+  if (d && (d->closing() || !d->workspace())) d = nullptr;
+  const gs::app::GameKind pre = last_game().value_or(gs::app::kDefaultGame);
+  if (!d) {  // no document window to show it over (File ▸ New from an app window's menu): a launch-style window
+    d = new_game(pre, /*remember=*/false);
+    if (d) d->show_game_chooser(pre, /*launch_window=*/true);
+    return;
+  }
+  d->window()->show();
+  note_activated(*d);
+  // A launch window still pristine keeps its role: another game replaces it.
+  d->show_game_chooser(pre, d->launch_window() && d->pristine());
+}
+
+void App::game_chosen(Document& from, gs::app::GameKind kind, bool launch_window) {
+  if (launch_window && from.pristine()) {
+    if (from.game_kind() == kind) {  // Return on the preselected game: this window is it
+      remember_game(kind);
+      event(std::string("game-chosen:") + std::string(gs::app::game_key(kind)) + ":kept");
+      return;
+    }
+    // Another game: its window takes the launch window's place (opened first: the app quits with its last window).
+    std::optional<gs::app::SpotDocument> doc = gs::app::new_game_document(kind, model_.paths().templates_dir);
+    if (!doc) return;
+    const gs::app::WindowFrame at = from.current_frame();
+    Document* d = add_document(model_.new_window(std::move(*doc)), at);
+    if (!d) return;
+    remember_game(kind);
+    event(std::string("game-chosen:") + std::string(gs::app::game_key(kind)) + ":replaced");
+    from.close_now();
+    return;
+  }
+  if (new_game(kind)) event(std::string("game-chosen:") + std::string(gs::app::game_key(kind)) + ":new");
 }
 
 Document* App::edit_as_new(Document& from) {
@@ -682,7 +781,7 @@ void App::app_command(std::string_view id, Document* from) {
     else
       for (const auto& d : docs_) d->apply_theme_menu();  // the clicked item toggled itself: set it back
   } else if (id == "file.new") {
-    new_spot();
+    choose_new_game(from);  // UA3: the game chooser
   } else if (id == "file.open") {
     open_with_dialog(from);
   } else if (id == "file.recent.clear") {

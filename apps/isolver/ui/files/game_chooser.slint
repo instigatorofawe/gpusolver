@@ -1,0 +1,141 @@
+// UA3 (docs/design/unified_app.md §3.6, docs/design/ua3.md): File ▸ New's game chooser, a sheet over the document
+// window (as the Save Solution sheet). It lists the games first (gs::app::available_games(): "NLHE preflop /
+// blueprint", "NLHE heads-up postflop"; UA4's 3-way game joins when built), with what each setup holds and what the
+// new window starts with. The launch window opens on it with the game used last selected, so Return goes straight
+// to it.
+//
+// Keys: ↑ / ↓ move the selection, Return opens the selected game, Escape closes the sheet (the window stays as it
+// is). A click selects a row; a double click opens it. The rows and buttons report where they are (window
+// coordinates) for the gate's pointer clicks.
+import { Button } from "std-widgets.slint";
+import {
+    Surface, Border, Accent, Space, Size, Stroke, Radius, Type, Body, Caption, Title, Tone
+} from "../tokens/tokens.slint";
+
+export struct GameRow {
+    title: string,     // "NLHE preflop / blueprint"
+    detail: string,    // "Seats, stacks, rake; postflop on or off ..."
+    opens: string,     // what the new window starts with
+}
+
+export global GameChooserState {
+    in property <bool> open;
+    in property <[GameRow]> rows;
+    in property <int> selected;
+    in property <string> title: "New";
+    in property <string> message;
+    in property <string> accept-text: "Open";
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback moved(int /* -1 up, +1 down */);
+    callback accepted();
+    callback cancelled();
+    // Where a row (index >= 0) or a button (-1 Open, -2 Cancel) is, in window coordinates.
+    callback geometry(int, length, length, length, length);
+}
+
+component Card inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+}
+
+component Geometry inherits Rectangle {
+    in property <int> index;
+    property <length> ax: self.absolute-position.x;
+    property <length> ay: self.absolute-position.y;
+    init => { GameChooserState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    changed ax => { GameChooserState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    changed ay => { GameChooserState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    changed width => { GameChooserState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    changed height => { GameChooserState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+}
+
+export component GameChooserSheet inherits Rectangle {
+    public function focus-sheet() { fs.focus(); }
+    background: Surface.scrim;  // the window behind is inert while the sheet is up
+    TouchArea {}
+    fs := FocusScope {
+        KeyBinding { keys: @keys(Escape); activated => { GameChooserState.cancelled(); } }
+        KeyBinding { keys: @keys(Return); activated => { GameChooserState.accepted(); } }
+        KeyBinding { keys: @keys(UpArrow); activated => { GameChooserState.moved(-1); } }
+        KeyBinding { keys: @keys(DownArrow); activated => { GameChooserState.moved(1); } }
+        Card {
+            x: (root.width - self.width) / 2;
+            y: Space.xxxl;
+            width: Math.min(root.width - Space.xxxl, Size.control-h * 25);
+            height: body.preferred-height;
+            drop-shadow-blur: Space.xl;
+            drop-shadow-color: Surface.shadow;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: GameChooserState.title;
+            body := VerticalLayout {
+                padding: Space.xl;
+                spacing: Space.md;
+                Title { text: GameChooserState.title; }
+                Body { text: GameChooserState.message; wrap: word-wrap; tone: Tone.muted; }
+                VerticalLayout {
+                    spacing: Space.xs;
+                    for g[i] in GameChooserState.rows: Geometry {
+                        index: i;
+                        private property <bool> selected: i == GameChooserState.selected;
+                        border-radius: Radius.chip;
+                        border-width: Stroke.hairline;
+                        border-color: selected ? Accent.base : (ta.has-hover ? Border.control : Border.subtle);
+                        background: selected ? Surface.control : (ta.has-hover ? Surface.base : transparent);
+                        accessible-role: AccessibleRole.list-item;
+                        accessible-label: g.title;
+                        accessible-item-selected: selected;
+                        accessible-action-default => { GameChooserState.row-double-clicked(i); }
+                        ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { GameChooserState.row-clicked(i); }
+                            double-clicked => { GameChooserState.row-double-clicked(i); }
+                        }
+                        HorizontalLayout {
+                            padding: Space.md;
+                            spacing: Space.md;
+                            Rectangle {
+                                width: Stroke.thick * 2;
+                                background: selected ? Accent.base : transparent;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Space.xxs;
+                                Body { text: g.title; font-weight: Type.semibold; }
+                                Body { text: g.detail; wrap: word-wrap; }
+                                Caption { text: g.opens; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.md;
+                    alignment: end;
+                    cancel := Button {
+                        text: "Cancel";
+                        property <length> ax: self.absolute-position.x;
+                        property <length> ay: self.absolute-position.y;
+                        init => { GameChooserState.geometry(-2, self.ax, self.ay, self.width, self.height); }
+                        changed ax => { GameChooserState.geometry(-2, self.ax, self.ay, self.width, self.height); }
+                        changed ay => { GameChooserState.geometry(-2, self.ax, self.ay, self.width, self.height); }
+                        changed width => { GameChooserState.geometry(-2, self.ax, self.ay, self.width, self.height); }
+                        clicked => { GameChooserState.cancelled(); }
+                    }
+                    accept := Button {
+                        text: GameChooserState.accept-text;
+                        primary: true;
+                        property <length> ax: self.absolute-position.x;
+                        property <length> ay: self.absolute-position.y;
+                        init => { GameChooserState.geometry(-1, self.ax, self.ay, self.width, self.height); }
+                        changed ax => { GameChooserState.geometry(-1, self.ax, self.ay, self.width, self.height); }
+                        changed ay => { GameChooserState.geometry(-1, self.ax, self.ay, self.width, self.height); }
+                        changed width => { GameChooserState.geometry(-1, self.ax, self.ay, self.width, self.height); }
+                        clicked => { GameChooserState.accepted(); }
+                    }
+                }
+            }
+        }
+    }
+}

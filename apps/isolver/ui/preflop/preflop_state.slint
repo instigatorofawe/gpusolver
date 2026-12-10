@@ -41,6 +41,16 @@ export global PreflopState {
     in property <bool> open-limps;
     in property <bool> postflop;                   // MC7b: heads-up pots play an abstracted postflop
     in property <bool> postflop-enabled: true;
+    // UA3: the Postflop section (gs::app::PreflopTabModel): its note, whether the size fields take edits, the card
+    // abstraction preset and its build state (kind: 0 missing, 1 cached, 2 building, 3 synthetic).
+    in property <string> postflop-note;
+    in property <bool> postflop-editable;
+    in property <int> abstraction;
+    in property <[string]> abstraction-items;
+    in property <bool> abstraction-enabled;
+    in property <string> abstraction-state;      // "Cached", "Missing", "Building", "Synthetic"
+    in property <int> abstraction-state-kind;
+    in property <string> abstraction-detail;
     in property <bool> seats-enabled: true;
     in property <bool> game-enabled: true;   // false: the window's spot is not one the tab reads (profile, rake, limps off)
     in property <[string]> profile-items;

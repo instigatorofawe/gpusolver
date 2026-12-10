@@ -25,6 +25,7 @@ import { BrowserTab } from "browser_tab.slint";
 import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
+import { GameChooserSheet, GameChooserState } from "files/game_chooser.slint";  // UA3
 
 export component DocumentWindow inherits Window {
     title: window-title;
@@ -214,6 +215,7 @@ export component DocumentWindow inherits Window {
     out property <length> save-sheet-cancel-y: save-sheet.cancel-y;
     public function focus-card-picker() { browser.focus-card-picker(); }
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
+    public function focus-game-chooser() { game-chooser.focus-sheet(); }  // UA3
     // ---- end U4a
 
     // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
@@ -509,4 +511,9 @@ export component DocumentWindow inherits Window {
         visible: BrowserNav.save-open;
     }
     // ---- end U4a
+    // ---- UA3: File ▸ New's game chooser over the whole window (the launch window opens on it).
+    game-chooser := GameChooserSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: GameChooserState.open;
+    }
 }
