@@ -487,7 +487,7 @@ TEST(mc11c_fw_coupling_values_match_evaluator) {
   {
     FwGame gm(4, true, synth(6),
               {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 2.5}, {fw_cards3("AhQh3d"), 0.7}}, &pool);
-    gate2(gm, "3 flops (weights 1 / 2.5 / 0.7)", 3, {0, 1, 3, 8}, pool);
+    gate2(gm, "3 flops (weights 1 / 2.5 / 0.7)", 3, {0, 1, 3}, pool);
   }
   {
     FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 0, 40);

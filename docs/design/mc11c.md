@@ -493,8 +493,11 @@ tables instead.
   canonical set with multiplicities is the full deal exactly). Every iteration traverses every (root, flop).
 * `flops_per_iteration = m` (MC11b's TiedOptions): m flops drawn per iteration in proportion to P(f), with
   replacement, the same draw for all roots; each drawn flop trains at full width below the flop with weight
-  c / m, and the preflop root rows use the same weights (unbiased for the root values, so the preflop's regrets
-  are unbiased too). Only the flop is sampled: the preflop and everything below the drawn flops stay full width.
+  c / m, and the preflop root rows use the same weights (unbiased for the root values, since the rows are linear
+  in the weights and E[c / m] = P(f); so each iteration's instantaneous preflop regrets are unbiased too. The
+  cumulative regrets and the regret-matched strategies are not: the DCFR discount depends on the sign of the
+  sampled sum, the usual MCCFR caveat). Only the flop is sampled: the preflop and everything below the drawn flops
+  stay full width.
 * `resident = R`: engines kept built per root (MC11b's LRU; a rebuild costs about 20 traversals).
 
 (d) at full width is out of memory by three orders (§10.6), so (d) needs m and R. The flop sampling is the
@@ -513,8 +516,14 @@ fallback the roadmap names; MC11b's ladder (k16-fw vs k16-m4) is its measurement
   (49 x 48) and the hands (1,081 each), so it is the term that decides what fits: measured per game in §10.9. For
   (c) at K flops: 7 K engines; for (d): 7 x R resident.
 * GPU (CUDA hybrid): each engine is a HybridSolver whose device holds the river boards it offloads
-  (`gpu_fraction`) within its share of the device budget (`gpu_memory_budget`, split evenly over the engines);
-  the host keeps the arena for the rest. 12 GB on the box bounds K x roots x the per-engine device share.
+  (`gpu_fraction`) within its share of the device budget (`gpu_memory_budget`, split evenly over the engines;
+  `--gpu-memory-gb` 0 = the device's free memory when the trainer is built, so no engine sizes its share from what
+  the earlier ones left); the host keeps the arena for the rest. 12 GB on the box bounds K x roots x the
+  per-engine device share.
+* Host check: before building any engine, TiedRootValues estimates the engines' arenas (TreeLayout's estimate, per
+  root the resident engines or one per flop: the same for every flop) and refuses the game with an error naming the
+  estimate when it is above the physical memory (`FwPostflopOptions::host_memory_limit` overrides). The arenas commit
+  lazily, so without it an oversized game builds and is then killed or swaps in its first traversals.
 
 ### 10.7 GPU path
 
@@ -841,7 +850,9 @@ ES and class-cfr runs of step 1's deferred list, `~/gpusolver/mc11c_runs/`. fw a
 run); ES has two seeds.
 
 **(a) and (b): time to the exact references' tolerance** (NashConv <= 1e-6 bb = 1e-3 mbb; the first log-spaced
-snapshot below it, so an upper bound; fw = class-cfr bit for bit, so their curves coincide up to timer noise):
+snapshot below it, so an upper bound; fw = class-cfr bit for bit by iteration, so the iteration counts agree; the
+times can differ by a snapshot interval, as fw's 0.024 s against class-cfr's 0.10 s at 15 and 25 bb: the
+snapshot schedules differ, not the trainers):
 
 | game | fw | class-cfr | ES (2 seeds) at the end of its budget | fw reaches ES's final NashConv at |
 | --- | --- | --- | --- | --- |
@@ -884,10 +895,11 @@ The other direction: ES (one seed, 600 s) against fw's 1,800 s profile as the re
 endpoint is 0.059 from the ES reference, near that reference's own seed floor (0.051). So the two trainers
 approach the same preflop strategy, within ES's noise.
 
-Reading. On (c) ES is ahead by the ranking measure (§7): its IR reaches 100 mbb in 30 - 60 s and stays at 90 - 95
-from 100 s on; fw needs about 1,000 s to get near 100 and then sits at 104 - 114 (it rises after each restart of the
-postflop average at powers of 4: 66 iterations after 64, 1,217 after 1,024). PR, the abstraction's ceiling, is 10%
-higher for fw (601 - 621 against 554 - 558). In distance to the reference fw catches up only at the end of the 30
+Reading. On (c) ES is ahead by the ranking measure (§7): its IR is about 100 mbb at 32 s (102 / 103) and 89 - 96
+from 101 s on (90 - 94 from 180 s); fw needs about 1,000 s to get near 100 and then sits at 104 - 114, with one rise
+in the snapshots (104 at 678 iterations to 111 at 1,217, after the postflop average's restart at 1,024; whether
+each restart at a power of 4 causes a rise the log-spaced snapshots cannot show: there is none just before 64 or
+256). PR, the abstraction's ceiling, is 8 - 12% higher for fw (601 - 621 against 554 - 558). In distance to the reference fw catches up only at the end of the 30
 minutes (0.059 against 0.052 - 0.068), and its class EV distance stays above ES's (2.7 against 1.6 - 1.8 mbb). The
 GPU would move fw's curve left by U3's 1.6 - 1.9x (§10.9.3: 0.98 s an iteration with the factory's even budget
 split, 0.81 s split by engine size, against the CPU's 1.55 s on 16 threads): fw's 1,011 s point at about 530 s,
@@ -918,16 +930,73 @@ tolerance in 0.02 - 9 s; on push/fold 10 bb and (b) ES stays 14 - 250x above it 
 with the GPU's 1.9x), though deterministically and towards the same strategy. On (d) it is out of memory at full
 width and rebuild-bound with flop sampling. So fw is not a faster blueprint trainer than ES at this abstraction; it
 is a seed-noise-free reference trainer for small and medium games. What would change that (follow-ups, none
-measured here): a reach-weighted postflop average without restarts (the IR plateau and its jumps point at T0's
-unweighted, restarted average), the device budget split by engine size in the trainer (U3: 18%), fewer
-postflop buckets for the full-width trainer, and the re-targetable engine pool for (d).
+measured here): a reach-weighted postflop average without restarts (the IR plateau may come from T0's unweighted,
+restarted average; the snapshots show one rise after a restart, not a pattern: a run with snapshots around the
+restarts would tell), the device budget split by engine size in the trainer (U3: 18%), fewer postflop buckets
+for the full-width trainer, and the re-targetable engine pool for (d).
+
+#### 10.9.6 Fix pass after the two reviews (2026-12-10)
+
+Two reviews of 26318200 (one "ready", one "needs fixes"); every finding was checked and fixed:
+
+* **GPU-free builds** (major, confirmed): test_mc11c_fw_gpu.cpp named `gs::HybridSolver` after a run-time
+  `kHasGpuDevice` check, so linux-clang (x86-64, arm64), linux-clang-asan and a Metal-off Mac did not compile the test
+  binary. The device-only parts of `mc11c_fw_gpu_native_matches_cpu` and `mc11c_fw_gpu_bench` are now under
+  `#if GPUSOLVER_HAS_GPU_DEVICE`. Checked: on the box, preset linux-clang (CPU only, no CUDA), the test binary builds
+  and `gpusolver_mccfr_tests mc11c_fw` passes 23 / 23 (the native-device cases print "no GPU device in this build").
+* **Device budget default** (minor): with `--gpu-memory-gb` 0 each HybridSolver sized its share from the free memory
+  at its own setup, so the first engines could take the device and a later one fail ("cannot hold one river
+  board"). TiedRootValues now resolves 0 to the device's free memory before building any engine
+  (`spot::gpu_limits().memory_available`, devices with their own memory) and splits it evenly like an explicit
+  budget; `fw_describe` prints the budget used. On the box: `mc11c_converge --game reduced --lean --boards 3cKcAd` (default
+  abstraction, 100 bb) `--trainer fw --backend hybrid` without `--gpu-memory-gb` builds all 7 engines ("device budget
+  10.63 GiB = the free memory over every engine") and trains (10 iterations, 20.3 GB host; not a timing run).
+* **Host memory check** (minor): §10.6. mc11c_converge `--game reduced --lean --flops 16` (synthetic buckets) now
+  stops at construction with "the engines need about 281.1 GB of host memory (7 roots x 16 engines a root), above the
+  51.5 GB of physical memory" (Mac); new ctest `mc11c_converge_fw_memory_refusal` (32 flops). The estimate equals the
+  built engines' `arena_bytes()` exactly (refusals test).
+* **Test memory** (minor): the cases that run on every platform use narrower ranges: `mc11c_fw_gpu_factory` 5.1 ->
+  1.5 GB peak RSS, `host_device_parity` 8.9 -> 3.5 GB (25 classes, still bitwise on both test devices),
+  `native_matches_cpu` (synthetic default) 8.8 -> 2.3 GB (20 bb and 57 classes); `gpusolver_mccfr_tests mc11c` peaks at
+  6.2 GB (was 11.7).
+* **Nits**: `--gpu-memory-gb` is clamped before the size_t conversion (1e30 was undefined behaviour); fw_options
+  refuses a NaN `--gpu-fraction` and any GPU option on the class games (pushfold, hu-leaf: no engines);
+  `TiedTrainer::Hooks::skip(member)` is asked before the member's engine is acquired, so a seat pass with zero
+  opponent reach builds nothing under a resident cap (new `tied_hooks_skip_builds_nothing`: 6 builds against 12 in
+  3 iterations), and skipped members no longer count as flop traversals.
+* **Gate 2 coverage** (minor, first review): `mc11c_fw_coupling_values_match_evaluator` now runs four games: one
+  flop; three flops of weights 1 / 2.5 / 0.7 (the sum over flops against the evaluator's deal); a big-blind ante of
+  40 (dead money at the roots: offset_s != 0); chip unit 10. The tolerance is absolute, 8e-4 chips (2e-6 of the
+  400-chip stack, as the zero-sum check), not 1e-5 relative. Worst differences: 2.5e-4, 2.5e-4, 3.0e-4 chips; chip
+  unit 10 against the same game at chip unit 1: 3.9e-6 chips at iterations 0 and 1.
+* **Docs** (nits): §10.5 now says the instantaneous preflop regrets are unbiased under flop sampling, not the
+  cumulative ones; §10.9.5's statements on ES's IR range, on fw's rises after the average's restarts (one rise
+  visible, not a pattern) and on the (a) timings (snapshot schedules) now follow their tables.
+
+**Found here, not fixed (pre-existing, outside MC11c):** PreflopGame (MC10's game, which ES trains and
+HuFlopsEvaluator walks) adds the heads-up template's postflop commitments, which are in engine units
+(chips / chip_unit: the template's starting pot is the root's pot / chip_unit), to the preflop chips (c_pre, pot)
+at heads-up postflop terminals (`post_utility`, `paid_at`; the prune bound mixes them too). With chip_unit != 1 its
+values are not the game's: on the chip-unit-10 game above the evaluator reports 34.02 chips at the uniform profile
+where the same game at chip unit 1 (and fw at either unit) gives 33.49, and -12.5 against -45.1 after three
+iterations. Every spot measured so far has chip_unit 1. A fix belongs to the game (scale `tn.commit` by chip_unit
+there) with its own tests.
+
+**Tests after the fixes.** Mac (M4 Pro, preset macos, Release): `gpusolver_mccfr_tests mc11c` 32 / 32 (peak RSS
+6.2 GB; gate 2 now 25 s), `gpusolver_tests tied` 15 / 15, full ctest 123 / 123 (19 skipped by their own conditions,
+as before; the new `mc11c_converge_fw_memory_refusal` 9 s). Box (RTX 5070, CUDA 13; preset linux-clang-cuda tree):
+`gpusolver_mccfr_tests mc11c_fw` 23 / 23 (CUDA native parity at iteration 1: rows 1.1e-6, values 3.8e-7, regrets
+1.6e-6 relative; exploitability after 12 iterations CPU 263.65, device 263.23 chips; tied writes 145, contracts 120,
+0 shard syncs in training; overlap bitwise; peak RSS 5.5 GB), `gpusolver_tests tied` 15 / 15; the CPU-only build as
+above. Timing comparisons: none in this pass.
 
 ### 10.10 Engine option
 
 Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
 gs.sol/2 writer, progress (average positive regret), node locks and value queries all read the Engine's store.
 A full-width engine option needs its own store adapter (the preflop profile and the per-root tied tables as
-the store's rows), checkpoints of the T0 state and a memory gate for the engines; a follow-up package.
+the store's rows), checkpoints of the T0 state and a memory gate for the engines in the session's estimate (the
+trainer's own host check, §10.6, refuses at construction); a follow-up package.
 
 ### 10.11 Work units (2026-12-10)
 
