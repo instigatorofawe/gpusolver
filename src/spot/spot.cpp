@@ -249,23 +249,45 @@ const char* cap_mode_text(bool cap_max, BetLimit limit) {
   return !cap_max ? "limit" : limit == BetLimit::kPotLimit ? "max" : "nl";
 }
 
-// Largest geometric pot fraction a size `e` can reach (plo.md §5.3), from the spot root's pot and stack: on a later
-// street the check-through line has the largest stack-to-pot ratio (every called bet lowers it) and the fraction
-// grows with it; a raise's street count is at least one lower (bound: one raise at the root's ratio).
-double max_geometric_fraction(const SizeExpr& e, double pot, double stack, int street, bool raise) {
+// Largest geometric pot fraction a size `e` can reach on `street` (plo.md §5.3), from the spot root's pot and
+// stack: on a later street the check-through line has the largest stack-to-pot ratio (every called bet or raise
+// lowers it) and the fraction grows with it. The street count is bet_amounts()'s: a raise's n drops by the raises
+// made before it on the street (the opening bet not counted), at most `max_prior_raises`.
+double max_geometric_fraction(const SizeExpr& e, double pot, double stack, int street, bool raise,
+                              int max_prior_raises) {
   int n = e.count > 0 ? e.count : 3 - street;
-  if (raise) n -= 1;
+  if (raise) n -= max_prior_raises;
   n = std::max(n, 1);
   double f = (std::pow((pot + 2 * stack) / pot, 1.0 / n) - 1) / 2;
   if (e.num > 0) f = std::min(f, e.num / 100);
   return f;
 }
 
+// The geometric bound's view of a spot: the root's pot and stack (0 = unknown: no geometric check) and, per street,
+// the most raises made before a raise sized from a list (-1 = no cap: as many as the stacks allow, so n can reach
+// 1). With the cap mode "max" / "nl", the cap-th raise is the maximum, not a listed size.
+struct GeoBound {
+  double pot = 0, stack = 0;
+  std::array<int, 3> max_prior{-1, -1, -1};
+};
+// `edit_caps`: the sum of the raise_cap edits' caps. An edit sets the cap at its node to the raises already made
+// there (at most the cap in force) + its own cap, and edits can nest, so the sum bounds how far they lift a cap.
+GeoBound geo_bound(double pot, double stack, const std::optional<std::array<int, 3>>& raise_cap, int edit_caps,
+                   bool cap_max) {
+  GeoBound g{pot, stack, {-1, -1, -1}};
+  for (int st = 0; st < 3; ++st) {
+    int cap = raise_cap ? (*raise_cap)[size_t(st)] : -1;
+    if (cap >= 0) cap += edit_caps;
+    if (cap >= 0) g.max_prior[size_t(st)] = std::max(cap - (cap_max ? 2 : 1), 0);
+  }
+  return g;
+}
+
 // Pot-limit diagnostics of one size list (plo.md §5.3) at `ptr` + "/<j>": N% above 100 and `e` that can exceed
 // the pot are warnings (they are clamped to the pot-limit maximum), `a` an info (it plays as the maximum; `max`
-// says so itself). `pot` / `stack`: the spot root's (0 = unknown: no geometric check); `street`: the list's.
-void pot_limit_size_diags(Ctx& c, const std::string& ptr, const std::vector<SizeExpr>& items, bool raise, double pot,
-                          double stack, int street) {
+// says so itself). The list is used on streets [`st_lo`, `st_hi`]; the `e` bound is the largest over them.
+void pot_limit_size_diags(Ctx& c, const std::string& ptr, const std::vector<SizeExpr>& items, bool raise,
+                          const GeoBound& g, int st_lo, int st_hi) {
   for (size_t j = 0; j < items.size(); ++j) {
     const SizeExpr& e = items[j];
     const std::string p = ptr + "/" + std::to_string(j);
@@ -274,8 +296,12 @@ void pot_limit_size_diags(Ctx& c, const std::string& ptr, const std::vector<Size
         if (e.num > 100) c.warn(p, fmt(e.num) + "% is above the pot limit; it plays as pot");
         break;
       case BetSize::Kind::kGeometric:
-        if (pot > 0 && stack > 0) {
-          const double f = max_geometric_fraction(e, pot, stack, street, raise);
+        if (g.pot > 0 && g.stack > 0) {
+          double f = 0;
+          for (int st = st_lo; st <= st_hi; ++st) {
+            const int prior = g.max_prior[size_t(st)] < 0 ? 1000 : g.max_prior[size_t(st)];
+            f = std::max(f, max_geometric_fraction(e, g.pot, g.stack, st, raise, prior));
+          }
           if (f > 1 + 1e-9)
             c.warn(p, "\"" + e.text + "\" can be above the pot limit here (up to " +
                           fmt(std::round(f * 1000) / 10) + "% of the pot); it plays as pot where it is");
@@ -288,6 +314,20 @@ void pot_limit_size_diags(Ctx& c, const std::string& ptr, const std::vector<Size
         break;
     }
   }
+}
+
+// Pot-limit info rows of the all-in rules (plo.md §5.3; pl3.md §3): under pot-limit they add or force the all-in
+// only where it is legal. `entry_add`: the size entries ("/tree/sizes/<street>/<i>") whose own add_allin: true
+// turns the added all-in on (a per-street / per-seat override).
+void pot_limit_allin_diags(Ctx& c, double add_spr, double force_spr, bool add_allin_on,
+                           const std::optional<double>& thr_pct, const std::vector<std::string>& entry_add) {
+  const char* kOnlyLegal = "under pot-limit the rule adds or forces the all-in only where the all-in is legal "
+                           "(the stack is at most the pot-limit maximum)";
+  if (add_spr > 0) c.info("/tree/add_allin_spr", kOnlyLegal);
+  if (force_spr > 0) c.info("/tree/force_allin_spr", kOnlyLegal);
+  if (add_allin_on) c.info("/tree/add_allin", kOnlyLegal);
+  for (const std::string& ep : entry_add) c.info(ep + "/add_allin", kOnlyLegal);
+  if (thr_pct && *thr_pct < 100) c.info("/tree/allin_threshold_pct_stack", kOnlyLegal);
 }
 
 }  // namespace
@@ -972,34 +1012,37 @@ CheckResult check(const std::string& text) {
   // Pot-limit diagnostics (PL3; plo.md §5.3): sizes the pot limit clamps, all-in rules that fire only where the
   // all-in is legal.
   if (limit == BetLimit::kPotLimit && street >= 0 && tree && tree->is_object()) {
+    int edit_caps = 0;  // a raise_cap edit sets its street's cap to the node's raises + its cap
+    for (const EditIn& ein : edits_in)
+      if (ein.op == TreeEdit::Op::kRaiseCap) edit_caps += ein.cap;
+    const GeoBound g = geo_bound(pot, eff, raise_cap, edit_caps, cap_nl);
+    std::vector<std::string> entry_add;
     for (int st = street; st < 3; ++st)
       for (int i = 0; i < 2; ++i) {
         const SeatSizesIn& in = sz[st][i];
         if (in.index < 0) continue;
         const std::string ep = std::string("/tree/sizes/") + kStreetNames[st] + "/" + std::to_string(in.index);
-        pot_limit_size_diags(c, ep + "/bet", in.bet, false, pot, eff, st);
-        pot_limit_size_diags(c, ep + "/raise", in.raise, true, pot, eff, st);
+        pot_limit_size_diags(c, ep + "/bet", in.bet, false, g, st, st);
+        pot_limit_size_diags(c, ep + "/raise", in.raise, true, g, st, st);
+        if (in.add_allin.value_or(false) && !add_allin_on) entry_add.push_back(ep);
       }
     for (int st = street + 1; st < 3; ++st)
       if (donk[st].given && !donk[st].none)
-        pot_limit_size_diags(c, std::string("/tree/sizes/donk/") + kStreetNames[st], donk[st].sizes, false, pot, eff,
+        pot_limit_size_diags(c, std::string("/tree/sizes/donk/") + kStreetNames[st], donk[st].sizes, false, g, st,
                              st);
+    // The after-raise lists apply from the street of the raise to the river (st.raised stays set).
     if (after_raise) {
-      pot_limit_size_diags(c, "/tree/one_size_after_raise/bet", after_raise->first, false, pot, eff, street);
-      pot_limit_size_diags(c, "/tree/one_size_after_raise/raise", after_raise->second, true, pot, eff, street);
+      pot_limit_size_diags(c, "/tree/one_size_after_raise/bet", after_raise->first, false, g, street, 2);
+      pot_limit_size_diags(c, "/tree/one_size_after_raise/raise", after_raise->second, true, g, street, 2);
     }
+    const GeoBound none{};  // edit sizes: their node's pot is not known here, no geometric bound
     for (size_t i = 0; i < edits_in.size(); ++i) {
       const std::string ep = "/tree/edits/" + std::to_string(i);
-      pot_limit_size_diags(c, ep + "/size", edits_in[i].size, true, 0, 0, street);
-      pot_limit_size_diags(c, ep + "/bet", edits_in[i].bet, false, 0, 0, street);
-      pot_limit_size_diags(c, ep + "/raise", edits_in[i].raise, true, 0, 0, street);
+      pot_limit_size_diags(c, ep + "/size", edits_in[i].size, true, none, street, street);
+      pot_limit_size_diags(c, ep + "/bet", edits_in[i].bet, false, none, street, street);
+      pot_limit_size_diags(c, ep + "/raise", edits_in[i].raise, true, none, street, street);
     }
-    const char* kOnlyLegal = "under pot-limit the rule adds or forces the all-in only where the all-in is legal "
-                             "(the stack is at most the pot-limit maximum)";
-    if (add_spr > 0) c.info("/tree/add_allin_spr", kOnlyLegal);
-    if (force_spr > 0) c.info("/tree/force_allin_spr", kOnlyLegal);
-    if (add_allin_on) c.info("/tree/add_allin", kOnlyLegal);
-    if (thr_pct && *thr_pct < 100) c.info("/tree/allin_threshold_pct_stack", kOnlyLegal);
+    pot_limit_allin_diags(c, add_spr, force_spr, add_allin_on, thr_pct, entry_add);
   }
   if (c.errors > 0 || !hu || street < 0 || oop < 0 || !range_ok[0] || !range_ok[1]) {
     if (c.errors == 0) c.err("", "incomplete spot");
@@ -1860,21 +1903,25 @@ void parse_multiway_tree(Ctx& c, const json& t, const std::vector<std::string>& 
     }
   }
   const bool cap_nl = parse_cap_mode(c, t, cfg.limit, true);
-  // Pot-limit diagnostics (PL3; plo.md §5.3). No geometric bound here: the stacks differ by seat.
+  // Pot-limit diagnostics (PL3; plo.md §5.3): as heads-up, but no geometric bound (the stacks differ by seat).
   if (cfg.limit == BetLimit::kPotLimit) {
+    const GeoBound none{};
+    std::vector<std::string> entry_add;
     for (int st = street; st < 3; ++st)
       for (int p = 0; p < players; ++p) {
         const SeatSizesIn& in = sz[size_t(st)][size_t(p)];
         if (in.index < 0) continue;
         if (p + 1 < players && in.index == sz[size_t(st)][size_t(p + 1)].index) continue;  // MID playing IP's entry
         const std::string ep = std::string("/tree/sizes/") + kStreetNames[st] + "/" + std::to_string(in.index);
-        pot_limit_size_diags(c, ep + "/bet", in.bet, false, 0, 0, st);
-        pot_limit_size_diags(c, ep + "/raise", in.raise, true, 0, 0, st);
+        pot_limit_size_diags(c, ep + "/bet", in.bet, false, none, st, st);
+        pot_limit_size_diags(c, ep + "/raise", in.raise, true, none, st, st);
+        if (in.add_allin.value_or(false) && !add_allin_on) entry_add.push_back(ep);
       }
     for (int st = street + 1; st < 3; ++st)
       if (donk[size_t(st)].given && !donk[size_t(st)].none)
         pot_limit_size_diags(c, std::string("/tree/sizes/donk/") + kStreetNames[st], donk[size_t(st)].sizes, false,
-                             0, 0, st);
+                             none, st, st);
+    pot_limit_allin_diags(c, add_spr, force_spr, add_allin_on, thr_pct, entry_add);
   }
   // ---- compile
   cfg.initial_street = Street(street);

@@ -244,6 +244,130 @@ TEST(spot_pl3_three_seat) {
   CHECK(find_diag(gs::spot::check_multiway(bad.dump()).diagnostics, "/tree/cap_mode", 2) != nullptr);
 }
 
+// Review fixes (pl3.md §3): the all-in rule infos on the three-seat path, per-entry add_allin overrides, the
+// geometric bound on every street the after-raise lists reach, the raise count of the bound as bet_amounts'.
+TEST(spot_pl3_three_seat_allin_infos) {
+  json s = json::parse(
+      R"({"schema":"gs.spot/2","game":{"variant":"nlhe","bb":10,"limit":"pl"},)"
+      R"("seats":[{"id":"SB","stack":900,"range":"AA,KK,QQ,AK"},{"id":"BB","stack":900,"range":"JJ,TT,AQ"},)"
+      R"({"id":"BTN","stack":900,"range":"99,88,KQ"}],)"
+      R"("start":{"street":"turn","board":"2c7d9hTs","pot":300},)"
+      R"("tree":{"kind":"sizes","syntax":"engine","add_allin_spr":1.5,"force_allin_spr":0.15,)"
+      R"("allin_threshold_pct_stack":80,"sizes":{)"
+      R"("turn":[{"role":"OOP","bet":"pot","raise":"pot"},{"role":"IP","bet":"pot","raise":"pot"}],)"
+      R"("river":[{"role":"OOP","bet":"pot","raise":"pot","add_allin":true},{"role":"IP","bet":"pot","raise":"pot"}]}}})");
+  const auto r = gs::spot::check_multiway(s.dump());
+  if (!r.ok()) std::printf("  %s\n", dump_diags(r.diagnostics).c_str());
+  CHECK(r.ok());
+  CHECK(find_diag(r.diagnostics, "/tree/add_allin_spr", 0) != nullptr);
+  CHECK(find_diag(r.diagnostics, "/tree/force_allin_spr", 0) != nullptr);
+  CHECK(find_diag(r.diagnostics, "/tree/allin_threshold_pct_stack", 0) != nullptr);
+  CHECK(find_diag(r.diagnostics, "/tree/sizes/river/0/add_allin", 0) != nullptr);  // the per-seat override
+  CHECK(find_diag(r.diagnostics, "/tree/add_allin", 0) == nullptr);
+  // The global add_allin: its own row; the override under it adds nothing, so no row of its own.
+  json g = s;
+  g["tree"]["add_allin"] = json::object();
+  const auto rg = gs::spot::check_multiway(g.dump());
+  CHECK(rg.ok());
+  CHECK(find_diag(rg.diagnostics, "/tree/add_allin", 0) != nullptr);
+  CHECK(find_diag(rg.diagnostics, "/tree/sizes/river/0/add_allin", 0) == nullptr);
+  // None of them under no-limit.
+  json nl = s;
+  nl["game"].erase("limit");
+  const auto rn = gs::spot::check_multiway(nl.dump());
+  CHECK(rn.ok());
+  CHECK(find_diag(rn.diagnostics, "/tree/add_allin_spr", 0) == nullptr);
+  CHECK(find_diag(rn.diagnostics, "/tree/sizes/river/0/add_allin", 0) == nullptr);
+}
+
+TEST(spot_pl3_add_allin_override_info) {
+  json s = s3_pl();
+  s["tree"]["sizes"]["river"][0]["add_allin"] = true;
+  const auto r = gs::spot::check(s.dump());
+  if (!r.ok()) std::printf("  %s\n", dump_diags(r.diagnostics).c_str());
+  CHECK(r.ok());
+  CHECK(find_diag(r.diagnostics, "/tree/sizes/river/0/add_allin", 0) != nullptr);
+  CHECK(find_diag(r.diagnostics, "/tree/sizes/river/1/add_allin", 0) == nullptr);
+  CHECK(find_diag(r.diagnostics, "/tree/add_allin", 0) == nullptr);
+  json n = s;
+  n["game"].erase("limit");
+  CHECK(find_diag(gs::spot::check(n.dump()).diagnostics, "/tree/sizes/river/0/add_allin", 0) == nullptr);
+}
+
+TEST(spot_pl3_geometric_after_raise_every_street) {
+  // Flop pot 55, stacks 500: the flop "e" is 84% of the pot (no warning at the root street), but the after-raise
+  // bet list also plays on the river, where "e" is the all-in fraction (909%) and is clamped to the pot.
+  json s = s3_pl();
+  for (int i = 0; i < 2; ++i) s["seats"][i]["stack"] = 500;
+  s["tree"]["one_size_after_raise"] = {{"bet", "e"}, {"raise", "3x"}};
+  const auto r = gs::spot::check(s.dump());
+  if (!r.ok()) std::printf("  %s\n", dump_diags(r.diagnostics).c_str());
+  CHECK(r.ok());
+  CHECK(find_diag(r.diagnostics, "/tree/one_size_after_raise/bet/0", 1) != nullptr);
+  // The compiled tree does clamp an after-raise "e" bet: a river bet of exactly the pot (the regular river size
+  // is 75%; an all-in is an all-in action).
+  const gs::TreeConfig& tc = r.hu->tree;
+  const gs::ActionTree t(tc);
+  bool clamped = false;
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    const gs::TreeNode& nd = t.node(i);
+    if (nd.action.kind != gs::ActionKind::kBet || nd.street != gs::Street::kRiver || nd.parent < 0) continue;
+    const gs::TreeNode& par = t.node(uint32_t(nd.parent));
+    clamped = clamped || nd.action.amount == tc.starting_pot + par.commit[0] + par.commit[1];
+  }
+  CHECK(clamped);
+}
+
+TEST(spot_pl3_geometric_raise_count) {
+  // Flop pot 55, stacks 200: ratio (55 + 400) / 55 = 8.27. bet_amounts' n for a raise drops by the raises before
+  // it on the street (the opening bet not counted): with at most one raise per street the first raise keeps n
+  // (flop 3: 51%, turn 2: 94%), with three it can reach n = 1 (364%); no cap: n can reach 1.
+  auto run = [](json cap, const char* mode, int edit_cap = -1) {
+    json s = s3_pl();
+    for (int i = 0; i < 2; ++i) s["seats"][i]["stack"] = 200;
+    s["tree"]["sizes"]["flop"][0]["raise"] = "e";
+    s["tree"]["sizes"]["turn"][0]["raise"] = "e";
+    s["tree"]["raise_cap"] = cap;
+    if (mode) s["tree"]["cap_mode"] = mode;
+    if (edit_cap >= 0)
+      s["tree"]["edits"] = json::array({{{"op", "raise_cap"}, {"at", "-"}, {"cap", edit_cap}}});
+    const auto r = gs::spot::check(s.dump());
+    if (!r.ok()) std::printf("  %s\n", dump_diags(r.diagnostics).c_str());
+    CHECK(r.ok());
+    return std::make_pair(find_diag(r.diagnostics, "/tree/sizes/flop/0/raise/0", 1) != nullptr,
+                          find_diag(r.diagnostics, "/tree/sizes/turn/0/raise/0", 1) != nullptr);
+  };
+  CHECK(run(json::array({1, 1, 1}), "limit") == std::make_pair(false, false));
+  CHECK(run(json::array({2, 2, 2}), "max") == std::make_pair(false, false));  // the 2nd raise is the maximum
+  CHECK(run(json::array({2, 2, 2}), "limit") == std::make_pair(false, true));  // flop n 2: 94%; turn n 1
+  CHECK(run(json::array({3, 3, 3}), "limit") == std::make_pair(true, true));
+  CHECK(run(nullptr, nullptr) == std::make_pair(true, true));
+  // A raise_cap edit lifts the cap at its node (the root here: 0 raises + 2), so the bound counts it.
+  CHECK(run(json::array({1, 1, 1}), "limit", 2) == std::make_pair(true, true));
+}
+
+TEST(spot_pl3_import_config_keeps_pot_limit) {
+  // The configuration text is no-limit only; imported into a pot-limit spot its NoLimit cap mode (also the default
+  // without a CapMode line) is "max", so the spot still checks.
+  for (const char* text : {"#TreeBuilding#V2\n", "#TreeBuilding#V2\n#CapMode#NoLimit\n#CapEnabled#True\n#Cap#3\n"}) {
+    for (bool tree_only : {true, false}) {
+      const auto im = gs::spot::import_pio_config(text, s3_pl().dump(), tree_only);
+      CHECK(im.status.ok());
+      const json j = json::parse(im.spot_json);
+      CHECK(j["game"]["limit"] == "pl");
+      CHECK(j["tree"]["cap_mode"] == "max");
+      const auto c = gs::spot::check(im.spot_json);
+      if (!c.ok()) std::printf("  %s\n", dump_diags(c.diagnostics).c_str());
+      CHECK(c.ok());
+    }
+  }
+  const auto lim = gs::spot::import_pio_config("#TreeBuilding#V2\n#CapMode#Limit\n", s3_pl().dump(), true);
+  CHECK(json::parse(lim.spot_json)["tree"]["cap_mode"] == "limit");
+  // A no-limit base keeps "nl".
+  const auto nl = gs::spot::import_pio_config("#TreeBuilding#V2\n", s3().dump(), true);
+  CHECK(json::parse(nl.spot_json)["tree"]["cap_mode"] == "nl");
+}
+
 // PV1 (plo_scope.md §6): pot-limit hold'em with explicit sizes of at most the pot and the all-in rules off is the
 // no-limit game: the same tree and the same solution bits (regrets and cumulative strategies after the same
 // iterations of the same engine) on a river and a turn root.

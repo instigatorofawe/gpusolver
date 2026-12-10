@@ -64,12 +64,22 @@ In each builder, `bet_amounts` / `bet_amounts_prov`, `multiway_bet_amounts`, the
 * Diagnostics under `pl` (plo.md §5.3), with pointers to the size inside the list (`…/bet/<j>`,
   `…/raise/<j>`):
   * `N%` above 100: warning, "plays as pot".
-  * `e` whose geometric size can exceed the pot on that street: warning, "clamped".
+  * `e` whose geometric size can exceed the pot on that street: warning, "clamped". The bound uses the root's
+    pot and stack (the check-through line has the largest stack-to-pot ratio) and `bet_amounts`' street count:
+    a raise's count drops by the raises made before it on the street, the opening bet not counted. That number
+    is at most the street's `raise_cap` − 1 (− 2 when `cap_mode` makes the capped raise the maximum;
+    `raise_cap` edits can lift it, so the bound adds the sum of their caps); with no cap it is unbounded, so an `e` raise with no cap can reach one
+    street and is warned about whenever the stack is above the pot. A list used on several streets
+    (`one_size_after_raise`: from the root street to the river, since a raise stays "made") takes the largest
+    bound over them and is reported once.
   * `a`: info, "plays as the pot-limit maximum". `max` says this itself and gets no info.
   * `add_allin_spr` / `force_allin_spr` / `add_allin` / `allin_threshold_pct_stack`: info, "adds or forces
-    the all-in only where it is legal".
-  * The checks cover sizes, donk sizes, `one_size_after_raise` and edit sizes. The three-seat parser runs the
-    same checks except the geometric one (§6, deviation 5).
+    the all-in only where it is legal". A per-street / per-seat `add_allin: true` in `sizes.<street>[i]` gets
+    the same info at `/tree/sizes/<street>/<i>/add_allin` when the global `add_allin` is off (when it is on,
+    the `/tree/add_allin` row covers it).
+  * The checks cover sizes, donk sizes, `one_size_after_raise` and edit sizes (edit sizes get no geometric
+    bound: the pot at their node is not known). The three-seat parser (`check_multiway`) runs the same checks,
+    the all-in rule infos included, except the geometric one (§6, deviation 5).
 * `HuSpot.tree.limit` and `MultiwaySpot.tree.limit` are set, so `hu_postflop` builds and solves pot-limit
   hold'em (the variant stays `nlhe`) and `nlhe_mccfr`'s three-seat builder does too.
 * Refused with a clear message:
@@ -78,6 +88,11 @@ In each builder, `bet_amounts` / `bet_amounts_prov`, `multiway_bet_amounts`, the
   * The configuration-text export (`export_pio_config`): `kInvalidArgument` at `/game/limit`, "the tree
     configuration text is no-limit only: a pot-limit spot cannot be exported". The text format has no
     pot-limit field.
+* The configuration-text **import** (`import_pio_config`, used by the tree tab) keeps the base spot's
+  `game.limit`. Into a `pl` base, the text's no-limit cap mode (an explicit `#CapMode#NoLimit`, or no CapMode
+  line, which means the same) is written as `"max"`, so the imported spot still checks; an explicit
+  `NoLimit` line also gets an info at `/tree/cap_mode`. `#CapMode#Limit` stays `"limit"`. Into an `nl` base
+  nothing changes (`"nl"`).
 * Schema and docs: `schemas/gs.spot.v2.json` (`game.limit`, `cap_mode` `"max"`, `pot` / `max` in
   `size_list`), `schemas/diagnostics.md` and `schemas/README.md`.
 * App: the setup tab's "cap: call only" toggle writes `"max"` instead of `"nl"` when it is turned off on a
@@ -99,7 +114,7 @@ In each builder, `bet_amounts` / `bet_amounts_prov`, `multiway_bet_amounts`, the
 
 ## 5. Tests
 
-`gpusolver_tests pl3` (18 tests) and `gpusolver_mccfr_tests pl3` (2 tests):
+`gpusolver_tests pl3` (23 tests) and `gpusolver_mccfr_tests pl3` (2 tests):
 
 | Test | Checks |
 |---|---|
@@ -119,6 +134,11 @@ In each builder, `bet_amounts` / `bet_amounts_prov`, `multiway_bet_amounts`, the
 | `spot_pl3_size_aliases_and_diagnostics` | `pot` / `max` in both syntaxes; `max` = `a` under NL; the §3 diagnostics at their pointers and their absence under NL; the compiled flop tree has no bet above the pot |
 | `spot_pl3_refusals` | the export and preflop rules refusals; NL still works |
 | `spot_pl3_three_seat` | `check_multiway` with `pl`: normalized, keyed apart, diagnostics, a legal root |
+| `spot_pl3_three_seat_allin_infos` | review fix: the three-seat path's infos at `/tree/add_allin_spr`, `/tree/force_allin_spr`, `/tree/allin_threshold_pct_stack`, a per-seat `add_allin` override (and `/tree/add_allin` when global); none under NL |
+| `spot_pl3_add_allin_override_info` | review fix: the heads-up per-street / per-seat `add_allin: true` gets its info at the entry; none under NL |
+| `spot_pl3_geometric_after_raise_every_street` | review fix: S3 with stacks 500 and `one_size_after_raise {bet: e}` warns at `/tree/one_size_after_raise/bet/0` (flop 84 %, river 909 %), and the compiled tree has a river bet clamped to exactly the pot |
+| `spot_pl3_geometric_raise_count` | review fix: the bound's raise count as `bet_amounts`': stacks 200 (ratio 8.27), `e` raises on the flop and turn; cap 1 limit: no warnings (the first raise keeps n); cap 2 max: none; cap 2 limit: turn only; cap 3 limit and no cap: both; cap 1 limit with a `raise_cap` edit of 2 at the root: both (the edit lifts the cap) |
+| `spot_pl3_import_config_keeps_pot_limit` | review fix: importing configuration text (no CapMode line, or `NoLimit` with a cap) into a `pl` spot writes `cap_mode "max"` and the spot checks; `Limit` stays `"limit"`; an `nl` base keeps `"nl"` |
 | `spot_pl3_pv1_solution_bits_equal` | **PV1 solution bits**: an S3-derived river root (48 template nodes) and turn root (430) with sizes ≤ pot and the all-in rules off. The NL and PL spots compile to the same tree; after 25 single-thread `CpuSolver` iterations the regret and cumulative-strategy regions are byte-equal, and so is the exploitability |
 | `spot_pl3_plhe_solves_on_hu_postflop` | a PLHE river spot through `JobCore` + `HuBackend`: root `X B50 B100` (150 and `a` clamp to the pot), solves to ≤ 1 % pot |
 | `pl3_multiway_pot_limit_heads_up_equals_action_tree` | `multiway_bet_amounts` = `bet_amounts` under PL (random), and 300 random HU PL configurations give the same tree as `ActionTree` |
@@ -131,19 +151,25 @@ paths are untouched" side; see §7 for the full ctest run.
 
 1. **`cap_mode` normalization.** `nl` and `max` mean the same thing under no-limit, so `max` normalizes to `nl`
    and keys do not change. Under `pl` the only maximum spelling is `max`, and `nl` is refused rather than
-   silently mapped. Reason: an author who writes `nl` expects an all-in that pot-limit may not allow.
+   silently mapped; the error suggests `"max"`. Reason: an author who writes `nl` expects an all-in that
+   pot-limit may not allow. **Decided** (review, 2026-12-09): stays refused. The configuration-text import is
+   the exception because its text has no pot-limit spelling: it writes `"max"` into a `pl` base (§3).
 2. **One `cap_allin` bool.** `TreeConfig` has no new cap-mode enum. The bool now means "the last raise is
    `max_bet_to`", which is the stack under no-limit.
 3. **Provenance.** A clamped size records the clamped amount in `original_amount`. There is no new
    `SizeSource` field, and the gs.sol / provenance formats are unchanged. The tree inspector can show "plays
-   as pot" from the diagnostics, but not from the stored provenance.
+   as pot" from the diagnostics, but not from the stored provenance. **Decided** (review, 2026-12-09): no
+   "clamped from" provenance field now.
 4. **`min_bet` above the pot.** When the minimum (`pio.min_bet` or the min raise) is above the PL max, the max
    wins: the bet is the max, and it can be smaller than `min_bet`. This was chosen as the conservative option
-   because the alternative (no bet) changes the tree shape.
+   because the alternative (no bet) changes the tree shape. **Decided** (review, 2026-12-09): the bet is the
+   max.
 5. **Three-seat diagnostics** skip the geometric (`e`) check: the three-seat builder has no single "streets
-   left" stack to measure against. The clamp still applies.
+   left" stack to measure against. The clamp still applies. **Decided** (review, 2026-12-09): kept so. The
+   other §3 diagnostics, the all-in rule infos included, run there too.
 6. **`Capabilities`** (the engine registry's variants / limits) gained no `limits` field. `hu_postflop` accepts
    `game.limit` through the spot parser. Listing the limits there belongs with the GUI's variant picker.
+   **Decided** (review, 2026-12-09): left for PL7.
 7. **The pot-limit ladder fixture** (plo.md §7) is a 6-max **preflop** ladder (open 35, 3-bet 110 / 120, …). It
    needs PL3r's rule compiler and stays open. PL3 covers the postflop half (the SPR ladder golden above). The
    "PLHE ≡ NL" fixture is done.
@@ -169,20 +195,22 @@ nodes. By construction the no-limit path adds one `max_bet_to` call per size lis
 under `kNoLimit` and replaces the `stack` comparisons that were already there, so no slowdown is expected.
 Because this tree builds in well under a millisecond, the deferred run also times a larger menu.
 
-Full ctest on the box (`ctest -j4 --output-on-failure`, build preset linux-clang): 100 % passed, 0 failed out of
-106, 21 skipped by their own guards (long runs, missing equity tables), 608 s. Targeted: `gpusolver_tests pl3`
-18/18, `action_tree` 13/13, `spot_` 35/35; `gpusolver_mccfr_tests pl3` 2/2, `mc14` 21/21;
-`gpusolver_app_tests app_tree_setup` 9/9.
+Full ctest on the box (`ctest -j4 --output-on-failure`, build preset linux-clang), after the review fixes and
+the merge of main: 100 % passed, 0 failed out of 106, 20 skipped by their own guards (long runs, missing equity
+tables), 667 s. Targeted: `gpusolver_tests pl3` 23/23, `action_tree` 13/13, `spot_` 40/40;
+`gpusolver_mccfr_tests pl3` 2/2, `mc14` 21/21; `gpusolver_app_tests app_tree_setup` 9/9.
 
-## 8. Open questions
+## 8. Decisions (formerly open questions)
 
-* Should the all-in rules under `pl` add or force **the max** where the all-in is not legal (the "aggressive"
-  reading of plo.md §5.2)? PL3 does nothing there and says so in an info diagnostic.
-* Should `cap_mode: "nl"` under `pl` be mapped to `max` with a warning instead of refused?
-* `min_bet` above the PL max: cap wins (deviation 4) or the bet disappears?
-* Should provenance gain a "clamped from N" field (gs.sol format change) so the inspector can show the
-  requested size?
-* `Capabilities.limits` for the GUI's limit picker (deviation 6).
+Settled at the independent review (2026-12-09); not to be reopened in PL3:
+
+* The all-in rules under `pl` keep the **conservative** reading of plo.md §5.2: they add or force the all-in
+  only where the all-in is legal, never the max in its place, and say so in an info diagnostic (§3).
+* `cap_mode: "nl"` under `pl` stays refused; the message suggests `"max"` (deviation 1).
+* `min_bet` above the PL max: the bet is the max (deviation 4).
+* No "clamped from N" provenance field now (deviation 3).
+* `Capabilities.limits` (per-engine limits) is left for PL7 (deviation 6).
+* The three-seat diagnostics skip the geometric `e` check (deviation 5).
 
 ## 9. Deferred runs
 
