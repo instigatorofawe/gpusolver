@@ -126,10 +126,9 @@ export component PreflopTab inherits Rectangle {
                     SectionHeading { text: "Preflop game"; }
                     Caption { text: PreflopState.seats-line; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                 }
-                game-scroll := ScrollView {
+                ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
-                        width: game-scroll.visible-width;  // UA3: captions wrap at the column's width
                         spacing: Space.sm;
                         padding-right: Space.md;
                         alignment: start;

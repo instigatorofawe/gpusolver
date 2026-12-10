@@ -606,7 +606,7 @@ std::optional<PostflopMenu> postflop_menu(std::string_view text) {
   for (const auto& r : *pf) {
     const json t = r.is_object() ? r.value("tree", json::object()) : json::object();
     if (!t.is_object() || t.value("kind", std::string("sizes")) != "sizes") {
-      not_editable("Its postflop rules are not size menus: they are kept as the file has them.");
+      not_editable("Rules that are not size menus: kept as the file has them.");
       continue;
     }
     const json sizes = t.value("sizes", json::object());
@@ -619,7 +619,7 @@ std::optional<PostflopMenu> postflop_menu(std::string_view text) {
         rm.bet[size_t(st)] = z->first;
         rm.raise[size_t(st)] = z->second;
       } else {
-        not_editable("Its sizes differ by role (or have donk sizes): the first role's are shown, all are kept.");
+        not_editable("Sizes differ by role: the first role's shown, all kept.");
         if (entries.is_array() && !entries.empty() && entries[0].is_object()) {
           rm.bet[size_t(st)] = entries[0].value("bet", std::string());
           rm.raise[size_t(st)] = entries[0].value("raise", std::string());
@@ -634,7 +634,7 @@ std::optional<PostflopMenu> postflop_menu(std::string_view text) {
       first = false;
     } else if (rm.bet != m.bet || rm.raise != m.raise || rm.raise_cap != m.raise_cap ||
                rm.pio_syntax != m.pio_syntax) {
-      not_editable("Its pots of different types have different menus: the first is shown, all are kept.");
+      not_editable("Pot types with different menus: the first shown, all kept.");
     }
   }
   if (first) return std::nullopt;  // no rule the section can read

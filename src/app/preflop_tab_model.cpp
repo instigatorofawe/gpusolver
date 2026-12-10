@@ -616,12 +616,11 @@ std::string PreflopTabModel::postflop_note() const {
   if (!readable_) return {};
   if (setup_.profile == PreflopProfile::kPushFold) return "Push / fold trees end before the flop.";
   if (!setup_.postflop)
-    return "Off: a pot that reaches the flop is paid at its equity. On: heads-up pots play the flop, turn and river "
-           "over card buckets (an abstracted blueprint).";
-  if (!menu_) return "The spot's postflop rules cannot be read here; they are kept as the file has them.";
+    return "Off: a pot that reaches the flop is paid at its equity.";
+  if (!menu_) return "Postflop rules not readable here: kept as the file has them.";
   if (!menu_->editable) return menu_->note;
-  return std::string("Heads-up pots of every type, both players. Sizes as in the tree-building tab") +
-         (menu_->pio_syntax ? " (% of the pot; raises as 3x)." : " (engine syntax).");
+  return menu_->pio_syntax ? "Heads-up pots, both players. Bets in % of the pot, raises as 3x."
+                           : "Heads-up pots, both players. Sizes in the engine's syntax.";
 }
 
 PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
@@ -632,12 +631,12 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
   if (b.fingerprint.starts_with("synthetic:")) {
     a.state = gs::api::AbstractionFileState::kCached;
     a.label = "Synthetic";
-    a.detail = "Buckets computed from the hand index (for tests): nothing to build.";
+    a.detail = "Buckets from the hand index (tests): nothing to build.";
     return a;
   }
   if (b.fingerprint.empty()) {
     a.label = "None";
-    a.detail = "The engine options name no card abstraction: choose one above.";
+    a.detail = "No card abstraction in the engine options: choose one.";
     return a;
   }
   const auto presets = gs::api::abstraction_presets();
@@ -651,15 +650,13 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
       break;
     case gs::api::AbstractionFileState::kBuilding:
       a.label = "Building";
-      a.detail = "gsabs build --preset " + preset + " is writing it; Build the tree once it has finished.";
+      a.detail = "gsabs build --preset " + preset + " is running.";
       break;
     case gs::api::AbstractionFileState::kMissing:
       a.label = "Missing";
       a.detail = preset.empty()
-                     ? "Not in the abstraction cache (" + e.path + "): Build fails until the file is there."
-                     : "Not built yet: run gsabs build --preset " + preset +
-                           (preset == "default" ? " (about 9 minutes and 3.7 GB)" : "") +
-                           ". Build fails until it is cached.";
+                     ? "Not in the cache: " + e.path
+                     : "Run gsabs build --preset " + preset + (preset == "default" ? " (about 9 min, 3.7 GB)" : "");
       break;
   }
   return a;
