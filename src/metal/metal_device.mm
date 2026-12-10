@@ -158,6 +158,10 @@ void MetalDevice::upload_tables(const hybrid::RiverTables& T) {
     // A part's command buffers complete in submission order (one queue), so the log's per-part order is the
     // traversal order.
     m.handlers.push_back(^(id<MTLCommandBuffer> cb) {
+      // Pairs with submit()'s release before [cb commit]: Metal runs the handler after the commit, but through
+      // its own (uninstrumented) machinery, so without this acquire neither the C++ memory model nor TSan sees
+      // the log's init and the submitting thread's writes happen before the record (health1.md, T2).
+      (void)self->submitted.load(std::memory_order_acquire);
       const double start = cb.GPUStartTime, end = cb.GPUEndTime;
       self->log.record(k, start, end, cb.status == MTLCommandBufferStatusCompleted);
       self->handled.fetch_add(1, std::memory_order_release);  // last access to `self`
