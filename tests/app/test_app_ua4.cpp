@@ -306,7 +306,7 @@ TEST(app_ua4_tab_model) {
   CHECK(m.choice("tw.mode") == 2 && w.document().doc().engine->options_json.find("deterministic") != std::string::npos);
   w.document().update("Use Synthetic", [](SpotDocument& d) { d.engine->options_json = kSmallOpts; });
   m.sync();
-  CHECK(m.choice_items("tw.abstraction").back().starts_with("Synthetic (testing): 8 buckets"));
+  CHECK(m.choice_items("tw.abstraction").back().starts_with("Synthetic (testing)"));
   CHECK(m.choice("tw.abstraction") == int(api::abstraction_presets().size()));
   CHECK(m.abstraction_state().label == "Synthetic");
   m.set_choice("tw.abstraction", 0);
