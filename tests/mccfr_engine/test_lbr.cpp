@@ -568,6 +568,120 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
   }
 }
 
+namespace {
+
+// A job of `engine` on `spot` with options `opts`, run to `iterations`.
+bool run_job(JobRef& job, const std::string& engine, const std::string& spot, const std::string& opts,
+             uint32_t iterations) {
+  Status cs;
+  job.p = job_create(engine, cs);
+  if (!job) return false;
+  EngineOptions eo{engine, 2, Performance::kBalanced, opts};
+  if (!job->build(spot, eo).ok()) return false;
+  if (wait_for(*job.p, JobState::kReady).state != JobState::kReady) return false;
+  Targets t;
+  t.target_metric = 0;
+  t.max_iterations = iterations;
+  job->go(t);
+  return wait_for(*job.p, JobState::kFinished).state == JobState::kFinished;
+}
+
+std::string hu_pushfold_spot(double bb, double rake_pct = 0) {
+  const std::array<double, 2> st{bb, bb};
+  json s = json::parse(gs::pushfold::pushfold_spot_json(gs::pushfold::pushfold_spot(2, st, 0.0)));
+  if (rake_pct > 0) s["game"]["rake"] = {{"pct", rake_pct}, {"cap", 300}, {"no_flop_no_drop", true}};
+  return s.dump();
+}
+
+}  // namespace
+
+// Solution::lbr on a pushfold_exact solution (engine.hpp's promise), live and opened: no blueprint (the live
+// backend has no MCCFR engine, only its value game), preflop "lbr" with the calling range is the exact best
+// response in push/fold, so the mean is at most NashConv / 2 (here: at most the solve's nashconv_mbb) up to its
+// error; extra sizes are ignored with a warning.
+TEST(mc12a_lbr_pushfold_exact_solution) {
+  JobRef job;
+  CHECK(run_job(job, "pushfold_exact", hu_pushfold_spot(10), R"({"tables_dir":")" + kTables.string() + "\"}", 200));
+  if (!job) return;
+  const Progress pr = job->progress(0);
+  double nashconv = -1;
+  for (const Metric& m : pr.metrics)
+    if (m.id == "nashconv_mbb") nashconv = m.value;
+  CHECK(nashconv >= 0);
+  SolRef live(job->solution());
+  CHECK(bool(live));
+  if (!live) return;
+  LbrQuery q;
+  q.deals = 20000;
+  q.threads = 3;
+  q.preflop = "lbr";
+  q.equity = "calling_range";
+  q.tables_dir = kTables.string();
+  const LbrReport a = live->lbr(q), b = live->lbr(q);
+  CHECK(a.status.ok());
+  if (!a.status.ok()) {
+    std::fprintf(stderr, "  pushfold_exact lbr: %s\n", a.status.message.c_str());
+    return;
+  }
+  CHECK(a.lbr_mbb == b.lbr_mbb && a.se_mbb == b.se_mbb);
+  const json j = json::parse(a.report_json);
+  CHECK(j["schema"] == "gs.lbr/1" && j["source"]["engine"] == "pushfold_exact");
+  CHECK(j["seats"][0]["seat"] == "BB" && j["seats"][1]["seat"] == "SB");
+  CHECK(j["raked"] == false && j["warnings"].empty() && j["rich_nodes"][0] == 0);
+  std::printf("  pushfold_exact live: LBR %.1f +- %.1f mbb, NashConv %.2f mbb\n", a.lbr_mbb, a.se_mbb, nashconv);
+  CHECK(a.lbr_mbb <= nashconv + 4 * a.se_mbb + 1e-9);
+  // Extra sizes: ignored, said so.
+  {
+    LbrQuery x = q;
+    x.extra_sizes = "25,150";
+    const LbrReport r = live->lbr(x);
+    CHECK(r.status.ok() && r.lbr_mbb == a.lbr_mbb);
+    const json xj = json::parse(r.report_json.empty() ? "{}" : r.report_json);
+    CHECK(xj["warnings"].is_array() && xj["warnings"].size() == 1);
+  }
+  // Opened: the same strategy (as saved), the same kind of answer.
+  const fs::path file = scratch("pf_exact.gsol");
+  CHECK(job->save(file.string(), SaveMode::kStandard).status.ok());
+  Status st;
+  SolRef sol(solution_open(file.string(), kLoadBrowseOnly, st));
+  CHECK(bool(sol));
+  if (!sol) return;
+  const LbrReport f = sol->lbr(q);
+  CHECK(f.status.ok());
+  if (!f.status.ok()) {
+    std::fprintf(stderr, "  opened pushfold_exact lbr: %s\n", f.status.message.c_str());
+    return;
+  }
+  std::printf("  pushfold_exact opened: LBR %.1f +- %.1f mbb\n", f.lbr_mbb, f.se_mbb);
+  CHECK(json::parse(f.report_json)["source"]["engine"] == "pushfold_exact");
+  CHECK(std::abs(f.lbr_mbb - a.lbr_mbb) <= 3 * (f.se_mbb + a.se_mbb));
+  CHECK(f.lbr_mbb <= nashconv + 4 * f.se_mbb + 1e-9);
+}
+
+// With rake the report says that lbr_mbb is the responder's winnings, not a bound (an nlhe_mccfr push/fold job: the
+// exact engine refuses rake).
+TEST(mc12a_lbr_raked_report) {
+  JobRef job;
+  CHECK(run_job(job, "nlhe_mccfr", hu_pushfold_spot(10, 5),
+                R"({"mode":"deterministic","traversals_per_iteration":256,"batch":64,"showdown":"dealt"})", 2));
+  if (!job) return;
+  SolRef s(job->solution());
+  CHECK(bool(s));
+  if (!s) return;
+  LbrQuery q;
+  q.deals = 500;
+  q.threads = 2;
+  const LbrReport r = s->lbr(q);
+  CHECK(r.status.ok());
+  if (!r.status.ok()) {
+    std::fprintf(stderr, "  raked lbr: %s\n", r.status.message.c_str());
+    return;
+  }
+  const json j = json::parse(r.report_json);
+  CHECK(j["raked"] == true);
+  CHECK(j["note"].get<std::string>().find("not a bound") != std::string::npos);
+}
+
 // Three seats: kUnsupported (LBR here is heads-up only).
 TEST(mc12a_lbr_refuses_three_seats) {
   const std::array<double, 3> st{10, 10, 10};
