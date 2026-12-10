@@ -4,6 +4,7 @@
 #include <array>
 
 #include "app/preflop.hpp"
+#include "app/three_way.hpp"
 
 namespace gs::app {
 
@@ -18,10 +19,11 @@ constexpr std::array kGames = {
               Feature::kAlways},
     GameEntry{GameKind::kHeadsUpPostflop, "hu_postflop", "NLHE heads-up postflop", "Board, ranges, tree",
               "Opens the tree-building setup with the first template's flop, ranges and sizes.", Feature::kAlways},
-    // UA4 (after MC14): the 3-way postflop game. Its document comes with that package (new_game_document answers
-    // nullopt until then), and Feature::kThreeWayPostflop keeps it out of the list meanwhile.
-    GameEntry{GameKind::kThreeWayPostflop, "3way_postflop", "NLHE 3-way postflop", "Board, three ranges, tree",
-              "Opens the 3-way tree-building setup.", Feature::kThreeWayPostflop},
+    // UA4 (after MC14): the 3-way postflop game (three_way.hpp), solved by nlhe_mccfr over card buckets.
+    GameEntry{GameKind::kThreeWayPostflop, "3way_postflop", "NLHE 3-way postflop",
+              "Board, three ranges, stacks, bet menu (abstracted)",
+              "Opens the 3-way setup with SB, BB and the button on QsJh2h; nlhe_mccfr solves it over card buckets.",
+              Feature::kThreeWayPostflop},
 };
 
 }  // namespace
@@ -74,8 +76,8 @@ std::optional<SpotDocument> new_game_document(GameKind kind, const std::filesyst
     }
     case GameKind::kHeadsUpPostflop:
       return default_spot_document(templates_dir);
-    case GameKind::kThreeWayPostflop:  // UA4 builds it
-      return std::nullopt;
+    case GameKind::kThreeWayPostflop:  // UA4: the 3-way setup tab's default game
+      return three_way_document();
   }
   return std::nullopt;
 }

@@ -1675,7 +1675,7 @@ void Document::refresh_job_view(bool update_menus) {
   if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
   if (s.exploitability.empty() && !s.primary.empty()) rows.emplace_back(s.primary_label, s.primary);
   if (!s.samples.empty()) rows.emplace_back("Traversals", s.samples);
-  const gs::app::MetricDisplay md = gs::app::primary_metric_display(job.engine_id());
+  const gs::app::MetricDisplay md = job.primary_metric();
   std::string tgt = target > 0 ? gs::app::format_metric(md, target) : std::string("none");
   if (targets.max_iterations) tgt += ", max " + std::to_string(targets.max_iterations) + " it";
   if (targets.max_seconds > 0) tgt += ", max " + fmt(targets.max_seconds, 0) + " s";

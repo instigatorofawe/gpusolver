@@ -339,6 +339,7 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
     const size_t s = size_t(si);
     NodeSeatValues sv;
     sv.name = seat_label(n.seats, int(s), "Seat");
+    if (folded_in_pot(n, si)) sv.name += " (folded)";  // UA4: a 3-way pot keeps its folded seat, equity 0
     sv.acting = h.kind == gs::api::NodeKind::kDecision && h.actor == int(s);
     sv.shown = int(s) == shown_seat;
     const RangeSummary sum = range_summary(n, int(s));

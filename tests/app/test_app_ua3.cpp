@@ -1,5 +1,5 @@
 // UA3 (docs/design/unified_app.md §3.6, docs/design/ua3.md): one way to start any solve, in the app core.
-// * File ▸ New's games (preflop / blueprint first, then heads-up postflop; the 3-way game behind its UA4 switch), the
+// * File ▸ New's games (preflop / blueprint first, then heads-up postflop, then UA4's 3-way game behind its switch), the
 //   chooser's selection and keys, and the untitled document each game starts with (a valid spot).
 // * The kind used last, stored with the window state (state.json "files.last_new_game") and read back.
 // * The launch plan: files, links and a restored session skip the chooser; --no-restore and --new-game are
@@ -80,7 +80,7 @@ size_t preset_index(const std::string& id) {
 }  // namespace
 
 TEST(app_ua3_game_catalog_and_chooser) {
-  // The catalogue: the game first, preflop / blueprint before heads-up postflop; UA4's 3-way game is there but hidden.
+  // The catalogue: the game first, preflop / blueprint before heads-up postflop; UA4's 3-way game last (on since UA4).
   const auto all = game_catalog();
   CHECK(all.size() == 3);
   CHECK(all[0].kind == GameKind::kPreflop && all[0].title == "NLHE preflop / blueprint");
@@ -88,13 +88,16 @@ TEST(app_ua3_game_catalog_and_chooser) {
   CHECK(all[2].kind == GameKind::kThreeWayPostflop && all[2].feature == Feature::kThreeWayPostflop);
   CHECK(all[0].detail.find("postflop on or off") != std::string_view::npos);
   CHECK(all[1].detail == "Board, ranges, tree");
-  const auto offered = available_games();
-  CHECK(offered.size() == 2 && offered[0].kind == GameKind::kPreflop && offered[1].kind == GameKind::kHeadsUpPostflop);
-  CHECK(!game_offered(GameKind::kThreeWayPostflop) && !new_game_document(GameKind::kThreeWayPostflop));
   {
-    // The extension point: the switch shows the row; its document comes with UA4.
-    ScopedFeatureOverride on(Feature::kThreeWayPostflop, true);
-    CHECK(available_games().size() == 3 && game_offered(GameKind::kThreeWayPostflop));
+    // The switch off hides the row and its document (UA4 turned it on).
+    ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
+    const auto offered = available_games();
+    CHECK(offered.size() == 2 && offered[0].kind == GameKind::kPreflop &&
+          offered[1].kind == GameKind::kHeadsUpPostflop);
+    CHECK(!game_offered(GameKind::kThreeWayPostflop) && !new_game_document(GameKind::kThreeWayPostflop));
+  }
+  CHECK(available_games().size() == 3 && game_offered(GameKind::kThreeWayPostflop));
+  {
     GameChooser c(GameKind::kThreeWayPostflop);
     CHECK(c.rows().size() == 3 && c.selected_kind() == GameKind::kThreeWayPostflop);
   }
@@ -104,7 +107,8 @@ TEST(app_ua3_game_catalog_and_chooser) {
   CHECK(find_game("blueprint") && find_game("blueprint")->kind == GameKind::kPreflop);
   CHECK(!find_game("plo"));
 
-  // The chooser: the preselection, the arrow keys (clamped), clicks, a kind not offered.
+  // The chooser: the preselection, the arrow keys (clamped), clicks, a kind not offered (the 3-way switch off).
+  ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
   GameChooser c(GameKind::kPreflop);
   CHECK(c.rows().size() == 2 && c.selected() == 0 && c.selected_kind() == GameKind::kPreflop);
   c.move(1);
@@ -136,6 +140,9 @@ TEST(app_ua3_new_game_documents) {
       CHECK(is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 6);
       for (const auto& dg : preflop_diagnostics(doc->spot_json)) CHECK(dg.severity < 2);
       CHECK(doc->engine && doc->targets && doc->name == preflop_presets().front().title);
+    } else if (g.kind == GameKind::kThreeWayPostflop) {  // UA4: three seats on the flop, nlhe_mccfr
+      CHECK(!is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 3);
+      CHECK(doc->engine && doc->engine->engine_id == "nlhe_mccfr");
     } else {
       CHECK(!is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 2);
       CHECK(doc->spot_json == default_spot_document(templates).spot_json);
@@ -178,14 +185,14 @@ TEST(app_ua3_last_game_persistence) {
   {
     UiStateStore s(file);
     CHECK(s.load() && last_game(s) == GameKind::kHeadsUpPostflop);
-    // A key from a newer build, or UA4's game while it is hidden: no preselection (the default applies).
+    // A key from a newer build, or UA4's game with its switch off: no preselection (the default applies).
     s.set_last_new_game("plo_postflop");
     CHECK(!last_game(s));
     s.set_last_new_game("3way_postflop");
-    CHECK(!last_game(s));
+    CHECK(last_game(s) == GameKind::kThreeWayPostflop);  // UA4: offered
     {
-      ScopedFeatureOverride on(Feature::kThreeWayPostflop, true);
-      CHECK(last_game(s) == GameKind::kThreeWayPostflop);
+      ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
+      CHECK(!last_game(s));
     }
     s.set_last_new_game("");
     CHECK(s.save());
@@ -225,9 +232,14 @@ TEST(app_ua3_plan_launch) {
   CHECK(p.untitled && !p.chooser && p.kind == K::kPreflop);
   p = plan(false, false, true, K::kHeadsUpPostflop, K::kPreflop);
   CHECK(p.untitled && !p.chooser && p.kind == K::kHeadsUpPostflop);
-  // A kind that is not offered falls back.
+  // A kind that is not offered falls back (the 3-way switch off); offered, it opens (UA4).
+  {
+    ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
+    p = plan(false, false, true, K::kThreeWayPostflop, K::kThreeWayPostflop);
+    CHECK(p.untitled && p.chooser && p.kind == K::kHeadsUpPostflop);
+  }
   p = plan(false, false, true, K::kThreeWayPostflop, K::kThreeWayPostflop);
-  CHECK(p.untitled && p.chooser && p.kind == K::kHeadsUpPostflop);
+  CHECK(p.untitled && !p.chooser && p.kind == K::kThreeWayPostflop);
   CHECK(!p.after_recovery);
 
   // Settings ▸ Files ▸ "Show the game chooser when nothing is reopened" off: the last kind opens directly.

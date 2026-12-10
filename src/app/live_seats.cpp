@@ -1,5 +1,7 @@
 #include "app/live_seats.hpp"
 
+#include <algorithm>
+
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -23,7 +25,27 @@ bool has_live_pair(const gs::api::NodeView& n) {
   return n.seats.size() > 2 || a != 0 || b != 1;
 }
 
+bool three_way_pot(const gs::api::NodeView& n) { return postflop_node(n) && n.flags.pot_players > 2; }
+
+std::vector<int> pot_seat_list(const gs::api::NodeView& n) {
+  if (!three_way_pot(n)) return {};
+  std::vector<int> out;
+  for (const int32_t s : n.pot_seats)
+    if (s >= 0 && size_t(s) < n.seats.size() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+  if (out.size() == 3) return out;
+  if (n.seats.size() == 3) return {0, 1, 2};  // a standalone 3-way solve that does not fill pot_seats
+  // Older files: the live seats are known, the folded one is not.
+  return std::vector<int>(n.live_seats.begin(), n.live_seats.end());
+}
+
+bool folded_in_pot(const gs::api::NodeView& n, int seat) {
+  const std::vector<int> pot = pot_seat_list(n);
+  if (std::find(pot.begin(), pot.end(), seat) == pot.end()) return false;
+  return std::find(n.live_seats.begin(), n.live_seats.end(), seat) == n.live_seats.end();
+}
+
 std::vector<int> panel_seats(const gs::api::NodeView& n) {
+  if (std::vector<int> pot = pot_seat_list(n); !pot.empty()) return pot;  // UA4: the three seats of the pot
   if (postflop_node(n) && has_live_pair(n)) return {n.live_seats[0], n.live_seats[1]};
   std::vector<int> all(n.seats.size());
   for (size_t s = 0; s < all.size(); ++s) all[s] = int(s);
@@ -50,6 +72,16 @@ std::string node_badge(const gs::api::NodeView& n) {
   // MC14: a three-way pot, also after a postflop fold (the heads-up views fall back to every seat there).
   if (n.flags.pot_players > 2) b += std::string(b.empty() ? "" : " · ") + "3-way pot";
   return b;
+}
+
+std::string heads_up_only_reason(const gs::api::NodeView& n, std::string_view view_name) {
+  if (!three_way_pot(n)) return {};
+  return std::string(view_name) + " is for heads-up pots: this node is in a 3-way pot" +
+         (n.live_seats.size() == 2 ? " (a folded hand's cards stay dead, so it is no heads-up pot)." : ".");
+}
+
+std::string heads_up_only_suffix(const gs::api::NodeView& n) {
+  return three_way_pot(n) ? " (heads-up pots only)" : std::string();
 }
 
 const char* street_word(Street s) {

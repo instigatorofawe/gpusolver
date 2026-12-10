@@ -274,7 +274,7 @@ std::string JobModel::status_line(const std::vector<std::string>& seat_labels) c
   }
   std::string s = "it " + std::to_string(p.iteration);
   // The engine's primary metric in its unit (MC7: "12.3 mbb/hand" for the MCCFR engines, "0.27% pot" HU).
-  const MetricDisplay md = primary_metric_display(engine_id_);
+  const MetricDisplay md = primary_metric();
   if (const auto v = metric(md.id)) s += " | " + format_metric(md, *v);
   // Best-response gains per seat (locks or rake; MC18: any seat of an N-seat exact game).
   if (const std::string g = gains_text(seat_labels, " / ", "%"); !g.empty()) s += " (" + g + ")";
@@ -369,7 +369,7 @@ JobModel::Stats JobModel::stats(const std::vector<std::string>& seat_labels) con
   if (const auto pct = metric("exploitability_pct")) st.exploitability = NumberFormat::fixed(*pct, 2) + "% pot";
   if (const auto ch = metric("exploitability_chips")) st.exploitability_chips = NumberFormat::fixed(*ch, 3) + " chips";
   if (const auto at = metric_iteration("exploitability_pct")) st.measured_at = "@ it " + std::to_string(*at);
-  const MetricDisplay md = primary_metric_display(engine_id_);
+  const MetricDisplay md = primary_metric();
   st.primary_label = md.label;
   if (const auto v = metric(md.id)) {
     st.primary = format_metric(md, *v);

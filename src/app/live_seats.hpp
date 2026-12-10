@@ -13,6 +13,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gpusolver/api/types.hpp"
@@ -30,8 +31,22 @@ bool flop_root_header(const gs::api::NodeHeader& h);
 // Never inside a three-way pot (NodeFlags::pot_players 3, MC14): two seats left after a postflop fold are no
 // heads-up pot (the folded hand's cards are dead), so the panels and hand math see every seat as at 3 live seats.
 bool has_live_pair(const gs::api::NodeView& n);
-// The seats the panels list: live_seats [OOP, IP] at a postflop node with exactly two of them, else every seat.
+// UA4 (gui_contracts.md §4.21): a postflop node inside a pot of three (NodeFlags::pot_players 3): a blueprint's
+// three-handed flop, turn or river, or any node of a standalone 3-way solve, also after a postflop fold.
+bool three_way_pot(const gs::api::NodeView& n);
+// The three seats of that pot in postflop order [OOP, MID, IP] (NodeView::pot_seats; when the engine leaves it empty,
+// a three-seat view's seats 0, 1, 2); empty elsewhere.
+std::vector<int> pot_seat_list(const gs::api::NodeView& n);
+// Seat `seat` is one of the pot's three but folded on this street or before (its cards are dead, its equity 0).
+bool folded_in_pot(const gs::api::NodeView& n, int seat);
+// The seats the panels list: the pot's three seats in a three-way pot (UA4; a folded one too, marked), live_seats
+// [OOP, IP] at a postflop node with exactly two of them, else every seat.
 std::vector<int> panel_seats(const gs::api::NodeView& n);
+// UA4: why a heads-up-only view (runouts, Solve This Flop Exactly, node locking) is off at this node: "" when the node
+// is not in a three-way pot, else a sentence for the status line and tooltips. heads_up_only_suffix() is the menu
+// title's short form, " (heads-up pots only)".
+std::string heads_up_only_reason(const gs::api::NodeView& n, std::string_view view_name);
+std::string heads_up_only_suffix(const gs::api::NodeView& n);
 // The two-seat view (gs::api::live_seat_view): rows [OOP, IP], Seat::index the solution's seat. Any other view is
 // returned as it is.
 gs::api::NodeView two_seat_view(const gs::api::NodeView& n);

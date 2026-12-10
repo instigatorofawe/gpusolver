@@ -14,6 +14,7 @@
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/three_way.hpp"
 #include "app/views.hpp"
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/threads.hpp"
@@ -150,7 +151,7 @@ Workspace::Workspace(WorkspaceEnv env, const Settings& settings, SpotDocument do
       perf_(settings.solver.perf) {
   const SpotDocument& d = document_.doc();
   if (d.engine) perf_ = d.engine->perf;
-  job_ = std::make_unique<JobModel>(job_engine_id());
+  job_ = new_job(job_engine_id());
   browser_ = std::make_unique<BrowserModel>(env_.post_to_ui);
   ViewState v = d.view.empty() ? ViewState{} : ViewState::decode(d.view);
   if (d.view.empty()) v.units = settings.data.units;
@@ -377,7 +378,7 @@ Outcome Workspace::continue_from_file(const std::filesystem::path& file_in, std:
   // on the preflop engine; the window's job was made for the spot it showed before).
   if (const std::string eng = job_engine_id(); spot_known && job_->engine_id() != eng) {
     job_->close();
-    job_ = std::make_unique<JobModel>(eng);
+    job_ = new_job(eng);
     sync_value_refresh();
   }
   gs::api::EngineOptions opts = engine_options();
@@ -452,7 +453,7 @@ Status Workspace::park(const std::filesystem::path& cache_dir) {
     const std::string sol_id = job_->last_save()->solution_id;
     browser_->set_source(nullptr);
     job_->close();
-    job_ = std::make_unique<JobModel>(job_engine_id());
+    job_ = new_job(job_engine_id());
     sync_value_refresh();
     parked_file_ = std::move(target);
     parked_is_cache_ = false;
@@ -844,6 +845,13 @@ std::string Workspace::job_engine_id() const {
   // when given; else the document's engine when the registry lists it as a preflop engine for this spot (a
   // push/fold document naming pushfold_exact, while it is still a game pushfold_exact solves), unless --engine
   // forces a stub; else the default.
+  // UA4: a 3-way postflop spot runs on nlhe_mccfr (MC14's three-way backend), whatever --engine says: no stub and no
+  // HU engine solves three seats.
+  if (is_three_way_spot(d.spot_json)) {
+    if (d.engine && d.engine->engine_id.starts_with("nlhe_mccfr") && engine_listed(d.engine->engine_id))
+      return d.engine->engine_id;
+    return "nlhe_mccfr";
+  }
   if (is_preflop_spot(d.spot_json)) {
     if (!env_.preflop_engine_id.empty()) return env_.preflop_engine_id;
     if (d.engine && !(env_.force_engine_id && is_stub_engine(env_.engine_id)) &&
@@ -864,6 +872,7 @@ bool Workspace::supports_tree_editing() const {
 
 bool Workspace::supports_runouts() const {
   if (!browser_ || !browser_->source() || !browser_->source()->capabilities().runouts) return false;
+  if (three_way()) return false;  // UA4: runouts are heads-up reports
   if (!preflop()) return true;  // heads-up documents: the capability, as before UA1
   const BrowserSnapshot* s = browser_->snapshot();
   return s && s->node().flags.runouts;
@@ -896,6 +905,16 @@ std::string Workspace::active_spot_json() const {
 
 bool Workspace::preflop() const { return is_preflop_spot(active_spot_json()); }
 
+bool Workspace::three_way() const { return is_three_way_spot(active_spot_json()); }
+
+std::unique_ptr<JobModel> Workspace::new_job(std::string engine_id) const {
+  auto j = std::make_unique<JobModel>(std::move(engine_id));
+  // UA4: a three-way postflop job's primary metric is its sampled exploitability (mc14.md §6), not the blueprint's
+  // average positive regret that nlhe_mccfr lists.
+  if (three_way()) j->set_primary_metric(three_way_metric_display());
+  return j;
+}
+
 int Workspace::seat_count() const {
   const int n = spot_seat_count(active_spot_json());
   return n > 0 ? n : 2;
@@ -915,7 +934,7 @@ gs::api::SaveMode Workspace::supported_save_mode(gs::api::SaveMode wanted) const
 }
 
 gs::api::EngineOptions Workspace::engine_options() const {
-  if (preflop()) {
+  if (preflop() || three_way()) {  // UA4: a 3-way postflop spot takes nlhe_mccfr's options as well
     // MC7: the preflop engines take their own options (mccfr.md §6): the document's block only, never the HU
     // settings' backend / isomorphism keys, and no --backend override.
     gs::api::EngineOptions fallback;
@@ -942,6 +961,7 @@ gs::api::EngineOptions Workspace::engine_options() const {
 gs::api::Targets Workspace::go_targets() const {
   gs::api::Targets fallback = settings_.targets();
   if (preflop()) fallback = gs::api::Targets{0, 0, 0, -1};  // nlhe_mccfr: no target metric (mccfr.md §7)
+  if (three_way()) fallback = gs::api::Targets{0, 0, 120, -1};  // UA4: sampled, so stop by time unless told
   gs::api::Targets t = document_.doc().effective_targets(fallback);
   if (env_.adjust_targets) env_.adjust_targets(t);
   if (preflop() && t.target_metric > 0 && primary_metric_display(job_engine_id()).exploitability)
@@ -1125,9 +1145,10 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   // arena and its Solution go; the browser keeps showing the old solution until the new build is Ready).
   if (const std::string eng = job_engine_id(); job_->engine_id() != eng) {
     job_->close();
-    job_ = std::make_unique<JobModel>(eng);
+    job_ = new_job(eng);
     sync_value_refresh();  // the new job starts with refresh off; build() pushes the setting
   }
+  job_->set_primary_metric(three_way() ? std::optional(three_way_metric_display()) : std::nullopt);  // UA4
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();
@@ -1719,7 +1740,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     if (r.status.ok()) {
       browser_->set_source(nullptr);
       job_->close();
-      job_ = std::make_unique<JobModel>(job_engine_id());
+      job_ = new_job(job_engine_id());
       sync_value_refresh();
       parked_file_ = std::move(target);
       parked_is_cache_ = true;
@@ -1912,6 +1933,11 @@ Workspace::NodeLockAccess Workspace::node_lock_access(const gs::api::NodeView& n
   NodeLockAccess a;
   if (node.header.kind != gs::api::NodeKind::kDecision || !node.status.ok()) {
     a.reason = "Node Locking requires a decision node";
+    return a;
+  }
+  if (three_way()) {  // UA4: locks are for heads-up pots and preflop nodes
+    a.enabled = summarize_node_locks(locks_doc_, node).any_locked;
+    a.reason = "Read-only: node locking is not available in a 3-way solve (heads-up pots and preflop nodes only).";
     return a;
   }
   if (!preflop()) {  // heads-up documents: the capability (ua1.md §2.7 question 3)
