@@ -1,4 +1,6 @@
-#include "gate_u15.hpp"
+// U15: browser extras gate steps (EQR, Compare, Strategy+React, real frequency, cell fills + weight modes,
+// size grouping, Grid Image export, Copy Node Table, NodeCache + prefetch, line memory, Settings v6).
+#include "gate_steps.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -468,5 +470,8 @@ void add_u15_steps(const GateHooks& h) {
     return true;
   });
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1600, "u15", add_u15_steps);
 
 }  // namespace isolver

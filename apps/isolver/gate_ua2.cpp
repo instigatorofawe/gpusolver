@@ -406,4 +406,7 @@ void add_ua2_steps(const GateHooks& hooks) {
   add("ua2-settle", [u] { return u->h.waited() >= 3; });
 }
 
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1800, "ua2", add_ua2_steps);
+
 }  // namespace isolver

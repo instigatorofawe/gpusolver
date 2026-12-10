@@ -1,19 +1,7 @@
 # MC6: the nlhe_mccfr engine (docs/design/mc6.md §7): game, engine, solutions, backends.
-add_executable(gpusolver_mccfr_tests
-  ${PROJECT_SOURCE_DIR}/tests/test_main.cpp
-  test_nlhe_game.cpp
-  test_preflop_api.cpp
-  test_preflop_locks.cpp
-  test_blueprint.cpp
-  test_blueprint_api.cpp
-  test_multiway_tree.cpp
-  test_mc14_blueprint.cpp
-  test_mc14_flop.cpp
-  test_bridge_api.cpp  # MC11
-  test_mc19_values.cpp
-  test_lbr.cpp  # MC12a
-  test_ua4_equity.cpp  # UA4
-  test_mc11c.cpp)  # MC11c: flop-set evaluator, convergence distances
+# Every *.cpp of tests/mccfr_engine (cmake/GsSources.cmake): a package adds its test file without editing a list.
+gs_glob_sources(_gs_mccfr_test_sources tests/mccfr_engine)
+add_executable(gpusolver_mccfr_tests ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${_gs_mccfr_test_sources})
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)

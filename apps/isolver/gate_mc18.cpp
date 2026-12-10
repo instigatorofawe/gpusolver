@@ -6,7 +6,7 @@
 // and locked, Save applies; the preflop tab then shows the gains and each seat's exploit value, Stop on the big
 // blind's gain is chosen, and the solve goes on against the lock (the big blind's exploit value grows). The locks
 // are saved (Full) and the file opens with its locks read-only.
-#include "gate_mc18.hpp"
+#include "gate_steps.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -413,5 +413,8 @@ void add_mc18_steps(const GateHooks& hooks) {
   close_step("mc18-close-file", true);
   close_step("mc18-close", false);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(2200, "mc18", add_mc18_steps);
 
 }  // namespace isolver

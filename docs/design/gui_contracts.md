@@ -366,6 +366,26 @@ Rules added by S1:
 * **Test:** `isolver_token_tests` (headless window `apps/isolver/tests/token_check.slint` instantiating every
   layer 2 / 3 token).
 
+### 3.5 Adding a package: sources, gate steps, preflop choices (health1, 2026-12-10)
+
+Rules for every later package, so that two packages in flight do not edit the same lines (health1.md
+"Conflict hotspots"):
+
+* **Sources.** `src/app`, `tests/app`, `apps/isolver`, `src/mccfr_engine`, `tests/mccfr_engine`, `tests/` and
+  `tests/api` are globbed (`gs_glob_sources`, cmake/GsSources.cmake): a new `.cpp` there is built by the next
+  `cmake --build`, no list to edit. Only a file that belongs to another target or platform is named, in that
+  directory's `EXCLUDE` list (a stale entry fails the configure step).
+* **Gate steps.** A package's GUI gate steps live in their own `apps/isolver/gate_<pkg>.cpp`, which registers
+  them at namespace scope: `const GateStepRegistration kGateSteps(<key>, "<pkg>", add_<pkg>_steps);`
+  (gate_steps.hpp; `add_<pkg>_steps(const GateHooks&)` needs no header). The gate runs the sets in ascending key
+  order; keys in use: `grep -n GateStepRegistration apps/isolver/*.cpp` (S1 100 ... UA6 2300). A set that must
+  run last takes the next free hundred; one that must run between two others takes a key between theirs. Two
+  sets with one key abort the gate at start, so a merge that collides shows at once. gate.cpp and
+  gate_core.hpp are the S1 gate's own (its state, helpers and the registry), not for packages.
+* **Preflop tab choices.** A choice or flag of the preflop setup tab is one entry in
+  `PreflopTabModel::find_choice` / `find_flag` (src/app/preflop_tab_model.cpp): id, items, chosen item, enabled,
+  edit.
+
 ## 4. v0.2 engine contracts (W1, 2026-12-06; status after wave A, wave B, E10 and E8b / E10b, 2026-12-07)
 
 W1 (gui.md §6.3) freezes what the v0.2 engine packages implement and the v0.2 UI packages consume. Wave A

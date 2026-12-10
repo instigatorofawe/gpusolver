@@ -1,4 +1,7 @@
-#include "gate_u9.hpp"
+// U9: gate steps for the Tree Editor window (Preview Tree, Extra lines Edit…, Tree ▸ Tree Editor… ⌥⌘E,
+// LineView preview chips with % pot and D* chance placeholders, E8b bet-size provenance, add/remove/replace/cap
+// edits, filter tabs, Apply -> Tab 1 Extra lines summary row + Undo, Refresh, Escape, light & dark screenshots).
+#include "gate_steps.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -629,5 +632,8 @@ void add_u9_steps(const GateHooks& h) {
     return true;
   }, 20);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1200, "u9", add_u9_steps);
 
 }  // namespace isolver

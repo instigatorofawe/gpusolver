@@ -11,22 +11,9 @@
 #                    here). Never compiles heads-up engine sources.
 #
 # Included from cmake/GpusolverAPI.cmake (needs gpusolver_session and gpusolver_gsol).
-add_library(gpusolver_mccfr STATIC
-  src/mccfr_engine/blueprint.cpp
-  src/mccfr_engine/buckets.cpp
-  src/mccfr_engine/converge.cpp  # MC11c: convergence measures (strategy / EV distances)
-  src/mccfr_engine/flop_backend.cpp
-  src/mccfr_engine/flop_game.cpp
-  src/mccfr_engine/hu_flops_eval.cpp  # MC11c: exact evaluation over a restricted flop set
-  src/mccfr_engine/mccfr_options.cpp
-  src/mccfr_engine/lbr.cpp  # MC12a: local best response
-  src/mccfr_engine/nlhe_game.cpp
-  src/mccfr_engine/nlhe_engine.cpp
-  src/mccfr_engine/nlhe_values.cpp
-  src/mccfr_engine/node_equity.cpp
-  src/mccfr_engine/preflop_locks.cpp
-  src/mccfr_engine/preflop_solution.cpp
-  src/mccfr_engine/preflop_backend.cpp
+# Every *.cpp of src/mccfr_engine (cmake/GsSources.cmake): a package adds its files without editing a list here.
+gs_glob_sources(_gs_mccfr_engine_sources src/mccfr_engine)
+add_library(gpusolver_mccfr STATIC ${_gs_mccfr_engine_sources}
   src/api/stub/mccfr_stub_game.cpp)  # McTree: the node form of the compiled tree (stub and engines)
 target_include_directories(gpusolver_mccfr PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MIT

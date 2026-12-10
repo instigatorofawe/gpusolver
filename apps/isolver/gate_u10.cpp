@@ -1,4 +1,8 @@
-#include "gate_u10.hpp"
+// U10 gate steps: runouts window (13x4 grid, metrics, filters, shortlists, sortable Table tab with pinned
+// Average row and TSV copy, click-to-jump), card-picker colouring by a metric (off by default), Browser
+// top-right boxes (Frequencies vs one combo, Frequency across runouts), View ▸ Line Frequency Overlay,
+// and View ▸ Runout Strip, plus light & dark screenshots of every new screen.
+#include "gate_steps.hpp"
 
 #include <memory>
 #include <string>
@@ -694,5 +698,8 @@ void add_u10_steps(const GateHooks& h) {
     return true;
   }, 40);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1300, "u10", add_u10_steps);
 
 }  // namespace isolver
