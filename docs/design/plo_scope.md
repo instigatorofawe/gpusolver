@@ -1006,9 +1006,9 @@ grid_model (5), pk_grid (6), pk_samples (5), pk_combo (1), component adapters an
 
 The 13×13 grid does not carry over: a "top two ranks" grid has 91 occupied cells with 1 (2222) to 16,208
 (AK: 4 × (C(48,3) − C(44,3)) = 4 × 4,052) hands per cell; the AA cell holds 6,961. PLO study tools show
-strategies **aggregated by hand class** with sortable, filterable lists (from memory: PPT / Odds Oracle
-syntax; PLO tools group by pairs, suitedness, rundowns, made hands and draws; Monker's and GTO Wizard's
-exact layouts not verified). New components:
+strategies **aggregated by hand class** with sortable, filterable lists (from memory: the published PLO
+range syntax; PLO tools group by pairs, suitedness, rundowns, made hands and draws; commercial tools' exact
+layouts not verified). New components (the design that refines them is docs/design/plo_ui.md):
 
 1. **HandClassTable:** virtualized tree table; rows from a user-chosen group-by chain (preflop: pair
    structure → high card → suit pattern → iso class, 16,432 leaves; postflop: made category → draw
@@ -1142,7 +1142,7 @@ abstraction scouts.
 | PL4k | CPU terminal-kernel optimization toward fold 2 ns / showdown 5 ns (multi-terminal lanes, tiling, u8 rank groups), bench gate on full-range river and turn roots | 0.5 | PL4 | with PL4v |
 | PL5 | gs.sol/2 PLO exact save/open (river and turn roots need only E7a), No-rivers default for flop roots | 0.75 | PL4, E7a; E12 (after E7b) for flop-root saves only | |
 | PL6 | `query_hands` aggregation, per-board caches, app-core HandTableModel, FilterSet `hand_expr` | 1.0 | PL0, PL2 | lane |
-| PL7 | GUI: HandClassTable, CategoryGrid, HandDetail, range editor, pot-limit tree tab, variant selector, 211,876-row Slint gate | 1.5 | PL6, S2 (MC7 for seat lists) | |
+| PL7 | GUI: HandClassTable, CategoryGrid, HandDetail, range editor, pot-limit tree tab, variant selector, 211,876-row Slint gate. **Designed 2026-12-09, design accepted and implementation deferred by the user the same day** (docs/design/plo_ui.md): split into PL7a entry and setup 0.35, PL7b hand views 0.65, PL7c filters / explorer / graph 0.35, PL7d range editor 0.35 (1.7 in total), plus 0.35 of API additions in PL6 ("PL6x") and a later PL7e (Key cards, Runouts group focus, Compare Nodes) | 1.5 | PL6, S2 (MC7 for seat lists) | |
 | PL8 | MCCFR variant plumbing: K-card deals, Omaha showdown, 16,432-class preflop, PLO deal-and-bucket microbenchmark | 1.0 | MC4, MC6, MC10, PL1, PL3r | |
 | PL9 | PLO features, hierarchical clustering, merged-index tables in `gs.abs/1` (MC9 extension); ≤ 200 ms per board for all-hand bucket lookup | 1.5 | MC9, PL1m | with PL8 |
 | PL10 | Streaming exact BR (cross-checked against Engine B, PV6); T0 on river / turn roots (with MC11b); PV5-PV7 harness on MC11's projection and T1 harness; Q1-Q5 | 1.25 | PL4, PL8, PL9, MC11, MC11b | |
