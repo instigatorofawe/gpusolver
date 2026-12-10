@@ -74,6 +74,10 @@ struct AbstractionPreset {
   std::string id;           // "bringup", "default", "b500", "b2000", "b5000", "b10000", "b20000"
   uint32_t buckets = 0;     // per street (flop, turn and river alike)
   std::string fingerprint;  // "sha256:<64 hex>"; "" when this build does not know it
+  // false: the fingerprint has not been confirmed by a `gsabs build --preset <id>` (b20000's comes from a build with
+  // the same settings under another name, docs/design/ua3.md §5). A preset build that gives another fingerprint then
+  // writes another file, and the entry stays kMissing: never a wrong kCached.
+  bool verified = true;
 };
 std::vector<AbstractionPreset> abstraction_presets() noexcept;  // bring-up, default, then the ladder b500..b20000
 enum class AbstractionFileState : int32_t { kMissing = 0, kCached = 1, kBuilding = 2 };
@@ -81,10 +85,12 @@ struct AbstractionCacheEntry {
   AbstractionFileState state = AbstractionFileState::kMissing;
   std::string path;  // the cache file of the fingerprint ("" for a malformed or empty fingerprint)
 };
-// kCached when the cache holds the file of `fingerprint`; else kBuilding while `gsabs build --preset <preset_id>`
-// writes into the cache (its marker file is younger than kAbstractionBuildFreshSeconds); else kMissing. Reads the
-// file system only (a stat or two): cheap enough for a setup tab's refresh.
-inline constexpr int64_t kAbstractionBuildFreshSeconds = 1800;
+// kCached when the cache holds the file of `fingerprint` (the file is named by it); else kBuilding while
+// `gsabs build --preset <preset_id>` writes into the cache (its marker file, refreshed every 10 s while the build
+// runs, is younger than kAbstractionBuildFreshSeconds: an older one was left by a build that was killed); else
+// kMissing, also for an empty or malformed fingerprint (path ""). Reads the file system only (a stat or two): cheap
+// enough for a setup tab's refresh.
+inline constexpr int64_t kAbstractionBuildFreshSeconds = 60;
 AbstractionCacheEntry abstraction_cache_entry(const std::string& fingerprint, const std::string& preset_id) noexcept;
 
 // One spot, one worker thread, owns the arena (pimpl; the worker co-owns Impl, so the last release on any

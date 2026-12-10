@@ -14,9 +14,12 @@ namespace fs = std::filesystem;
 
 std::vector<AbstractionPreset> abstraction_presets() noexcept {
   // The fingerprints of `gsabs build --preset <id>` (deterministic builds, mc9.md §6.4): bring-up from the golden
-  // file (tests/fixtures/abs/bringup.golden), default from mc9.md §11.2, the ladder from mc11b.md §4. b20000's is the
-  // box's build with the preset's settings (--buckets 20000; mc11b.md §4 left it to that file): docs/design/ua3.md
-  // lists it as an open question until a `--preset b20000` build confirms it.
+  // file (tests/fixtures/abs/bringup.golden), default from mc9.md §11.2, the ladder from mc11b.md §4.
+  // b20000's is UNVERIFIED: it is the box's build with the preset's settings under the name "custom" (--buckets
+  // 20000; mc11b.md §4 left it to that file). The fingerprint hashes the tables, not the preset's name, so a
+  // `--preset b20000` build should give the same one, but none has been run (docs/design/ua3.md §5, open question
+  // 2). If it differs, that build's file has another name and the app shows the preset as Missing (with a note),
+  // never as Cached.
   try {
     return {
         {"bringup", 200, "sha256:1a81b40ed640abab0a68da8130d7becfca7bdf3eaa12fea9c59d53a035ac945f"},
@@ -25,7 +28,7 @@ std::vector<AbstractionPreset> abstraction_presets() noexcept {
         {"b2000", 2000, "sha256:21b943685ccc4f56893648ca7395ae1d3883f47c2dc69481c07a15b604f7786c"},
         {"b5000", 5000, "sha256:01ca6c30cce565b37d54d0fed0940de8485f00d5ea596d2d622426bd05b91f1b"},
         {"b10000", 10000, "sha256:2c287325d0573030029aa24c57ca6c836cc84733b5fa8511787292d5479009ae"},
-        {"b20000", 20000, "sha256:00a2fc26e2c66c65ff7bc9af5cdebd4962cf06b6b4b6f9b12966b2cbcc8270ea"},
+        {"b20000", 20000, "sha256:00a2fc26e2c66c65ff7bc9af5cdebd4962cf06b6b4b6f9b12966b2cbcc8270ea", false},
     };
   } catch (...) {
     return {};
