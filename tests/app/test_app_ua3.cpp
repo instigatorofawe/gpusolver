@@ -231,10 +231,10 @@ TEST(app_ua3_plan_launch) {
 TEST(app_ua3_postflop_menu_helpers) {
   CHECK(raise_cap_text({2, 2, 2}) == "2" && raise_cap_text({-1, -1, -1}).empty());
   CHECK(raise_cap_text({1, 2, -1}) == "1 / 2 / -");
-  CHECK(parse_raise_cap("3") == std::array<int, 3>{3, 3, 3});
-  CHECK(parse_raise_cap(" 1 / 2/3 ") == std::array<int, 3>{1, 2, 3});
-  CHECK(parse_raise_cap("1,-,0") == std::array<int, 3>{1, -1, 0});
-  CHECK(parse_raise_cap("") == std::array<int, 3>{-1, -1, -1});
+  CHECK(parse_raise_cap("3") == (std::array<int, 3>{3, 3, 3}));
+  CHECK(parse_raise_cap(" 1 / 2/3 ") == (std::array<int, 3>{1, 2, 3}));
+  CHECK(parse_raise_cap("1,-,0") == (std::array<int, 3>{1, -1, 0}));
+  CHECK(parse_raise_cap("") == (std::array<int, 3>{-1, -1, -1}));
   std::string err;
   CHECK(!parse_raise_cap("1/2", &err) && !err.empty());
   CHECK(!parse_raise_cap("x") && !parse_raise_cap("21") && !parse_raise_cap("1.5"));
