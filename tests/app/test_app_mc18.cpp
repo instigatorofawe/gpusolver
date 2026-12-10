@@ -480,12 +480,16 @@ TEST(app_mc18_locks_save_open_and_continue) {
     }
   }
 
-  // Continue Solving of the Full file, opened again (the first window now shows the Standard copy): the locks
-  // hold again on the live job, editable; the values from before them are unknown.
+  // Continue Solving of the Full file, opened again (the first window, which now shows the Standard copy, is
+  // closed): the locks hold again on the live job, editable; the values from before them are unknown.
+  app.close_window(b);
   api::Status cst;
   Workspace* c = app.open(full, &cst);
-  CHECK(c && c != b && cst.ok());
-  if (!c || c == b) return;
+  CHECK(c && cst.ok());
+  if (!c) {
+    std::fprintf(stderr, "  open: %s\n", cst.message.c_str());
+    return;
+  }
   CHECK(tick_until(*c, ui, 60, [&] { return c->loader().phase() == SolutionLoader::Phase::kOpen; }) && settled(*c, ui));
   CHECK(c->can_continue_solution());
   const Outcome co = c->continue_solution();
