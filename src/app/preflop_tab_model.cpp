@@ -625,7 +625,8 @@ std::vector<PreflopTabModel::InfoRow> PreflopTabModel::lock_rows() const {
                   "no rake)"
                 : "not measured yet";
       else if (nodes == 0)
-        g = "reported once a lock is applied (this game is exact)";
+        g = ws_.can_lock_nodes() ? "reported once a lock is applied (this game is exact)"
+                                 : "not reported here: locking needs the nlhe_mccfr engine";
       else
         g = "waiting for the next measure after Apply";
     }

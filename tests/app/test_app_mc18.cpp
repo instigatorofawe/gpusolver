@@ -197,6 +197,9 @@ TEST(app_mc18_preflop_lock_access) {
   PreflopTabModel xtab(*x);
   const auto notes = xtab.capability_notes();
   CHECK(std::find(notes.begin(), notes.end(), "No node locking: locking needs the nlhe_mccfr engine.") != notes.end());
+  const auto xrows = xtab.lock_rows();
+  const auto* xgain = row_named(xrows, "Gain");
+  CHECK(xgain && xgain->value == "not reported here: locking needs the nlhe_mccfr engine");
 }
 
 // The seat-aware class editor on a three-handed job, at the second seat to act: one combo selects its class, the
