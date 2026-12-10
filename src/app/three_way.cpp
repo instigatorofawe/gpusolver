@@ -14,6 +14,7 @@
 namespace gs::app {
 
 using nlohmann::json;
+using ojson = nlohmann::ordered_json;  // the patches keep the key order
 
 namespace {
 
@@ -72,8 +73,9 @@ const char* street_of_board(size_t cards) { return cards == 3 ? "flop" : cards =
 // The menu keys the tab keeps right: the sizes, the syntax, the cap (cap_mode "nl" only), and keys that only adjust
 // the sizes (all-in thresholds, merging), kept as they are.
 bool known_tree_key(const std::string& k) {
-  static const char* kKnown[] = {"kind", "syntax", "sizes", "raise_cap", "cap_mode", "add_allin_spr", "force_allin_spr",
-                                 "merging", "allin_threshold_pct_stack", "add_allin"};
+  static const char* kKnown[] = {"kind",    "syntax",  "sizes",   "raise_cap", "cap_mode",
+                                 "add_allin_spr", "force_allin_spr", "min_bet", "merging",
+                                 "allin_threshold_pct_stack", "add_allin"};
   return std::any_of(std::begin(kKnown), std::end(kKnown), [&](const char* x) { return k == x; });
 }
 
@@ -220,9 +222,9 @@ namespace {
 template <class F>
 std::optional<std::string> patch(std::string_view text, F&& edit) {
   if (!read_three_way_spot(text).readable) return std::nullopt;
-  json j = json::parse(text, nullptr, false);
+  ojson j = ojson::parse(text, nullptr, false);
   if (!j.is_object()) return std::nullopt;
-  json* sp = &j;
+  ojson* sp = &j;
   if (const auto it = j.find("spot"); it != j.end() && it->is_object() && !j.contains("seats")) sp = &*it;
   if (!edit(*sp)) return std::nullopt;
   return j.dump();
@@ -232,7 +234,7 @@ std::optional<std::string> patch(std::string_view text, F&& edit) {
 std::optional<std::string> patch_three_way_board(std::string_view text, const std::string& board) {
   const auto cards = parse_board_text(board);
   if (!cards || cards->size() < 3) return std::nullopt;
-  return patch(text, [&](json& s) {
+  return patch(text, [&](ojson& s) {
     s["start"]["board"] = format_board(*cards);
     s["start"]["street"] = street_of_board(cards->size());
     return true;
@@ -240,7 +242,7 @@ std::optional<std::string> patch_three_way_board(std::string_view text, const st
 }
 
 std::optional<std::string> patch_three_way_pot(std::string_view text, double chips) {
-  return patch(text, [&](json& s) {
+  return patch(text, [&](ojson& s) {
     s["start"]["pot"] = std::llround(chips);
     return true;
   });
@@ -248,7 +250,7 @@ std::optional<std::string> patch_three_way_pot(std::string_view text, double chi
 
 std::optional<std::string> patch_three_way_stack(std::string_view text, int seat, double chips) {
   if (seat < 0 || seat > 2) return std::nullopt;
-  return patch(text, [&](json& s) {
+  return patch(text, [&](ojson& s) {
     s["seats"][size_t(seat)]["stack"] = std::llround(chips);
     return true;
   });
@@ -256,7 +258,7 @@ std::optional<std::string> patch_three_way_stack(std::string_view text, int seat
 
 std::optional<std::string> patch_three_way_range(std::string_view text, int seat, const std::string& range) {
   if (seat < 0 || seat > 2) return std::nullopt;
-  return patch(text, [&](json& s) {
+  return patch(text, [&](ojson& s) {
     s["seats"][size_t(seat)]["range"] = range;
     return true;
   });
@@ -267,22 +269,22 @@ std::optional<std::string> patch_three_way_menu(std::string_view text, const std
                                                 const std::array<int, 3>& raise_cap) {
   const ThreeWaySpot cur = read_three_way_spot(text);
   if (!cur.readable || !cur.menu_editable) return std::nullopt;
-  return patch(text, [&](json& s) {
-    json& tree = s["tree"];
-    json& sizes = tree["sizes"];
+  return patch(text, [&](ojson& s) {
+    ojson& tree = s["tree"];
+    ojson& sizes = tree["sizes"];
     for (size_t st = 0; st < 3; ++st) {
       // The roles the file lists keep their entries (MID without one plays IP's sizes); a new street gets OOP and IP.
-      std::vector<json> keys;
+      std::vector<ojson> keys;
       if (const auto it = sizes.find(kStreets[st]); it != sizes.end() && it->is_array())
-        for (const json& e : *it) {
-          json k = json::object();
+        for (const ojson& e : *it) {
+          ojson k = ojson::object();
           if (e.contains("role")) k["role"] = e["role"];
           if (e.contains("seat")) k["seat"] = e["seat"];
           keys.push_back(k);
         }
-      if (keys.empty()) keys = {json{{"role", "OOP"}}, json{{"role", "IP"}}};
-      json list = json::array();
-      for (json k : keys) {
+      if (keys.empty()) keys = {ojson{{"role", "OOP"}}, ojson{{"role", "IP"}}};
+      ojson list = ojson::array();
+      for (ojson k : keys) {
         if (!bet[st].empty()) k["bet"] = bet[st];
         if (!raise[st].empty()) k["raise"] = raise[st];
         list.push_back(k);
@@ -293,10 +295,9 @@ std::optional<std::string> patch_three_way_menu(std::string_view text, const std
     if (none) {
       tree.erase("raise_cap");
     } else {
-      json rc = json::array();
-      for (int x : raise_cap) rc.push_back(x < 0 ? json(nullptr) : json(x));
+      ojson rc = ojson::array();
+      for (int x : raise_cap) rc.push_back(x < 0 ? ojson(nullptr) : ojson(x));
       tree["raise_cap"] = rc;
-      tree["cap_mode"] = "nl";
     }
     return true;
   });
@@ -405,11 +406,13 @@ void ThreeWayTabModel::sync() {
   if (!spot_.readable) {
     diag_ = "Error: not a 3-way postflop spot (three seats, starting on the flop, turn or river).";
   } else {
-    for (const auto& dg : gs::api::check_spot(d.spot_json).diagnostics)
+    const gs::api::SpotCheck chk = gs::api::check_spot(d.spot_json);
+    for (const auto& dg : chk.diagnostics)
       if (dg.severity >= 1) {
         diag_ = std::string(dg.severity >= 2 ? "Error" : "Warning") + " at " + dg.pointer + ": " + dg.message;
         if (dg.severity >= 2) break;
       }
+    if (!chk.status.ok() && !diag_.starts_with("Error")) diag_ = "Error: " + chk.status.message;
   }
   ++revision_;
 }

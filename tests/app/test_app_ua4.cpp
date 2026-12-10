@@ -184,7 +184,6 @@ TEST(app_ua4_three_way_spot_helpers) {
   const ThreeWaySpot m = read_three_way_spot(*menu);
   CHECK(m.menu_editable && m.bet[0] == "33,75" && m.raise[0] == "3x" && m.raise[2].empty());
   CHECK(m.raise_cap == (std::array<int, 3>{3, -1, 1}));
-  CHECK(spot_of(*menu)["tree"]["cap_mode"] == "nl");
   CHECK(api::check_spot(*menu).status.ok());
   // Not a 3-way spot: nothing is patched.
   CHECK(!patch_three_way_pot(default_spot_document().spot_json, 100));

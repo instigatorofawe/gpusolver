@@ -1,0 +1,180 @@
+# UA4: 3-way postflop in the app
+
+Package UA4 of the unified app (unified_app.md §3.1-§3.6 and §4's UA4 row; preflop_scope.md's UA4 row; built
+2026-12-09 on MC14 and UA3). Three parts: the Browser at nodes in a pot of three (a blueprint's three-handed flop,
+turn and river, and standalone 3-way solves), the engine data those panels need (three-way equity), and File ▸ New's
+third game, "NLHE 3-way postflop", with its setup tab. Contract: gui_contracts.md §4.21.
+
+## 1. What was built
+
+### 1.1 Three-way equity in the engine
+
+MC14 left `matchups`, `equity`, `eqr`, `seat_equity` and `action_freq_real` empty in pots of three (they were
+defined against one opponent). The seat panels need equity, so the engine now fills them.
+
+* `pot_equity3()` (`src/mccfr_engine/node_equity.{hpp,cpp}`) computes, for each live seat and combo, the exact pot
+  share at showdown against the other two seats' ranges, and the joint weight of those ranges after card removal.
+  * Each full board is one sorted sweep over the three seats' combos, with hand strength classes "less", "equal"
+    and "all" per opponent. Card removal between the two opponents is handled by inclusion-exclusion:
+    P(F, G; h) = T_F T_G − (Σ_z F_z G_z − D_FG), with a per-card correction and the shared-combo term.
+  * Two live opponents: share = P(lt, lt) + ½(P(eq, lt) + P(lt, eq)) + ⅓P(eq, eq). One opponent folded (a dead
+    hand, its cards still removed): share = P(lt, all) + ½P(eq, all). Shares and weights are summed over the
+    runouts left (1,081 on a flop, 46 on a turn, one on a river).
+  * The runouts are spread over a `gs::ThreadPool` when one is given (per-worker sums, the same result as one
+    thread up to float rounding).
+* **Blueprints** (`preflop_backend.cpp` `fill()`): in a pot of three the node gets `pot_seats` (the root's seats in
+  postflop order), `matchups` (reach times the joint weight), `equity`, `seat_equity` (weighted by the joint
+  weights; the live seats' shares add up to 1) and `action_freq_real`. The result is cached per node path for the
+  current iteration (256 entries; a new iteration clears it) and computed on the value pool.
+* **Standalone 3-way spots** (`flop_backend.cpp` `fill()`): the same, plus `eqr` and `seat_eqr` (EV over equity
+  times the pot), on the job's pool (or, for an opened file, a lazily made pool of up to 8 threads).
+* `NodeView::pot_seats` (types.hpp, at the end): the seats that saw the flop in this pot, unchanged after a postflop
+  fold. A 6-max blueprint's three-handed pot lists those three seats, so panels never show six.
+
+### 1.2 The Browser at three seats (the live-seat adapter)
+
+UA1's adapter mapped a heads-up pot of an N-seat solution to two rows. UA4 generalises it (`src/app/live_seats.hpp`):
+
+* `three_way_pot(n)`, `pot_seat_list(n)` and `folded_in_pot(n, s)`. `panel_seats(n)` lists the pot's three seats in
+  a three-way pot, so the node panel, the line view and the graph show three seats; a seat that folded postflop
+  stays listed with " (folded)" and 0% equity.
+* The node panel's strategy note starts with the node badge in a three-way pot ("≈ abstracted · 3-way pot", plus
+  "≈ estimates (sampled)" where values are sampled). Preflop documents also show it in the seat strip, as before.
+* **Heads-up-only views** say why they are off: Runouts, the runout strip, Solve This Flop Exactly and Node
+  Locking add " (heads-up pots only)" to their menu titles at such nodes (`heads_up_only_suffix`;
+  `heads_up_only_reason` gives the sentence). The engine already refuses runout reports in pots of three (MC14).
+* **Compare Nodes** works per seat: when either node is in a three-way pot, neither is mapped to `[OOP, IP]`, so a
+  seat index means the same solution seat on both sides (`CompareNodesModel::map_pair`).
+
+### 1.3 File ▸ New ▸ NLHE 3-way postflop
+
+* **The game** (`src/app/three_way.{hpp,cpp}`). `Feature::kThreeWayPostflop` is on, and `new_game_document()` returns
+  `three_way_document()`: SB, BB and the button after an open and two calls (pot 9bb, 90bb behind), board QsJh2h,
+  the ranges of MC14's flop3 fixture, one bet of 50% pot per street with all-in raises (preflop_scope.md §2.5's
+  coarse three-way menu), `nlhe_mccfr` on the default abstraction preset, stop after 120 s.
+* **Spot helpers.** `is_three_way_spot()`, `read_three_way_spot()` (board, pot, ids, stacks, ranges, and the menu:
+  one bet and raise list per street and the betting cap) and `patch_three_way_*()` for board, pot, stack, range and
+  menu. The patches keep every other key and the key order. A fourth or fifth board card moves `start.street`.
+  The menu is editable only when every entry of a street has the same sizes and only role / bet / raise keys, and
+  the tree has no key the tab cannot keep (donk sizes, edits, another cap mode). Otherwise it is shown with a note
+  and kept as the file has it.
+* **The setup tab** "3-way Postflop Setup and Calculations" (`ThreeWayTabModel`, `apps/isolver/threeway_tab.*`,
+  `ui/threeway_tab.slint`). It follows the preflop tab's workflow:
+  * left column: board, pot, each seat's stack and range (labelled "OOP (SB)", "MID (BB)", "IP (BTN)"), the bet
+    menu, the card abstraction (MC9 presets, else the document's own, e.g. "Synthetic (testing)") with its cache
+    state, check_spot's first diagnostic, then Build tree / Go / Stop, the state strip and the sampled exploitability;
+  * right column: stop after, max iterations, stop at (% pot), engine line, mode, threads, profile, the tree's
+    estimate (decisions per street, store), the capability notes, the trace, run details and the log.
+  * An invalid field keeps its draft with the message and blocks Build ("Fix: MID (BB) range: ..."); each commit
+    is one undo step ("Undo Edit IP (BTN) range").
+* **The workspace** (`Workspace::three_way()`): such a document runs on `nlhe_mccfr` whatever `--engine` forces (no
+  stub or heads-up engine solves three seats), with the document's engine options only (as preflop documents), a
+  120 s time stop by default, and `exploitability_pct` as the job's primary metric (`JobModel::primary_metric()`;
+  status line "it 2 | 3.41% pot | 4.1 s"). Node locking is read-only there with the reason.
+* **The window** (`Document`): a `ThreeWayTabController` takes the place of the HU tree tab
+  (`DocumentWindow.three-way`), and `game_kind()` reports the 3-way kind (the chooser remembers it).
+
+## 2. Files
+
+| File | Change |
+|---|---|
+| `include/gpusolver/api/types.hpp` | `NodeView::pot_seats` |
+| `src/mccfr_engine/node_equity.{hpp,cpp}` | `pot_equity3()` |
+| `src/mccfr_engine/preflop_backend.cpp`, `flop_backend.cpp` | three-way node data, per-node cache |
+| `src/app/three_way.{hpp,cpp}` (new) | the 3-way game: spot helpers, default document, `ThreeWayTabModel` |
+| `src/app/live_seats.{hpp,cpp}` | three-seat panels, folded marker, heads-up-only reasons |
+| `src/app/views.cpp` | folded marker in the node panel, badge in the strategy note |
+| `src/app/compare_nodes.{hpp,cpp}` | no two-seat mapping when a three-way pot is involved |
+| `src/app/workspace.{hpp,cpp}` | `three_way()`, engine routing, options, targets, `new_job()`, lock reason, runouts off |
+| `src/app/job_model.{hpp,cpp}` | `primary_metric()` / `set_primary_metric()` |
+| `src/app/game_chooser.cpp`, `features.hpp` | the third game on, its document |
+| `apps/isolver/threeway_tab.{hpp,cpp}`, `ui/threeway_tab.slint`, `ui/threeway/threeway_state.slint` (new) | the setup tab |
+| `apps/isolver/document.{hpp,cpp}`, `ui/document_window.slint`, `ui/app.slint` | the tab's wiring, menu titles |
+| `apps/isolver/gate_ua4.{hpp,cpp}` (new), `gate.cpp` (one line), `gate_ua3.cpp` | gate steps; UA3's chooser has three rows |
+| `cmake/GpusolverGui.cmake` | the new sources and test (one line each) |
+| `tests/mccfr_engine/test_ua4_equity.cpp` (new), `test_mc14_blueprint.cpp`, `test_mc14_flop.cpp` | engine tests |
+| `tests/app/test_app_ua4.cpp` (new), `test_app_ua3.cpp`, `test_app_commands.cpp` | app-core tests |
+| `docs/design/gui_contracts.md` §4.21 (+ a note in §4.18), `mc14.md` (notes) | the contract |
+
+## 3. Tests
+
+Engine (`build/tests/mccfr_engine/gpusolver_mccfr_tests`):
+* `ua4_pot_equity3_brute_force`: sparse random ranges on flop, turn and river boards, three live seats and one
+  folded, against a brute-force enumeration of every deal; a royal board (1/3 and 1/2 splits); pool and single
+  thread agree; the invalid-argument cases.
+* `mc14_api_three_way_browse_save_open` (extended): a blueprint's 3-way flop has `pot_seats`, three-way equity
+  adding up to 1 and real action frequencies; after a postflop fold the two live equities add up to 1 and the folded
+  seat's is 0.
+* `mc14_api_three_way_flop_solve_save_open` (extended): a standalone solve's root equities add up to 1.
+
+App core (`build/gpusolver_app_tests ua4`, plus `ua3` and `app_features_switch` updated):
+* `app_ua4_three_way_spot_helpers`: the default document (valid, nlhe_mccfr, abstraction, time stop), reads,
+  patches (turn card, stacks, pot, ranges, menu with a cap), menus shown only, wrong types never throw.
+* `app_ua4_workspace_routes_three_way`: nlhe_mccfr under a forced stub, the document's options, targets, the
+  job's primary metric in % pot; heads-up documents unchanged.
+* `app_ua4_tab_model`: fields and labels, invalid drafts block Build, commits and undo titles, board / stacks / pot /
+  menu / cap edits, targets and threads, abstraction and mode choices, a pasted non-3-way spot.
+* `app_ua4_live_seat_adapter_three_seats`: a 6-seat view of a three-handed pot (three panels, badge, reasons,
+  equity, folded marker, fallback without `pot_seats`, heads-up pots unchanged, Compare Nodes mapping).
+* `app_ua4_standalone_solve_browse`: Build and Go on the real engine (synthetic buckets, two iterations); status
+  line in % pot; the root's three panels with equity adding up to 1; runouts and locking off; check, bet, fold
+  keeps three panels with the folder marked; saved Standard and reopened in a browse window.
+* `app_ua4_blueprint_three_way_pot`: a three-handed blueprint (20bb, synthetic buckets, two iterations) saved,
+  opened, and browsed to its 3-way flop.
+
+Gate (`gate_ua4.cpp`): `ua4-make`, `ua4-open-blueprint`, `ua4-bp-preflop`, `ua4-bp-flop` (three panels with equity,
+the badge, heads-up-only titles), `ua4-new`, `ua4-new-window` (the chooser's third row), `ua4-setup` (an invalid
+range blocks Build, three range edits, the synthetic abstraction, two iterations), `ua4-solve`, `ua4-browse-root`,
+`ua4-browse-bet`, `ua4-browse-fold`, `ua4-browse-fold-node`. Screenshots: `ua4_blueprint_3way_flop.png`,
+`ua4_setup_tab.png`, `ua4_setup_solved.png`, `ua4_3way_root.png`, `ua4_3way_after_fold.png`.
+
+### 3.1 Results
+
+RESULTS_PLACEHOLDER
+
+## 4. Deviations and choices
+
+1. **Exact equity in the engine, not sampled in the app.** The panels need equity at every node, and a sampled
+   estimate would flicker between queries. The exact computation costs one sweep per runout and is cached per node
+   and iteration. Conservative alternative not taken: leaving equity empty in 3-way pots (MC14's state).
+2. **Heads-up-only views are off with a reason, not run "per seat pair".** Runout reports, exact flop solves and
+   node locks are defined on heads-up pots; a pair of seats inside a pot of three is no heads-up game (the third
+   hand's cards and chips are in it). Compare Nodes is the exception: it compares one seat's strategy between two
+   nodes, which works at any seat count, so it stays on and keeps the solution's seat numbers.
+3. **One bet menu for every player** in the setup tab (the spot can hold per-role sizes; such a spot shows its menu
+   read-only with a note and keeps it). The default is preflop_scope.md §2.5's coarse three-way menu.
+4. **The 3-way document always runs on `nlhe_mccfr`**, also under `--engine hu_postflop_stub` (the gate's engine):
+   no stub solves three seats. The engine is cheap with synthetic buckets, so the gate solves for real.
+5. **Primary metric per job.** `primary_metric_display()` is keyed by engine, and `nlhe_mccfr` lists
+   `avg_pos_regret_mbb`; a 3-way job's metric is `exploitability_pct` (mc14.md §6), so `JobModel` takes an
+   override that the workspace sets for 3-way spots.
+6. **Pio syntax in the default document** ("50" bets, "a" raises), as the heads-up and preflop tabs edit sizes;
+   MC14's fixture uses engine syntax ("50%"). The tab edits either.
+
+## 5. Open questions
+
+1. Equity cost on wide flop ranges at real abstractions: measured only on the tests' ranges (§6). If a flop node
+   with full ranges takes too long on the UI's query thread, the engine could compute equity on demand only (it
+   already skips it when the query does not ask) or sample runouts.
+2. A three-handed pot inside a 6-max blueprint lists its three seats; the seat strip still shows all six seats
+   (folded preflop seats greyed). Whether the strip should collapse to the pot's seats at postflop nodes is left to
+   UX review.
+3. Compare Nodes between a heads-up node and a 3-way node keeps solution seat numbers on both sides; between two
+   heads-up nodes of different pots it maps both (UA1). A mixed pair where only one side is heads-up and the other
+   preflop is still UA1's behaviour (unchanged here).
+4. Runouts for a seat pair in a 3-way pot (conditioning on the third seat's range) would need an engine report of
+   their own; not planned.
+
+## 6. Deferred long runs (exact commands)
+
+Equity timing on wide ranges (a few minutes; on the box, under the measurement lock):
+
+```
+cd ~/gpusolver/wf/ua4
+flock ~/gpusolver/.measure.lock build/tests/mccfr_engine/gpusolver_mccfr_tests ua4_pot_equity3_timing
+```
+
+(`ua4_pot_equity3_timing` is not written: it would time `pot_equity3` on QsJh2h with the flop3 fixture's three
+ranges, 1, 4 and 12 pool threads, and print milliseconds per node.) A real-abstraction 3-way solve through the app:
+File ▸ New ▸ NLHE 3-way postflop with the Default preset cached (`gsabs build --preset default`, about 9 min,
+3.7 GB), Build, Go for the default 120 s, then browse the flop root and a turn node.
