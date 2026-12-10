@@ -36,10 +36,10 @@
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/solver_tied.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "gpusolver/tree_layout.hpp"
 #include "mccfr_engine/blueprint.hpp"
 #include "mccfr_engine/buckets.hpp"
 #include "mccfr_engine/fw_coupling.hpp"
-#include "mccfr_engine/fw_engines.hpp"
 #include "mccfr_engine/hu_flops_eval.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
 #include "spot/spot.hpp"
@@ -617,6 +617,11 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   const int iters = it ? std::atoi(it) : 32;
   const bool lean = !(fm && std::string(fm) == "1");
   const int threads = th ? std::atoi(th) : 4;
+  const char* rs = std::getenv("MC11C_FW_RESIDENT");  // engines kept per root (0 = all)
+  const char* mm = std::getenv("MC11C_FW_M");         // flops drawn per iteration (0 = full width)
+  const int resident = rs ? std::atoi(rs) : 0;
+  const int per_iter = mm ? std::atoi(mm) : 0;
+  const int built = resident > 0 ? std::min(resident, nflops) : nflops;
   std::vector<int> at;
   {
     std::string s = ev_at ? ev_at : "1,4,16,32";
@@ -638,32 +643,29 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   std::printf("  game (c): 100 bb, %s menu, K = %d, abstraction %u / %u / %u buckets; setup (abstraction, tables) %.1f s\n",
               lean ? "lean" : "full", nflops, buckets->buckets(0), buckets->buckets(1), buckets->buckets(2),
               now_s() - t0);
-  // The engines' memory first, one at a time (MC11C_FW_MAX_GB caps the run, default 24).
+  // The engines' memory first (TreeLayout's estimate of a CpuSolver arena: nothing is built), MC11C_FW_MAX_GB caps the run
+  // (default 24); MC11C_FW_ESTIMATE_ONLY=1 stops after the estimate.
   {
     const nlhe::Blueprint& bp = *gm.settings.blueprint;
-    std::array<gs::PrivateHands, 2> hands;
-    std::vector<gs::Card> board(flops[0].cards.begin(), flops[0].cards.end());
-    const gs::CardMask fm = gs::card_bit(board[0]) | gs::card_bit(board[1]) | gs::card_bit(board[2]);
-    for (int ci = 0; ci < gs::kNumCombos; ++ci)
-      if (!(gs::combo_mask(ci) & fm))
-        for (auto& h : hands) {
-          h.hands.push_back(gs::combo_hole(ci));
-          h.weights.push_back(1.f);
-        }
     double sum = 0;
     for (int r = 0; r < int(bp.roots().size()); ++r) {
-      nlhe::FwEngineOptions eo;
-      eo.threads = 1;
-      const auto eng = nlhe::make_fw_engine(eo, bp.tree_of(r), board, hands, 1);
-      const double mb = double(eng->memory_bytes()) / 1e6;
+      gs::LayoutOptions lo;  // CpuSolver's (CpuEngine::layout_options): river rows in per-thread workspaces
+      lo.terminal_lanes = 1;
+      lo.river_scratch = false;
+      const gs::MemoryEstimate me =
+          gs::estimate_memory(bp.tree_of(r), {1176, 1176}, gs::default_board_counts(gs::Street::kFlop), lo);
+      const double mb = double(me.total_bytes) / 1e6;
       sum += mb;
-      std::printf("  root %d (pre node %d, pot %lld, eff %lld): template %zu nodes, engine %.1f MB\n", r,
+      std::printf("  root %d (pre node %d, pot %lld, eff %lld): template %zu nodes, engine arena %.1f MB\n", r,
                   bp.root(r).pre, (long long)bp.root(r).pot, (long long)bp.root(r).eff, bp.tree_of(r).size(), mb);
     }
     const char* mx = std::getenv("MC11C_FW_MAX_GB");
     const double cap = (mx ? std::atof(mx) : 24.0) * 1e3;
-    std::printf("  engines: %.1f MB per flop, %.1f MB for K = %d\n", sum, sum * nflops, nflops);
-    if (sum * nflops > cap) {
+    std::printf("  engine arenas: %.1f MB per flop, %.1f MB for K = %d (%d resident per root)\n", sum, sum * built, nflops,
+                built);
+    const char* eo = std::getenv("MC11C_FW_ESTIMATE_ONLY");
+    if (eo && std::string(eo) == "1") return;
+    if (sum * built > cap) {
       std::printf("  skipped: over MC11C_FW_MAX_GB\n");
       return;
     }
@@ -671,6 +673,8 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   nlhe::FwPostflopOptions po;
   po.threads = threads;
   po.engines.threads = threads;
+  po.resident = resident;
+  po.flops_per_iteration = per_iter;
   t0 = now_s();
   nlhe::TiedRootValues rv(*gm.cg, gm.settings, po);
   std::printf("  %d roots x %d flops: built in %.1f s; tables %.1f MB, memory (tables + engines + maps) %.1f MB\n",
@@ -686,6 +690,7 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   double train_s = 0;
   for (const int upto : at) {
     if (upto > iters) break;
+    if (upto <= d.it) continue;
     const double ts = now_s();
     const int64_t from = d.it;
     while (d.it < upto) d.step();
@@ -708,9 +713,10 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   }
   const nlhe::FwPostflopStats st = rv.stats();
   std::printf("  %lld iterations in %.1f s (%.2f s per iteration): roots %.1f s (traverse %.1f, expand %.1f, contract "
-              "%.1f, apply %.1f), preflop %.3f s; memory %.1f MB\n",
+              "%.1f, apply %.1f, engine builds %llu in %.1f s), preflop %.3f s; memory %.1f MB\n",
               (long long)d.it, train_s, train_s / double(std::max<int64_t>(d.it, 1)), d.root_s, st.traverse_s,
-              st.expand_s, st.contract_s, st.apply_s, d.pre_s, double(rv.memory_bytes()) / 1e6);
+              st.expand_s, st.contract_s, st.apply_s, (unsigned long long)st.engine_builds, st.build_s, d.pre_s,
+              double(rv.memory_bytes()) / 1e6);
   for (size_t i = 1; i < nc.size(); ++i) CHECK(nc[i] < nc[0]);
   if (nc.size() >= 2) CHECK(nc.back() < nc.front());
 }
