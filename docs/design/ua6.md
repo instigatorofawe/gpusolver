@@ -61,7 +61,7 @@ by their stretch alone.
 | Browser | Action boxes (combos, frequency, EV) | fixed boxes computed from the width; texts elided | unchanged (probed: views slots 90-97) |
 | Browser | Combo table | fixed columns, right-aligned values | unchanged |
 | Browser | Combo tiles (a line's label form: full, short, swatch) | chosen from the value's current width: "5%" -> "100%" could switch "Bet 18" to "B18" mid-solve | chosen for `value-template` (`widest_like`, the widest value of the same shape) when that fits; else as before |
-| Browser | Node info (values note, pot, stacks) | stretch, elided | unchanged (probed) |
+| Browser | Top row: node info ("strategy @ it 1,246"), line view, "Frequencies vs one combo" and "across runouts" boxes | split by stretch from their texts' preferred widths: the iteration stamp gaining a digit moved all four (the first gate run caught it) | fixed preferred widths (`nav_bar.slint`), so the stretch alone splits the row |
 | Browser | Range Explorer rows | fixed amount columns, right-aligned | unchanged (probed: slots 170-193) |
 | Node Locking window | banner, gains | the window shows no per-iteration values; its banner changes on state | unchanged |
 
@@ -98,7 +98,7 @@ New: `src/app/live_fields.{hpp,cpp}`, `tests/app/test_app_ua6.cpp`, `apps/isolve
 Changed (small, additive where shared): `chrome/status_bar.slint`, `document_window.slint` (two properties),
 `app.slint` (one export), `tree_tab.slint`, `preflop_tab.slint`, `components/combo_detail.slint` (one struct
 field, the fit rule), `document.cpp` (readout fields, Run details), `tree_tab.cpp`, `preflop_tab.cpp`,
-`browser_views.cpp` (one line), `src/app/preflop_tab_model.cpp` (Traversals row), `gate.cpp` (an include and one
+`browser_views.cpp` (one line), `browser/nav_bar.slint` (three preferred widths), `src/app/preflop_tab_model.cpp` (Traversals row), `gate.cpp` (an include and one
 call), `cmake/GpusolverGui.cmake` (three list lines), gui_contracts.md §4.23.
 
 ## 5. Tests
