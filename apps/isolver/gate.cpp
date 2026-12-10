@@ -34,6 +34,7 @@
 #include "gate_u15.hpp"  // U15
 #include "gate_mc7.hpp"  // MC7
 #include "gate_mc18.hpp"  // MC18
+#include "gate_ua6.hpp"  // UA6
 #include "platform.hpp"
 #include "shell_catalog.hpp"
 
@@ -2687,6 +2688,7 @@ void Gate::build_steps() {
   add_ua2_steps(h);  // UA2: Solve This Flop Exactly (gate_ua2.cpp)
   add_ua3_steps(h);  // UA3: File ▸ New by game, the launch window, the Postflop section (gate_ua3.cpp)
   add_mc18_steps(h);  // MC18: preflop node locking on a live nlhe_mccfr job (gate_mc18.cpp)
+  add_ua6_steps(h);  // UA6: stable layout while solving (gate_ua6.cpp)
 }
 
 }  // namespace

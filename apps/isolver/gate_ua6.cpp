@@ -1,0 +1,345 @@
+// UA6: the gate's "stable layout while solving" checks (iSolver --gate; docs/design/ua6.md, unified_app.md §3.9).
+// Two stub solves run long enough for their numbers to change in length (the iteration gains digits, the metric
+// crosses a decade, the time ticks): a heads-up one (hu_postflop_stub, 8 ms an iteration) and a preflop one (the
+// gate's preflop stub engine, a 6-max preset with a seat's gain as its stop metric, so the Node locks rows show).
+// Each is watched on its setup tab (Run details open) and then on the Browser (a class picked, so the combo tiles
+// show). On every tick the step samples the window rectangle of each live widget (LiveLayout.probes: the status
+// bar's message, readout fields, sparkline and buttons; the tab's columns, state text, metric line, rows, sparkline
+// and log) and of every control the other gate probes track (TreeState control and field probes, ViewsBridge
+// probes), plus the combo tiles' line fits (which label form a line shows). Against the first sample, nothing may
+// move, resize, appear or go while only the values change.
+#include "gate_ua6.hpp"
+
+#include <cmath>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+
+#include "app.hpp"
+#include "app/cards.hpp"
+#include "app/file_io.hpp"
+#include "app/preflop.hpp"
+#include "app/spot_document.hpp"
+#include "browser_views.hpp"
+#include "document.hpp"
+#include "live_layout.hpp"
+#include "preflop_tab.hpp"
+#include "tree_tab.hpp"
+
+namespace isolver {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// How long each phase samples (ticks of the gate, 150 ms) and the tolerance of a "move" (logical px).
+constexpr int kSampleTicks = 24;
+constexpr int kMinSamples = 10;
+constexpr float kTolerance = 0.5f;
+
+void click(slint::Window& w, float x, float y) {
+  const slint::LogicalPosition p(slint::Point<float>{x, y});
+  w.dispatch_pointer_move_event(p);
+  w.dispatch_pointer_press_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_release_event(p, slint::PointerEventButton::Left);
+  w.dispatch_pointer_exit_event();  // no hover left behind: a hover line or tooltip is not a value change
+}
+
+struct Rect {
+  float x = 0, y = 0, w = 0, h = 0;
+};
+
+// One phase's watch: the first sample is the reference; each later one is compared with it.
+struct Watch {
+  std::map<std::string, Rect> base;
+  std::map<std::string, int> base_fits;
+  int samples = 0;
+  std::set<std::string> moved;  // "live:8 x 412->418" (the first change of each key)
+  std::set<std::string> readouts, iteration_widths;
+  std::string first_readout, last_readout;
+  void reset() { *this = Watch{}; }
+};
+
+struct UA6 {
+  GateHooks h;
+  Document* hu = nullptr;
+  Document* pf = nullptr;
+  Watch watch;
+  bool ok = true;
+  std::string why;
+
+  bool alive(const Document* d) const {
+    if (!d) return false;
+    for (auto* x : h.app->documents())
+      if (x == d && !x->closing() && x->workspace()) return true;
+    return false;
+  }
+  void start() {
+    ok = true;
+    why.clear();
+  }
+  void need(bool c, const std::string& what) {
+    if (!c) {
+      ok = false;
+      why += (why.empty() ? "" : "; ") + what;
+    }
+  }
+  std::string verdict(const std::string& detail) const { return ok ? detail : "wrong: " + why + " (" + detail + ")"; }
+  bool lost(const std::string& step, Document*& d) {
+    if (alive(d)) return false;
+    h.record(step, false, "the window is gone");
+    d = nullptr;
+    return true;
+  }
+
+  // Every probed rectangle of the window's visible tab and its status bar, by key.
+  std::map<std::string, Rect> rects(Document& d) const {
+    std::map<std::string, Rect> out;
+    auto& w = *d.window();
+    const auto& live = w.global<LiveLayout>();
+    auto add_live = [&](int first, int last) {
+      for (int s = first; s <= last; ++s)
+        if (const auto r = live_probe(live, s); r.valid()) out["live:" + std::to_string(s)] = {r.x, r.y, r.w, r.h};
+    };
+    add_live(live_slot::kStatusFirst, live_slot::kStatusLast);
+    const auto& ts = w.global<TreeState>();
+    auto add_tree = [&](int first, int last, bool field) {
+      for (int s = first; s < last; ++s)
+        if (const auto r = tree_probe_rect(ts, s, field); r.x >= 0 && r.w > 0)
+          out[(field ? "field:" : "tree:") + std::to_string(s)] = {r.x, r.y, r.w, r.h};
+    };
+    const bool preflop = d.workspace() && d.workspace()->preflop();
+    if (d.tab() == gs::app::Tab::kTree) {
+      if (preflop) {
+        add_live(live_slot::kPfFirst, live_slot::kPfLast);
+        add_tree(300, 390, false);  // pf_slot: the preflop tab's controls (390+ belong to the Browser's strip)
+      } else {
+        add_live(live_slot::kTreeFirst, live_slot::kTreeLast);
+        add_tree(0, 300, false);  // tree_slot: the tab's controls
+        add_tree(0, 64, true);    // its setup fields' boxes
+      }
+    } else {
+      const auto& vb = w.global<ViewsBridge>();
+      for (int s = 0; s < views_slot::kCount; ++s)
+        if (const auto r = views_probe(vb, s); r.valid()) out["views:" + std::to_string(s)] = {r.x, r.y, r.w, r.h};
+      if (preflop) add_tree(390, 500, false);  // the spot selector's strip and chips
+    }
+    return out;
+  }
+  std::map<std::string, int> fits(Document& d) const {
+    std::map<std::string, int> out;
+    if (d.tab() != gs::app::Tab::kBrowser) return out;
+    const auto& vb = d.window()->global<ViewsBridge>();
+    for (int t = 0; t < views_slot::kTileProbes; ++t)
+      for (int k = 0; k < views_slot::kTileLineProbes; ++k)
+        if (const int f = views_tile_fit(vb, t, k); f > 0) out[std::to_string(t) + ":" + std::to_string(k)] = f;
+    return out;
+  }
+  std::string readout(Document& d) const {
+    auto& w = *d.window();
+    return std::string(w.get_readout_text());
+  }
+  // Compares a sample with the reference; returns false once the job no longer runs (the phase ends).
+  void sample(Document& d) {
+    const auto now = rects(d);
+    const auto f = fits(d);
+    const std::string r = readout(d);
+    const auto fields = d.window()->get_readout_fields();
+    const std::string it = fields && fields->row_count() > 0 ? std::string(*fields->row_data(0)) : std::string();
+    if (watch.samples == 0) {
+      watch.base = now;
+      watch.base_fits = f;
+      watch.first_readout = r;
+    } else {
+      auto note = [&](const std::string& key, const std::string& what) {
+        for (const auto& m : watch.moved)
+          if (m.rfind(key + " ", 0) == 0) return;
+        watch.moved.insert(key + " " + what);
+      };
+      for (const auto& [key, b] : watch.base) {
+        const auto it2 = now.find(key);
+        if (it2 == now.end()) {
+          note(key, "gone");
+          continue;
+        }
+        const Rect& c = it2->second;
+        if (std::fabs(c.x - b.x) > kTolerance || std::fabs(c.y - b.y) > kTolerance ||
+            std::fabs(c.w - b.w) > kTolerance || std::fabs(c.h - b.h) > kTolerance) {
+          char buf[160];
+          std::snprintf(buf, sizeof buf, "(%.1f,%.1f %.1fx%.1f)->(%.1f,%.1f %.1fx%.1f)", b.x, b.y, b.w, b.h, c.x, c.y,
+                        c.w, c.h);
+          note(key, buf);
+        }
+      }
+      for (const auto& [key, c] : now)
+        if (!watch.base.count(key)) note(key, "appeared");
+      for (const auto& [key, b] : watch.base_fits) {
+        const auto it2 = f.find(key);
+        if (it2 != f.end() && it2->second != b)
+          note("fit:" + key, "line fit " + std::to_string(b) + "->" + std::to_string(it2->second));
+      }
+    }
+    ++watch.samples;
+    watch.readouts.insert(r);
+    watch.last_readout = r;
+    if (!it.empty()) watch.iteration_widths.insert(std::to_string(it.size()));
+  }
+  // The phase's verdict: no change, enough samples, values that changed (in length too).
+  void judge(const std::string& step, const std::string& what) {
+    start();
+    need(watch.samples >= kMinSamples, std::to_string(watch.samples) + " samples while running (want " +
+                                           std::to_string(kMinSamples) + ")");
+    need(watch.readouts.size() >= 4, "the readout changed " + std::to_string(watch.readouts.size()) + " times");
+    need(watch.iteration_widths.size() >= 2, "the iteration never changed length");
+    std::string moved;
+    int n = 0;
+    for (const auto& m : watch.moved)
+      if (n++ < 6) moved += (moved.empty() ? "" : "; ") + m;
+    if (watch.moved.size() > 6) moved += "; …";
+    need(watch.moved.empty(), std::to_string(watch.moved.size()) + " rectangle(s) moved: " + moved);
+    h.record(step, ok,
+             verdict(what + ": " + std::to_string(watch.base.size()) + " rectangles and " +
+                     std::to_string(watch.base_fits.size()) + " tile lines steady over " +
+                     std::to_string(watch.samples) + " samples; readout '" + watch.first_readout + "' .. '" +
+                     watch.last_readout + "'"));
+  }
+};
+
+bool running(Document& d) { return d.workspace() && d.job().state() == gs::api::JobState::kRunning; }
+
+gs::app::SpotDocument hu_spot(const fs::path& docs) {
+  auto text = gs::app::read_file(docs / "S3_QsJh2h.ispot");
+  auto doc = text ? gs::app::SpotDocument::parse(*text) : std::nullopt;
+  gs::app::SpotDocument d = doc ? *doc : gs::app::SpotDocument{};
+  d.name = "UA6 steady layout";
+  d.solutions.clear();
+  d.last_path.clear();
+  d.view.clear();
+  gs::api::Targets t;
+  t.target_metric = 0;  // no early stop: the time limit ends it
+  t.max_iterations = 0;
+  t.max_seconds = 16;
+  d.targets = t;
+  return d;
+}
+
+gs::app::SpotDocument preflop_spot() {
+  gs::app::SpotDocument d = gs::app::preflop_document(gs::app::find_preflop_preset("6max_100bb")->setup);
+  d.name = "UA6 steady layout (preflop)";
+  gs::api::Targets t = d.targets.value_or(gs::api::Targets{});
+  t.target_metric = 0;
+  t.max_iterations = 0;
+  t.max_seconds = 16;
+  t.target_seat = 0;  // a seat's gain as the stop metric: the Node locks section shows (MC18)
+  d.targets = t;
+  return d;
+}
+
+// The steps of one window: open, build, Go; the setup tab watched; the Browser watched; Stop and close.
+void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, bool preflop) {
+  const GateHooks& h = u->h;
+  auto add = [&h](std::string name, std::function<bool()> f, int max_ticks = 60) {
+    h.add(std::move(name), std::move(f), max_ticks);
+  };
+  auto doc = [u, preflop]() -> Document*& { return preflop ? u->pf : u->hu; };
+  const std::string p = "ua6-" + tag;
+
+  add(p + "-open", [u, p, preflop, doc] {
+    Document*& d = doc();
+    d = u->h.app->open_spot_document(preflop ? preflop_spot() : hu_spot(u->h.docs));
+    if (!d || !d->workspace()) {
+      u->h.record(p + "-open", false, "no window");
+      d = nullptr;
+      return true;
+    }
+    d->window()->window().set_size(slint::LogicalSize({1280.0f, 840.0f}));
+    if (d->tab() != gs::app::Tab::kTree) d->command("view.tab.tree");
+    d->command("tree.build");
+    return true;
+  });
+  add(p + "-build", [u, p, preflop, doc] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-build", d)) return true;
+    const auto st = d->job().state();
+    if (st == gs::api::JobState::kFailed) {
+      u->h.record(p + "-build", false, "build failed: " + d->job().progress().error.message);
+      return true;
+    }
+    if (st != gs::api::JobState::kReady || u->h.waited() < 2) return false;
+    // Run details open (its rows are live too), then Go.
+    const auto& ts = d->window()->global<TreeState>();
+    const auto r = tree_probe_rect(ts, preflop ? int(pf_slot::kRunDetails) : int(tree_slot::kRunDetails));
+    if (r.x >= 0) click(d->window()->window(), r.cx(), r.cy());
+    d->command("solver.go");
+    u->watch.reset();
+    return true;
+  }, 400);
+  // The setup tab: the reference once the solve has iterations and a metric, then a sample every tick.
+  add(p + "-setup-tab", [u, p, doc] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-setup-tab", d)) return true;
+    if (!running(*d)) {
+      if (u->watch.samples == 0 && d->job().state() != gs::api::JobState::kFinished) return false;
+      u->judge(p + "-setup-tab", "the solve ended early");
+      return true;
+    }
+    const bool measured = d->job().progress().iteration > 0 && !d->job().progress().metrics.empty();
+    if (u->watch.samples == 0 && (!measured || u->h.waited() < 3)) return false;
+    u->sample(*d);
+    if (u->watch.samples < kSampleTicks) return false;
+    u->h.shot(d->window()->window(), p + "_setup_tab.png");
+    u->judge(p + "-setup-tab", "setup tab while solving");
+    d->command("view.tab.browser");
+    u->watch.reset();
+    return true;
+  }, 200);
+  // The Browser: a class picked (the combo tiles show), the pointer out of the window.
+  add(p + "-browser", [u, p, doc] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-browser", d)) return true;
+    if (!running(*d)) {
+      if (u->watch.samples > 0) u->judge(p + "-browser", "Browser while solving (the solve ended)");
+      else u->h.record(p + "-browser", false, "the solve ended before the Browser was watched");
+      return true;
+    }
+    if (u->watch.samples == 0) {
+      if (d->browser().loading() || !d->browser().snapshot() || u->h.waited() < 4) return false;
+      if (u->h.waited() == 4) {
+        // AKs: a class in every range of these spots; clicked, it stays the combo detail's class.
+        int aks = 0;
+        for (int c = 0; c < gs::app::kNumClasses; ++c)
+          if (gs::app::class_table()[size_t(c)].name == "AKs") aks = c;
+        d->window()->global<ViewsBridge>().invoke_cell_clicked(aks);
+        d->window()->window().dispatch_pointer_exit_event();
+        return false;
+      }
+      if (u->h.waited() < 7) return false;
+    }
+    u->sample(*d);
+    if (u->watch.samples < kSampleTicks) return false;
+    u->h.shot(d->window()->window(), p + "_browser.png");
+    u->judge(p + "-browser", "Browser while solving");
+    return true;
+  }, 200);
+  add(p + "-close", [u, doc] {
+    Document*& d = doc();
+    if (u->alive(d)) d->close_now();
+    d = nullptr;
+    return true;
+  });
+}
+
+}  // namespace
+
+void add_ua6_steps(const GateHooks& hooks) {
+  auto u = std::make_shared<UA6>();
+  u->h = hooks;
+  add_window_steps(u, "hu", false);
+  add_window_steps(u, "preflop", true);
+}
+
+}  // namespace isolver
