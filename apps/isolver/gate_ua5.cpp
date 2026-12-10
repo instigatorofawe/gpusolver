@@ -421,4 +421,7 @@ void add_ua5_steps(const GateHooks& hooks) {
   }, 20);
 }
 
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(2000, "ua5", add_ua5_steps);
+
 }  // namespace isolver

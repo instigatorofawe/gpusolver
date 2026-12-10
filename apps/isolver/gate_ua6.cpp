@@ -14,7 +14,7 @@
 // ("Stopped: Go resumes; … The setup changed since the build: Rebuild to apply it."), must show whole at the
 // default window size (1280 x 840, where it fits one line) and at the minimum (960 x 640), where the preflop
 // tab's narrower column wraps it to two lines.
-#include "gate_ua6.hpp"
+#include "gate_steps.hpp"
 
 #include <cmath>
 #include <map>
@@ -446,5 +446,8 @@ void add_ua6_steps(const GateHooks& hooks) {
   add_window_steps(u, "hu", false);
   add_window_steps(u, "preflop", true);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(2300, "ua6", add_ua6_steps);
 
 }  // namespace isolver

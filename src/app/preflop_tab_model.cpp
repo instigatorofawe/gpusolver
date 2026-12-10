@@ -376,176 +376,260 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
 }
 
 // ---- Choices and flags -------------------------------------------------------------------------------------
+//
+// One table entry per choice id: its items, the chosen item, whether the control takes edits (nullptr: always,
+// outside browse mode) and the edit. A new choice is one new entry. `set` gets an index that passed set_choice's
+// checks (not the chosen one, the control enabled) and returns whether the tab re-reads the document (sync());
+// false when it wrote nothing on purpose (an item that only shows what the document says).
+
+struct PreflopTabModel::ChoiceSpec {
+  std::string_view id;
+  std::vector<std::string> (*items)(const PreflopTabModel& m);
+  int (*get)(const PreflopTabModel& m);
+  bool (*enabled)(const PreflopTabModel& m);
+  bool (*set)(PreflopTabModel& m, int index);
+};
+
+const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view id) {
+  static const ChoiceSpec kChoices[] = {
+      {"pf.profile",
+       [](const PreflopTabModel&) -> std::vector<std::string> {
+         return {"Open, 3-bet, 4-bet, all-in", "Push / fold", "Custom (rules from the file)"};
+       },
+       [](const PreflopTabModel& m) { return m.readable_ ? int(m.setup_.profile) : int(PreflopProfile::kCustom); },
+       [](const PreflopTabModel& m) { return m.readable_; },
+       [](PreflopTabModel& m, int index) {
+         if (index > 1) return false;  // custom comes only from a file
+         PreflopSetup s = m.setup_;
+         s.profile = PreflopProfile(index);
+         s.custom_rules_json.clear();
+         m.apply("Change Betting Rules", s);
+         return true;
+       }},
+      {"pf.seats",
+       [](const PreflopTabModel&) {
+         std::vector<std::string> v;
+         for (int n = 2; n <= 10; ++n)
+           v.push_back(n == 2 ? "2 (heads-up)" : n == 6 ? "6 (6-max)" : n == 9 ? "9 (full ring)" : std::to_string(n));
+         return v;
+       },
+       [](const PreflopTabModel& m) { return std::clamp(m.setup_.seats, 2, 10) - 2; },
+       // The seat count rewrites the seats: only plain seats (canonical ids, equal stacks, no ranges) and a
+       // profile.
+       [](const PreflopTabModel& m) {
+         return m.readable_ && m.setup_.plain_seats && m.setup_.profile != PreflopProfile::kCustom;
+       },
+       [](PreflopTabModel& m, int index) {
+         PreflopSetup s = m.setup_;
+         s.seats = index + 2;
+         m.apply("Change Seats", s);
+         return true;
+       }},
+      {"pf.rake",
+       [](const PreflopTabModel& m) {  // UA5: the presets, the library's other structures, the file's rake, Custom...
+         std::vector<std::string> v;
+         for (const RakeItem& r : m.rake_items()) v.push_back(r.title);
+         return v;
+       },
+       [](const PreflopTabModel& m) {
+         if (m.setup_.rake != RakePreset::kCustom) return int(m.setup_.rake);
+         // A custom rake: the structure that has it, else the file's item (the one before Custom...).
+         const std::vector<RakeItem> items = m.rake_items();
+         const std::optional<RakeStructure> cur = rake_from_json(m.setup_.custom_rake_json, m.setup_.bb);
+         for (size_t i = 0; cur && i < items.size(); ++i)
+           if (items[i].structure && same_rake(*items[i].structure, *cur)) return int(i);
+         return std::max(0, int(items.size()) - 2);
+       },
+       [](const PreflopTabModel& m) { return m.readable_; },
+       [](PreflopTabModel& m, int index) {
+         if (index <= 2) {
+           PreflopSetup s = m.setup_;
+           s.rake = RakePreset(index);
+           s.custom_rake_json.clear();
+           m.apply("Change Rake", s);
+         } else if (const std::optional<RakeStructure> r = m.rake_item(index)) {
+           m.apply_rake(*r);  // UA5: a structure of the library; the file's item and Custom... write nothing
+         }
+         return true;
+       }},
+      {"pf.mode",
+       [](const PreflopTabModel&) -> std::vector<std::string> {
+         return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
+       },
+       [](const PreflopTabModel& m) {
+         const std::string mode = engine_mode(m.ws_.document().doc());
+         return mode == "hogwild" ? 1 : mode == "deterministic" ? 2 : 0;
+       },
+       nullptr,
+       [](PreflopTabModel& m, int index) {
+         m.ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
+           SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+           if (!d.engine) e.engine_id = preferred_preflop_engine(m.setup_), e.options_json = "{}";
+           json o = json::parse(e.options_json, nullptr, false);
+           if (!o.is_object()) o = json::object();
+           if (index == 0)
+             o.erase("mode");
+           else
+             o["mode"] = index == 1 ? "hogwild" : "deterministic";
+           e.options_json = o.dump();
+           d.engine = e;
+         });
+         return true;
+       }},
+      {"pf.abstraction",  // UA3
+       // The presets of gsabs build, then what the document names when it is another.
+       [](const PreflopTabModel& m) {
+         std::vector<std::string> v;
+         for (const auto& p : gs::api::abstraction_presets()) v.push_back(abstraction_preset_title(p));
+         const SpotDocument& d = m.ws_.document().doc();
+         const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+         if (b.preset < 0 && !b.fingerprint.empty()) {
+           const bool synthetic = b.fingerprint.starts_with("synthetic:");
+           v.push_back((synthetic ? "Synthetic (testing): " : "From the document: ") +
+                       (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
+                                     : std::string("bucket counts not given")));
+         } else if (b.fingerprint.empty() && m.abstraction_active()) {
+           v.push_back("None: choose one");  // what the options say; any preset (Default too) then writes itself
+         }
+         return v;
+       },
+       [](const PreflopTabModel& m) {
+         const SpotDocument& d = m.ws_.document().doc();
+         const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+         if (b.preset >= 0) return b.preset;
+         // Another abstraction, or none named while postflop is on, is the extra last item ("From the document",
+         // "None"); with postflop off (the control disabled) the default is shown.
+         if (!b.fingerprint.empty() || m.abstraction_active()) return int(gs::api::abstraction_presets().size());
+         const auto presets = gs::api::abstraction_presets();
+         for (size_t i = 0; i < presets.size(); ++i)
+           if (presets[i].id == "default") return int(i);
+         return 0;
+       },
+       [](const PreflopTabModel& m) { return m.abstraction_active(); },
+       [](PreflopTabModel& m, int index) {
+         const auto presets = gs::api::abstraction_presets();
+         // The extra item ("From the document", "None") is what the options already say: nothing to write.
+         if (size_t(index) >= presets.size() || presets[size_t(index)].fingerprint.empty()) return false;
+         m.ws_.document().update("Change Card Abstraction", [&](SpotDocument& d) {
+           SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+           if (!d.engine) e.engine_id = preferred_preflop_engine(m.setup_), e.options_json = "{}";
+           e.options_json = with_abstraction_preset(e.options_json, size_t(index));
+           d.engine = e;
+         });
+         return true;
+       }},
+      {"pf.perf",
+       [](const PreflopTabModel&) -> std::vector<std::string> { return {"Balanced", "Background", "Max"}; },
+       [](const PreflopTabModel& m) {
+         return m.ws_.is_on("solver.perf.background") ? 1 : m.ws_.is_on("solver.perf.max") ? 2 : 0;
+       },
+       nullptr,
+       [](PreflopTabModel& m, int index) {
+         static const char* kPerf[] = {"solver.perf.balanced", "solver.perf.background", "solver.perf.max"};
+         if (index < 3) m.ws_.perform(kPerf[index]);
+         return true;
+       }},
+      {"pf.stop_on",  // MC18
+       [](const PreflopTabModel& m) {
+         const MetricDisplay md = m.metric();
+         std::vector<std::string> v = {md.label + (md.unit.empty() ? "" : " (" + md.unit + ")")};
+         for (int seat : m.stop_on_seats())
+           v.push_back(m.seat_name(seat) + " gain " + (m.gain_reported(seat) ? "(% pot)" : "(not reported)"));
+         return v;
+       },
+       [](const PreflopTabModel& m) {
+         const int32_t seat = m.ws_.go_targets().target_seat;
+         const std::vector<int> seats = m.stop_on_seats();
+         const auto it = std::find(seats.begin(), seats.end(), int(seat));
+         return seat >= 0 && it != seats.end() ? int(it - seats.begin()) + 1 : 0;
+       },
+       nullptr,
+       [](PreflopTabModel& m, int index) {
+         // Targets::target_seat (one undo step). The target's value keeps its number: its unit changes with the
+         // metric (the field's unit says which).
+         const std::vector<int> seats = m.stop_on_seats();
+         if (size_t(index) > seats.size()) return false;
+         const int32_t seat = index == 0 ? -1 : int32_t(seats[size_t(index - 1)]);
+         const gs::api::Targets cur = m.ws_.go_targets();
+         m.ws_.document().update("Change Stop Metric", [&](SpotDocument& d) {
+           gs::api::Targets t = d.targets.value_or(cur);
+           t.target_seat = seat;
+           d.targets = t;
+         });
+         return true;
+       }},
+  };
+  for (const ChoiceSpec& c : kChoices)
+    if (c.id == id) return &c;
+  return nullptr;
+}
+
+// One entry per flag: its value, whether its control takes edits (nullptr: always, outside browse mode) and the
+// edit (always one undo step, then sync()).
+struct PreflopTabModel::FlagSpec {
+  std::string_view id;
+  bool (*get)(const PreflopTabModel& m);
+  bool (*enabled)(const PreflopTabModel& m);
+  void (*set)(PreflopTabModel& m, bool on);
+};
+
+const PreflopTabModel::FlagSpec* PreflopTabModel::find_flag(std::string_view id) {
+  static const FlagSpec kFlags[] = {
+      {"pf.open_limps", [](const PreflopTabModel& m) { return m.setup_.open_limps; },
+       [](const PreflopTabModel& m) { return m.readable_; },
+       [](PreflopTabModel& m, bool on) {
+         PreflopSetup s = m.setup_;
+         s.open_limps = on;
+         m.apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
+       }},
+      {"pf.postflop", [](const PreflopTabModel& m) { return m.setup_.postflop; },  // MC7b
+       [](const PreflopTabModel& m) { return m.readable_ && m.setup_.profile != PreflopProfile::kPushFold; },
+       [](PreflopTabModel& m, bool on) {
+         PreflopSetup s = m.setup_;
+         s.postflop = on;
+         if (!on) s.custom_postflop_json.clear();
+         m.apply(on ? "Play Postflop" : "Pay Flops at Equity", s);
+       }},
+  };
+  for (const FlagSpec& f : kFlags)
+    if (f.id == id) return &f;
+  return nullptr;
+}
 
 std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) const {
-  if (id == "pf.profile") return {"Open, 3-bet, 4-bet, all-in", "Push / fold", "Custom (rules from the file)"};
-  if (id == "pf.seats") {
-    std::vector<std::string> v;
-    for (int n = 2; n <= 10; ++n)
-      v.push_back(n == 2 ? "2 (heads-up)" : n == 6 ? "6 (6-max)" : n == 9 ? "9 (full ring)" : std::to_string(n));
-    return v;
-  }
-  if (id == "pf.rake") {  // UA5: the presets, the library's other structures, the file's rake, Custom...
-    std::vector<std::string> v;
-    for (const RakeItem& r : rake_items()) v.push_back(r.title);
-    return v;
-  }
-  if (id == "pf.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
-  if (id == "pf.abstraction") {  // UA3: the presets of gsabs build, then what the document names when it is another
-    std::vector<std::string> v;
-    for (const auto& p : gs::api::abstraction_presets()) v.push_back(abstraction_preset_title(p));
-    const SpotDocument& d = ws_.document().doc();
-    const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
-    if (b.preset < 0 && !b.fingerprint.empty()) {
-      const bool synthetic = b.fingerprint.starts_with("synthetic:");
-      v.push_back((synthetic ? "Synthetic (testing): " : "From the document: ") +
-                  (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
-                                : std::string("bucket counts not given")));
-    } else if (b.fingerprint.empty() && abstraction_active()) {
-      v.push_back("None: choose one");  // what the options say; any preset (Default too) then writes itself
-    }
-    return v;
-  }
-  if (id == "pf.perf") return {"Balanced", "Background", "Max"};
-  if (id == "pf.stop_on") {
-    const MetricDisplay m = metric();
-    std::vector<std::string> v = {m.label + (m.unit.empty() ? "" : " (" + m.unit + ")")};
-    for (int seat : stop_on_seats())
-      v.push_back(seat_name(seat) + " gain " + (gain_reported(seat) ? "(% pot)" : "(not reported)"));
-    return v;
-  }
-  return {};
+  const ChoiceSpec* c = find_choice(id);
+  return c ? c->items(*this) : std::vector<std::string>{};
 }
 
 int PreflopTabModel::choice(std::string_view id) const {
-  if (id == "pf.profile") return readable_ ? int(setup_.profile) : int(PreflopProfile::kCustom);
-  if (id == "pf.seats") return std::clamp(setup_.seats, 2, 10) - 2;
-  if (id == "pf.rake") {
-    if (setup_.rake != RakePreset::kCustom) return int(setup_.rake);
-    // A custom rake: the structure that has it, else the file's item (the one before Custom...).
-    const std::vector<RakeItem> items = rake_items();
-    const std::optional<RakeStructure> cur = rake_from_json(setup_.custom_rake_json, setup_.bb);
-    for (size_t i = 0; cur && i < items.size(); ++i)
-      if (items[i].structure && same_rake(*items[i].structure, *cur)) return int(i);
-    return std::max(0, int(items.size()) - 2);
-  }
-  if (id == "pf.mode") {
-    const std::string m = engine_mode(ws_.document().doc());
-    return m == "hogwild" ? 1 : m == "deterministic" ? 2 : 0;
-  }
-  if (id == "pf.perf") return ws_.is_on("solver.perf.background") ? 1 : ws_.is_on("solver.perf.max") ? 2 : 0;
-  if (id == "pf.abstraction") {
-    const SpotDocument& d = ws_.document().doc();
-    const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
-    if (b.preset >= 0) return b.preset;
-    // Another abstraction, or none named while postflop is on, is the extra last item ("From the document", "None");
-    // with postflop off (the control disabled) the default is shown.
-    if (!b.fingerprint.empty() || abstraction_active()) return int(gs::api::abstraction_presets().size());
-    const auto presets = gs::api::abstraction_presets();
-    for (size_t i = 0; i < presets.size(); ++i)
-      if (presets[i].id == "default") return int(i);
-    return 0;
-  }
-  if (id == "pf.stop_on") {
-    const int32_t seat = ws_.go_targets().target_seat;
-    const std::vector<int> seats = stop_on_seats();
-    const auto it = std::find(seats.begin(), seats.end(), int(seat));
-    return seat >= 0 && it != seats.end() ? int(it - seats.begin()) + 1 : 0;
-  }
-  return 0;
+  const ChoiceSpec* c = find_choice(id);
+  return c ? c->get(*this) : 0;
 }
 
 bool PreflopTabModel::choice_enabled(std::string_view id) const {
   if (ws_.browse_mode()) return false;
-  // The seat count rewrites the seats: only plain seats (canonical ids, equal stacks, no ranges) and a
-  // profile.
-  if (id == "pf.seats") return readable_ && setup_.plain_seats && setup_.profile != PreflopProfile::kCustom;
-  if (id == "pf.profile" || id == "pf.rake" || id == "pf.open_limps") return readable_;
-  if (id == "pf.postflop") return readable_ && setup_.profile != PreflopProfile::kPushFold;
-  if (id == "pf.abstraction") return abstraction_active();
+  if (const ChoiceSpec* c = find_choice(id)) return !c->enabled || c->enabled(*this);
+  if (const FlagSpec* f = find_flag(id)) return !f->enabled || f->enabled(*this);
   return true;
 }
 
 void PreflopTabModel::set_choice(std::string_view id, int index) {
   if (ws_.browse_mode() || index < 0 || index == choice(id) || !choice_enabled(id)) return;
-  PreflopSetup s = setup_;
-  if (id == "pf.profile") {
-    if (index > 1) return;  // custom comes only from a file
-    s.profile = PreflopProfile(index);
-    s.custom_rules_json.clear();
-    apply("Change Betting Rules", s);
-  } else if (id == "pf.seats") {
-    s.seats = index + 2;
-    apply("Change Seats", s);
-  } else if (id == "pf.rake") {
-    if (index <= 2) {
-      s.rake = RakePreset(index);
-      s.custom_rake_json.clear();
-      apply("Change Rake", s);
-    } else if (const std::optional<RakeStructure> r = rake_item(index)) {
-      apply_rake(*r);  // UA5: a structure of the library; the file's item and Custom... write nothing
-    }
-  } else if (id == "pf.mode") {
-    ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
-      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
-      if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
-      json o = json::parse(e.options_json, nullptr, false);
-      if (!o.is_object()) o = json::object();
-      if (index == 0)
-        o.erase("mode");
-      else
-        o["mode"] = index == 1 ? "hogwild" : "deterministic";
-      e.options_json = o.dump();
-      d.engine = e;
-    });
-  } else if (id == "pf.perf") {
-    static const char* kPerf[] = {"solver.perf.balanced", "solver.perf.background", "solver.perf.max"};
-    if (index < 3) ws_.perform(kPerf[index]);
-  } else if (id == "pf.abstraction") {
-    const auto presets = gs::api::abstraction_presets();
-    // The extra item ("From the document", "None") is what the options already say: nothing to write.
-    if (size_t(index) >= presets.size() || presets[size_t(index)].fingerprint.empty()) return;
-    ws_.document().update("Change Card Abstraction", [&](SpotDocument& d) {
-      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
-      if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
-      e.options_json = with_abstraction_preset(e.options_json, size_t(index));
-      d.engine = e;
-    });
-  } else if (id == "pf.stop_on") {
-    // Targets::target_seat (one undo step). The target's value keeps its number: its unit changes with the
-    // metric (the field's unit says which).
-    const std::vector<int> seats = stop_on_seats();
-    if (size_t(index) > seats.size()) return;
-    const int32_t seat = index == 0 ? -1 : int32_t(seats[size_t(index - 1)]);
-    const gs::api::Targets cur = ws_.go_targets();
-    ws_.document().update("Change Stop Metric", [&](SpotDocument& d) {
-      gs::api::Targets t = d.targets.value_or(cur);
-      t.target_seat = seat;
-      d.targets = t;
-    });
-  }
+  const ChoiceSpec* c = find_choice(id);
+  if (c && !c->set(*this, index)) return;
   sync();
 }
 
 bool PreflopTabModel::flag(std::string_view id) const {
-  if (id == "pf.open_limps") return setup_.open_limps;
-  if (id == "pf.postflop") return setup_.postflop;
-  return false;
+  const FlagSpec* f = find_flag(id);
+  return f ? f->get(*this) : false;
 }
 
 void PreflopTabModel::set_flag(std::string_view id, bool on) {
   if (ws_.browse_mode() || on == flag(id) || !choice_enabled(id)) return;
-  PreflopSetup s = setup_;
-  if (id == "pf.open_limps") {
-    s.open_limps = on;
-    apply(on ? "Allow Open Limps" : "Disallow Open Limps", s);
-  } else if (id == "pf.postflop") {
-    s.postflop = on;
-    if (!on) s.custom_postflop_json.clear();
-    apply(on ? "Play Postflop" : "Pay Flops at Equity", s);
-  } else {
-    return;
-  }
+  const FlagSpec* f = find_flag(id);
+  if (!f) return;
+  f->set(*this, on);
   sync();
 }
 

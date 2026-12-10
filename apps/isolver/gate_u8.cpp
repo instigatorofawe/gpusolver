@@ -1,4 +1,8 @@
-#include "gate_u8.hpp"
+// U8 gate steps: Double Grid (View ▸ Double Grid ⌥⌘G, two side-by-side grids with one data selection per
+// player), persistent draggable splitters (Large & Small layouts), Small compact layout ([Grid | Explorer],
+// compact data strip, collapsible Combo Tiles, per-layout panel persistence), Auto layout switching, and
+// View ▸ Layout ▸ Auto / Large / Small synced with Settings, plus light & dark screenshots.
+#include "gate_steps.hpp"
 
 #include <cmath>
 #include <memory>
@@ -517,5 +521,8 @@ void add_u8_steps(const GateHooks& h) {
     return true;
   }, 25);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1400, "u8", add_u8_steps);
 
 }  // namespace isolver

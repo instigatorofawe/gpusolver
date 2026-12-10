@@ -44,48 +44,9 @@ endif()
 # ---------------------------------------------------------------------------------------------------------
 # C3' app core
 # ---------------------------------------------------------------------------------------------------------
-add_library(gpusolver_app STATIC
-  src/app/app_model.cpp
-  src/app/browser_model.cpp
-  src/app/cards.cpp
-  src/app/commands.cpp
-  src/app/errors.cpp
-  src/app/file_io.cpp
-  src/app/format.cpp
-  src/app/grid_model.cpp
-  src/app/hand_math.cpp
-  src/app/job_model.cpp
-  src/app/library.cpp
-  src/app/line_view.cpp
-  src/app/node_path.cpp
-  src/app/palette.cpp
-  src/app/paths.cpp
-  src/app/card_nav.cpp src/app/solution_sheet.cpp  # S2 U4a (browser navigation, solution files)
-  src/app/pk_cards.cpp src/app/pk_combo.cpp src/app/pk_grid.cpp src/app/pk_line.cpp src/app/pk_range.cpp src/app/pk_samples.cpp  # S1 components (PokerUI port)
-  src/app/query_worker.cpp
-  src/app/recent_files.cpp
-  src/app/settings.cpp
-  src/app/solution_loader.cpp
-  src/app/spot_document.cpp
-  src/app/range_sheet.cpp src/app/range_import.cpp src/app/hand_orders.cpp src/app/spot_estimate.cpp src/app/spot_setup.cpp src/app/spot_templates.cpp src/app/tree_tab_model.cpp  # S2 U3 + U6 (Tab 1 & Range Editor)
-  src/app/ui_state.cpp
-  src/app/view_state.cpp
-  src/app/views.cpp  # S2 U4b: browser content views
-  src/app/filter_set.cpp src/app/range_explorer.cpp src/app/range_graph.cpp src/app/node_export.cpp  # U7
-  src/app/deep_link.cpp src/app/library_model.cpp src/app/solver_registry.cpp  # U5
-  src/app/tree_editor_model.cpp  # U9: Tree Editor
-  src/app/runouts_model.cpp      # U10: Runouts and line frequency overlay
-  src/app/browser_layout.cpp     # U8: Adaptive browser layouts and splitters
-  src/app/node_lock.cpp src/app/compare_nodes.cpp  # U11
-  src/app/node_cache.cpp src/app/size_group.cpp src/app/strategy_react.cpp  # U15
-  src/app/preflop.cpp src/app/preflop_tab_model.cpp src/app/spot_selector.cpp  # MC7: the preflop browser
-  src/app/live_seats.cpp  # UA1: the node street and the two live seats
-  src/app/exact_solves.cpp src/app/app_model_exact.cpp  # UA2: solve the flop exactly
-  src/app/game_chooser.cpp  # UA3: File ▸ New by game, the launch window
-  src/app/rake_library.cpp src/app/rake_editor.cpp  # UA5: rake structures, the rake editor
-  src/app/three_way.cpp  # UA4: the NLHE 3-way postflop game
-  src/app/live_fields.cpp  # UA6: stable layout while solving (live formats and templates)
-  src/app/workspace.cpp)
+# Every source of src/app (cmake/GsSources.cmake): a package adds its files without editing a list here.
+gs_glob_sources(_gs_app_sources src/app)
+add_library(gpusolver_app STATIC ${_gs_app_sources})
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_app SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
@@ -95,44 +56,8 @@ target_link_libraries(gpusolver_app PUBLIC Threads::Threads)
 
 if(GPUSOLVER_BUILD_TESTS)
   enable_testing()  # idempotent; the top level enables it too, after this file
-  add_executable(gpusolver_app_tests
-    tests/test_main.cpp
-    tests/app/test_app_cards.cpp
-    tests/app/test_app_commands.cpp
-    tests/app/test_app_format.cpp
-    tests/app/test_app_ev_se.cpp
-    tests/app/test_app_grid.cpp
-    tests/app/test_app_job_model.cpp
-    tests/app/test_app_browser_model.cpp
-    tests/app/test_app_palette.cpp
-    tests/app/test_app_pk_cards.cpp tests/app/test_app_pk_combo.cpp tests/app/test_app_pk_grid.cpp tests/app/test_app_pk_line.cpp tests/app/test_app_pk_range.cpp
-    tests/app/test_app_settings.cpp
-    tests/app/test_app_undo.cpp
-    tests/app/test_app_node_path.cpp
-    tests/app/test_app_documents.cpp
-    tests/app/test_app_threads.cpp
-    tests/app/test_app_workspace.cpp
-    tests/app/test_app_card_nav.cpp tests/app/test_app_browser_nav.cpp tests/app/test_app_solution_sheet.cpp  # S2 U4a
-    tests/app/test_app_app_model.cpp
-    tests/app/test_app_tree_setup.cpp tests/app/test_app_tree_tab.cpp tests/app/test_app_range_u6.cpp  # S2 U3 + U6
-    tests/app/test_app_views.cpp  # S2 U4b
-    tests/app/test_app_errors.cpp  # S3a error paths
-    tests/app/test_app_filter_set.cpp tests/app/test_app_range_explorer.cpp  # U7
-    tests/app/test_app_u5.cpp  # U5: Save Full, Continue, LibraryModel, DeepLinkRouter, SolverRegistry
-    tests/app/test_app_tree_editor.cpp  # U9: Tree Editor
-    tests/app/test_app_runouts.cpp      # U10: Runouts
-    tests/app/test_app_u8.cpp           # U8: Layouts and Double Grid
-    tests/app/test_app_node_lock.cpp  # U11
-    tests/app/test_app_u15.cpp  # U15
-    tests/app/test_app_preflop.cpp  # MC7
-    tests/app/test_app_ua1.cpp  # UA1: the unified browser
-    tests/app/test_app_ua2.cpp  # UA2: solve the flop exactly
-    tests/app/test_app_ua3.cpp  # UA3: one way to start any solve
-    tests/app/test_app_ua5.cpp  # UA5: custom rake structures
-    tests/app/test_app_ua4.cpp  # UA4: 3-way postflop in the app
-    tests/app/test_app_mc18.cpp  # MC18: preflop node locking
-    tests/app/test_app_ua6.cpp  # UA6: stable layout while solving
-    tests/app/fixtures.cpp)
+  gs_glob_sources(_gs_app_test_sources tests/app)  # every file of tests/app (fixtures.cpp included)
+  add_executable(gpusolver_app_tests tests/test_main.cpp ${_gs_app_test_sources})
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
   target_link_libraries(gpusolver_app_tests PRIVATE gpusolver_app gpusolver_options)
@@ -220,47 +145,24 @@ add_custom_target(isolver_version_header ALL
 # isolver_shell: the shell's pure C++ parts (the merged menu catalog, template locations, About metadata),
 # no Slint, so apps/isolver/tests can test them without a window system. Documents, recent files and window
 # state are the app core's (gpusolver_app: AppModel / Workspace).
-add_library(isolver_shell STATIC
-  apps/isolver/about_info.cpp
-  apps/isolver/shell_catalog.cpp
-  apps/isolver/shell_store.cpp
-  apps/isolver/status_text.cpp)  # L1: the status bar's texts
+set(_isolver_shell_sources about_info.cpp shell_catalog.cpp shell_store.cpp
+  status_text.cpp)  # L1: the status bar's texts
+list(TRANSFORM _isolver_shell_sources PREPEND apps/isolver/ OUTPUT_VARIABLE _isolver_shell_paths)
+add_library(isolver_shell STATIC ${_isolver_shell_paths})
 add_dependencies(isolver_shell isolver_version_header)
 target_include_directories(isolver_shell PUBLIC ${PROJECT_SOURCE_DIR}/apps/isolver)
 target_include_directories(isolver_shell PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(isolver_shell SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT
 target_link_libraries(isolver_shell PUBLIC gpusolver_app PRIVATE gpusolver_options)
 
-add_executable(isolver_gui MACOSX_BUNDLE
-  apps/isolver/main.cpp
-  apps/isolver/adapters.cpp
-  apps/isolver/app.cpp
-  apps/isolver/component_adapters.cpp
-  apps/isolver/browser_views.cpp  # S2 U4b
-  apps/isolver/document.cpp
-  apps/isolver/file_dialog.cpp
-  apps/isolver/frame_probe.cpp
-  apps/isolver/gate.cpp
-  apps/isolver/gate_tree.cpp apps/isolver/tree_tab.cpp  # S2 U3 (Tab 1)
-  apps/isolver/menus.cpp
-  apps/isolver/png.cpp
-  apps/isolver/browser_nav.cpp apps/isolver/solution_files.cpp apps/isolver/gate_nav.cpp  # S2 U4a
-  apps/isolver/library_controller.cpp apps/isolver/gate_u5.cpp  # U5
-  apps/isolver/tree_editor_controller.cpp apps/isolver/gate_u9.cpp  # U9: Tree Editor
-  apps/isolver/runouts_controller.cpp apps/isolver/gate_u10.cpp  # U10: Runouts
-  apps/isolver/gate_u8.cpp  # U8: Layouts (Double Grid, splitters, Small layout)
-  apps/isolver/gate_u7.cpp  # U7
-  apps/isolver/node_lock_controller.cpp apps/isolver/compare_nodes_controller.cpp apps/isolver/gate_u11.cpp  # U11
-  apps/isolver/gate_u15.cpp  # U15
-  apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
-  apps/isolver/gate_ua2.cpp  # UA2: solve the flop exactly
-  apps/isolver/gate_ua3.cpp  # UA3: one way to start any solve
-  apps/isolver/rake_editor_controller.cpp apps/isolver/gate_ua5.cpp  # UA5: custom rake structures
-  apps/isolver/threeway_tab.cpp apps/isolver/gate_ua4.cpp  # UA4: 3-way postflop in the app
-  apps/isolver/gate_mc18.cpp  # MC18: preflop node locking
-  apps/isolver/live_layout.cpp apps/isolver/gate_ua6.cpp  # UA6: stable layout while solving
-  apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
-  apps/isolver/gate_perf.cpp)  # S3b: --perf
+# Every *.cpp of apps/isolver (cmake/GsSources.cmake) but isolver_shell's, the component gallery's main
+# (IsolverComponents.cmake) and the other platforms' files (below): a package adds its controller and its
+# gate_<pkg>.cpp (self-registering, gate_steps.hpp) without editing this list. Objective-C++ (*.mm) is per platform.
+gs_glob_sources(_isolver_gui_sources apps/isolver
+  EXCLUDE ${_isolver_shell_sources}
+          component_gallery.cpp                                             # isolver_components
+          file_dialog_linux.cpp file_dialog_none.cpp platform_other.cpp)    # per platform, below
+add_executable(isolver_gui MACOSX_BUNDLE ${_isolver_gui_sources})
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's
 # Window::appkit_view() casts void* to NSView*, which ARC rejects); zenity / kdialog and xdg-open on other
 # Unix systems; no native dialog yet on Windows (the in-app path dialog; IFileDialog later, P5).

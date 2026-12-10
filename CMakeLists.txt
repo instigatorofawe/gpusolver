@@ -25,6 +25,7 @@ if(APPLE)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(GsSources)  # gs_glob_sources: a directory's sources without a shared list
 
 # ---------------------------------------------------------------------------
 # Options

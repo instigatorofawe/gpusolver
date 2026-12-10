@@ -1,4 +1,7 @@
-#include "gate_u5.hpp"
+// U5: gate steps for Save Full, Continue Solving, Library window over Store (including
+// "Made by an older version" listing), Favorites (⌘D, SolutionID-based), isolver:// deep links,
+// and SolverRegistry window parking (docs/design/gui.md §6.3 U5; docs/design/ui_u5.md).
+#include "gate_steps.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -611,5 +614,8 @@ void add_u5_steps(const GateHooks& h) {
     return true;
   }, 120);
 }
+
+// The gate runs the step sets in key order (gate_steps.hpp).
+const GateStepRegistration kGateSteps(1100, "u5", add_u5_steps);
 
 }  // namespace isolver
