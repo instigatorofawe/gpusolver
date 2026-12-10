@@ -128,6 +128,11 @@ class Document {
     float x = 0, y = 0, width = 0, height = 0;
   };
   std::optional<TabGeometry> tab_geometry(gs::app::Tab t) const;
+  // UA2: where the link bar drew the button of command `id` (window coordinates; the gate clicks it), nullopt
+  // while the bar or the button is not shown; the bar's current text.
+  std::optional<TabGeometry> link_button_geometry(std::string_view id) const;
+  const gs::app::LinkBar& link_bar() const { return link_bar_; }
+  void sync_link_bar();  // the bar from AppModel::link_bar (each tick; cheap when nothing changed)
   std::string connection() const;  // the status bar's "Connected: ..." text
   // A Workspace outcome produced outside this window's own commands (App: Library ▸ Continue's memory question).
   void handle_outcome(const gs::app::Outcome& o) { handle(o); }
@@ -228,6 +233,11 @@ class Document {
   // L1: the tab strip's model and geometry, the Linux Settings ▸ Theme submenu.
   std::shared_ptr<slint::VectorModel<TabEntry>> tabs_;
   std::vector<TabGeometry> tab_geometry_;
+  // UA2: the link bar as shown and its buttons' geometry.
+  gs::app::LinkBar link_bar_;
+  std::shared_ptr<slint::VectorModel<MenuEntry>> link_buttons_;
+  std::vector<TabGeometry> link_geometry_;
+  void compare_with_blueprint();
   std::shared_ptr<slint::VectorModel<MenuEntry>> theme_menu_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window

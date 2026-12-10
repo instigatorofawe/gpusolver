@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "mccfr_engine/preflop_backend.hpp"
 #include "test_framework.hpp"
 
 namespace gs::app::test {
@@ -15,6 +16,12 @@ using nlohmann::json;
 namespace api = gs::api;
 
 std::string source_path(const std::string& rel) { return std::string(GPUSOLVER_SOURCE_DIR) + "/" + rel; }
+
+SmallOpenValueBudget::SmallOpenValueBudget() {
+  if (!gs::mccfr_engine::set_open_value_options(R"({"value_deals":16384,"value_seconds":0})"))
+    throw std::logic_error("set_open_value_options refused the tests' budget");
+}
+SmallOpenValueBudget::~SmallOpenValueBudget() { gs::mccfr_engine::set_open_value_options(""); }
 
 std::string read_text(const std::string& path) {
   std::ifstream in(path, std::ios::binary);

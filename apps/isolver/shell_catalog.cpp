@@ -66,6 +66,11 @@ constexpr std::array kExtras = {
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X")},  // U7
     Extra{"analysis.node_locking", M::kAnalysis, "Node Locking...", PS("L"), false, Feature::kNodeLocking},
     Extra{"analysis.compare_nodes", M::kAnalysis, "Compare Nodes...", None(), false, Feature::kNodeLocking},
+    // UA2 (unified_app.md §3.5): a heads-up flop of a blueprint solved exactly, and the links between the two.
+    Extra{"analysis.solve_exact", M::kAnalysis, "Solve This Flop Exactly", None()},
+    Extra{"analysis.from_blueprint", M::kAnalysis, "From Blueprint", None()},
+    Extra{"analysis.compare_blueprint", M::kAnalysis, "Compare with Blueprint...", None()},
+    Extra{"analysis.solve_further", M::kAnalysis, "Solve Further", None()},
     Extra{"analysis.solve_subtree", M::kAnalysis, "Solve Subtree from Here...", None(), false, Feature::kSubtreeSolve},
     Extra{"analysis.round_strategies", M::kAnalysis, "Round Strategies...", None(), false, Feature::kRoundStrategies},
     Extra{"analysis.console", M::kAnalysis, "Console", PA("C"), false, Feature::kConsole},
@@ -211,6 +216,10 @@ constexpr std::array kLayout = {
     MenuSlot{"analysis.range_explorer", M::kAnalysis, "s0"},
     MenuSlot{"analysis.node_locking", M::kAnalysis, "s1"},
     MenuSlot{"analysis.compare_nodes", M::kAnalysis, "s1"},
+    MenuSlot{"analysis.solve_exact", M::kAnalysis, "s1"},  // UA2
+    MenuSlot{"analysis.from_blueprint", M::kAnalysis, "s1"},
+    MenuSlot{"analysis.compare_blueprint", M::kAnalysis, "s1"},
+    MenuSlot{"analysis.solve_further", M::kAnalysis, "s1"},
     MenuSlot{"analysis.solve_subtree", M::kAnalysis, "s1"},
     MenuSlot{"analysis.round_strategies", M::kAnalysis, "s1"},
     MenuSlot{"analysis.console", M::kAnalysis, "s1"},

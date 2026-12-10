@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "app/browser_model.hpp"
+#include "app/exact_solves.hpp"
 #include "app/job_model.hpp"
 #include "app/library.hpp"
 #include "app/node_lock.hpp"
@@ -241,6 +242,26 @@ class Workspace {
   gs::api::Status reopen_with_abstraction(const std::filesystem::path& file);
   const std::filesystem::path& abstraction_file() const { return abstraction_file_; }
   void set_flop_seed(uint64_t seed) { flop_seed_ = seed; }  // nav.random_flop's next draw (tests, the gate)
+
+  // ---- UA2 (unified_app.md §3.5): an exact heads-up solve of a blueprint flop's projection. AppModel sets the link
+  // when it opens the window (Solve This Flop Exactly, a cache hit, the back link); a window that opened such a
+  // solve from a file reads it from the solution's provenance.derived_from (gsol_format.md §3.1).
+  void set_exact_link(ExactLink link) { exact_link_ = std::move(link); }
+  // The link as set, else the shown solution's derived_from (identity suit map, no blueprint window); nullopt for
+  // any other window.
+  std::optional<ExactLink> exact_link() const;
+  ExactLink* exact_link_state() { return exact_link_ ? &*exact_link_ : nullptr; }
+  bool is_exact_solve() const { return exact_link().has_value(); }
+  void forget_blueprint(const Workspace* blueprint);  // AppModel: that blueprint window closed
+  // A finished solve of this window is saved to the library whatever Settings ▸ Files ▸ autosave says (an exact
+  // solve made by the command is saved automatically, so it can be found again by its spot key).
+  void set_exact_autosave(bool on) { exact_autosave_ = on; }
+  bool exact_autosave() const { return exact_autosave_; }
+  // Build, then Go once the job is Ready (the exact solve starts on its own); Continue Solving a Full save, then Go.
+  // The outcome is Build's (or Continue's): a memory question goes to the shell as usual.
+  Outcome build_and_go();
+  Outcome continue_and_go();
+  bool go_when_ready() const { return go_when_ready_; }
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
   bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
@@ -396,6 +417,13 @@ class Workspace {
   // the same solution passes it: the reload after parking, and Continue Solving (its engine options).
   std::filesystem::path abstraction_file_;
   uint64_t flop_seed_ = std::random_device{}();  // UA1: nav.random_flop's draws
+  // UA2: the exact solve's link (set by AppModel), its forced autosave, Go after Build, and the provenance link of
+  // the shown solution read once per source.
+  std::optional<ExactLink> exact_link_;
+  bool exact_autosave_ = false;
+  bool go_when_ready_ = false;
+  mutable const void* provenance_source_ = nullptr;
+  mutable std::string provenance_link_;
   std::string parked_status_line_;
   std::string parked_solution_id_;
   std::shared_ptr<ParkTask> park_task_;

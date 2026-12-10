@@ -19,7 +19,7 @@ struct SolveSettings {
   // MC6: the engine-specific options. `doc_options`: the .ispot's engine.options object (JSON text, "" = none);
   // `engine_json`: --engine-json, whose members replace the document's. For hu_postflop, backend and
   // isomorphism above come first and these members are merged on top.
-  std::string doc_options, engine_json;
+  std::string doc_options, engine_json;  // hu_postflop keeps the document's derived_from (MC11)
   bool engine_given = false;  // --engine or the document's engine.engine_id
   bool target_given = false;  // --target or the document's targets.target_metric
   // Autosave (user decision 2026-12-08: on by default for preflop solves only). nlhe_mccfr writes its Full

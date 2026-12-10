@@ -15,4 +15,14 @@ gs::api::NavResult load_nav(const std::string& name);  // "nav_root" -> tests/fi
 // Polls `pred` every millisecond up to `seconds` x time_scale(); true when it held.
 bool wait_until(double seconds, const std::function<bool()>& pred);
 
+// MC19: in its scope, opened nlhe_mccfr / pushfold_exact files value each node on at most 16,384 deals with
+// no time cap (mccfr_engine::set_open_value_options), not the defaults (up to 0.75 s a query), as the tests'
+// jobs do with value_deals. A test that browses many nodes of an opened file stays fast, on any machine.
+struct SmallOpenValueBudget {
+  SmallOpenValueBudget();
+  ~SmallOpenValueBudget();
+  SmallOpenValueBudget(const SmallOpenValueBudget&) = delete;
+  SmallOpenValueBudget& operator=(const SmallOpenValueBudget&) = delete;
+};
+
 }  // namespace gs::app::test

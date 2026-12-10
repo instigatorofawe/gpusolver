@@ -100,8 +100,10 @@ endif()
 include(GpusolverMccfr)
 
 add_library(gpusolver_api STATIC
+  src/api/bridge.cpp
   src/api/categories.cpp
   src/api/facade.cpp
+  src/api/flop_eval.cpp
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/poker.cpp
@@ -212,6 +214,7 @@ add_executable(isolver
   tools/isolver/engine_opts.cpp
   tools/isolver/cmd_chart.cpp
   tools/isolver/cmd_check.cpp
+  tools/isolver/cmd_eval.cpp
   tools/isolver/cmd_info.cpp
   tools/isolver/cmd_pio.cpp
   tools/isolver/cmd_solve.cpp)

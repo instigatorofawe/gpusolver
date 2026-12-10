@@ -187,7 +187,8 @@ TEST(shell_catalog_core_wins) {
                          "view.double_grid", "view.layout.auto", "view.layout.large", "view.layout.small",
                          "analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.mode.compare_ev",
                          "view.freq.combo", "view.freq.real", "view.cell.opacity", "edit.copy_node_table",
-                         "file.export.image"}) {
+                         "file.export.image", "analysis.solve_exact", "analysis.from_blueprint",
+                         "analysis.compare_blueprint", "analysis.solve_further"}) {
     const auto live = find_shell_command(id);
     CHECK(live && live->available() && live->menu_title().find("v0.") == std::string::npos);
   }

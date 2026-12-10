@@ -6,6 +6,7 @@ add_executable(gpusolver_mccfr_tests
   test_preflop_locks.cpp
   test_blueprint.cpp
   test_blueprint_api.cpp
+  test_bridge_api.cpp  # MC11
   test_mc19_values.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

@@ -447,6 +447,11 @@ api::SaveResult save_solve(const std::string& file, api::SaveMode mode, Solver& 
     in.solution_id = ctx.solution_id;
     in.provenance_json =
         with_parent(make_provenance(ctx.progress, backend, options_json, solver.iterations()), extras.parent_solution_id);
+    if (!extras.derived_from_json.empty()) {  // MC11: the projection this solve was made from
+      json::Value p = json::parse(in.provenance_json);
+      p.set("derived_from", json::parse(extras.derived_from_json));
+      in.provenance_json = json::canonical(p);
+    }
     in.optional = extras.optional;
     if (mode == api::SaveMode::kFull) {
       in.save_mode = "full";

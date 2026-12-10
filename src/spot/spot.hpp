@@ -133,9 +133,12 @@ CheckResult check_preflop(const std::string& json_text);
 // this text is the exact engine's TreeConfig for the root, which is what the blueprint's postflop subtree is
 // built from, so the two trees are the same by construction (tested node for node, mc10.md). Throws
 // std::invalid_argument when `root` is not a flop root with a postflop entry, or the spot is not normalized.
+// MC11: a non-empty `tree_json` (a gs.spot/2 `tree` object, e.g. a "sizes" tree) replaces the entry's tree; any
+// heads-up flop root then projects, with or without a tree.postflop entry.
 std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
                                int32_t root, const std::string& board,
-                               const std::array<std::string, 2>* ranges = nullptr);
+                               const std::array<std::string, 2>* ranges = nullptr,
+                               const std::string* tree_json = nullptr);
 // Every hand (1,326 combos), as a range text: the projection's default range.
 extern const char* const kFullRangeText;
 // The board postflop_root_spot uses when only the tree matters (its cards never change the betting tree).

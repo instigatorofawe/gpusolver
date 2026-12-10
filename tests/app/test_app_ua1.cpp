@@ -396,6 +396,7 @@ TEST(app_ua1_flop_classes_and_random_flop) {
 // §3.3 over a real blueprint (HU, synthetic buckets): the flop root offers the flop; the picker's three slots, typed
 // cards, ⌘ arrows on one flop card, random and last flop; postflop nodes with flags; runouts gated by the node.
 TEST(app_ua1_blueprint_flop_picking) {
+  const test::SmallOpenValueBudget values;  // the opened file's values: 16,384 deals a node, no time cap
   test::TempDir tmp("ua1_pick");
   const fs::path bp = tmp / "hu_bp.isol";
   const std::string made = make_solution(test::source_path("schemas/examples/v2/hu_100bb_blueprint.ispot"),

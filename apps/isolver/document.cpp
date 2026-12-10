@@ -282,6 +282,13 @@ void Document::bind_window() {
     if (size_t(i) >= tab_geometry_.size()) tab_geometry_.resize(size_t(i) + 1);
     tab_geometry_[size_t(i)] = {x, y, width, height};
   });
+  link_buttons_ = std::make_shared<slint::VectorModel<MenuEntry>>();  // UA2
+  w.set_link_buttons(link_buttons_);
+  w.on_link_geometry([this](int i, float x, float y, float width, float height) {
+    if (i < 0) return;
+    if (size_t(i) >= link_geometry_.size()) link_geometry_.resize(size_t(i) + 1);
+    link_geometry_[size_t(i)] = {x, y, width, height};
+  });
   theme_menu_ = std::make_shared<slint::VectorModel<MenuEntry>>();
   w.set_sub_theme(theme_menu_);
   apply_theme_menu();
@@ -534,6 +541,16 @@ MenuState Document::menu_state(std::string_view id) const {
                 (!w.preflop() || snap->node().flags.locks);
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
+  } else if (id == "analysis.solve_exact") {  // UA2: at a heads-up postflop node of a blueprint
+    const auto* snap = w.browser().snapshot();
+    m.enabled = src && w.preflop() && snap && gs::app::exact_solve_applies(snap->node());
+    const auto a = app_.model().availability(w);
+    if (a && a->hit) m.title = "Open Exact Solution";
+  } else if (id == "analysis.from_blueprint" || id == "analysis.compare_blueprint") {
+    m.enabled = src && w.exact_link().has_value();
+  } else if (id == "analysis.solve_further") {
+    const gs::app::ExactLink* l = ws_->exact_link_state();
+    m.enabled = l && l->offer_solve_further && !solving();
   } else if (id == "file.export.csv") {
     m.enabled = src && w.browser().snapshot() != nullptr;
   } else if (id == "file.export.image") {
@@ -701,6 +718,10 @@ bool Document::shell_command(std::string_view id) {
     open_node_locking();
   } else if (id == "analysis.compare_nodes") {
     open_compare_nodes();
+  } else if (id == "analysis.solve_exact" || id == "analysis.from_blueprint" || id == "analysis.solve_further") {
+    app_.exact_command(id, *this);  // UA2: these open or show other windows
+  } else if (id == "analysis.compare_blueprint") {
+    compare_with_blueprint();
   } else if (id == "edit.clear_filter") {
     views_.command("filter.clear");
   } else if (id == "file.export.csv") {
@@ -1247,9 +1268,82 @@ void Document::tick() {
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   if (pf_) pf_->tick();      // MC7
+  sync_link_bar();           // UA2
   sync_status();
   settle_close();
   if (app_.options().measure_s > 0) measure_tick();
+}
+
+// ---- UA2: the blueprint / exact-solve link bar (unified_app.md §3.5) -------------------------------------
+
+void Document::sync_link_bar() {
+  if (!ws_ || closing_) return;
+  gs::app::AppModel& m = app_.model();
+  gs::app::Workspace& w = *ws_;
+  std::weak_ptr<bool> alive = alive_;
+  // A blueprint at a heads-up postflop node: is there an exact solve of its flop? (once per flop; off-thread)
+  if (w.preflop() && w.browser().source() && !w.browser().loading())
+    if (const auto* snap = w.browser().snapshot(); snap && gs::app::exact_solve_applies(snap->node()))
+      m.exact_availability(w, [this, alive](const gs::app::AppModel::ExactAvailability&) {
+        if (!alive.expired() && ws_ && !closing_) refresh_menus();
+      });
+  // An exact solve: the root values side by side, again whenever the solve's values move.
+  if (m.exact_root_due(w))
+    m.refresh_exact_root(w, [this, alive] {
+      if (!alive.expired()) sync_link_bar();
+    });
+  gs::app::LinkBar b = m.link_bar(w);
+  auto same_ids = [](const gs::app::LinkBar& x, const gs::app::LinkBar& y) {
+    return x.buttons.size() == y.buttons.size() &&
+           std::equal(x.buttons.begin(), x.buttons.end(), y.buttons.begin(),
+                      [](const auto& a, const auto& c) { return a.id == c.id && a.title == c.title; });
+  };
+  if (b.visible == link_bar_.visible && b.text == link_bar_.text && b.detail == link_bar_.detail &&
+      b.tip == link_bar_.tip && same_ids(b, link_bar_))
+    return;
+  const bool buttons_changed = !same_ids(b, link_bar_);
+  link_bar_ = std::move(b);
+  auto& win = *window_;
+  win.set_link_visible(link_bar_.visible);
+  win.set_link_text(ss(link_bar_.text));
+  win.set_link_detail(ss(link_bar_.detail));
+  win.set_link_tip(ss(link_bar_.tip));
+  if (!buttons_changed) return;
+  link_geometry_.clear();
+  while (link_buttons_->row_count() > link_bar_.buttons.size()) link_buttons_->erase(link_buttons_->row_count() - 1);
+  for (size_t i = 0; i < link_bar_.buttons.size(); ++i) {
+    MenuEntry e;
+    e.id = ss(link_bar_.buttons[i].id);
+    e.title = ss(link_bar_.buttons[i].title);
+    e.enabled = true;
+    if (i < link_buttons_->row_count())
+      link_buttons_->set_row_data(i, e);
+    else
+      link_buttons_->push_back(e);
+  }
+  refresh_menus();
+}
+
+std::optional<Document::TabGeometry> Document::link_button_geometry(std::string_view id) const {
+  if (!link_bar_.visible) return std::nullopt;
+  for (size_t i = 0; i < link_bar_.buttons.size() && i < link_geometry_.size(); ++i)
+    if (link_bar_.buttons[i].id == id && link_geometry_[i].width > 0) return link_geometry_[i];
+  return std::nullopt;
+}
+
+// Compare with Blueprint…: the blueprint's node (Before) against this exact solve's (After), in the blueprint's suits.
+void Document::compare_with_blueprint() {
+  if (!ws_ || closing_ || !compare_nodes_) return;
+  std::weak_ptr<bool> alive = alive_;
+  app_.model().compare_with_blueprint(*ws_, [this, alive](const gs::app::AppModel::CrossCompare& c) {
+    if (alive.expired() || !ws_ || closing_ || !compare_nodes_) return;
+    if (!c.status.ok()) {
+      set_status("Compare with Blueprint: " + (c.status.message.empty() ? std::string("failed") : c.status.message));
+      return;
+    }
+    emit("compare-blueprint:" + c.before.header.path + "|" + c.after.header.path);
+    compare_nodes_->open_pair(c.before, c.after, c.before_label, c.after_label, false);
+  });
 }
 
 void Document::sync_status() {

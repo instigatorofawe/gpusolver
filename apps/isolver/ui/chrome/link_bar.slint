@@ -1,0 +1,65 @@
+// UA2 (docs/design/unified_app.md §3.5, docs/design/ua2.md): the bar under the tab strip that links a blueprint and
+// its exact heads-up solves. In a blueprint window at a heads-up postflop node it offers Solve This Flop Exactly (or
+// Open Exact Solution when one exists); in an exact solve's window it names the blueprint node it came from, shows
+// the root values side by side and offers From Blueprint, Compare with Blueprint… and, for a saved solve less
+// accurate than the target, Solve Further. The text and buttons come from gs::app::AppModel::link_bar; a button
+// calls command(id) with its command id.
+//
+// geometry(index, x, y, width, height): each button reports where it is in window coordinates whenever that
+// changes (the gate clicks the buttons with real pointer events).
+import { MenuEntry } from "../types.slint";
+import { Border, Size, Space, Stroke, Surface, Body, Caption, PkButton } from "../tokens/tokens.slint";
+
+export component LinkBar inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> tip;  // the text's tooltip (what the projection leaves out)
+    in property <[MenuEntry]> buttons;
+    callback command(string /* command id */);
+    callback geometry(int, length, length, length, length);
+
+    height: Size.control-h + Space.sm;
+    background: Surface.raised;
+    Rectangle {
+        y: parent.height - Stroke.hairline;
+        height: Stroke.hairline;
+        background: Border.subtle;
+    }
+    HorizontalLayout {
+        padding-left: Space.lg;
+        padding-right: Space.sm;
+        spacing: Space.md;
+        Rectangle {
+            horizontal-stretch: 1;
+            Body {
+                width: parent.width;
+                height: parent.height;
+                text: root.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+        }
+        if root.detail != "": Caption {
+            text: root.detail;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        for b[i] in root.buttons: VerticalLayout {
+            alignment: center;
+            button := PkButton {
+                text: b.title;
+                enabled: b.enabled;
+                property <length> ax: self.absolute-position.x;
+                property <length> ay: self.absolute-position.y;
+                init => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+                changed ax => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+                changed ay => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+                changed width => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+                changed height => { root.geometry(i, self.ax, self.ay, self.width, self.height); }
+                clicked => { root.command(b.id); }
+            }
+        }
+    }
+}

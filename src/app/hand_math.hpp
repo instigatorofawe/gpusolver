@@ -7,7 +7,7 @@
 // opponent's reach over the combos compatible with c and the board. When the NodeView carries no
 // `matchups`, they are computed here (inclusion-exclusion, O(1326)).
 //
-// Standard errors (MC19, gui_contracts.md §4.16): when the NodeView carries ev_se / action_ev_se, an
+// Standard errors (MC19, gui_contracts.md §4.17): when the NodeView carries ev_se / action_ev_se, an
 // aggregate's error is the same weighted mean of its combos' errors. The combos' errors are correlated (one
 // estimate serves them all), so this is an upper bound of the aggregate's error (a standard deviation of a
 // weighted mean is at most the weighted mean of the standard deviations), never an understatement. A combo

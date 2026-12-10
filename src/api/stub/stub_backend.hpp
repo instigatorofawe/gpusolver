@@ -15,9 +15,10 @@ struct StubBackendOptions {
 
 std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts = {});
 
-// A built stub backend at a fixed iteration with values, as solution_open returns for any file.
+// A built stub backend at a fixed iteration with values, as solution_open returns for any file. `engine_json`: the
+// options it is built with (UA2: the file's provenance.derived_from as {"derived_from": {...}}).
 std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration,
-                                                                bool full = false);
+                                                                bool full = false, const std::string& engine_json = "");
 
 // Default spot of the stub (S3 QsJh2h, SRP ranges), as gs.spot/2 text.
 const std::string& default_stub_spot_json();

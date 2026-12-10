@@ -188,6 +188,8 @@ App::App(LaunchOptions o, fs::path executable)
   model_.on_solution_file_used = [this](const fs::path& p) {
     if (library_) library_->on_solution_file_used(p);
   };
+  // UA2: the exact-solve lookups by spot key read the Library window's store (the model opens its own before it).
+  model_.library_store = [this] { return library_ ? library_->store_ref() : gs::app::StoreRef{}; };
   model_.load();
   for (const auto& e : model_.load_errors()) std::fprintf(stderr, "isolver-gui: %s\n", e.c_str());
   dialogs_ = make_file_dialogs(opt_.file_dialog);
@@ -533,6 +535,57 @@ Document* App::continue_solution_path(const fs::path& file, std::string known_sp
 
 Document* App::open_spot_document(gs::app::SpotDocument doc) {
   return add_document(model_.new_window(std::move(doc)));
+}
+
+// ---- UA2: a blueprint's heads-up flop solved exactly (unified_app.md §3.5) --------------------------------
+
+void App::exact_command(std::string_view id, Document& from) {
+  gs::app::Workspace* ws = from.workspace();
+  if (!ws) return;
+  note_activated(from);
+  std::weak_ptr<bool> alive = alive_;
+  const std::string label = id == "analysis.solve_exact"     ? "Solve This Flop Exactly"
+                            : id == "analysis.from_blueprint" ? "From Blueprint"
+                                                              : "Solve Further";
+  auto done = [this, alive, ws, label](const gs::app::AppModel::ExactResult& r) {
+    if (!alive.expired()) exact_result(ws, label, r);
+  };
+  event("exact-command:" + std::string(id));
+  if (id == "analysis.solve_exact")
+    model_.solve_flop_exactly(*ws, done);
+  else if (id == "analysis.from_blueprint")
+    model_.open_blueprint_of(*ws, done);
+  else if (id == "analysis.solve_further")
+    model_.solve_further(*ws, done);
+}
+
+void App::exact_result(const gs::app::Workspace* from, const std::string& label,
+                       const gs::app::AppModel::ExactResult& r) {
+  // Every window the model made gets its document, also when its Build failed (it says why).
+  Document* d = nullptr;
+  if (r.window) {
+    d = find_document(r.window);
+    if (!d) {
+      d = add_document(r.window);
+    } else {
+      d->window()->show();
+      note_activated(*d);
+      d->apply_settings();  // the node it was moved to
+    }
+  }
+  const std::string msg = !r.message.empty() ? r.message
+                          : r.status.ok()    ? std::string()
+                                             : label + ": " + (r.status.message.empty() ? "failed" : r.status.message);
+  if (!r.status.ok()) event("exact-failed:" + msg);
+  if (d) {
+    if (r.outcome.kind == gs::app::Outcome::Kind::kPrompt || r.outcome.kind == gs::app::Outcome::Kind::kNeedsPath)
+      d->handle_outcome(r.outcome);  // the memory preflight's question
+    if (!msg.empty()) d->set_status(msg);
+    d->sync_link_bar();
+    event("exact:" + label + ":" + d->display_name() + (r.created ? ":new" : "") + (r.solving ? ":solving" : ""));
+  } else if (Document* src = find_document(from); src && !msg.empty()) {
+    src->set_status(msg);
+  }
 }
 
 void App::add_node_favorite(Document& from) {

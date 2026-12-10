@@ -395,7 +395,7 @@ tests, as for C1–C9 (gui.md §6).
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
-| `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.16) | MC19 | the app's ± and uncertain EVs |
+| `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
 `Capabilities.runouts` is **true** for heads-up postflop solutions (since E9) and MC10 blueprints (since UA1; other
@@ -1176,7 +1176,82 @@ file a blueprint (`nlhe_mccfr`) loads instead of the one its header's `file_hint
 fingerprint is still checked. A missing or wrong file is not an open error: the solution opens, preflop browses,
 and flop roots answer `kAbstractionMissing` with the message naming the file. Other engines ignore the field.
 
-### 4.16 MC19 additions: standard errors of sampled values (C1, C5; 2026-12-09)
+### 4.16 MC11 additions: projection, path translation, flop evaluation (C1, C9; 2026-12-09)
+
+The engine side of unified_app.md §3.5 (UA2 builds the GUI command on it) and of preflop_scope.md §5.6 / §6
+(T1-T3). All additive: new types at the end of types.hpp, three `Solution` methods, three free functions in
+poker.hpp, one `hu_postflop` engine option, one optional provenance key (gsol_format.md §3.1).
+
+| Addition | Where | What |
+|---|---|---|
+| `ProjectQuery`, `Projection` | types.hpp | the query (`path`, optional `tree_json`) and the projected spot with its key, `derived_from_json`, the source's root path, the queried node's projected path, seats, pot, stack, combos |
+| `Solution::project(q)`, `project(path)` | engine.hpp | the heads-up flop spot of a preflop-rooted solution's flop decision (milliseconds) |
+| `PathTranslation`, `to_projected_path`, `to_blueprint_path` | types.hpp, poker.hpp, `src/api/bridge.cpp` | paths both ways through `derived_from` and a suit map (pure string work) |
+| `SuitMap`, `spot_suit_map(from, to)` | types.hpp, poker.hpp | the suit permutation between two spots with one `spot_key` (a cache hit on an isomorphic flop) |
+| `FlopEvalQuery`, `FlopEval`, `Solution::evaluate_flop(q)` | types.hpp, engine.hpp, `src/api/flop_eval.cpp` | T1-T3 at one flop decision: blocking, CPU, the caller's thread |
+| engine option `derived_from` | `hu_postflop` options schema | an object, recorded as `provenance.derived_from` (live and saved); not read by the solve; `null` = not given, as for every engine option |
+
+**Projection.** `path` is a flop decision `<preflop line>/D<flop>` (any card order; the answer's `root_path` is
+canonical) or a node below it (`projected_path` then names that node in the projected spot; the spot is the
+same). The node is looked up in the projected spot's tree: the blueprint's, or the chosen `tree_json` (also at a
+root without a `tree.postflop` entry). Seats are `[OOP, IP]` of the pot (the projected spot's seats 0 and 1; `seats` / `seat_ids` name them in the
+source). Ranges are each seat's reach at the flop root, per combo, with the board's combos removed (`Range` text;
+`combos` = their sums). Pot = the line's pot (antes and dead money included); stacks = the effective stack behind
+for both; the tree is the root's `tree.postflop` sizes entry, or `tree_json` (a gs.spot/2 `tree` object;
+`blueprint_tree` false, `derived_from.tree` `"chosen"`). Projection is exact for the heads-up game it defines:
+folded players' cards are not removed (preflop_scope.md §4.1). Codes: `kInvalidArgument` (not a flop decision or
+below one, a malformed flop, a bad `tree_json`, an empty range), `kNotFound` (no such node), `kUnsupported` (a
+heads-up engine's solution, a multiway flop, no tree for the root without `tree_json`). Live jobs and opened files
+answer alike; a live job's `derived_from.solution_id` is `""` (it has none until saved).
+
+**Solving it.** Build a `hu_postflop` job on `spot_json` with engine options `{"derived_from": <derived_from_json>,
+...}`; the solution's `provenance_json()` and every save carry it. `isolver eval --project` writes such a
+gs.spotdoc/2 and `isolver solve` passes the document's `derived_from` through.
+
+**Paths.** `to_projected_path(derived_from, blueprint_path, map)` turns `<prefix>/D<flop>/<suffix>` into `<suffix>`
+(`-` at the flop decision); `to_blueprint_path` the reverse. `map` (`map[blueprint suit] = projected suit`, c d h s
+= 0..3) defaults to `derived_from.translation.suit_map`; for another flop of the same line with an empty map the
+permutation carrying that flop onto `derived_from.board` is searched. Seat prefixes (`BB:X`) are accepted and
+dropped. `kNotFound`: another line, another (non-isomorphic) flop, or a node above the flop decision;
+`kInvalidArgument`: malformed input. Turn and river cards keep their display suits after mapping: each solution's
+`canonical_path` resolves isomorphic cards, as for any typed path.
+
+**Suit maps.** `spot_suit_map(from, to)`: both must be valid postflop spots with equal version-3 keys; the map is
+`inverse(to.suit_perm) ∘ from.suit_perm` (spot_key's `suit_perm[old] = canonical`), so it carries `from`'s board and
+ranges onto `to`'s. Different keys: `kInvalidArgument`.
+
+**Evaluation (`gs.flop_eval/1`).** `evaluate_flop` needs a flop decision (`projected_path` "-") with the
+blueprint's abstract postflop (an `nlhe_mccfr` blueprint whose abstraction is loaded; `kUnsupported` otherwise). It
+solves the projection on the CPU engine (DCFR defaults, `threads`, `isomorphism`) until `target_pct` or
+`max_iterations`, then sets the blueprint's strategy on every node instance (each combo plays its bucket's row on
+that instance's board) and measures it. That is valid under isomorphism only if the bucket map is invariant under
+the suit swaps the engine uses: before solving, every swap the engine will use on this flop and these ranges is
+checked against the bucket map, hand by hand, and isomorphism is turned off when one fails
+(`projection.isomorphism` false, `buckets_suit_invariant` false, `isomorphism_note` names the board). The report:
+
+| Key | Content |
+|---|---|
+| `schema`, `units` | `"gs.flop_eval/1"`; the units used below |
+| `source` | the projection's `derived_from` |
+| `projection` | `spot_key`, `root_path`, `seats` (ids), `pot`, `stack`, `combos`, `hands`, `nodes` (template), `isomorphism` (in effect), `isomorphism_requested`, `buckets_suit_invariant` (`null` when isomorphism was not requested), `iso_check_s`, `isomorphism_note` (only when the check turned it off), `abstraction`, `buckets`, `memory_bytes` (the exact solver) |
+| `exact` | `iterations`, `target_pct`, `exploitability_chips` / `_pct` / `_mbb`, `br`, `value` (per seat), `game_value`, `trace` (`[iteration, seconds, pct]`), `build_s`, `solve_s` |
+| `t1` | the blueprint in the same game: `exploitability_*`, `br`, `value`, `game_value`, `gain_chips` / `gain_pct` (each seat's best response minus its value against the blueprint), `br_vs_exact_pct` (that best response minus the exact value), `value_diff_chips`, `l1` (`flop`, `turn`, `river`, `all`: reach-weighted Σ\|blueprint − exact\| over actions, 0 to 2, weighted by the hand's reach, the opponent's compatible reach and the chance probability under the exact profile), `seconds` |
+| `t2` | `null` without sizes; else `sizes`, `translation`, `br` (each seat's best response on its richer tree), `gain_vs_t1_pct`, `br_vs_exact_pct`, `unmapped_decisions`, `nodes`, `memory_bytes`, `not_extended` (per seat: JSON pointers of the bet size lists left as they were), `seconds`, or `error` |
+| `t3` | `seats`: per seat `mean_diff_bb`, `mean_abs_diff_bb`, `max_abs_diff_bb`, `max_class`, `classes` (`class`, `combos`, `ev_exact_bb`, `ev_blueprint_bb`, `diff_bb`; weights = range weight × the opponent's compatible weight); `preflop_shift` `null` (not built, mc11.md §5) |
+| `peak_memory_bytes` | the largest sum of solver arenas alive at once (the exact solver is released before T2, so this is the largest single arena) |
+| `seconds` | wall time |
+
+Values are the engine's best-response convention (chips relative to half the starting pot), so `br` and `value`
+compare within one report; percentages divide by the starting pot. T2 adds the sizes to every bet size list of the
+best responder: its per-street `bet` entries, OOP's donk sizes and the `bet` of `tree.edits`' replace_sizes (one for
+both seats is split per seat; its raises unchanged). A donk street set to `"none"` and
+`tree.one_size_after_raise.bet` (shared by both seats) stay as they are and are listed in `not_extended`. The blueprint seat plays its own strategy, mapping each of its
+actions to the richer tree's same-kind action nearest in pot-relative size, and maps the responder's off-tree
+bets to the blueprint's two neighbouring sizes by the pseudo-harmonic rule (Ganzfried & Sandholm 2013), rounded
+to the likelier one (deterministic, so the number is a best response to one fixed strategy). `isolver eval` runs
+it from the command line (`gs.flop_evals/1`: `{schema, file, reports: [gs.flop_eval/1 ...]}`).
+
+### 4.17 MC19 additions: standard errors of sampled values (C1, C5; 2026-12-09)
 
 Additive: two fields at the end of the value block of `NodeView` (types.hpp), no new query field.
 
