@@ -112,6 +112,9 @@ TEST(api_plo_equity_mc) {
   const HandEquity nl = equity_mc("nlhe", {"QQ+", "AKs"}, {}, 20000, 1, 2);
   CHECK(nl.status.ok());
   CHECK(nl.equity[0] > 0.6 && nl.equity[0] < 0.7);
+  const HandEquity nr = equity_mc("nlhe", {"AsAh", "*"}, {}, 20000, 1, 2);  // AA vs a random hand: about 85%
+  CHECK(nr.status.ok());
+  CHECK(nr.equity[0] > 0.83 && nr.equity[0] < 0.87);
   const HandEquity bad = equity_mc("plo4", {"AA**", "AKs"}, {}, 1000, 1, 1);
   CHECK(bad.status.code == Code::kParseError && bad.status.location == "ranges/1");
   // Ranges that cannot be dealt together.

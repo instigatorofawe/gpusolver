@@ -257,6 +257,7 @@ HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const 
       const std::string at = "ranges/" + std::to_string(i);
       gs::WeightedHands& w = players[i];
       if (v == gs::Variant::kNlhe) {
+        if (ranges[i] == "*") continue;  // a random hand (range.hpp has no "every hand" token)
         gs::Range rg;
         try {
           rg = gs::Range::parse(ranges[i]);
