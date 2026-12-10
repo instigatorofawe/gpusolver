@@ -468,8 +468,7 @@ TEST(app_u15_node_cache_and_prefetch) {
   // Wait for the background prefetch of every root child (generous: a loaded machine, e.g. ctest -j4 in a VM,
   // took longer than the old 0.5 s and the child taken below was not cached yet).
   const size_t children = b.snapshot() ? b.snapshot()->node().header.actions.size() : 1;
-  for (int i = 0; i < 1000 && b.prefetched_count() < children; ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  test::wait_until(5, [&] { return b.prefetched_count() >= children; });
   CHECK(b.prefetched_count() >= 1);
   const uint64_t hits_before = b.cache_hits();
   const uint64_t sent_before = b.queries_sent();
@@ -500,9 +499,8 @@ TEST(app_u15_node_cache_and_prefetch) {
   b.go_to("-");
   CHECK(settle(b, ui));
   const uint64_t pf0 = b.prefetched_count();
-  for (int i = 0; i < 100 && b.prefetched_count() < pf0 + 2; ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  CHECK(b.prefetched_count() >= pf0 + 2);
+  // As above: up to 5 s x GPUSOLVER_TEST_TIME_SCALE (0.5 s, unscaled, failed once under ASan on a loaded Mac).
+  CHECK(test::wait_until(5, [&] { return b.prefetched_count() >= pf0 + 2; }));
   b.set_extra_fields(0);
   const uint64_t sent_pf = b.queries_sent();
   b.go_to("X");
