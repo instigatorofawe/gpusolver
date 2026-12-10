@@ -4,7 +4,7 @@
 //
 //   isolver-gui [FILE...] [--engine ID] [--backend B] [--threads N] [--profile P] [--target PCT]
 //               [--max-iters N] [--autostart] [--measure S] [--auto-quit S] [--snapshot FILE.png]
-//               [--report FILE] [--config-dir DIR] [--file-dialog KIND] [--no-restore]
+//               [--report FILE] [--config-dir DIR] [--file-dialog KIND] [--no-restore] [--new-game KIND]
 //               [--smoke] [--gate DIR] [--e2e DIR [--e2e-spot FILE] [--e2e-targets LIST]]
 //               [--perf DIR [--perf-spot FILE] [--perf-window S]] [--gallery]
 #include <cstdio>
@@ -18,6 +18,7 @@
 #include "app.hpp"
 #include "app/cards.hpp"
 #include "app/deep_link.hpp"
+#include "app/game_chooser.hpp"
 #include "app/grid_model.hpp"
 #include "app/hand_math.hpp"
 #include "app/job_model.hpp"
@@ -42,7 +43,8 @@ namespace fs = std::filesystem;
 const char* const kUsage =
     "usage: isolver-gui [FILE...] [options]\n"
     "  FILE                 .ispot / gs.spot/2 .json spot (edit mode) or .isol solution (browse mode);\n"
-    "                       without one, an untitled spot from the first template\n"
+    "                       without one (and no session to restore), an untitled window on File > New's\n"
+    "                       game chooser, the game used last selected\n"
     "  --engine ID          engine id (default hu_postflop; hu_postflop_stub for a synthetic solve)\n"
     "  --preflop-engine ID  preflop documents' engine (default nlhe_mccfr when present, else the stub)\n"
     "  --backend B          hybrid or cpu (default: the document's)\n"
@@ -58,7 +60,9 @@ const char* const kUsage =
     "  --report FILE        append the measurement / gate report to FILE\n"
     "  --config-dir DIR     settings, recent files and window state here instead of the user's\n"
     "  --file-dialog KIND   auto (default), native, inapp, zenity or kdialog (env ISOLVER_FILE_DIALOG)\n"
-    "  --no-restore         do not restore or record window state\n"
+    "  --no-restore         do not restore or record window state (an untitled launch window is heads-up\n"
+    "                       postflop, without the game chooser)\n"
+    "  --new-game KIND      the untitled launch window's game, without the chooser: preflop or hu_postflop\n"
     "  --smoke              open a spot, solve until the first grid, quit (exit 1 when none appears)\n"
     "  --gate DIR           run the S1 feature gate; screenshots and its config dir go to DIR\n"
     "  --e2e DIR            run the end-to-end scenario on a small flop (real engine): Build, Go, browse, save,\n"
@@ -239,6 +243,15 @@ int main(int argc, char** argv) {
       o.file_dialog = value("--file-dialog");
     else if (a == "--no-restore")
       o.restore_state = false;
+    else if (a == "--new-game") {  // UA3
+      const std::string k = value("--new-game");
+      const gs::app::GameEntry* g = gs::app::find_game(k);
+      if (!g || !gs::app::game_offered(g->kind)) {
+        std::fprintf(stderr, "isolver-gui: --new-game: preflop or hu_postflop, not %s\n", k.c_str());
+        return 2;
+      }
+      o.new_game = g->kind;
+    }
     else if (a == "--gate")
       gate_dir = value("--gate");
     else if (a == "--e2e")

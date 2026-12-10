@@ -221,7 +221,8 @@ std::string Settings::to_json() const {
         {"autosave_documents", files.autosave_documents},
         {"autosave_interval_s", files.autosave_interval_s},
         {"autosave_solution", files.autosave_solution},
-        {"reopen_documents", files.reopen_documents}}},
+        {"reopen_documents", files.reopen_documents},
+        {"show_game_chooser", files.show_game_chooser}}},
       {"shortcuts",
        {{"vertical_browsing_ctrl", shortcuts.vertical_browsing_ctrl},
         {"number_keys_take_actions", shortcuts.number_keys_take_actions}}},
@@ -324,6 +325,7 @@ Settings Settings::from_json(const std::string& text, std::string* error, LoadIn
   read(f, "autosave_interval_s", s.files.autosave_interval_s);
   read(f, "autosave_solution", s.files.autosave_solution);
   read(f, "reopen_documents", s.files.reopen_documents);
+  read(f, "show_game_chooser", s.files.show_game_chooser);
   const json& k = section(j, "shortcuts");
   read(k, "vertical_browsing_ctrl", s.shortcuts.vertical_browsing_ctrl);
   read(k, "number_keys_take_actions", s.shortcuts.number_keys_take_actions);

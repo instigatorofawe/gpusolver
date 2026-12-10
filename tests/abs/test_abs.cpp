@@ -4,6 +4,7 @@
 // on full-size tables (index consistency, suit-permutation invariance), the 1,755 flop classes.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -721,4 +723,51 @@ TEST(abs_ladder_presets) {
     threw = true;
   }
   CHECK(threw);
+}
+
+TEST(abs_build_marker_and_effective_preset) {
+  // UA3: a build is named by its settings: the preset when every setting that shapes the tables is the preset's,
+  // else "custom" (so a `--preset b2000 --seed 7` build leaves no b2000 marker for the app to show as building).
+  BuildConfig c = preset_config("b2000");
+  CHECK(effective_preset(c) == "b2000");
+  c.check_samples = {0, 0, 0};  // the self-checks leave the tables as they are
+  CHECK(effective_preset(c) == "b2000");
+  const std::vector<std::function<void(BuildConfig&)>> departures = {
+      [](BuildConfig& x) { x.seed = 7; },
+      [](BuildConfig& x) { x.max_iters[1] = 5; },
+      [](BuildConfig& x) { x.init_sample = 1000; },
+      [](BuildConfig& x) { x.lloyd_sample = 0; },
+      [](BuildConfig& x) { x.lloyd_per_bucket = 1; },
+      [](BuildConfig& x) { x.hamerly = false; },
+      [](BuildConfig& x) { x.buckets = {2000, 2000, 1000}; },
+  };
+  for (const auto& d : departures) {
+    BuildConfig x = preset_config("b2000");
+    d(x);
+    CHECK(effective_preset(x) == "custom");
+  }
+  BuildConfig unknown;
+  unknown.preset = "nope";
+  CHECK(effective_preset(unknown) == "custom");
+
+  // The marker: created, refreshed by its own heartbeat (no log needed), removed at the end; none for "custom".
+  gs::test::ScopedTempDir tmp("abs_marker");
+  const std::filesystem::path p = build_marker_path("b2000", tmp.path());
+  {
+    BuildMarker none("custom", tmp.path());
+    CHECK(none.path().empty() && !std::filesystem::exists(build_marker_path("custom", tmp.path())));
+  }
+  {
+    BuildMarker m("b2000", tmp.path(), std::chrono::milliseconds(20));
+    CHECK(m.path() == p && std::filesystem::exists(p));
+    const auto old = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
+    std::filesystem::last_write_time(p, old);
+    bool refreshed = false;
+    for (int i = 0; i < 200 && !refreshed; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      refreshed = std::filesystem::last_write_time(p) > old + std::chrono::minutes(30);
+    }
+    CHECK(refreshed);
+  }
+  CHECK(!std::filesystem::exists(p));
 }

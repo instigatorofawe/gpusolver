@@ -103,6 +103,9 @@ struct Settings {
     int32_t autosave_interval_s = 30;   // >= 5
     bool autosave_solution = false;     // save a finished solve to Library/Solutions (D25: off, Pio-like)
     bool reopen_documents = true;       // reopen the documents open at quit (session restore)
+    // UA3: a launch with nothing to reopen shows File ▸ New's game chooser over its untitled window (the kind used
+    // last preselected, stored with the window state: UiStateStore::last_new_game); off: that kind opens directly.
+    bool show_game_chooser = true;
     bool operator==(const Files&) const = default;
   } files;
   struct Shortcuts {

@@ -7,7 +7,8 @@
 //  * splitter fractions by name ("browser.main", ...);
 //  * per document (.ispot / .isol path): last node and ViewState, so reopening restores the last node. An
 //    .ispot also stores them in its own `ui` block; a .isol is read-only, so this is its only record;
-//  * the documents open at quit (session restore).
+//  * the documents open at quit (session restore);
+//  * UA3: Files ▸ the game File ▸ New used last ("files": {"last_new_game": ...}; game_chooser.hpp reads it).
 #pragma once
 
 #include <cstdint>
@@ -67,6 +68,14 @@ class UiStateStore {
   const std::vector<std::filesystem::path>& open_documents() const { return open_; }
   void set_open_documents(std::vector<std::filesystem::path> docs) { open_ = std::move(docs); }
 
+  // UA3: the key of the game used last ("" = none); gs::app::last_game / set_last_game give it a type.
+  const std::string& last_new_game() const { return last_new_game_; }
+  void set_last_new_game(std::string key) {
+    if (key == last_new_game_) return;
+    last_new_game_ = std::move(key);
+    dirty_ = true;
+  }
+
   bool load(std::string* error = nullptr);  // missing file = empty state
   bool save(std::string* error = nullptr) const;
   bool dirty() const { return dirty_; }
@@ -77,6 +86,7 @@ class UiStateStore {
   std::map<std::string, double> splits_;
   std::map<std::string, DocumentUiState> docs_;
   std::vector<std::filesystem::path> open_;
+  std::string last_new_game_;
   mutable bool dirty_ = false;
 };
 

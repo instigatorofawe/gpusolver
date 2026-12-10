@@ -535,6 +535,10 @@ std::filesystem::path cache_path(std::string_view fingerprint, const std::filesy
   return (dir.empty() ? default_cache_dir() : dir) / (std::string(hex) + kFileExtension);
 }
 
+std::filesystem::path build_marker_path(std::string_view preset, const std::filesystem::path& dir) {
+  return (dir.empty() ? default_cache_dir() : dir) / (std::string(preset) + kFileExtension + "-building");
+}
+
 const std::vector<FlopClass>& canonical_flops() {
   static const std::vector<FlopClass> flops = [] {
     const RoundIndexer& ix = flop_indexer();
