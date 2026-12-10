@@ -1,6 +1,6 @@
 # PLO in iSolver: the UI design for PL7
 
-Status: design, 2026-12-09. Nothing here is built. It refines PL7 of plo_scope.md (§7.1-§7.3 and the PL6 / PL7
+Status: design, 2026-12-09, **accepted by the user the same day with every recommendation in §10.1; implementation deferred** (PL6x and PL7a-e are not scheduled). Nothing here is built. It refines PL7 of plo_scope.md (§7.1-§7.3 and the PL6 / PL7
 rows of §8.2) and follows unified_app.md §3.7: the shell stays neutral, and the PLO views come with PL7. Where
 this document and plo_scope.md §7.1 differ, this document is the newer decision. Data contracts named here go
 into gui_contracts.md as a "PL7 additions" section when the packages land; they are not in it yet.
@@ -770,7 +770,10 @@ docs/design/pl7{a..d}.md results files in the ua3.md form; gui_contracts.md "§4
 
 ## 10. Packages, and open decisions
 
-### 10.1 Open decisions for the user (each with a recommendation)
+### 10.1 Decisions (each recommendation accepted by the user, 2026-12-09)
+
+The user accepted the design and every recommendation below on 2026-12-09 and deferred implementation. The
+rows keep their original wording; read each recommendation as the decision.
 
 1. **[D-1] Start PL7a before PL4.** Entry and setup need only PL2 + PL3 merged and the stub; useful for building
    PLO trees early, though "PLO starts after preflop M5" stands. *Recommended:* yes, once M5 is done or when a
