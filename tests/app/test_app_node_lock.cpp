@@ -452,7 +452,8 @@ TEST(app_workspace_rebuild_without_iso_cancel_and_seat_gains) {
   // M5 + n1: Workspace::rebuild_without_isomorphism(), cancel_pending() clearing pending locks, and seat labels
   // in JobModel::status_line() / stats().
   auto spin = [](Workspace& w, ManualPoster& ui, auto&& pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::duration<double>(5 * gs::test::time_scale());
     while (std::chrono::steady_clock::now() < deadline) {
       w.tick();
       ui.drain();
