@@ -166,7 +166,7 @@ export component PreflopTab inherits Rectangle {
                             SetupField { report-probe: false; index: 14; label: "Turn raises"; label-width: Size.control-h * 5; show-summary: false; }
                             SetupField { report-probe: false; index: 15; label: "River bets"; label-width: Size.control-h * 5; show-summary: false; }
                             SetupField { report-probe: false; index: 16; label: "River raises"; label-width: Size.control-h * 5; show-summary: false; }
-                            SetupField { report-probe: false; index: 17; label: "Raise cap"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 17; label: "Betting cap"; label-width: Size.control-h * 5; show-summary: false; }
                         }
                         if PreflopState.postflop: ChoiceRow { label: "Abstraction"; id: "pf.abstraction"; value: PreflopState.abstraction; items: PreflopState.abstraction-items; allowed: PreflopState.abstraction-enabled; slot: 397; }
                         if PreflopState.postflop && PreflopState.abstraction-state != "": HorizontalLayout {

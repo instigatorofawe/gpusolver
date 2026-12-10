@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <string>
 
@@ -229,15 +230,22 @@ TEST(app_ua3_plan_launch) {
 }
 
 TEST(app_ua3_postflop_menu_helpers) {
-  CHECK(raise_cap_text({2, 2, 2}) == "2" && raise_cap_text({-1, -1, -1}).empty());
-  CHECK(raise_cap_text({1, 2, -1}) == "1 / 2 / -");
-  CHECK(parse_raise_cap("3") == (std::array<int, 3>{3, 3, 3}));
-  CHECK(parse_raise_cap(" 1 / 2/3 ") == (std::array<int, 3>{1, 2, 3}));
-  CHECK(parse_raise_cap("1,-,0") == (std::array<int, 3>{1, -1, 0}));
-  CHECK(parse_raise_cap("") == (std::array<int, 3>{-1, -1, -1}));
+  // The betting cap counts bets, the opening bet included (the HU tree tab's "Betting cap N bets"): N = raise_cap + 1.
+  // The default [2, 2, 2] is 3: a bet, a raise, then an all-in (cap_mode "nl").
+  CHECK(betting_cap_text({2, 2, 2}) == "3" && betting_cap_text({-1, -1, -1}).empty());
+  CHECK(betting_cap_text({0, 1, -1}) == "1 / 2 / -");
+  CHECK(parse_betting_cap("3") == (std::array<int, 3>{2, 2, 2}));
+  CHECK(parse_betting_cap(" 1 / 2/3 ") == (std::array<int, 3>{0, 1, 2}));
+  CHECK(parse_betting_cap("2,-,1") == (std::array<int, 3>{1, -1, 0}));
+  CHECK(parse_betting_cap("") == (std::array<int, 3>{-1, -1, -1}));
+  CHECK(parse_betting_cap("20") == (std::array<int, 3>{19, 19, 19}));
   std::string err;
-  CHECK(!parse_raise_cap("1/2", &err) && !err.empty());
-  CHECK(!parse_raise_cap("x") && !parse_raise_cap("21") && !parse_raise_cap("1.5"));
+  CHECK(!parse_betting_cap("1/2", &err) && !err.empty());
+  // 0 bets is no game (the old field's 0 made every bet all-in: 1 bet now), more than 20 is a typo.
+  err.clear();
+  CHECK(!parse_betting_cap("0", &err) && err.find("1 to 20") != std::string::npos);
+  CHECK(!parse_betting_cap("x") && !parse_betting_cap("21") && !parse_betting_cap("1.5"));
+  CHECK(!parse_betting_cap("1/0/1"));
 
   const SpotDocument plain = preflop_document(find_preflop_preset("6max_100bb")->setup);
   CHECK(!postflop_menu(plain.spot_json));  // flops paid at equity
@@ -248,6 +256,7 @@ TEST(app_ua3_postflop_menu_helpers) {
   CHECK(m->bet == (std::array<std::string, 3>{"33,75", "50,100", "50,100"}));
   CHECK(m->raise == (std::array<std::string, 3>{"3x", "3x", "3x"}));
   CHECK(m->raise_cap == (std::array<int, 3>{2, 2, 2}));
+  CHECK(betting_cap_text(m->raise_cap) == "3");
   // Within a gs.spotdoc/2 too.
   const std::string doc = json{{"schema", "gs.spotdoc/2"}, {"spot", spot_of(bp.spot_json)}}.dump();
   CHECK(postflop_menu(doc) == m);
@@ -294,6 +303,110 @@ TEST(app_ua3_postflop_menu_helpers) {
     CHECK(two && spot_of(*two)["tree"]["postflop"][1]["tree"]["sizes"]["river"][0]["raise"] == "2.5x");
   }
 
+  // Every key beside the entries that changes what the sizes mean, or that an edit would leave wrong, makes the menu
+  // shown only, with a note; keys that only adjust the sizes keep it editable.
+  struct Sibling {
+    const char* what;
+    std::function<void(json&)> set;  // on the rule's tree
+    const char* note;                // "" = still editable
+  };
+  const std::vector<Sibling> siblings = {
+      {"donk", [](json& t) { t["sizes"]["donk"] = {{"turn", "33"}, {"river", "33"}}; }, "Donk bets"},
+      {"donk none", [](json& t) { t["sizes"]["donk"] = {{"turn", "none"}}; }, "Donk bets"},
+      {"donk not an object", [](json& t) { t["sizes"]["donk"] = "33"; }, "Donk bets"},
+      {"donk empty", [](json& t) { t["sizes"]["donk"] = {{"turn", ""}, {"river", nullptr}}; }, ""},
+      {"donk null", [](json& t) { t["sizes"]["donk"] = nullptr; }, ""},
+      {"edits", [](json& t) { t["edits"] = json::array({{{"op", "remove_action"}, {"at", "r:0:B33"}}}); },
+       "Tree edits"},
+      {"edits empty", [](json& t) { t["edits"] = json::array(); }, ""},
+      {"one size after a raise", [](json& t) { t["one_size_after_raise"] = {{"bet", "50"}, {"raise", "3x"}}; },
+       "One size after a raise"},
+      {"one size null", [](json& t) { t["one_size_after_raise"] = nullptr; }, ""},
+      {"limit", [](json& t) { t["cap_mode"] = "limit"; }, "Limit betting"},
+      {"cap_mode null", [](json& t) { t["cap_mode"] = nullptr; }, ""},
+      {"raise_cap a string", [](json& t) { t["raise_cap"] = "2"; }, "raise cap"},
+      {"raise_cap negative", [](json& t) { t["raise_cap"] = {-1, 2, 2}; }, "raise cap"},
+      {"an unknown key", [](json& t) { t["after_raise"] = true; }, "after_raise"},
+      {"an unknown sizes key", [](json& t) { t["sizes"]["preflop"] = json::array(); }, "preflop"},
+      {"a seat option", [](json& t) { t["sizes"]["flop"][1]["dont_3bet"] = true; }, "dont_3bet"},
+      {"a seat id", [](json& t) { t["sizes"]["turn"][0]["seat"] = "BB"; }, "seat"},
+      {"a street missing", [](json& t) { t["sizes"].erase("river"); }, "without sizes"},
+      {"merging", [](json& t) { t["merging"] = 0.1; }, ""},
+      {"min bet and all-in spr", [](json& t) { t["min_bet"] = 100, t["add_allin_spr"] = 1.5; }, ""},
+  };
+  for (const Sibling& x : siblings) {
+    json sp = spot_of(bp.spot_json);
+    x.set(sp["tree"]["postflop"][0]["tree"]);
+    const auto r = postflop_menu(sp.dump());
+    const bool want_editable = std::string(x.note).empty();
+    if (!r || r->editable != want_editable || (!want_editable && r->note.find(x.note) == std::string::npos))
+      std::cerr << "  sibling '" << x.what << "': " << (r ? r->note : std::string("no menu")) << "\n";
+    CHECK(r && r->editable == want_editable);
+    if (r && !want_editable) {
+      CHECK(r->note.find(x.note) != std::string::npos);
+      CHECK(!patch_postflop_menu(sp.dump(), *m));  // nothing written
+    }
+  }
+  // In a second rule too: one rule the section cannot write makes the whole menu shown only.
+  {
+    json sp = spot_of(bp.spot_json);
+    json second = sp["tree"]["postflop"][0];
+    second["tree"]["sizes"]["donk"] = {{"river", "50"}};
+    sp["tree"]["postflop"].push_back(second);
+    const auto r = postflop_menu(sp.dump());
+    CHECK(r && !r->editable && r->note.find("Donk bets") != std::string::npos);
+  }
+
+  // Null or wrongly typed members never throw: the menu is shown (or absent), never an exception.
+  struct Odd {
+    const char* what;
+    std::function<void(json&)> set;  // on the spot
+    int expect;                       // 0: no menu (no rule the section reads), 1: shown only, 2: editable
+  };
+  auto rt = [](json& s) -> json& { return s["tree"]["postflop"][0]["tree"]; };
+  const std::vector<Odd> odd = {
+      {"raise null", [&](json& s) { rt(s)["sizes"]["flop"][0]["raise"] = nullptr; }, 1},  // differs from IP's 3x
+      {"both raises null", [&](json& s) { for (json& e : rt(s)["sizes"]["flop"]) e["raise"] = nullptr; }, 2},
+      {"bet a number", [&](json& s) { rt(s)["sizes"]["flop"][0]["bet"] = 33; }, 1},
+      {"raise an array", [&](json& s) { rt(s)["sizes"]["turn"][1]["raise"] = json::array({"3x"}); }, 1},
+      {"kind a number", [&](json& s) { rt(s)["kind"] = 5; }, 0},
+      {"kind null", [&](json& s) { rt(s)["kind"] = nullptr; }, 2},  // absent: a sizes tree
+      {"syntax null", [&](json& s) { rt(s)["syntax"] = nullptr; }, 2},
+      {"syntax a number", [&](json& s) { rt(s)["syntax"] = 1; }, 1},
+      {"sizes null", [&](json& s) { rt(s)["sizes"] = nullptr; }, 1},
+      {"sizes a string", [&](json& s) { rt(s)["sizes"] = "33"; }, 1},
+      {"street null", [&](json& s) { rt(s)["sizes"]["turn"] = nullptr; }, 1},
+      {"street an object", [&](json& s) { rt(s)["sizes"]["turn"] = json::object(); }, 1},
+      {"entry a string", [&](json& s) { rt(s)["sizes"]["river"][0] = "33"; }, 1},
+      {"tree null", [&](json& s) { s["tree"]["postflop"][0]["tree"] = nullptr; }, 0},
+      {"rule null", [&](json& s) { s["tree"]["postflop"][0] = nullptr; }, 0},
+      {"rule a number", [&](json& s) { s["tree"]["postflop"][0] = 7; }, 0},
+      {"postflop null", [&](json& s) { s["tree"]["postflop"] = nullptr; }, 0},
+      {"postflop an object", [&](json& s) { s["tree"]["postflop"] = json::object(); }, 0},
+      {"schema null", [&](json& s) { s["schema"] = nullptr; }, 0},
+      {"tree.kind a number", [&](json& s) { s["tree"]["kind"] = 3; s["start"]["street"] = nullptr; }, 0},
+      {"open_limps null, game null", [&](json& s) { s["tree"]["open_limps"] = nullptr, s["game"] = nullptr; }, 2},
+      {"seat id a number", [&](json& s) { s["seats"][0]["id"] = 4; }, 2},
+      {"rake pct a string", [&](json& s) { s["game"]["rake"] = {{"pct", "5"}, {"no_flop_no_drop", nullptr}}; }, 2},
+  };
+  for (const Odd& x : odd) {
+    json sp = spot_of(bp.spot_json);
+    x.set(sp);
+    std::optional<PostflopMenu> r;
+    bool threw = false;
+    try {
+      r = postflop_menu(sp.dump());
+      (void)preflop_setup_from_spot(sp.dump());
+      if (r) (void)patch_postflop_menu(sp.dump(), *r);
+    } catch (const std::exception& e) {
+      threw = true;
+      std::cerr << "  '" << x.what << "' threw: " << e.what() << "\n";
+    }
+    const int got = !r ? 0 : r->editable ? 2 : 1;
+    if (got != x.expect) std::cerr << "  '" << x.what << "': " << got << " (" << (r ? r->note : "") << ")\n";
+    CHECK(!threw && got == x.expect);
+  }
+
   // Abstraction presets in the engine options.
   const auto presets = api::abstraction_presets();
   CHECK(presets.size() == 7 && presets[0].id == "bringup" && presets[1].id == "default" &&
@@ -312,6 +425,26 @@ TEST(app_ua3_postflop_menu_helpers) {
   CHECK(blueprint_abstraction(o).preset == int(preset_index("b5000")));
   CHECK(with_abstraction_preset(o, 99) == o);
   CHECK(blueprint_abstraction(R"({"abstraction":{"fingerprint":"synthetic:mod:8,8,8"}})").preset == -1);
+  // Null or wrongly typed options read as absent; they never throw.
+  for (const char* o : {R"({"abstraction":{"fingerprint":null}})", R"({"abstraction":{"fingerprint":7}})",
+                        R"({"abstraction":null})", R"({"abstraction":"x"})", R"({"buckets":{"flop":"200"}})",
+                        R"({"buckets":{"flop":-5,"turn":2.5,"river":null}})", R"({"buckets":[1,2,3]})",
+                        R"({"buckets":null})", "[]", "not json", ""}) {
+    BlueprintAbstraction r;
+    bool threw = false;
+    try {
+      r = blueprint_abstraction(o);
+    } catch (const std::exception& e) {
+      threw = true;
+      std::cerr << "  " << o << " threw: " << e.what() << "\n";
+    }
+    CHECK(!threw && r.fingerprint.empty() && r.preset == -1 && r.buckets == (std::array<uint32_t, 3>{0, 0, 0}));
+  }
+  const BlueprintAbstraction typed =
+      blueprint_abstraction(R"({"abstraction":{"fingerprint":"sha256:00"},"buckets":{"flop":"9","turn":300}})");
+  CHECK(typed.fingerprint.empty() && typed.buckets == (std::array<uint32_t, 3>{0, 300, 0}));  // all-zero: none
+  // b20000's fingerprint is unverified (no preset build confirmed it); the others are.
+  for (const auto& p : presets) CHECK(p.verified == (p.id != "b20000"));
 }
 
 TEST(app_ua3_postflop_section) {
@@ -332,7 +465,7 @@ TEST(app_ua3_postflop_section) {
   CHECK(m.postflop_editable());
   CHECK(m.fields()[F::kPostflopFlopBet].text == "33,75" && m.fields()[F::kPostflopFlopRaise].text == "3x");
   CHECK(m.fields()[F::kPostflopTurnBet].text == "50,100" && m.fields()[F::kPostflopRiverBet].text == "50,100");
-  CHECK(m.fields()[F::kPostflopRaiseCap].text == "2");
+  CHECK(m.fields()[F::kPostflopRaiseCap].text == "3");  // raise_cap 2: three bets, the last all-in
   for (int i = F::kPostflopFlopBet; i <= F::kPostflopRaiseCap; ++i) CHECK(m.fields()[size_t(i)].enabled);
   CHECK(m.postflop_note().find("both players") != std::string::npos);
 
@@ -348,12 +481,17 @@ TEST(app_ua3_postflop_section) {
   CHECK(w.document().undo_stack().undo_title() == "Undo Edit Postflop Flop bets");
   CHECK(m.flag("pf.postflop") && m.preset_selected() < 0);  // a custom menu: no preset matches
   CHECK(w.document().doc().name == "6-max 100bb, with postflop, rake-free");
-  // The raise cap per street, then none.
+  // The betting cap per street (in bets: raise_cap + 1), then none. 0 bets is refused (a draft with its range).
+  m.edit_field(F::kPostflopRaiseCap, "0");
+  m.commit_field(F::kPostflopRaiseCap);
+  CHECK(m.fields()[F::kPostflopRaiseCap].error && m.fields()[F::kPostflopRaiseCap].message.find("1 to 20") !=
+                                                       std::string::npos);
   m.edit_field(F::kPostflopRaiseCap, "1/2/3");
   m.commit_field(F::kPostflopRaiseCap);
   after = spot_of(w.document().doc().spot_json);
-  CHECK(after["tree"]["postflop"][0]["tree"]["raise_cap"] == json::array({1, 2, 3}));
-  CHECK(m.fields()[F::kPostflopRaiseCap].text == "1 / 2 / 3");
+  CHECK(after["tree"]["postflop"][0]["tree"]["raise_cap"] == json::array({0, 1, 2}));
+  CHECK(m.fields()[F::kPostflopRaiseCap].text == "1 / 2 / 3" && !m.fields()[F::kPostflopRaiseCap].error);
+  CHECK(w.document().undo_stack().undo_title() == "Undo Edit Postflop Betting cap");
   m.edit_field(F::kPostflopRaiseCap, "");
   m.commit_field(F::kPostflopRaiseCap);
   CHECK(!spot_of(w.document().doc().spot_json)["tree"]["postflop"][0]["tree"].contains("raise_cap"));
@@ -412,7 +550,64 @@ TEST(app_ua3_postflop_section) {
     // The API's view of a malformed fingerprint: no file to look for.
     const api::AbstractionCacheEntry bad = api::abstraction_cache_entry("sha256:nothex", "");
     CHECK(bad.state == api::AbstractionFileState::kMissing && bad.path.empty());
+    // A marker refreshed within the last minute is a running build; one older than 60 s was left by a killed one.
+    CHECK(api::kAbstractionBuildFreshSeconds == 60);
+    std::ofstream(cache / "b2000.gsabs-building") << "x";
+    fs::last_write_time(cache / "b2000.gsabs-building", fs::file_time_type::clock::now() - std::chrono::seconds(30));
+    CHECK(api::abstraction_cache_entry(api::abstraction_presets()[preset_index("b2000")].fingerprint, "b2000").state ==
+          api::AbstractionFileState::kBuilding);
+    fs::last_write_time(cache / "b2000.gsabs-building", fs::file_time_type::clock::now() - std::chrono::seconds(90));
+    CHECK(api::abstraction_cache_entry(api::abstraction_presets()[preset_index("b2000")].fingerprint, "b2000").state ==
+          api::AbstractionFileState::kMissing);
+    // b20000 (fingerprint unverified): a cache holding another k = 20000 file (a build that gave another fingerprint)
+    // is Missing, never Cached; the note says the fingerprint is unverified.
+    std::ofstream(cache / (std::string(64, 'e') + ".gsabs")) << "x";
+    m.set_choice("pf.abstraction", int(preset_index("b20000")));
+    st = m.abstraction_state();
+    CHECK(st.state == api::AbstractionFileState::kMissing && st.label == "Missing");
+    CHECK(st.detail.find("--preset b20000") != std::string::npos && st.detail.find("unverified") != std::string::npos);
+    CHECK(api::abstraction_cache_entry("sha256:" + std::string(64, 'f'), "b20000").state ==
+          api::AbstractionFileState::kMissing);
+    // A fingerprint from the document that is not one: Missing with a note, no path, no throw.
+    CHECK(w.document().update("odd", [](SpotDocument& d) {
+      json oo = json::parse(d.engine->options_json);
+      oo["abstraction"] = {{"fingerprint", "sha256:xyz"}};
+      d.engine->options_json = oo.dump();
+    }));
+    m.sync();
+    st = m.abstraction_state();
+    CHECK(st.label == "Missing" && st.detail.find("Not a valid fingerprint") != std::string::npos);
+    CHECK(m.choice("pf.abstraction") == 7 && m.choice_items("pf.abstraction").back().starts_with("From the document"));
+    CHECK(w.perform("edit.undo").ok() && w.perform("edit.undo").ok());  // back to bring-up
+    m.sync();
+    CHECK(m.choice("pf.abstraction") == 0);
   }
+  // No abstraction named while postflop is on (a file's options): the extra "None" item is selected, the state says
+  // None, and picking Default writes it (it is not "already selected").
+  CHECK(w.document().update("none", [](SpotDocument& d) {
+    json oo = json::parse(d.engine->options_json);
+    oo.erase("abstraction");
+    oo.erase("buckets");
+    d.engine->options_json = oo.dump();
+  }));
+  m.sync();
+  CHECK(m.choice_items("pf.abstraction").size() == 8 && m.choice_items("pf.abstraction").back() == "None: choose one");
+  CHECK(m.choice("pf.abstraction") == 7 && m.abstraction_state().label == "None");
+  m.set_choice("pf.abstraction", 7);  // "None" again: nothing to write
+  CHECK(!json::parse(w.document().doc().engine->options_json).contains("abstraction"));
+  m.set_choice("pf.abstraction", int(preset_index("default")));
+  o = json::parse(w.document().doc().engine->options_json);
+  CHECK(o["abstraction"]["fingerprint"] == kDefaultAbstraction && o["buckets"]["river"] == 1000);
+  CHECK(m.choice("pf.abstraction") == 1 && m.choice_items("pf.abstraction").size() == 7);
+  CHECK(m.abstraction_state().label != "None");
+  // An all-zero fingerprint is none too (the engine's reading).
+  CHECK(w.document().update("zero", [](SpotDocument& d) {
+    json oo = json::parse(d.engine->options_json);
+    oo["abstraction"] = {{"fingerprint", "sha256:" + std::string(64, '0')}};
+    d.engine->options_json = oo.dump();
+  }));
+  m.sync();
+  CHECK(m.choice("pf.abstraction") == 7 && m.abstraction_state().label == "None");
   // A synthetic abstraction (tests, the gate): its own item, nothing to build.
   CHECK(w.document().update("x", [](SpotDocument& d) {
     json oo = json::parse(d.engine->options_json);
@@ -439,4 +634,53 @@ TEST(app_ua3_postflop_section) {
   CHECK(!m.fields()[F::kPostflopFlopBet].enabled && m.fields()[F::kPostflopFlopBet].text == "25");
   m.set_choice("pf.profile", 1);
   CHECK(!m.choice_enabled("pf.abstraction") && m.postflop_note().find("Push / fold") != std::string::npos);
+}
+
+// The tab model over spots and options with null or wrongly typed members: building it, syncing, reading every
+// control and the abstraction state never throw (the review's crash: a null raise in a rule ended in terminate).
+TEST(app_ua3_postflop_section_odd_json) {
+  test::TempDir tmp("ua3_odd");
+  Harness h;
+  const SpotDocument bp = preflop_document(find_preflop_preset("6max_100bb_blueprint")->setup);
+  const std::vector<std::function<void(json&, json&)>> edits = {
+      [](json& s, json&) { s["tree"]["postflop"][0]["tree"]["sizes"]["flop"][0]["raise"] = nullptr; },
+      [](json& s, json&) { s["tree"]["postflop"][0]["tree"]["sizes"]["flop"][0]["bet"] = 33; },
+      [](json& s, json&) { s["tree"]["postflop"][0]["tree"]["kind"] = json::array(); },
+      [](json& s, json&) { s["tree"]["postflop"][0]["tree"]["syntax"] = 2; },
+      [](json& s, json&) { s["tree"]["postflop"][0]["tree"]["sizes"]["donk"] = {{"turn", 33}}; },
+      [](json&, json& o) { o["abstraction"] = {{"fingerprint", nullptr}}; },
+      [](json&, json& o) { o["buckets"] = {{"flop", "200"}}; },
+      [](json&, json& o) { o["mode"] = nullptr; },
+      [](json& s, json&) { s["seats"][1]["stack"] = "big"; },
+  };
+  for (size_t i = 0; i < edits.size(); ++i) {
+    SpotDocument d = bp;
+    json s = json::parse(d.spot_json), o = json::parse(d.engine->options_json);
+    edits[i](s, o);
+    d.spot_json = s.dump();
+    d.engine->options_json = o.dump();
+    bool threw = false;
+    try {
+      Workspace w(h.env(tmp / ("lib" + std::to_string(i))), Settings{}, d);
+      PreflopTabModel m(w);
+      m.sync();
+      for (const char* id : {"pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf", "pf.abstraction"}) {
+        (void)m.choice_items(id);
+        (void)m.choice(id);
+        (void)m.choice_enabled(id);
+      }
+      (void)m.abstraction_state();
+      (void)m.postflop_note();
+      (void)m.rule_lines();
+      (void)m.seats_line();
+      (void)m.cap_line();
+      m.set_choice("pf.abstraction", 1);
+      m.edit_field(PreflopTabModel::kPostflopFlopBet, "50");
+      m.commit_field(PreflopTabModel::kPostflopFlopBet);
+    } catch (const std::exception& e) {
+      threw = true;
+      std::cerr << "  case " << i << " threw: " << e.what() << "\n";
+    }
+    CHECK(!threw);
+  }
 }

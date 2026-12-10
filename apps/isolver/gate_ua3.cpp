@@ -7,7 +7,7 @@
 //   window; another game replaces the pristine launch window in place.
 // * The gate's own launch (a file on the command line), a file, a restored session, --no-restore and --new-game
 //   open no chooser.
-// * The preflop setup tab's Postflop section: the sizes and the raise cap edited into the spot, the abstraction
+// * The preflop setup tab's Postflop section: the sizes and the betting cap edited into the spot, the abstraction
 //   preset and its cache state (missing, building, cached). Then that blueprint (20 bb, one size a street, synthetic
 //   buckets) solves briefly on the real engine and browses into a flop node.
 #include <cstdlib>
@@ -501,14 +501,14 @@ void add_ua3_steps(const GateHooks& hooks) {
             "postflop on, its sizes editable");
     if (menu)
       u->need(u->field(d, F::kPostflopFlopBet) == menu->bet[0] && u->field(d, F::kPostflopTurnRaise) == menu->raise[1] &&
-                  u->field(d, F::kPostflopRaiseCap) == gs::app::raise_cap_text(menu->raise_cap),
+                  u->field(d, F::kPostflopRaiseCap) == gs::app::betting_cap_text(menu->raise_cap),
               "the fields show the menu (flop bets '" + u->field(d, F::kPostflopFlopBet) + "')");
-    // A small tree for the solve: 20 bb, one size a street, one raise.
+    // A small tree for the solve: 20 bb, one size a street, a betting cap of 2 (a bet, then an all-in raise).
     u->edit(d, F::kStack, "20");
     u->edit(d, F::kPostflopFlopBet, "50");
     u->edit(d, F::kPostflopTurnBet, "75");
     u->edit(d, F::kPostflopRiverBet, "75");
-    u->edit(d, F::kPostflopRaiseCap, "1");
+    u->edit(d, F::kPostflopRaiseCap, "2");
     const json s = spot_of(d->workspace()->document().doc().spot_json);
     bool sizes = s.contains("tree") && s["tree"].contains("postflop") && !s["tree"]["postflop"].empty();
     if (sizes)
@@ -518,10 +518,10 @@ void add_ua3_steps(const GateHooks& hooks) {
         for (const json& e : t["sizes"]["river"]) sizes = sizes && e.value("bet", "") == "75";
         sizes = sizes && t.value("raise_cap", json()) == json::array({1, 1, 1});
       }
-    u->need(sizes, "the spot: flop 50, river 75, raise cap 1 in every rule and role");
-    u->need(u->field(d, F::kPostflopRaiseCap) == "1" && !std::string(u->ts(d).get_blocked_text()).size(),
+    u->need(sizes, "the spot: flop 50, river 75, raise_cap 1 (betting cap 2) in every rule and role");
+    u->need(u->field(d, F::kPostflopRaiseCap) == "2" && !std::string(u->ts(d).get_blocked_text()).size(),
             "the fields took the edits");
-    u->need(d->workspace()->document().undo_stack().undo_title() == "Undo Edit Postflop Raise cap", "an undo step");
+    u->need(d->workspace()->document().undo_stack().undo_title() == "Undo Edit Postflop Betting cap", "an undo step");
     // The abstraction preset and its state in the cache (a gate directory).
     const fs::path cache = u->h.docs / "ua3_abs";
     fs::create_directories(cache);
@@ -536,7 +536,7 @@ void add_ua3_steps(const GateHooks& hooks) {
             "Bring-up in the engine options");
     u->need(std::string(u->ps(d).get_abstraction_state()) == "Missing", "Missing (" + std::string(u->ps(d).get_abstraction_state()) + ")");
     std::ofstream(cache / "bringup.gsabs-building") << "gsabs build --preset bringup\n";
-    u->h.record("ua3-postflop-section", u->ok, u->verdict("sizes, raise cap, abstraction: " +
+    u->h.record("ua3-postflop-section", u->ok, u->verdict("sizes, betting cap, abstraction: " +
                                                          std::string(u->ps(d).get_abstraction_detail())));
     return true;
   });

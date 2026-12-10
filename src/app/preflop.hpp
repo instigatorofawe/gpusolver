@@ -116,12 +116,16 @@ inline constexpr const char* kDefaultAbstraction =
 std::string with_blueprint_options(std::string_view options_json, bool on);
 // UA3 (unified_app.md §3.6): the setup tab's Postflop section over tree.postflop (a list of rules, each a "sizes"
 // tree for the pots it matches: the HU tree tab's sizes grammar, tree.syntax "pio" or "engine"). The section edits
-// the menu when it has one shape: every rule's tree is a sizes tree with the same sizes and raise caps, and on each
-// street both roles have the same bet and raise sizes (the default menu and the presets' are). Anything else is
-// shown (the first rule's first entry per street) and kept as the file has it.
+// the menu when it has one shape: every rule's tree is a sizes tree with the same sizes and raise caps, on each street
+// both roles have the same bet and raise sizes (entries with only role / bet / raise, sizes as text), and no key would
+// change what those sizes mean or be left wrong by an edit: no donk sizes (sizes.donk), no tree.edits (they name size
+// paths), no one_size_after_raise, cap_mode "nl" (or absent), and no key the section does not know. Keys that only
+// adjust the sizes (all-in thresholds, merging, min bet, ...) are kept as they are. Anything else is shown (the first
+// rule's first entry per street) with a note saying why, and kept as the file has it. Null members count as absent;
+// members of another type never throw (they make the menu shown only).
 struct PostflopMenu {
   std::array<std::string, 3> bet, raise;  // flop, turn, river: the size lists as written ("33,75", "3x")
-  std::array<int, 3> raise_cap{-1, -1, -1};  // raises a street (tree.raise_cap), -1 = no cap
+  std::array<int, 3> raise_cap{-1, -1, -1};  // tree.raise_cap: raises after the opening bet, -1 = no cap
   bool pio_syntax = true;                 // tree.syntax "pio" (default) or "engine"
   bool editable = false;
   std::string note;  // why the section cannot edit it ("" when editable)
@@ -133,12 +137,17 @@ std::optional<PostflopMenu> postflop_menu(std::string_view spot_or_doc_json);
 // The spot with every rule's sizes (both roles, each street) and raise caps set from `m`; every other key and the
 // key order kept. nullopt when the spot's menu is not one the section edits, or `m` has an invalid size list.
 std::optional<std::string> patch_postflop_menu(std::string_view spot_or_doc_json, const PostflopMenu& m);
-// "2" when the three streets agree, else "2 / 3 / 2"; "" = no cap. parse_raise_cap reads either form ("-" or "" =
-// no cap, one number for every street); nullopt with `error` otherwise (0..20 raises a street).
-std::string raise_cap_text(const std::array<int, 3>& cap);
-std::optional<std::array<int, 3>> parse_raise_cap(std::string_view text, std::string* error = nullptr);
+// The betting cap as the section (and the HU tree tab) shows it: bets a street, the opening bet included, so N bets
+// is tree.raise_cap N - 1. With cap_mode "nl" the last bet allowed is all-in only: 3 = a bet, a raise, then an
+// all-in; 1 = every opening bet all-in. "3" when the three streets agree, else "3 / 2 / -"; "" = no cap.
+// parse_betting_cap reads either form ("-" or "" = no cap) into raise_cap values; nullopt with `error` otherwise
+// (1..kMaxBettingCap bets a street).
+inline constexpr int kMaxBettingCap = 20;
+std::string betting_cap_text(const std::array<int, 3>& raise_cap);
+std::optional<std::array<int, 3>> parse_betting_cap(std::string_view text, std::string* error = nullptr);
 // The card abstraction a blueprint's engine options name: {fingerprint, buckets a street}, and the preset of
-// gs::api::abstraction_presets() it is (-1: another, e.g. a synthetic one or a file from elsewhere).
+// gs::api::abstraction_presets() it is (-1: another, e.g. a synthetic one or a file from elsewhere). Members that are
+// null or of another type read as absent (an all-zero fingerprint as none named, as the engine reads it).
 struct BlueprintAbstraction {
   std::string fingerprint;  // "" when the options name none
   std::array<uint32_t, 3> buckets{0, 0, 0};

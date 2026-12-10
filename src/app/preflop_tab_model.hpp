@@ -8,7 +8,7 @@
 // tree and memory figures, the trace and the log).
 //
 // UA3 (unified_app.md §3.6): the Postflop section under the game (MC7b's "Play postflop" made a section): on or off,
-// the bet and raise sizes of each street in the HU tree tab's sizes grammar, the raise cap, and the card abstraction
+// the bet and raise sizes of each street in the HU tree tab's sizes grammar, the betting cap, and the card abstraction
 // preset with its build state (cached / missing / building).
 //
 // Every edit is one undo step of the document (DocumentModel::update). A field keeps an invalid draft (shown
@@ -33,7 +33,8 @@ class PreflopTabModel {
   enum FieldId : int {
     kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetOop, kFourbet,  // the game
     kMaxSeconds, kMaxIterations, kTarget, kThreads,                              // the calculation
-    // UA3: the Postflop section (tree.postflop's sizes, both roles; the raise cap of every street).
+    // UA3: the Postflop section (tree.postflop's sizes, both roles; the betting cap of every street, in bets:
+    // tree.raise_cap + 1, as the HU tree tab shows it).
     kPostflopFlopBet, kPostflopFlopRaise, kPostflopTurnBet, kPostflopTurnRaise, kPostflopRiverBet,
     kPostflopRiverRaise, kPostflopRaiseCap,
     kFieldCount
@@ -75,7 +76,7 @@ class PreflopTabModel {
 
   // ---- UA3: the Postflop section.
   const std::optional<PostflopMenu>& postflop_menu() const { return menu_; }  // nullopt while postflop is off
-  bool postflop_editable() const;  // the sizes and raise cap fields take edits
+  bool postflop_editable() const;  // the sizes and betting cap fields take edits
   std::string postflop_note() const;  // the section's line: what it edits, or why it only shows
   // The card abstraction the engine options name, and its state in the abstraction cache (read when asked: a stat or
   // two, so the tab can refresh it on its timer while a `gsabs build` runs).
@@ -113,6 +114,7 @@ class PreflopTabModel {
   std::string validate(int i, const std::string& text) const;
 
   bool postflop_field(int i) const { return i >= kPostflopFlopBet && i <= kPostflopRaiseCap; }
+  bool abstraction_active() const;  // postflop on, not push/fold: the abstraction choice and its state apply
   bool commit_postflop(int i, const std::string& text);
 
   Workspace& ws_;
