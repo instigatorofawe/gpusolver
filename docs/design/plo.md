@@ -189,13 +189,13 @@ selected by the variant: `nlhe` keeps range.hpp's syntax unchanged.
 | Macros | `$ds` double-suited, `$ss` exactly one suited pair (2-1-1), `$r` rainbow, `$np` no pair, `$1p` one pair, `$2p` two pair | provisional names (from memory; PL2 checks) |
 | Top-% | `top15%`, `top15%:plo4_eq_v1` | the first 15% of hands (by combos) in a named ranking (§4.3) |
 
-**Precedence**: grouping first, then `:` and `!` at one level, left to right, then `,` last. This is the order a
-calculator of the same syntax family publishes (checked 2026-12-09; the original tool's page was unreachable, so
-PL2's check of §4 covers it too), and the one the goldens need. `@w` is postfix and binds to the term or group just before it. So `AA**!AAA*:$ds` is
-`(AA**!AAA*):$ds`, exactly two aces and double-suited (864, §4.2); were `:` tighter than `!` it would read
-`AA**!(AAA*:$ds)`, and since three aces always cover three suits `AAA*:$ds` is empty, which leaves all 6,961 of
-`AA**`. Left to right also fixes chains: `$ds!AA**:KK**` is `($ds!AA**):KK**` (858), not `$ds!(AA**:KK**)`
-(36,498), and `X!Y!Z` is `(X!Y)!Z`; `X,Y:Z` is `X,(Y:Z)`.
+**Precedence**: grouping first, then `:` and `!` at one level, left to right, then `,` last. This is the order
+a calculator of the same syntax family publishes (checked 2026-12-09; the original tool's page was unreachable,
+so PL2's check of §4 covers it too), and the one the goldens need. `@w` is postfix and binds to the term or
+group just before it. So `AA**!AAA*:$ds` is `(AA**!AAA*):$ds`, exactly two aces and double-suited (864, §4.2);
+were `:` tighter than `!` it would read `AA**!(AAA*:$ds)`, and since three aces always cover three suits
+`AAA*:$ds` is empty, which leaves all 6,961 of `AA**`. Left to right also fixes chains: `$ds!AA**:KK**` is
+`($ds!AA**):KK**` (858), not `$ds!(AA**:KK**)` (36,498), and `X!Y!Z` is `(X!Y)!Z`; `X,Y:Z` is `X,(Y:Z)`.
 
 **Decided (PL0):** weights use `@w` rather than range.hpp's `:w` because `:` is intersection here; PL2 may
 accept `:<number>` as a weight when the published syntax does, but `:` followed by a pattern is always
