@@ -72,6 +72,8 @@ void check_eq(const A& a, const B& b, const char* file, int line, const char* ex
 // Both operands go to check_eq as arguments of one call, so temporaries in them live until the comparison and
 // the report are done. (Binding them to `const auto&` locals did not: in CHECK_EQ(make().member(), x) the
 // temporary died at the end of the declaration and the comparison read a dead object; docs/design/health1.md.)
+// As function arguments, `a` and `b` are evaluated in an unspecified order: operands must not depend on each
+// other's side effects.
 #define CHECK_EQ(a, b) ::gs::test::check_eq((a), (b), __FILE__, __LINE__, #a, #b)
 
 #define CHECK_NEAR(a, b, tol)                                                              \

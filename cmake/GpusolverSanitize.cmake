@@ -12,7 +12,9 @@
 #   - The Slint GUI (GPUSOLVER_BUILD_GUI is refused): its Rust crates would need a nightly -Zsanitizer build;
 #     the app core it drives (src/app, gpusolver_app_tests) is instrumented and tested without it.
 # Runtime options (halt on the first UBSan report, TSan suppressions) come from the environment; the
-# *-asan / *-tsan test presets in CMakePresets.json set them.
+# *-asan / *-tsan test presets in CMakePresets.json set them. Every ctest TIMEOUT property is multiplied by the
+# sanitizer's slowdown factor at the end of the configure step (gs_sanitizer_scale_timeouts below), so a test's
+# own limit, which ctest --timeout does not override, never kills a slow but correct sanitized run.
 
 set(GPUSOLVER_SANITIZE "" CACHE STRING
   "Sanitizers to build with: '' (off), 'address,undefined', 'address', 'undefined' or 'thread'")
@@ -52,4 +54,32 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread" AND NOT APPLE)
                   OUTPUT_VARIABLE _gs_san_rt_dir OUTPUT_STRIP_TRAILING_WHITESPACE)
   add_link_options(-shared-libsan "-Wl,-rpath,${_gs_san_rt_dir}")
 endif()
-message(STATUS "Sanitizers: ${GPUSOLVER_SANITIZE}")
+# ctest TIMEOUT factor: the same as the test presets' GPUSOLVER_TEST_TIME_SCALE (ASan / UBSan 4, TSan 10).
+if(GPUSOLVER_SANITIZE STREQUAL "thread")
+  set(GPUSOLVER_SANITIZE_TIMEOUT_FACTOR 10)
+else()
+  set(GPUSOLVER_SANITIZE_TIMEOUT_FACTOR 4)
+endif()
+
+# Multiplies the TIMEOUT property of every test in `dir` and its subdirectories by the factor. Deferred to the end
+# of the top-level directory, so it sees every test, those added later included; needs CMake 3.28 for
+# get_test_property / set_tests_properties on another directory's tests (sanitizer builds only).
+function(gs_sanitizer_scale_timeouts dir)
+  get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
+  foreach(_t IN LISTS _tests)
+    get_test_property(${_t} TIMEOUT DIRECTORY "${dir}" _limit)
+    if(_limit)
+      math(EXPR _scaled "${_limit} * ${GPUSOLVER_SANITIZE_TIMEOUT_FACTOR}")
+      set_tests_properties(${_t} DIRECTORY "${dir}" PROPERTIES TIMEOUT ${_scaled})
+    endif()
+  endforeach()
+  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_d IN LISTS _subdirs)
+    gs_sanitizer_scale_timeouts("${_d}")
+  endforeach()
+endfunction()
+if(CMAKE_VERSION VERSION_LESS 3.28)
+  message(FATAL_ERROR "GPUSOLVER_SANITIZE needs CMake >= 3.28 (scaling the tests' TIMEOUT properties).")
+endif()
+cmake_language(DEFER DIRECTORY "${PROJECT_SOURCE_DIR}" CALL gs_sanitizer_scale_timeouts "${PROJECT_SOURCE_DIR}")
+message(STATUS "Sanitizers: ${GPUSOLVER_SANITIZE} (test TIMEOUT properties x${GPUSOLVER_SANITIZE_TIMEOUT_FACTOR})")

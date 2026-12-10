@@ -297,6 +297,17 @@ Presets (`CMakePresets.json`), build type `RelWithDebInfo` (`-O2 -g`), build dir
 * TSan: `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=tools/sanitizers/tsan.supp`,
   `GPUSOLVER_TEST_TIME_SCALE=10`.
 
+**Test time limits.** `ctest --timeout` (the workflow passes 1800 s for the fast subset, 3600 s for the full
+suite) is only the default for entries without a `TIMEOUT` property; a few have their own (`gpusolver_app_tests`
+120 s, the MC19 gate 600 s, `isolver_sigint` / `isolver_rescue` 180 s, the isolver GUI tests 60 s,
+`gs_equity_full_generate` 3600 s, `gs_abs_full_build` 7200 s), which ctest keeps. In a sanitizer build,
+`gs_sanitizer_scale_timeouts` (`cmake/GpusolverSanitize.cmake`) multiplies every `TIMEOUT` property by the
+sanitizer's factor (ASan / UBSan 4, TSan 10, as `GPUSOLVER_TEST_TIME_SCALE`): it runs deferred at the end of the
+top-level directory and walks every directory's tests, so a test added later is covered without a list. In the
+ASan build `gpusolver_app_tests` then has 480 s (it took 110 s in the Docker fast subset, close to its own 120 s)
+and the MC19 gate 2400 s. It needs CMake 3.28 (`get_test_property` / `set_tests_properties` with `DIRECTORY`);
+sanitizer builds check for it, plain builds are unchanged.
+
 `GPUSOLVER_TEST_TIME_SCALE` widens the timing windows and polling deadlines of the tests that have them
 (`tests/test_framework.hpp`); without it, `app_ua2_real_engine` timed out under TSan (346 s of solving for a
 120 s window) while finding nothing.
@@ -324,7 +335,7 @@ kernels randomize mmap with more bits than clang 18's sanitizer runtimes expect.
 
 | job | push to main, pull request | nightly, manual (`full`, default on) |
 |---|---|---|
-| `asan-ubsan` | the fast subset: `ctest -j3 -E <slow entries>` with `GPUSOLVER_TEST_SKIP=<slow cases>`, both from `tools/sanitizers/fast_skip.txt` | the full suite, `ctest -j3` (per-test timeout 1 h) |
+| `asan-ubsan` | the fast subset: `ctest -j3 -E <slow entries>` with `GPUSOLVER_TEST_SKIP=<slow cases>`, both from `tools/sanitizers/fast_skip.txt` | the full suite, `ctest -j3 --timeout 3600` |
 | `tsan` | `ctest -L tsan` | the same |
 
 **Why a fast subset.** On a hosted x86-64 runner (4 vCPU) the plain Release `ctest` already takes 16 min
@@ -402,7 +413,10 @@ anywhere in the suite, so the macro is fixed rather than the call. Fix:
 live until the comparison and the report are done. Regression test: `test_framework_check_eq_keeps_temporaries_alive`
 (`tests/test_smoke.cpp`), a temporary whose destructor overwrites its storage, compared through a
 reference-returning accessor. With the old macro it is a heap-use-after-free under ASan (checked with a
-standalone build of the old header).
+standalone build of the old header). One difference from the old macro: the operands are now function arguments, so
+their evaluation order is unspecified (the old declarations evaluated `a` before `b`). No existing use depends on
+it (the review's pattern grep of the 2254 uses found no operand with side effects on the other); the macro's comment
+says so.
 
 **T1 (TSan, data race; product bug).** `gs::api::Solution::memory_bytes()` of an opened file calls the backend
 directly on the caller's thread (the app's `SolverRegistry::enforce_budget`, on the UI thread), while queries
@@ -414,7 +428,8 @@ the count in an `std::atomic<size_t>`, published after `reserve()` and after eac
 `memory_bytes()` loads it and touches no container (`include/gpusolver/node_values.hpp`,
 `src/core/node_values.cpp`). The reported numbers are the same as before. Regression test:
 `api_values_memory_bytes_while_querying` (`tests/api/test_node_values.cpp`): one thread queries every node
-instance (building both river indexes), the main thread reads `memory_bytes()` meanwhile; the count never
+instance (building both river indexes), the main thread reads `memory_bytes()` meanwhile (at least once, also
+when the queries finish before its loop starts); the count never
 decreases, ends above the rows-only count and stays there. With the old code, TSan reports the same two races
 on this test (checked); the test is in the `tsan` label.
 

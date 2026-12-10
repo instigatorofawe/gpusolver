@@ -560,7 +560,7 @@ TEST(api_values_memory_bytes_while_querying) {
       for (int p = 0; p < 2; ++p) ev.node_values(at, p, ValueEvaluator::kValues | ValueEvaluator::kEquity);
     done.store(true);
   });
-  size_t seen = 0;
+  size_t seen = ev.memory_bytes();  // at least one sample, even if the queries finish before the loop starts
   while (!done.load()) seen = std::max(seen, ev.memory_bytes());
   q.join();
   const size_t after = ev.memory_bytes();

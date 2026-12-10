@@ -29,9 +29,10 @@ void* counted_alloc_nothrow(std::size_t n, std::size_t align) noexcept {
 constexpr std::size_t kDefaultAlign = alignof(std::max_align_t);
 }  // namespace
 
-// Every replaceable form, not only the scalar ones libc++ forwards the others to: a static sanitizer runtime
-// (Linux TSan) defines them all in one object, which the linker pulls in for any form left undefined here and
-// which then clashes with the forms defined here ("multiple definition of operator delete"; health1.md).
+// Every replaceable form, not only the scalar ones a standard library forwards the others to, so the counting does
+// not depend on how libc++ or libstdc++ implement the array / nothrow forms. (Linux TSan needs the shared runtime
+// all the same: the static one is linked as a whole archive and defines all of these forms too, so any form
+// defined here clashes with it; cmake/GpusolverSanitize.cmake links -shared-libsan, health1.md finding L1.)
 void* operator new(std::size_t n) { return counted_alloc(n, kDefaultAlign); }
 void* operator new[](std::size_t n) { return counted_alloc(n, kDefaultAlign); }
 void* operator new(std::size_t n, std::align_val_t a) { return counted_alloc(n, std::size_t(a)); }
