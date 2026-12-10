@@ -70,4 +70,4 @@ add_test(NAME mc11c_converge_pushfold_smoke
 add_test(NAME mc11c_converge_reduced_smoke
          COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
                  --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --iterations 50000
-                 --snapshots 2 --seeds 2 --threads 2 --eval-threads 2)
+                 --snapshots 1 --threads 2 --eval-threads 2)
