@@ -8,6 +8,8 @@
 #include <cassert>
 #include <stdexcept>
 
+#include "gpusolver/combos.hpp"
+
 namespace gs {
 
 namespace {
