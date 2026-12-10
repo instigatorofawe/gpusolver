@@ -157,9 +157,11 @@ PreflopValues values_of(const rules::PreflopTree& tree, const FlopsEval& ev) {
   return v;
 }
 
-PreflopValues values_of_root(const rules::PreflopTree& tree, const NodeValues& root) {
+PreflopValues values_of_root(const PreflopGame& game, const NodeValues& root) {
+  const rules::PreflopTree& tree = game.rules_tree();
   check_two_seats(tree);
   if (root.classes != K) throw std::invalid_argument("values_of_root: preflop root values (169 classes) expected");
+  const double paid[2] = {game.paid_at(0, 0), game.paid_at(0, 1)};  // the blinds
   PreflopValues v;
   v.action_ev.assign(size_t(K) * size_t(tree.counts().actions), kNaN);
   v.action_se.assign(v.action_ev.size(), kNaN);
@@ -169,7 +171,7 @@ PreflopValues values_of_root(const rules::PreflopTree& tree, const NodeValues& r
     for (int c = 0; c < K; ++c)
       for (int a = 0; a < nd.num_edges; ++a) {
         const size_t i = base + size_t(c) * nd.num_edges + size_t(a);
-        v.action_ev[i] = root.action_ev[size_t(a) * K + size_t(c)];
+        v.action_ev[i] = root.action_ev[size_t(a) * K + size_t(c)] - paid[size_t(nd.actor)];
         if (!root.action_se.empty()) v.action_se[i] = root.action_se[size_t(a) * K + size_t(c)];
       }
   }
@@ -181,7 +183,7 @@ PreflopValues values_of_root(const rules::PreflopTree& tree, const NodeValues& r
       v.class_prob[size_t(s)][size_t(c)] = double(hand_class_size(c)) / double(kNumCombos);
       const size_t i = size_t(s) * K + size_t(c);
       if (root.weight[i] > 0) {
-        v.class_value[size_t(s)][size_t(c)] = root.ev[i];
+        v.class_value[size_t(s)][size_t(c)] = root.ev[i] - paid[s];
         if (!root.ev_se.empty()) v.class_se[size_t(s)][size_t(c)] = root.ev_se[i];
       }
     }

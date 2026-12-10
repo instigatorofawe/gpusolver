@@ -455,7 +455,7 @@ Measured measure(const Args& a, const Setup& s, const std::vector<double>& pre, 
     const int32_t root = 0;
     const nlhe::NodeValues nv = nlhe::node_values(*s.game, nlhe::Policy{pre, post}, std::span<const int32_t>(&root, 1),
                                                   {}, vo, value_seed, &pool);
-    m.values = cv::values_of_root(*s.tree, nv);
+    m.values = cv::values_of_root(*s.game, nv);
     double v[2] = {0, 0};
     for (int seat = 0; seat < 2; ++seat)
       for (int c = 0; c < 169; ++c)

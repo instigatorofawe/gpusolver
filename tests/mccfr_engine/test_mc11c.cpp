@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -583,4 +584,44 @@ TEST(mc11c_es_on_flop_set_deterministic) {
   CHECK_EQ(a.first, b.first);
   CHECK(a.first != c.first);
   CHECK(a.second == b.second);
+}
+
+// Game (d)'s values: MC19's sampled root values, as values_of_root turns them into game values (blinds subtracted),
+// agree with pushfold_exact's exact class values and root action values within their standard errors (push/fold
+// 10 bb, a mixed profile).
+TEST(mc11c_root_values_match_exact) {
+  const std::array<double, 2> st{10, 10};
+  rules::PreflopTree tree = gs::pushfold::compile_or_throw(gs::pushfold::pushfold_spot(2, st, 0.0));
+  const auto tables = gs::pushfold::load_equity_tables_from_dir(2, gs::pushfold::TerminalModel::kTrueGame, kTables);
+  const gs::pushfold::ClassGame cg(tree, tables, gs::pushfold::TerminalModel::kTrueGame);
+  const std::vector<double> prof = mixed_profile(tree, 6);
+  const cv::PreflopValues ex = cv::values_of(cg, prof, gs::pushfold::evaluate_exact(cg, prof));
+  const nlhe::PreflopGame g(tree, nlhe::GameSettings{});
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
+  nlhe::ValueOptions vo;
+  vo.max_deals = int64_t(1) << 19;
+  const int32_t root = 0;
+  const nlhe::NodeValues nv = nlhe::node_values(g, nlhe::Policy{prof, nullptr}, std::span<const int32_t>(&root, 1), {},
+                                                vo, 11, &pool);
+  const cv::PreflopValues mv = cv::values_of_root(g, nv);
+  int n = 0, far = 0;
+  double zmax = 0;
+  auto cmp = [&](double a, double b, double se) {
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(se) || se <= 0) return;
+    const double z = std::fabs(a - b) / se;
+    ++n;
+    far += z > 4.5 ? 1 : 0;
+    zmax = std::max(zmax, z);
+  };
+  for (int s = 0; s < 2; ++s)
+    for (int c = 0; c < 169; ++c)
+      cmp(mv.class_value[size_t(s)][size_t(c)], ex.class_value[size_t(s)][size_t(c)],
+          mv.class_se[size_t(s)][size_t(c)]);
+  const int nclass = n;
+  for (size_t i = 0; i < mv.action_ev.size(); ++i) cmp(mv.action_ev[i], ex.action_ev[i], mv.action_se[i]);
+  std::printf("  %d class values, %d root action values compared; max |z| %.2f, %d beyond 4.5\n", nclass, n - nclass,
+              zmax, far);
+  CHECK(nclass > 300);
+  CHECK(n - nclass >= 150);  // the push values (folding is exact: SE 0, skipped)
+  CHECK(far <= 1);
 }

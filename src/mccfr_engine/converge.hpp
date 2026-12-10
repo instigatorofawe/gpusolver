@@ -62,7 +62,8 @@ PreflopValues values_of(const pushfold::ClassGame& game, std::span<const double>
 // From the flop-set evaluator (exact in its game).
 PreflopValues values_of(const rules::PreflopTree& tree, const FlopsEval& ev);
 // From MC19's sampled values at the root (class values with standard errors; the root actor's action values).
-PreflopValues values_of_root(const rules::PreflopTree& tree, const NodeValues& root);
+// MC19 counts from the node (u + chips paid so far); these are game values (u), so the blinds are subtracted.
+PreflopValues values_of_root(const PreflopGame& game, const NodeValues& root);
 
 struct DistanceOptions {
   double bb = 100;           // chips per big blind
