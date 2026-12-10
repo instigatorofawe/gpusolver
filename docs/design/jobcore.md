@@ -95,7 +95,9 @@ loop:
   `std::bad_alloc` is `kOutOfMemory` ("Build failed: out of memory"), anything else `kInternal`. A
   `BuildRequest` may carry a `prepare` step that runs on the worker before the backend is created:
   `Job::build_from_file` reads the file's header there, so its refusals arrive through `Progress::error`
-  like any build error (gui_contracts.md §4.10).
+  like any build error (gui_contracts.md §4.10). The backend the factory makes may route the build to
+  another one (`SolveBackend::route`, asked once before `build`; nlhe_mccfr sends a three-way postflop spot to
+  the MC14 backend): JobCore then builds, runs and queries only that one (health1.md).
 - **Predicted checks** (`eng_gpu_br.md §5`): near the target, `CheckSchedule` (`src/session/check_schedule.hpp`)
   predicts the crossing from two power-law windows since DCFR's last average restart (4^k) and stops at
   iteration 4^k before the next restart. A time-sized batch (`batch_ms`) ends at the predicted check so it

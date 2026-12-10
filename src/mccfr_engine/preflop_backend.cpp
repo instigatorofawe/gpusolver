@@ -132,8 +132,8 @@ Spot load_spot(const std::string& text) {
   const spot::CheckResult r = spot::check_preflop(text);
   if (const api::Diagnostic* e = r.first_error()) {
     if (r.legacy) throw BuildError(Code::kFormat, spot::kLegacySpotMessage);
-    // MC14: a standalone three-way postflop spot is nlhe_mccfr's (flop_backend.cpp; make_mccfr_backend routes it
-    // there before this backend sees it): here only pushfold_exact gets it.
+    // MC14: a standalone three-way postflop spot is nlhe_mccfr's (flop_backend.cpp; PreflopBackend::route
+    // sends it there before this backend sees it): here only pushfold_exact gets it.
     if (spot::CheckResult m = spot::check(text); m.multiway && !m.preflop_rooted && spot::check_multiway(text).ok())
       throw BuildError(Code::kUnsupported, "three-way postflop spots are solved by nlhe_mccfr (abstracted)");
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
@@ -371,6 +371,12 @@ class PreflopBackend final : public session::SolveBackend {
   explicit PreflopBackend(Kind k) : kind_(k) {}
 
   // ---- Build
+  // MC14: nlhe_mccfr solves a standalone three-way postflop spot with the three-way postflop backend
+  // (flop_backend.hpp); JobCore builds and serves that one in place of this.
+  std::unique_ptr<session::SolveBackend> route(const BuildRequest& req) override {
+    if (kind_ == Kind::kMccfr && is_three_way_postflop_spot(req.spot_json)) return make_flop3_backend();
+    return nullptr;
+  }
   void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
     if (kind_ == Kind::kLoaded) throw std::logic_error("a loaded solution is not built");
     set_phase("tree");
@@ -2346,59 +2352,11 @@ api::EngineInfo pushfold_exact_info() {
   return e;
 }
 
-namespace {
-// nlhe_mccfr's job backend: the preflop backend, or (MC14) the standalone three-way postflop backend when the
-// build's spot is a postflop spot of three seats (flop_backend.hpp). Everything else forwards.
-class MccfrBackend final : public session::SolveBackend {
- public:
-  MccfrBackend() : b_(std::make_unique<PreflopBackend>(Kind::kMccfr)) {}
-  void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
-    if (is_three_way_postflop_spot(req.spot_json)) b_ = make_flop3_backend();
-    b_->build(req, set_phase, log);
-  }
-  std::string backend_name() const override { return b_->backend_name(); }
-  uint64_t memory_bytes() const override { return b_->memory_bytes(); }
-  Capabilities capabilities() const override { return b_->capabilities(); }
-  std::string spot_json() const override { return b_->spot_json(); }
-  std::string provenance_json() const override { return b_->provenance_json(); }
-  std::string tree_provenance_json() const override { return b_->tree_provenance_json(); }
-  void set_performance(api::Performance perf, int32_t threads) override { b_->set_performance(perf, threads); }
-  int32_t threads() const override { return b_->threads(); }
-  bool needs_warmup() const override { return b_->needs_warmup(); }
-  void iterate(uint32_t n) override { b_->iterate(n); }
-  uint32_t iteration() const override { return b_->iteration(); }
-  MetricVec measure() override { return b_->measure(); }
-  std::string primary_metric() const override { return b_->primary_metric(); }
-  void value_pass() override { b_->value_pass(); }
-  uint32_t values_iteration() const override { return b_->values_iteration(); }
-  PathResolution resolve(const std::string& path) override { return b_->resolve(path); }
-  NavResult navigate(const NodeQuery& q) override { return b_->navigate(q); }
-  LineResult line(const std::string& path) override { return b_->line(path); }
-  NodeView node(const NodeQuery& q) override { return b_->node(q); }
-  ChanceView chance(const std::string& path) override { return b_->chance(path); }
-  std::string canonical_path(const std::string& any_form, Status& out) override {
-    return b_->canonical_path(any_form, out);
-  }
-  SaveResult save(const std::string& file, SaveMode mode, const SaveContext& ctx) override {
-    return b_->save(file, mode, ctx);
-  }
-  std::string checkpoint_file() const override { return b_->checkpoint_file(); }
-  double checkpoint_every_s() const override { return b_->checkpoint_every_s(); }
-  SaveResult checkpoint(const std::string& file) override { return b_->checkpoint(file); }
-  api::LockResult set_locks(const std::string& doc, bool apply) override { return b_->set_locks(doc, apply); }
-  std::string locks_json() const override { return b_->locks_json(); }
-  api::Projection project(const api::ProjectQuery& q) override { return b_->project(q); }  // MC11
-  std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override {
-    return b_->abstract_policy(path, out);
-  }
-  LbrRunner lbr_runner(const api::LbrQuery& q, Status& out) override { return b_->lbr_runner(q, out); }  // MC12a
-
- private:
-  std::unique_ptr<session::SolveBackend> b_;
-};
-}  // namespace
-
-std::unique_ptr<session::SolveBackend> make_mccfr_backend() { return std::make_unique<MccfrBackend>(); }
+// nlhe_mccfr's job backend: the preflop backend, which routes (SolveBackend::route) a build whose spot is a
+// postflop spot of three seats to the standalone three-way postflop backend (MC14, flop_backend.hpp).
+std::unique_ptr<session::SolveBackend> make_mccfr_backend() {
+  return std::make_unique<PreflopBackend>(Kind::kMccfr);
+}
 std::unique_ptr<session::SolveBackend> make_pushfold_backend() {
   return std::make_unique<PreflopBackend>(Kind::kPushfold);
 }
