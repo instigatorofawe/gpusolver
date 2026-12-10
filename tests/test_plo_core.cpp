@@ -58,7 +58,7 @@ std::vector<Card> deal(std::mt19937_64& rng, int n, CardMask& used) {
 // Boards chosen to hit the rule traps and the extremes (plo_scope.md §6 PV0, §3.2).
 const char* const kAdversarialRivers[] = {
     "AhKhQhJhTh",  // royal flush on board: plays only with two hearts and three board hearts
-    "2c2d3c3d4c",  // the board with the most distinct pair-table ranks (136)
+    "2c2d3c3d4c",  // 136 distinct pair-table ranks, the maximum (reached on 27.5% of rivers)
     "KcKdKhKs2c",  // board quads: at most trips, or a full house with a pocket pair
     "KcKdKh7s2c",  // board trips
     "5c6d7h8s9c",  // five straight cards on board do not play
@@ -538,9 +538,10 @@ TEST(plo_eval_suit_permutation_invariance) {
   CHECK_EQ(bad, 0);
 }
 
-// Distinct pair-table values per river board (plo_scope.md §3.2): at most 136 over all 2,598,960 rivers (worst
-// 2c2d3c3d4c), 106.7 on average. Suit permutations permute the table, so the 134,459 canonical rivers
-// weighted by their orbit sizes cover every board.
+// Distinct pair-table values per river board (plo_scope.md §3.2): at most 136 over all 2,598,960 rivers, 106.7
+// on average. 136 = 91 hole rank pairs + 45 suited pairs of a three-flush suit is a structural bound, reached on
+// 715,128 rivers (27.5%; 2c2d3c3d4c is one), not by one worst board. Suit permutations permute the table, so
+// the 134,459 canonical rivers weighted by their orbit sizes cover every board.
 TEST(plo_eval_distinct_ranks_per_river) {
   const auto t0 = std::chrono::steady_clock::now();
   const RoundIndexer& rivers = river_unordered_indexer();

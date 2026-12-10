@@ -129,7 +129,8 @@ is no flush; five board cards never play; board quads give trips (or a full hous
 hole kings and one on the board are trips. Ranks use hand_eval.hpp's scale (OMPEval's 16-bit value of the five
 cards, `rank >> 12` = `RankCategory`, 0 = no hand), so hold'em and Omaha ranks compare and print alike. Ties
 split. On one river board the hands take at most **136** distinct values (exhaustive over all 2,598,960
-rivers; pl1.md §4.2), so a u8 group id per hand plus a value table is lossless (PL4).
+rivers; pl1.md §4.2), so a u8 group id per hand plus a value table is lossless (PL4). 136 (91 hole rank pairs +
+45 suited pairs of a three-flush suit) is reached on 27.5% of rivers, so buffers are sized for it everywhere.
 
 ### 3.6 Suit-isomorphism classes
 

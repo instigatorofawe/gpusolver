@@ -361,9 +361,12 @@ kernels measured 0.2-0.9 ms per board for the same job under different load: sam
   hands per board, so ES uses the naive path (30 / 63 / 185 ns per hand for PLO4 / 5 / 6, so 60-180 ns
   per HU PLO4 deal, small against a µs-scale traversal).
 - **Ranks fit one byte per hand per board.** Across all 2,598,960 river boards the pair table has 106.7
-  distinct values on average and **at most 136** (worst board 2c2d3c3d4c), checked exhaustively. A u8
-  group id plus a 136-entry value table replaces u16 ranks, and sorting by strength is an O(n) counting
-  sort. **Resolved:** the engines scout's GPU design assumed up to 2,000 distinct ranks; the exhaustive
+  distinct values on average and **at most 136**, checked exhaustively. 136 is a structural bound, not one
+  worst board: 91 hole rank pairs (78 unpaired + 13 pocket pairs) give at most 91 non-flush values, and on a
+  three-flush board the C(10, 2) = 45 suited hole pairs of the flush suit add at most 45 more. PL1 found it
+  reached on **715,128 rivers (27.5%)**, e.g. 2c2d3c3d4c and 6s5s5c2s2c (pl1.md §4.2), so per-board tables
+  are sized for 136 always, not for an average. A u8 group id plus a 136-entry value table replaces u16
+  ranks, and sorting by strength is an O(n) counting sort. **Resolved:** the engines scout's GPU design assumed up to 2,000 distinct ranks; the exhaustive
   count bounds it at 136.
 - **No new dependency.** OMPEval is already a dependency (fetched at configure time, README).
   **Resolved:** the validation scout raised vendoring HenryRLee's PokerHandEvaluator (Apache-2.0, has
