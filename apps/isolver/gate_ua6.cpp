@@ -12,7 +12,8 @@
 // requires the Run details rows (the click opened the section), the Browser's that the clicked class is pinned.
 // Then the solve stops, the setup is edited (the tree goes stale) and the state text, now its longest usual form
 // ("Stopped: Go resumes; … The setup changed since the build: Rebuild to apply it."), must show whole at the
-// default window size (1280 x 840, where it fits one line) and, wrapped to two lines, at the minimum (960 x 640).
+// default window size (1280 x 840, where it fits one line) and at the minimum (960 x 640), where the preflop
+// tab's narrower column wraps it to two lines.
 #include "gate_ua6.hpp"
 
 #include <cmath>
@@ -378,8 +379,9 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     d->job().set_setup_edited();  // as an edit of the setup after the build: "… Rebuild to apply it."
     return true;
   }, 200);
-  // The state text's box: whole at the default window size; then at the window's minimum size, where the column
-  // is narrow enough that the text wraps, both lines whole (the box is two of the font's own lines tall).
+  // The state text's box: whole at the default window size; then at the window's minimum size, where the preflop
+  // tab's column is narrow enough that the text wraps, both lines whole (the box is two of the font's own lines
+  // tall; the same LiveLines as the heads-up tab's).
   auto check_state_text = [u, preflop](Document& d, const std::string& step, bool want_wrapped) {
     auto& w = *d.window();
     const std::string text(w.global<TreeState>().get_job_phase_text());
@@ -407,12 +409,13 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     d->window()->window().set_size(slint::LogicalSize({960.0f, 640.0f}));  // DocumentWindow's minimum
     return true;
   });
-  add(p + "-state-text-narrow", [u, p, doc, check_state_text] {
+  add(p + "-state-text-narrow", [u, p, preflop, doc, check_state_text] {
     Document*& d = doc();
     if (!d) return true;
     if (u->lost(p + "-state-text-narrow", d)) return true;
     if (u->h.waited() < 3) return false;  // relaid out; the probe reported again
-    check_state_text(*d, p + "-state-text-narrow", true);
+    // The preflop tab's column is the narrower: there the text wraps (the heads-up tab's still fits one line).
+    check_state_text(*d, p + "-state-text-narrow", preflop);
     d->window()->window().set_size(slint::LogicalSize({1280.0f, 840.0f}));
     return true;
   });
