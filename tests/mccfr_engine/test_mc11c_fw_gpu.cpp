@@ -20,6 +20,7 @@
 // GPUSOLVER_FW_BENCH_BACKENDS ("cpu,hybrid"), GPUSOLVER_FW_BENCH_ITERS (timed iterations, default 3),
 // GPUSOLVER_FW_BENCH_MENU (lean | full), GPUSOLVER_FW_BENCH_GB (device budget over all engines, default 10),
 // GPUSOLVER_FW_BENCH_THREADS (engine threads, default 0 = hardware), GPUSOLVER_FW_BENCH_FRACTION (gpu_fraction).
+// The parity test: GPUSOLVER_FW_GPU_ITERS (default 12), GPUSOLVER_FW_GPU_GB (default 8), GPUSOLVER_FW_GPU_THREADS.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -425,6 +426,7 @@ TEST(mc11c_fw_gpu_native_matches_cpu) {
   nlhe::FwEngineOptions co, go;
   go.backend = "hybrid";
   go.gpu_memory_gb = std::atof(env("GPUSOLVER_FW_GPU_GB", "8").c_str());
+  co.threads = go.threads = std::atoi(env("GPUSOLVER_FW_GPU_THREADS", "0").c_str());  // 0: the hardware threads
   std::printf("    game (c) K = 1 (%s%s%s), %s buckets, %zu roots, device budget %.1f GiB over the roots\n",
               gs::card_string(flops[0].cards[0]).c_str(), gs::card_string(flops[0].cards[1]).c_str(),
               gs::card_string(flops[0].cards[2]).c_str(), real ? "abstraction" : "synthetic", which.size(),
