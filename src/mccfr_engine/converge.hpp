@@ -21,16 +21,18 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
+#include "gpusolver/mccfr/trainer.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
+#include "mccfr_engine/nlhe_engine.hpp"
 
 namespace gs::mccfr::nlhe {
 struct FlopsEval;
-struct NodeValues;
 }  // namespace gs::mccfr::nlhe
 
 namespace gs::mccfr::nlhe::converge {
@@ -112,5 +114,31 @@ struct EvDistance {
 EvDistance ev_distance(const rules::PreflopTree& tree, std::span<const double> a_profile, const PreflopValues& a,
                        std::span<const double> b_profile, const PreflopValues& b, const DistanceBasis& basis,
                        double bb);
+
+// ---- Trainers the harness drives (mc11c.md §4)
+//
+// One unit of work per step() (an ES round of T MCCFR iterations; a batch of full-width iterations), the average
+// strategy on demand. The harness times step() only, so a trainer's wall time is its training time. MC11c step 3's
+// full-width blueprint trainer implements the same interface (its postflop() over the same public node x bucket
+// rows as the ES engine's, so every measure applies unchanged).
+class ConvergeTrainer {
+ public:
+  virtual ~ConvergeTrainer() = default;
+  virtual std::string name() const = 0;
+  virtual void step() = 0;
+  virtual uint64_t iterations() const = 0;  // the trainer's own iterations (MCCFR iterations; CFR iterations)
+  virtual std::vector<double> preflop_profile() const = 0;  // the average, normalized rows
+  // The average's postflop rows (null without postflop). Valid until the next step(); may copy.
+  virtual const PostflopPolicy* postflop() = 0;
+  // The trainer's own convergence proxy in mbb/hand (ES: the average positive regret of mccfr.md §7), NaN if none.
+  virtual double proxy_mbb() const = 0;
+};
+
+// nlhe_mccfr's ES trainer (the engine of the product): one step = one round.
+std::unique_ptr<ConvergeTrainer> make_es_trainer(rules::PreflopTree tree, GameSettings settings,
+                                                 TrainerOptions options, int threads);
+// pushfold_exact's full-width class CFR (DCFR by default) on games (a) and (b): one step = `per_step` iterations.
+std::unique_ptr<ConvergeTrainer> make_class_cfr_trainer(const pushfold::ClassGame& game,
+                                                        const pushfold::SolveOptions& options, int64_t per_step);
 
 }  // namespace gs::mccfr::nlhe::converge

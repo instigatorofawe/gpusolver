@@ -369,4 +369,62 @@ EvDistance ev_distance(const rules::PreflopTree& tree, std::span<const double> a
   return r;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Trainers
+
+namespace {
+
+class EsTrainer final : public ConvergeTrainer {
+ public:
+  EsTrainer(rules::PreflopTree tree, GameSettings settings, TrainerOptions o, int threads)
+      : e_(std::move(tree), std::move(settings), nullptr, o, threads) {}
+  std::string name() const override { return "es"; }
+  void step() override { e_.run_rounds(1); }
+  uint64_t iterations() const override { return e_.iteration(); }
+  std::vector<double> preflop_profile() const override { return e_.average_profile(); }
+  const PostflopPolicy* postflop() override {
+    if (!e_.game().has_postflop()) return nullptr;
+    snap_ = TablePolicy::of_engine(e_);
+    return &snap_;
+  }
+  double proxy_mbb() const override {
+    const auto apr = e_.avg_pos_regret();
+    double m = 0;
+    for (double x : apr) m += x;
+    return apr.empty() ? kNaN : m / double(apr.size()) * 1000.0 / double(e_.tree().spot().bb);
+  }
+
+ private:
+  Engine e_;
+  TablePolicy snap_;
+};
+
+class ClassCfrTrainer final : public ConvergeTrainer {
+ public:
+  ClassCfrTrainer(const pushfold::ClassGame& g, const pushfold::SolveOptions& o, int64_t per_step)
+      : opt_(o), s_(g, opt_), per_step_(std::max<int64_t>(per_step, 1)) {}
+  std::string name() const override { return "class_cfr"; }
+  void step() override { s_.step(per_step_); }
+  uint64_t iterations() const override { return uint64_t(s_.iterations()); }
+  std::vector<double> preflop_profile() const override { return s_.average(); }
+  const PostflopPolicy* postflop() override { return nullptr; }
+  double proxy_mbb() const override { return kNaN; }
+
+ private:
+  pushfold::SolveOptions opt_;
+  pushfold::Solver s_;
+  int64_t per_step_;
+};
+
+}  // namespace
+
+std::unique_ptr<ConvergeTrainer> make_es_trainer(rules::PreflopTree tree, GameSettings settings, TrainerOptions o,
+                                                 int threads) {
+  return std::make_unique<EsTrainer>(std::move(tree), std::move(settings), o, threads);
+}
+std::unique_ptr<ConvergeTrainer> make_class_cfr_trainer(const pushfold::ClassGame& game,
+                                                        const pushfold::SolveOptions& options, int64_t per_step) {
+  return std::make_unique<ClassCfrTrainer>(game, options, per_step);
+}
+
 }  // namespace gs::mccfr::nlhe::converge

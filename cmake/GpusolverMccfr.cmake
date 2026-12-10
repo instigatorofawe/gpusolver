@@ -55,3 +55,10 @@ target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
 add_executable(mc12a_lbr tools/mccfr/mc12a_lbr.cpp)
 target_include_directories(mc12a_lbr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc12a_lbr PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
+
+# MC11c step 1 (docs/design/mc11c.md): convergence curves of preflop trainers at one abstraction (exact abstract-game
+# measures on push/fold, HU preflop with leaves and the reduced K-flop blueprint; distances to a reference; seed spread).
+add_executable(mc11c_converge tools/mccfr/mc11c_converge.cpp)
+target_include_directories(mc11c_converge PRIVATE ${PROJECT_SOURCE_DIR}/bench)  # canonical_flops.hpp
+target_include_directories(mc11c_converge SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc11c_converge PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
