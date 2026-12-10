@@ -163,7 +163,8 @@ class NodeLockModel {
   // every combo of its class, slider moves are averaged over each class, and the document writes each class's
   // row into all its combos (mc18.md §2, gui_contracts.md §4.13.1).
   bool class_mode() const { return class_mode_; }
-  // "BTN to act · seat 4 of 6 · locks hold per hand class" (preflop); "" for heads-up nodes.
+  // "BTN to act · seat 6 of 6 · locks hold per hand class" (preflop); "" for heads-up nodes. Seats count in the
+  // engine's order (6-max: SB, BB, UTG, HJ, CO, BTN; heads-up: BB, SB, so the small blind reads "seat 2 of 2").
   std::string seat_note() const;
   bool read_only() const { return read_only_; }
   bool solving() const { return solving_; }
