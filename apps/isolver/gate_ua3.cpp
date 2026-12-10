@@ -165,8 +165,8 @@ struct UA3 {
       ::unsetenv("GPUSOLVER_ABS_DIR");
     abs_dir_set = false;
   }
-  TreeState& ts(Document* d) { return d->window()->global<TreeState>(); }
-  PreflopState& ps(Document* d) { return d->window()->global<PreflopState>(); }
+  const TreeState& ts(Document* d) { return d->window()->global<TreeState>(); }
+  const PreflopState& ps(Document* d) { return d->window()->global<PreflopState>(); }
   std::string field(Document* d, int i) {
     const auto f = ts(d).get_fields();
     return f && size_t(i) < f->row_count() ? std::string(f->row_data(size_t(i))->text) : std::string("?");
