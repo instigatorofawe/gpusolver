@@ -19,7 +19,8 @@
 // directory at 100 bb, the design's (c). Bench options (environment): GPUSOLVER_FW_BENCH_K (e.g. "1,4"),
 // GPUSOLVER_FW_BENCH_BACKENDS ("cpu,hybrid"), GPUSOLVER_FW_BENCH_ITERS (timed iterations, default 3),
 // GPUSOLVER_FW_BENCH_MENU (lean | full), GPUSOLVER_FW_BENCH_GB (device budget over all engines, default 10),
-// GPUSOLVER_FW_BENCH_THREADS (engine threads, default 0 = hardware), GPUSOLVER_FW_BENCH_FRACTION (gpu_fraction).
+// GPUSOLVER_FW_BENCH_THREADS (engine and apply threads, default 0 = hardware), GPUSOLVER_FW_BENCH_FRACTION
+// (gpu_fraction), GPUSOLVER_FW_BENCH_RESIDENT (engines kept built per root, 0 = all).
 // The parity test: GPUSOLVER_FW_GPU_ITERS (default 12), GPUSOLVER_FW_GPU_GB (default 8), GPUSOLVER_FW_GPU_THREADS.
 #include <algorithm>
 #include <array>
@@ -157,7 +158,8 @@ struct Root {
 
   Root(const nlhe::Blueprint& bp, int r, const std::vector<gs::bench::FlopClass>& flops,
        std::shared_ptr<const nlhe::Bucketing> buckets,
-       const std::function<std::unique_ptr<gs::Solver>(const Root&, int f)>& make, const std::string& range) {
+       const std::function<std::unique_ptr<gs::Solver>(const Root&, int f)>& make, const std::string& range,
+       const gs::TiedOptions& topt) {
     const gs::Range rg = range.empty() ? gs::Range::full() : gs::Range::parse(range);
     tree = &bp.tree_of(r);
     std::vector<double> w;
@@ -174,7 +176,7 @@ struct Root {
     const std::array<uint32_t, gs::kNumStreets> nb{buckets->buckets(0), buckets->buckets(1), buckets->buckets(2)};
     // The engines are built here (every member resident), after the boards and hands above.
     t = std::make_unique<gs::TiedTrainer>(
-        *tree, w, [this, make](int f) { return make(*this, f); }, nb, bucket_fn(buckets));
+        *tree, w, [this, make](int f) { return make(*this, f); }, nb, bucket_fn(buckets), topt);
   }
 
   std::vector<float> reach(int f, int q, int it) const {
@@ -258,13 +260,14 @@ bool bitwise(const std::vector<std::unique_ptr<Root>>& g, const std::vector<std:
 std::vector<std::unique_ptr<Root>> build_roots(const nlhe::Blueprint& bp, const std::vector<int>& which,
                                                const std::vector<gs::bench::FlopClass>& flops,
                                                std::shared_ptr<const nlhe::Bucketing> b,
-                                               const nlhe::FwEngineOptions& o, const std::string& range = {}) {
+                                               const nlhe::FwEngineOptions& o, const std::string& range = {},
+                                               const gs::TiedOptions& topt = {}) {
   std::vector<std::unique_ptr<Root>> out;
   const int total = int(which.size() * flops.size());  // the engines sharing the device
   for (const int r : which)
     out.push_back(std::make_unique<Root>(bp, r, flops, b, [&o, total](const Root& x, int f) {
       return nlhe::make_fw_engine(o, *x.tree, x.boards[size_t(f)], x.hands[size_t(f)], total);
-    }, range));
+    }, range, topt));
   return out;
 }
 
@@ -381,8 +384,10 @@ TEST(mc11c_fw_gpu_host_device_parity) {
                                                                                             std::move(h), o);
         return std::make_unique<gs::hybrid::HybridSolver<gs::hybrid::HostDevice>>(t, std::move(bd), std::move(h), o);
       };
-      auto dev = build_roots(*blue.bp, which, flops, b, ho, range);
-      auto ref = build_roots(*blue.bp, which, flops, b, co, range);
+      gs::TiedOptions topt;
+      topt.num_threads = 4;
+      auto dev = build_roots(*blue.bp, which, flops, b, ho, range, topt);
+      auto ref = build_roots(*blue.bp, which, flops, b, co, range, topt);
       const int64_t s0 = gs::hybrid::ResidentHostDevice::shard_syncs_to_device.load();
       for (int it = 0; it < 3; ++it) {
         iterate(ref, it);
@@ -427,6 +432,8 @@ TEST(mc11c_fw_gpu_native_matches_cpu) {
   go.backend = "hybrid";
   go.gpu_memory_gb = std::atof(env("GPUSOLVER_FW_GPU_GB", "8").c_str());
   co.threads = go.threads = std::atoi(env("GPUSOLVER_FW_GPU_THREADS", "0").c_str());  // 0: the hardware threads
+  gs::TiedOptions topt;
+  topt.num_threads = co.threads;  // the apply step's pool
   std::printf("    game (c) K = 1 (%s%s%s), %s buckets, %zu roots, device budget %.1f GiB over the roots\n",
               gs::card_string(flops[0].cards[0]).c_str(), gs::card_string(flops[0].cards[1]).c_str(),
               gs::card_string(flops[0].cards[2]).c_str(), real ? "abstraction" : "synthetic", which.size(),
@@ -447,7 +454,7 @@ TEST(mc11c_fw_gpu_native_matches_cpu) {
     auto make_root = [&](const nlhe::FwEngineOptions& o) {
       return std::make_unique<Root>(*blue.bp, r, flops, b, [&o, total](const Root& x, int f) {
         return nlhe::make_fw_engine(o, *x.tree, x.boards[size_t(f)], x.hands[size_t(f)], total);
-      }, std::string());
+      }, std::string(), topt);
     };
     try {
       gpu.push_back(make_root(go));
@@ -582,8 +589,13 @@ TEST(mc11c_fw_gpu_bench) {
       o.gpu_fraction = std::atof(env("GPUSOLVER_FW_BENCH_FRACTION", "-1").c_str());
       double t0 = now();
       std::vector<std::unique_ptr<Root>> roots;
+      gs::TiedOptions topt;
+      topt.num_threads = o.threads;
+      topt.resident = std::atoi(env("GPUSOLVER_FW_BENCH_RESIDENT", "0").c_str());
+      // Under a resident cap solver(f) would build the member: the device statistics are read only without one.
+      const bool all_built = topt.resident <= 0 || topt.resident >= K;
       try {
-        roots = build_roots(*blue.bp, which, flops, b, o);
+        roots = build_roots(*blue.bp, which, flops, b, o, {}, topt);
       } catch (const std::exception& e) {
         std::printf("bench,%s,K%d,%s,build failed: %s\n", lean ? "lean" : "full", K, backend.c_str(), e.what());
         continue;
@@ -594,7 +606,7 @@ TEST(mc11c_fw_gpu_bench) {
       for (auto& r : roots) {
         host += r->t->memory_bytes();
         tables += 3 * r->t->tables().size * sizeof(double);
-        for (int f = 0; f < r->t->num_members(); ++f)
+        for (int f = 0; all_built && f < r->t->num_members(); ++f)
           if (auto* h = dynamic_cast<gs::HybridSolver*>(&r->t->solver(f))) {
             dev += h->gpu_buffer_bytes();
             frac_min = std::min(frac_min, h->gpu_fraction());
@@ -608,12 +620,13 @@ TEST(mc11c_fw_gpu_bench) {
       for (auto& r : roots) {
         const auto& s = r->t->stats();
         s0.expand_s += s.expand_s, s0.traverse_s += s.traverse_s, s0.contract_s += s.contract_s, s0.apply_s += s.apply_s;
+        s0.build_s += s.build_s;
       }
       gs::HybridStats hs0{};
       auto hybrid_stats = [&] {
         gs::HybridStats a{};
         for (auto& r : roots)
-          for (int f = 0; f < r->t->num_members(); ++f)
+          for (int f = 0; all_built && f < r->t->num_members(); ++f)
             if (auto* h = dynamic_cast<gs::HybridSolver*>(&r->t->solver(f))) {
               const auto s = h->stats();
               a.gpu_busy_s += s.gpu_busy_s;
@@ -631,15 +644,16 @@ TEST(mc11c_fw_gpu_bench) {
       for (auto& r : roots) {
         const auto& s = r->t->stats();
         s1.expand_s += s.expand_s, s1.traverse_s += s.traverse_s, s1.contract_s += s.contract_s, s1.apply_s += s.apply_s;
+        s1.build_s += s.build_s;
       }
       const gs::HybridStats hs1 = hybrid_stats();
       const double n = double(iters);
       std::printf(
-          "bench,%s,K%d,%s,roots %zu,engines %zu,build %.1f s,first %.2f s,per_iter %.3f s (expand %.3f traverse %.3f "
-          "contract %.3f apply %.3f),gpu_busy %.3f s/iter,river_wall %.3f s/iter,host %.1f MiB (tables %.1f MiB),"
+          "bench,%s,K%d,%s,roots %zu,engines %zu,resident %d,threads %d,build %.1f s,first %.2f s,per_iter %.3f s "
+          "(builds %.3f expand %.3f traverse %.3f contract %.3f apply %.3f),gpu_busy %.3f s/iter,river_wall %.3f s/iter,host %.1f MiB (tables %.1f MiB),"
           "device %.1f MiB,gpu_fraction %.2f-%.2f\n",
-          lean ? "lean" : "full", K, backend.c_str(), roots.size(), roots.size() * flops.size(), build, first, per,
-          (s1.expand_s - s0.expand_s) / n, (s1.traverse_s - s0.traverse_s) / n, (s1.contract_s - s0.contract_s) / n,
+          lean ? "lean" : "full", K, backend.c_str(), roots.size(), roots.size() * flops.size(), topt.resident,
+          o.threads, build, first, per, (s1.build_s - s0.build_s) / n, (s1.expand_s - s0.expand_s) / n, (s1.traverse_s - s0.traverse_s) / n, (s1.contract_s - s0.contract_s) / n,
           (s1.apply_s - s0.apply_s) / n, (hs1.gpu_busy_s - hs0.gpu_busy_s) / n,
           (hs1.river_wall_s - hs0.river_wall_s) / n, double(host) / double(1 << 20), double(tables) / double(1 << 20),
           double(dev) / double(1 << 20), dev ? frac_min : 0.0, dev ? frac_max : 0.0);
