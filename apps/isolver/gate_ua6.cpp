@@ -11,8 +11,8 @@
 // every live probe reports again, so a probe that went away leaves its slot empty. The setup tab's phase also
 // requires the Run details rows (the click opened the section), the Browser's that the clicked class is pinned.
 // Then the solve stops, the setup is edited (the tree goes stale) and the state text, now its longest usual form
-// ("Stopped: Go resumes; … The setup changed since the build: Rebuild to apply it."), must wrap to two lines and
-// show whole at the default window size.
+// ("Stopped: Go resumes; … The setup changed since the build: Rebuild to apply it."), must show whole at the
+// default window size (1280 x 840, where it fits one line) and, wrapped to two lines, at the minimum (960 x 640).
 #include "gate_ua6.hpp"
 
 #include <cmath>
@@ -378,12 +378,10 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     d->job().set_setup_edited();  // as an edit of the setup after the build: "… Rebuild to apply it."
     return true;
   }, 200);
-  add(p + "-state-text", [u, p, preflop, doc] {
-    Document*& d = doc();
-    if (!d) return true;
-    if (u->lost(p + "-state-text", d)) return true;
-    if (u->h.waited() < 3) return false;  // the tab shows the stale text; the probe reported it
-    auto& w = *d->window();
+  // The state text's box: whole at the default window size; then at the window's minimum size, where the column
+  // is narrow enough that the text wraps, both lines whole (the box is two of the font's own lines tall).
+  auto check_state_text = [u, preflop](Document& d, const std::string& step, bool want_wrapped) {
+    auto& w = *d.window();
     const std::string text(w.global<TreeState>().get_job_phase_text());
     const auto r = live_probe(w.global<LiveLayout>(), preflop ? int(live_slot::kPfPhaseText)
                                                               : int(live_slot::kTreePhaseText));
@@ -392,13 +390,30 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     u->start();
     u->need(text.find("Rebuild to apply it.") != std::string::npos, "the state text is not the stale one");
     u->need(r.valid(), "no state text box");
-    u->need(r.wrapped, "the text takes one line (the check wants two)");
+    if (want_wrapped) u->need(r.wrapped, "the text takes one line (the check wants two)");
     u->need(!r.elided, "the text is elided");
     char buf[160];
-    std::snprintf(buf, sizeof buf, "box %.0fx%.0f at window %.0fx%.0f", r.w, r.h, size.width / scale,
-                  size.height / scale);
-    u->h.shot(w.window(), p + "_state_text.png");
-    u->h.record(p + "-state-text", u->ok, u->verdict("'" + text + "' on two lines, whole; " + buf));
+    std::snprintf(buf, sizeof buf, "box %.0fx%.0f, %s, at window %.0fx%.0f", r.w, r.h,
+                  r.wrapped ? "two lines" : "one line", size.width / scale, size.height / scale);
+    u->h.shot(w.window(), step + ".png");
+    u->h.record(step, u->ok, u->verdict("'" + text + "' whole; " + buf));
+  };
+  add(p + "-state-text", [u, p, doc, check_state_text] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-state-text", d)) return true;
+    if (u->h.waited() < 3) return false;  // the tab shows the stale text; the probe reported it
+    check_state_text(*d, p + "-state-text", false);
+    d->window()->window().set_size(slint::LogicalSize({960.0f, 640.0f}));  // DocumentWindow's minimum
+    return true;
+  });
+  add(p + "-state-text-narrow", [u, p, doc, check_state_text] {
+    Document*& d = doc();
+    if (!d) return true;
+    if (u->lost(p + "-state-text-narrow", d)) return true;
+    if (u->h.waited() < 3) return false;  // relaid out; the probe reported again
+    check_state_text(*d, p + "-state-text-narrow", true);
+    d->window()->window().set_size(slint::LogicalSize({1280.0f, 840.0f}));
     return true;
   });
   add(p + "-close", [u, doc] {
