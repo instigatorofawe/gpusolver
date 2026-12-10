@@ -30,6 +30,7 @@ add_library(gpusolver_spot STATIC
   src/spot/canonical.cpp
   src/spot/engine.cpp
   src/spot/pio_config.cpp
+  src/spot/rich_tree.cpp  # MC11's T2 translation, shared with MC12a's LBR
   src/spot/sizes.cpp
   src/spot/spot.cpp
   src/spot/spot_key.cpp)
