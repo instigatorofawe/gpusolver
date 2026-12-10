@@ -222,3 +222,30 @@ It prints milliseconds per call for 1, 4 and 12 threads (`ua4_pot_equity3_timing
 `GS_UA4_TIMING=1`, so the suite skips it). A real-abstraction 3-way solve through the app:
 File ▸ New ▸ NLHE 3-way postflop with the Default preset cached (`gsabs build --preset default`, about 9 min,
 3.7 GB), Build, Go for the default 120 s, then browse the flop root and a turn node.
+
+## 7. Review fixes (2026-12-10)
+
+After merging main (PL2, PL3, MC11c step 1). Findings of the independent review and what changed:
+
+1. **Major: a fold terminal with one seat left could not be queried** (regression from MC14). Both backends' `fill()`
+   called `pot_equity3()` at every node of a pot of three, and it refuses fewer than two live seats, so every
+   `navigate` / `node` of e.g. `X/B450/F/F` returned `kInternal`. Now the joint weights and equity are computed only
+   where two or more seats contest the pot, and only when the query reads them (`kMatchups`, `kEquity`, a decision's
+   `action_freq_real`; on blueprints also the values' range averages, which they weight); runouts only for
+   `kEquity`. At such a terminal `matchups`, `equity`, `seat_equity` and `eqr` stay empty, as in MC14. Tests:
+   `mc14_api_three_way_flop_solve_save_open` and `mc14_api_three_way_browse_save_open` query the terminal with no
+   fields, strategy, and every field (live and opened); `app_ua4_standalone_solve_browse` and
+   `app_ua4_blueprint_three_way_pot` browse to it; gate step `ua4-browse-fold-fold`.
+2. **Minor: `heads_up_only_reason()` was not shown anywhere.** `Document::command` now puts it on the status line
+   when a heads-up-only view is invoked while off (its shortcut or a button); the menus have no tooltips, so the
+   title suffix stays the menu's form (gui_contracts.md §4.21 says so). Gate: `heads_up_only_off` invokes Runouts
+   and reads the status line (in `ua4-bp-flop`, `ua4-browse-root`, `ua4-browse-fold-node`).
+3. **Minor: Compare Nodes' seat across forms.** `update_after()` switching between `[OOP, IP]` and the solution's
+   seat numbers now carries the chosen seat over as the same solution seat (the actor when it has no row in the new
+   form). Test: `app_ua4_live_seat_adapter_three_seats` (BTN stays BTN both ways; CO falls back to the actor).
+4. **Nit: runout counts.** A flop node sweeps C(49,2) = 1,176 completions (a turn 48), not 1,081 (46): fixed here
+   and in gui_contracts.md §4.21. preflop_scope.md's UA4 row now says what was built (no runouts per seat pair).
+
+Results on the box (Release, after the merge): `gpusolver_mccfr_tests ua4_` 2/2, `mc14_` 21/21;
+`gpusolver_app_tests` 293/293; `ctest -j4 --output-on-failure` 100% passed, 0 failed out of 115 (353 s); GUI gate
+**0 failure(s)**, 303 PASS lines (`ua4-browse-fold-fold`: `X/B450/F/F`, three panels, SB and BTN folded).
