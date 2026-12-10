@@ -235,11 +235,15 @@ std::string RakeEditorModel::save_note() const {
   const RakeStructure* f = lib_.find(d->name);
   if (f && f->builtin) return quoted(f->name) + " is built in: save under another name";
   if (f && same_rake(*f, *d)) return quoted(f->name) + " is in the library";
-  if (f) return "Save replaces " + quoted(f->name);
-  return "Save adds " + quoted(d->name) + " to the library";
+  // An unreadable library file is moved aside by the save, never written over: say so before the click.
+  const std::string aside = lib_.unreadable() ? " (the unreadable " + lib_.file().filename().string() +
+                                                    " is kept as " + lib_.backup_path().filename().string() + ")"
+                                              : std::string();
+  if (f) return "Save replaces " + quoted(f->name) + aside;
+  return "Save adds " + quoted(d->name) + " to the library" + aside;
 }
 
-bool RakeEditorModel::save(std::string* error) {
+bool RakeEditorModel::save(std::string* error, std::string* note) {
   const std::optional<RakeStructure> d = draft();
   if (!d) {
     if (error) *error = this->error();
@@ -251,14 +255,14 @@ bool RakeEditorModel::save(std::string* error) {
   }
   refresh_entries();
   touch();
-  return lib_.save(error);
+  return lib_.save(error, note);
 }
 
 bool RakeEditorModel::can_delete() const {
   return selected_ >= 0 && selected_ < int(entries_.size()) && !entries_[size_t(selected_)].builtin;
 }
 
-bool RakeEditorModel::remove_selected(std::string* error) {
+bool RakeEditorModel::remove_selected(std::string* error, std::string* note) {
   if (!can_delete()) {
     if (error) *error = "only your own structures can be deleted";
     return false;
@@ -267,7 +271,7 @@ bool RakeEditorModel::remove_selected(std::string* error) {
   lib_.remove(name);
   refresh_entries();
   touch();
-  return lib_.save(error);
+  return lib_.save(error, note);
 }
 
 }  // namespace gs::app

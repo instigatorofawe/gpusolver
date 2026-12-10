@@ -179,9 +179,7 @@ int cmd_train(const Args& a) {
     if (s.contains("range")) throw std::runtime_error("mc12a_lbr train: full ranges only");
   nlhe::GameSettings s;
   const json& rk = n["game"]["rake"];
-  s.rake.rate = rk.value("pct", 0.0) / 100.0;
-  s.rake.cap = rk.contains("cap") ? rk["cap"].get<double>() : std::numeric_limits<double>::infinity();
-  s.rake.no_flop_no_drop = rk.value("no_flop_no_drop", true);
+  s.rake = gs::spot::rake_rule(rk.dump());  // pct, cap, no flop no drop and cap tiers (UA5)
   s.blueprint = std::make_shared<const nlhe::Blueprint>(tree, cr.normalized_json);
   s.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::load(a.abstraction, "", a.abs_dir));
   std::unique_ptr<gs::equity::HuClassTable> table;

@@ -100,12 +100,15 @@ A rule naming a position the seat count does not have never matches (check_spot 
   board is raked like a showdown; postflop terminals rake the whole pot (rake.md's "starting pot + 2 ×
   matched" for HU projections). `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` (UA5,
   docs/design/ua5.md): a site's caps by the number of players. `by` says what is counted: the players dealt in
-  (the seats of the spot) or the players who saw the flop (a hand's own count; a pot that ends preflop counts
-  the players dealt in). Tiers are listed in strictly ascending `players_gte` (2..10, at most 10 tiers, `cap`
+  (the seats of the spot) or the players who saw the flop (a hand's own count). A pot that ends before the
+  flop is not raked at all with `no_flop_no_drop`; with it off, such a pot was seen by no one: by `saw_flop` it
+  counts 0, so no tier applies and `cap` does (null: uncapped, which a preflop-rooted spot warns about at
+  `/game/rake/cap`), and by `dealt` it counts the players dealt in like any other pot. Tiers are listed in strictly ascending `players_gte` (2..10, at most 10 tiers, `cap`
   in chips, >= 0); the last tier whose `players_gte` is at most the count replaces `cap`; with no such tier
   `cap` applies (null: uncapped). A tier above the spot's seat count is a warning (it never applies).
   Postflop-rooted spots (heads-up, 3-way) have a fixed number of players who saw the flop, so `by: saw_flop`
-  is one constant cap there (the tier for the spot's seat count); `by: dealt` is refused for them
+  is one constant cap there (the tier for the spot's seat count; a tier cap of 0 with `pct` > 0 warns, as a
+  plain cap of 0 does); `by: dealt` is refused for them
   (`/game/rake/cap_tiers/by`): how many were dealt in is not part of a postflop spot, and the app's heads-up
   tree tab turns a structure plus the players dealt in into a flat cap instead. Projections of a preflop pot
   (HU, 3-way) write the flat cap of that pot and keep the source `game.rake` under `derived_from.rake`.

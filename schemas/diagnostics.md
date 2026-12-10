@@ -16,13 +16,15 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/game/ante`, `/game/ante/mode` | error | not an object `{mode, amount}`; mode not `none` / `each` / `bb` |
 | `/game/rake/no_flop_no_drop` | error | not a boolean |
 | `/game/rake/cap_tiers` | error | not an object `{by, tiers}`, or an unknown key (UA5) |
-| `/game/rake/cap_tiers/by` | error | missing or not `dealt` / `saw_flop`; `dealt` in a postflop-rooted spot (heads-up, 3-way): "the players dealt in are not part of a postflop spot" |
+| `/game/rake/cap_tiers/by` | error | missing or not `dealt` / `saw_flop`; `dealt` in a postflop-rooted spot (heads-up, 3-way): "a postflop spot does not record how many players were dealt in: use tiers by "saw_flop", or set the cap of the table size (the tree tab's From structure picker)" |
 | `/game/rake/cap_tiers/tiers` | error | missing, not an array, empty, or more than 10 tiers |
 | `/game/rake/cap_tiers/tiers/<i>/players_gte` | error | not a whole number 2–10, or not above the tier before |
 | `/game/rake/cap_tiers/tiers/<i>/players_gte` | warning | above the spot's seat count: the tier never applies |
 | `/game/rake/cap_tiers/tiers/<i>/cap` | error | missing or < 0 |
+| `/game/rake/cap_tiers/tiers/<i>/cap` | warning | postflop-rooted spot, `pct` > 0, and the tier that applies to the spot's seat count has cap 0: "the tier for N players who saw the flop has cap 0, which means no rake: this spot is solved rake-free" (UA5) |
 | `/game/rake/pct`, `/game/rake/cap` | error | out of range (pct outside 0–100, cap < 0). E15 applies rake in every HU backend (docs/design/rake.md), so the earlier "rake ignored" warning is gone |
-| `/game/rake/cap` | warning | `pct` > 0 and `cap` = 0: "cap 0 means no rake (postflop-solver rule); use null for no cap" (the solve runs unraked) |
+| `/game/rake/cap` | warning | `pct` > 0 and `cap` = 0 (heads-up; with `cap_tiers`, only when no tier replaces it): "cap 0 means no rake (postflop-solver rule); use null for no cap" (the solve runs unraked) |
+| `/game/rake/cap` | warning | preflop-rooted spot, `pct` > 0, `cap_tiers` by `saw_flop`, `no_flop_no_drop` false and no `cap`: "no cap: pots that end before the flop are raked uncapped (nobody saw the flop, so no tier by "saw_flop" applies to them)" (UA5) |
 | `/game/chip_unit` | error | ≤ 0, or amounts not multiples of it |
 | `/seats` | error | missing, not an array, or not exactly 2 seats (HU postflop engine; three seats are checked by `check_multiway` for nlhe_mccfr, MC14: docs/design/mc14.md §3) |
 | `/seats/<i>/id` | error | malformed seat id; duplicate id |

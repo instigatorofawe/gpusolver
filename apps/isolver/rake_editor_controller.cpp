@@ -112,11 +112,11 @@ void RakeEditorController::bind() {
   });
   g.on_save([this, open_live] {
     if (!open_live() || !model_.can_save()) return;
-    std::string err;
+    std::string err, note;
     const auto d = model_.draft();
-    if (model_.save(&err)) {
+    if (model_.save(&err, &note)) {
       event("rake-editor:save:" + (d ? d->name : std::string()));
-      status("Saved the rake structure “" + (d ? d->name : std::string()) + "”");
+      status("Saved the rake structure “" + (d ? d->name : std::string()) + "”" + (note.empty() ? "" : "; " + note));
       window_.global<RakeEditorState>().set_message("");
     } else {
       window_.global<RakeEditorState>().set_message(ss(err));
@@ -128,10 +128,10 @@ void RakeEditorController::bind() {
   g.on_remove([this, open_live] {
     if (!open_live() || !model_.can_delete()) return;
     const std::string name = model_.entries()[size_t(model_.selected())].name;
-    std::string err;
-    if (model_.remove_selected(&err)) {
+    std::string err, note;
+    if (model_.remove_selected(&err, &note)) {
       event("rake-editor:delete:" + name);
-      status("Deleted the rake structure “" + name + "”");
+      status("Deleted the rake structure “" + name + "”" + (note.empty() ? "" : "; " + note));
       window_.global<RakeEditorState>().set_message("");
     } else {
       window_.global<RakeEditorState>().set_message(ss(err));

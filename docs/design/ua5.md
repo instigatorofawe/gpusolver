@@ -20,13 +20,16 @@ Rake choice and the heads-up tree tab's "from structure" row). The contract is g
   the last tier whose `players_gte` is at most the count replaces `cap`; with none, `cap` applies (null: none).
 * **Preflop-rooted spots** (`nlhe_mccfr`): `PreflopBackend::load_spot` builds the game's `RakeRule` with the new
   `spot::rake_rule(rake_json)` (pct, cap, no flop no drop and the tiers, validated) in place of the refusal. The
-  game counts the seats for `dealt` and the players who saw this hand's flop for `saw_flop`; a pot that ends
-  before the flop counts the players dealt in. Its heads-up postflop subtrees (MC10) take `cap_for(seats, 2)` and
+  game counts the seats for `dealt` and the players who saw this hand's flop for `saw_flop`. A pot that ends
+  before the flop is not raked with no flop no drop; with it off, nobody saw its flop, so by `saw_flop` it counts 0
+  (no tier applies, `cap` does; none: uncapped, which the check warns about at `/game/rake/cap`) and by `dealt` it
+  counts the seats (§7). Its heads-up postflop subtrees (MC10) take `cap_for(seats, 2)` and
   its 3-way flop parts (MC14) `cap_for(seats, 3)`, as before. `pushfold_exact` still refuses any rake.
 * **Postflop-rooted spots** (`hu_postflop`, the MC14 3-way game): the number of players who saw the flop is the
   spot's seat count, so tiers by `saw_flop` are one constant cap, written into `TreeConfig::rake_cap` /
-  `MultiwaySpot::rake_cap`. Tiers by `dealt` are refused at `/game/rake/cap_tiers/by` ("the players dealt in are
-  not part of a postflop spot; give the cap for this pot, or count the players who saw the flop"): see §4.
+  `MultiwaySpot::rake_cap`; a tier cap of 0 with a rake warns at the tier, as a plain cap of 0 does. Tiers by
+  `dealt` are refused at `/game/rake/cap_tiers/by` ("a postflop spot does not record how many players were dealt
+  in: use tiers by "saw_flop", or set the cap of the table size (the tree tab's From structure picker)"): see §4.
 * **Projections** (`postflop_root_spot`, the HU and 3-way pots of a preflop solution): a projected pot gets a flat
   rake whose cap is the one the tiers give that pot (dealt: the source's seats; saw_flop: the pot's live seats),
   without `cap_tiers`, and `provenance.derived_from.rake` keeps the source's `game.rake` when it had tiers.
@@ -38,14 +41,17 @@ Rake choice and the heads-up tree tab's "from structure" row). The contract is g
   what the tiers count, and up to 10 tiers `{players_gte, cap_bb}`. Big blinds, so a structure fits any stake;
   `rake_json(s, bb)` writes `game.rake` in the spot's chips (rounded to 1e-6), `rake_from_json` reads one back.
   `validate_rake` follows the spot check. `rake_summary` says it in words: "4%, cap 1 bb heads-up, 2 bb for 3-4
-  players, 3 bb for 5+ (players dealt in), no flop no drop".
+  players, 3 bb for 5+ (players dealt in), no flop no drop" (tiers by players who saw the flop with preflop pots
+  raked end "preflop pots raked too (cap 1 bb)", the cap those pots get).
 * **Built-ins**: "None (rake-free)", "5%, cap 4bb (50NL)" and "5%, cap 0.6bb (500NL)" (the three presets the
   preflop tab had), and two examples of tiers, "Example: cap by players dealt in" and "Example: cap by players
   who saw the flop". Their numbers are illustrative, not any site's (§5).
 * `RakeLibrary`: the built-ins followed by the user's structures, saved to `rake_structures.json` in the app's
   configuration folder (`AppPaths::rake_file`, schema `isolver.rake/1`, atomic write). Names are unique ignoring
-  case and may not be a built-in's. Entries that do not read are skipped and counted; a file of another shape is
-  refused with a reason (shown with the app's other load errors). `AppModel::rake_library()` is shared by every
+  case and may not be a built-in's. Entries that do not read (or repeat a name, or take a built-in's) are not
+  listed but kept and written back by every save; a file that does not read is refused with a reason (shown with
+  the app's other load errors), kept as it is, and moved aside to `rake_structures.unreadable.json` by the next
+  save (§7). `AppModel::rake_library()` is shared by every
   window.
 * `RakeEditorModel` (src/app/rake_editor.hpp): the sheet's state. The library list (selecting loads an entry),
   the name, percent and cap as typed (a trailing `%` or `bb` accepted), no flop no drop, what tiers count, the
@@ -165,14 +171,21 @@ GUI gate (`add_ua5_steps`, apps/isolver/gate_ua5.cpp), after UA3's steps:
 * **Items 0..2 of the Rake choice stay the presets** (None, 50NL, 500NL), so the earlier preset files and
   `PreflopSetup::rake` keep their meaning.
 
-## 5. Open questions
+## 5. Decisions (2026-12-10, after review; not reopened)
 
-1. **Tiers by players dealt in for postflop spots.** Should gs.spot/2 get an optional "players dealt in" member
-   for postflop-rooted spots (so `by: dealt` works there), or is the tree tab's flat fill enough?
-2. **The built-in examples' numbers** are illustrative. Real site structures are user input (preflop_scope.md
-   §9.1 #3); should the app ship any named site structures, or only the examples?
-3. **Where the library lives.** A separate `rake_structures.json` (chosen) or a member of settings.json.
-4. **Sharing structures between machines** (export / import of one structure) is not built.
+1. **`by: dealt` stays refused for postflop-rooted spots.** gs.spot/2 gets no "players dealt in" member; the
+   heads-up tree tab's From structure row (a structure plus the players dealt in give a flat cap) is the way.
+2. **The library stays a separate `rake_structures.json`** in the configuration folder, not a member of
+   settings.json.
+3. **No dedicated rename.** Renaming is Save under the new name, then Delete of the old one.
+4. **The two built-in tier structures are examples** ("Example: cap by players dealt in", "Example: cap by players
+   who saw the flop"), with illustrative numbers, not any site's. The app ships no named site structures.
+5. **Documents store only `game.rake`**; the preflop tab's Rake choice re-matches a structure by value.
+6. **A pot that ends before the flop** (raked only with no flop no drop off) is seen by no one: tiers by
+   `saw_flop` count 0, so no tier applies and `cap` does; tiers by `dealt` count the seats as for any pot. Stated
+   once in spot_v2.md §4 and gui_contracts.md §4.22; every engine settles it so (§7).
+
+Still not built: sharing one structure between machines (export / import).
 
 ## 6. Deferred long runs (exact commands)
 

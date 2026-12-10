@@ -1393,8 +1393,8 @@ now accepted (spot_v2.md §4, ua5.md).
 | Name | What |
 |---|---|
 | `game.rake.cap_tiers {by, tiers: [{players_gte, cap}]}` | `by`: `dealt` (players dealt in) or `saw_flop` (players who saw the flop); 1..10 tiers, `players_gte` 2..10 strictly ascending, `cap` in chips >= 0. The last tier whose `players_gte` is at most the count replaces `cap`; none: `cap` (null: uncapped). The check normalizes it (`check_spot().normalized` keeps it as given, numbers as numbers) and reports schemas/diagnostics.md's `/game/rake/cap_tiers...` rows |
-| Preflop-rooted spots (`nlhe_mccfr`) | settle with the tiers: `by dealt` counts the seats of the spot, `by saw_flop` the players who saw this hand's flop; a pot that ends before the flop counts the players dealt in (`RakeRule::cap_for`, src/core/showdown.cpp). `pushfold_exact` refuses any rake as before |
-| Postflop-rooted spots (`hu_postflop`, the 3-way flop game) | `by saw_flop`: one constant cap, the tier for the spot's seat count (2 or 3); `by dealt` is an error at `/game/rake/cap_tiers/by` (not part of a postflop spot) |
+| Preflop-rooted spots (`nlhe_mccfr`) | settle with the tiers: `by dealt` counts the seats of the spot, `by saw_flop` the players who saw this hand's flop. A pot that ends before the flop is not raked with `no_flop_no_drop`; with it off, `by dealt` counts the seats as for any pot and `by saw_flop` counts 0 (nobody saw the flop), so no tier applies and `cap` does (null: uncapped; the check warns at `/game/rake/cap`) (`RakeRule::cap_for`, `settle_pots`, src/core/showdown.cpp). `pushfold_exact` refuses any rake as before |
+| Postflop-rooted spots (`hu_postflop`, the 3-way flop game) | `by saw_flop`: one constant cap, the tier for the spot's seat count (2 or 3); a tier cap of 0 with `pct` > 0 warns at `/game/rake/cap_tiers/tiers/<i>/cap` (the spot solves rake-free); `by dealt` is an error at `/game/rake/cap_tiers/by` (not part of a postflop spot) |
 | `Solution::project` / `postflop_root_spot` (§4.16, §4.18) | a projected pot gets a flat rake: `cap` = the cap the tiers give that pot (players dealt in = the source's seats, saw_flop = the pot's live seats), no `cap_tiers`; `provenance.derived_from.rake` holds the source's `game.rake` when it had tiers (absent otherwise, so earlier projections are unchanged) |
 | `spot::rake_rule(rake_json, chip_unit)` | src/spot (internal): the normalized `game.rake` as the core's `RakeRule` (validated; throws `std::invalid_argument`) |
 
@@ -1410,8 +1410,16 @@ followed by the user's, saved to `rake_structures.json` in the app's configurati
                  "tiers": {"by": "dealt", "rows": [{"players_gte": 3, "cap_bb": 2}, {"players_gte": 5, "cap_bb": 3}]}}]}
 ```
 
-Names are unique ignoring case and may not be a built-in's; an entry that does not read (or validate) is skipped
-and counted in the load message; a file that is not this schema is refused (the built-ins stay). A document keeps
+Names are unique ignoring case and may not be a built-in's. The library never loses a user's structure: an entry
+that does not read, does not validate, repeats a name or takes a built-in's is not listed (counted in the load
+message) but kept, and every save writes it back after the listed ones as it was. A file that cannot be read or is
+not this schema is refused (the built-ins stay) and kept as it is; the load message says so, the editor's save note
+names the backup, and the next Save or Delete first renames the file to `rake_structures.unreadable.json` (or
+`.unreadable-2.json`, ... the first free name), then writes the new library; if that rename fails nothing is
+written. A document keeps
 only `game.rake`, never a structure's name: the preflop tab's Rake choice shows the structure whose rake equals the
 document's, else "As in the spot file: <the rake in words>". The heads-up tree tab's "from structure" row writes a
-flat `pct` / `cap` (`heads_up_rake(s, players_dealt_in, bb)`: tiers by players who saw the flop count two).
+flat `pct` / `cap` (`heads_up_rake(s, players_dealt_in, bb)`: tiers by players who saw the flop count two). Its
+Rake cap field shows the cap the solve uses: for a spot opened with `cap_tiers` by `saw_flop`, the tier for two
+players (else `cap`), and the row's note says the tiers give it; typing a cap writes `cap` and removes `cap_tiers`,
+so the field and the compiled tree always agree (diagnostics under `/game/rake/cap_tiers` show at the field).

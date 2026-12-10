@@ -75,8 +75,12 @@ TEST(app_ua5_structures) {
   CHECK(rake_cap_for(s, 2) == 1.0 && rake_cap_for(s, 4) == 2.0 && rake_cap_for(s, 9) == 3.0);
   s.by = RakeTierBasis::kSawFlop;
   s.no_flop_no_drop = false;
-  CHECK(rake_summary(s) ==
-        "4%, cap 1 bb heads-up, 2 bb for 3-4 players, 3 bb for 5+ (players who saw the flop), preflop pots raked too");
+  CHECK(rake_summary(s) == "4%, cap 1 bb heads-up, 2 bb for 3-4 players, 3 bb for 5+ (players who saw the flop), "
+                           "preflop pots raked too (cap 1 bb)");
+  s.cap_bb = std::nullopt;  // pots that end preflop: no tier applies, no cap
+  CHECK(rake_summary(s).ends_with("preflop pots raked too (no cap)"));
+  s.by = RakeTierBasis::kDealt;  // by players dealt in: the table's tier, as for any pot
+  CHECK(rake_summary(s).ends_with("(players dealt in), preflop pots raked too"));
   RakeStructure flat;
   flat.pct = 4.5;
   CHECK(rake_summary(flat) == "4.5%, no cap, no flop no drop");
@@ -214,6 +218,73 @@ TEST(app_ua5_library) {
   // In memory only: save does nothing and succeeds.
   RakeLibrary mem;
   CHECK(mem.put(tiered()).empty() && mem.save());
+}
+
+// The library never loses the user's structures: a file that does not read is moved aside (never written over) by the
+// next save, and the user is told; entries that do not read, or are named as a built-in, are written back by a save.
+TEST(app_ua5_library_keeps_user_structures) {
+  test::TempDir tmp("ua5keep");
+  const fs::path file = tmp / "rake_structures.json";
+  const fs::path bak = tmp / "rake_structures.unreadable.json";
+  RakeLibrary good(file);
+  CHECK(good.load());
+  for (const char* n : {"A", "B", "C", "D", "E"}) {
+    RakeStructure s = tiered();
+    s.name = n;
+    CHECK(good.put(s).empty());
+  }
+  CHECK(good.save());
+  // A hand edit leaves a trailing comma: not a library. The load says so and that the file is kept.
+  std::string text = read_file(file).value_or("");
+  text.insert(text.rfind(']'), ",");
+  { std::ofstream(file) << text; }
+  RakeLibrary lib(file);
+  std::string err;
+  CHECK(!lib.load(&err) && lib.user().empty() && lib.unreadable());
+  CHECK(err.find("not an isolver.rake/1 file") != std::string::npos);
+  CHECK(err.find("rake_structures.json is kept as it is") != std::string::npos &&
+        err.find("rake_structures.unreadable.json") != std::string::npos);
+  CHECK(read_file(file).value_or("") == text);  // loading changes nothing
+  // The editor says so before Save; Save moves the file aside, then writes the new library, and says where it went.
+  RakeEditorModel ed(lib);
+  RakeStructure z = tiered();
+  z.name = "Z";
+  ed.open(z, RakeEditorModel::Purpose::kLibrary);
+  CHECK(ed.save_note().find("the unreadable rake_structures.json is kept as rake_structures.unreadable.json") !=
+        std::string::npos);
+  std::string note;
+  err.clear();
+  CHECK(ed.save(&err, &note) && err.empty());
+  CHECK(note == "the unreadable rake_structures.json was kept as rake_structures.unreadable.json");
+  CHECK(!lib.unreadable() && read_file(bak).value_or("") == text);  // every old structure is still on disk
+  RakeLibrary back(file);
+  CHECK(back.load() && back.user().size() == 1 && back.user()[0].name == "Z");
+  // The next save writes over the new file only (no second backup).
+  note.clear();
+  CHECK(lib.remove("Z") && lib.save(&err, &note) && note.empty() && !fs::exists(tmp / "rake_structures.unreadable-2.json"));
+  // A second unreadable file gets the next free backup name.
+  { std::ofstream(file) << "{\"schema\": \"isolver.rake/1\", \"structures\": [}"; }
+  RakeLibrary lib2(file);
+  CHECK(!lib2.load(&err) && lib2.backup_path() == tmp / "rake_structures.unreadable-2.json");
+  CHECK(lib2.put(z).empty() && lib2.save(&err, &note) && fs::exists(tmp / "rake_structures.unreadable-2.json"));
+  CHECK(read_file(bak).value_or("") == text);  // the first backup untouched
+  // Entries the load cannot list (unreadable, invalid, a duplicate, a built-in's name) are written back by a save, after
+  // the user's structures, as they were.
+  json j = json::parse(good.to_json());
+  j["structures"].push_back({{"name", "Broken"}, {"pct", "five"}});
+  j["structures"].push_back({{"name", "a"}, {"pct", 3}});                 // "A" again, any case
+  j["structures"].push_back({{"name", "None (rake-free)"}, {"pct", 1}});  // a built-in's name
+  { std::ofstream(file) << j.dump(); }
+  RakeLibrary lib3(file);
+  err.clear();
+  CHECK(lib3.load(&err) && lib3.user().size() == 5 && lib3.kept_entries() == 3);
+  CHECK(err.find("3 rake structure(s)") != std::string::npos && err.find("kept in the file") != std::string::npos);
+  CHECK(lib3.remove("B") && lib3.put(z).empty() && lib3.save(&err));
+  const json saved = json::parse(read_file(file).value_or("{}"));
+  CHECK(saved["structures"].size() == 8);  // A C D E Z, then the three kept
+  for (size_t k = 5; k < 8; ++k) CHECK(saved["structures"][k] == j["structures"][k]);
+  RakeLibrary lib4(file);
+  CHECK(lib4.load() && lib4.user().size() == 5 && lib4.kept_entries() == 3 && lib4.find("Z"));
 }
 
 TEST(app_ua5_editor_model) {
@@ -413,6 +484,58 @@ TEST(app_ua5_tree_tab_rake_picker) {
   CHECK(m.rake_structure_note() == "No rake");
   // Out of range: nothing.
   CHECK(!m.set_rake_structure(0) && !m.set_rake_structure(99));
+}
+
+// A heads-up spot opened with cap tiers by players who saw the flop: the tree tab's Rake cap shows the cap the solve
+// uses (the tier for two players), the row says where it comes from, and an edit makes the typed cap the one cap (the
+// tiers go), so the field and the compiled tree never disagree.
+TEST(app_ua5_tree_tab_rake_cap_follows_tiers) {
+  test::TempDir tmp("ua5treecap");
+  ManualPoster ui;
+  WorkspaceEnv e;
+  e.engine_id = "hu_postflop_stub";
+  e.post_to_ui = ui.poster();
+  e.library_root = tmp / "lib";
+  SpotDocument doc = default_spot_document();
+  json sp = json::parse(doc.spot_json);
+  CHECK(sp["game"]["bb"] == 10);
+  sp["game"]["rake"] = json::parse(R"({"pct":5,"cap":30,"cap_tiers":{"by":"saw_flop","tiers":[{"players_gte":2,"cap":15}]}})");
+  doc.spot_json = sp.dump();
+  CHECK(check_error(doc.spot_json).empty());
+  Workspace ws(e, Settings{}, doc);
+  TreeTabModel m(ws, Settings{}, ui.poster());
+  // The cap the compiled tree uses, as the solver-configuration export writes it.
+  auto cap_of = [](const std::string& spot) {
+    const api::PioConfigText x = api::export_pio_config(spot);
+    const size_t at = x.text.find("#Rake.Cap#");
+    return at == std::string::npos ? std::string("?") : x.text.substr(at + 10, x.text.find('\n', at) - at - 10);
+  };
+  auto compiled_cap = [&] { return cap_of(ws.document().doc().spot_json); };
+  CHECK(compiled_cap() == "15");
+  CHECK(m.field("rake.cap").text == "15");  // the tier's cap, not the base 30
+  CHECK(m.rake_structure_note().find("a cap of 1.5 bb") != std::string::npos &&
+        m.rake_structure_note().find("editing it replaces the tiers") != std::string::npos);
+  // Typing a cap: the one cap the solve uses; the tiers go.
+  CHECK(m.edit("rake.cap", "20"));
+  m.end_edit();
+  const json rk = spot_of(ws.document().doc().spot_json)["game"]["rake"];
+  CHECK(rk["cap"] == 20 && !rk.contains("cap_tiers") && rk["pct"] == 5);
+  CHECK(m.field("rake.cap").text == "20" && compiled_cap() == "20");
+  CHECK(m.rake_structure_note().starts_with("A heads-up pot's cap"));
+  // Undo brings the tiers back, and the field shows their cap again.
+  CHECK(ws.document().undo());
+  m.sync();
+  CHECK(m.field("rake.cap").text == "15" && compiled_cap() == "15");
+  // Editing Rake % keeps the tiers.
+  CHECK(m.edit("rake.pct", "4"));
+  m.end_edit();
+  CHECK(spot_of(ws.document().doc().spot_json)["game"]["rake"].contains("cap_tiers") && m.field("rake.cap").text == "15");
+  // A tier only above two players: the base cap applies and is shown.
+  sp["game"]["rake"]["cap_tiers"]["tiers"] = json::parse(R"([{"players_gte":3,"cap":25}])");
+  doc.spot_json = sp.dump();
+  Workspace ws2(e, Settings{}, doc);
+  TreeTabModel m2(ws2, Settings{}, ui.poster());
+  CHECK(m2.field("rake.cap").text == "30" && cap_of(doc.spot_json) == "30");
 }
 
 TEST(app_ua5_app_model_library_file) {

@@ -48,7 +48,8 @@ using SeatMask = uint32_t;  // bit s = seat s
 // +infinity is uncapped; a zero cap is no rake (the HU engine's rule, rake.md §1).
 // Cap tiers (gs.spot/2 cap_tiers, UA5; spot::rake_rule parses them): tiers ascending in players_gte; the last
 // tier whose players_gte is at most the player count (players dealt in, or players who saw the flop) replaces
-// `cap`; with no such tier `cap` applies.
+// `cap`; with no such tier `cap` applies. A pot that ends before the flop (raked only when no_flop_no_drop is off)
+// was seen by no one: by saw_flop it counts 0, so `cap` applies; by dealt it counts the players dealt in.
 enum class RakeTierBy : uint8_t { kDealt, kSawFlop };
 struct RakeTier {
   int players_gte = 0;
@@ -74,8 +75,9 @@ struct RakeRule {
 };
 
 // The money of one terminal. committed[s]: chips seat s put into bets (blinds included), all streets;
-// dead[s]: its antes. players_saw_flop is read only for cap tiers counted by kSawFlop; then, when saw_flop,
-// it must be at least the live seats and at most num_seats (assert in settle_pots).
+// dead[s]: its antes. players_saw_flop is read only for cap tiers counted by kSawFlop, and only when saw_flop
+// (it must then be at least the live seats and at most num_seats, assert in settle_pots); without a flop the count
+// is 0.
 struct PotInput {
   int num_seats = 0;
   std::array<Chips, kMaxSeats> committed{};

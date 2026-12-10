@@ -180,7 +180,14 @@ std::string rake_summary(const RakeStructure& s) {
     }
     t += s.by == RakeTierBasis::kSawFlop ? " (players who saw the flop)" : " (players dealt in)";
   }
-  t += s.no_flop_no_drop ? ", no flop no drop" : ", preflop pots raked too";
+  if (s.no_flop_no_drop) {
+    t += ", no flop no drop";
+  } else {
+    t += ", preflop pots raked too";
+    // Nobody saw the flop of a pot that ends preflop: tiers by players at the flop never apply to it, the cap does
+    // (spot_v2.md §4); tiers by players dealt in count the table as for any pot.
+    if (!s.tiers.empty() && s.by == RakeTierBasis::kSawFlop) t += std::string(" (") + (s.cap_bb ? "cap " : "") + cap_text(s.cap_bb) + ")";
+  }
   return t;
 }
 
@@ -287,7 +294,8 @@ const std::vector<RakeStructure>& builtin_rake_structures() {
 
 RakeLibrary::RakeLibrary(std::filesystem::path file) : file_(std::move(file)) {}
 
-std::optional<std::vector<RakeStructure>> RakeLibrary::parse(std::string_view text, std::string* error, int* skipped) {
+std::optional<std::vector<RakeStructure>> RakeLibrary::parse(std::string_view text, std::string* error, int* skipped,
+                                                              std::vector<std::string>* rejected) {
   const json j = json::parse(text, nullptr, false);
   if (!j.is_object() || !j.contains("structures") || !j["structures"].is_array()) {
     if (error) *error = "rake library: not an " + std::string(kSchema) + " file";
@@ -300,8 +308,13 @@ std::optional<std::vector<RakeStructure>> RakeLibrary::parse(std::string_view te
     const bool dup = s && std::any_of(out.begin(), out.end(), [&](const RakeStructure& x) {
                        return lower(x.name) == lower(s->name);
                      });
-    if (!s || s->name.empty() || !validate_rake(*s).empty() || dup) {
+    // A user structure named as a built-in one (a newer build's built-in, say) stays in the built-in's shadow: not
+    // listed, so the names stay unique (load() keeps it in the file).
+    const bool builtin_name = s && std::any_of(builtin_rake_structures().begin(), builtin_rake_structures().end(),
+                                               [&](const RakeStructure& b) { return lower(b.name) == lower(s->name); });
+    if (!s || s->name.empty() || !validate_rake(*s).empty() || dup || builtin_name) {
       ++bad;
+      if (rejected) rejected->push_back(e.dump());
       continue;
     }
     out.push_back(std::move(*s));
@@ -312,39 +325,65 @@ std::optional<std::vector<RakeStructure>> RakeLibrary::parse(std::string_view te
 
 bool RakeLibrary::load(std::string* error) {
   user_.clear();
+  kept_.clear();
+  unreadable_ = false;
   ++revision_;
   std::error_code ec;
   if (file_.empty() || !std::filesystem::exists(file_, ec)) return true;
-  const std::optional<std::string> text = read_file(file_, error);
-  if (!text) return false;
+  std::string why;
+  const std::optional<std::string> text = read_file(file_, &why);
+  std::optional<std::vector<RakeStructure>> v;
   int skipped = 0;
-  std::optional<std::vector<RakeStructure>> v = parse(*text, error, &skipped);
-  if (!v) return false;
-  // A user structure named as a built-in one (a newer build's built-in, say) is kept under the built-in name's
-  // shadow: skipped, so the names stay unique.
-  for (RakeStructure& s : *v) {
-    bool clash = false;
-    for (const RakeStructure& b : builtin_rake_structures()) clash = clash || lower(b.name) == lower(s.name);
-    if (clash) {
-      ++skipped;
-      continue;
-    }
-    user_.push_back(std::move(s));
+  if (text) v = parse(*text, &why, &skipped, &kept_);
+  if (!v) {
+    // Never written over: the user's structures may be in there (a hand edit gone wrong, say).
+    unreadable_ = true;
+    kept_.clear();
+    if (error)
+      *error = why + ". " + file_.filename().string() + " is kept as it is; saving a structure first renames it to " +
+               backup_path().filename().string();
+    return false;
   }
-  if (skipped > 0 && error) *error = std::to_string(skipped) + " rake structure(s) could not be read and were skipped";
+  user_ = std::move(*v);
+  if (skipped > 0 && error)
+    *error = std::to_string(skipped) + " rake structure(s) could not be read or are named as a built-in one: not "
+             "listed, but kept in the file";
   return true;
 }
 
-bool RakeLibrary::save(std::string* error) const {
+std::filesystem::path RakeLibrary::backup_path() const {
+  const std::string stem = file_.stem().string(), ext = file_.extension().string();
+  std::error_code ec;
+  for (int i = 1;; ++i) {
+    const std::filesystem::path p =
+        file_.parent_path() / (stem + ".unreadable" + (i == 1 ? std::string() : "-" + std::to_string(i)) + ext);
+    if (!std::filesystem::exists(p, ec)) return p;
+  }
+}
+
+bool RakeLibrary::save(std::string* error, std::string* note) {
   if (file_.empty()) return true;
   std::error_code ec;
   std::filesystem::create_directories(file_.parent_path(), ec);
+  if (unreadable_ && std::filesystem::exists(file_, ec)) {
+    const std::filesystem::path bak = backup_path();
+    std::filesystem::rename(file_, bak, ec);
+    if (ec) {
+      if (error)
+        *error = file_.filename().string() + " could not be read and could not be moved aside (" + ec.message() +
+                 "): not saved, the file is kept as it is";
+      return false;
+    }
+    if (note) *note = "the unreadable " + file_.filename().string() + " was kept as " + bak.filename().string();
+  }
+  unreadable_ = false;
   return write_file_atomic(file_, to_json(), error);
 }
 
 std::string RakeLibrary::to_json() const {
   json a = json::array();
   for (const RakeStructure& s : user_) a.push_back(structure_json(s));
+  for (const std::string& k : kept_) a.push_back(json::parse(k));  // entries load() could not list, as they were
   return json({{"schema", kSchema}, {"structures", a}}).dump(2) + "\n";
 }
 

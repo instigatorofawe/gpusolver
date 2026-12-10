@@ -525,4 +525,13 @@ TEST(mc14_ua5_rake_cap_tiers_three_way) {
   json dealt = s;
   dealt["game"]["rake"]["cap_tiers"]["by"] = "dealt";
   CHECK(gs::api::check_spot(dealt.dump()).status.location == "/game/rake/cap_tiers/by");
+  // A tier cap of 0 for three players with a rake: the spot is solved rake-free, and the check says so at the tier.
+  json zero = s;
+  zero["game"]["rake"]["cap_tiers"]["tiers"][1]["cap"] = 0;
+  const gs::api::SpotCheck cz = gs::api::check_spot(zero.dump());
+  bool warned = false;
+  for (const auto& d : cz.diagnostics)
+    warned = warned || (d.pointer == "/game/rake/cap_tiers/tiers/1/cap" && d.severity == 1);
+  CHECK(cz.status.ok() && warned);
+  CHECK(*gs::spot::compile_multiway(zero.dump()).rake_cap == 0);
 }

@@ -1152,8 +1152,22 @@ bool TreeTabModel::set_rake_players(int players) {
 
 std::string TreeTabModel::rake_structure_note() const {
   const int pick = rake_structure();
-  if (pick == 0)
+  if (pick == 0) {
+    // A spot opened with cap tiers: Rake cap shows the tier's cap the solve uses (SpotSetup), say where it comes from.
+    const std::optional<RakeStructure> cur = spot_rake(ws_.document().doc().spot_json);
+    if (cur && !cur->tiers.empty()) {
+      if (cur->by != RakeTierBasis::kSawFlop)
+        return "The spot's cap tiers count players dealt in, which a heads-up spot does not record: choose a "
+               "structure and the players dealt in, or type the cap";
+      const std::optional<double> cap = rake_cap_for(*cur, 2);
+      char c[48];
+      std::snprintf(c, sizeof c, "%g bb", cap ? *cap : 0.0);
+      return std::string("The spot's cap tiers give two players who saw the flop ") + (cap ? "a cap of " + std::string(c)
+                                                                                         : std::string("no cap")) +
+             ": Rake cap shows it, and editing it replaces the tiers";
+    }
     return "A heads-up pot's cap can depend on how many were dealt in: choose a structure and the players dealt in";
+  }
   const std::vector<RakeStructure> all = library_or_builtins(rake_lib_).all();
   const RakeStructure& st = all[size_t(pick - 1)];
   if (!(st.pct > 0)) return "No rake";

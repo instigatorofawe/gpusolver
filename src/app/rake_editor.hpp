@@ -67,10 +67,11 @@ class RakeEditorModel {
   std::string save_note() const;  // "Adds “Club 6-max” to the library", "Replaces “Club 6-max”", why not
   // Puts the draft in the library under its name (replacing the user's structure of that name; a rename is a save
   // under the new name, then Delete of the old one) and writes the library file. False with `error` when refused or
-  // not written (the library keeps the structure in memory then).
-  bool save(std::string* error = nullptr);
+  // not written (the library keeps the structure in memory then). `note`: RakeLibrary::save's (an unreadable library
+  // file moved aside first).
+  bool save(std::string* error = nullptr, std::string* note = nullptr);
   bool can_delete() const;  // the selected entry is the user's
-  bool remove_selected(std::string* error = nullptr);
+  bool remove_selected(std::string* error = nullptr, std::string* note = nullptr);
 
   RakeLibrary& library() { return lib_; }
   uint64_t revision() const { return revision_; }

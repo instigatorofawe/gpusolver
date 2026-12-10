@@ -1248,3 +1248,50 @@ TEST(spot_ua5_cap_tiers_preflop_and_rule) {
   const auto cn = gs::api::check_spot(nul.dump());
   CHECK(cn.status.ok() && !json::parse(cn.normalized_json)["game"]["rake"].contains("cap_tiers"));
 }
+
+// UA5 review: the warnings and messages around tiers. A heads-up spot whose tiers give it a cap of 0 (with a rake)
+// warns as a plain cap of 0 does, at the tier; a base cap of 0 that a tier replaces does not warn; tiers by players
+// dealt in get the documented message (schemas/diagnostics.md). A preflop-rooted spot with tiers by players who saw
+// the flop, no flop no drop off and no cap warns that preflop pots are raked uncapped.
+TEST(spot_ua5_cap_tiers_warnings) {
+  json s = s3();
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 3}, {"cap_tiers", tiers_json("saw_flop", {{2, 0}})}};
+  auto c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok());
+  const gs::api::Diagnostic* w = find_diag(c.diagnostics, "/game/rake/cap_tiers/tiers/0/cap", 1);
+  CHECK(w && w->severity == 1 &&
+        w->message == "the tier for 2 players who saw the flop has cap 0, which means no rake: this spot is solved "
+                      "rake-free");
+  CHECK(*gs::spot::compile(s.dump()).rake_cap == 0);
+  s["game"]["rake"]["pct"] = 0;  // no rake asked: nothing to warn about
+  CHECK(!find_diag(gs::api::check_spot(s.dump()).diagnostics, "/game/rake/cap_tiers/tiers/0/cap", 1));
+  // A base cap of 0 replaced by a tier: no warning; without the tier it still warns.
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 0}, {"cap_tiers", tiers_json("saw_flop", {{2, 1}})}};
+  c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok() && !find_diag(c.diagnostics, "/game/rake/cap", 1) && !find_diag(c.diagnostics, "/game/rake/cap_tiers/tiers/0/cap", 1));
+  s["game"]["rake"]["cap_tiers"] = tiers_json("saw_flop", {{3, 1}});  // only above two players
+  CHECK(find_diag(gs::api::check_spot(s.dump()).diagnostics, "/game/rake/cap", 1));
+  s["game"]["rake"].erase("cap_tiers");
+  CHECK(find_diag(gs::api::check_spot(s.dump()).diagnostics, "/game/rake/cap", 1));
+  // Tiers by players dealt in: the message schemas/diagnostics.md documents.
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 3}, {"cap_tiers", tiers_json("dealt", {{2, 1}})}};
+  c = gs::api::check_spot(s.dump());
+  CHECK_STR(c.status.location, "/game/rake/cap_tiers/by");
+  CHECK_STR(c.status.message, "a postflop spot does not record how many players were dealt in: use tiers by "
+                              "\"saw_flop\", or set the cap of the table size (the tree tab's From structure picker)");
+  // Preflop-rooted: preflop pots with nobody at the flop get `cap`; with none (and no flop no drop off) a warning.
+  json p = preflop6();
+  p["game"]["rake"] = {{"pct", 5}, {"no_flop_no_drop", false}, {"cap_tiers", tiers_json("saw_flop", {{2, 100}, {3, 200}})}};
+  c = gs::api::check_spot(p.dump());
+  CHECK(c.status.ok());
+  w = find_diag(c.diagnostics, "/game/rake/cap", 1);
+  CHECK(w && w->message.find("raked uncapped") != std::string::npos);
+  p["game"]["rake"]["cap"] = 50;
+  CHECK(!find_diag(gs::api::check_spot(p.dump()).diagnostics, "/game/rake/cap", 1));
+  p["game"]["rake"].erase("cap");
+  p["game"]["rake"]["no_flop_no_drop"] = true;  // preflop pots are not raked
+  CHECK(!find_diag(gs::api::check_spot(p.dump()).diagnostics, "/game/rake/cap", 1));
+  p["game"]["rake"]["no_flop_no_drop"] = false;
+  p["game"]["rake"]["cap_tiers"]["by"] = "dealt";  // by players dealt in: the table's tier
+  CHECK(!find_diag(gs::api::check_spot(p.dump()).diagnostics, "/game/rake/cap", 1));
+}

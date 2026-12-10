@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -596,35 +597,50 @@ TEST(mc8_class_game_leaves_match_es_game) {
 
 // UA5: a tiered rake (gs.spot/2 game.rake.cap_tiers through spot::rake_rule) settles as gs::settle_pots does: each
 // terminal's cap is the tier for the seats dealt in (6) or the players who saw the flop, utilities equal settle_pots'
-// net, and the seats pay exactly the tiered rake. By players dealt in, every board-seeing terminal of a 6-seat game
-// gets the 5+ tier; by players who saw the flop, heads-up and three-way pots get their own caps.
+// net, and the seats pay exactly the tiered rake. By players dealt in, every terminal of a 6-seat game gets the 5+
+// tier; by players who saw the flop, heads-up and three-way pots get their own caps. A pot that ends before the flop
+// is not raked with no flop no drop; with it off, nobody saw the flop: by saw_flop no tier applies and `cap` does
+// (none: uncapped), by dealt the 5+ tier (spot_v2.md §4).
 TEST(nlhe_game_ua5_rake_cap_tiers_settle) {
   const rules::PreflopTree tree = compile_json(mixed_spot(6, 0));
   const char* kTiers =
-      R"({"pct":5,"cap":400,"no_flop_no_drop":true,"cap_tiers":{"by":"BY","tiers":[)"
+      R"({"pct":5,CAP"no_flop_no_drop":NFND,"cap_tiers":{"by":"BY","tiers":[)"
       R"({"players_gte":2,"cap":50},{"players_gte":3,"cap":100},{"players_gte":5,"cap":150}]}})";
-  for (const char* by : {"dealt", "saw_flop"}) {
+  struct Case {
+    const char* by;
+    bool nfnd, base_cap;
+  };
+  for (const Case cs : {Case{"dealt", true, true}, Case{"saw_flop", true, true}, Case{"dealt", false, true},
+                        Case{"saw_flop", false, true}, Case{"saw_flop", false, false}}) {
     std::string text = kTiers;
-    text.replace(text.find("BY"), 2, by);
+    text.replace(text.find("BY"), 2, cs.by);
+    text.replace(text.find("NFND"), 4, cs.nfnd ? "true" : "false");
+    text.replace(text.find("CAP"), 3, cs.base_cap ? "\"cap\":400," : "");
     GameSettings gs;
     gs.rake = gs::spot::rake_rule(text);
-    const bool saw = std::string(by) == "saw_flop";
+    const bool saw = std::string(cs.by) == "saw_flop";
     CHECK(gs.rake.tier_by == (saw ? gs::RakeTierBy::kSawFlop : gs::RakeTierBy::kDealt) && gs.rake.num_tiers == 3);
     PreflopGame g(tree, gs);
     std::array<int, 7> caps_seen{};  // terminals by the cap they settle with: 0 none, 1 = 50, 2 = 100, 3 = 150
-    int raked = 0;
+    int raked = 0, raked_preflop = 0;
+    const double inf = std::numeric_limits<double>::infinity();
     for (const Terminal& t : g.terminals()) {
       const int live = std::popcount(uint32_t(t.live));
-      const double want = !t.input.saw_flop ? 400 : !saw ? 150 : live >= 5 ? 150 : live >= 3 ? 100 : 50;
       if (t.input.saw_flop) {
+        const double want = !saw ? 150 : live >= 5 ? 150 : live >= 3 ? 100 : 50;
         CHECK_EQ(t.cap, want);
         ++caps_seen[want == 50 ? 1 : want == 100 ? 2 : 3];
         raked += t.raked;
-      } else {
+      } else if (cs.nfnd) {
         CHECK(!t.raked);  // no flop, no drop
+      } else {
+        const double want = !saw ? 150 : cs.base_cap ? 400 : inf;  // nobody saw the flop: `cap` (by saw_flop)
+        CHECK(t.raked && t.cap == want);
+        raked_preflop += t.raked;
       }
     }
     CHECK(raked > 0);
+    CHECK(cs.nfnd ? raked_preflop == 0 : raked_preflop > 0);
     if (saw) CHECK(caps_seen[1] > 0 && caps_seen[2] > 0);  // heads-up and multiway all-ins
     for (uint64_t i = 0; i < 48; ++i) {
       RngStream rng(11, i, 0, RngPurpose::kValuePass);

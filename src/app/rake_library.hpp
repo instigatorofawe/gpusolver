@@ -52,7 +52,8 @@ bool same_rake(const RakeStructure& a, const RakeStructure& b);
 // The cap of a hand with `count` players (dealt in or at the flop, per s.by): the core's RakeRule::cap_for.
 std::optional<double> rake_cap_for(const RakeStructure& s, int count);
 // The structure in words: "5%, cap 1 bb heads-up, 2 bb for 3-4 players, 3 bb for 5+ (players dealt in), no flop no
-// drop"; "No rake" for 0%.
+// drop"; "No rake" for 0%. Tiers by players who saw the flop with preflop pots raked end "preflop pots raked too
+// (cap 1 bb)": the cap those pots get (nobody saw their flop, so no tier applies).
 std::string rake_summary(const RakeStructure& s);
 
 // gs.spot/2 game.rake for a spot of `bb` chips per big blind (caps in chips; no_flop_no_drop written only when off;
@@ -84,10 +85,20 @@ class RakeLibrary {
   // `file` empty: in memory only (tests, a window without the app).
   explicit RakeLibrary(std::filesystem::path file = {});
 
-  // A missing file is an empty user list. A file that is not a library keeps the list empty and says why.
+  // A missing file is an empty user list. A file that cannot be read or is not a library keeps the list empty, says
+  // why (and that the file is kept), and marks it unreadable: the next save() first moves it aside (backup_path())
+  // instead of writing over it. Entries that do not read, or are named as a built-in, are not listed but kept: save()
+  // writes them back after the user's structures.
   bool load(std::string* error = nullptr);
-  bool save(std::string* error = nullptr) const;
+  // Writes the library. After an unreadable load, the old file is first renamed to a free backup name
+  // ("rake_structures.unreadable.json", "rake_structures.unreadable-2.json", ...); `note` then says where it went.
+  // Refuses (false, the file untouched) when that rename fails.
+  bool save(std::string* error = nullptr, std::string* note = nullptr);
   const std::filesystem::path& file() const { return file_; }
+  bool unreadable() const { return unreadable_; }   // the file failed to load and has not been moved aside yet
+  int kept_entries() const { return int(kept_.size()); }  // entries load() could not list, written back by save()
+  // The backup name save() would use for an unreadable file now.
+  std::filesystem::path backup_path() const;
 
   // The built-in structures, then the user's (in the order they were saved).
   std::vector<RakeStructure> all() const;
@@ -103,13 +114,17 @@ class RakeLibrary {
   uint64_t revision() const { return revision_; }
 
   std::string to_json() const;  // {"schema": "isolver.rake/1", "structures": [...]}
-  // Reads a library text; entries that do not read or validate are skipped (counted in `skipped`).
+  // Reads a library text; entries that do not read or validate, repeat a name or take a built-in's are skipped
+  // (counted in `skipped`; their JSON text in `rejected`, to keep them).
   static std::optional<std::vector<RakeStructure>> parse(std::string_view text, std::string* error = nullptr,
-                                                         int* skipped = nullptr);
+                                                         int* skipped = nullptr,
+                                                         std::vector<std::string>* rejected = nullptr);
 
  private:
   std::filesystem::path file_;
   std::vector<RakeStructure> user_;
+  std::vector<std::string> kept_;  // entries load() skipped, as JSON text: written back as they were
+  bool unreadable_ = false;
   uint64_t revision_ = 0;
 };
 

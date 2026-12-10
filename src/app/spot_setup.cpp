@@ -136,6 +136,23 @@ std::string percent_text(double fraction) {
   return format_number(v);
 }
 
+// UA5: the cap a postflop spot's solve uses (spot.cpp's postflop_tier_cap): with cap_tiers by players who saw the
+// flop, the last tier whose players_gte is at most the spot's seats (all of them saw it) replaces `cap`. Tiers by
+// players dealt in are refused by the check, so `cap` is shown for them.
+Json effective_rake_cap(const Json& rake, size_t seats) {
+  Json cap = rake.value("cap", Json());
+  const auto ct = rake.find("cap_tiers");
+  if (ct == rake.end() || !ct->is_object() || ct->value("by", std::string()) != "saw_flop") return cap;
+  const auto tiers = ct->find("tiers");
+  if (tiers == ct->end() || !tiers->is_array()) return cap;
+  for (const Json& t : *tiers) {
+    if (!t.is_object()) continue;
+    const Json g = t.value("players_gte", Json());
+    if (g.is_number() && g.get<double>() <= double(seats) && t.contains("cap")) cap = t["cap"];
+  }
+  return cap;
+}
+
 std::string json_number_text(const Json& v) {
   if (v.is_number_integer() || v.is_number_unsigned()) return std::to_string(v.get<int64_t>());
   if (v.is_number_float()) return format_number(v.get<double>());
@@ -555,7 +572,11 @@ std::string SpotSetup::value(std::string_view field) const {
     const std::string t = json_number_text(rake.value("pct", Json()));
     return t.empty() ? "0" : t;
   }
-  if (field == "rake.cap") return json_number_text(rake.value("cap", Json()));
+  // The cap the solve uses: a tier of game.rake.cap_tiers when one applies (UA5; editing the field replaces the tiers).
+  if (field == "rake.cap") {
+    const auto seats = m.j.find("seats");
+    return json_number_text(effective_rake_cap(rake, seats != m.j.end() && seats->is_array() ? seats->size() : 2));
+  }
   if (const auto r = size_ref(field)) return m.size_text(*r);
   const Json& t = m.tree();
   if (field == "opt.allin_threshold") return json_number_text(t.value("allin_threshold_pct_stack", Json()));
@@ -773,10 +794,13 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
   } else if (field == "rake.pct" || field == "rake.cap") {
     Json& rake = j["game"]["rake"];
     if (!rake.is_object()) rake = Json{{"pct", 0}, {"cap", nullptr}};
-    if (field == "rake.pct")
+    if (field == "rake.pct") {
       rake["pct"] = number_json(*num);
-    else
+    } else {
+      // The field shows the cap the solve uses (a tier's, with cap_tiers): an edit makes it the one cap.
       rake["cap"] = empty ? Json(nullptr) : number_json(*num);
+      rake.erase("cap_tiers");
+    }
   } else if (const auto r = size_ref(field)) {
     put_size(j, m.ids, *r, t);
     if (same_sizes && !r->donk) {
@@ -1031,7 +1055,7 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
   }
   if (p == "/game/bb") return "bb";
   if (p == "/game/rake/pct") return "rake.pct";
-  if (p == "/game/rake/cap") return "rake.cap";
+  if (p == "/game/rake/cap" || p.starts_with("/game/rake/cap_tiers")) return "rake.cap";  // UA5: the tiers' cap
   if (p.starts_with("/tree/sizes/donk/")) {
     const std::string_view st = p.substr(17);
     return st == "turn" ? "size.turn.donk" : st == "river" ? "size.river.donk" : "";

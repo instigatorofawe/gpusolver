@@ -161,7 +161,9 @@ Settlement settle_pots(const PotInput& in, std::span<const HandRank> ranks, cons
          (in.players_saw_flop >= std::popcount(live) && in.players_saw_flop <= n));
   if (rake.raked() && (in.saw_flop || !rake.no_flop_no_drop) && pots.total > 0) {
     const double total = double(pots.total);
-    const double r = std::min(rake.rate * total, rake.cap_for(n, in.players_saw_flop));
+    // A pot that ends before the flop was seen by no one: tiers by saw_flop count 0, so no tier applies and `cap`
+    // does (spot_v2.md §4); whatever players_saw_flop holds then is not read.
+    const double r = std::min(rake.rate * total, rake.cap_for(n, in.saw_flop ? in.players_saw_flop : 0));
     if (r > 0.0) {
       out.rake = r;
       for (int i = 0; i < pots.count; ++i) {

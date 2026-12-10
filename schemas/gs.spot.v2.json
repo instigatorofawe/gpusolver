@@ -86,7 +86,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["by", "tiers"],
-          "description": "Site cap tiers (UA5), in strictly ascending players_gte, at most 10. The last tier whose players_gte is <= the count applies; `cap` is used when none does. Postflop-rooted spots accept by saw_flop only (one constant cap for their seat count)",
+          "description": "Site cap tiers (UA5), in strictly ascending players_gte, at most 10. The last tier whose players_gte is <= the count applies; `cap` is used when none does. A pot that ends before the flop (raked only with no_flop_no_drop false) counts 0 players who saw the flop (by saw_flop: `cap` applies) and the players dealt in (by dealt). Postflop-rooted spots accept by saw_flop only (one constant cap for their seat count)",
           "properties": {
             "by": { "enum": ["dealt", "saw_flop"], "description": "what is counted: players dealt in, or players who saw the flop" },
             "tiers": {
