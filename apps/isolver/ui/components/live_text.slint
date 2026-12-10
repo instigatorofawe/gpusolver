@@ -121,13 +121,15 @@ export component LiveLines {
     in property <TextVerticalAlignment> vertical-alignment: top;
     in property <int> probe: -1;
     private property <int> n: Math.max(1, root.lines);
-    // Ceiled as the renderer ceils a text's height, so the last line always fits whole.
+    // The renderer ceils a text's measured height to whole pixels (one line, two lines), so the box is whole
+    // pixels too and the last line always fits whole.
     out property <length> lines-height: Math.max(Type.line-caption * root.n,
-        Math.ceil((one-m.preferred-height + (root.n - 1) * (two-m.preferred-height - one-m.preferred-height)) / 1px)
-            * 1px);
-    out property <bool> elided: root.n > 1 ? full-m.preferred-height > root.height + 0.5px
-                                           : line-m.preferred-width > root.width + 0.5px;
-    out property <bool> wrapped: root.n > 1 && full-m.preferred-height > one-m.preferred-height + 0.5px;
+        one-m.preferred-height + (root.n - 1) * (two-m.preferred-height - one-m.preferred-height));
+    // Measured heights and widths are ceiled as well: these compare whole pixels (a width a fraction of a pixel
+    // short of the box may show a tooltip it does not need, never miss one).
+    out property <bool> elided: root.n > 1 ? full-m.preferred-height > root.height
+                                           : line-m.preferred-width > root.width;
+    out property <bool> wrapped: root.n > 1 && full-m.preferred-height > one-m.preferred-height;
     min-width: 0px;
     preferred-width: 0px;
     min-height: root.lines-height;
