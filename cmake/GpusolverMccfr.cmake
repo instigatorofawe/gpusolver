@@ -14,6 +14,10 @@
 add_library(gpusolver_mccfr STATIC
   src/mccfr_engine/blueprint.cpp
   src/mccfr_engine/buckets.cpp
+  src/mccfr_engine/flop_backend.cpp
+  src/mccfr_engine/flop_game.cpp
+  src/mccfr_engine/mccfr_options.cpp
+  src/mccfr_engine/lbr.cpp  # MC12a: local best response
   src/mccfr_engine/nlhe_game.cpp
   src/mccfr_engine/nlhe_engine.cpp
   src/mccfr_engine/nlhe_values.cpp
@@ -42,7 +46,18 @@ add_executable(mc10_blueprint tools/mccfr/mc10_blueprint.cpp)
 target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
 
+# MC14 (docs/design/mc14.md §7): three-way postflop quality measures (exact river best responses, sampled
+# best responses over buckets, seed stability) and tree sizes of standalone three-seat spots.
+add_executable(mc14_threeway tools/mccfr/mc14_threeway.cpp)
+target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
 # MC19 (docs/design/mc19.md): per-class preflop EVs against the strategy of a live job or a saved solution.
 add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
 target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(mc19_evlive PRIVATE gpusolver_api gpusolver_options)
+
+# MC12a (docs/design/mc12a.md): local best response against heads-up blueprints, at training points of a blueprint
+# trained in process (train) or on a saved solution through gs::api (file).
+add_executable(mc12a_lbr tools/mccfr/mc12a_lbr.cpp)
+target_include_directories(mc12a_lbr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc12a_lbr PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)

@@ -281,8 +281,9 @@ Capabilities Solution::capabilities() const noexcept {
     c = impl_->caps;
   }
   // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
-  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10).
-  if (!c.preflop) c.runouts = true;
+  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do standalone
+  // three-way postflop spots (MC14: max_seats 3, runout reports are heads-up).
+  if (!c.preflop && c.max_seats <= 2) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
@@ -597,6 +598,47 @@ FlopEval Solution::evaluate_flop(const FlopEvalQuery& q) noexcept {
   return r;
 }
 
+// MC12a (docs/design/mc12a.md): the backend is held only to copy the strategy into the evaluator (lbr_runner); the
+// deals are played on the caller's thread.
+LbrReport Solution::lbr(const LbrQuery& q) noexcept {
+  LbrReport r;
+  try {
+    session::SolveBackend::LbrRunner run;
+    Status st;
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      try {
+        run = b.lbr_runner(q, st);
+      } catch (const std::bad_alloc&) {
+        st = {Code::kOutOfMemory, "out of memory", q.path};
+      } catch (const std::exception& e) {
+        st = {Code::kInternal, e.what(), q.path};
+      }
+    });
+    if (c != Code::kOk) {
+      r.status = {c, code_message(c), q.path};
+      return r;
+    }
+    if (!run) {
+      r.status = st.ok() ? Status{Code::kUnsupported, "no local best response for this solution", q.path} : st;
+      return r;
+    }
+    r = run(q);
+  } catch (const std::bad_alloc&) {
+    r = LbrReport{};
+    r.status = {Code::kOutOfMemory, "out of memory", q.path};
+  } catch (const std::invalid_argument& e) {
+    r = LbrReport{};
+    r.status = {Code::kInvalidArgument, e.what(), q.path};
+  } catch (const std::exception& e) {
+    r = LbrReport{};
+    r.status = {Code::kInternal, e.what(), q.path};
+  } catch (...) {
+    r = LbrReport{};
+    r.status = {Code::kInternal, "lbr failed", q.path};
+  }
+  return r;
+}
+
 void Solution::cancel_before(uint64_t epoch) noexcept {
   if (impl_->core) impl_->core->cancel_before(epoch);
   else impl_->queue.cancel_before(epoch);
@@ -736,7 +778,8 @@ SolutionProbe probe_solution(const std::string& file) noexcept {
     p.solution_id = str("solution_id");
     p.save_mode = str("save_mode");
     p.resumable = p.save_mode == "full";
-    if (str("game") == "nlhe_blueprint") p.abstraction_available = mccfr_engine::abstraction_available(h.header_json, file);
+    if (str("game") == "nlhe_blueprint" || str("game") == "nlhe_postflop3")
+      p.abstraction_available = mccfr_engine::abstraction_available(h.header_json, file);
   } catch (const std::bad_alloc&) {
     p.status = {Code::kOutOfMemory, "out of memory", ""};
   } catch (const std::exception& e) {  // the stored spot or tree cannot be rebuilt (E7a)

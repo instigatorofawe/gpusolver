@@ -1,0 +1,19 @@
+{
+  "schema": "gs.spot/2",
+  "game": {"variant": "nlhe", "bb": 100, "chip_unit": 1},
+  "seats": [
+    {"id": "SB", "stack": 9000, "range": "22+,A2s+,K9s+,QTs+,JTs,ATo+,KJo+"},
+    {"id": "BB", "stack": 9000, "range": "22+,A2s+,K5s+,Q8s+,J8s+,T8s+,98s,A8o+,KTo+,QTo+,JTo"},
+    {"id": "BTN", "stack": 9000, "range": "22+,A2s+,K2s+,Q5s+,J7s+,T7s+,97s+,87s,A2o+,K9o+,Q9o+,J9o+,T9o"}
+  ],
+  "start": {"street": "flop", "board": "QsJh2h", "pot": 900},
+  "tree": {
+    "kind": "sizes",
+    "syntax": "engine",
+    "sizes": {
+      "flop": [{"role": "OOP", "bet": "50%", "raise": "a"}, {"role": "IP", "bet": "50%", "raise": "a"}],
+      "turn": [{"role": "OOP", "bet": "50%", "raise": "a"}, {"role": "IP", "bet": "50%", "raise": "a"}],
+      "river": [{"role": "OOP", "bet": "50%", "raise": "a"}, {"role": "IP", "bet": "50%", "raise": "a"}]
+    }
+  }
+}

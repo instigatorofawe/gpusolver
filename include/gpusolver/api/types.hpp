@@ -221,6 +221,12 @@ struct NodeFlags {
   PostflopState postflop = PostflopState::kNone;  // at flop roots: why the line does or does not go on
   std::string postflop_reason;  // English, for kMultiway "multiway: ends at equity", kNoPostflop "this solution
                                 // has no postflop", kAbstractionMissing "abstraction missing"; else empty
+  // MC14 (gui_contracts.md §4.15): at a postflop node of nlhe_mccfr (a blueprint's flop, turn or river, or a
+  // standalone three-way spot), the number of seats that saw the flop in this pot: 2 or 3. 0 elsewhere (preflop
+  // nodes, flop roots, the heads-up engine: always heads-up). A pot of 3 stays a pot of 3 after a postflop fold:
+  // live_seats then holds two seats, but the folded hand's cards are dead, so heads-up hand math (live_seat_view,
+  // runout reports, Compare Nodes, the range views' two-seat form) does not apply.
+  int32_t pot_players = 0;
 };
 
 struct NodeQuery {
@@ -618,6 +624,30 @@ struct FlopEval {
   std::string report_json;  // gs.flop_eval/1 (gui_contracts.md §4.16)
   double exact_exploitability_pct = 0;
   double blueprint_exploitability_pct = 0;  // T1
+};
+
+// Solution::lbr (MC12a, docs/design/mc12a.md; preflop_scope.md §6 V7): a local best response (Lisý & Bowling 2017)
+// against a heads-up preflop-rooted solution, played on sampled deals: a lower bound on its exploitability
+// (gui_contracts.md §4.19).
+struct LbrQuery {
+  int64_t deals = 100000;        // deals sampled; each is played twice (the responder in either seat)
+  uint64_t seed = 1;
+  int32_t threads = 0;           // 0 = all cores
+  double max_seconds = 0;        // 0 = no cap (the result is then the same bits for any thread count)
+  std::string extra_sizes;       // the responder's extra bet sizes, pot percentages ("25,150"); "" = the solution's
+  std::string preflop = "call";  // "call": check or call preflop (the paper's default); "lbr": the local rule too
+                                 // (V7's headline with "calling_range"; ignored in a subgame)
+  std::string equity = "range";  // a bet's called branch: "range" (the paper's) or "calling_range"
+  std::string path;              // "": the whole game; a flop decision "<flop root>/D<flop>": that subgame only
+  std::string tables_dir;        // preflop "lbr": the directory of hu_class.gseq ("" = the gs_equity cache)
+};
+struct LbrReport {
+  Status status;
+  std::string report_json;  // gs.lbr/1 (gui_contracts.md §4.19, mc12a.md §2.4)
+  double lbr_mbb = 0;       // the responder's mean winnings over both seats, mbb per hand (no rake: <= exploitability)
+  double se_mbb = 0;        // its standard error
+  int64_t deals = 0;
+  double seconds = 0;
 };
 
 }  // namespace gs::api

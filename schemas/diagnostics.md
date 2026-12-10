@@ -19,7 +19,7 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/game/rake/pct`, `/game/rake/cap` | error | out of range (pct outside 0–100, cap < 0). E15 applies rake in every HU backend (docs/design/rake.md), so the earlier "rake ignored" warning is gone |
 | `/game/rake/cap` | warning | `pct` > 0 and `cap` = 0: "cap 0 means no rake (postflop-solver rule); use null for no cap" (the solve runs unraked) |
 | `/game/chip_unit` | error | ≤ 0, or amounts not multiples of it |
-| `/seats` | error | missing, not an array, or not exactly 2 seats (HU postflop engine) |
+| `/seats` | error | missing, not an array, or not exactly 2 seats (HU postflop engine; three seats are checked by `check_multiway` for nlhe_mccfr, MC14: docs/design/mc14.md §3) |
 | `/seats/<i>/id` | error | malformed seat id; duplicate id |
 | `/seats/<i>/stack` | error | ≤ 0; warning when stacks differ (the HU engine uses the effective stack) |
 | `/seats/<i>/committed` | error | negative |

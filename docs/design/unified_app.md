@@ -229,6 +229,84 @@ One window takes a hand from preflop to the river:
   - `--no-restore` and the gates keep a deterministic default (heads-up postflop) unless a flag names the
     kind.
 
+### 3.8 Custom rake structures (added by the user 2026-12-09)
+
+The user wants to enter their own rake structures in the app, not only the None / 50NL / 500NL presets.
+
+**What exists.** The poker core's `RakeRule` already has a percentage, a cap, no-flop-no-drop and cap tiers by
+player count (`players_gte`, counted as players dealt in or players who saw the flop), and `nlhe_mccfr`'s
+settlement already calls `cap_for(dealt, saw_flop)`. The spot layer and the preflop backend refuse
+`game.rake.cap_tiers` as "reserved" (spot_v2.md §4), and the app offers: the heads-up tree tab's Rake % and Rake
+cap fields; the preflop tab's preset choice, whose "Custom" only shows a file's rake read-only.
+
+**Design.**
+
+* **Contract.** Un-reserve `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` with the core's
+  semantics (the last tier whose `players_gte` is at most the count replaces `cap`; no tier: `cap`). Spot check,
+  normalization (keys change only when tiers are present), `nlhe_mccfr` and `pushfold_exact` (if it rakes) accept
+  it; amounts in chips of the spot, shown in bb.
+* **A rake editor** (one sheet, used by both tabs): rake %, cap (or none), no flop no drop, and a tier table
+  (players >= N -> cap, by dealt or saw-flop), with a live line in words ("5%, cap 1 bb heads-up, 2 bb for 3-4
+  players, 3 bb for 5+, no flop no drop"). Validation as `RakeRule::validate`.
+* **Named structures.** Users save structures by name in a rake library (app settings, a JSON file under the
+  config directory), next to the built-in presets; the preflop tab's Rake choice lists them; Custom... opens the
+  editor. A document keeps the rake itself (game.rake), not a reference, so files stay self-contained.
+* **Heads-up postflop spots.** A heads-up pot's cap depends on how many were dealt in. The tree tab gets a
+  "from structure" picker: choose a structure and the players dealt in, and it fills Rake % and cap. MC11's
+  projection derives the cap of a blueprint's flop for the line; check it does so with tiers and records the
+  structure in `derived_from`.
+* **Not in scope:** rounding to the site's smallest unit, jackpot drops, rakeback; noted as later options.
+
+### 3.9 Stable layout while solving (added by the user 2026-12-09)
+
+The user: "when solving, the numbers changing often shift the UI layout. We should prevent that." Live numbers
+(iteration, time, exploitability and the other metrics, EVs, frequencies, combo counts, progress text) change
+width as their digits change, and layouts sized by their text move the controls around them.
+
+**Rules.**
+
+* **Reserved width.** Every live number sits in a box whose width does not depend on its current value: the
+  width of a template string for its format ("-888.88 bb", "100.0%", "8,888,888", "88:88:88") in the same font,
+  measured once per font and scale (an invisible template Text, or a token in the design system), not a literal
+  pixel count. Numbers right-align (or align on the decimal point in tables).
+* **Same-width digits.** Use the font's tabular figures where the renderer supports them; otherwise the reserved
+  width above covers proportional digits. Signs and units take fixed slots ("+"/"-" always reserved when a value can
+  be negative).
+* **Stable formats.** A value keeps its number of decimals while it updates (no 9.5 -> 10 -> 9.98 changes in
+  length); a unit switch (bb / chips / % pot) or a magnitude change (k, M) happens only on a user action or a
+  threshold with hysteresis.
+* **No text-driven layout in live areas.** Status bar, solve panel, metric rows, node panel, combo table and
+  grid corners are laid out by fixed or stretch sizes, never by the preferred width of changing text. Elided
+  text gets a tooltip.
+* **Regression gate.** A gate step solves for a few seconds and samples the geometry of the window's main
+  elements (panels, buttons, table columns) on every tick: no element may move or resize while only values
+  change. Run on Linux (Xvfb) and macOS (different fonts).
+
+### 3.10 Configure and build postflop abstractions in the app (added by the user 2026-12-09)
+
+The user: "we also don't have any way to configure our postflop abstractions for solving preflop." Today the
+abstraction is an engine option (`abstraction.fingerprint`, `buckets`) typed by hand or chosen in UA3's Postflop
+section from fixed presets (bring-up, default, b500-b20000) with a read-only build state; building one means
+running `gsabs build` in a terminal, and UA1's panel only finds an existing file.
+
+**Design.**
+
+* **Abstraction library** (a Settings / Library view): every abstraction in the cache directory with its name,
+  fingerprint, buckets per street (flop / turn / river), build parameters, size on disk, date, and whether it is
+  complete; rename, delete, reveal, import a `.gsabs` file.
+* **Custom abstraction** from the Postflop section ("Custom..."): buckets per street, clustering iterations and
+  seed (advanced), starting from a preset; the sheet shows the build's estimated time, memory and disk, and the
+  blueprint's store size with these buckets (the engine's `estimate`), before building.
+* **Build in the app**: a background task (the same code as `gsabs build`, in process or as a child process)
+  with progress, an ETA, cancel, and a notification when done; one build at a time; a preflop document waiting on
+  it shows Building and starts its solve when the build finishes (or on demand). Builds survive closing the
+  window that started them.
+* **Per-street choice in the solve**: a document stores the abstraction by fingerprint (as today); the picker
+  lists presets and library entries; a mismatched or missing file keeps UA1's Missing state with Build and Find
+  buttons.
+* **Not in scope now:** new feature sets or clustering methods (MC9's pipeline is fixed), per-flop abstractions
+  for standalone spots (an MC14 follow-up), and distributed builds.
+
 ### 3.7 PLO: keep the shell neutral, build PLO views later
 
 - **No rewrite now.** The NLHE grid, combo arrays and 48 files stay. PL7 (plo_scope.md, 1.5 cycles) builds the
@@ -251,6 +329,9 @@ One window takes a hand from preflop to the river:
 | MC11 | (scheduled) HU bridge: projection, T1/T2/T3 harness, `isolver eval`; plus `Solution::project` in the API (§3.5). "Solve this spot…" moves to UA2 | 1.0 | MC10 |
 | UA2 | **Solve the flop exactly in the GUI.** The command; the linked heads-up window with auto-save; the `derived_from` contract and back links; path translation; root values side by side; Compare Nodes across the two solutions; the cache by `spot_key` with `suit_perm` and target check, plus the in-session table. Gate (§5) | 1.0–1.25 | UA1, MC11 |
 | UA3 | **One way to start.** File ▸ New by game; the setup tab's Postflop section (§3.6); abstraction build state; the launch window opens on the game chooser with the last kind preselected (§3.6) | 0.6 | MC7b |
+| UA5 | **Custom rake structures** (§3.8, added by the user 2026-12-09). `cap_tiers` un-reserved in the spot layer and engines; the rake editor sheet (%, cap, no flop no drop, tiers by players); named structures in a rake library; the preflop tab's Rake choice lists them; the heads-up tree tab's "from structure" picker; projections carry the tiered cap; tests and gate steps | 0.75 | UA3, MC14 |
+| UA6 | **Stable layout while solving** (§3.9, added by the user 2026-12-09). Audit every live number; reserved widths from template strings, tabular digits where available, fixed decimals, no text-driven layout in live areas; the geometry-sampling gate step on Linux and macOS | 0.5 | UA3, MC18 GUI (same files) |
+| UA7 | **Configure and build abstractions in the app** (§3.10, added by the user 2026-12-09). Abstraction library view; Custom... sheet (buckets per street, iterations, seed) with time / memory / store-size estimates; in-app background build with progress, cancel and notification; the Postflop section's picker lists library entries; Build button on Missing | 0.75 | UA3 |
 | (later) | Turn/river projections, Study with "All flops" reports, PLO views (PL7) | — | — |
 
 **Total for the unified interface beyond MC7b and MC11: about 3.6–4.35 cycles** (UA1 2.0–2.5, UA2 1.0–1.25,
