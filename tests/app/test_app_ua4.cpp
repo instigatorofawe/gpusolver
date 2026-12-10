@@ -399,12 +399,22 @@ TEST(app_ua4_standalone_solve_browse) {
   const auto lock = w.node_lock_access(n);
   CHECK(!lock.editable && lock.reason.find("3-way") != std::string::npos);
   CHECK(!exact_solve_applies(n));
+  // The Equity view asks for the 3-way equity (the GUI's graph and explorer ask for it in every view).
+  {
+    auto v = w.browser().view();
+    v.mode = ViewMode::kEquity;
+    w.browser().set_view(v);
+    CHECK(settle(w, h.ui));
+  }
+  const api::NodeView& ne = w.browser().snapshot()->node();
+  CHECK(!ne.equity.empty());
   NumberFormat f;
-  const NodeValues nv = node_values(&n, f, n.header.actor, true);
+  const NodeValues nv = node_values(&ne, f, ne.header.actor, true);
   CHECK_EQ(nv.seats.size(), size_t(3));
   for (const auto& sv : nv.seats) CHECK(!sv.equity.empty() && !sv.combos.empty());
   CHECK(nv.seats[0].name.starts_with("OOP"));
-  if (n.seat_equity.size() == 3) CHECK_NEAR(n.seat_equity[0] + n.seat_equity[1] + n.seat_equity[2], 1.0, 1e-3);
+  CHECK(ne.seat_equity.size() == 3);
+  if (ne.seat_equity.size() == 3) CHECK_NEAR(ne.seat_equity[0] + ne.seat_equity[1] + ne.seat_equity[2], 1.0, 1e-3);
   // Down the tree: OOP checks, MID bets, IP folds; the folded seat stays listed, marked.
   std::string path = n.header.path == "-" ? std::string() : n.header.path;
   auto take = [&](api::ActionKind k) {
@@ -509,6 +519,11 @@ TEST(app_ua4_blueprint_three_way_pot) {
   CHECK(!path.empty());
   if (path.empty()) return;
   const std::string flop = path + "/DQsJh2h";
+  {
+    auto v = w.browser().view();
+    v.mode = ViewMode::kEquity;  // the panels' 3-way equity
+    w.browser().set_view(v);
+  }
   w.browser().go_to(flop);
   CHECK(settle(w, h.ui));
   const api::NodeView& n = w.browser().snapshot()->node();
