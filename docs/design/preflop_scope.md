@@ -935,7 +935,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | UA4 | **3-way postflop in the app** (with MC14): the browser at 3-way postflop nodes (three seat panels and ranges, 3-way equity and EV per seat, the "≈ abstracted" badge; the live-seat adapter of UA1 generalized from 2 to 3 seats where heads-up-only views fall back or say why: runouts and Compare Nodes per seat pair at first); File ▸ New gains "NLHE 3-way postflop" (board, three ranges, stacks, bet menu) with UA3's game chooser; gate steps browsing a 3-way blueprint pot and a standalone 3-way solve | 1.0 | MC14, UA1, UA3 | after MC14 |
 | MC12a | LBR for HU blueprints (V7) | 0.5 | MC10 | with MC11 |
 | MC12b | AIVAT head-to-head, multiway LBR | 0.5 | MC12a | |
-| MC16 | 9/10-max scale-out and profiling | 0.75 | MC10 | |
+| *MC16* | *Deferred (user, 2026-12-09): 9/10-max scale-out and profiling. Push/fold at 9-10 seats (MC5/MC6) is unaffected; this is the full-ring postflop blueprint* | 0.75 | MC10 | |
 | MC17 | 6-max production run, V8 report (per-root T1, T3, seat reduction, chart comparison) | 0.5 | MC11, MC12b | |
 | MC18 | **Preflop node locking** (added to the roadmap by the user 2026-12-08, for exploitative preflop: e.g. a pool that folds too little to 3-bets, so 3-bets go bigger and more linear and defence narrower; not scheduled). Engine: `nlhe_mccfr` accepts the E10 lock contract (`check_locks` / `apply_locks` / `clear_locks` / `get_locks`, gs.locks/1) at preflop decision nodes, per hand class (169, expanded to 1,326 with the class mask) or per combo; ES samples the locked seat's action from the lock and skips regret and average updates at locked infosets (the average there is the lock); locks are saved in the `.isol` and restored on continue; deterministic mode stays reproducible; `adjust_lock_strategy`-style frequency locks ("fold 40% to a 3-bet", distributed over classes by the current strategy's order) for pool tendencies; blueprint postflop (bucket) nodes not lockable in v1. Reports: per-seat EV of the locked solve against the unlocked one (the exploit's value). GUI: U11's locking UI on preflop nodes (seat-aware, 169-class grid), `node_locking` reported per node (unified_app.md §3.2). Validation: lock one side of HU and 3-way push/fold and check the other side's strategy and EV against an exact best response (MC5's `pushfold_exact` / NashConv evaluator); lock-then-unlock reproduces the unlocked solve's statistics **Engine part done 2026-12-09** (mc18.md; the capability stays unadvertised until the GUI part with UA3). | 1.0 | MC6, E10 (contract), U11 (GUI); UA1 for per-node flags | |
 | *MC13* | *Option: store / database seam (builds on the GUI's E7b, done; not needed for the 6-max goal)* | 0.75 | MC6, E7b | |
@@ -955,7 +955,7 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | M2 100bb preflop, EQR leaves | MC8 (+ MC7 for browsing) | HU leaf preflop within 0.5 mbb of full width; 6-max gain_s ≤ 5 mbb; cap ablation reported → MC14 decision | +0.75 |
 | **M3 HU blueprint (validated heads-up)** | MC9, MC10, MC11, MC11b, MC12a | V3, V4, V7 | +5.5 (sum) |
 | M4 6-max blueprint | MC12b, MC17 | V8 | +1.0 |
-| M5 full ring | MC16 | V9 | +0.75 |
+| *M5 full ring (deferred by the user 2026-12-09)* | MC16 | V9 | +0.75 |
 
 Core total ≈ 17.75 cycles excluding the options (review: MC10 1.25 → 1.5 and pruning moved into it; MC12
 split into MC12a/b; MC13 made an option; MC17 added for the 6-max run and report; MC0 added MC0b, 1.25 with
