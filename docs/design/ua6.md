@@ -118,18 +118,28 @@ call), `cmake/GpusolverGui.cmake` (three list lines), gui_contracts.md §4.23. T
 
 ## 5. Tests
 
-`gpusolver_app_tests app_ua6` (8 tests): the fits model; iteration, elapsed and every metric unit over sweeps
-of values (decade edges included) stay within their templates; `fixed_width` keeps decimals and gives them up
-one by one; the readout's fields and its single-text states; `widest_like` keeps its shape through a tile value's
-range; Run details keeps its labels through a stub Build, Go and finish while its values change.
+`gpusolver_app_tests app_ua6` (9 tests): the fits model; iteration, elapsed and every metric unit over sweeps
+of values (decade edges included) stay within their templates, and the metric's decimals drop exactly at each
+boundary; `fixed_width` keeps decimals and gives them up one by one; the readout's fields (split from iteration 0
+on) and its single-text states; every split state, running phase and saving fits `state_template()`; a
+`hu_postflop_stub_warmup` solve reports only listed running phases; `widest_like` keeps its shape through a tile
+value's range, with a sign place only where asked and words' digits left alone; Run details keeps its labels
+through a stub Build, Go and finish while its values change. `app_pk_combo_tiles` checks the tile lines'
+templates ("888%", "888%  -888.88").
 
-Results on the box (2026-12-09): `app_ua6` 8/8; full `ctest -j4` 110/110 passed (20 skipped by their own
-conditions, as on main), token lint, app include check and header guards included; the GUI gate under Xvfb
-(`xvfb-run -a -s "-screen 0 1600x1000x24" ./build-gui/isolver-gui --engine hu_postflop_stub --gate gate --report
-gate.txt`) 297 PASS, 0 failure(s). The UA6 steps: heads-up setup tab 135 rectangles steady, Browser 84 rectangles
-and 6 tile lines; preflop setup tab 61 rectangles, Browser 73 rectangles and 12 tile lines; 24 samples each.
-Before the fixes the first run caught the Browser's top row (node info, line view, the two frequency boxes)
-re-splitting by its texts' preferred widths as the iteration stamp grew ("strategy @ it 999" -> "@ it 1,000").
+Results on the box (2026-12-09, first round): `app_ua6` 8/8; full `ctest -j4` 110/110; GUI gate 297 PASS, 0
+failure(s). Before the fixes the first run caught the Browser's top row (node info, line view, the two frequency
+boxes) re-splitting by its texts' preferred widths as the iteration stamp grew ("strategy @ it 999" -> "@ it
+1,000").
+
+Results on the box after the review fixes and the merge of main (2026-12-10): `app_ua6` 9/9; full
+`gpusolver_app_tests` 296/296; full `ctest -j4 --output-on-failure` 119/119 passed (20 skipped by their own
+conditions), token lint included; the GUI gate under Xvfb (`xvfb-run -a -s "-screen 0 1600x1000x24"
+./build-gui/isolver-gui --engine hu_postflop_stub --gate gate --report gate.txt`) 301 PASS, 0 failure(s). The UA6
+steps: heads-up setup tab 135 rectangles steady, Browser 84 rectangles and 6 tile lines; preflop setup tab 61
+rectangles, Browser 73 rectangles and 12 tile lines (24 to 31 samples each, every slot emptied and reported again
+between samples); the state text whole in a 28 px box (two lines of the caption font) on both tabs at 1280 × 840,
+and on two lines, whole, in the preflop tab's 381 px column at 960 × 640.
 
 ## 6. Deviations from the plan
 
