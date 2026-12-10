@@ -893,7 +893,9 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
   } else if (id == "opt.dont_3bet") {
     t["dont_3bet"] = on;
   } else if (id == "opt.cap_limit") {
-    t["cap_mode"] = on ? "limit" : "nl";
+    // PL3: "nl" is refused under pot-limit; its "no cap at call" spelling is "max".
+    const bool pl = j.contains("game") && j["game"].value("limit", std::string("nl")) == "pl";
+    t["cap_mode"] = on ? "limit" : (pl ? "max" : "nl");
   } else {
     return std::nullopt;
   }
