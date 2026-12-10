@@ -136,6 +136,9 @@ TEST(spot_pl3_size_aliases_and_diagnostics) {
   for (const char* syntax : {"pio", "engine"}) {
     json s = s3_pl();
     s["tree"]["syntax"] = syntax;
+    if (std::string(syntax) == "engine")  // S3's other sizes are Pio's bare numbers
+      for (const char* st : {"turn", "river"})
+        for (int i = 0; i < 2; ++i) s["tree"]["sizes"][st][i]["bet"] = "75%";
     s["tree"]["sizes"]["flop"][0]["bet"] = "pot";
     s["tree"]["sizes"]["flop"][1]["bet"] = std::string(syntax) == "pio" ? "33, max" : "33%, max";
     s["tree"]["sizes"]["turn"][0]["raise"] = "POT";
