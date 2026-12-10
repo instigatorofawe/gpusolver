@@ -15,7 +15,10 @@
 // theirs. For K = 2 the two numberings convert through colex2_to_combo / combo_to_colex2 (the PV1 regression
 // compares a K-generic engine at K = 2 against the hold'em one through that permutation).
 //
-// Every function is thread-safe; nothing allocates except live_hands.
+// Every function is thread-safe. The index, unrank and enumeration functions (colex_index, colex_hand,
+// make_hole_cards, HandSpace::index / index_of / hand / mask / live_count, for_each_live) do not allocate. These
+// do: live_hands (the vector), parse_hole_cards (parse_cards' vector), hole_cards_string (the string) and the
+// HandSpace constructor when it throws. Keep the allocating ones off hot paths (an ES deal per iteration).
 #pragma once
 
 #include <array>
@@ -102,13 +105,17 @@ class HandSpace {
  public:
   // Throws std::invalid_argument unless 2 <= cards <= 6.
   explicit HandSpace(int cards);
-  // The space of a variant's hands (hold'em: K = 2, in colex order).
+  // The space of a variant's hands. Hold'em gives K = 2 numbered in colex order like every K, not in the
+  // combos.hpp order the hold'em engines use.
   static HandSpace of(Variant v) { return HandSpace(hole_cards(v)); }
 
   int cards() const { return k_; }
   HandIndex size() const { return size_; }  // C(52, K)
-  // The numbering's name in files and the API (plo.md §3.3): always "colex".
-  static constexpr std::string_view order() { return "colex"; }
+  // The name of this numbering, "colex", for every K including K = 2 / Variant::kNlhe. plo.md §3.3's `order`
+  // field describes a solution's per-hand arrays, not this class: "colex" when they are indexed through
+  // HandSpace, "combo" when an engine keeps the combos.hpp order (the hold'em engines). Take `order` from the
+  // engine that wrote the arrays, never from HandSpace::of(variant).
+  static constexpr std::string_view numbering() { return "colex"; }
 
   // h.k must equal cards() (asserted in debug builds).
   HandIndex index(const HoleCards& h) const;

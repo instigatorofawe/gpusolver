@@ -36,7 +36,9 @@ HandRank evaluate_omaha(std::span<const Card> hole, std::span<const Card> board)
 
 class OmahaBoardEval {
  public:
-  // board: 3 to 5 distinct cards (< 52). Throws std::invalid_argument otherwise. About 5 µs on a river.
+  // board: 3 to 5 distinct cards (< 52). Throws std::invalid_argument otherwise. Build cost on a river: 18.4 µs
+  // measured on the box at load average 77 (pl1.md §5; the plan's Mac figure is 5.1-5.4 µs); a quiet-box
+  // figure is pending.
   explicit OmahaBoardEval(std::span<const Card> board);
 
   CardMask board_mask() const { return mask_; }

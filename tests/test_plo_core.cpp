@@ -217,7 +217,7 @@ TEST(plo_hole_cards_parse_and_text) {
   CHECK(threw);
   CHECK_EQ(HandSpace::of(Variant::kNlhe).cards(), 2);
   CHECK_EQ(HandSpace::of(Variant::kPlo6).cards(), 6);
-  CHECK(HandSpace::order() == "colex");
+  CHECK(HandSpace::numbering() == "colex");
 }
 
 // Colex is a bijection onto [0, C(52, K)): exhaustive for K = 2..5 (for_each_live over the full deck yields

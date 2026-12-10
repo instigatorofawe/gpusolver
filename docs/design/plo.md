@@ -69,9 +69,9 @@ one definition). The MCCFR `GameVariant` (plo_scope.md §4.1.1) is PL8's and bui
   `limits: ["pl"]` (and `["nl", "pl"]` if PV1's K = 2 run is exposed as an engine; it is a test path, not a
   product path). The MCCFR engine id rename `nlhe_mccfr` → `mccfr` stays open (plo_scope.md §9.1 #6); either
   id lists the variants it supports.
-- Seats: a spot with more seats than `deck_seat_limit(variant)` is an error at `/seats` ("PLO4 deals at most
-  11 players from one deck"); gs.spot/2's own limit (10) applies first, so only PLO5 (9) and PLO6 (7) can hit
-  it.
+- Seats: a spot with more seats than `deck_seat_limit(variant)` is an error at `/seats` ("PLO6 deals at most
+  7 players from one deck"; PLO5: 9); gs.spot/2's own limit (10) applies first, so only PLO5 and PLO6 can hit
+  it (hold'em's 23 and PLO4's 11 never do).
 
 ## 3. Hands and encodings
 
@@ -110,7 +110,10 @@ Its description, in files and the API:
 
 Hold'em engines keep the combo order and write no `hand_space` (absent ≡ `{"variant": "nlhe", "cards": 2,
 "count": 1326, "order": "combo"}`). A K-generic engine at K = 2 uses colex; `colex2_to_combo` /
-`combo_to_colex2` convert (the PV1 regression compares through that permutation).
+`combo_to_colex2` convert (the PV1 regression compares through that permutation). `order` names the order of
+the **arrays written**, so it comes from the engine, not from the variant: the core `gs::HandSpace` always
+numbers colex (its `numbering()` is `"colex"`, also for `HandSpace::of(Variant::kNlhe)`), and a writer that
+filled `order` from it would mislabel a hold'em engine's combo-ordered arrays.
 
 ### 3.4 Hand lists and per-hand arrays
 
@@ -311,6 +314,9 @@ Pointers follow spot_v2.md §8's style; the exact wording of each message is PL3
 struct HandSpace { std::string variant = "nlhe"; int32_t cards = 2; uint32_t count = 1326; std::string order = "combo"; };
 // Solution and NodeView gain `HandSpace hand_space;` (default = hold'em, so existing payloads are unchanged).
 ```
+
+`gs::api::HandSpace` describes a solution's arrays (§3.3); the core `gs::HandSpace` is a numbering. They share a
+name but not the hold'em `order`: the API default is `"combo"`, the core numbering is always `"colex"` (§3.3).
 
 - `kNumCombos` stays hold'em's 1,326. For hold'em nothing changes.
 - **NodeView for PLO:** range-level fields (`seat_combos`, `action_freq`, `action_ev_avg`, …) always; per-hand
