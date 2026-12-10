@@ -1,6 +1,7 @@
 // isolver equity: all-in equity of hands (exact, every runout) or ranges (Monte Carlo), PLO and hold'em
 // (PL2, docs/design/pl2.md §8; plo_scope.md §7.4).
 #include <algorithm>
+#include <charconv>
 #include <cinttypes>
 #include <cstdio>
 #include <string>
@@ -65,6 +66,16 @@ bool is_hand(const std::string& t, int k) {
   return true;
 }
 
+// A whole number 0..2^64-1 (digits only: no sign, so "-1" does not wrap); throws UsageError.
+uint64_t parse_u64(const std::string& option, const std::string& text) {
+  uint64_t v = 0;
+  const auto [p, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+  if (text.empty() || ec != std::errc() || p != text.data() + text.size())
+    throw UsageError("equity", "--" + option + ": expected a whole number 0 to 18446744073709551615, got '" + text +
+                                   "'");
+  return v;
+}
+
 std::string pct(double x, int digits) {
   char b[48];
   std::snprintf(b, sizeof(b), "%.*f%%", digits, 100.0 * x);
@@ -94,16 +105,17 @@ int cmd_equity(int argc, char** argv, int first) {
   if (a.positional.size() > 10) throw UsageError("equity", "at most 10 players");
   const gs::api::I32Vec board = parse_board(a.get("board").value_or(""));
   if (board.size() > 5) throw UsageError("equity", "--board: at most 5 cards");
-  const uint64_t samples = a.get("samples") ? parse_count("equity", "samples", *a.get("samples")) : 1000000;
-  const uint64_t seed = a.get("seed") ? std::stoull(*a.get("seed")) : 1;
-  const int32_t threads = a.get("threads") ? int32_t(parse_count("equity", "threads", *a.get("threads"))) : 0;
+  const uint64_t samples = a.get("samples") ? parse_u64("samples", *a.get("samples")) : 1000000;
+  const uint64_t seed = a.get("seed") ? parse_u64("seed", *a.get("seed")) : 1;
+  const uint32_t threads = a.get("threads") ? parse_count("equity", "threads", *a.get("threads")) : 0;
   if (samples == 0) throw UsageError("equity", "--samples must be positive");
+  if (threads > 4096) throw UsageError("equity", "--threads: at most 4096");
 
   bool hands = !a.flag("mc");
   for (const std::string& p : a.positional) hands = hands && is_hand(p, k);
   const gs::api::StringVec players(a.positional.begin(), a.positional.end());
   const gs::api::HandEquity r = hands ? gs::api::equity(variant, players, board)
-                                      : gs::api::equity_mc(variant, players, board, samples, seed, threads);
+                                      : gs::api::equity_mc(variant, players, board, samples, seed, int32_t(threads));
   if (!r.status.ok()) throw Failure(status_text(r.status));
 
   std::string board_text;

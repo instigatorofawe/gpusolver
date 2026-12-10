@@ -279,7 +279,7 @@ McEquity mc_equity(Variant v, std::span<const WeightedHands> players, std::span<
     std::array<HoleCards, kMaxPlayers> dealt{};
     while (a.samples < want) {
       if (a.attempts >= cap)
-        throw std::runtime_error("the ranges cannot be dealt together without sharing cards (accepted " +
+        throw PloDealError("the ranges cannot be dealt together without sharing cards (accepted " +
                                  std::to_string(a.samples) + " of " + std::to_string(a.attempts) + " deals)");
       ++a.attempts;
       CardMask used = board_mask;

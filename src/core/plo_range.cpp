@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "gpusolver/plo_ranking.hpp"
+#include "gpusolver/plo_taxonomy.hpp"
 
 namespace gs {
 
@@ -34,14 +35,17 @@ int index_in(std::string_view set, char c) {
   return c != '\0' && i != std::string_view::npos ? int(i) : -1;
 }
 
-// Shortest decimal that reads back as the same double ("50", "12.5").
+// Shortest plain decimal that reads back as the same double ("50", "12.5", "0.0001"): fixed notation, never an
+// exponent, because the grammar's numbers are digits and one '.' (normalized() must parse back). Values here are
+// 0..100, so the longest output (the smallest subnormal) is about 330 characters.
 std::string fmt_number(double v) {
-  char buf[32];
-  const auto res = std::to_chars(buf, buf + sizeof(buf), v);
+  char buf[512];
+  const auto res = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed);
+  if (res.ec != std::errc()) throw std::logic_error("plo range: number does not fit the format buffer");
   return std::string(buf, res.ptr);
 }
 
-enum class Kind : uint8_t { kPattern, kRundown, kPercent, kUnion, kInter, kExcept, kNot, kWeight, kMacro };
+enum class Kind : uint8_t { kPattern, kRundown, kSuits, kPercent, kUnion, kInter, kExcept, kNot, kWeight, kMacro };
 
 // One card spec of a pattern.
 struct Spec {
@@ -74,6 +78,7 @@ struct Node {
   std::vector<int> kids;      // union
   int pattern = -1;           // kPattern
   int gaps = 0;               // kRundown
+  SuitClass suits{};          // kSuits: the hand's suit class (hand_shape) must be this one
   float weight = 1;           // kWeight: w / 100
   double pct = 100;           // kWeight: as written
   double lo = 0, hi = 0;      // kPercent
@@ -215,6 +220,9 @@ struct PloRangeExpr::Impl {
         case Kind::kRundown:
           r = is_rundown(h, n.gaps) ? 1.f : -1.f;
           break;
+        case Kind::kSuits:
+          r = hand_shape(h).suits == n.suits ? 1.f : -1.f;
+          break;
         case Kind::kPercent:
           r = bands[size_t(n.band)][cls] ? 1.f : -1.f;
           break;
@@ -269,6 +277,7 @@ struct PloRangeExpr::Impl {
         break;
       }
       case Kind::kRundown:
+      case Kind::kSuits:
       case Kind::kMacro:
         out += '$';
         out += n.name;
@@ -352,7 +361,13 @@ struct Parser {
     }
     u.off = im.nodes[size_t(first)].off;
     u.len = end_of(u.kids.back()) - u.off;
-    for (int c : u.kids) im.nodes[size_t(c)].warn = true;
+    // Each term warns when it matches nothing, except a weighted term whose operand already warns (a pattern:
+    // "AxAx@50,KK" gives one warning, for AxAx, not a second for AxAx@50).
+    for (int c : u.kids) {
+      Node& n = im.nodes[size_t(c)];
+      if (n.kind == Kind::kWeight && im.nodes[size_t(n.a)].warn) continue;
+      n.warn = true;
+    }
     return push(std::move(u));
   }
 
@@ -542,11 +557,29 @@ struct Parser {
       n.len = len;
       return push(std::move(n));
     }
+    // Suit macros are the hand's suit class (hand_shape, plo_taxonomy.hpp), so each hand has exactly one and the
+    // macros agree with the `suits` group key for every K: $r no two cards of a suit, $ss exactly one suit with
+    // two cards and the rest single, $ds exactly two suits with two cards and the rest single. PLO4: wxyz, xxyz,
+    // xxyy; PLO5: -, xxyzw, xxyyz; PLO6: -, -, xxyyzw. Not for hold'em ($s / $o there) or a K the class cannot
+    // occur in (rainbow PLO5).
+    if (name == "ds" || name == "ss" || name == "r") {
+      const SuitClass sc = name == "ds" ? SuitClass::kDoubleSuited
+                           : name == "ss" ? SuitClass::kSingleSuited
+                                          : SuitClass::kRainbow;
+      const int max_k = name == "ds" ? 6 : name == "ss" ? 5 : 4;
+      const int min_k = name == "ds" ? 4 : 3;
+      if (k < min_k || k > max_k)
+        fail(off, len, "$" + name + " is not defined for " + plo_hand_kind_name(k) + " hands");
+      Node n;
+      n.kind = Kind::kSuits;
+      n.suits = sc;
+      n.name = name;
+      n.off = uint32_t(off);
+      n.len = len;
+      return push(std::move(n));
+    }
     std::string_view exp;
-    if (name == "ds") exp = "xxyy";
-    else if (name == "ss") exp = "xxyz";
-    else if (name == "r") exp = "wxyz";
-    else if (name == "np") exp = "!RR";
+    if (name == "np") exp = "!RR";
     else if (name == "1p") exp = "RR!RRR!RROO";
     else if (name == "2p") exp = "RROO!RRR";
     else if (name == "s" || name == "o")

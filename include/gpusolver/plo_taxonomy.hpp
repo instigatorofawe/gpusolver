@@ -8,7 +8,9 @@
 //
 // Per board: OmahaBoardClassifier assigns every hand on a 3 to 5 card board one made category (scheme "plo/1",
 // plo_category_defs(); exclusive), draw flags (bits) and its nut rank (how many distinct hand values on this
-// board beat it). Categories follow the board's best five cards made of exactly two hole cards and three board
+// board beat it). The nut notions (nut_straight, nut_flush, nut_rank, kPloNuts) count card removal: a value beats
+// the hand only if some two hole cards the hand does not hold make it (As3s on Ks7s2s4d is the nut flush, since
+// every better flush needs the As). Categories follow the board's best five cards made of exactly two hole cards and three board
 // cards, so they say what those two hole cards make with the board (no NLHE "board plays" case exists: the board
 // never plays alone). Definitions are in plo_category_defs() and pl2.md §4.2; tests/test_plo_taxonomy.cpp checks
 // them against a brute-force classifier written from the text.
@@ -20,6 +22,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gpusolver/cards.hpp"
@@ -34,9 +37,11 @@ namespace gs {
 // Rank structure: no two cards of a rank / exactly one pair / two or more pairs, no trips / three of a rank (the
 // most of any rank) / four of a rank.
 enum class PairClass : uint8_t { kNoPair, kOnePair, kTwoPair, kTrips, kQuads };
-// Suit structure by the sorted suit counts c1 >= c2 >= ...: rainbow (c1 = 1), single-suited (c1 = 2, c2 < 2),
-// double-suited (c1 = 2, c2 = 2), three of a suit (c1 = 3), monotone (c1 >= 4; for PLO4 all four cards).
-enum class SuitClass : uint8_t { kRainbow, kSingleSuited, kDoubleSuited, kThreeSuited, kMonotone };
+// Suit structure by the sorted suit counts c1 >= c2 >= c3 ...: rainbow (c1 = 1), single-suited (c1 = 2, c2 < 2:
+// exactly one suit with two cards), double-suited (c1 = c2 = 2, c3 < 2: exactly two), three of a suit (c1 = 3),
+// monotone (c1 >= 4; for PLO4 all four cards), triple-suited (c1 = c2 = c3 = 2: PLO6 only). Each hand has
+// exactly one class; the range macros $r / $ss / $ds are the first three (plo_range.hpp). Ids are stable.
+enum class SuitClass : uint8_t { kRainbow, kSingleSuited, kDoubleSuited, kThreeSuited, kMonotone, kTripleSuited };
 
 struct HandShape {
   PairClass pair = PairClass::kNoPair;
@@ -50,7 +55,7 @@ HandShape hand_shape(const HoleCards& h);
 
 std::string_view pair_class_key(PairClass c);  // "no_pair", "one_pair", "two_pair", "trips", "quads"
 std::string_view suit_class_key(SuitClass c);  // "rainbow", "single_suited", "double_suited", "three_suited",
-                                               // "monotone"
+                                               // "monotone", "triple_suited"
 
 // ---- Per-board categories (scheme "plo/1") ----
 
@@ -72,10 +77,10 @@ enum class PloMade : uint8_t {
   kTrips = 12,         // three of a kind: a hole card and a board pair
   kSet = 13,           // three of a kind: a pocket pair and a board card below b1
   kTopSet = 14,        // a pocket pair and b1
-  kStraight = 15,      // a straight that is not the best straight on this board
-  kNutStraight = 16,   // the best straight any hand can make on this board
-  kFlush = 17,         // a flush that is not the best flush on this board
-  kNutFlush = 18,      // the best flush any hand can make on this board
+  kStraight = 15,      // a straight that is not a nut straight
+  kNutStraight = 16,   // no two hole cards the hand does not hold make a higher straight with the board
+  kFlush = 17,         // a flush that is not a nut flush
+  kNutFlush = 18,      // no two hole cards the hand does not hold make a higher flush with the board
   kFullHouse = 19,
   kQuads = 20,
   kStraightFlush = 21,
@@ -94,7 +99,7 @@ enum PloDrawFlag : uint16_t {
   kPloWrap = 1u << 5,             // three or more out ranks
   kPloNutFlushBlocker = 1u << 6,  // holds the highest rank, not on the board, of a suit with at least two board
                                   // cards (three on the river)
-  kPloNuts = 1u << 7,             // the hand's value is the best on this board (any street)
+  kPloNuts = 1u << 7,             // nut_rank 0: no hand the hand's cards allow beats it (any street)
 };
 inline constexpr int kNumPloDrawFlags = 8;
 
@@ -127,7 +132,8 @@ inline constexpr std::string_view kPloCategoryScheme = "plo/1";
 struct PloHandCategory {
   uint8_t made = kPloNoCategory;  // PloMade
   uint16_t draws = 0;             // PloDrawFlag bits
-  uint16_t nut_rank = 0;          // distinct hand values on this board above this hand's (0 = the nuts)
+  uint16_t nut_rank = 0;          // distinct hand values above this hand's that two hole cards it does not hold
+                                  // make on this board (0 = the nuts)
   uint8_t straight_outs = 0;      // unseen cards that complete a straight (counted with the draw flags)
   HandRank rank = kNoHandRank;
   constexpr bool operator==(const PloHandCategory&) const = default;
@@ -144,11 +150,28 @@ class OmahaBoardClassifier {
   void classify_all(const HandSpace& space, std::span<PloHandCategory> out) const;
 
   const OmahaBoardEval& eval() const { return eval_; }
-  HandRank nut_value() const { return values_.empty() ? kNoHandRank : values_.back(); }
+  // The board's best value, whatever the hand holds (a hand's kPloNuts also counts its own cards).
+  HandRank nut_value() const { return all_.vals.empty() ? kNoHandRank : all_.vals.back(); }
   // Distinct values a hand can have on this board, ascending (river: at most 136, pl1.md §4.2).
-  std::span<const HandRank> values() const { return values_; }
+  std::span<const HandRank> values() const { return all_.vals; }
 
  private:
+  // Values made by hole pairs, with the pairs that make each one: counts the values above a hand's that some pair
+  // of cards the hand does not hold makes (card removal).
+  struct PairValues {
+    std::vector<HandRank> vals;    // distinct, ascending
+    std::vector<uint32_t> first;   // value v's pairs are masks[first[v] .. first[v + 1])
+    std::vector<CardMask> masks;
+    std::vector<uint8_t> matching;  // per value: a greedy matching of its pairs, size capped at 7; a hand blocks
+                                    // the value only if it holds a card of each pair, so it needs as many cards
+    // Per card: the values (descending) whose first pair holds it and that a hand of up to 6 cards could block.
+    std::array<std::vector<uint32_t>, kNumCards> by_card;
+    void build(std::vector<std::pair<HandRank, CardMask>> pairs);
+    // Values above x that a pair disjoint from `hand` makes.
+    uint32_t count_above(HandRank x, CardMask hand) const;
+    bool any_above(HandRank x, CardMask hand) const;
+  };
+
   OmahaBoardEval eval_;
   CardMask board_ = 0;
   int n_ = 0;
@@ -156,12 +179,13 @@ class OmahaBoardClassifier {
   std::array<int8_t, 4> top_unseen_{};       // per suit: the highest rank not on the board, -1 if none
   // Per hole pair (a, b): the made category of its best five cards (the pair table's argmax).
   std::array<std::array<uint8_t, kNumCards>, kNumCards> made_{};
-  std::vector<HandRank> values_;            // distinct pair-table values, ascending
+  PairValues all_;        // each live pair's value (best five)
+  PairValues straights_;  // each live pair's best straight with some board triple, for pairs that make one
+  PairValues flushes_;    // the same for flushes
   // out_ranks_[a][b] (a != b): bit r set when hole ranks a and b make a straight with the board plus one card of
   // rank r (flop and turn). A hand's out ranks are the union over its pairs of distinct ranks.
   std::array<std::array<uint16_t, 13>, 13> out_ranks_{};
   std::array<uint8_t, 13> rank_on_board_{};
-  HandRank best_straight_ = 0, best_flush_ = 0;
 };
 
 }  // namespace gs

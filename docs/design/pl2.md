@@ -77,11 +77,15 @@ lower case.
 - **Matching** (plo.md §4.1): a hand matches a pattern if the pattern's specs can be given **distinct** cards of
   the hand, each matching, with consistent variable bindings. The matcher orders specs by selectivity (explicit
   cards, then ranks with suits, ..., wildcards) and backtracks over the hand's cards and the variable bindings.
-- **Macros**: `$ds` = `xxyy`, `$ss` = `xxyz`, `$r` = `wxyz`, `$np` = `!RR`, `$1p` = `RR!RRR!RROO`, `$2p` =
-  `RROO!RRR`; `$0g` / `$1g` / `$2g` are rundowns: K different ranks spanning K − 1 + g ranks, the ace high only
-  (`AKQJ` and `6543` are `$0g`, `A532` is not a rundown). The expansions are patterns of up to four cards, padded like any
-  pattern: for PLO5 `$ds` is `xxyy*` (two cards of each of two suits, the fifth any) and `$r` is `wxyz*`; where an
-  expansion has more cards than K (hold'em) the macro is an error ("$ds is not defined for hold'em hands").
+- **Macros**: `$np` = `!RR`, `$1p` = `RR!RRR!RROO`, `$2p` = `RROO!RRR`; `$0g` / `$1g` / `$2g` are rundowns: K
+  different ranks spanning K − 1 + g ranks, the ace high only (`AKQJ` and `6543` are `$0g`, `A532` is not a
+  rundown). The suit macros `$r`, `$ss`, `$ds` are the hand's suit class (`hand_shape(h).suits`, §4.1), so they
+  are exclusive for every K and agree with the `suits` group key: `$r` no two cards of a suit, `$ss` exactly one
+  suit with two cards, `$ds` exactly two, every other card in a suit of its own. PLO4: `wxyz`, `xxyz`, `xxyy`;
+  PLO5: `$ss` = `xxyzw` (685,464 hands), `$ds` = `xxyyz` (949,104); PLO6: `$ds` = `xxyyzw` (6,169,176; the
+  2-2-2 hands are triple-suited, not `$ds`). Where a class cannot occur the macro is an error ("$r is not defined
+  for PLO5 hands"; `$r` for PLO5 / PLO6, `$ss` for PLO6, all three for hold'em). The first build padded the
+  PLO4 expansions (`$ss` = `xxyz*` for PLO5), which made `$ss` and `$ds` overlap for K > 4 (review, §13).
 - **Weights** are percentages 0..100: `AA@50`, `(AA,KK)@25`; a term's hands get weight w / 100 (default 1). A
   value between 0 and 1 gets a warning ("@0.5 is a weight of 0.5%; weights are percentages (@50 is half)"),
   since it was probably written as a fraction. Combination: in a union the **last** term that matches a hand sets
@@ -96,8 +100,10 @@ lower case.
   (plo.md §4.2: spot checks do that).
 - **Normalized text**: `normalized()` prints the expression with explicit padding (`AA` → `AA**`), the default
   ranking named (`15%` → `15%plo4_eq_v1`), lower-case macro names, sets descending with runs of three or more as
-  ranges (`[A,K,Q,J,T,5,4]` → `[A-T,5,4]`), and parentheses only where the precedence needs them. It parses back
-  to the same weights (tested).
+  ranges (`[A,K,Q,J,T,5,4]` → `[A-T,5,4]`), numbers as the shortest plain decimal that reads back as the same
+  double (`@0.0001`, never `1e-04`, which the grammar does not read), and parentheses only where the precedence
+  needs them. It parses back to the same weights and the same text (tested, small weights and percentages
+  included).
 
 ### 2.4 Diagnostics
 
@@ -120,15 +126,17 @@ with the result.
 | `+` | "+ (or better) is not supported in PLO4 ranges; list the hands" |
 | `-` outside brackets | "rank ranges go in brackets: [A-T]" |
 | empty result (API / CLI) | "the range matches no hands" |
-| (warning) a term or pattern that matches nothing | "KKKK* matches no hands" |
+| (warning) a term or pattern that matches nothing | "KKKK* matches no hands" (once: a weighted pattern term such as `AxAx@50` warns for `AxAx` only) |
 | (warning) a weight below 1 | see §2.3 |
 
 ### 2.5 Goldens
 
 Through the parser now (PL1 checked them as predicates, pl1.md §4): `AA**` 6,961; `AA**!AAA*` 6,768;
 `AA**!AAA*:$ds` 864; `AAA*:$ds` 0; `$ds!AA**:KK**` 858 and `$ds!(AA**:KK**)` 36,498; `AA` = `AA**`. Macros: `$ds`
-36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808, `RRR` 2,509, `RRRR` 13, each also checked hand by hand against a predicate on the
-hand's suit or rank pattern; the macro sets also equal the taxonomy's (§4.1) sets.
+36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808, `RRR` 2,509, `RRRR` 13, each also
+checked hand by hand against a predicate on the hand's suit or rank pattern; the macro sets also equal the
+taxonomy's (§4.1) sets. PLO5 `$ss` 685,464 and `$ds` 949,104 (hand by hand), PLO6 `$ds` 6,169,176; `$ss:$ds`,
+`$r:$ss` and `$r:$ds` are empty.
 
 ## 3. Top-% rankings
 
@@ -143,7 +151,12 @@ cards matter more than the second pair against one random hand.)
 The order is compiled into gs_poker (`src/core/plo_ranking_data.cpp`, 16,432 u16, about 32 KB of code). A build
 without it (the data file's count 0) has no ranking, and top-% ranges are an error ("this build has no ranking
 plo4_eq_v1 for top-% ranges"); the tests skip their top-% checks then. Names enter spot keys through the range
-text, so a regenerated order needs a new name (`plo4_eq_v2`), never a rewrite of `plo4_eq_v1`.
+text, so a regenerated order needs a new name (`plo4_eq_v2`), never a rewrite of `plo4_eq_v1`. The generator
+enforces it: `--ranking OUT.cpp` needs `--name NAME`, refuses `plo4_eq_v1`, any ranking the build has, a name
+outside `[a-z][a-z0-9_]*`, and an `OUT.cpp` that exists (it opens the file create-only), all before any work; it
+writes the order as `gs::detail::ranking_NAME::{kOrder, kCount, kSamples, kSeed}`, and registering the new
+ranking (plo_ranking.cpp's `rankings()`, gs_poker's sources) is a reviewed manual step. CTest
+`plo_equity_bench_ranking_*` checks the four refusals.
 
 `1%` = 2,706 hands (the classes up to 2,707.25), `15%` = 40,590 hands of 270,725 (14.99 %), `5%-15%` = 27,066.
 
@@ -152,7 +165,8 @@ text, so a regenerated order needs a new name (`plo4_eq_v2`), never a rewrite of
 ### 4.1 Preflop shape
 
 `hand_shape(h)`: `pair` (no pair / one pair / two pair / trips / quads, by the largest rank count), `suits`
-(rainbow / single-suited / double-suited / three of a suit / monotone, by the sorted suit counts), `high`,
+(by the sorted suit counts c1 ≥ c2 ≥ c3: rainbow c1 = 1; single-suited c1 = 2, c2 < 2; double-suited c1 = c2 = 2,
+c3 < 2; three of a suit c1 = 3; monotone c1 ≥ 4; triple-suited c1 = c2 = c3 = 2, PLO6 only, id 5), `high`,
 `second`, `gaps` (rundowns, as `$0g`..), `broadways` (cards T or higher). These are the group keys of plo.md §6.3
 that need no board; the iso key is `preflop_class` (plo_ranking.hpp). Counts over PLO4 match PV0's taxonomy
 (plo_scope.md §6) and the macros (§2.5).
@@ -168,9 +182,21 @@ two_pair_board 8, two_pair 9, top_two_pair 10, board_trips 11, trips 12, set 13,
 nut_straight 16, flush 17, nut_flush 18, full_house 19, quads 20, straight_flush 21.
 
 "Board" categories cover the Omaha cases where the board's pair or trips is part of the best five (a hand with no
-pair of its own on a paired board is `board_pair`). `nut_straight` / `nut_flush` mean the best straight / flush
-any hand can make on this board, kickers included (`As3s` on a three-spade board with the K♠ out is `flush`,
-not `nut_flush`). `nut_rank` counts the distinct hand values on the board that beat the hand (0 = the nuts).
+pair of its own on a paired board is `board_pair`).
+
+The nut notions count **card removal**: a value beats the hand only if two hole cards the hand does not hold
+make it with the board. `nut_rank` is the number of distinct values above the hand's that such a pair makes
+(0 = the nuts, and the `nuts` flag is `nut_rank == 0`); `nut_straight` / `nut_flush` mean no such pair makes a
+higher straight / flush with any board triple (kickers count). So `As3s` on `Ts9s8s2d` is `nut_flush`: every
+better flush (`AsKs`, `AsQs`, ...) needs the A♠ it holds, while `Ks3s` there is `flush`. On `Ks7s2s4d`, where
+no straight flush or full house is possible, `As3s9c8d` is `nut_flush` with `nut_rank` 0 and the nuts flag
+(the first build ignored the hand's own cards and called it a plain flush with `nut_rank` 8; review, §13). A
+PLO5 hand holding all four jacks with a 7 on `Ts9h8c` has the nut straight, since `QJ` needs a jack.
+`nut_value()` and `values()` stay board-level (what any hand could have). Cost: per value the classifier keeps
+the pairs that make it and a greedy matching size (a hand blocks a value only if it holds a card of each matched
+pair, so values with a matching above K never need a check), and files each value under the cards of its first
+pair; a hand checks only the values filed under its own cards. The brute-force test recomputes all three
+notions from the definition (every pair disjoint from the hand).
 
 ### 4.3 Draws
 
@@ -205,7 +231,8 @@ per ranged player from a Vose alias table, rejects the deal if two hands or a ha
 deals the random players, completes the board and scores ties split. Samples run in fixed chunks of 65,536, each
 with its own splitmix64 generator from (seed, chunk), and the chunks are summed in order: the same bits for any
 thread count. The standard error is the sample standard deviation / √samples. A deal that keeps being rejected
-(1,000 × chunk + 100,000 attempts) stops with an error: ranges that cannot be dealt together.
+(1,000 × chunk + 100,000 attempts) stops with `PloDealError` (a `std::runtime_error` of its own type): ranges
+that cannot be dealt together.
 
 ### 5.3 PV0
 
@@ -234,9 +261,10 @@ jobs on the machine, so the figures are low-side. plo_scope.md sets no gate for 
 | MC range vs range on Ks9h4c (1.4 deals per sample) | 2.1 M samples/s | 12.2 M samples/s |
 | Range parse | 0.01-0.05 ms | |
 | Range evaluate over all 270,725 PLO4 hands | 6 ms (`AA**`) to 54 ms (`RROO,AxKx**,$0g:$ds`) | |
-| Categories, all 270,725 hands: flop / turn / river | 12.8 / 12.3 / 5.8 ms (47 / 45 / 22 ns per hand); classifier build 0.07-0.14 ms | |
+| Categories, all 270,725 hands: flop / turn / river | 12.8 / 12.3 / 5.8 ms (47 / 45 / 22 ns per hand); classifier build 0.07-0.14 ms. With card removal in the nut notions (§13): 19.5 / 18.5 / 10.2 ms (72 / 68 / 38 ns per hand), build 0.10-0.17 ms (one run, load average 25-40) | |
 
-plo.md §6.3's query budget (16 ms per PLO4 flop query after warm caches) fits the category pass; range evaluation
+plo.md §6.3's query budget (16 ms per PLO4 flop query after warm caches) holds the category pass only as a
+per-board cache (it is one: categories are built once per board, about 20 ms with card removal); range evaluation
 of a heavy filter (35-55 ms) does not, and PL6 should cache a filter's weights per expression (or match per
 preflop class: matching depends only on the hand, so 16,432 class tests instead of 270,725 would do for
 suit-symmetric expressions). Not needed by PL2.
@@ -257,7 +285,11 @@ types.hpp: `U32Vec`, `U64Vec`, and `HandSpace{variant, cards, count, order}` as 
   denominator, wins, ties}`: exact, all cores; plo4/5/6 and nlhe; locations `hands/<i>` and `board`.
 - `equity_mc(variant, ranges, board, samples, seed, threads)`: PLO syntax for plo*, hold'em syntax for nlhe, `*`
   (or any range of every hand at weight 1) is a random hand; `kParseError` at `ranges/<i>`, `kInvalidArgument`
-  for ranges that cannot be dealt together.
+  at `ranges` for ranges that cannot be dealt together (`PloDealError` only); any other exception (a thread that
+  cannot start, `std::system_error`) is `kInternal` with its message. A player that is one hand of the variant
+  (`AsAhKsKhQsQh`) is taken as a list of one, and an expression that normalizes to K wildcards (`*`, `**`,
+  `( ** )`) as a random hand, both before any scan of the hand space (the first build listed all 20.4 M PLO6
+  hands for `*`: 382 MB and 1.4 s).
 
 All `noexcept` (the noexcept check passes), any thread. Boards are card indices 0..51 as `classify_board`.
 
@@ -270,7 +302,8 @@ isolver range count [--variant plo4] "AA**:$ds" [--json]
 ```
 
 `equity` is exact when every player is a hand of the variant (`--mc` forces Monte Carlo), Monte Carlo otherwise;
-`--variant nlhe` takes hold'em hands and ranges. `range count` prints the count, the weighted count, the share of
+`--variant nlhe` takes hold'em hands and ranges. `--samples` and `--seed` are whole numbers 0 to 2^64 − 1 (digits
+only: `-1`, `abc`, `1e6` and values past 2^64 − 1 are usage errors, exit 2); `--threads` is at most 4,096. `range count` prints the count, the weighted count, the share of
 all hands and the normalized text; diagnostics go to stderr with a caret line under the offending bytes; exit 1
 for an error or an empty range. `--variant nlhe` counts hold'em combos through `parse_range`. Tested by the
 `isolver_plo` CTest case.
@@ -287,7 +320,7 @@ plo_ranking,plo_ranking_data,plo_taxonomy,plo_equity}.cpp`, `src/api/plo_poker.c
 
 | Test | Covers |
 |---|---|
-| `plo_range_goldens`, `_precedence`, `_card_specs`, `_other_k`, `_weights`, `_top_percent`, `_diagnostics`, `_normalized` | §2: goldens and macro counts, precedence chains, variables and sets checked against brute-force predicates over all hands, PLO5 / PLO6 / hold'em K, weight rules, top-% bands, every diagnostic with its offset, normalized round trips |
+| `plo_range_goldens`, `_suit_macros_exclusive`, `_precedence`, `_card_specs`, `_other_k`, `_weights`, `_top_percent`, `_diagnostics`, `_normalized` | §2: goldens and macro counts, precedence chains, variables and sets checked against brute-force predicates over all hands, PLO5 / PLO6 / hold'em K, weight rules, top-% bands, every diagnostic with its offset, normalized round trips |
 | `plo_taxonomy_preflop_shape`, `_category_tables`, `_examples`, `_vs_brute_force` | §4 |
 | `plo_equity_exact_preflop_vs_oracle`, `_exact_vs_oracle_cases`, `_symmetry`, `_mc_hand_vs_hand`, `_mc_ranges` | §5 |
 | `api_plo_parse_hand_range`, `_count_hands`, `_equity`, `_equity_mc`, `_hand_text` | §7 |
@@ -317,8 +350,9 @@ python3 -m venv ../venv && ../venv/bin/pip install phevaluator
 # Quiet-box throughput (under ~/gpusolver/.measure.lock), replacing §6's loaded numbers.
 flock ~/gpusolver/.measure.lock ./bench/plo_equity_bench --threads 6
 
-# Regenerating the ranking (a new name, never plo4_eq_v1; ~100 s at 100,000 deals).
-./bench/plo_equity_bench --ranking ../src/src/core/plo_ranking_data.cpp --samples 100000 --threads 6
+# A new ranking (a new name and a new file, never plo4_eq_v1; ~100 s at 100,000 deals); then register it.
+./bench/plo_equity_bench --ranking ../src/src/core/plo_ranking_data_v2.cpp --name plo4_eq_v2 --samples 100000 \
+  --threads 6 --seed 20261210
 ```
 
 ## 11. Deviations from plo.md / plo_scope.md
@@ -329,24 +363,51 @@ flock ~/gpusolver/.measure.lock ./bench/plo_equity_bench --threads 6
 3. **Rank variables, suit-only cards, glued macros, `!` prefix, `$0g`-`$2g`** added from the published syntax.
 4. **PV0's external oracle** is PHEvaluator, run once by hand (§5.3), not a CI test; the in-tree independent
    oracle is the CI check. No commercial calculator was used.
-5. `nut_flush` / `nut_straight` are strict (the best five, kickers included); a looser "nut-suit" notion exists
-   as the nut-flush-blocker flag.
+5. `nut_flush` / `nut_straight` / `nut_rank` / nuts count card removal (§4.2): kickers count, and so do the
+   hand's own cards; a looser "nut-suit" notion exists as the nut-flush-blocker flag.
 6. `hand_text` / `hand_index` for `nlhe` use the colex numbering, not the 1326-combo order (the combo order has
    its own helpers in combos.hpp).
+7. The suit classes gain `triple_suited` (id 5, PLO6's 2-2-2 hands) so that each PLO6 hand has one class and
+   `$ds` can be exclusive (§2.3); plo.md §6.3's `suits` key lists it.
 
-## 12. Open questions
+## 12. Decisions and open questions
 
-1. Weights as percentages change PL0's contract text (`@0.5` → `@50`). Kept the published spelling; the user may
-   prefer fractions (only the parser's scale and the warning would change).
-2. An intersection multiplies weights (`(AA@50):(AA**$ds@50)` is 25 %). The published family does not say; the
-   alternative is the minimum.
-3. Rundown definition: K distinct ranks spanning K − 1 + g ranks, the ace high only. Should the wheel (A2345 for
-   PLO5, A234 for PLO4) count as a rundown?
-4. A rank variable differs from ranks named explicitly as single ranks, but not from members of a rank set in the
+Decided by the user after the review (recorded, not reopened):
+
+1. **Weights stay percentages** (`@50`, the published spelling); `@0.5` parses as 0.5 % with a warning.
+2. **An intersection multiplies** the two weights (`(AA@50):(AA**$ds@50)` is 25 %), not the minimum.
+3. **Rundowns treat the ace as high only**: `A234` / `A2345` are not rundowns.
+4. **`$s` / `$o` and `+` stay rejected**, each with a hint ("$s and $o are hold'em macros; write xx or xy", "+ (or
+   better) is not supported in PLO4 ranges; list the hands").
+5. **Heavy-filter evaluation speed is an input for PL6**: evaluating a heavy filter over all PLO4 hands takes
+   35-55 ms (§6), over the 16 ms query budget; PL6 caches a filter's weights per expression, or matches per
+   preflop class (16,432 tests instead of 270,725 for suit-symmetric expressions).
+
+Open:
+
+1. A rank variable differs from ranks named explicitly as single ranks, but not from members of a rank set in the
    same pattern (`[A-T]R` lets R be a broadway). The published text only speaks of explicit ranks.
-5. `$s` / `$o` (hold'em suitedness macros in the published list) and `+` are unsupported in PLO ranges.
-6. `plo4_eq_v1` is Monte Carlo (SE up to 0.0016 per class); an exact ranking (every class against every hand,
+2. `plo4_eq_v1` is Monte Carlo (SE up to 0.0016 per class); an exact ranking (every class against every hand,
    about 16,432 × 270,725 × 1.1 M boards) is out of reach on the CPU; a larger sample would only shrink the noise
    at band edges.
-7. A `plo5` / `plo6` default ranking (top-% for those variants) is not generated: 134,459 PLO5 classes at
+3. A `plo5` / `plo6` default ranking (top-% for those variants) is not generated: 134,459 PLO5 classes at
    100,000 deals each is about 15 minutes, a long run; PL13's.
+
+## 13. Review fixes
+
+The package review (verdict ready; 5 minor findings, 3 nits) was answered on the same branch:
+
+| Finding | Fix | Test |
+|---|---|---|
+| `normalized()` printed small numbers with an exponent (`AA**@1e-04`), which does not parse back | fixed notation, shortest round trip (§2.3) | `plo_range_normalized`: `@0.0001`, `@0.00000123`, `@33.333333333333336`, `0.0001%`, `5%-12.5%` round trips |
+| nut flags and `nut_rank` ignored the hand's own cards | card removal in all four (§4.2) | brute force recomputes them per hand; `plo_taxonomy_examples`: `As3s` on `Ts9s8s2d` and `Ks7s2s4d`, PLO5 `JJJJ7` on `Ts9h8c` |
+| PLO5 / PLO6 `$ss` / `$ds` overlapped (padded PLO4 expansions) | the suit macros are the exclusive suit class; `triple_suited` added (§2.3, §4.1) | `plo_range_suit_macros_exclusive`: PLO4 / 5 / 6 counts, empty pairwise intersections, the errors |
+| `equity_mc` listed all hands for `*` (PLO6: 20.4 M) | `*` and single hands short-circuit (§7) | `api_plo_equity_mc` (PLO6 hand vs `*` and `( ** )`), CTest `isolver_plo` |
+| the ranking generator always wrote `plo4_eq_v1` | `--name`, refusals (§3) | CTest `plo_equity_bench_ranking_*` |
+| two warnings for one weighted term | the weight node does not warn when its pattern does | `plo_range_diagnostics` |
+| `--seed` by `stoull` (exit 1, `-1` wrapped), `--samples` capped at 2^32 − 1 | u64 parse, usage errors (§8) | CTest `isolver_plo` |
+| every `runtime_error` from `mc_equity` reported as undealable ranges | `PloDealError`; others `kInternal` (§7) | `plo_equity_mc_ranges` catches `PloDealError`; `api_plo_equity_mc` checks the location and message |
+
+After the fixes, on the box (linux-clang, load average about 25-40): `gpusolver_tests plo_` 39 / 39,
+`api_plo` 5 / 5, and the full `ctest -j4 --output-on-failure` 112 entries, 0 failures, 20 skipped (the same
+data- and long-run-gated ones as §9); `api_e2b_job_core_fix_round_fake_clock` passed in this run.

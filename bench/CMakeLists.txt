@@ -50,12 +50,23 @@ if(GPUSOLVER_BUILD_TESTS)
 endif()
 
 # PL2 equity, ranges and categories (docs/design/pl2.md §5, §6): throughput report, the long PV0 equity check
-# against the tests' oracle (--check), and the plo4_eq_v1 ranking generator (--ranking).
+# against the tests' oracle (--check), and the top-% ranking generator (--ranking, a new name only).
 add_executable(plo_equity_bench plo_equity_bench.cpp)
 target_link_libraries(plo_equity_bench PRIVATE gs_poker gpusolver_options Threads::Threads)
 target_include_directories(plo_equity_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_equity_bench_smoke COMMAND plo_equity_bench --smoke)
+  # --ranking refuses before any work: no name, an existing ranking name, a file that exists (pl2.md §3).
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/plo_ranking_exists.cpp "// plo_equity_bench_ranking_refusals: must stay\n")
+  add_test(NAME plo_equity_bench_ranking_no_name COMMAND plo_equity_bench --ranking new_ranking.cpp)
+  add_test(NAME plo_equity_bench_ranking_v1 COMMAND plo_equity_bench --ranking new_ranking.cpp --name plo4_eq_v1)
+  add_test(NAME plo_equity_bench_ranking_bad_name COMMAND plo_equity_bench --ranking new_ranking.cpp --name V2)
+  add_test(NAME plo_equity_bench_ranking_exists
+           COMMAND plo_equity_bench --ranking ${CMAKE_CURRENT_BINARY_DIR}/plo_ranking_exists.cpp --name plo4_eq_v9)
+  set_tests_properties(plo_equity_bench_ranking_no_name PROPERTIES PASS_REGULAR_EXPRESSION "needs --name")
+  set_tests_properties(plo_equity_bench_ranking_v1 PROPERTIES PASS_REGULAR_EXPRESSION "that ranking exists")
+  set_tests_properties(plo_equity_bench_ranking_bad_name PROPERTIES PASS_REGULAR_EXPRESSION "expected \\[a-z\\]")
+  set_tests_properties(plo_equity_bench_ranking_exists PROPERTIES PASS_REGULAR_EXPRESSION "will not overwrite")
 endif()
 
 # ES-MCCFR throughput microbenchmark (docs/design/mc4.md §3). The NLHE benchmark game borrows the

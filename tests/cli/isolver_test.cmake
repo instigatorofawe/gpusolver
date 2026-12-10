@@ -615,6 +615,18 @@ elseif(CASE STREQUAL "plo")
   expect_contains("${ERR}" "hold'em hand" "plo equity: a hold'em range in PLO")
   run(2 equity AsAhKsKh)
   run(2 equity --variant plo7 AsAhKsKh 9c8d7c6d)
+  # --seed / --samples: whole numbers, usage errors otherwise (no sign wraparound).
+  run(2 equity AsAhKsKh AA --seed abc)
+  expect_contains("${ERR}" "--seed: expected a whole number" "equity --seed abc")
+  run(2 equity AsAhKsKh AA --seed -1)
+  run(2 equity AsAhKsKh AA --samples 1e6)
+  run(2 equity AsAhKsKh AA --seed 18446744073709551616)
+  run(0 equity AsAhKsKh AA --mc --samples 2000 --seed 18446744073709551615 --json)
+  expect_contains("${OUT}" "\"seed\": 18446744073709551615" "equity --seed full u64")
+  # "*" is a random hand with no hand list, also for PLO6 (20.4 M hands).
+  run(0 equity --variant plo6 AsAhKsKhQsQh "*" --samples 2000 --json)
+  json_get(ns "${OUT}" samples)
+  expect_eq("${ns}" "2000" "plo6 equity against a random hand")
   # range count: the plo.md §4.4 golden, a top-% range, diagnostics with a caret, hold'em.
   run(0 range count --variant plo4 "AA**:$ds")
   expect_contains("${OUT}" "864 hands" "range count AA**:$ds")

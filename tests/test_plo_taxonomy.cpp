@@ -127,8 +127,13 @@ struct BruteBoard {
   std::vector<Card> board;
   std::vector<std::array<Card, 3>> triples;
   std::vector<int> distinct_desc;
-  uint32_t best_straight = 0, best_flush = 0;
   std::vector<uint32_t> values;  // distinct best keys of live pairs, ascending
+  // Every live pair: its cards, its best key, and its best straight and flush keys with any triple (0 if none).
+  struct Pair {
+    CardMask mask;
+    uint32_t best, straight, flush;
+  };
+  std::vector<Pair> pairs;
   CardMask mask = 0;
 
   explicit BruteBoard(std::vector<Card> b) : board(std::move(b)) {
@@ -144,16 +149,37 @@ struct BruteBoard {
     for (int a = 0; a < 52; ++a)
       for (int b = a + 1; b < 52; ++b) {
         if (has_card(mask, Card(a)) || has_card(mask, Card(b))) continue;
-        uint32_t best = 0;
+        Pair p{card_bit(Card(a)) | card_bit(Card(b)), 0, 0, 0};
         for (const auto& t : triples) {
           const uint32_t k = oracle_eval5(Card(a), Card(b), t[0], t[1], t[2]);
-          if ((k >> 20) == 5) best_straight = std::max(best_straight, k);
-          if ((k >> 20) == 6) best_flush = std::max(best_flush, k);
-          best = std::max(best, k);
+          if ((k >> 20) == 5) p.straight = std::max(p.straight, k);
+          if ((k >> 20) == 6) p.flush = std::max(p.flush, k);
+          p.best = std::max(p.best, k);
         }
-        vals.insert(best);
+        vals.insert(p.best);
+        pairs.push_back(p);
       }
     values.assign(vals.begin(), vals.end());
+    std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) { return x.best > y.best; });
+  }
+
+  // The nut notions count card removal (pl2.md §4.2): only pairs of cards the hand does not hold beat it. Distinct
+  // best keys above `best` of such pairs, and whether one makes a straight / flush above `best`.
+  uint16_t nut_rank(const HoleCards& h, uint32_t best) const {
+    uint16_t n = 0;
+    uint32_t last = 0;
+    for (const Pair& p : pairs) {  // best keys descending
+      if (p.best <= best) break;
+      if ((p.mask & h.mask()) || p.best == last) continue;
+      last = p.best;
+      ++n;
+    }
+    return n;
+  }
+  bool beaten(const HoleCards& h, uint32_t best, uint32_t Pair::*key) const {
+    for (const Pair& p : pairs)
+      if (!(p.mask & h.mask()) && p.*key > best) return true;
+    return false;
   }
 
   // The categories every best five-card choice of the hand gives (a set: equal values could in principle come
@@ -171,8 +197,8 @@ struct BruteBoard {
     for (const Five& f : all) {
       if (f.key != best) continue;
       int m = brute_made(f, distinct_desc);
-      if (m == int(PloMade::kStraight) && best == best_straight) m = int(PloMade::kNutStraight);
-      if (m == int(PloMade::kFlush) && best == best_flush) m = int(PloMade::kNutFlush);
+      if (m == int(PloMade::kStraight) && !beaten(h, best, &Pair::straight)) m = int(PloMade::kNutStraight);
+      if (m == int(PloMade::kFlush) && !beaten(h, best, &Pair::flush)) m = int(PloMade::kNutFlush);
       made.insert(m);
     }
   }
@@ -248,9 +274,8 @@ void check_board(const HandSpace& space, const char* board_text, int stride) {
     bb.classify(h, made, best);
     int outs = 0;
     uint16_t want = bb.draws(h, int(best >> 20), outs);
-    if (best == bb.values.back()) want |= kPloNuts;
-    const uint16_t nut_rank =
-        uint16_t(bb.values.end() - std::upper_bound(bb.values.begin(), bb.values.end(), best));
+    const uint16_t nut_rank = bb.nut_rank(h, best);
+    if (nut_rank == 0) want |= kPloNuts;
     const bool ok = made.count(got.made) && got.draws == want && got.nut_rank == nut_rank &&
                     (want & (kPloGutshot | kPloOpenEnded | kPloWrap) ? got.straight_outs == outs : true);
     ++seen[got.made];
@@ -375,8 +400,10 @@ TEST(plo_taxonomy_examples) {
       {"Ts9h8c", "QsJh2d3c", PloMade::kNutStraight, kPloNuts},
       {"Ts9h8c", "7s6h2d3c", PloMade::kStraight, 0},
       {"Ts9s8s", "AsKd2d3c", PloMade::kHighCard, kPloNutFlushBlocker},
-      {"Ts9s8s2d", "AsKs4d5c", PloMade::kNutFlush, 0},  // the second hole card counts: AsKs beats As3s
-      {"Ts9s8s2d", "As3s4d5c", PloMade::kFlush, 0},
+      {"Ts9s8s2d", "AsKs4d5c", PloMade::kNutFlush, 0},
+      {"Ts9s8s2d", "Ks3s4d5c", PloMade::kFlush, 0},     // AsQs beats it
+      {"Ts9s8s2d", "As3s4d5c", PloMade::kNutFlush, 0},  // every better flush (AsKs ...) needs the As it holds
+      {"Ks7s2s4d", "As3s9c8d", PloMade::kNutFlush, kPloNuts},  // no straight flush or full house possible
       {"KcKdKh2s", "AsAd3c4h", PloMade::kFullHouse, 0},
       {"KcKdKh2s", "KsAd4c5h", PloMade::kQuads, kPloNuts},  // the ace kicker: Ks3d is quads but not the nuts
       {"8h9hTh2c3d", "JhQh4c5d", PloMade::kStraightFlush, kPloNuts},
@@ -390,6 +417,30 @@ TEST(plo_taxonomy_examples) {
                    int(e.made), c.draws, e.draws_mask);
     CHECK_EQ(int(c.made), int(e.made));
     CHECK_EQ(c.draws & e.draws_mask, e.draws_mask);
+  }
+  // Card removal (pl2.md §4.2): the nut notions count only what hole cards the hand does not hold can make.
+  {
+    const OmahaBoardClassifier cls(cards_of("Ks7s2s4d"));
+    const PloHandCategory nut = cls.classify(*parse_hole_cards("As3s9c8d"));
+    CHECK_EQ(int(nut.nut_rank), 0);
+    CHECK(nut.rank < cls.nut_value());  // the board's best value (AsQs) needs the As
+    const PloHandCategory ks = cls.classify(*parse_hole_cards("KhKc9c8d"));  // a set: AsXs flushes beat it
+    CHECK(ks.nut_rank > 0 && !(ks.draws & kPloNuts));
+    // The same flush without the As blocker is beaten by every AsXs flush with X above 3.
+    const PloHandCategory q3 = cls.classify(*parse_hole_cards("Qs3s9c8d"));
+    CHECK_EQ(int(q3.made), int(PloMade::kFlush));
+    CHECK(q3.nut_rank > 0 && !(q3.draws & kPloNuts));
+  }
+  {
+    // PLO5 with all four jacks: J7 makes the jack-high straight, and QJ (the board's best straight) needs a jack.
+    const OmahaBoardClassifier cls(cards_of("Ts9h8c"));
+    const PloHandCategory c = cls.classify(*parse_hole_cards("JsJhJdJc7s"));
+    CHECK_EQ(int(c.made), int(PloMade::kNutStraight));
+    CHECK(c.draws & kPloNuts);
+    CHECK_EQ(int(c.nut_rank), 0);
+    const PloHandCategory c3 = cls.classify(*parse_hole_cards("JsJhJd7s2c"));  // Jc left: QcJc beats it
+    CHECK_EQ(int(c3.made), int(PloMade::kStraight));
+    CHECK(c3.nut_rank > 0);
   }
 }
 

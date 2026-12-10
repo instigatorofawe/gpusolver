@@ -19,7 +19,11 @@
 //                  ("AA" = "AA**" for PLO4).
 //   Macros         $ds = xxyy (double-suited), $ss = xxyz (single-suited), $np = !RR (no pair), and ours:
 //                  $r = wxyz (rainbow), $1p = RR!RRR!RROO (one pair), $2p = RROO!RRR (two pair), $0g / $1g / $2g
-//                  rundowns (K different ranks spanning K - 1 + g ranks, ace high). Names are case-insensitive.
+//                  rundowns (K different ranks spanning K - 1 + g ranks, the ace high only: A532 is not one).
+//                  The suit macros are the hand's suit class (SuitClass, plo_taxonomy.hpp), exclusive for every
+//                  K: $ss exactly one suit with two cards, $ds exactly two, the other cards in suits of their own
+//                  (PLO5: $ss = xxyzw, $ds = xxyyz; PLO6: $ds = xxyyzw, and $ss, $r are errors, as is $r for
+//                  PLO5). Names are case-insensitive.
 //   Top-%          15% (the default ranking's top 15% of hands, whole classes), 5%-15% (a band), and a named
 //                  ranking glued on: 15%plo4_eq_v1 (plo_ranking.hpp).
 //   Operators      grouping ( ), then : (intersection) and ! (exclusion) at one level, left to right, then
@@ -84,8 +88,8 @@ class PloRangeExpr {
 
   int cards() const;
   // Canonical text: patterns padded to K cards, macro names lower case, top-% with its ranking's name, weights
-  // printed shortest, no spaces, parentheses only where needed. parse(normalized()) gives the same weights and
-  // the same normalized text.
+  // and percentages as the shortest plain decimal (never an exponent: 0.0001), no spaces, parentheses only where
+  // needed. parse(normalized()) gives the same weights and the same normalized text.
   std::string normalized() const;
   // Weights below 1% (as `@0.5`) are legal but probably fractions meant as percentages: warned at parse.
   const std::vector<PloRangeDiagnostic>& parse_warnings() const;

@@ -134,6 +134,26 @@ TEST(plo_range_goldens) {
   check_set("$DS", 4, sp({2, 2}), 36504);  // macro names are case-insensitive
 }
 
+// The suit macros are the hand's suit class (plo_taxonomy.hpp), exclusive for every K: $ss exactly one suit with
+// two cards, $ds exactly two, the rest in suits of their own; where a class cannot occur the macro is an error.
+TEST(plo_range_suit_macros_exclusive) {
+  const auto sp = [](std::vector<int> want) {
+    return [want](const HoleCards& h) { return counts_of(h).suit_pattern() == want; };
+  };
+  CHECK_EQ(count("$r:$ss") + count("$r:$ds") + count("$ss:$ds"), uint64_t(0));
+  // PLO5: $ss = xxyzw: 4 suits x C(13,2) x 13^3; $ds = xxyyz: C(4,2) x 2 x C(13,2)^2 x 13. No rainbow PLO5 hand.
+  check_set("$ss", 5, sp({2, 1, 1, 1}), uint64_t(4) * 78 * 2197);
+  check_set("$ds", 5, sp({2, 2, 1}), uint64_t(12) * 78 * 78 * 13);
+  CHECK_EQ(count("$ss:$ds", 5), uint64_t(0));
+  CHECK_EQ(count("$ds", 5), uint64_t(949104));  // the 2-2-1 hands: $ds:$ss before the macros were exclusive
+  check_error("$r", "$r is not defined for PLO5 hands", 0, 2, 5);
+  // PLO6: $ds = xxyyzw: C(4,2) x C(13,2)^2 x 13^2; 2-2-2 is triple-suited, not $ds.
+  CHECK_EQ(count("$ds", 6), uint64_t(6) * 78 * 78 * 169);
+  check_error("$ss", "$ss is not defined for PLO6 hands", 0, 3, 6);
+  check_error("$r", "$r is not defined for PLO6 hands", 0, 2, 6);
+  check_error("AA:$ds", "$ds is not defined for hold'em hands", 3, 3, 2);
+}
+
 // Precedence (plo.md §4.1): grouping, then ':' and '!' left to right, then ','; '@' binds to the term before it.
 TEST(plo_range_precedence) {
   const auto aces = [](const HoleCards& h) { return counts_of(h).rank[A]; };
@@ -209,7 +229,7 @@ TEST(plo_range_card_specs) {
   CHECK_EQ(count("ssss"), uint64_t(715));  // C(13, 4)
   CHECK_EQ(count("ssxx"), uint64_t(78 * 3 * 78));
   CHECK_EQ(count("xxxx"), uint64_t(4 * 715));
-  CHECK_EQ(count("wxyzz", 5), count("$r", 5) - count("wxyz!wxyzz", 5));
+  CHECK_EQ(count("wxyzz", 5), count("wxyz", 5) - count("wxyz!wxyzz", 5));
   // Rundowns: K distinct ranks spanning K - 1 + g ranks, ace high only.
   CHECK_EQ(count("$0g"), uint64_t(10 * 256));
   CHECK_EQ(count("$1g"), uint64_t(9 * 3 * 256));
@@ -221,12 +241,6 @@ TEST(plo_range_card_specs) {
 TEST(plo_range_other_k) {
   check_set("AA", 5, [](const HoleCards& h) { return counts_of(h).rank[A] >= 2; },
             6 * 17296 + 4 * 1128 + 48);  // C(4,2)C(48,3) + C(4,3)C(48,2) + C(48,1)
-  check_set("$ds", 5,
-            [](const HoleCards& h) {
-              const auto p = counts_of(h).suit_pattern();
-              return p.size() >= 2 && p[0] >= 2 && p[1] >= 2;  // xxyy*: two suits with two cards each
-            },
-            count("xxyy", 5));
   check_set("$np", 5, [](const HoleCards& h) { return counts_of(h).rank_pattern()[0] == 1; }, uint64_t(1287) * 1024);
   check_set("AxKx", 2,
             [](const HoleCards& h) { return rank_of(h.c[1]) == A && rank_of(h.c[0]) == K && suit_of(h.c[0]) == suit_of(h.c[1]); },
@@ -382,6 +396,22 @@ TEST(plo_range_diagnostics) {
     if (!st.warnings.empty()) CHECK(st.warnings[0].message == "AAAAA matches no hands");
   }
   {
+    // A weighted term warns once, for its pattern, not again for the weight.
+    const PloRangeExpr e = PloRangeExpr::parse("AxAx@50,KK", 4);
+    std::vector<float> w(270725);
+    const PloRangeStats st = e.evaluate(w);
+    CHECK_EQ(st.warnings.size(), size_t(1));
+    if (!st.warnings.empty()) CHECK(st.warnings[0].message == "AxAx matches no hands");
+    // A weighted group warns for itself as well as for its members (different spans).
+    const PloRangeStats st2 = PloRangeExpr::parse("(AxAx,KxKx)@50,QQ", 4).evaluate(w);
+    CHECK_EQ(st2.warnings.size(), size_t(3));
+    if (st2.warnings.size() == 3) {
+      CHECK(st2.warnings[0].message == "(AxAx,KxKx)@50 matches no hands");
+      CHECK(st2.warnings[1].message == "AxAx matches no hands");
+      CHECK(st2.warnings[2].message == "KxKx matches no hands");
+    }
+  }
+  {
     const PloRangeExpr e = PloRangeExpr::parse("AA@0.5", 4);  // probably meant as a fraction
     CHECK_EQ(e.parse_warnings().size(), size_t(1));
     if (!e.parse_warnings().empty())
@@ -409,6 +439,10 @@ TEST(plo_range_normalized) {
       {"RROO", "RROO"},
       {"$0g,$1G", "$0g,$1g"},
       {"((AA))", "AA**"},
+      {"AA@0.0001", "AA**@0.0001"},  // plain decimals, never an exponent (1e-04 would not parse back)
+      {"AA@0.00000123", "AA**@0.00000123"},
+      {"AA@00012.50", "AA**@12.5"},
+      {"AA@33.333333333333336", "AA**@33.333333333333336"},
   };
   for (const auto& [in, want] : cases) {
     const std::string got = PloRangeExpr::parse(in, 4).normalized();
@@ -419,5 +453,10 @@ TEST(plo_range_normalized) {
     PloRangeExpr::parse(in, 4).evaluate(a);
     PloRangeExpr::parse(got, 4).evaluate(b);
     CHECK(a == b);
+  }
+  if (default_plo_ranking(4)) {
+    const std::string got = PloRangeExpr::parse("0.0001%,5%-12.5%,AA", 4).normalized();
+    CHECK(got == "0.0001%plo4_eq_v1,5%-12.5%plo4_eq_v1,AA**");
+    CHECK(PloRangeExpr::parse(got, 4).normalized() == got);
   }
 }

@@ -119,7 +119,14 @@ TEST(api_plo_equity_mc) {
   CHECK(bad.status.code == Code::kParseError && bad.status.location == "ranges/1");
   // Ranges that cannot be dealt together.
   const HandEquity clash = equity_mc("plo4", {"AsAhKsKh", "AsKdQdJd"}, {}, 1000, 1, 1);
-  CHECK(clash.status.code == Code::kInvalidArgument);
+  CHECK(clash.status.code == Code::kInvalidArgument && clash.status.location == "ranges");
+  CHECK(clash.status.message.find("cannot be dealt together") != std::string::npos);
+  // PLO6: a hand and "*" (or any spelling of every hand at weight 1) need no 20.4 M-hand list.
+  const HandEquity p6 = equity_mc("plo6", {"AsAhKsKhQsQh", "*"}, {}, 4000, 3, 2);
+  CHECK(p6.status.ok());
+  CHECK_EQ(p6.boards, uint64_t(4000));
+  const HandEquity p6b = equity_mc("plo6", {"AsAhKsKhQsQh", "( ** )"}, {}, 4000, 3, 2);
+  CHECK(p6b.status.ok() && p6b.equity == p6.equity);
   CHECK(equity_mc("plo4", {"AA**", "KK**"}, {}, 0, 1, 1).status.code == Code::kInvalidArgument);
 }
 

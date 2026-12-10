@@ -33,7 +33,9 @@ HandShape hand_shape(const HoleCards& h) {
   std::sort(sc.rbegin(), sc.rend());
   s.suits = sc[0] >= 4   ? SuitClass::kMonotone
             : sc[0] == 3 ? SuitClass::kThreeSuited
-            : sc[0] == 2 ? (sc[1] == 2 ? SuitClass::kDoubleSuited : SuitClass::kSingleSuited)
+            : sc[0] == 2 ? (sc[1] < 2    ? SuitClass::kSingleSuited
+                            : sc[2] < 2  ? SuitClass::kDoubleSuited
+                                         : SuitClass::kTripleSuited)
                          : SuitClass::kRainbow;
   // Cards are ascending, so the last is the highest.
   s.high = uint8_t(rank_of(h.c[size_t(h.k - 1)]));
@@ -47,8 +49,8 @@ std::string_view pair_class_key(PairClass c) {
   return k[size_t(c)];
 }
 std::string_view suit_class_key(SuitClass c) {
-  static constexpr std::array<std::string_view, 5> k{"rainbow", "single_suited", "double_suited", "three_suited",
-                                                     "monotone"};
+  static constexpr std::array<std::string_view, 6> k{"rainbow", "single_suited", "double_suited", "three_suited",
+                                                     "monotone", "triple_suited"};
   return k[size_t(c)];
 }
 
@@ -194,6 +196,63 @@ uint8_t made_of(Card a, Card b, const std::array<Card, 3>& t, HandRank r, int b1
 
 }  // namespace
 
+void OmahaBoardClassifier::PairValues::build(std::vector<std::pair<HandRank, CardMask>> pairs) {
+  std::sort(pairs.begin(), pairs.end());
+  for (size_t i = 0; i < pairs.size(); ++i) {
+    if (i == 0 || pairs[i].first != pairs[i - 1].first) {
+      vals.push_back(pairs[i].first);
+      first.push_back(uint32_t(i));
+    }
+    masks.push_back(pairs[i].second);
+  }
+  first.push_back(uint32_t(masks.size()));
+  matching.resize(vals.size());
+  for (size_t v = 0; v < vals.size(); ++v) {
+    CardMask used = 0;
+    int m = 0;
+    for (uint32_t i = first[v]; i < first[v + 1] && m <= kMaxHandCards; ++i)
+      if (!(masks[i] & used)) {
+        used |= masks[i];
+        ++m;
+      }
+    matching[v] = uint8_t(m);
+  }
+  for (size_t v = vals.size(); v-- > 0;) {
+    if (matching[v] > kMaxHandCards) continue;
+    for (CardMask p = masks[first[v]]; p; p &= p - 1) by_card[size_t(std::countr_zero(p))].push_back(uint32_t(v));
+  }
+}
+
+uint32_t OmahaBoardClassifier::PairValues::count_above(HandRank x, CardMask hand) const {
+  const uint32_t lo = uint32_t(std::upper_bound(vals.begin(), vals.end(), x) - vals.begin());
+  uint32_t n = uint32_t(vals.size()) - lo;
+  if (!n) return 0;
+  // A blocked value has a card of the hand in every pair, its first pair included: look only at the values filed
+  // under the hand's cards, each once (under the lowest card of its first pair that the hand holds).
+  const int k = std::popcount(hand);
+  for (CardMask m = hand; m; m &= m - 1) {
+    const int c = std::countr_zero(m);
+    for (uint32_t v : by_card[size_t(c)]) {
+      if (v < lo) break;
+      if (matching[v] > k || std::countr_zero(masks[first[v]] & hand) != c) continue;
+      bool blocked = true;
+      for (uint32_t i = first[v] + 1; i < first[v + 1] && blocked; ++i) blocked = (masks[i] & hand) != 0;
+      n -= blocked;
+    }
+  }
+  return n;
+}
+
+bool OmahaBoardClassifier::PairValues::any_above(HandRank x, CardMask hand) const {
+  const int k = std::popcount(hand);
+  for (size_t v = vals.size(); v-- > 0 && vals[v] > x;) {
+    if (matching[v] > k) return true;
+    for (uint32_t i = first[v]; i < first[v + 1]; ++i)
+      if (!(masks[i] & hand)) return true;
+  }
+  return false;
+}
+
 OmahaBoardClassifier::OmahaBoardClassifier(std::span<const Card> board) : eval_(board) {
   n_ = int(board.size());
   board_ = eval_.board_mask();
@@ -221,28 +280,33 @@ OmahaBoardClassifier::OmahaBoardClassifier(std::span<const Card> board) : eval_(
     for (int j = i + 1; j < n_; ++j)
       for (int l = j + 1; l < n_; ++l) triples.push_back({board[size_t(i)], board[size_t(j)], board[size_t(l)]});
   for (auto& row : made_) row.fill(kPloNoCategory);
+  std::vector<std::pair<HandRank, CardMask>> all, straights, flushes;
   for (int a = 0; a < kNumCards; ++a) {
     if (has_card(board_, Card(a))) continue;
     for (int b = a + 1; b < kNumCards; ++b) {
       if (has_card(board_, Card(b))) continue;
-      HandRank best = 0;
+      HandRank best = 0, straight = 0, flush = 0;
       size_t arg = 0;
       for (size_t t = 0; t < triples.size(); ++t) {
         const std::array<Card, 5> five{Card(a), Card(b), triples[t][0], triples[t][1], triples[t][2]};
         const HandRank r = evaluate_hand(std::span<const Card>(five));
-        if (rank_category(r) == RankCategory::kStraight) best_straight_ = std::max(best_straight_, r);
-        if (rank_category(r) == RankCategory::kFlush) best_flush_ = std::max(best_flush_, r);
+        if (rank_category(r) == RankCategory::kStraight) straight = std::max(straight, r);
+        if (rank_category(r) == RankCategory::kFlush) flush = std::max(flush, r);
         if (r > best) {
           best = r;
           arg = t;
         }
       }
       made_[size_t(a)][size_t(b)] = made_[size_t(b)][size_t(a)] = made_of(Card(a), Card(b), triples[arg], best, b1, b2);
-      values_.push_back(best);
+      const CardMask pm = card_bit(Card(a)) | card_bit(Card(b));
+      all.emplace_back(best, pm);
+      if (straight) straights.emplace_back(straight, pm);
+      if (flush) flushes.emplace_back(flush, pm);
     }
   }
-  std::sort(values_.begin(), values_.end());
-  values_.erase(std::unique(values_.begin(), values_.end()), values_.end());
+  all_.build(std::move(all));
+  straights_.build(std::move(straights));
+  flushes_.build(std::move(flushes));
 
   // Straight completion by one more card of rank r (flop and turn).
   if (n_ < 5)
@@ -276,11 +340,13 @@ PloHandCategory OmahaBoardClassifier::classify(const HoleCards& h) const {
         made = made_[h.c[size_t(i)]][h.c[size_t(j)]];
       }
     }
-  if (made == uint8_t(PloMade::kStraight) && best == best_straight_) made = uint8_t(PloMade::kNutStraight);
-  if (made == uint8_t(PloMade::kFlush) && best == best_flush_) made = uint8_t(PloMade::kNutFlush);
+  // Nut notions count card removal: a value beats the hand only if a pair the hand does not hold makes it.
+  const CardMask hm = h.mask();
+  if (made == uint8_t(PloMade::kStraight) && !straights_.any_above(best, hm)) made = uint8_t(PloMade::kNutStraight);
+  if (made == uint8_t(PloMade::kFlush) && !flushes_.any_above(best, hm)) made = uint8_t(PloMade::kNutFlush);
   out.made = made;
   out.rank = best;
-  out.nut_rank = uint16_t(values_.end() - std::upper_bound(values_.begin(), values_.end(), best));
+  out.nut_rank = uint16_t(all_.count_above(best, hm));
 
   std::array<uint8_t, 4> hs{};
   std::array<uint8_t, 13> hr{};
@@ -288,7 +354,6 @@ PloHandCategory OmahaBoardClassifier::classify(const HoleCards& h) const {
     ++hs[size_t(suit_of(h.c[size_t(i)]))];
     ++hr[size_t(rank_of(h.c[size_t(i)]))];
   }
-  const CardMask hm = h.mask();
   uint16_t f = 0;
   const RankCategory cat = rank_category(best);
   if (n_ < 5) {
@@ -332,7 +397,7 @@ PloHandCategory OmahaBoardClassifier::classify(const HoleCards& h) const {
     if (suit_count_[size_t(s)] >= need && top_unseen_[size_t(s)] >= 0 &&
         has_card(hm, make_card(top_unseen_[size_t(s)], s)))
       f |= kPloNutFlushBlocker;
-  if (best == nut_value()) f |= kPloNuts;
+  if (out.nut_rank == 0) f |= kPloNuts;
   out.draws = f;
   return out;
 }

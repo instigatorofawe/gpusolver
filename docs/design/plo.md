@@ -191,7 +191,7 @@ parser is selected by the variant: `nlhe` keeps range.hpp's syntax unchanged. Im
 | Weight | `AA**@50`, `(AA**,KK**)@25` | a **percentage** 0..100 (the published spelling; PL0 had fractions): the weight of the hands the term matches (default 100); a hand matched by several terms of a union takes the **last** weight, as range.hpp; an intersection multiplies, an exclusion keeps the left weight |
 | Group | `( … )` | grouping |
 | Not | `!AA` | every hand except (a leading `!`) |
-| Macros | `$ds` = `xxyy`, `$ss` = `xxyz`, `$np` = `!RR` (published); `$r` = `wxyz`, `$1p` one pair, `$2p` two pair, `$0g` / `$1g` / `$2g` rundowns (ours) | names case-insensitive; a macro glued to a term intersects it: `AA$ds` = `AA:$ds`. `$s` / `$o` (hold'em) are errors |
+| Macros | `$ds` = `xxyy`, `$ss` = `xxyz`, `$np` = `!RR` (published); `$r` = `wxyz`, `$1p` one pair, `$2p` two pair, `$0g` / `$1g` / `$2g` rundowns, the ace high only (ours) | names case-insensitive; a macro glued to a term intersects it: `AA$ds` = `AA:$ds`. `$s` / `$o` (hold'em) are errors. The suit macros are the hand's suit class, exclusive for every K: `$ss` exactly one suit with two cards, `$ds` exactly two, the rest single (PLO5 `$ss` = `xxyzw`, `$ds` = `xxyyz`; PLO6 `$ds` = `xxyyzw`); where a class cannot occur (`$r` for PLO5 / PLO6, `$ss` for PLO6) the macro is an error |
 | Top-% | `15%`, `5%-15%`, `15%plo4_eq_v1` | the best whole classes of a ranking (§4.3) up to 15% of all hands; a band; a named ranking glued on (default: the variant's, `plo4_eq_v1`) |
 
 **Precedence**: grouping first, then `:` and `!` at one level, left to right, then `,` last. This is the order
@@ -204,7 +204,7 @@ were `:` tighter than `!` it would read `AA**!(AAA*:$ds)`, and since three aces 
 
 **Decided (PL0, scale changed by PL2):** weights use `@w` rather than range.hpp's `:w` because `:` is
 intersection here, and `w` is a percentage as the published syntax has it (`@50` is half; `@0.5` parses as 0.5%
-with a warning). `:` is always intersection. **Settled (PL2):** the top-% ranking name is glued to the percentage
+with a warning). `:` is always intersection, and an intersection multiplies its two weights. **Settled (PL2):** the top-% ranking name is glued to the percentage
 (`15%plo4_eq_v1`), as the published family does, so PL0's `top15%:plo4_eq_v1` (which used `:`, the intersection
 operator) is gone; `15%:$ds` is an ordinary intersection.
 
@@ -369,7 +369,8 @@ HandTablePage Solution::query_hands(const HandTableQuery&) const noexcept;  // a
 
 - **Group-by keys** (each a function of the hand and the node's board): preflop `pair` (no pair / one pair / two
   pair / trips / quads), `high` (top rank), `top2` (top two ranks), `suits` (rainbow / single-suited /
-  double-suited / three of a suit / monotone), `iso` (preflop class, §3.6), `hand`; postflop also `made` and
+  double-suited / three of a suit / monotone / triple-suited, the last PLO6 only; the same classes as the
+  `$r` / `$ss` / `$ds` macros), `iso` (preflop class, §3.6), `hand`; postflop also `made` and
   `draw` (engine-defined `CategoryDef`s, gui_contracts.md §4.2: the E6 table generalized), `iso_board` (§3.6).
   An unknown key is `kInvalidArgument` at location `group_by/<i>`.
 - Rows aggregate the seat's **present** hands; `freq` and `action_ev` are reach-weighted means; `combos` are
@@ -416,8 +417,8 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 
 1. `game.limit` omitted for `nlhe` + `nl` in the normalized spot (§2.1) to keep hold'em spot keys; the
    alternative rebuilds every library index once.
-2. Weight syntax `@w` (§4.1): PL2 confirmed `@` and changed the scale to the published percentages (`@50`);
-   the user may still prefer fractions (pl2.md §12).
+2. ~~Weight syntax `@w` (§4.1)~~ decided: percentages as published (`@50`); `@0.5` parses with a warning
+   (pl2.md §12).
 3. `hands_u16_zstd_b64` dense (§3.7) versus an index list; PL5 measures both on narrowed ranges.
 4. `max` under `nl` as an alias of `a` (§5.2): accepted so one menu text works in both limits.
 5. File `game` names `plo4_preflop` / `plo4_blueprint` (§6.1) versus one `mccfr` name with `hand_space`;

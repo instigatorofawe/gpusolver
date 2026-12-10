@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "gpusolver/cards.hpp"
@@ -54,8 +55,15 @@ struct McEquity {
   std::vector<double> equity, se;   // per player: mean share and its standard error (sd / sqrt(samples))
 };
 
+// mc_equity's error for ranges that cannot be dealt together (its own type, so callers can tell it from other
+// runtime errors such as a thread that cannot be started).
+class PloDealError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
 // players: 2 to 10 ranges of the variant's K cards; board: 0 to 5 distinct cards. Hands that touch the board are
-// never dealt. Throws std::invalid_argument for bad input and std::runtime_error when the ranges cannot be dealt
+// never dealt. Throws std::invalid_argument for bad input and PloDealError when the ranges cannot be dealt
 // together (a chunk accepts no deal in 1,000 x its size + 100,000 attempts, e.g. AAAA against AA**).
 McEquity mc_equity(Variant v, std::span<const WeightedHands> players, std::span<const Card> board, uint64_t samples,
                    uint64_t seed, int threads = 1);

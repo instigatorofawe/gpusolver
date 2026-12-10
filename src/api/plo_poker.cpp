@@ -278,8 +278,16 @@ HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const 
         }
         continue;
       }
+      // A single hand, as the exact path takes it: no scan of the hand space (PLO6: 20.4 M hands).
+      if (const auto h = gs::parse_hole_cards(ranges[i]); h && h->k == k) {
+        w.hands.push_back(*h);
+        w.weights.push_back(1.0);
+        continue;
+      }
       try {
         const gs::PloRangeExpr e = gs::PloRangeExpr::parse(ranges[i], k);
+        // "*" (any spelling that normalizes to K wildcards) is a random hand: no hand list.
+        if (e.normalized() == std::string(size_t(k), '*')) continue;
         bool all = true;
         const gs::PloRangeStats st = e.for_each([&](gs::HandIndex, const gs::HoleCards& h, float x) {
           all = all && x == 1.f;
@@ -299,7 +307,7 @@ HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const 
     gs::McEquity m;
     try {
       m = gs::mc_equity(v, players, b, samples, seed, threads_or_all(threads));
-    } catch (const std::runtime_error& e) {  // ranges that cannot be dealt together
+    } catch (const gs::PloDealError& e) {  // ranges that cannot be dealt together; other errors are internal
       r.status = {Code::kInvalidArgument, e.what(), "ranges"};
       return r;
     }
@@ -314,6 +322,9 @@ HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const 
   } catch (const std::bad_alloc&) {
     r = HandEquity{};
     r.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception& e) {  // e.g. std::system_error: a thread could not be started
+    r = HandEquity{};
+    r.status = {Code::kInternal, std::string("equity_mc: ") + e.what(), ""};
   } catch (...) {
     return oom_or_internal<HandEquity>("equity_mc");
   }

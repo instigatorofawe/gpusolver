@@ -341,7 +341,7 @@ TEST(plo_equity_mc_ranges) {
   bool threw = false;
   try {
     mc_equity(Variant::kPlo4, std::vector<WeightedHands>{one(hole("AsAhAdAc")), range_of("AA")}, {}, 1000, 1, 1);
-  } catch (const std::runtime_error&) {
+  } catch (const PloDealError&) {  // its own type: the API maps only this error to location "ranges"
     threw = true;
   }
   CHECK(threw);
