@@ -166,8 +166,8 @@ Box, `ctest -j4` in `build/` (linux-clang, Release): **104/104 passed, 0 failed*
 
 | Item | Goes to | Note |
 |---|---|---|
-| PV0 exact hand-vs-hand equity (e.g. AsAhKsKh vs 9c8d7c6d over C(44,5) boards) against an external oracle, and eq(a vs b) + eq(b vs a) = 1 | PL2 | needs PL2's equity service (plo.md §6.4); plo.md §7 row "hand-vs-hand equity" is open |
-| The PLO range parser (plo.md §4); its goldens and macro counts are checked here only as predicates on the hand table | PL2 | PL2 parses the same expressions and must reproduce the predicate counts |
+| PV0 exact hand-vs-hand equity (e.g. AsAhKsKh vs 9c8d7c6d over C(44,5) boards) against an external oracle, and eq(a vs b) + eq(b vs a) = 1 | PL2 | needs PL2's equity service (plo.md §6.4); plo.md §7 row "hand-vs-hand equity" is open. **Done by PL2** (pl2.md §5.3) |
+| The PLO range parser (plo.md §4); its goldens and macro counts are checked here only as predicates on the hand table | PL2 | PL2 parses the same expressions and must reproduce the predicate counts. **Done by PL2** (pl2.md §2.5) |
 | `HandSpace` hand lists, card masks and subset ids (plo_scope.md §4.3's runtime `HandSpace`) | PL4 | §8.1: lists are per board on demand; subset ids belong to the terminal kernels |
 | Quiet-box throughput rerun of §5 (under ~/gpusolver/.measure.lock) | before PL4k sets its gate | §5's figures are from one run at load average 77 |
 | A Mac build of the new files | next Mac build | only the box (linux-clang) built PL1 |

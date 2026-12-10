@@ -13,6 +13,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_zstd.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_spot.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_spot_pl3.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_nav.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_gsol_e7a.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_node_values.cpp
@@ -27,7 +28,8 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_wave_b.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_api_e10_integration.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_mccfr_stub.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_ua1.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_ua1.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_api_plo.cpp)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/gsol_golden)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/tools/dump_fixtures)  # E9's oracle

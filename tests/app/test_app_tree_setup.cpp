@@ -180,6 +180,18 @@ TEST(app_tree_setup_flags_choices_actions) {
   CHECK(api::check_spot(*a).status.ok());
   const auto l = s.set_flag("opt.cap_limit", true);
   CHECK(l && j_of(*l)["tree"]["cap_mode"] == "limit");
+  // PL3: off on a pot-limit spot writes "max" ("nl" is refused under pot-limit).
+  {
+    auto pj = j_of(*l);
+    pj["game"]["limit"] = "pl";
+    const auto ps = SpotSetup::parse(pj.dump());
+    CHECK(ps.has_value());
+    const auto off = ps->set_flag("opt.cap_limit", false);
+    CHECK(off && j_of(*off)["tree"]["cap_mode"] == "max");
+    CHECK(api::check_spot(*off).status.ok());
+    const auto off_nl = SpotSetup::parse(*l)->set_flag("opt.cap_limit", false);
+    CHECK(off_nl && j_of(*off_nl)["tree"]["cap_mode"] == "nl");
+  }
   const auto ff = s.set_choice("opt.force_flop", "oop_bet");
   CHECK(ff && SpotSetup::parse(*ff)->choice("opt.force_flop") == "oop_bet");
   CHECK(!s.set_choice("opt.force_flop", "bogus"));

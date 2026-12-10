@@ -66,6 +66,10 @@ BetSize parse_one(std::string_view elem, bool for_raise) {
 
   if (s == "a") return BetSize::all_in();
   if (s == "e") return BetSize::geometric();
+  // Aliases (PL3; plo.md §5.2), valid in both limits: "pot" = 100%, "max" = the largest legal amount, which
+  // is what "a" means (all-in under no-limit, the pot-limit maximum under pot-limit).
+  if (s == "pot") return BetSize::pot(1.0);
+  if (s == "max") return BetSize::all_in();
 
   if (last == '%') {
     // "N%" or geometric with cap "[N]eM%".
@@ -111,7 +115,7 @@ BetSize parse_one(std::string_view elem, bool for_raise) {
     if (!cap || *cap < 1) fail(elem, "raise cap must be a positive integer");
     return BetSize::constant(*v, *cap);
   }
-  fail(elem, "must end in one of %, x, c, r, e, a");
+  fail(elem, "must end in one of %, x, c, r, e, a (or be pot or max)");
 }
 
 }  // namespace
@@ -227,6 +231,7 @@ void TreeConfig::validate() const {
   if (!(merging_threshold >= 0) || !std::isfinite(merging_threshold)) bad("merging_threshold must be >= 0");
   if (!(rake_rate >= 0 && rake_rate <= 1)) bad("rake_rate must be in [0, 1]");
   if (!(rake_cap >= 0)) bad("rake_cap must be >= 0 (infinity = no cap)");
+  if (limit != BetLimit::kNoLimit && limit != BetLimit::kPotLimit) bad("limit must be no-limit or pot-limit");
   // The same per-kind ranges the parser enforces, for sizes built in code.
   auto check_one = [&](const BetSize& b, bool for_raise, const std::string& where, auto&& on_err) {
     const std::string what = where + ": '" + to_string(b) + "' ";

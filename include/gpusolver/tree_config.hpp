@@ -8,11 +8,14 @@
 //   "e"      geometric: equal pot fraction on every remaining street so the last one is all-in
 //   "Ne"     geometric over N streets (N >= 1); "NeM%" / "eM%" also caps the size at M% of the pot
 //            For raises, N is reduced by the number of raises already made on the street.
-//   "a"      all-in
+//   "a"      all-in (under pot-limit: the largest legal amount, see TreeConfig::limit)
+//   "pot"    alias of "100%"; "max" alias of "a" (the largest legal amount: all-in under no-limit, the
+//            pot-limit maximum under pot-limit; docs/design/plo.md §5.2)
 // Example: BetSizeOptions::parse("33%, 75%, a", "3x").
 //
 // Amounts are integer chips. All semantics (rounding, min-raise, all-in add/force, merging, donk bets)
-// are documented in docs/design/m2.md together with the black-box cross-check against postflop-solver.
+// are documented in docs/design/m2.md together with the black-box cross-check against postflop-solver;
+// pot-limit (TreeConfig::limit) in docs/design/pl3.md.
 #pragma once
 
 #include <array>
@@ -23,6 +26,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "gpusolver/variant.hpp"
 
 namespace gs {
 
@@ -81,8 +86,9 @@ struct PioTreeOptions {
   std::array<std::array<bool, 2>, kNumStreets> add_allin{};
   double add_allin_max_pot = std::numeric_limits<double>::infinity();
   // Betting-cap mode for TreeConfig::max_raises: false = limit mode (after the last allowed raise only fold /
-  // call follow; the pre-E4b behaviour), true = NL mode (the last allowed bet, i.e. raise number
-  // max_raises[s], or the opening bet when max_raises[s] == 0, is all-in only).
+  // call follow; the pre-E4b behaviour), true = NL / max mode (the last allowed bet, i.e. raise number
+  // max_raises[s], or the opening bet when max_raises[s] == 0, is the maximum legal amount only: all-in under
+  // no-limit, the pot-limit maximum under pot-limit, gs.spot/2 cap_mode "nl" / "max"; plo.md §5.2).
   bool cap_allin = false;
   // "Don't 3-bet" per street: after OOP check, IP bet, OOP raise, IP has no raise option.
   std::array<bool, kNumStreets> dont_3bet{};
@@ -152,10 +158,29 @@ struct TreeEditError : std::invalid_argument {
 // True iff `s` is a canonical bet / raise / all-in action token ("B18", "R54", "A975").
 bool is_removable_action_token(std::string_view s);
 
+// The largest legal street bet-to (PL3; plo_scope.md §2.3, plo.md §5.1) for a player with `stack` chips
+// behind at the street's start, facing the opponent's street bet-to `prev` (0 when opening), on a street that
+// started with `pot_start` in the pot. No-limit: the stack. Pot-limit: the pot after calling, added to the
+// call, prev + (pot_start + 2 prev) = pot_start + 3 prev, capped at the stack. Integer bets give an integer
+// maximum, so no rounding is involved. (Heads-up form; the N-seat builder passes its own base pot,
+// multiway_tree.hpp.)
+constexpr int32_t max_bet_to(BetLimit limit, int64_t pot_start, int32_t stack, int32_t prev) {
+  if (limit == BetLimit::kNoLimit) return stack;
+  const int64_t pl = pot_start + 3 * int64_t(prev);
+  return pl < int64_t(stack) ? int32_t(pl) : stack;
+}
+
 struct TreeConfig {
   Street initial_street = Street::kFlop;
   int32_t starting_pot = 0;     // chips in the pot before the first postflop action (> 0)
   int32_t effective_stack = 0;  // chips each player has behind (> 0)
+  // Betting limit (PL3, docs/design/pl3.md). kNoLimit builds every tree exactly as before. kPotLimit clamps
+  // every computed size (N%, Nx, Nc, e, a) to max_bet_to(); "a" then means the maximum (path label A only
+  // when that is the whole stack, B / R otherwise). The all-in rules are "conservative" (plo.md §5.2):
+  // add_allin_threshold, pio.add_allin, force_allin_threshold and pio.allin_threshold add or force the all-in
+  // only where it is legal (stack <= the pot-limit maximum); pio.cap_allin makes the last allowed bet the
+  // maximum.
+  BetLimit limit = BetLimit::kNoLimit;
   // sizes[street][player], player 0 = OOP (acts first on every street), 1 = IP.
   std::array<std::array<BetSizeOptions, 2>, kNumStreets> sizes{};
   // OOP's opening bet sizes on the turn / river when OOP called a bet to end the previous street
