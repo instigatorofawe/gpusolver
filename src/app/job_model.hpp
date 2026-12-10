@@ -130,6 +130,11 @@ class JobModel {
     std::string primary_label, primary, samples;
   };
   Stats stats(const std::vector<std::string>& seat_labels = {}) const;
+  // The reported best-response gains, "SB 0.00% pot  ·  BB 0.15% pot" (gain_pct_seat<s>, any seat: MC18's N-seat
+  // exact games report one per seat); "" when none is reported.
+  static constexpr size_t kMaxGainSeats = 10;
+  std::string gains_text(const std::vector<std::string>& seat_labels, std::string_view sep,
+                         std::string_view unit) const;
   // The primary metric's trace for the sparkline (x = seconds, y = value).
   std::vector<std::pair<float, float>> trace() const;
 

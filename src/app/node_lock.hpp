@@ -86,6 +86,27 @@ NodeLockSummary summarize_node_locks(const LockDoc& doc, const gs::api::NodeView
 // Filters out lock entries whose indices appear in `bad_indices`, returning a cleaned LockDoc.
 LockDoc remove_lock_entries(const LockDoc& doc, const std::vector<int32_t>& bad_indices);
 
+// What the conflict sheet shows for a check_locks answer with conflicts (E10b suit isomorphism; MC18 hand classes).
+// `cls_check` is the same document checked with "apply_to_class". Preflop (class_mode) conflicts name the hand
+// class in each row's reason and offer neither Apply to Whole Class nor a rebuild (the engine's rebuild_offer is
+// false: there is no build without classes).
+struct LockConflictSheet {
+  struct Row {
+    std::string path, runouts, reason;
+  };
+  std::string title;  // "Suit Isomorphism Conflict" / "Hand Class Conflict"
+  std::string intro;
+  std::vector<Row> rows;
+  std::string note;         // all-runouts hint ("" when none)
+  std::string memory_text;  // the rebuild's memory change ("" without a rebuild offer)
+  std::string rebuild_label;
+  bool can_apply_class = false;
+  bool can_rebuild = false;
+  bool class_mode = false;
+};
+LockConflictSheet lock_conflict_sheet(const gs::api::LockResult& r, const gs::api::LockResult& cls_check,
+                                      bool class_mode, bool all_runouts);
+
 // ---- Node Locking window model (slider-based) --------------------------------------------------------------
 
 enum class LockPresentation : uint8_t {
@@ -136,7 +157,14 @@ class NodeLockModel {
   // ---- Node & status metadata
   const gs::api::NodeView& node() const { return node_; }
   std::string node_path() const { return node_.header.path; }
-  std::string actor_label() const;  // "OOP (BB)"
+  std::string actor_label() const;  // "OOP (BB)"; a preflop node's actor, any seat of N: "BTN"
+  // MC18: a preflop node (no board). The engine locks per hand class (the actor's infoset is its class of 169),
+  // so the editor selects, locks and edits whole classes: a combo click, a filter or a pasted strategy act on
+  // every combo of its class, slider moves are averaged over each class, and the document writes each class's
+  // row into all its combos (mc18.md §2, gui_contracts.md §4.13.1).
+  bool class_mode() const { return class_mode_; }
+  // "BTN to act · seat 4 of 6 · locks hold per hand class" (preflop); "" for heads-up nodes.
+  std::string seat_note() const;
   bool read_only() const { return read_only_; }
   bool solving() const { return solving_; }
   void set_solving(bool s) { solving_ = s; }
@@ -247,11 +275,19 @@ class NodeLockModel {
   bool in_range(int c) const;
   bool passes_criterion(int c) const;
   bool combo_modified(int c) const;
+  // Class mode: every in-range combo of a class with one selected (or locked) combo.
+  void expand_to_classes(std::vector<uint8_t>& mask) const;
+  // Class mode: each class's in-range rows replaced by their mean (normalized), so all its combos agree.
+  void symmetrize_classes(std::vector<float>& rows) const;
+  // Class mode: the row of each class with a masked combo written into every combo of the class, all masked.
+  void write_whole_classes(std::vector<float>& rows, std::vector<uint8_t>& mask) const;
+  int class_count(const std::vector<uint8_t>& mask) const;  // classes with an in-range combo in `mask`
   void reset_slider_base();
   void recompute_targets_from_selection();
   std::vector<float> ev_mistakes() const;
 
   bool open_ = false;
+  bool class_mode_ = false;
   bool read_only_ = false;
   bool solving_ = false;
   gs::api::NodeView node_;

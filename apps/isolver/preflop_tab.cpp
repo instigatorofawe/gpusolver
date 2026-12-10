@@ -268,7 +268,10 @@ void PreflopTabController::push() {
   p.set_engine_line(ss(model_->engine_line()));
   const gs::app::MetricDisplay md = model_->metric();
   p.set_target_label(ss("Target: " + model_->target_label() + (md.lower_is_better ? ", lower is better" : "")));
-  p.set_target_unit(ss(md.unit));
+  p.set_target_unit(ss(model_->target_unit()));  // MC18: "% pot" when a seat's gain is the stop metric
+  sync_strings(window_, p.get_stop_on_items(), model_->choice_items("pf.stop_on"),
+               [&](auto m) { p.set_stop_on_items(m); });
+  p.set_stop_on(model_->choice("pf.stop_on"));
   p.set_trace_caption(ss(md.label + (md.unit.empty() ? "" : " in " + md.unit) +
                          " vs time (log scale); the line is the target"));
 }
@@ -317,6 +320,15 @@ void PreflopTabController::push_job() {
   if (!same) p.set_tree_rows(std::make_shared<slint::VectorModel<InfoRow>>(rows));
   sync_strings(window_, p.get_capability_notes(), model_->capability_notes(),
                [&](auto m) { p.set_capability_notes(m); });
+  // MC18: the node locks section (locked nodes, gains, the exploit's value); it follows the job and the locks.
+  p.set_locks_shown(model_->locks_shown());
+  std::vector<InfoRow> lrows;
+  if (model_->locks_shown())
+    for (const auto& r : model_->lock_rows()) lrows.push_back(InfoRow{ss(r.label), ss(r.value)});
+  auto lcur = p.get_lock_rows();
+  bool lsame = lcur && lcur->row_count() == lrows.size();
+  for (size_t i = 0; lsame && i < lrows.size(); ++i) lsame = *lcur->row_data(i) == lrows[i];
+  if (!lsame) p.set_lock_rows(std::make_shared<slint::VectorModel<InfoRow>>(lrows));
   window_.set_can_build(ws_->can("tree.build") && model_->can_build());
 }
 

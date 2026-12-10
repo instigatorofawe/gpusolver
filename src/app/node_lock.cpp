@@ -362,6 +362,50 @@ LockDoc remove_lock_entries(const LockDoc& doc, const std::vector<int32_t>& bad_
   return out;
 }
 
+LockConflictSheet lock_conflict_sheet(const gs::api::LockResult& r, const gs::api::LockResult& cls_check,
+                                      bool class_mode, bool all_runouts) {
+  LockConflictSheet s;
+  s.class_mode = class_mode;
+  bool any_all_runouts = all_runouts;
+  for (const auto& c : r.conflicts) {
+    LockConflictSheet::Row row;
+    row.path = c.path;
+    for (size_t i = 0; i < c.runouts.size(); ++i) row.runouts += (i ? ", " : "") + c.runouts[i];
+    row.reason = c.reason;
+    if (c.reason.find("all_runouts") != std::string::npos) any_all_runouts = true;
+    s.rows.push_back(std::move(row));
+  }
+  if (class_mode) {
+    // MC18: the engine's infoset is the actor's hand class. A lock must treat every combo of a class alike; the
+    // reason names the class. Neither the whole-class apply nor a rebuild helps (rebuild_offer is false).
+    s.title = "Hand Class Conflict";
+    s.intro = "Preflop locks hold per hand class: every combo of a class must be locked alike, with the same "
+              "strategy. These locks split a class:";
+    s.can_apply_class = false;
+    s.can_rebuild = false;
+    return s;
+  }
+  s.title = "Suit Isomorphism Conflict";
+  s.intro = "One or more locks target a suit-isomorphic runout or differ across symmetric cards:";
+  s.can_apply_class = cls_check.status.ok() && cls_check.errors.empty();
+  s.can_rebuild = r.rebuild_offer;
+  if (any_all_runouts) s.note = "With 'All runouts', concrete runouts may differ.";
+  s.rebuild_label = "Rebuild Without Isomorphism";
+  if (r.rebuild_offer) {
+    auto mb = [](uint64_t bytes) {
+      const double m = double(bytes) / (1024.0 * 1024.0);
+      return m >= 1024.0 ? NumberFormat::fixed(m / 1024.0, 2) + " GB" : NumberFormat::fixed(m, 1) + " MB";
+    };
+    const uint64_t delta = r.bytes_without_isomorphism > r.bytes ? r.bytes_without_isomorphism - r.bytes : 0;
+    s.memory_text = "Rebuilding without suit isomorphism changes tree memory from " + mb(r.bytes) + " to " +
+                    mb(r.bytes_without_isomorphism) + " (+" + mb(delta) +
+                    "). The current solve restarts from iteration 0 (you are asked to save it first), then the "
+                    "locks are applied.";
+    s.rebuild_label = "Rebuild Without Isomorphism (+" + mb(delta) + ")";
+  }
+  return s;
+}
+
 // ============================================================================================================
 // NodeLockModel
 // ============================================================================================================
@@ -388,6 +432,7 @@ bool NodeLockModel::open(const gs::api::NodeView& node, const LockDoc& existing_
   }
 
   node_ = node;
+  class_mode_ = node.header.board.empty();  // MC18: a preflop node (the heads-up engines' nodes have a board)
   read_only_ = read_only;
   solving_ = solving;
   custom_groups_ = custom_groups;
@@ -458,6 +503,81 @@ bool NodeLockModel::open(const gs::api::NodeView& node, const LockDoc& existing_
 }
 
 std::string NodeLockModel::actor_label() const { return seat_full(node_.seats, node_.header.actor); }
+
+std::string NodeLockModel::seat_note() const {
+  if (!open_ || !class_mode_) return {};
+  // Seats are numbered as the spot lists them; the solution's seat index is the actor (N-seat preflop).
+  int pos = 0;
+  for (size_t i = 0; i < node_.seats.size(); ++i)
+    if (node_.seats[i].index == node_.header.actor) pos = int(i);
+  return actor_label() + " to act · seat " + std::to_string(pos + 1) + " of " + std::to_string(node_.seats.size()) +
+         " · locks hold per hand class";
+}
+
+void NodeLockModel::expand_to_classes(std::vector<uint8_t>& mask) const {
+  if (!class_mode_ || mask.size() != size_t(kCombos)) return;
+  const auto& coc = class_of_combo();
+  std::array<bool, kClasses> any{};
+  for (int c = 0; c < kCombos; ++c)
+    if (mask[size_t(c)] && in_range(c)) any[coc[size_t(c)]] = true;
+  for (int c = 0; c < kCombos; ++c)
+    if (in_range(c)) mask[size_t(c)] = any[coc[size_t(c)]] ? 1 : 0;
+}
+
+void NodeLockModel::symmetrize_classes(std::vector<float>& rows) const {
+  const int k = num_actions();
+  if (!class_mode_ || rows.size() < size_t(k) * size_t(kCombos)) return;
+  // The in-range combos of a class share the actor's reach preflop, so the plain mean keeps the class's
+  // reach-weighted frequencies (what the sliders show).
+  const auto& tab = class_table();
+  std::vector<double> mean(size_t(k));
+  for (int cl = 0; cl < kClasses; ++cl) {
+    const auto& info = tab[size_t(cl)];
+    std::fill(mean.begin(), mean.end(), 0.0);
+    int n = 0;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      if (!in_range(c)) continue;
+      ++n;
+      for (int a = 0; a < k; ++a) mean[size_t(a)] += double(rows[size_t(a) * size_t(kCombos) + size_t(c)]);
+    }
+    double sum = 0;
+    for (double m : mean) sum += m;
+    if (n == 0 || sum <= 0) continue;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      if (!in_range(c)) continue;
+      for (int a = 0; a < k; ++a) rows[size_t(a) * size_t(kCombos) + size_t(c)] = float(mean[size_t(a)] / sum);
+    }
+  }
+}
+
+void NodeLockModel::write_whole_classes(std::vector<float>& rows, std::vector<uint8_t>& mask) const {
+  const int k = num_actions();
+  if (!class_mode_ || mask.size() != size_t(kCombos) || rows.size() < size_t(k) * size_t(kCombos)) return;
+  // hand_class_combos: the class's row goes into each of its 4, 6 or 12 combos (in range or not), so the
+  // document passes the engine's class check whatever the actor's range holds of the class.
+  for (const auto& info : class_table()) {
+    int src = -1;
+    for (int i = 0; i < info.count && src < 0; ++i)
+      if (mask[size_t(info.combos[size_t(i)])]) src = info.combos[size_t(i)];
+    if (src < 0) continue;
+    for (int i = 0; i < info.count; ++i) {
+      const int c = info.combos[size_t(i)];
+      mask[size_t(c)] = 1;
+      for (int a = 0; a < k; ++a)
+        rows[size_t(a) * size_t(kCombos) + size_t(c)] = rows[size_t(a) * size_t(kCombos) + size_t(src)];
+    }
+  }
+}
+
+int NodeLockModel::class_count(const std::vector<uint8_t>& mask) const {
+  std::array<bool, kClasses> any{};
+  const auto& coc = class_of_combo();
+  for (int c = 0; c < kCombos && size_t(c) < mask.size(); ++c)
+    if (mask[size_t(c)] && in_range(c)) any[coc[size_t(c)]] = true;
+  return int(std::count(any.begin(), any.end(), true));
+}
 
 bool NodeLockModel::in_range(int c) const {
   if (c < 0 || c >= kCombos || node_.header.actor < 0) return false;
@@ -569,6 +689,10 @@ void NodeLockModel::toggle_mini_class(int cls) { click_class(cls, true); }
 
 void NodeLockModel::toggle_combo(int combo) {
   if (combo < 0 || combo >= kCombos || !passes_criterion(combo)) return;
+  if (class_mode_) {  // a combo tile stands for its class (one infoset)
+    click_class(class_of_combo()[size_t(combo)], true);
+    return;
+  }
   selected_[size_t(combo)] = selected_[size_t(combo)] ? 0 : 1;
   reset_slider_base();
 }
@@ -596,6 +720,7 @@ std::string NodeLockModel::apply_expression(const std::string& expr) {
 void NodeLockModel::apply_mask(const std::vector<uint8_t>& mask) {
   if (mask.size() != size_t(kCombos)) return;
   for (int c = 0; c < kCombos; ++c) selected_[size_t(c)] = (mask[size_t(c)] && passes_criterion(c)) ? 1 : 0;
+  expand_to_classes(selected_);  // class mode: a filter matching one combo of a class selects the class
   reset_slider_base();
 }
 
@@ -638,7 +763,9 @@ std::string NodeLockModel::selection_summary() const {
   const double sel = selected_combos();
   const double tot = total_combos();
   const double pct = tot > 0 ? 100.0 * sel / tot : 0.0;
-  return NumberFormat::fixed(sel, 1) + " / " + NumberFormat::fixed(tot, 1) + " combos (" + NumberFormat::fixed(pct, 1) +
+  const int ncls = class_mode_ ? class_count(selected_) : 0;
+  return (class_mode_ ? std::to_string(ncls) + (ncls == 1 ? " class · " : " classes · ") : std::string()) +
+         NumberFormat::fixed(sel, 1) + " / " + NumberFormat::fixed(tot, 1) + " combos (" + NumberFormat::fixed(pct, 1) +
          "%)";
 }
 
@@ -646,6 +773,10 @@ std::string NodeLockModel::status_summary() const {
   const double lk = locked_combos();
   const int unlk = unlocked_modified_combos();
   std::string s = "Locked: " + NumberFormat::fixed(lk, 1) + "c";
+  if (class_mode_) {
+    const int n = class_count(locked_);
+    s = "Locked: " + std::to_string(n) + (n == 1 ? " class (" : " classes (") + NumberFormat::fixed(lk, 1) + "c)";
+  }
   if (unlk > 0) s += " · Changed (unlocked): " + std::to_string(unlk) + " combos";
   return s;
 }
@@ -775,6 +906,9 @@ bool NodeLockModel::move_slider(int display_index, double pct_0_to_100) {
   if (!res.status.ok()) return false;
 
   adjusted_ = res.strategy;
+  // Class mode: the combos of a class share reach and action values, so the moves already agree within a class
+  // (mc18_frequency_lock); the mean removes float drift and any tie the mixing threshold split.
+  symmetrize_classes(adjusted_);
   target_freq_ = new_target;
   achieved_freq_ = res.achieved;
   ev_loss_ = res.ev_loss;
@@ -917,6 +1051,7 @@ std::string NodeLockModel::paste_strategy(std::string_view text) {
         adjusted_[size_t(a) * size_t(kCombos) + size_t(c)] =
             float(double(e.strategy[size_t(a) * size_t(kCombos) + size_t(c)]) / sum);
     }
+    symmetrize_classes(adjusted_);  // class mode: a per-combo paste becomes its classes' means
     reset_slider_base();
     return {};
   }
@@ -946,6 +1081,7 @@ std::string NodeLockModel::paste_strategy(std::string_view text) {
       adjusted_[size_t(a) * size_t(kCombos) + size_t(c)] =
           float(vals[size_t(a) * size_t(kCombos) + size_t(c)] / sum);
   }
+  symmetrize_classes(adjusted_);
   reset_slider_base();
   return {};
 }
@@ -993,6 +1129,9 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
 
   std::vector<float> lock_rows = adjusted_;
   if (all_runouts_) n_locked += extend_all_runouts_rows(lock_rows, lock_combos);
+  std::vector<float> unlock_rows = adjusted_;
+  write_whole_classes(lock_rows, lock_combos);
+  write_whole_classes(unlock_rows, unlock_combos);
 
   if (n_locked > 0) {
     LockEntry e;
@@ -1010,7 +1149,7 @@ LockDoc NodeLockModel::build_locks_doc(std::string_view isomorphism_policy) cons
     e.all_runouts = all_runouts_;
     e.lock = false;  // E10b: change strategy without locking
     e.actions = tokens;
-    e.strategy = adjusted_;
+    e.strategy = std::move(unlock_rows);
     e.combos = std::move(unlock_combos);
     out.locks.push_back(std::move(e));
   }
@@ -1118,13 +1257,16 @@ std::string NodeLockModel::build_current_node_locks_json(std::string_view isomor
       ++n_unlocked_mod;
     }
   }
+  std::vector<float> lock_rows = adjusted_, unlock_rows = adjusted_;
+  write_whole_classes(lock_rows, lock_combos);
+  write_whole_classes(unlock_rows, unlock_combos);
   if (n_locked > 0) {
     LockEntry e;
     e.path = target_path;
     e.all_runouts = all_runouts_;
     e.lock = true;
     e.actions = tokens;
-    e.strategy = adjusted_;
+    e.strategy = std::move(lock_rows);
     e.combos = std::move(lock_combos);
     out.locks.push_back(std::move(e));
   }
@@ -1134,7 +1276,7 @@ std::string NodeLockModel::build_current_node_locks_json(std::string_view isomor
     e.all_runouts = all_runouts_;
     e.lock = false;
     e.actions = tokens;
-    e.strategy = adjusted_;
+    e.strategy = std::move(unlock_rows);
     e.combos = std::move(unlock_combos);
     out.locks.push_back(std::move(e));
   }

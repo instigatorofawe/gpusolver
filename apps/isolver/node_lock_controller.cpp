@@ -53,12 +53,6 @@ void push_theme_to(W& w, const gs::app::Settings& s) {
   dc.set_suits(suits);
 }
 
-std::string fmt_mb(uint64_t bytes) {
-  const double mb = double(bytes) / (1024.0 * 1024.0);
-  if (mb >= 1024.0) return NumberFormat::fixed(mb / 1024.0, 2) + " GB";
-  return NumberFormat::fixed(mb, 1) + " MB";
-}
-
 bool is_job_solving(const gs::app::Workspace& ws) {
   const auto st = ws.job().state();
   return st == gs::api::JobState::kBuilding || st == gs::api::JobState::kRunning ||
@@ -316,7 +310,14 @@ bool NodeLockController::open(const std::vector<int>& preselect_classes,
     return false;
   }
   const gs::api::NodeView& node = snap->node();
-  const bool read_only = !ws_->can_lock_nodes();
+  // MC18: preflop documents follow the node's flags (Workspace::node_lock_access); heads-up ones the capability.
+  const gs::app::Workspace::NodeLockAccess access = ws_->node_lock_access(node);
+  if (!access.enabled) {
+    if (host_.status) host_.status(access.reason.empty() ? "Node Locking is not available at this node" : access.reason);
+    return false;
+  }
+  const bool read_only = !access.editable;
+  read_only_reason_ = access.reason;
   const bool solving = is_job_solving(*ws_);
   const auto& settings = app_.settings();
   if (!model_.open(node, ws_->locks_doc(), read_only, solving, settings.data.explorer.custom,
@@ -440,7 +441,9 @@ void NodeLockController::rebase_on_current_strategy() {
         return;
       }
       const auto& settings = app_.settings();
-      model_.open(nav.node, ws_->locks_doc(), !ws_->can_lock_nodes(), is_job_solving(*ws_),
+      const gs::app::Workspace::NodeLockAccess access = ws_->node_lock_access(nav.node);
+      read_only_reason_ = access.reason;
+      model_.open(nav.node, ws_->locks_doc(), !access.editable, is_job_solving(*ws_),
                   settings.data.explorer.custom, settings.action_palette(), settings.appearance.band_order,
                   ws_->browser().number_format());
       push_all();
@@ -475,6 +478,7 @@ void NodeLockController::push_header_and_status() {
   const std::string heading = model_.actor_label() + " · " + (id.empty() ? model_.node_path() : id);
   w.set_window_title(str("Node Locking — " + heading));
   w.set_node_heading(str(heading));
+  w.set_seat_note(str(model_.seat_note()));  // MC18: the actor of N seats; locks hold per hand class
   w.set_read_only(model_.read_only());
   w.set_solving(model_.solving());
   w.set_can_edit(model_.can_edit() && !busy_);
@@ -491,7 +495,7 @@ void NodeLockController::push_header_and_status() {
   std::string banner;
   std::string save_tip = "Check and apply locks to the live solve";
   if (model_.read_only()) {
-    banner = ws_ ? ws_->lock_read_only_reason() : std::string();
+    banner = read_only_reason_;
     if (banner.empty()) banner = "Read-only";
     save_tip = "Locks cannot be applied here";
   } else if (model_.solving()) {
@@ -694,7 +698,8 @@ void NodeLockController::push_tiles() {
     out.push_back(d);
   }
   tiles_->set_vector(std::move(out));
-  w.set_tiles_title(str(tv.tiles.title + " — click a tile to toggle selection"));
+  w.set_tiles_title(str(tv.tiles.title + (model_.class_mode() ? " — click a tile to toggle the whole class"
+                                                                 : " — click a tile to toggle selection")));
   w.set_tiles_columns(std::max(1, tv.tiles.grid.columns));
   w.set_tiles_rows(std::max(1, tv.tiles.grid.rows));
 }
@@ -827,45 +832,33 @@ void NodeLockController::show_errors(const std::vector<std::string>& lines) {
 }
 
 void NodeLockController::show_conflicts(const gs::api::LockResult& r, const gs::api::LockResult& cls_check) {
+  // MC18: preflop conflicts are hand-class conflicts (the reason names the class): no whole-class apply, no
+  // rebuild (gs::app::lock_conflict_sheet).
+  const gs::app::LockConflictSheet sheet =
+      gs::app::lock_conflict_sheet(r, cls_check, model_.class_mode(), model_.all_runouts());
   std::vector<LockConflictRowData> rows;
-  bool any_all_runouts = model_.all_runouts();
-  for (const auto& c : r.conflicts) {
+  for (const auto& c : sheet.rows) {
     LockConflictRowData d{};
     d.path = str(c.path);
-    std::string runs;
-    for (size_t i = 0; i < c.runouts.size(); ++i) {
-      if (i > 0) runs += ", ";
-      runs += c.runouts[i];
-    }
-    d.runouts = str(runs);
+    d.runouts = str(c.runouts);
     d.reason = str(c.reason);
-    if (c.reason.find("all_runouts") != std::string::npos) any_all_runouts = true;
     rows.push_back(d);
   }
   pk::sync(*conflict_rows_, rows);
 
-  conflict_can_apply_class_ = cls_check.status.ok() && cls_check.errors.empty();
-  conflict_can_rebuild_ = r.rebuild_offer;
-
-  std::string mem_text;
-  std::string rebuild_label = "Rebuild Without Isomorphism";
-  if (r.rebuild_offer) {
-    const uint64_t b0 = r.bytes;
-    const uint64_t b1 = r.bytes_without_isomorphism;
-    const uint64_t delta = b1 > b0 ? (b1 - b0) : 0;
-    mem_text = "Rebuilding without suit isomorphism changes tree memory from " + fmt_mb(b0) + " to " + fmt_mb(b1) +
-               " (+" + fmt_mb(delta) + "). The current solve restarts from iteration 0 (you are asked to save it "
-               "first), then the locks are applied.";
-    rebuild_label = "Rebuild Without Isomorphism (+" + fmt_mb(delta) + ")";
-  }
+  conflict_can_apply_class_ = sheet.can_apply_class;
+  conflict_can_rebuild_ = sheet.can_rebuild;
   conflict_open_ = true;
   if (window_) {
     auto& w = *(*window_);
-    w.set_conflict_note(str(any_all_runouts ? "With 'All runouts', concrete runouts may differ." : ""));
-    w.set_conflict_memory_text(str(mem_text));
+    w.set_conflict_title(str(sheet.title));
+    w.set_conflict_intro(str(sheet.intro));
+    w.set_conflict_class_mode(sheet.class_mode);
+    w.set_conflict_note(str(sheet.note));
+    w.set_conflict_memory_text(str(sheet.memory_text));
     w.set_conflict_can_apply_class(conflict_can_apply_class_);
     w.set_conflict_can_rebuild(conflict_can_rebuild_);
-    w.set_conflict_rebuild_label(str(rebuild_label));
+    w.set_conflict_rebuild_label(str(sheet.rebuild_label));
     w.set_conflict_open(true);
   }
   if (host_.emit) host_.emit("nodelock-conflict:" + std::to_string(r.conflicts.size()));
@@ -893,6 +886,7 @@ void NodeLockController::trigger_save() {
   const std::string existing_iso = model_.existing_isomorphism();
   const gs::api::NodeView before = model_.node();
   pending_locks_json_ = json_reject;
+  ws_->remember_unlocked_values();  // MC18: the exploit's value compares against the values from before the locks
   busy_ = true;
   ++in_flight_;
   push_header_and_status();
@@ -993,6 +987,7 @@ void NodeLockController::trigger_conflict_apply_class() {
   const gs::api::NodeView before = model_.node();
   conflict_open_ = false;
   if (window_) (*window_)->set_conflict_open(false);
+  ws_->remember_unlocked_values();
   busy_ = true;
   ++in_flight_;
   push_header_and_status();

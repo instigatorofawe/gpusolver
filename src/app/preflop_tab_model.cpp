@@ -335,6 +335,12 @@ std::vector<std::string> PreflopTabModel::choice_items(std::string_view id) cons
   }
   if (id == "pf.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
   if (id == "pf.perf") return {"Balanced", "Background", "Max"};
+  if (id == "pf.stop_on") {
+    const MetricDisplay m = metric();
+    std::vector<std::string> v = {m.label + (m.unit.empty() ? "" : " (" + m.unit + ")")};
+    for (int seat = 0; seat < ws_.seat_count(); ++seat) v.push_back(seat_name(seat) + " gain (% pot)");
+    return v;
+  }
   return {};
 }
 
@@ -347,6 +353,10 @@ int PreflopTabModel::choice(std::string_view id) const {
     return m == "hogwild" ? 1 : m == "deterministic" ? 2 : 0;
   }
   if (id == "pf.perf") return ws_.is_on("solver.perf.background") ? 1 : ws_.is_on("solver.perf.max") ? 2 : 0;
+  if (id == "pf.stop_on") {
+    const int32_t seat = ws_.go_targets().target_seat;
+    return seat >= 0 && seat < ws_.seat_count() ? int(seat) + 1 : 0;
+  }
   return 0;
 }
 
@@ -392,6 +402,16 @@ void PreflopTabModel::set_choice(std::string_view id, int index) {
   } else if (id == "pf.perf") {
     static const char* kPerf[] = {"solver.perf.balanced", "solver.perf.background", "solver.perf.max"};
     if (index < 3) ws_.perform(kPerf[index]);
+  } else if (id == "pf.stop_on") {
+    // Targets::target_seat (one undo step). The target's value keeps its number: its unit changes with the
+    // metric (the field's unit says which).
+    if (index > ws_.seat_count()) return;
+    const gs::api::Targets cur = ws_.go_targets();
+    ws_.document().update("Change Stop Metric", [&](SpotDocument& d) {
+      gs::api::Targets t = d.targets.value_or(cur);
+      t.target_seat = index - 1;
+      d.targets = t;
+    });
   }
   sync();
 }
@@ -527,8 +547,79 @@ std::string PreflopTabModel::engine_line() const {
 }
 
 std::string PreflopTabModel::target_label() const {
+  const int32_t seat = ws_.go_targets().target_seat;
+  if (seat >= 0 && seat < ws_.seat_count())
+    return seat_name(seat) + "'s best-response gain (% pot; reported with locks on exact games, else the solve "
+           "stops on " + metric().label + ")";
   const MetricDisplay m = metric();
   return m.label + (m.unit.empty() ? "" : " (" + m.unit + ")");
+}
+
+std::string PreflopTabModel::target_unit() const {
+  const int32_t seat = ws_.go_targets().target_seat;
+  return seat >= 0 && seat < ws_.seat_count() ? std::string("% pot") : metric().unit;
+}
+
+std::string PreflopTabModel::seat_name(int seat) const {
+  const auto names = position_names(ws_.seat_count());
+  return seat >= 0 && size_t(seat) < names.size() ? names[size_t(seat)] : "Seat " + std::to_string(seat);
+}
+
+bool PreflopTabModel::locks_shown() const {
+  int32_t seat = ws_.go_targets().target_seat;
+  return !ws_.locks_doc().empty() || seat >= 0;
+}
+
+std::vector<PreflopTabModel::InfoRow> PreflopTabModel::lock_rows() const {
+  std::vector<InfoRow> rows;
+  const LockDoc& doc = ws_.locks_doc();
+  int nodes = 0;
+  std::string paths;
+  for (const auto& e : doc.locks) {
+    if (!e.lock) continue;
+    ++nodes;
+    if (nodes <= 3) paths += (paths.empty() ? "" : ", ") + (e.path == "-" ? std::string("the root") : e.path);
+  }
+  if (nodes == 0) {
+    rows.push_back({"Locked", "no node", false});
+  } else {
+    std::string v = std::to_string(nodes) + (nodes == 1 ? " node: " : " nodes: ") + paths + (nodes > 3 ? ", …" : "");
+    if (ws_.browse_mode()) v += " (read-only: an opened file)";
+    rows.push_back({"Locked", v, false});
+  }
+  const JobModel& j = ws_.job();
+  std::vector<std::string> labels;
+  for (int s = 0; s < ws_.seat_count(); ++s) labels.push_back(seat_name(s));
+  if (!ws_.browse_mode()) {
+    const std::string g = j.gains_text(labels, "  ·  ", "% pot");
+    rows.push_back({"Gain", g.empty() ? "not reported here: best-response gains need an exact game (2-3 seat "
+                                        "push / fold, full ranges, no rake)"
+                                      : g,
+                    false});
+  }
+  if (nodes == 0 || ws_.browse_mode()) return rows;
+  // The exploit's value: what each seat wins (or loses) against the locked strategy, measured against the
+  // values the same job reported before the first lock.
+  const auto& before = ws_.unlocked_values();
+  if (!before) {
+    rows.push_back({"Exploit value", "unknown: the values from before the locks are not kept (a continued file, or "
+                                     "locks applied before any value was measured)",
+                    false});
+    return rows;
+  }
+  for (int s = 0; s < ws_.seat_count(); ++s) {
+    const auto now = j.metric("ev_seat" + std::to_string(s));
+    if (!now || size_t(s) >= before->ev.size() || !before->ev[size_t(s)]) continue;
+    const MetricDisplay md = metric_display(ws_.engine_id(), "ev_seat" + std::to_string(s));
+    const double was = *before->ev[size_t(s)];
+    const double d = *now - was;
+    rows.push_back({seat_name(s) + " exploit",
+                    std::string(d > 0 ? "+" : "") + format_metric(md, d) + " (locked " + format_metric(md, *now) +
+                        ", before the locks " + format_metric(md, was) + " at it " +
+                        std::to_string(before->iteration) + ")",
+                    false});
+  }
+  return rows;
 }
 
 std::vector<PreflopTabModel::InfoRow> PreflopTabModel::tree_rows() const {
