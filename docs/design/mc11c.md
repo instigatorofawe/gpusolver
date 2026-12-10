@@ -69,9 +69,10 @@ bounds:
   value, so the result is at least the profile's value (gain >= 0), and later sweeps (from the previous picks)
   never lose value. Groups the strategy above never reaches take the unweighted argmax. A valid abstract
   deviation, so its gain is a lower bound on the abstract exploitability; it is exact when recall is perfect (no
-  postflop: IR sweep 0 = PR, tested). Note: `mccfr::evaluate_exact`'s header calls its imperfect-recall best
-  response an upper bound; it too is a valid pure abstract strategy, so it is a lower bound (left unchanged; noted
-  for MC11c step 2).
+  postflop: IR sweep 0 = PR, tested). Note: `mccfr::evaluate_exact`'s header calls its best response under
+  imperfect recall an upper bound, for infosets that span public histories. In this game an abstract infoset never
+  spans public nodes (only private information is forgotten), and there its per-(node, class) argmax is a valid
+  pure abstract strategy, so it is a lower bound: IR without the own-reach weighting (left unchanged).
 
 Both reported as NashConv and per-seat gain in mbb/hand (`nashconv_mbb`, `gain0/1_mbb`: PR; `nashconv_ir_mbb`,
 `gain_ir0/1_mbb`: IR). What ranks two trainers on (c) is the pair of curves: a trainer that lowers both converges in
@@ -157,13 +158,126 @@ variants of ES go through the trainer options (`--average`) or a new implementat
 
 ## 5. Results (short demonstrations, box, 2026-12-09)
 
-RESULTS
+Smoke-scale curves on a shared box (load average 33-55 throughout, so the wall times are slow and noisy; one
+run per config, measure-once). ES at the backend's defaults, 4 training threads; `--seeds 2`. Files in
+`~/gpusolver/wf/mc11c1/runs/` (CSV, JSON, logs; `demos.sh` beside it has the commands).
+
+**(a) HU push/fold 10 bb** (ES: deterministic mode, T = 16,384, discounting every round). The reference: DCFR,
+NashConv 7.8e-4 mbb.
+
+| train s | ES iterations | NashConv mbb (seed 1 / 2) | L1 to exact | edge L1 | class EV mbb | seed-pair L1 |
+|---|---|---|---|---|---|---|
+| 0.2 | 0.8M | 1.72 / 2.14 | 0.052 / 0.062 | 0.53 / 0.66 | 6.6 / 12.4 | 0.050 |
+| 1.3 | 5.8M | 0.24 / 0.43 | 0.017 / 0.025 | 0.22 / 0.33 | 3.0 / 9.4 | 0.026 |
+| 8.0 | 35M | 0.036 / 0.070 | 0.0050 / 0.0091 | 0.069 / 0.126 | 1.9 / 1.8 | 0.0063 |
+| 20 | 90M | 0.020 / 0.022 | 0.0050 / 0.0037 | 0.068 / 0.050 | 1.25 / 1.0 | 0.0054 |
+
+Full-width class CFR (`--trainer class-cfr`, 1 thread of work per step): NashConv 0.088 mbb at 0.005 s, 4.4e-4
+at 0.08 s, 5e-6 at 5 s; its L1 to the reference stops at 1.2e-4 (the reference's own tolerance: `--fw-target`
+sets that floor). The edge infosets (7 % of the reach-weighted range: hands within 0.05 bb of indifference) carry
+most of ES's distance: edge L1 is 10-14x the overall L1.
+
+**(b) HU preflop, EQR leaves, 100 bb** (mc8_eqr hu's game; ES: hogwild, T = 16,384, epoch 64 rounds). The
+reference: DCFR, 14,600 iterations, NashConv 9.6e-4 mbb, 12.4 s.
+
+| train s | ES iterations | NashConv mbb (seed 1 / 2) | L1 to exact | edge L1 | class EV mbb | node EV mbb | seed-pair L1 |
+|---|---|---|---|---|---|---|---|
+| 0.5 | 2.1M | 21.9 / 23.0 | 0.218 / 0.225 | 0.42 / 0.44 | 17.7 / 26.5 | 34.0 / 34.3 | 0.183 |
+| 3.4 | 12.6M | 4.18 / 4.28 | 0.077 / 0.080 | 0.18 / 0.18 | 6.9 / 6.8 | 12.7 / 11.4 | 0.069 |
+| 23 | 88M | 0.94 / 1.17 | 0.033 / 0.043 | 0.079 / 0.104 | 3.9 / 3.7 | 5.7 / 6.7 | 0.042 |
+| 60 | 220M | 0.56 / 0.61 | 0.035 / 0.035 | 0.085 / 0.087 | 2.4 / 2.5 | 4.2 / 4.2 | 0.029 |
+
+Full-width class CFR: NashConv 0.56 mbb at 0.55 s (600 iterations), 0.0079 at 6 s, 2.6e-4 at 20 s; L1 to the
+reference 0.048 at 0.55 s, 0.0024 at 6 s. On this game full width reaches ES's 60-second NashConv in about half a
+second and its 60-second L1 in about a second: the class game is tiny (14 decisions), so this is an upper bound on
+what a full-width blueprint trainer can gain, not a forecast. ES's L1 stops falling between 23 and 60 s at
+0.035 while NashConv still halves: the remaining distance sits in the edge infosets (40 % of the range here), where
+small value errors move whole actions; the seed-pair L1 (0.029) is the same size, so it is sampling noise in the
+average, which is what MC11c is meant to remove.
+
+**(c) Reduced blueprint, K = 1** (flop 3c Kc Ad; the lean menu: one bet size a street, raise cap 1; MC9 default
+abstraction, 1,000 buckets a street; 1,495 public nodes, 923 river nodes; ES: hogwild, T = 16,384, epoch 64
+rounds). No reference yet (deferred, §6): the exact bounds and the seed spread. Each evaluation (PR and one IR
+sweep, both seats) took 41-49 s on 6 evaluation threads (about 2.5 effective cores on the loaded box), 329 MB of
+buffers.
+
+| train s | ES iterations (seed 1) | NashConv PR mbb (seed 1 / 2) | NashConv IR mbb | ES avg pos regret mbb | seed-pair L1 | edge L1 | class EV mbb |
+|---|---|---|---|---|---|---|---|
+| 2.0 | 1.0M | 1798 / 1874 | 1540 / 1612 | 6380 / 6392 | 0.54 | 0.59 | 70.5 |
+| 4.7 | 1.9M | 1145 / 999 | 871 / 703 | 3775 / 3179 | 0.50 | 0.57 | 55.8 |
+| 11 | 4.2M | 724 / 700 | 412 / 389 | 2012 / 1867 | 0.41 | 0.59 | 22.5 |
+| 26 | 9.6M | 542 / 563 | 225 / 228 | 1048 / 1024 | 0.32 | 0.52 | 14.9 |
+| 60 | 26M | 494 / 498 | 145 / 159 | 492 / 599 | 0.26 | 0.44 | 10.6 |
+
+The two bounds separate as training goes on: IR (the abstract deviation) keeps falling (145 mbb at 60 s, down
+35-45 % per 2.3x of time), while PR (the perfect-recall responder) flattens near 500 mbb. That plateau is the
+abstraction's floor showing through PR: with 1,000 buckets the bucket sequence nearly identifies the hand, so PR
+approaches the real-game best response, which no trainer at this abstraction can push down. Hence the IR curve
+ranks trainers, and PR's gap above it measures the abstraction. The seed spread is still large at 60 s (a quarter
+of the range plays differently between two seeds): one flop and one minute is far from converged preflop.
+
+K4RESULTS
+
+**(d)** was smoke-tested only (synthetic 8/8/8 buckets, 2M iterations, `--save-ref` then `--ref`, MC19 root values
+with 32k deals): the path works end to end; no curve yet.
 
 ## 6. Deferred runs
 
-DEFERRED
+Long measurements, each under the timing lock, one run per config. From `~/gpusolver/wf/mc11c1` (or any build
+with `mc11c_converge`), with
 
-## 7. Tests
+```
+B=build/mc11c_converge
+SPOT=src/schemas/examples/v2/hu_100bb_blueprint.ispot
+ABS="--abstraction 83302f478e69102d490a5a33c2ce6781d8d46fc83fee033336696f384409fed3 --abs-dir $HOME/gpusolver/mc9/abs"
+L="flock $HOME/gpusolver/.measure.lock"
+```
+
+1. **(c) K = 1 reference** (2 x 2 h of ES plus about 25 evaluations at about 1 min on a quiet box):
+   `$L $B --game reduced --flops 1 --lean --spot $SPOT $ABS --trainer es --seconds 7200 --snapshots 12 --first 30
+   --seeds 2 --threads 12 --eval-threads 12 --save-ref runs/red1_lean_ref.ref --label red1_lean_ref
+   --csv runs/red1_lean_ref.csv --json runs/red1_lean_ref.json`.
+   Its `pair` rows at 2 h are the floor for distances to it.
+2. **(c) K = 1 curves against the reference** (ES defaults, then the variants of §4.1):
+   `$L $B --game reduced --flops 1 --lean --spot $SPOT $ABS --trainer es --seconds 1800 --snapshots 10 --first 10
+   --seeds 2 --threads 12 --eval-threads 12 --ref runs/red1_lean_ref.ref --label red1_es --csv runs/red1_es.csv
+   --json runs/red1_es.json`; the same with `--epoch-rounds 0` (no discounting), `--discount-until 1e8`,
+   `--average swa` and `--average pass`, each with its own `--label`.
+3. **(c) K = 4 and K = 16**: as 1 and 2 with `--flops 4` (about 4x the evaluation time and buffers) and
+   `--flops 16` (about 16x: roughly 15 min an evaluation on a quiet box, about 5 GB of buffers; use
+   `--snapshots 6`). A K = 4 reference at 4 h.
+4. **(c) with the full menu** (no `--lean`, K = 1): about 10x the lean evaluation time; `--snapshots 6`,
+   `--ir-sweeps 1`, optionally `--no-pr` to halve it. Decides whether the lean menu ranks trainers as the full one
+   does.
+5. **(d) reference**: `$L $B --game full --spot $SPOT $ABS --trainer es --seconds 14400 --snapshots 8 --first 600
+   --seeds 2 --threads 12 --eval-threads 12 --value-deals 1e6 --save-ref runs/full_ref.ref --label full_ref
+   --csv runs/full_ref.csv --json runs/full_ref.json`; then curves with `--ref runs/full_ref.ref --seconds 3600`.
+6. **(b) with equity leaves** (`--leaf equity`) and **(a) at 15 and 25 bb**, ES vs `--trainer class-cfr`, a few
+   minutes each (not timing-critical, but the CSV times are wall times, so a quiet box is better).
+
+## 7. Open questions
+
+* **Which abstract measure ranks trainers.** PR is an upper bound that, with 1,000 buckets, mostly measures the
+  abstraction (it plateaued at about 500 mbb on (c) K = 1); IR is a lower bound found by coordinate ascent, not the
+  exact abstract best response. The harness reports both, and the note proposes the IR curve (with the seed
+  spread and the distance to a reference) as the ranking measure. If a tighter abstract bound is wanted, more IR
+  sweeps (`--ir-sweeps n`) raise it monotonically; on the brute-force case the second sweep added 0.1 %.
+* **Game (c) is a different preflop game** (preflop ranges see only K flops). Ranking trainers on it assumes the
+  ranking carries over to (d); K = 4 and 16 runs (§6) check that it is stable in K.
+* **The first K canonical flops** (the benches' shuffled list) are the conservative choice; a stratified choice
+  (by texture) may represent (d) better at small K. `--boards` takes any list.
+* **Evaluator cost.** One evaluation of the lean K = 1 game takes 40-50 s here (about 25 core-seconds of
+  memory-bound vector work); the perfect-recall combine (random access over sparse groups) is the largest piece
+  (`GS_FLOPS_EVAL_PROFILE=1` prints the split). A GPU port, or a perfect-recall-major layout of the river, would cut
+  it if the full-menu or K = 16 curves are needed often.
+* **The edge threshold** (0.05 bb) and the worst-class reach floor (1e-3) are first guesses; the per-node JSON
+  keeps enough to recompute.
+* **ES in hogwild mode** (the default with flop roots) is not reproducible per seed; the seed spread includes the
+  thread interleaving. `--mode deterministic` makes seeds reproducible (tested) at some speed cost.
+* **(a)/(b) reference tolerance**: `--fw-target` (1e-6 bb) puts a 1e-4 L1 floor under distances; ES is two orders
+  above it, the full-width class CFR reaches it.
+
+## 8. Tests
 
 `tests/mccfr_engine/test_mc11c.cpp` (gpusolver_mccfr_tests, filter `mc11c`):
 
@@ -181,7 +295,5 @@ DEFERRED
   values from pushfold_exact average to the seat values.
 * `mc11c_es_on_flop_set_deterministic`: ES on a flop-set blueprint, deterministic mode: same tables at 1 and 4
   threads, another seed differs.
-
-## 8. Open questions
-
-OPEN
+* `mc11c_root_values_match_exact`: (d)'s values: MC19's sampled root values through `values_of_root` (blinds
+  subtracted) agree with pushfold_exact's 338 class values and 169 root action values (max |z| 3.7 at 2^19 deals).
