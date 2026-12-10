@@ -686,14 +686,22 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
   const std::vector<double> sig = sigma_table(node, k);
   const size_t nb = I.nb[size_t(L)];
   if (nd.actor != p) {
+    // The sum over the actions. A child's val / pr / ir are often one buffer (a terminal; a subtree without the
+    // responder's decisions), so the sums share buffers while every child's do, and a sum is split off (copied)
+    // when a child's stop sharing. The first child's buffers become the sums (nothing else holds them). This
+    // halves the memory traffic of the river, which dominates.
     Outs acc;
-    if (want_val) acc.val = zeros(L);
-    if (want_pr) acc.pr = zeros(L);
-    if (want_ir) acc.ir = zeros(L);
     Buf ra = pool_.get(L);
     double* rax = ra.get();
+    auto same = [](const Buf& x, const Buf& y) { return x && y && x.get() == y.get(); };
+    auto copy = [&](const Buf& from) {
+      Buf to = pool_.get(L);
+      double* tx = to.get();
+      const double* fx = from.get();
+      par(I.pool, nb, 64, [&](size_t b0, size_t b1) { std::copy(fx + b0 * H, fx + b1 * H, tx + b0 * H); });
+      return to;
+    };
     auto add = [&](Buf& to, const Buf& from) {
-      if (!to) return;
       double* tx = to.get();
       const double* fx = from.get();
       par(I.pool, nb, 64, [&](size_t b0, size_t b1) {
@@ -706,9 +714,23 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
           rax[i] = r[i] == 0 ? 0.0 : r[i] * sig[size_t(key(node, L, i)) * k + a];
       });
       Outs oa = walk(t.child(node, a), L, rax, own);
-      add(acc.val, oa.val);
-      add(acc.pr, oa.pr);
-      add(acc.ir, oa.ir);
+      Buf* A[3] = {&acc.val, &acc.pr, &acc.ir};
+      const Buf* C[3] = {&oa.val, &oa.pr, &oa.ir};
+      if (a == 0) {
+        for (int x = 0; x < 3; ++x) *A[x] = *C[x];
+        continue;
+      }
+      for (int x = 0; x < 3; ++x) {
+        if (!*A[x]) continue;
+        for (int y = 0; y < x; ++y)
+          if (same(*A[y], *A[x]) && !same(*C[y], *C[x])) {
+            *A[x] = copy(*A[x]);
+            break;
+          }
+        bool shared = false;
+        for (int y = 0; y < x; ++y) shared = shared || same(*A[y], *A[x]);
+        if (!shared) add(*A[x], *C[x]);
+      }
     }
     return acc;
   }
