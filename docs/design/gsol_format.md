@@ -49,7 +49,7 @@ offsets are relative to `data_start` so the header never depends on its own leng
 | `save_mode` | string | `standard` (v0.1), `full`, `no_rivers`, `no_turns` |
 | `spot` | object | the normalized `gs.spot/2` the tree was built from (schemas/gs.spot.v2.json) |
 | `spot_key` | string | `"<v>:<hex>"` index key (D36), version 3 (`3:<hex>`, spot_v2.md §7); omitted when not computed |
-| `provenance` | object | `engine`, `version`, `git`, `backend`, `options` (engine JSON), `iterations`, `metrics` (id → value), `trace` (array of `[iteration, seconds, value]`), `wall_s`, `machine`, `created` (RFC 3339 UTC); optional (v0.2, W1): `parent_solution_id`, the solution this one re-saves or continues (gui_contracts.md §4.5–§4.6) |
+| `provenance` | object | `engine`, `version`, `git`, `backend`, `options` (engine JSON), `iterations`, `metrics` (id → value), `trace` (array of `[iteration, seconds, value]`), `wall_s`, `machine`, `created` (RFC 3339 UTC); optional (v0.2, W1): `parent_solution_id`, the solution this one re-saves or continues (gui_contracts.md §4.5–§4.6); optional (MC11): `derived_from`, the blueprint flop root a heads-up solve was projected from (§3.1) |
 | `tree` | object | `fingerprint` (`"fnv1a64:<16 hex>"` over the `tree` section bytes), `nodes`, `section` (`"tree"`) |
 | `layout` | object | `hand_order` (`"engine"`: hands section order), `isomorphism` (bool), `quant` (`u16` / `u8`), `boards_fingerprint` (`"fnv1a64:<hex>"` over the `boards` section; omitted without chance nodes) |
 | `sections` | array | `{name, offset, length, codec, required, street?}` in file order |
@@ -57,6 +57,36 @@ offsets are relative to `data_start` so the header never depends on its own leng
 
 Section codecs: `raw` (bytes as described), `json` (canonical JSON text), `chunked` (the section carries its
 own chunk table with a codec per chunk, §4.4), `zstd` (the whole section is one zstd frame).
+
+### 3.1 `provenance.derived_from` (MC11, 2026-12-09)
+
+A heads-up postflop solve of a blueprint's projected flop root (`Solution::project`, gui_contracts.md §4.16) records
+where its spot came from. The object is `Projection::derived_from_json`, passed to the `hu_postflop` engine as the
+engine option `derived_from` and written unchanged (canonical JSON) to `provenance.derived_from` of the live solution
+and of every save; a continued Full save keeps the file's when the request has none. The solve does not read it.
+
+| Key | Type | Content |
+|---|---|---|
+| `kind` | string | `"hu_flop_projection"` |
+| `solution_id` | string | the source file's `solution_id`; `""` when projected from a live job (not saved yet) |
+| `source_spot_key` | string | the source solution's `spot_key` (version 3; the blueprint's spot, not the projected one) |
+| `engine`, `iteration` | string, number | the source's engine (`nlhe_mccfr`) and its iteration (rounds) when projected |
+| `path` | string | the blueprint's flop decision `<prefix>/D<flop>`, canonical (node_paths.md §8; flop cards sorted) |
+| `root` | string | the flop root (the preflop line, ending at the chance node) |
+| `board` | string | the flop as dealt in `path` (`"QsJh2h"`) |
+| `seats`, `seat_ids` | arrays | the source's seat numbers and ids of the projected seats, `[OOP, IP]` = the projected spot's seats 0 and 1 |
+| `tree` | string | `"blueprint"` (the root's `tree.postflop` sizes tree) or `"chosen"` (another tree) |
+| `abstraction` | string | the blueprint's abstraction fingerprint (absent without one) |
+| `translation` | object | `prefix`: the blueprint path of the projected root (= `path`); `suit_map`: 4 numbers, `map[blueprint suit] = projected suit` (suits c d h s = 0..3; the identity as written by `project`) |
+
+**How paths translate.** A blueprint path `<prefix>/D<flop>/<suffix>` is the projected path `<suffix>` (`-` at
+the flop decision): the postflop trees are the same node for node (the projection compiles the blueprint's own
+template, mc10.md §6), so action tokens carry over unchanged and every dealt card goes through `suit_map`. The
+reverse prepends `prefix` and maps cards back. A solve reused for another blueprint flop of the same line with the
+same `spot_key` (a suit-isomorphic flop) translates with the permutation between the two (`spot_suit_map`) in
+place of the stored map; `to_projected_path` with no map finds it from the two flops itself
+(preflop ranges are suit-symmetric, so any permutation carrying one flop onto the other will do). Readers ignore
+unknown keys; a reader that does not know `derived_from` loses nothing but the link.
 
 ## 4. Sections
 

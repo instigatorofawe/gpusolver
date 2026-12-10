@@ -57,6 +57,16 @@ class StubBackend final : public session::SolveBackend {
     if (req.options.engine_json.find("\"_test_fail_oom\":true") != std::string::npos) throw std::bad_alloc();
     backend_ = req.options.engine_json.find("\"backend\":\"cpu\"") != std::string::npos ? "cpu" : "hybrid";
     spot_json_ = req.spot_json.empty() ? default_stub_spot_json() : req.spot_json;
+    // MC11 / UA2: the engine option derived_from (an exact solve of a blueprint's projected flop) is recorded in
+    // provenance as the real engine does (gsol_format.md §3.1), so the app's links work on the stub too.
+    derived_from_.clear();
+    if (req.options.engine_json.find("\"derived_from\"") != std::string::npos) {
+      const nlohmann::json o = nlohmann::json::parse(req.options.engine_json, nullptr, false);
+      if (o.is_object() && o.contains("derived_from") && !o["derived_from"].is_null()) {  // null = not given
+        if (!o["derived_from"].is_object()) throw std::invalid_argument("derived_from must be an object");
+        derived_from_ = o["derived_from"].dump();
+      }
+    }
     locks_json_.clear();
     overrides_.clear();
     // U5: Job::build_from_file sets "_resume_file" in engine_json; restore the saved iteration from its header.
@@ -76,6 +86,12 @@ class StubBackend final : public session::SolveBackend {
           in.read(reinterpret_cast<char*>(&hlen), 8) && hlen < (16ull << 20)) {
         std::string hdr(size_t(hlen), '\0');
         if (in.read(hdr.data(), std::streamsize(hlen))) {
+          if (derived_from_.empty()) {  // a continued save keeps the file's link (as the real engine)
+            const nlohmann::json h = nlohmann::json::parse(hdr, nullptr, false);
+            if (h.is_object() && h.contains("provenance") && h["provenance"].is_object() &&
+                h["provenance"].contains("derived_from") && h["provenance"]["derived_from"].is_object())
+              derived_from_ = h["provenance"]["derived_from"].dump();
+          }
           const size_t ik = hdr.find("\"iterations\":");
           if (ik != std::string::npos) {
             const long it = std::strtol(hdr.c_str() + ik + 13, nullptr, 10);
@@ -102,7 +118,8 @@ class StubBackend final : public session::SolveBackend {
   std::string spot_json() const override { return spot_json_; }
   std::string provenance_json() const override {
     return R"({"engine":"hu_postflop","version":"stub","backend":")" + backend_ + R"(","iterations":)" +
-           std::to_string(iteration_) + "}";
+           std::to_string(iteration_) + (derived_from_.empty() ? std::string() : ",\"derived_from\":" + derived_from_) +
+           "}";
   }
 
   void set_performance(Performance, int32_t threads) override { threads_ = threads > 0 ? threads : 12; }
@@ -659,6 +676,7 @@ class StubBackend final : public session::SolveBackend {
   bool iso_ = true, loaded_ = false;
   bool has_full_state_ = true;
   std::string backend_ = "hybrid", spot_json_, locks_json_;
+  std::string derived_from_;  // UA2: the engine option, written to provenance
   std::map<std::string, std::vector<float>> overrides_;
   int32_t threads_ = 12;
   uint32_t iteration_ = 0, values_iteration_ = 0;
@@ -671,10 +689,11 @@ std::unique_ptr<session::SolveBackend> make_stub_backend(StubBackendOptions opts
 }
 
 std::unique_ptr<session::SolveBackend> make_loaded_stub_backend(const std::string& spot_json, uint32_t iteration,
-                                                                bool full) {
+                                                                bool full, const std::string& engine_json) {
   auto b = std::make_unique<StubBackend>(StubBackendOptions{0, false});
   BuildRequest req;
   req.spot_json = spot_json;
+  req.options.engine_json = engine_json;
   b->build(req, [](const std::string&) {}, [](const std::string&) {});
   b->set_performance(Performance::kBalanced, 0);
   b->set_loaded(iteration, full);

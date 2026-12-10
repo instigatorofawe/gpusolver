@@ -2683,6 +2683,7 @@ void Gate::build_steps() {
   add_mc7_steps(h);
   add_mc7b_steps(h);
   add_ua1_steps(h);
+  add_ua2_steps(h);  // UA2: Solve This Flop Exactly (gate_ua2.cpp)
 }
 
 }  // namespace

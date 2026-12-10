@@ -49,6 +49,12 @@ bool zero_fingerprint(const std::string& fp);
 bool abstraction_chosen(const Options& o);
 // EngineOptions::engine_json of nlhe_mccfr (or pushfold_exact). Throws std::invalid_argument naming the bad member.
 Options parse_options(const std::string& text, bool pushfold_engine, bool has_flop_roots);
+// MC19: the value options of files opened from now on (value_deals, value_se_bb, value_seconds of the result;
+// the defaults unless a test set them with set_open_value_options, preflop_backend.hpp).
+Options open_value_options();
+// set_open_value_options (preflop_backend.hpp): engine_json syntax, those three members only; empty restores the
+// defaults. False, and nothing changes, for any other member or a bad value.
+bool set_open_values(const std::string& json_text);
 // The gs.sol/2 `state` header object of a Full save, and back.
 json state_to_json(const mccfr::TrainerState& s, double prune_c);
 mccfr::TrainerState state_from_json(const json& j);

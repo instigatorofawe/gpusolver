@@ -51,6 +51,7 @@ AppModel::AppModel(AppPaths paths, UiPoster post_to_ui, std::string engine_id)
 }
 
 AppModel::~AppModel() {
+  exact_alive_.reset();  // UA2: answers of the exact-solve helper thread still queued are dropped
   settings_.unsubscribe(settings_token_);
   for (const auto& w : windows_) registry_.remove(w.get());
   windows_.clear();
@@ -220,6 +221,18 @@ void AppModel::close_window(Workspace* w) {
   const auto it = std::find_if(windows_.begin(), windows_.end(), [&](const auto& p) { return p.get() == w; });
   if (it == windows_.end()) return;
   registry_.remove(w);
+  // UA2: the session table keeps a closed exact solve by its file; links to a closed blueprint window go.
+  if (const std::string id = w->solution_id(); !id.empty() && w->browse_mode() && !w->solution_file().empty())
+    closed_files_.emplace_back(id, w->solution_file());
+  for (auto& e : exact_session_)
+    if (e.window == w) {
+      e = synced(e);
+      e.window = nullptr;
+    }
+  for (const auto& o : windows_) o->forget_blueprint(w);
+  availability_.erase(std::remove_if(availability_.begin(), availability_.end(),
+                                     [&](const auto& p) { return p.first == w; }),
+                      availability_.end());
   w->remember_ui_state();
   const fs::path key = w->browse_mode() ? w->solution_file() : w->document().file();
   if (!key.empty())

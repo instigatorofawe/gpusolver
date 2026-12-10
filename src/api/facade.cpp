@@ -7,6 +7,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "api/flop_eval.hpp"
 #include "api/internal.hpp"
 #include "mccfr_engine/preflop_backend.hpp"
 #include "api/v02_queries.hpp"
@@ -503,6 +504,96 @@ std::string Solution::canonical_path(const std::string& any_form, Status& out) n
   } catch (...) {
     out = {Code::kInternal, "canonical_path failed", ""};
     r.clear();
+  }
+  return r;
+}
+
+// MC11 (gui_contracts.md §4.16): projection, a query like node().
+Projection Solution::project(const ProjectQuery& q) noexcept {
+  Projection r;
+  try {
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      try {
+        r = b.project(q);
+      } catch (const std::bad_alloc&) {
+        r = Projection{};
+        r.status = {Code::kOutOfMemory, "out of memory", q.path};
+      } catch (const std::exception& e) {
+        r = Projection{};
+        r.status = {Code::kInternal, e.what(), q.path};
+      }
+    });
+    if (c != Code::kOk) {
+      r = Projection{};
+      r.status = {c, code_message(c), q.path};
+    }
+  } catch (...) {
+    r = Projection{};
+    r.status = {Code::kInternal, "project failed", q.path};
+  }
+  return r;
+}
+Projection Solution::project(const std::string& path) noexcept {
+  ProjectQuery q;
+  try {
+    q.path = path;
+  } catch (...) {
+    Projection r;
+    r.status = {Code::kOutOfMemory, "out of memory", ""};
+    return r;
+  }
+  return project(q);
+}
+
+// MC11 (preflop_scope.md §5.6): the backend is held only to copy the projection and the abstract strategy; the
+// exact solve and the measurements run on the caller's thread (src/api/flop_eval.cpp).
+FlopEval Solution::evaluate_flop(const FlopEvalQuery& q) noexcept {
+  FlopEval r;
+  try {
+    ProjectQuery pq;
+    pq.path = q.path;
+    Projection proj;
+    std::shared_ptr<const session::AbstractRootPolicy> pol;
+    Status ps;
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      try {
+        proj = b.project(pq);
+        if (proj.status.ok()) pol = b.abstract_policy(proj.root_path, ps);
+      } catch (const std::bad_alloc&) {
+        ps = {Code::kOutOfMemory, "out of memory", q.path};
+      } catch (const std::exception& e) {
+        ps = {Code::kInternal, e.what(), q.path};
+      }
+    });
+    if (c != Code::kOk) {
+      r.status = {c, code_message(c), q.path};
+      return r;
+    }
+    if (!proj.status.ok()) {
+      r.status = proj.status;
+      return r;
+    }
+    if (!pol) {
+      r.status = ps.ok() ? Status{Code::kUnsupported, "no abstract postflop strategy", q.path} : ps;
+      return r;
+    }
+    if (!proj.projected_path.empty() && proj.projected_path != "-") {
+      r.status = {Code::kInvalidArgument, "evaluate the flop decision: " + proj.root_path, q.path};
+      return r;
+    }
+    r = detail::evaluate_flop(proj, *pol, q);
+  } catch (const std::bad_alloc&) {
+    r = FlopEval{};
+    r.status = {Code::kOutOfMemory, "out of memory", q.path};
+  } catch (const std::invalid_argument& e) {
+    r = FlopEval{};
+    r.status = {Code::kInvalidArgument, e.what(), q.path};
+  } catch (const std::exception& e) {
+    r = FlopEval{};
+    r.status = {Code::kInternal, e.what(), q.path};
+  } catch (...) {
+    r = FlopEval{};
+    r.status = {Code::kInternal, "evaluate_flop failed", q.path};
   }
   return r;
 }

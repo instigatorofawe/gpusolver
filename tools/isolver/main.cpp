@@ -4,6 +4,7 @@
 //   isolver check spot.json [--json]                validate a spot and estimate its memory
 //   isolver info  out.isol  [--json] [--open]       header, exploitability and settings of a solution
 //   isolver chart out.isol  [--path P] [--format F] preflop charts of a preflop solution or a .pfref (MC6)
+//   isolver eval  bp.isol   --path P [options]     a blueprint's flop root against its exact projection (MC11)
 //   isolver pio   import config.txt [-o spot.json]  PioSOLVER tree configuration text -> gs.spot/2
 //   isolver pio   export spot.json  [-o config.txt] gs.spot/2 -> PioSOLVER tree configuration text
 //
@@ -32,6 +33,7 @@ const char* const kUsage =
     "  check SPOT                validate a spot and estimate the memory a solve needs\n"
     "  info  FILE.isol           show a solution's header: spot, settings, exploitability\n"
     "  chart FILE                preflop charts of a preflop solution (gs.sol/2) or a push/fold .pfref\n"
+    "  eval  FILE.isol           a blueprint's heads-up flop roots against exact solves (T1-T3)\n"
     "  pio   import CONFIG       convert PioSOLVER tree configuration text to gs.spot/2\n"
     "  pio   export SPOT         convert gs.spot/2 to PioSOLVER tree configuration text\n"
     "  help  [COMMAND]           show help for a command\n"
@@ -73,6 +75,7 @@ int dispatch(int argc, char** argv) {
   if (cmd == "info") return isolver::cmd_info(argc, argv, 2);
   if (cmd == "chart") return isolver::cmd_chart(argc, argv, 2);
   if (cmd == "pio") return isolver::cmd_pio(argc, argv, 2);
+  if (cmd == "eval") return isolver::cmd_eval(argc, argv, 2);
   std::fprintf(stderr, "isolver: unknown command '%s'\n\n%s", cmd.c_str(), kUsage);
   return isolver::kExitUsage;
 }

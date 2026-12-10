@@ -93,6 +93,26 @@ Categories classify_board(const I32Vec& board) noexcept;  // v0.2
 // NodeFlags::pot_players 3, also with two live seats after a postflop fold) is returned as it is.
 NodeView live_seat_view(const NodeView& view) noexcept;
 
+// MC11 (gui_contracts.md §4.16; unified_app.md §3.5): path translation between a blueprint and the exact solve of
+// a projection. `derived_from_json` is the projection's provenance.derived_from (Projection::derived_from_json, or a
+// saved solve's provenance): its `path` is the blueprint's flop decision "<prefix>/D<flop>", the projected spot's
+// root "-". A blueprint path "<prefix>/D<flop>/<suffix>" translates to "<suffix>" ("-" at the flop decision) with
+// every dealt card mapped by the suit map; the reverse prepends the root and maps cards back.
+// `suit_map` (4 entries, map[blueprint suit] = projected suit): empty = derived_from's translation.suit_map; for a
+// blueprint flop other than derived_from's board (an isomorphic flop: a cache hit, unified_app.md §3.5) the map that
+// carries that flop onto the board (spot_suit_map gives it between two spots with equal keys). The preflop steps
+// must equal derived_from's prefix (seat prefixes ignored). Pure string work: no navigation, so isomorphic turn
+// and river cards keep their display suits (each solution's canonical_path resolves them). kInvalidArgument for a
+// malformed derived_from, path or map; kNotFound for a path of another line or flop, or above the flop decision.
+PathTranslation to_projected_path(const std::string& derived_from_json, const std::string& blueprint_path,
+                                  const U8Vec& suit_map) noexcept;
+PathTranslation to_blueprint_path(const std::string& derived_from_json, const std::string& projected_path,
+                                  const U8Vec& suit_map) noexcept;
+// The suit map carrying heads-up flop spot `from` onto spot `to` when both have the same spot_key (version 3): their
+// boards and ranges are suit-isomorphic (map = inverse(to's suit_perm) after from's). kInvalidArgument when either is
+// not a valid postflop spot or the keys differ.
+SuitMap spot_suit_map(const std::string& from_spot_json, const std::string& to_spot_json) noexcept;
+
 // v0.2 (E10; gui_contracts.md §4.13): the lock editor's slider move (types.hpp LockAdjust). kInvalidArgument for
 // wrong sizes or a target that does not sum to a positive value.
 LockAdjustResult adjust_lock_strategy(const LockAdjust& in) noexcept;

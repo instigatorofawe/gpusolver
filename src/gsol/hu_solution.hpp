@@ -71,6 +71,7 @@ struct SaveExtras {
   std::vector<OptionalSection> optional;  // summaries and values (summaries.hpp: optional_sections)
   const Arena* state = nullptr;           // kFull: the solver's arena (regrets + cumulative strategy)
   std::string parent_solution_id;         // provenance.parent_solution_id ("" = none)
+  std::string derived_from_json;          // MC11: provenance.derived_from, a JSON object ("" = none; gsol_format.md §3.1)
 };
 
 // The save hook for an engine solve (live backend, E1): Standard (required sections + extras.optional) or Full

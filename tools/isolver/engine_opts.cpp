@@ -119,6 +119,12 @@ gs::api::EngineOptions engine_options(const SolveSettings& s) {
   if (s.engine_id == "hu_postflop") {
     j["backend"] = s.backend;
     j["isomorphism"] = s.isomorphism;
+    // MC11: a projected spot's document (isolver eval --project) names its source; the engine records it in the
+    // solve's provenance. backend and isomorphism above may come from flags, so only this member is copied.
+    if (!s.doc_options.empty()) {
+      const auto d = nlohmann::ordered_json::parse(s.doc_options, nullptr, false);
+      if (d.is_object() && d.contains("derived_from")) j["derived_from"] = d["derived_from"];
+    }
   } else if (!s.doc_options.empty()) {
     j = nlohmann::ordered_json::parse(s.doc_options);
   }

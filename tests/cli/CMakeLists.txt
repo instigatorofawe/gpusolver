@@ -1,6 +1,6 @@
 # isolver end-to-end tests: the built binary on the tiny river spot of the gs.sol goldens (seconds).
 set(_isolver_work ${CMAKE_CURRENT_BINARY_DIR}/isolver_work)
-foreach(_case usage check_valid check_invalid solve_info solve_raked solve_spotdoc pio preflop threeway includes)
+foreach(_case usage check_valid check_invalid solve_info solve_raked solve_spotdoc pio preflop threeway eval includes)
   add_test(NAME isolver_${_case}
     COMMAND ${CMAKE_COMMAND}
       -DISOLVER=$<TARGET_FILE:isolver> -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DWORK_DIR=${_isolver_work}

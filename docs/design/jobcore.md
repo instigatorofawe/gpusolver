@@ -224,6 +224,21 @@ last 10,000 lines with absolute cursors. `progress(cursor)` copies the snapshot 
 `cursor` and the new cursor (µs; Swift polls at 10 Hz, D5). `wait_progress(after_seq, timeout)` (v0.3 CLI)
 blocks until `seq > after_seq`.
 
+**State order (fix, 2026-12-09).** The state reaches the board in the order of the transitions: `publish_state`
+reads `state_` and updates the board under the job's lock (lock order: the job's lock, then the board's; the
+board never calls back). It used to read the state under the lock and update the board after releasing it, so
+two publishers could cross: a Build's command thread, preempted after reading `kBuilding`, published it after the
+worker had already failed the build and published `kFailed`, and `Progress` showed `kBuilding` with no phase
+until the next command, while `state()` said `kFailed`. A build refused at once on a loaded machine hit it: the
+first job of `gpusolver_mccfr_tests mc14_api_three_way_flop` (no abstraction: refused at once) stalled
+in 21 of 200 runs at load 25-30 on 16 threads (0 of 80 with the fix), which looked like a lost wakeup at job
+start (worker and launcher asleep; both were idle, the worker after the failed build). The kernel's private
+futex hash was ruled out (8 of 60 stalled with the process on the global hash). The window needs the command
+thread delayed for the whole failed build, which the cold first job of a fresh process on a loaded machine gives
+and back-to-back jobs in one warm process did not (0 stalls in 11,000 failing builds before the fix), so the
+test holds it there: `api_job_core_state_reaches_progress_in_order` (`JobCoreOptions::on_publish_state`, a test
+hook, keeps the command thread 200 ms between reading the state and publishing it; fails before the fix).
+
 ## 7. Save hook (E7a)
 
 `save(file, mode, generation)` is accepted in stopped / finished only (table column `save`). Since E7c a

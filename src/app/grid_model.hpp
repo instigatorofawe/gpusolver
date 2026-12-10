@@ -63,7 +63,7 @@ struct GridCell {
   bool filtered = false;
   // U15: generalized fill rect within the cell [0..1] and opacity (supports all CellFill modes).
   float fill_x = 0, fill_y = 0, fill_w = 1, fill_h = 1, fill_alpha = 1;
-  // MC19 (gui_contracts.md §4.16): the class EV shown (EV view, Strategy+EV corner) has a standard error above
+  // MC19 (gui_contracts.md §4.17): the class EV shown (EV view, Strategy+EV corner) has a standard error above
   // NumberFormat::kEvUncertainBb: the EV view greys the heat colour and the corner starts with "~".
   bool uncertain = false;
   std::string ev_se;  // the class EV's standard error ("±0.05 bb") when the node serves one; tooltips

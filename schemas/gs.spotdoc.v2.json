@@ -45,7 +45,7 @@
         },
         "options": {
           "type": "object",
-          "description": "engine_json, described by EngineInfo.options_schema_json of engine_id (hu_postflop: backend, isomorphism; nlhe_mccfr: mccfr.md section 6)"
+          "description": "engine_json, described by EngineInfo.options_schema_json of engine_id (hu_postflop: backend, isomorphism, derived_from (gsol_format.md section 3.1); nlhe_mccfr: mccfr.md section 6)"
         }
       }
     },

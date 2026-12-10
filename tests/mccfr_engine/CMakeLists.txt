@@ -9,6 +9,7 @@ add_executable(gpusolver_mccfr_tests
   test_multiway_tree.cpp
   test_mc14_blueprint.cpp
   test_mc14_flop.cpp
+  test_bridge_api.cpp  # MC11
   test_mc19_values.cpp)
 target_include_directories(gpusolver_mccfr_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_include_directories(gpusolver_mccfr_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

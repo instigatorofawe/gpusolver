@@ -424,6 +424,15 @@ std::string make_solution(const std::filesystem::path& spot_file, const nlohmann
   return r.status.ok() ? std::string() : "save: " + r.status.message;
 }
 
+}  // namespace
+
+std::string make_gate_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,
+                               const std::filesystem::path& out, const std::function<void(nlohmann::json&)>& edit) {
+  return make_solution(spot_file, extra, out, edit);
+}
+
+namespace {
+
 struct MC7b {
   MC7 m;
   std::filesystem::path six, bp;

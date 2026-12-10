@@ -154,13 +154,17 @@ CheckResult check_preflop(const std::string& json_text);
 // this text is the exact engine's TreeConfig for the root, which is what the blueprint's postflop subtree is
 // built from, so the two trees are the same by construction (tested node for node, mc10.md). Throws
 // std::invalid_argument when `root` is not a flop root with a postflop entry, or the spot is not normalized.
+// MC11: a non-empty `tree_json` (a gs.spot/2 `tree` object, e.g. a "sizes" tree) replaces the entry's tree; any
+// heads-up flop root then projects, with or without a tree.postflop entry.
 std::string postflop_root_spot(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
                                int32_t root, const std::string& board,
-                               const std::array<std::string, 2>* ranges = nullptr);
-// MC14: the same for a root of two or three live seats: heads-up exactly as above; three-way, the three live
-// seats in seat order, each with its own chips behind (capped at the largest other stack: chips no one can match
-// are never at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose
-// compile_multiway() tree is the blueprint's three-way template. `ranges` (one per live seat) may be null.
+                               const std::array<std::string, 2>* ranges = nullptr,
+                               const std::string* tree_json = nullptr);
+// MC14: the same for a root of two or three live seats: heads-up exactly as above, on the entry's tree (no MC11
+// tree_json: chosen trees project heads-up roots through postflop_root_spot); three-way, the three live seats in
+// seat order, each with its own chips behind (capped at the largest other stack: chips no one can match are never
+// at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose compile_multiway() tree
+// is the blueprint's three-way template. `ranges` (one per live seat) may be null.
 // Coarse by default: a three-way root whose entry has no `players` predicate plays kCoarseThreeWayTree (the
 // entry's sizes are its heads-up roots'); only an entry with "players": 3 sets a three-way root's sizes.
 std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,

@@ -173,6 +173,8 @@ One window takes a hand from preflop to the river:
 
 ### 3.5 Solve the flop exactly (moved from MC11's row into UA2)
 
+*Built in UA2 (2026-12-09): ua2.md says what was built, the deviations and the open questions.*
+
 - **API.** `Solution::project(path)` takes a flop root and returns a heads-up gs.spot/2:
   - seats [OOP, IP], effective stack, pot, the line's `tree.postflop` sizes, game and rake;
   - both ranges, from the live seats' `reach`.
@@ -183,8 +185,8 @@ One window takes a hand from preflop to the river:
   semantics for study (§5.7).
 - **Where it opens:** a new heads-up window, linked to the blueprint line, that builds and solves to the
   document's default target. The result is **saved automatically** to the library, so it can be found again,
-  with `provenance.derived_from` = {blueprint solution id, path}. The contract is defined in gsol_format.md by
-  UA2.
+  with `provenance.derived_from` = {blueprint solution id, path}. The contract is defined in gsol_format.md §3.1
+  (MC11, 2026-12-09; the engine writes it, UA2 builds the command on it).
   - The blueprint line shows "Exact solution available" at that flop, which opens it.
   - The re-solve shows "From blueprint…", which goes back.
 - **Path translation.** A blueprint path is `<preflop prefix>/D<flop>/<postflop suffix>`. The exact solve's
@@ -313,7 +315,8 @@ parallel with the contract change landing first, and MC11 rebasing onto it.
 UA1 stage 1 (ua1.md §1.7) fixed gui.md §1.1, node_paths.md lines 141 and 149, and preflop_scope.md's E7b
 mentions; the MC11 row had been fixed already. UA1 stage 2 (ua1.md §2.6) fixed gui.md §1.3 and §2.2 and
 plo_scope.md §2.4, §7.2 and §7.3 (the rename is marked decided but not done; §9.1 #6 keeps its timing open).
-Left: gsol_format.md's `derived_from`, which UA2 defines with the code that writes it.
+MC11 then defined gsol_format.md's `derived_from` (§3.1) with the code that writes it, and UA2 builds the
+command on it (ua2.md).
 
 - **gui.md:**
   - §1.1 (line 343) still says "SwiftUI".
@@ -327,7 +330,7 @@ Left: gsol_format.md's `derived_from`, which UA2 defines with the code that writ
   - The MC13 row and lines 886 and 1111 describe E7b as unscheduled; E7b is done.
   - The MC11 row still lists "Solve this spot…", which this scope moves to UA2.
 - **gsol_format.md:** `provenance.derived_from` is used in preflop_scope.md §5.7 and §7.7 but not defined here
-  (UA2 defines it).
+  (UA2 defines it). *Done: MC11 defined it, gsol_format.md §3.1.*
 
 ## 8. Questions for the user, resolved
 

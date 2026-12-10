@@ -956,6 +956,16 @@ TEST(spot_engine_registry) {
   CHECK(o.backend == "cpu" && !o.isomorphism);
   const auto d = gs::spot::parse_engine_json("");
   CHECK(d.backend == "hybrid" && d.isomorphism);
+  // MC11: derived_from (an object) is provenance only; anything else is refused.
+  CHECK(schema["properties"].contains("derived_from"));
+  CHECK(gs::spot::parse_engine_json(R"({"derived_from":{"path":"C/X/DQsJh2h"}})").isomorphism);
+  bool threw = false;
+  try {
+    gs::spot::parse_engine_json(R"({"derived_from":"C/X"})");
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
 }
 
 // ---- E4 review fixes ------------------------------------------------------------------------------------

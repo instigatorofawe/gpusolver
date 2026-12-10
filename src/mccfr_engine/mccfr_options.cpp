@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 
 #include "mccfr_engine/buckets.hpp"
@@ -38,7 +39,33 @@ void parse_value_options(const json& j, Options& o) {
     }
 }
 
+// set_open_value_options: the value options of files opened from now on (defaults unless a test set them).
+std::mutex g_open_values_mu;
+Options g_open_values;
+
 }  // namespace
+
+Options open_value_options() {
+  std::lock_guard lk(g_open_values_mu);
+  return g_open_values;
+}
+
+bool set_open_values(const std::string& json_text) {
+  Options o;
+  if (!json_text.empty()) {
+    const json j = json::parse(json_text, nullptr, false);
+    if (!j.is_object()) return false;
+    try {
+      check_keys(j, {"value_deals", "value_se_bb", "value_seconds"}, "");
+      parse_value_options(j, o);
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  std::lock_guard lk(g_open_values_mu);
+  g_open_values = std::move(o);
+  return true;
+}
 
 bool zero_fingerprint(const std::string& fp) {
   const std::string hex = fp.rfind("sha256:", 0) == 0 ? fp.substr(7) : fp;

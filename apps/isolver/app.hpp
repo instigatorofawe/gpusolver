@@ -89,6 +89,9 @@ class App {
   void add_node_favorite(Document& from);             // U5: ⌘D
   void add_spot_favorite(Document& from);             // U5: Favorites ▸ Add Current Spot
   void enforce_registry_budget(Document* active);     // U5: SolverRegistry parking
+  // UA2 (unified_app.md §3.5): Solve This Flop Exactly, From Blueprint and Solve Further from `from`; the
+  // window they open or show comes forward (answered later: the lookups run off the UI thread).
+  void exact_command(std::string_view id, Document& from);
   void open_with_dialog(Document* parent);
   std::vector<Document*> documents() const;
   Document* frontmost() const;  // the last activated document window
@@ -187,6 +190,7 @@ class App {
   void reload_templates_and_ranges();
   void offer_recovery();
   void open_failed(const std::filesystem::path& p, const gs::api::Status& st);
+  void exact_result(const gs::app::Workspace* from, const std::string& label, const gs::app::AppModel::ExactResult& r);
 
   LaunchOptions opt_;
   std::filesystem::path exe_, config_dir_;

@@ -42,6 +42,18 @@ bool backend_given(const std::string& engine_json) {
 #endif
 
 namespace {
+// MC11: the engine option "derived_from" (an object) as canonical JSON, "" when absent or null (as every engine
+// option: spot::parse_engine_json). Any other value that is not an object is an error (it would be lost silently
+// otherwise).
+std::string derived_from_option(const std::string& engine_json) {
+  if (engine_json.find("derived_from") == std::string::npos) return {};
+  const solfile::json::Value v = solfile::json::parse(engine_json);
+  const solfile::json::Value* d = v.is_object() ? v.find("derived_from") : nullptr;
+  if (!d || d->is_null()) return {};
+  if (!d->is_object()) throw std::invalid_argument("engine options: derived_from must be a JSON object");
+  return solfile::json::canonical(*d);
+}
+
 // Reading a Full save to continue it (E7c): format problems fail the build with kFormat (a damaged state, a
 // tree / hands / boards mismatch, malformed header fields), so Progress::error tells them from a wrong spot or
 // option (kInvalidArgument). BuildError (kIo, kUnsupported) and std::bad_alloc pass through.
@@ -77,6 +89,10 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
   set_phase("tree");
   eopt_ = parse_hu_engine_options(req.options.engine_json);
   parent_solution_id_.clear();
+  // MC11 (gsol_format.md §3.1): the engine option "derived_from" (Solution::project's derived_from_json) is the
+  // provenance.derived_from of this solve, kept as given (canonical JSON). A continued Full save keeps its own
+  // unless the options name one.
+  derived_from_ = derived_from_option(req.options.engine_json);
   // Continuing a Full save (Job::build_from_file, E7b): the file's spot and isomorphism, checked like a load.
   std::optional<solfile::FileInfo> resume;
   if (!eopt_.resume_file.empty()) {
@@ -99,6 +115,9 @@ void HuBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const L
       eopt_.isomorphism = resume->header["layout"]["isomorphism"].as_bool("layout.isomorphism");
       if (const solfile::json::Value* id = resume->header.find("solution_id"); id && id->is_string())
         parent_solution_id_ = id->as_string();
+      if (const solfile::json::Value* pv = resume->header.find("provenance"); derived_from_.empty() && pv && pv->is_object())
+        if (const solfile::json::Value* df = pv->find("derived_from"); df && df->is_object())
+          derived_from_ = solfile::json::canonical(*df);
       const solfile::json::Value* sp = resume->header.find("spot");
       if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
       spot_ = opts_.compile(solfile::json::canonical(*sp));
@@ -265,6 +284,7 @@ std::string HuBackend::provenance_json() const {
                   ",\"backend\":" + json::quote(backend_name_) + ",\"options\":" + options_json();
   if (solver_) s += ",\"iterations\":" + std::to_string(solver_->iterations());
   if (!parent_solution_id_.empty()) s += ",\"parent_solution_id\":" + json::quote(parent_solution_id_);
+  if (!derived_from_.empty()) s += ",\"derived_from\":" + derived_from_;
   return s + "}";
 }
 
@@ -282,6 +302,7 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
   }
   solfile::SaveExtras extras;
   extras.parent_solution_id = parent_solution_id_;
+  extras.derived_from_json = derived_from_;
   if (mode == api::SaveMode::kFull) extras.state = state_arena();
   try {
     // Optional summaries and values (gsol_format.md §4.6), from the stopped solve's last value pass.

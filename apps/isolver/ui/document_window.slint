@@ -17,6 +17,7 @@ import { MenuEntry, InfoRow, SparkData, TabEntry } from "types.slint";
 import { Accent, Size, Space, Status, Surface, ThemeSync, Type, Body, PkButton } from "tokens/tokens.slint";
 import { PlatformInfo } from "@shell-platform/platform_info.slint";
 import { TabStrip } from "chrome/tab_strip.slint";
+import { LinkBar } from "chrome/link_bar.slint";  // UA2
 import { StatusBar } from "chrome/status_bar.slint";
 import { TreeTab } from "tree_tab.slint";
 import { PreflopTab } from "preflop_tab.slint";  // MC7
@@ -72,6 +73,13 @@ export component DocumentWindow inherits Window {
     in property <int> tab: 0;                 // gs::app::Tab: 0 tree building, 1 browser (the panes below)
     in property <bool> browse-mode;
     in property <bool> stale;                 // setup edited since the build: Go disabled until Build
+    // UA2: the blueprint / exact-solve link bar (gs::app::AppModel::link_bar).
+    in property <bool> link-visible;
+    in property <string> link-text;
+    in property <string> link-detail;
+    in property <string> link-tip;
+    in property <[MenuEntry]> link-buttons;
+    callback link-geometry(int, length, length, length, length);  // where each button is (the gate's clicks)
     in property <bool> can-build: true;
     in property <bool> can-go;
     in property <bool> can-stop;
@@ -405,6 +413,15 @@ export component DocumentWindow inherits Window {
                     PkButton { text: "Rebuild"; clicked => { root.command("tree.build"); } }
                 }
             }
+        }
+        // ---- UA2: the blueprint / exact-solve link bar
+        if link-visible: LinkBar {
+            text: root.link-text;
+            detail: root.link-detail;
+            tip: root.link-tip;
+            buttons: root.link-buttons;
+            command(id) => { root.command(id); }
+            geometry(i, x, y, w, h) => { root.link-geometry(i, x, y, w, h); }
         }
         // ---- The tabs (all kept alive; only one is visible). Each has the area's geometry explicitly, so
         // none adds its minimum size to the window's (the hidden browser's minimum height pushed the

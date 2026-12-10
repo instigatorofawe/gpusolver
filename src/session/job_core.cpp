@@ -131,16 +131,22 @@ void JobCore::wake() noexcept {
 }
 
 void JobCore::publish_state() noexcept {
-  JobState s;
-  std::string reason;
-  {
-    std::lock_guard lk(mu_);
-    s = state_;
-    reason = stop_reason_;
+  // The board takes the state under mu_, so it sees the transitions in the order they happened. Reading
+  // state_ under mu_ and updating the board after unlocking let a publisher preempted in between overwrite a
+  // later state with its stale one: a Build's command thread published kBuilding after the worker had
+  // already failed the build and published kFailed, and Progress showed kBuilding for good (jobcore.md §6).
+  // Lock order: mu_, then the board's lock (the board never calls back into JobCore).
+  std::lock_guard lk(mu_);
+  const JobState s = state_;
+  if (opts_.on_publish_state) {
+    try {
+      opts_.on_publish_state(s);
+    } catch (...) {
+    }
   }
   board_.update([&](api::Progress& p) {
     p.state = s;
-    if (s == JobState::kStopped || s == JobState::kFinished) p.stop_reason = reason;
+    if (s == JobState::kStopped || s == JobState::kFinished) p.stop_reason = stop_reason_;
     if (s != JobState::kBuilding && s != JobState::kRunning) p.phase.clear();
   });
 }
