@@ -1515,6 +1515,7 @@ Workspace::Tick Workspace::tick(std::chrono::steady_clock::time_point now) {
     }
     locks_doc_ = {};
     unlocked_values_.reset();  // MC18: the values before the locks belong to the old tree
+    locked_since_build_ = false;
     reapply_offer_.reset();
     // Compare Nodes' Before snapshot belongs to the old tree (its path may not exist in the new one).
     compare_before_.reset();
@@ -1879,6 +1880,7 @@ void Workspace::sync_locks_from_source(const gs::api::LockResult* hint) {
   locks_doc_ = parse_locks_json(raw).value_or(LockDoc{});
   resolve_lock_entry_paths(locks_doc_, hint);
   if (!from_file && !locks_doc_.empty()) saved_locks_json_ = raw;
+  if (!locks_doc_.empty()) locked_since_build_ = true;  // a continued locked file: its profile is a locked one
 }
 
 std::string Workspace::locks_json() const {
@@ -1891,7 +1893,12 @@ std::string Workspace::lock_read_only_reason() const {
   if (browse_mode_) return "Read-only: opened solution files cannot be locked. Use Edit Spot as New or a live solve.";
   if (parked_reloaded_ || parked_) return "Read-only: this solve was reloaded to save memory. Build to solve again to lock.";
   const auto& src = browser_->source();
-  if (src && !src->capabilities().node_locking) return "Read-only: this engine does not support node locking.";
+  if (src && !src->capabilities().node_locking) {
+    // MC18: preflop spots lock on nlhe_mccfr only (push / fold presets run on pushfold_exact by default).
+    if (preflop() && engine_id() != "nlhe_mccfr")
+      return "Node locking needs the nlhe_mccfr engine; this solve runs on " + engine_id() + ".";
+    return "Read-only: this engine does not support node locking.";
+  }
   return {};
 }
 
@@ -1929,15 +1936,21 @@ Workspace::NodeLockAccess Workspace::node_lock_access(const gs::api::NodeView& n
 }
 
 void Workspace::remember_unlocked_values() {
-  if (!locks_doc_.empty() || unlocked_values_) return;
+  // Only a profile that no lock has touched since the build gives "before the locks" values (see the header).
+  if (locked_since_build_ || !locks_doc_.empty() || unlocked_values_) return;
   UnlockedValues u;
-  u.iteration = job_->progress().iteration;
   bool any = false;
   for (int s = 0; s < std::max(2, seat_count()); ++s) {
-    u.ev.push_back(job_->metric("ev_seat" + std::to_string(s)));
+    const std::string id = "ev_seat" + std::to_string(s);
+    u.ev.push_back(job_->metric(id));
+    if (u.ev.back() && !any) u.iteration = job_->metric_iteration(id).value_or(job_->progress().iteration);
     any = any || u.ev.back().has_value();
   }
   if (any) unlocked_values_ = std::move(u);
+}
+
+void Workspace::forget_unapplied_unlocked_values() {
+  if (!locked_since_build_ && locks_doc_.empty()) unlocked_values_.reset();
 }
 
 gs::api::LockResult Workspace::check_locks(const std::string& json_doc) {
@@ -1986,7 +1999,8 @@ void Workspace::on_locks_applied(const gs::api::LockResult& r, const std::string
     capture_after_next_ = false;
     set_status(r.status, "Node Locking");
   }
-  if (locks_doc_.empty()) unlocked_values_.reset();  // nothing locked (cleared, or a first apply that failed)
+  if (!locks_doc_.empty()) locked_since_build_ = true;
+  forget_unapplied_unlocked_values();  // nothing ever locked on this build (a first apply that failed or locked nothing)
 }
 
 Status Workspace::clear_locks() {
@@ -2000,7 +2014,8 @@ void Workspace::on_locks_cleared(const Status& st, bool notify_job) {
   if (st.ok()) {
     ++locks_generation_;
     locks_doc_ = {};
-    unlocked_values_.reset();
+    // MC18: the baseline stays. The cleared profile still holds what the lock taught the other seats, so it is
+    // not an unlocked one; the next apply compares against the values from before the first lock.
     saved_locks_json_.clear();
     reapply_offer_.reset();
     browser_->invalidate_cache();

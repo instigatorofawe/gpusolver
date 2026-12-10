@@ -956,6 +956,10 @@ void NodeLockController::trigger_save() {
       if (out.kind == SaveOutcome::Kind::kApplied) {
         ws_->on_locks_applied(out.app, out.applied_json, &before);
         if (out.app.status.ok() && host_.locks_applied) host_.locks_applied();
+      } else {
+        // MC18: nothing was applied (errors, or conflicts the sheet may cancel): the baseline taken for this Save
+        // would go stale; the conflict sheet's class apply takes a fresh one.
+        ws_->forget_unapplied_unlocked_values();
       }
       if (!current) return;
       if (out.kind == SaveOutcome::Kind::kErrors) {
