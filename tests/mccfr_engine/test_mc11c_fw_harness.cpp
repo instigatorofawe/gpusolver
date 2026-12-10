@@ -1,10 +1,9 @@
 // MC11c step 2, work unit U4 (docs/design/mc11c.md §10.11): the full-width trainer in the mc11c_converge harness.
 // The wrapper over a fake trainer core (steps, iterations, the profile, the postflop rows as a TablePolicy the
 // flop-set evaluator reads, the schedule), the harness's options per game ((d) needs flop sampling and residency;
-// backends; GPU options), the class tables per game; and, once the work units U1 (preflop) and U2 (flop roots) are
-// merged, the real trainer through the harness: bit for bit pushfold_exact's DCFR on (a) and (b) with the
-// references' tolerance, and on a tiny game (c) an evaluable postflop whose abstract NashConv falls. Until then
-// their stubs throw "not implemented yet (MC11c work unit ..)" and those cases print "pending" and return.
+// backends; GPU options), the class tables per game; and the real trainer through the harness: bit for bit
+// pushfold_exact's DCFR on (a) and (b) with the references' tolerance, and on a tiny game (c) an evaluable postflop
+// whose abstract NashConv falls.
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -41,18 +40,11 @@ namespace {
 const fs::path kTables = fs::path(GPUSOLVER_SOURCE_DIR) / "tests" / "data" / "equity";
 const fs::path kExamples = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2";
 
-// Runs f; a stub of a work unit not merged yet (std::logic_error "not implemented yet (MC11c work unit ..)") makes
-// the case pending: printed, false. Every other exception propagates (std::invalid_argument is a logic_error too).
+// Runs f (a case that needed a work unit's code; every unit is merged, so any exception fails it).
 template <class F>
-bool unless_pending(const char* what, F&& f) {
-  try {
-    f();
-    return true;
-  } catch (const std::logic_error& e) {
-    if (std::string(e.what()).find("not implemented yet (MC11c work unit") == std::string::npos) throw;
-    std::printf("  pending: %s: %s\n", what, e.what());
-    return false;
-  }
+bool unless_pending(const char*, F&& f) {
+  f();
+  return true;
 }
 
 template <class F>

@@ -81,9 +81,7 @@ set_tests_properties(mc11c_converge_schedule_points_smoke PROPERTIES
 # bit for bit, reaches it at 400, 14,600 and 19,000 iterations; measured at 1,000, 15,000 and 20,000: 2.5e-7,
 # 8.1e-7 and 8.7e-7 bb, 0.3, 15 and 19 s on the Mac with the reference solves). Smokes of the blueprint games: the
 # tiny reduced game of the smoke above, and the full deal with 2 flops drawn and 2 engines resident per root;
-# --game full without them is refused. Until the work units U1 (preflop) and U2 (flop roots) are
-# merged their stubs throw "not implemented yet (MC11c work unit ..)": the runs that reach them are skipped.
-set(_mc11c_fw_skip "not implemented yet \\(MC11c work unit")
+# --game full without them is refused.
 add_test(NAME mc11c_converge_fw_pushfold_gate
          COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw
                  --cfr-per-step 100 --iterations 1000 --snapshots 2 --threads 2 --max-nashconv-mbb 1e-3)
@@ -110,9 +108,6 @@ add_test(NAME mc11c_converge_fw_full_smoke
 set_tests_properties(mc11c_converge_fw_full_smoke PROPERTIES
                      PASS_REGULAR_EXPRESSION "csv,run,full,fw,1,0,0,[^,]*,4,"
                      FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
-set_tests_properties(mc11c_converge_fw_pushfold_gate mc11c_converge_fw_hu_leaf_eqr_gate
-                     mc11c_converge_fw_hu_leaf_equity_gate mc11c_converge_fw_reduced_smoke mc11c_converge_fw_full_smoke
-                     PROPERTIES SKIP_REGULAR_EXPRESSION "${_mc11c_fw_skip}")
 add_test(NAME mc11c_converge_fw_full_needs_sampling
          COMMAND mc11c_converge --game full --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
                  --abstraction synthetic:mod:4,4,4 --trainer fw --iterations 4)
