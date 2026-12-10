@@ -628,7 +628,32 @@ the caller (TiedRootValues, U2) to pass each root's share, e.g. a per-engine wei
 **Speed** (box, timing lock, one run per configuration; the bench couples every root's TiedTrainer as above, so the
 preflop, 0.01 s per iteration in the trainer, is not in it):
 
-Pending: the box runs MC11c's ES curves until about 14:00 (the timing lock).
+game (c), 100 bb lean, default abstraction, flops from 3cKcAd on; 16 engine threads unless noted; device budget
+11 GiB; seconds per iteration after a first one (3 timed iterations at K = 1, 2 at K = 4):
+
+| configuration | s / iteration | expand / traverse / contract | device | gpu_fraction |
+| --- | --- | --- | --- | --- |
+| K = 1, cpu | 1.553 | 0.355 / 0.970 / 0.225 | | |
+| K = 1, hybrid, budget split evenly (the factory's) | 0.983 (1.58x) | 0.193 / 0.652 / 0.136 | 8.6 GB, busy 0.23 s | 0.35 - 0.90 |
+| K = 1, hybrid, split by engine size (bench option) | **0.808 (1.92x)** | 0.154 / 0.529 / 0.123 | 10.3 GB, busy 0.26 s | 0.42 - 0.60 |
+| K = 1, cpu, roots overlapped (4 threads an engine) | 1.613 | | | |
+| K = 1, hybrid, roots overlapped (4 threads an engine) | 0.919 | | 8.6 GB, busy 0.31 s | 0.35 - 0.90 |
+| K = 4, cpu, resident 1 per root | 26.95 (builds 19.27) | 2.72 / 4.11 / 0.84 | | |
+| K = 4, hybrid, resident 1 per root | 28.88 (builds 21.11) | 3.05 / 3.93 / 0.79 | rebuilt with the engine | |
+
+Findings. (i) At K = 1 the device takes the iteration from 1.55 to 0.98 s, and to 0.81 s with the budget split by
+engine size: the river boards left on the host decide the time (the device is busy 0.23 - 0.26 s of a 0.5 - 0.65 s
+traversal), so the more of the big roots' boards the device holds, the faster; a split by size is worth 18% and
+should become the trainer's (an `FwEngineOptions` weight per root that TiedRootValues sets, U2's loop: not done
+here). The host also gains: the device's boards' host rows are never touched (process peak RSS 10.8 GB for the
+split-by-size hybrid run against 18.6 GB with the CPU engines). (ii) Root overlap (a thread per root in a seat
+pass) gains 7% on the device (0.92 vs 0.98 s) and nothing on the CPU: the engines already use the device and the
+threads well one root at a time, so the trainer's root loop stays sequential (no change to fw_coupling.cpp).
+(iii) K = 4 at full width does not fit the box's host memory (4 x 18.5 GB), and with one resident engine per root
+the rebuilds (19 - 21 s of 27 - 29 s) dominate on both backends: the GPU path pays off only with every engine
+resident, i.e. K <= 2 on this box at the lean menu; more flops need the re-targetable engine pool without rebuilds
+(MC11b §5) or flop sampling with few resident engines per root. (iv) The box's CPU runs K = 1 at 1.55 s per
+iteration (contract 0.23 s) against the Mac's 2.27 s (contract 1.06 s).
 
 ### 10.10 Engine option
 
