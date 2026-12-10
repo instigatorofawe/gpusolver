@@ -807,3 +807,43 @@ TEST(mc11_t2_helpers) {
   const size_t lead_bp = turn_lead(s2.dump()), lead_rich = turn_lead(oop.dump());
   CHECK(lead_bp >= 2 && lead_rich > lead_bp);
 }
+
+// UA5: a blueprint with rake cap tiers projects its flop with the one cap the tiers give that pot (two seats dealt
+// in, two at the flop), as a flat rake the heads-up engine takes; derived_from keeps the structure.
+TEST(ua5_project_rake_cap_tiers) {
+  json s = json::parse(spot());
+  const json tiers = {{"by", "dealt"},
+                      {"tiers", {{{"players_gte", 2}, {"cap", 50}}, {{"players_gte", 3}, {"cap", 80}}}}};
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 100}, {"no_flop_no_drop", true}, {"cap_tiers", tiers}};
+  JobRef job;
+  CHECK(run_blueprint(job, s.dump(), 1));
+  if (!job) return;
+  SolRef live(job->solution());
+  const Projection p = live->project(kFlop);
+  CHECK(p.status.ok());
+  if (!p.status.ok()) {
+    std::fprintf(stderr, "  project: %s\n", p.status.message.c_str());
+    return;
+  }
+  const json ps = json::parse(p.spot_json);
+  CHECK(ps["game"]["rake"]["pct"] == 5 && ps["game"]["rake"]["cap"] == 50);
+  CHECK(!ps["game"]["rake"].contains("cap_tiers"));
+  const json df = json::parse(p.derived_from_json);
+  CHECK(df.contains("rake") && df["rake"]["cap_tiers"] == tiers && df["rake"]["cap"] == 100);
+  // By players who saw the flop: two saw it, the same tier.
+  s["game"]["rake"]["cap_tiers"]["by"] = "saw_flop";
+  s["game"]["rake"]["cap_tiers"]["tiers"][0]["cap"] = 40;
+  JobRef job2;
+  CHECK(run_blueprint(job2, s.dump(), 1));
+  if (!job2) return;
+  SolRef live2(job2->solution());
+  const Projection p2 = live2->project(kFlop);
+  CHECK(p2.status.ok() && json::parse(p2.spot_json)["game"]["rake"]["cap"] == 40);
+  // Without tiers, derived_from has no rake member (its keys change only with tiers).
+  JobRef job3;
+  CHECK(run_blueprint(job3, spot(), 1));
+  if (!job3) return;
+  SolRef live3(job3->solution());
+  const Projection p3 = live3->project(kFlop);
+  CHECK(p3.status.ok() && !json::parse(p3.derived_from_json).contains("rake"));
+}

@@ -21,6 +21,7 @@
 #include "gpusolver/cards.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gpusolver/range.hpp"
+#include "gpusolver/showdown.hpp"  // RakeRule (UA5)
 #include "gpusolver/tree_config.hpp"
 #include "gpusolver/tree_layout.hpp"
 #include "spot/multiway_tree.hpp"
@@ -84,7 +85,8 @@ struct HuSpot {
   // gives none, half the pot each (the same rule as the normalized form).
   std::array<double, 2> start_committed{};
   // Rake (decision 4) as given: percent of the pot and cap in display chips (nullopt = none). Compiled into
-  // tree.rake_rate / tree.rake_cap (engine chips), which every HU backend applies (E15).
+  // tree.rake_rate / tree.rake_cap (engine chips), which every HU backend applies (E15). UA5: with cap_tiers (by
+  // players who saw the flop; by players dealt in is refused) rake_cap is the cap the tiers give two players.
   double rake_pct = 0;
   std::optional<double> rake_cap;
 };
@@ -100,7 +102,7 @@ struct MultiwaySpot {
   std::vector<Card> board;  // the flop sorted (normalized), then turn and river as given
   double chip_unit = 1, bb = 1, pot = 0;
   double rake_pct = 0;
-  std::optional<double> rake_cap;  // display chips; nullopt = no cap
+  std::optional<double> rake_cap;  // display chips; nullopt = no cap; UA5: the cap_tiers' cap for `players` seats
   bool no_flop_no_drop = true;
   MultiwayConfig tree;  // engine chips (display / chip_unit)
 };
@@ -194,6 +196,12 @@ struct SpotError : std::invalid_argument {
   SpotError(std::string ptr, const std::string& msg) : std::invalid_argument(msg), pointer(std::move(ptr)) {}
 };
 HuSpot compile(const std::string& json_text);  // a three-seat spot: SpotError at /seats (heads-up engine)
+
+// UA5: the poker core's RakeRule of a checked spot's game.rake (its JSON text: pct, cap, no_flop_no_drop, cap_tiers;
+// spot_v2.md §4), caps divided by `chip_unit` (1: the spot's chips as written). The MCCFR engines settle with it
+// (RakeRule::cap_for picks a tier by players dealt in or who saw the flop). Throws std::invalid_argument for a
+// rake the spot check would refuse.
+RakeRule rake_rule(const std::string& rake_json, double chip_unit = 1);
 
 // ---------------------------------------------------------------------------------------------------------
 // HU engine registry entry, engine options and estimate()

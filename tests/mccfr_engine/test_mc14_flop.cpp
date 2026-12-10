@@ -504,3 +504,25 @@ TEST(mc14_flop_game_dealability) {
   }
   CHECK(built);
 }
+
+// UA5: a three-way postflop spot with cap tiers by players who saw the flop: the tier for three is its one cap
+// (normalized with the tiers kept), the FlopGame settles with it; tiers by players dealt in are refused there.
+TEST(mc14_ua5_rake_cap_tiers_three_way) {
+  json s = flop_spot("QsJh2h", {9000, 2500, 6000});
+  s["game"]["rake"] = {{"pct", 5},
+                       {"cap", 400},
+                       {"cap_tiers", {{"by", "saw_flop"},
+                                      {"tiers", {{{"players_gte", 2}, {"cap", 100}}, {{"players_gte", 3}, {"cap", 200}}}}}}};
+  const gs::api::SpotCheck c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok());
+  if (!c.status.ok()) std::fprintf(stderr, "check: %s at %s\n", c.status.message.c_str(), c.status.location.c_str());
+  const json n = json::parse(c.normalized_json.empty() ? "{}" : c.normalized_json);
+  CHECK(n["game"]["rake"]["cap"] == 400 && n["game"]["rake"]["cap_tiers"]["tiers"].size() == 2);
+  const gs::spot::MultiwaySpot ms = gs::spot::compile_multiway(s.dump());
+  CHECK(ms.rake_cap && *ms.rake_cap == 200);
+  const nlhe::FlopGame g(ms, synthetic(8));
+  CHECK(g.rake().cap == 200 && g.rake().rate == 0.05);
+  json dealt = s;
+  dealt["game"]["rake"]["cap_tiers"]["by"] = "dealt";
+  CHECK(gs::api::check_spot(dealt.dump()).status.location == "/game/rake/cap_tiers/by");
+}

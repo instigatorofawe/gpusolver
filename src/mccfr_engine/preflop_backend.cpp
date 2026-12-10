@@ -149,11 +149,8 @@ Spot load_spot(const std::string& text) {
   for (int32_t id = 0; id < int32_t(s.tree->size()); ++id)
     if (s.tree->node(id).kind == rules::NodeKind::kFlopRoot && s.tree->node(id).postflop >= 0) ++s.postflop_roots;
   const json n = json::parse(s.normalized);
-  const json& rk = n["game"]["rake"];
-  s.settings.rake.rate = rk.value("pct", 0.0) / 100.0;
-  s.settings.rake.cap = rk.contains("cap") ? rk["cap"].get<double>() : std::numeric_limits<double>::infinity();
-  s.settings.rake.no_flop_no_drop = rk.value("no_flop_no_drop", true);
-  if (rk.contains("cap_tiers")) throw std::invalid_argument("/game/rake/cap_tiers: reserved, not supported yet");
+  // UA5: cap tiers too (the game settles with RakeRule::cap_for: players dealt in, or who saw the flop).
+  s.settings.rake = spot::rake_rule(n["game"]["rake"].dump());
   for (const json& seat : n["seats"]) s.full_ranges = s.full_ranges && !seat.contains("range");
   if (!s.full_ranges) {
     for (const auto& w : s.view->spot().weights) s.settings.weights.push_back(w);
@@ -981,6 +978,10 @@ class PreflopBackend final : public session::SolveBackend {
     df["seats"] = r.seats;
     df["seat_ids"] = r.seat_ids;
     df["tree"] = r.blueprint_tree ? "blueprint" : "chosen";
+    // UA5: a tiered rake is projected as the one cap of this pot (spot::postflop_root_spot): keep the structure it
+    // came from, so the link says which tier applied.
+    if (const json n = json::parse(spot_.normalized); n["game"]["rake"].contains("cap_tiers"))
+      df["rake"] = n["game"]["rake"];
     if (bk_ && bp_ && bp_->root_of_pre(id) >= 0) df["abstraction"] = bk_->fingerprint();
     df["translation"] = {{"prefix", r.root_path}, {"suit_map", {0, 1, 2, 3}}};
     r.derived_from_json = df.dump();

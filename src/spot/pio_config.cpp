@@ -659,10 +659,14 @@ PioExport export_pio_config(const std::string& spot_json) {
   {
     const json& rake = n["game"]["rake"];
     const double pct = rake["pct"];
-    line("Rake.Cap", member(rake, "cap") ? fmt(rake["cap"]) : "0");
+    // UA5: cap tiers (by players who saw the flop) are written as the one cap they give a heads-up pot.
+    const std::optional<double> cap = c.hu->rake_cap;
+    line("Rake.Cap", cap ? fmt(*cap) : "0");
+    if (member(rake, "cap_tiers"))
+      diag(0, int(out.size()), "/game/rake/cap_tiers", "cap tiers: written as the cap for two players who saw the flop");
     line("Rake.Fraction", fmt(pct / 100));
     line("Rake.Enabled", b(pct > 0));
-    if (pct > 0 && !member(rake, "cap"))
+    if (pct > 0 && !cap)
       diag(0, int(out.size()) - 2, "/game/rake/cap", "no rake cap: written as 0");
   }
   for (const char* k : {"add_allin_spr", "force_allin_spr", "merging"})

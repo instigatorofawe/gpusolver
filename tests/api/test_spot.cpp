@@ -201,7 +201,20 @@ TEST(spot_check_pointers) {
       {[](json& s) { s["game"]["ante"] = {{"mode", "straddle"}}; }, "/game/ante/mode", 2},
       {[](json& s) { s["game"]["ante"] = 5; }, "/game/ante", 2},
       {[](json& s) { s["game"]["rake"]["no_flop_no_drop"] = 1; }, "/game/rake/no_flop_no_drop", 2},
-      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "dealt"}, {"tiers", json::array()}}; }, "/game/rake/cap_tiers", 2},
+      // UA5: cap tiers (by players who saw the flop in a postflop spot; diagnostics at the member that is wrong).
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", json::array()}}; }, "/game/rake/cap_tiers/tiers", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "dealt"}, {"tiers", {{{"players_gte", 2}, {"cap", 3}}}}}; }, "/game/rake/cap_tiers/by", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "seen"}, {"tiers", {{{"players_gte", 2}, {"cap", 3}}}}}; }, "/game/rake/cap_tiers/by", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"tiers", {{{"players_gte", 2}, {"cap", 3}}}}}; }, "/game/rake/cap_tiers/by", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = 5; }, "/game/rake/cap_tiers", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2}, {"cap", 3}}}}, {"x", 1}}; }, "/game/rake/cap_tiers/x", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 1}, {"cap", 3}}}}}; }, "/game/rake/cap_tiers/tiers/0/players_gte", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2.5}, {"cap", 3}}}}}; }, "/game/rake/cap_tiers/tiers/0/players_gte", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2}}}}}; }, "/game/rake/cap_tiers/tiers/0/cap", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2}, {"cap", -1}}}}}; }, "/game/rake/cap_tiers/tiers/0/cap", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2}, {"cap", 3}, {"min", 1}}}}}; }, "/game/rake/cap_tiers/tiers/0/min", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 3}, {"cap", 3}}, {{"players_gte", 2}, {"cap", 2}}}}}; }, "/game/rake/cap_tiers/tiers/1/players_gte", 2},
+      {[](json& s) { s["game"]["rake"]["cap_tiers"] = {{"by", "saw_flop"}, {"tiers", {{{"players_gte", 2}, {"cap", 3}}, {{"players_gte", 3}, {"cap", 4}}}}}; }, "/game/rake/cap_tiers/tiers/1/players_gte", 1},
       {[](json& s) { s["game"]["variant"] = "plo"; }, "/game/variant", 2},
       {[](json& s) { s["game"]["bb"] = 0; }, "/game/bb", 2},
       {[](json& s) { s["game"]["rake"]["pct"] = 150; }, "/game/rake/pct", 2},
@@ -1121,4 +1134,117 @@ TEST(spot_pio_import_review_fixes) {
   bool warned = false;
   for (const auto& d : both.diagnostics) warned = warned || (d.line == 3 && d.severity == 1);
   CHECK(warned);
+}
+
+// ---- UA5: rake cap tiers (spot_v2.md §4) -------------------------------------------------------------------
+
+namespace {
+json tiers_json(const char* by, std::vector<std::pair<int, double>> t) {
+  json a = json::array();
+  for (auto [g, c] : t) a.push_back({{"players_gte", g}, {"cap", c}});
+  return {{"by", by}, {"tiers", a}};
+}
+// The 6-max 100bb example (preflop-rooted, rules tree, rake-free).
+json preflop6() { return json::parse(read_file(source_path("schemas/examples/v2/6max_100bb.ispot")))["spot"]; }
+}  // namespace
+
+// Heads-up postflop: tiers by players who saw the flop give one cap (two saw it); the normalized spot keeps the
+// tiers (a fixed point; a different key from the flat rake), and a spot without tiers normalizes as before.
+TEST(spot_ua5_cap_tiers_heads_up_round_trip) {
+  json s = s3();
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 3}};
+  const auto flat = gs::api::check_spot(s.dump());
+  CHECK(flat.status.ok());
+  CHECK(!json::parse(flat.normalized_json)["game"]["rake"].contains("cap_tiers"));
+  s["game"]["rake"]["cap_tiers"] = tiers_json("saw_flop", {{2, 1.5}, {3, 2}});
+  const auto c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok());
+  if (!c.status.ok()) std::fprintf(stderr, "  %s\n", dump_diags(c.diagnostics).c_str());
+  const json n = json::parse(c.normalized_json);
+  CHECK(n["game"]["rake"]["cap"] == 3);
+  CHECK(n["game"]["rake"]["cap_tiers"] == tiers_json("saw_flop", {{2, 1.5}, {3, 2}}));
+  CHECK(c.spot_key != flat.spot_key);
+  const auto c2 = gs::api::check_spot(c.normalized_json);
+  CHECK_STR(c2.normalized_json, c.normalized_json);
+  CHECK_STR(c2.spot_key, c.spot_key);
+  // The compiled spot: the tier of two players replaces the cap (display and engine chips).
+  const gs::spot::HuSpot hs = gs::spot::compile(s.dump());
+  CHECK(hs.rake_cap && *hs.rake_cap == 1.5);
+  CHECK(hs.tree.rake_cap == 1.5 / hs.chip_unit && hs.tree.rake_rate == 0.05);
+  // A tier only above two players: the flat cap stays; no cap and no applying tier: uncapped.
+  s["game"]["rake"]["cap_tiers"] = tiers_json("saw_flop", {{3, 2}});
+  CHECK(*gs::spot::compile(s.dump()).rake_cap == 3);
+  s["game"]["rake"].erase("cap");
+  CHECK(!gs::spot::compile(s.dump()).rake_cap);
+  CHECK(std::isinf(gs::spot::compile(s.dump()).tree.rake_cap));
+  // The configuration text gets the one cap, with a note.
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 3}, {"cap_tiers", tiers_json("saw_flop", {{2, 1.5}})}};
+  const auto x = gs::api::export_pio_config(s.dump());
+  CHECK(x.status.ok() && x.text.find("#Rake.Cap#1.5\n") != std::string::npos);
+  CHECK(find_diag(x.diagnostics, "/game/rake/cap_tiers", 0) != nullptr);
+  // In a gs.spotdoc/2 the pointers carry /spot.
+  json doc = golden_doc("S3_QsJh2h");
+  doc["spot"]["game"]["rake"] = {{"pct", 5}, {"cap_tiers", tiers_json("dealt", {{2, 1}})}};
+  CHECK_STR(gs::api::check_spot(doc.dump()).status.location, "/spot/game/rake/cap_tiers/by");
+}
+
+// Preflop-rooted spots: tiers by players dealt in or who saw the flop, checked and normalized (canonical member
+// order, numbers as written); RakeRule from the normalized rake picks the tier as the core does.
+TEST(spot_ua5_cap_tiers_preflop_and_rule) {
+  json s = preflop6();
+  s["game"]["rake"] = {{"pct", 5}, {"cap", 300}, {"no_flop_no_drop", true},
+                       {"cap_tiers", {{"tiers", {{{"cap", 100}, {"players_gte", 2}}, {{"cap", 200}, {"players_gte", 3}},
+                                                  {{"cap", 300}, {"players_gte", 5}}}},
+                                      {"by", "dealt"}}}};
+  const auto c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok());
+  if (!c.status.ok()) std::fprintf(stderr, "  %s\n", dump_diags(c.diagnostics).c_str());
+  const json n = json::parse(c.normalized_json.empty() ? "{}" : c.normalized_json);
+  CHECK(n["game"]["rake"]["cap_tiers"] == tiers_json("dealt", {{2, 100}, {3, 200}, {5, 300}}));
+  CHECK_STR(gs::api::check_spot(c.normalized_json).normalized_json, c.normalized_json);
+  json flat = s;
+  flat["game"]["rake"].erase("cap_tiers");
+  CHECK(gs::api::check_spot(flat.dump()).spot_key != c.spot_key);
+  const gs::RakeRule r = gs::spot::rake_rule(n["game"]["rake"].dump());
+  CHECK(r.rate == 0.05 && r.cap == 300 && r.no_flop_no_drop && r.tier_by == gs::RakeTierBy::kDealt);
+  CHECK(r.num_tiers == 3 && r.tiers[0].players_gte == 2 && r.tiers[2].cap == 300);
+  CHECK(r.cap_for(2, 2) == 100 && r.cap_for(4, 2) == 200 && r.cap_for(6, 3) == 300);
+  // Chips divided by a chip unit; saw_flop counts the players at the flop.
+  json sf = n["game"]["rake"];
+  sf["cap_tiers"]["by"] = "saw_flop";
+  const gs::RakeRule r2 = gs::spot::rake_rule(sf.dump(), 100);
+  CHECK(r2.tier_by == gs::RakeTierBy::kSawFlop && r2.cap == 3 && r2.cap_for(6, 2) == 1 && r2.cap_for(2, 4) == 2);
+  CHECK(std::isinf(gs::spot::rake_rule("{}").cap) && gs::spot::rake_rule("").rate == 0);
+  bool threw = false;
+  try {
+    gs::spot::rake_rule(R"({"pct":5,"cap_tiers":{"by":"dealt","tiers":[{"players_gte":3,"cap":1},{"players_gte":2,"cap":1}]}})");
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+  // Diagnostics at the member that is wrong; a tier above the seat count warns and still checks.
+  auto loc = [](const json& x) { return gs::api::check_spot(x.dump()).status.location; };
+  json bad = s;
+  bad["game"]["rake"]["cap_tiers"]["tiers"][1]["players_gte"] = 2;
+  CHECK_STR(loc(bad), "/game/rake/cap_tiers/tiers/1/players_gte");
+  bad = s;
+  bad["game"]["rake"]["cap_tiers"]["by"] = "seated";
+  CHECK_STR(loc(bad), "/game/rake/cap_tiers/by");
+  bad = s;
+  bad["game"]["rake"]["cap_tiers"]["tiers"] = json::array();
+  for (int k = 2; k <= 10; ++k) bad["game"]["rake"]["cap_tiers"]["tiers"].push_back({{"players_gte", k}, {"cap", 1}});
+  const auto c9 = gs::api::check_spot(bad.dump());  // nine tiers, 2..10 (those above 6 seats warn)
+  CHECK(c9.status.ok() && find_diag(c9.diagnostics, "/game/rake/cap_tiers/tiers/8/players_gte", 1));
+  bad["game"]["rake"]["cap_tiers"]["tiers"].push_back({{"players_gte", 11}, {"cap", 1}});
+  CHECK_STR(loc(bad), "/game/rake/cap_tiers/tiers/9/players_gte");
+  bad["game"]["rake"]["cap_tiers"]["tiers"].push_back({{"players_gte", 12}, {"cap", 1}});
+  CHECK_STR(loc(bad), "/game/rake/cap_tiers/tiers");  // eleven: at most ten
+  json seven = s;
+  seven["game"]["rake"]["cap_tiers"]["tiers"].push_back({{"players_gte", 7}, {"cap", 400}});
+  const auto c7 = gs::api::check_spot(seven.dump());
+  CHECK(c7.status.ok() && find_diag(c7.diagnostics, "/game/rake/cap_tiers/tiers/3/players_gte", 1));
+  json nul = s;
+  nul["game"]["rake"]["cap_tiers"] = nullptr;  // null = absent
+  const auto cn = gs::api::check_spot(nul.dump());
+  CHECK(cn.status.ok() && !json::parse(cn.normalized_json)["game"]["rake"].contains("cap_tiers"));
 }

@@ -22,6 +22,7 @@
 #include "gpusolver/showdown.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
+#include "spot/spot.hpp"
 #include "test_framework.hpp"
 
 namespace fs = std::filesystem;
@@ -591,4 +592,61 @@ TEST(mc8_class_game_leaves_match_es_game) {
     threw = true;
   }
   CHECK(threw);
+}
+
+// UA5: a tiered rake (gs.spot/2 game.rake.cap_tiers through spot::rake_rule) settles as gs::settle_pots does: each
+// terminal's cap is the tier for the seats dealt in (6) or the players who saw the flop, utilities equal settle_pots'
+// net, and the seats pay exactly the tiered rake. By players dealt in, every board-seeing terminal of a 6-seat game
+// gets the 5+ tier; by players who saw the flop, heads-up and three-way pots get their own caps.
+TEST(nlhe_game_ua5_rake_cap_tiers_settle) {
+  const rules::PreflopTree tree = compile_json(mixed_spot(6, 0));
+  const char* kTiers =
+      R"({"pct":5,"cap":400,"no_flop_no_drop":true,"cap_tiers":{"by":"BY","tiers":[)"
+      R"({"players_gte":2,"cap":50},{"players_gte":3,"cap":100},{"players_gte":5,"cap":150}]}})";
+  for (const char* by : {"dealt", "saw_flop"}) {
+    std::string text = kTiers;
+    text.replace(text.find("BY"), 2, by);
+    GameSettings gs;
+    gs.rake = gs::spot::rake_rule(text);
+    const bool saw = std::string(by) == "saw_flop";
+    CHECK(gs.rake.tier_by == (saw ? gs::RakeTierBy::kSawFlop : gs::RakeTierBy::kDealt) && gs.rake.num_tiers == 3);
+    PreflopGame g(tree, gs);
+    std::array<int, 7> caps_seen{};  // terminals by the cap they settle with: 0 none, 1 = 50, 2 = 100, 3 = 150
+    int raked = 0;
+    for (const Terminal& t : g.terminals()) {
+      const int live = std::popcount(uint32_t(t.live));
+      const double want = !t.input.saw_flop ? 400 : !saw ? 150 : live >= 5 ? 150 : live >= 3 ? 100 : 50;
+      if (t.input.saw_flop) {
+        CHECK_EQ(t.cap, want);
+        ++caps_seen[want == 50 ? 1 : want == 100 ? 2 : 3];
+        raked += t.raked;
+      } else {
+        CHECK(!t.raked);  // no flop, no drop
+      }
+    }
+    CHECK(raked > 0);
+    if (saw) CHECK(caps_seen[1] > 0 && caps_seen[2] > 0);  // heads-up and multiway all-ins
+    for (uint64_t i = 0; i < 48; ++i) {
+      RngStream rng(11, i, 0, RngPurpose::kValuePass);
+      Deal d{};
+      g.deal(rng, d);
+      std::array<gs::HandRank, gs::kMaxSeats> ranks{};
+      for (int s = 0; s < 6; ++s) {
+        std::array<gs::Card, 7> c{d.hole[size_t(s)].c1, d.hole[size_t(s)].c2, d.board[0], d.board[1], d.board[2],
+                                  d.board[3], d.board[4]};
+        ranks[size_t(s)] = gs::evaluate_hand(std::span<const gs::Card>(c));
+      }
+      for (const Terminal& t : g.terminals()) {
+        const gs::Settlement st = gs::settle_pots(t.input, ranks, gs.rake);
+        double sum = 0;
+        for (int s = 0; s < 6; ++s) {
+          const double u = g.utility(uint32_t(t.node), s, d);
+          CHECK_NEAR(u, st.net[size_t(s)], 1e-9);
+          sum += u;
+        }
+        CHECK_NEAR(sum, -st.rake, 1e-9);
+        if (t.raked) CHECK_NEAR(st.rake, std::min(0.05 * double(t.pots.total), t.cap), 1e-9);
+      }
+    }
+  }
 }
