@@ -342,10 +342,10 @@ TEST(app_ua4_live_seat_adapter_three_seats) {
   CHECK(!has_live_pair(fv) && heads_up_only_reason(fv, "Runouts").find("folded hand") != std::string::npos);
   nv = node_values(&fv, f, 1, true);
   CHECK(nv.seats.size() == 3 && nv.seats[1].name.ends_with(" (folded)") && nv.seats[1].equity == "0.0%");
-  // A file without pot_seats: a three-seat view lists its seats, a six-seat one its live seats.
+  // A file without pot_seats: a six-seat view lists every seat (MC14).
   api::NodeView old = six_seat_three_way_pot(false);
   old.pot_seats.clear();
-  CHECK(panel_seats(old) == (std::vector<int>{1, 3, 5}));
+  CHECK(panel_seats(old).size() == 6 && !folded_in_pot(old, 3));
   // Not a three-way pot: unchanged UA1 behaviour (a heads-up pair maps; the suffix and reason are empty).
   api::NodeView hu = six_seat_three_way_pot(false);
   hu.flags.pot_players = 2;
