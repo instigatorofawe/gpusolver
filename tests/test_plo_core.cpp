@@ -89,8 +89,14 @@ uint64_t check_board_vs_naive(const HandSpace& space, const std::vector<Card>& b
   // Live hands are checked non-zero below, so the dead ones are all kNoHandRank iff the non-zero count is the
   // live count.
   const uint64_t nonzero = uint64_t(all.size()) - uint64_t(std::count(all.begin(), all.end(), kNoHandRank));
+  std::vector<HoleCards> list;
+  std::vector<HandIndex> ids;
   space.for_each_live(bm, [&](HandIndex i, const HoleCards& h) {
     const HandRank r = be.rank(h);
+    if (space.cards() <= 5 && live % 3 == 0) {  // rank_list (any order) on a third of the hands, reversed below
+      list.push_back(h);
+      ids.push_back(i);
+    }
     if (r != all[i] || r == kNoHandRank) ++mismatches;
     if (be.rank(h.cards()) != r) ++mismatches;
     if (live++ % uint64_t(naive_stride) == 0) {
@@ -100,6 +106,12 @@ uint64_t check_board_vs_naive(const HandSpace& space, const std::vector<Card>& b
   });
   CHECK_EQ(live, uint64_t(space.live_count(bm)));
   CHECK_EQ(nonzero, live);
+  std::reverse(list.begin(), list.end());
+  std::reverse(ids.begin(), ids.end());
+  std::vector<HandRank> listed(list.size());
+  be.rank_list(list, listed);
+  for (size_t j = 0; j < list.size(); ++j)
+    if (listed[j] != all[ids[j]]) ++mismatches;
   return naive;
 }
 
