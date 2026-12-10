@@ -26,6 +26,7 @@
 #include "app/preflop.hpp"
 #include "platform.hpp"
 #include "preflop_tab.hpp"             // MC7
+#include "rake_editor_controller.hpp"  // UA5
 #include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
 #include "tree_tab.hpp"                // S2 U3
@@ -144,6 +145,29 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
   nav_ = std::make_unique<NavController>(*this);              // S2 U4a
   files_ = std::make_unique<SolutionFilesController>(*this);  // S2 U4a
   bind_game_chooser();                                        // UA3
+  // UA5: the rake editor sheet (preflop: Rake ▸ Custom...) and the heads-up tree tab's "from structure" row.
+  rake_ = std::make_unique<RakeEditorController>(app_.model().rake_library(), *window_, RakeEditorController::Host{
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+      [this]() -> gs::app::PreflopTabModel* { return pf_ && ws_ && !closing_ ? &pf_->model() : nullptr; },
+      [this]() -> gs::app::TreeTabModel* { return tree_ && ws_ && !closing_ ? &tree_->model() : nullptr; },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (tree_) tree_->refresh();
+        if (pf_) pf_->refresh();
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+        refresh_menus();
+      },
+      [this] {
+        if (pf_ && ws_ && !closing_) pf_->push_rake();
+      },
+      [this] { drop_hover(); },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (pf_) pf_->push_rake();
+        window_->invoke_focus_tree_tab();
+      }});
   tree_editor_ = std::make_unique<TreeEditorController>(
       app_, ws,
       [this] {
@@ -861,6 +885,10 @@ bool Document::shell_command(std::string_view id) {
     return false;
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree");
+  } else if (id == "rake.editor" || id == "rake.editor.library") {  // UA5: the preflop tab's Rake ▸ Custom...
+    if (rake_)
+      rake_->open(id == "rake.editor" && pf_ ? gs::app::RakeEditorModel::Purpose::kPreflop
+                                             : gs::app::RakeEditorModel::Purpose::kLibrary);
   } else {
     return false;
   }
@@ -1149,6 +1177,7 @@ void Document::close_confirmed() {
   if (node_lock_) node_lock_->detach();
   if (compare_nodes_) compare_nodes_->detach();
   if (pf_) pf_->detach();
+  if (rake_) rake_->detach();
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -1391,6 +1420,7 @@ void Document::tick() {
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   if (pf_) pf_->tick();      // MC7
+  if (rake_) rake_->tick();  // UA5: the library from another window, the tree tab's row
   sync_link_bar();           // UA2
   sync_status();
   settle_close();

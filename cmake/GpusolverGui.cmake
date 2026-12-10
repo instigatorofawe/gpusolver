@@ -251,6 +251,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
   apps/isolver/gate_ua2.cpp  # UA2: solve the flop exactly
   apps/isolver/gate_ua3.cpp  # UA3: one way to start any solve
+  apps/isolver/rake_editor_controller.cpp apps/isolver/gate_ua5.cpp  # UA5: custom rake structures
   apps/isolver/gate_mc18.cpp  # MC18: preflop node locking
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf

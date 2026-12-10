@@ -1,0 +1,433 @@
+// UA5 (docs/design/unified_app.md §3.8, docs/design/ua5.md, gui_contracts.md §4.22): the rake editor sheet and the
+// heads-up tree tab's "from structure" row.
+//
+// RakeEditorSheet is a sheet over the document window (as the game chooser). Left: the rake library (the built-in
+// structures, then the user's); a click loads one. Right: the selected or new structure: its name, the percent, the
+// cap in big blinds, No flop no drop, and the cap tiers (a cap from a number of players on, counted as players dealt
+// in or players who saw the flop), with the rake in words under them. Save adds or replaces the user's structure of
+// that name; Delete removes the selected user structure; Use (only when opened from the preflop tab's Rake choice)
+// writes the rake into the document; Close (or Escape) closes the sheet.
+//
+// The C++ side (apps/isolver/rake_editor_controller.cpp) owns the state (gs::app::RakeEditorModel): it pushes new
+// texts only by moving `text-rev` (a selection, Add / Remove tier) so the cursor never jumps while typing. The
+// buttons, rows and fields report where they are (window coordinates) for the gate's pointer clicks.
+import { LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Space, Size, Stroke, Radius, Type, Body, Caption, Title, Emphasis, Tone,
+    PkButton, ButtonVariant
+} from "../tokens/tokens.slint";
+
+export struct RakeTierRowData {
+    players: string,  // as typed ("3")
+    cap: string,      // as typed ("2")
+    message: string,  // what is wrong with the row, "" when valid
+}
+
+export global RakeEditorState {
+    // ---- The sheet.
+    in property <bool> open;
+    in property <[string]> entries;      // the library's structures, built-ins first
+    in property <int> builtin-count;     // entries below this are built in
+    in property <int> selected: -1;      // -1: the draft is no entry
+    in property <int> text-rev;          // moved when the texts below are new (not while typing)
+    in property <string> name;
+    in property <string> pct;
+    in property <string> cap;
+    in property <string> name-message;
+    in property <string> pct-message;
+    in property <string> cap-message;
+    in property <bool> nfnd: true;
+    in property <int> tier-by;           // 0 players dealt in, 1 players who saw the flop
+    in property <[RakeTierRowData]> tiers;
+    in property <bool> can-add-tier: true;
+    in property <string> summary;
+    in property <bool> summary-error;
+    in property <string> save-note;
+    in property <bool> can-save;
+    in property <bool> can-delete;
+    in property <bool> show-use;         // opened from the preflop tab's Rake choice
+    in property <bool> can-use;
+    in property <string> message;        // a failed save or delete
+    callback entry-clicked(int);
+    callback field-edited(int /* 0 name, 1 pct, 2 cap */, string);
+    callback nfnd-toggled(bool);
+    callback tier-by-set(int);
+    callback tier-edited(int /* row */, int /* 0 players, 1 cap */, string);
+    callback tier-added();
+    callback tier-removed(int);
+    callback save();
+    callback delete();
+    callback use();
+    callback close();
+    // Where a library row (index >= 0) or a control (< 0, RakeGeo in rake_editor_controller.hpp) is.
+    callback geometry(int, length, length, length, length);
+
+    // ---- The heads-up tree tab's "from structure" row (More (iSolver)).
+    in property <[string]> tree-items;   // "Choose a structure...", then the library's structures
+    in property <int> tree-index;        // 0: none chosen (or the rake was edited since)
+    in property <int> tree-players: 4;   // players dealt in - 2 (6 dealt in: 4)
+    in property <string> tree-note;
+    callback tree-structure-chosen(int);
+    callback tree-players-chosen(int);
+    callback edit-library();
+}
+
+component Card inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+}
+
+// Reports its rectangle (window coordinates) as `index` whenever it moves.
+component Geo inherits Rectangle {
+    in property <int> index;
+    property <length> ax: self.absolute-position.x;
+    property <length> ay: self.absolute-position.y;
+    function report() { RakeEditorState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    init => { root.report(); }
+    changed ax => { root.report(); }
+    changed ay => { root.report(); }
+    changed width => { root.report(); }
+    changed height => { root.report(); }
+}
+
+component SheetButton inherits Geo {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <ButtonVariant> variant: ButtonVariant.secondary;
+    callback clicked();
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        PkButton {
+            text: root.text;
+            enabled: root.enabled;
+            variant: root.variant;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+component Label inherits Body {
+    tone: Tone.muted;
+    vertical-alignment: center;
+    width: Size.control-h * 4;
+}
+
+component Message inherits Caption {
+    color: Status.danger;
+    wrap: word-wrap;
+}
+
+export component RakeEditorSheet inherits Rectangle {
+    public function focus-sheet() { fs.focus(); }
+    background: Surface.scrim;  // the window behind is inert while the sheet is up
+    TouchArea {}
+    private property <int> rev: RakeEditorState.text-rev;
+    changed rev => {
+        name-le.text = RakeEditorState.name;
+        pct-le.text = RakeEditorState.pct;
+        cap-le.text = RakeEditorState.cap;
+        nfnd-box.checked = RakeEditorState.nfnd;
+        by-box.current-index = RakeEditorState.tier-by;
+    }
+    fs := FocusScope {
+        KeyBinding { keys: @keys(Escape); activated => { RakeEditorState.close(); } }
+        Card {
+            x: (root.width - self.width) / 2;
+            y: Math.max(Space.lg, (root.height - self.height) / 3);
+            width: Math.min(root.width - Space.xxxl, Size.control-h * 34);
+            height: Math.min(root.height - Space.xxl, body.preferred-height);
+            drop-shadow-blur: Space.xl;
+            drop-shadow-color: Surface.shadow;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: "Rake structures";
+            body := VerticalLayout {
+                padding: Space.xl;
+                spacing: Space.md;
+                Title { text: "Rake structures"; }
+                Caption {
+                    text: "A structure is a percent of the pot, a cap in big blinds and, optionally, caps by the number of players (a cap from that many players on). Structures are kept in the app's settings folder.";
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Space.lg;
+                    // ---- The library.
+                    VerticalLayout {
+                        width: Size.control-h * 11;
+                        spacing: Space.xs;
+                        Emphasis { text: "Library"; }
+                        ScrollView {
+                            min-height: Size.row-h * 9;
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                for e[i] in RakeEditorState.entries: Geo {
+                                    index: i;
+                                    private property <bool> sel: i == RakeEditorState.selected;
+                                    min-height: Size.row-h;
+                                    border-radius: Radius.chip;
+                                    background: sel ? Accent.base : (ta.has-hover ? Surface.control : transparent);
+                                    accessible-role: AccessibleRole.list-item;
+                                    accessible-label: e;
+                                    accessible-item-selected: sel;
+                                    ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { RakeEditorState.entry-clicked(i); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: Space.sm;
+                                        padding-right: Space.sm;
+                                        Body {
+                                            text: e;
+                                            tone: sel ? Tone.on-accent : Tone.primary;
+                                            font-italic: i < RakeEditorState.builtin-count;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Caption { text: "Built-in structures are in italics and cannot be changed or deleted."; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            SheetButton {
+                                index: -3;
+                                text: "Delete";
+                                enabled: RakeEditorState.can-delete;
+                                clicked => { RakeEditorState.delete(); }
+                            }
+                        }
+                    }
+                    // ---- The structure.
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Space.sm;
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Label { text: "Name"; }
+                            Geo {
+                                index: -10;
+                                min-height: Size.control-h;
+                                horizontal-stretch: 1;
+                                name-le := LineEdit {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    font-size: Type.body;
+                                    placeholder-text: "A name to save it under";
+                                    edited(t) => { RakeEditorState.field-edited(0, t); }
+                                }
+                            }
+                        }
+                        if RakeEditorState.name-message != "": Message { text: RakeEditorState.name-message; }
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Label { text: "Rake %"; }
+                            Geo {
+                                index: -11;
+                                min-height: Size.control-h;
+                                width: Size.control-h * 3;
+                                pct-le := LineEdit {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    font-size: Type.body;
+                                    edited(t) => { RakeEditorState.field-edited(1, t); }
+                                }
+                            }
+                            Body { text: "Cap"; tone: Tone.muted; vertical-alignment: center; }
+                            Geo {
+                                index: -12;
+                                min-height: Size.control-h;
+                                width: Size.control-h * 3;
+                                cap-le := LineEdit {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    font-size: Type.body;
+                                    placeholder-text: "none";
+                                    edited(t) => { RakeEditorState.field-edited(2, t); }
+                                }
+                            }
+                            Body { text: "bb"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if RakeEditorState.pct-message != "": Message { text: RakeEditorState.pct-message; }
+                        if RakeEditorState.cap-message != "": Message { text: RakeEditorState.cap-message; }
+                        Geo {
+                            index: -13;
+                            min-height: Size.control-h;
+                            nfnd-box := CheckBox {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "No flop, no drop (no rake when the hand ends before the flop)";
+                                checked: RakeEditorState.nfnd;
+                                toggled => { RakeEditorState.nfnd-toggled(self.checked); }
+                            }
+                        }
+                        Emphasis { text: "Cap tiers"; }
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Body { text: "Count"; tone: Tone.muted; vertical-alignment: center; }
+                            Geo {
+                                index: -14;
+                                min-height: Size.control-h;
+                                width: Size.control-h * 9;
+                                by-box := ComboBox {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    model: ["players dealt in", "players who saw the flop"];
+                                    current-index: RakeEditorState.tier-by;
+                                    selected(v) => { RakeEditorState.tier-by-set(self.current-index); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if RakeEditorState.tiers.length == 0: Caption {
+                            text: "No tiers: the cap above applies however many players there are.";
+                            wrap: word-wrap;
+                        }
+                        for t[i] in RakeEditorState.tiers: VerticalLayout {
+                            spacing: Space.xxs;
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Body { text: "From"; vertical-alignment: center; }
+                                Geo {
+                                    index: -100 - i * 3;
+                                    min-height: Size.control-h;
+                                    width: Size.control-h * 2;
+                                    LineEdit {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        font-size: Type.body;
+                                        init => { self.text = t.players; }
+                                        edited(v) => { RakeEditorState.tier-edited(i, 0, v); }
+                                    }
+                                }
+                                Body { text: "players: cap"; vertical-alignment: center; }
+                                Geo {
+                                    index: -101 - i * 3;
+                                    min-height: Size.control-h;
+                                    width: Size.control-h * 3;
+                                    LineEdit {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        font-size: Type.body;
+                                        init => { self.text = t.cap; }
+                                        edited(v) => { RakeEditorState.tier-edited(i, 1, v); }
+                                    }
+                                }
+                                Body { text: "bb"; vertical-alignment: center; }
+                                SheetButton {
+                                    index: -102 - i * 3;
+                                    text: "Remove";
+                                    clicked => { RakeEditorState.tier-removed(i); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if t.message != "": Message { text: t.message; }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            SheetButton {
+                                index: -5;
+                                text: "Add tier";
+                                enabled: RakeEditorState.can-add-tier;
+                                clicked => { RakeEditorState.tier-added(); }
+                            }
+                        }
+                        Rectangle { height: Stroke.hairline; background: Border.subtle; }
+                        Body {
+                            text: RakeEditorState.summary;
+                            color: RakeEditorState.summary-error ? Status.danger : Ink.primary;
+                            wrap: word-wrap;
+                        }
+                        Caption { text: RakeEditorState.save-note; wrap: word-wrap; }
+                        if RakeEditorState.message != "": Message { text: RakeEditorState.message; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.md;
+                    alignment: end;
+                    SheetButton {
+                        index: -4;
+                        text: "Close";
+                        clicked => { RakeEditorState.close(); }
+                    }
+                    SheetButton {
+                        index: -2;
+                        text: "Save";
+                        enabled: RakeEditorState.can-save;
+                        variant: RakeEditorState.show-use ? ButtonVariant.secondary : ButtonVariant.primary;
+                        clicked => { RakeEditorState.save(); }
+                    }
+                    if RakeEditorState.show-use: SheetButton {
+                        index: -1;
+                        text: "Use";
+                        enabled: RakeEditorState.can-use;
+                        variant: ButtonVariant.primary;
+                        clicked => { RakeEditorState.use(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The heads-up tree tab's row under Rake % / Rake cap: a structure of the library and the players dealt in fill
+// both fields (a heads-up pot's cap depends on how many were dealt in), and a link to the library.
+export component RakeStructureRow inherits VerticalLayout {
+    in property <bool> enabled: true;
+    // The combos follow the C++ side (a hand edit of the rake resets the structure) after the user picked one.
+    private property <int> structure: RakeEditorState.tree-index;
+    private property <int> players: RakeEditorState.tree-players;
+    changed structure => { structure-box.current-index = root.structure; }
+    changed players => { players-box.current-index = root.players; }
+    spacing: Space.xxs;
+    HorizontalLayout {
+        spacing: Space.sm;
+        Body { text: "From structure"; tone: Tone.muted; vertical-alignment: center; width: Size.control-h * 4; }
+        Geo {
+            index: -20;
+            min-height: Size.control-h;
+            horizontal-stretch: 1;
+            min-width: Size.control-h * 6;
+            structure-box := ComboBox {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.enabled;
+                model: RakeEditorState.tree-items;
+                current-index: RakeEditorState.tree-index;
+                selected(v) => { RakeEditorState.tree-structure-chosen(self.current-index); }
+            }
+        }
+        Body { text: "dealt in"; tone: Tone.muted; vertical-alignment: center; }
+        Geo {
+            index: -21;
+            min-height: Size.control-h;
+            width: Size.control-h * 2.5;
+            players-box := ComboBox {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.enabled;
+                model: ["2", "3", "4", "5", "6", "7", "8", "9", "10"];
+                current-index: RakeEditorState.tree-players;
+                selected(v) => { RakeEditorState.tree-players-chosen(self.current-index); }
+            }
+        }
+        Geo {
+            index: -22;
+            min-height: Size.control-h;
+            width: link.preferred-width + Space.lg;
+            link := Body {
+                text: "Edit structures…";
+                tone: Tone.link;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { RakeEditorState.edit-library(); }
+            }
+        }
+    }
+    if RakeEditorState.tree-note != "": Caption { text: RakeEditorState.tree-note; wrap: word-wrap; }
+}

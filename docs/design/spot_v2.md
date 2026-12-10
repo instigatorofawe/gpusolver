@@ -20,7 +20,7 @@ Builds on gs.spot/1 (schemas/README.md), preflop_scope.md §2.1-2.2 and §7.3, n
 | `ranges` map by seat id | `seats[].range` | Ranges per seat; absent = every hand (preflop-rooted spots) |
 | `start.to_act`, `start.in_hand`, `start.committed` | derived from the seat order; `seats[].committed` (postflop-rooted only) | No redundant fields that can disagree |
 | `game.ante` number | `game.ante {mode: none / each / bb, amount}`, `game.sb` | Per-player and BB antes; the SB is explicit |
-| `game.rake {pct, cap}` | adds `no_flop_no_drop` (default true) and reserved `cap_tiers` | Preflop-rooted pots; site structures are user input |
+| `game.rake {pct, cap}` | adds `no_flop_no_drop` (default true) and `cap_tiers` (UA5) | Preflop-rooted pots; site structures are user input |
 | reserved `rules` kind (`players_in_pot_gte`, …) | the rule layer of §5 (`max_postflop_players`, `preflop`, `postflop`, `leaf_model`) | Pinned semantics (preflop_scope.md §2.1) |
 | `sizes` tree, seat entries by id | unchanged, plus entries by `role` | rules.postflop trees serve many seat pairs |
 | spot keys `1:` (normalized) and `2:` (canonical board, E14) | `3:<hex>` | §7 |
@@ -98,10 +98,17 @@ A rule naming a position the seat count does not have never matches (check_spot 
   decision 2026-12-07, §9.1 #3). `cap` null = uncapped (0 means no rake, naturally). With
   `no_flop_no_drop` (default true) a hand that ends preflop by folds is not raked; a preflop all-in that sees a
   board is raked like a showdown; postflop terminals rake the whole pot (rake.md's "starting pot + 2 ×
-  matched" for HU projections). `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` is
-  **reserved**: real low- and high-rake structures are copied later from reference solutions the user
-  supplies; their exact semantics (what is counted, how tiers combine with `cap`) are confirmed then. Tiers are
-  listed in ascending `players_gte`; the last tier whose `players_gte` is at most the count applies.
+  matched" for HU projections). `cap_tiers {by: dealt | saw_flop, tiers: [{players_gte, cap}]}` (UA5,
+  docs/design/ua5.md): a site's caps by the number of players. `by` says what is counted: the players dealt in
+  (the seats of the spot) or the players who saw the flop (a hand's own count; a pot that ends preflop counts
+  the players dealt in). Tiers are listed in strictly ascending `players_gte` (2..10, at most 10 tiers, `cap`
+  in chips, >= 0); the last tier whose `players_gte` is at most the count replaces `cap`; with no such tier
+  `cap` applies (null: uncapped). A tier above the spot's seat count is a warning (it never applies).
+  Postflop-rooted spots (heads-up, 3-way) have a fixed number of players who saw the flop, so `by: saw_flop`
+  is one constant cap there (the tier for the spot's seat count); `by: dealt` is refused for them
+  (`/game/rake/cap_tiers/by`): how many were dealt in is not part of a postflop spot, and the app's heads-up
+  tree tab turns a structure plus the players dealt in into a flat cap instead. Projections of a preflop pot
+  (HU, 3-way) write the flat cap of that pot and keep the source `game.rake` under `derived_from.rake`.
 - **Ranges.** Range text as gs.spot/1 (range.hpp syntax, `:w` weights). Preflop infosets are always the 169
   classes; per-combo weights only change how often each combo is dealt (mccfr.md §2.2).
 - **Card removal (reference).** User decision 2026-12-07 (§9.1 #2): the reference game is the **true** game:

@@ -91,6 +91,7 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   model_ = std::make_unique<TreeTabModel>(ws, app_.settings(), [](gs::app::UiTask t) {
     slint::invoke_from_event_loop(std::move(t));
   });
+  model_->set_rake_library(&app_.model().rake_library());  // UA5: the rake "from structure" row
   std::weak_ptr<bool> alive = alive_;
   model_->on_changed = [this, alive] {
     if (alive.lock() && ws_) push();

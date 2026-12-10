@@ -1384,3 +1384,34 @@ build.hpp): `--seed`, `--iters`, `--init-sample`, `--lloyd-*`, `--no-hamerly` or
 "custom", with no marker. An empty or malformed fingerprint is `kMissing` with an empty path. Only the file system
 is read, so a setup tab may call it on each refresh. The app's preflop setup tab shows it beside the abstraction
 preset (ua3.md §1.3).
+
+### 4.22 UA5 addition: rake cap tiers and the app's rake structures (C9, C1; 2026-12-09)
+
+Additive. gs.spot/2 keeps its version: `game.rake.cap_tiers` had a schema already and was refused by the check; it is
+now accepted (spot_v2.md §4, ua5.md).
+
+| Name | What |
+|---|---|
+| `game.rake.cap_tiers {by, tiers: [{players_gte, cap}]}` | `by`: `dealt` (players dealt in) or `saw_flop` (players who saw the flop); 1..10 tiers, `players_gte` 2..10 strictly ascending, `cap` in chips >= 0. The last tier whose `players_gte` is at most the count replaces `cap`; none: `cap` (null: uncapped). The check normalizes it (`check_spot().normalized` keeps it as given, numbers as numbers) and reports schemas/diagnostics.md's `/game/rake/cap_tiers...` rows |
+| Preflop-rooted spots (`nlhe_mccfr`) | settle with the tiers: `by dealt` counts the seats of the spot, `by saw_flop` the players who saw this hand's flop; a pot that ends before the flop counts the players dealt in (`RakeRule::cap_for`, src/core/showdown.cpp). `pushfold_exact` refuses any rake as before |
+| Postflop-rooted spots (`hu_postflop`, the 3-way flop game) | `by saw_flop`: one constant cap, the tier for the spot's seat count (2 or 3); `by dealt` is an error at `/game/rake/cap_tiers/by` (not part of a postflop spot) |
+| `Solution::project` / `postflop_root_spot` (§4.16, §4.18) | a projected pot gets a flat rake: `cap` = the cap the tiers give that pot (players dealt in = the source's seats, saw_flop = the pot's live seats), no `cap_tiers`; `provenance.derived_from.rake` holds the source's `game.rake` when it had tiers (absent otherwise, so earlier projections are unchanged) |
+| `spot::rake_rule(rake_json, chip_unit)` | src/spot (internal): the normalized `game.rake` as the core's `RakeRule` (validated; throws `std::invalid_argument`) |
+
+**The app's rake structures** (src/app/rake_library.hpp, rake_editor.hpp; the app core, not the C1 API).
+`RakeStructure {name, pct, cap_bb, no_flop_no_drop, by, tiers[{players_gte, cap_bb}]}` is kept in big blinds and
+written into a spot in its chips (`rake_json(s, bb)`, rounded to 1e-6 chips; `no_flop_no_drop` only when false).
+The library is the built-in structures (None, 5% cap 4bb (50NL), 5% cap 0.6bb (500NL), and two tiered examples)
+followed by the user's, saved to `rake_structures.json` in the app's configuration folder:
+
+```json
+{"schema": "isolver.rake/1",
+ "structures": [{"name": "Club 6-max", "pct": 4, "cap_bb": 1, "no_flop_no_drop": true,
+                 "tiers": {"by": "dealt", "rows": [{"players_gte": 3, "cap_bb": 2}, {"players_gte": 5, "cap_bb": 3}]}}]}
+```
+
+Names are unique ignoring case and may not be a built-in's; an entry that does not read (or validate) is skipped
+and counted in the load message; a file that is not this schema is refused (the built-ins stay). A document keeps
+only `game.rake`, never a structure's name: the preflop tab's Rake choice shows the structure whose rake equals the
+document's, else "As in the spot file: <the rake in words>". The heads-up tree tab's "from structure" row writes a
+flat `pct` / `cap` (`heads_up_rake(s, players_dealt_in, bb)`: tiers by players who saw the flop count two).

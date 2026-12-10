@@ -63,6 +63,7 @@ std::string preset_detail(const gs::app::PreflopSetup& s) {
 PreflopTabController::PreflopTabController(App& app, gs::app::Workspace& ws, DocumentWindow& window, Host host)
     : app_(app), ws_(&ws), window_(window), host_(std::move(host)) {
   model_ = std::make_unique<PreflopTabModel>(ws);
+  model_->set_rake_library(&app_.model().rake_library());  // UA5
   fields_ = vec<TreeFieldData>();
   control_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(tree_slot::kCount)));
   field_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(PreflopTabModel::kFieldCount)));
@@ -137,6 +138,11 @@ void PreflopTabController::bind() {
   g.on_choice_set([this, live](slint::SharedString id, int index) {
     if (!live()) return;
     event("pf-choice:" + std::string(id) + ":" + std::to_string(index));
+    if (id == "pf.rake" && index == model_->rake_editor_item()) {  // UA5: Custom... opens the rake editor
+      window_.global<PreflopState>().set_rake(index);  // (push_rake moves it back when the sheet closes)
+      if (host_.command) host_.command("rake.editor");
+      return;
+    }
     model_->set_choice(std::string(id), index);
     refresh();
   });
@@ -226,6 +232,14 @@ void PreflopTabController::tick() {
   }
 }
 
+void PreflopTabController::push_rake() {
+  if (!ws_ || !model_) return;
+  auto& p = window_.global<PreflopState>();
+  sync_strings(window_, p.get_rake_items(), model_->choice_items("pf.rake"), [&](auto m) { p.set_rake_items(m); });
+  p.set_rake(model_->choice("pf.rake"));
+  p.set_custom_note(ss(model_->custom_note()));
+}
+
 // ---- Model -> window ------------------------------------------------------------------------------------
 
 // UA3: the card abstraction's state in the cache (missing / cached / building): on each model change, and every
@@ -268,6 +282,7 @@ void PreflopTabController::push() {
   p.set_preset_selected(model_->preset_selected());
   p.set_profile(model_->choice("pf.profile"));
   p.set_seats(model_->choice("pf.seats"));
+  sync_strings(window_, p.get_rake_items(), model_->choice_items("pf.rake"), [&](auto m) { p.set_rake_items(m); });
   p.set_rake(model_->choice("pf.rake"));
   p.set_mode(model_->choice("pf.mode"));
   p.set_perf(model_->choice("pf.perf"));

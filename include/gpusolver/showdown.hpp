@@ -46,9 +46,9 @@ using SeatMask = uint32_t;  // bit s = seat s
 
 // Rake structure (gs.spot/2 game.rake; spot_v2.md §4). rate is a fraction (gs.spot/2 pct / 100). A cap of
 // +infinity is uncapped; a zero cap is no rake (the HU engine's rule, rake.md §1).
-// Cap tiers (gs.spot/2 cap_tiers, reserved there): tiers ascending in players_gte; the last tier whose
-// players_gte is at most the player count (players dealt in, or players who saw the flop) replaces `cap`;
-// with no such tier `cap` applies. How tiers combine with `cap` is an open question of mc2.md §7.
+// Cap tiers (gs.spot/2 cap_tiers, UA5; spot::rake_rule parses them): tiers ascending in players_gte; the last
+// tier whose players_gte is at most the player count (players dealt in, or players who saw the flop) replaces
+// `cap`; with no such tier `cap` applies.
 enum class RakeTierBy : uint8_t { kDealt, kSawFlop };
 struct RakeTier {
   int players_gte = 0;

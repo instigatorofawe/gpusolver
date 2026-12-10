@@ -69,6 +69,11 @@ void RakeEditorModel::open(const RakeStructure& start, Purpose purpose) {
 
 void RakeEditorModel::refresh_entries() { entries_ = lib_.all(); }
 
+void RakeEditorModel::library_changed() {
+  refresh_entries();
+  touch();
+}
+
 void RakeEditorModel::select(int index) {
   if (index < 0 || index >= int(entries_.size())) return;
   load(entries_[size_t(index)]);

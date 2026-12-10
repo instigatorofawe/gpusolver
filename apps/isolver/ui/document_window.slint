@@ -26,6 +26,7 @@ import { LineBoxData } from "components/line_view.slint";
 import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 import { GameChooserSheet, GameChooserState } from "files/game_chooser.slint";  // UA3
+import { RakeEditorSheet, RakeEditorState } from "files/rake_editor.slint";  // UA5
 
 export component DocumentWindow inherits Window {
     title: window-title;
@@ -216,6 +217,7 @@ export component DocumentWindow inherits Window {
     public function focus-card-picker() { browser.focus-card-picker(); }
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
     public function focus-game-chooser() { game-chooser.focus-sheet(); }  // UA3
+    public function focus-rake-editor() { rake-editor.focus-sheet(); }  // UA5
     // ---- end U4a
 
     // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
@@ -515,5 +517,10 @@ export component DocumentWindow inherits Window {
     game-chooser := GameChooserSheet {
         x: 0; y: 0; width: root.width; height: root.height;
         visible: GameChooserState.open;
+    }
+    // ---- UA5: the rake editor sheet (the preflop tab's Rake ▸ Custom..., the tree tab's Edit structures…).
+    rake-editor := RakeEditorSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: RakeEditorState.open;
     }
 }

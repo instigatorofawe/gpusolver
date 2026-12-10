@@ -24,6 +24,7 @@ import { Sparkline } from "components/sparkline.slint";
 import { RangeGrid } from "components/range_grid.slint";
 import { BoardSlots } from "components/board.slint";
 import { LogPane } from "log_pane.slint";
+import { RakeStructureRow } from "files/rake_editor.slint";  // UA5
 import { TreeState, TreeSeat, TreeSizeBox, TreeConfigRow } from "tree/tree_state.slint";
 import {
     SetupField, FlagBox, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
@@ -570,6 +571,7 @@ export component TreeTab inherits Rectangle {
                                     SetupField { index: 7; label: "Rake %"; label-width: Size.control-h * 3; }  // field: rake.pct
                                     SetupField { index: 8; label: "Rake cap"; label-width: Size.control-h * 3; placeholder: "none"; }  // field: rake.cap
                                 }
+                                RakeStructureRow { enabled: TreeState.editable; }  // UA5: fills Rake % and Rake cap
                                 HorizontalLayout {
                                     spacing: Space.md;
                                     SetupField { index: 29; label: "Add all-in SPR"; label-width: Size.control-h * 4; }  // field: opt.add_allin_spr

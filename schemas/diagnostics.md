@@ -15,7 +15,12 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/game/sb` | error | larger than the big blind (default floor(bb / 2 / chip_unit) × chip_unit) |
 | `/game/ante`, `/game/ante/mode` | error | not an object `{mode, amount}`; mode not `none` / `each` / `bb` |
 | `/game/rake/no_flop_no_drop` | error | not a boolean |
-| `/game/rake/cap_tiers` | error | reserved, not supported yet |
+| `/game/rake/cap_tiers` | error | not an object `{by, tiers}`, or an unknown key (UA5) |
+| `/game/rake/cap_tiers/by` | error | missing or not `dealt` / `saw_flop`; `dealt` in a postflop-rooted spot (heads-up, 3-way): "the players dealt in are not part of a postflop spot" |
+| `/game/rake/cap_tiers/tiers` | error | missing, not an array, empty, or more than 10 tiers |
+| `/game/rake/cap_tiers/tiers/<i>/players_gte` | error | not a whole number 2–10, or not above the tier before |
+| `/game/rake/cap_tiers/tiers/<i>/players_gte` | warning | above the spot's seat count: the tier never applies |
+| `/game/rake/cap_tiers/tiers/<i>/cap` | error | missing or < 0 |
 | `/game/rake/pct`, `/game/rake/cap` | error | out of range (pct outside 0–100, cap < 0). E15 applies rake in every HU backend (docs/design/rake.md), so the earlier "rake ignored" warning is gone |
 | `/game/rake/cap` | warning | `pct` > 0 and `cap` = 0: "cap 0 means no rake (postflop-solver rule); use null for no cap" (the solve runs unraked) |
 | `/game/chip_unit` | error | ≤ 0, or amounts not multiples of it |

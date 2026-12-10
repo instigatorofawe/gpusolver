@@ -2686,6 +2686,7 @@ void Gate::build_steps() {
   add_ua1_steps(h);
   add_ua2_steps(h);  // UA2: Solve This Flop Exactly (gate_ua2.cpp)
   add_ua3_steps(h);  // UA3: File ▸ New by game, the launch window, the Postflop section (gate_ua3.cpp)
+  add_ua5_steps(h);  // UA5: custom rake structures (gate_ua5.cpp)
   add_mc18_steps(h);  // MC18: preflop node locking on a live nlhe_mccfr job (gate_mc18.cpp)
 }
 

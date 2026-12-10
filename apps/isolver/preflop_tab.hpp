@@ -69,6 +69,8 @@ class PreflopTabController {
   void open_spots(bool open);
   void choose_spot(size_t index);  // index into spots()
   void click_seat(size_t chip);
+  // UA5: the Rake choice again (the library changed, or the rake editor closed: the choice leaves Custom...).
+  void push_rake();
 
  private:
   void bind();

@@ -36,6 +36,11 @@ void add_ua2_steps(const GateHooks& h);
 // Postflop section edits the spot and shows the abstraction's cache state; that blueprint solves briefly on the real
 // engine and browses into a flop.
 void add_ua3_steps(const GateHooks& h);
+// UA5 (docs/design/ua5.md; gate_ua5.cpp): custom rake structures. A preflop window's Rake ▸ Custom... opens the rake
+// editor sheet; a structure with two tiers is typed in (Add tier clicked), saved to the library (its file) and Used:
+// game.rake with cap_tiers, one undo step. A heads-up window's "from structure" row fills Rake % and Rake cap for six
+// and three players dealt in; its Edit structures… link opens the library, where Delete removes the structure.
+void add_ua5_steps(const GateHooks& h);
 // One iteration of `spot_file` (a gs.spotdoc/2 example) with its own engine and `extra` merged into its options,
 // `edit` applied to its spot, saved Standard to `out`. Empty on success, else what failed. Blocking.
 std::string make_gate_solution(const std::filesystem::path& spot_file, const nlohmann::json& extra,

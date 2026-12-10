@@ -33,6 +33,7 @@ class RakeEditorModel {
   const std::vector<RakeStructure>& entries() const { return entries_; }
   int selected() const { return selected_; }  // -1: the draft is no entry (edited, or new)
   void select(int index);                    // loads the entry into the draft
+  void library_changed();                   // another window saved or deleted: the list again, the draft kept
 
   // ---- The draft. Text fields: kName, kPct ("5"), kCap ("4", empty = no cap). A field keeps what was typed;
   // message() says what is wrong with it ("" when valid).
