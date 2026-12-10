@@ -215,6 +215,7 @@ void PreflopTabController::tick() {
   if (!ws_ || !model_) return;
   window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
   push_job();
+  if (ws_->tab() == gs::app::Tab::kTree) push_abstraction_state(false);  // UA3: a build in a terminal shows up
   // The solution the Browser shows changed (a rebuild): the spot list belongs to the old tree.
   const auto& src = ws_->browser().source();
   if (spots_for_ && src.get() != spots_for_ && !walking_) {

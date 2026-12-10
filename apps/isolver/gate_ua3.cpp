@@ -66,6 +66,7 @@ struct UA3 {
   gs::app::LaunchPlan plan;
   std::optional<std::string> old_abs_dir;
   bool abs_dir_set = false;
+  bool building_seen = false;
   std::function<void(gs::app::WorkspaceEnv&)> old_customize;
   bool ok = true;
   std::string why;
@@ -547,11 +548,8 @@ void add_ua3_steps(const GateHooks& hooks) {
     const std::string st(u->ps(d).get_abstraction_state());
     if (!fs::exists(file)) {  // the window notices a build on its own (a few seconds)
       if (st != "Building" && u->h.waited() < 80) return false;
-      if (st != "Building") {
-        u->h.record("ua3-abstraction-state", false, "no Building state (" + st + ")");
-        return true;
-      }
-      u->h.info("ua3-abstraction-state", "Building: " + std::string(u->ps(d).get_abstraction_detail()));
+      u->building_seen = st == "Building";
+      u->h.info("ua3-abstraction-state", st + ": " + std::string(u->ps(d).get_abstraction_detail()));
       u->h.shot(d->window()->window(), "ua3_postflop_section.png");
       std::error_code ec;
       fs::remove(cache / "bringup.gsabs-building", ec);
@@ -559,8 +557,9 @@ void add_ua3_steps(const GateHooks& hooks) {
       return false;
     }
     if (st != "Cached" && u->h.waited() < 160) return false;
-    u->h.record("ua3-abstraction-state", st == "Cached",
-                "Missing -> Building -> " + st + " (" + std::string(u->ps(d).get_abstraction_detail()) + ")");
+    u->h.record("ua3-abstraction-state", u->building_seen && st == "Cached",
+                std::string(u->building_seen ? "" : "wrong: no Building state; ") + "Missing -> Building -> " + st +
+                    " (" + std::string(u->ps(d).get_abstraction_detail()) + ")");
     u->restore_abs_dir();
     // The solve: synthetic buckets and the test equity tables (nothing to build), two iterations.
     const std::string tables = (fs::path(GPUSOLVER_SOURCE_DIR) / "tests" / "data" / "equity").string();
