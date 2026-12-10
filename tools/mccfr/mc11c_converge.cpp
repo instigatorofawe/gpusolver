@@ -207,7 +207,7 @@ struct Setup {
 };
 
 std::string table_dir_file(const Args& a, gs::equity::TableKind k, bool required) {
-  const std::string name = gs::equity::table_file_name(k);
+  const std::string name(gs::equity::table_file_name(k));
   if (!a.tables_dir.empty()) {
     const auto p = std::filesystem::path(a.tables_dir) / name;
     if (std::filesystem::exists(p)) return p.string();
