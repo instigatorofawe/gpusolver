@@ -114,6 +114,15 @@ class TiedAccess {
   // when read; hands without a bucket: uniform), so best_response_values() / exploitability() evaluate the
   // abstract average profile in the real game.
   virtual void write_average(const TiedTables& t, const double* C, const TiedBuckets& ids) = 0;
+  // MC11c coupling (docs/design/mc11c.md §10.2): the reach player q starts every traversal with at the root (the
+  // solver's initial weights as the root reach; num_hands(q) floats, >= 0). The solver's normalization
+  // (num_combinations) and payoffs stay those of its construction, so the root values of the other player are
+  // the cfvs against this reach in the constructed units. Default: throws std::logic_error.
+  virtual void set_root_reach(int q, std::span<const float> w);
+  // p's root counterfactual values of the last traversal of p (num_hands(p) floats, the engine's units: opponent
+  // reach and chance from the root, payoffs / num_combinations, relative to half the starting pot). Valid until
+  // the next traversal. Default: throws std::logic_error.
+  virtual std::span<const float> root_cfv(int p) const;
 };
 
 struct TiedOptions {
@@ -152,6 +161,14 @@ struct TiedStats {
 class TiedTrainer {
  public:
   using Factory = std::function<std::unique_ptr<Solver>(int member)>;
+  // MC11c coupling: called around each member's traversal in train_player(). `before(member, access)` may set the
+  // root reach (TiedAccess::set_root_reach) and returns false to skip the member this half-iteration (its
+  // regrets would be 0: an opponent root reach of 0); `after(member, weight, access)` reads the root values
+  // (TiedAccess::root_cfv), weight = the member's weight in this iteration's update (w_f, or c / m when sampling).
+  struct Hooks {
+    std::function<bool(int member, TiedAccess& access)> before;
+    std::function<void(int member, double weight, TiedAccess& access)> after;
+  };
   // Throws std::invalid_argument on bad arguments and std::logic_error if a solver cannot train tied.
   TiedTrainer(const ActionTree& tree, std::vector<double> weights, Factory make,
               std::array<uint32_t, kNumStreets> num_buckets, TiedBucketFn fn, TiedOptions opts = {});
@@ -163,6 +180,17 @@ class TiedTrainer {
   TiedTrainer& operator=(const TiedTrainer&) = delete;
 
   void iterate(int n = 1);
+  // One iteration in three calls, for a caller that couples the members to an outer game (MC11c's full-width
+  // blueprint trainer): begin_iteration() (discount factors, the flop draw), train_player(p, hooks) for p = 0 and
+  // 1 in any order (expand, hooks.before, traverse p, hooks.after, contract, for every drawn member; then p's
+  // tied DCFR update), end_iteration(). iterate() is begin, train_player(0), train_player(1), end with no hooks.
+  void begin_iteration();
+  void train_player(int p, const Hooks& hooks);
+  void end_iteration();
+  // The traversals of p without an update (values of the current profile, for the coupled game's evaluation):
+  // every member with a positive weight, in member order: expand, hooks.before, traverse p, hooks.after (weight
+  // = the member's normalized weight). The tables do not change; outside an iteration only.
+  void evaluate_player(int p, const Hooks& hooks);
   uint32_t iterations() const;
   int num_members() const;
   double weight(int member) const;  // normalized

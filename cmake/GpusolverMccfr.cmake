@@ -19,7 +19,8 @@ target_include_directories(gpusolver_mccfr PUBLIC ${PROJECT_SOURCE_DIR}/include 
 target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MIT
 target_link_libraries(gpusolver_mccfr
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_abs gs_equity gs_poker gs_platform
-  PRIVATE gs_mccfr gpusolver_options)
+  PRIVATE gs_mccfr gpusolver_options
+          gpusolver_gpu)  # MC11c's full-width trainer builds the HU engines (CpuSolver, HybridSolver: fw_engines.cpp)
 
 # M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
 add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)

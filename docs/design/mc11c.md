@@ -376,9 +376,12 @@ deals were sampled. It plugs into `mc11c_converge` as `--trainer fw` (§4.2) and
 measures of §2. It does not reduce the abstraction's loss: the postflop infosets are the blueprint's own
 (root, node, bucket), and the real-game exploitability stays floored by them (MC11b).
 
-Code: `src/mccfr_engine/fw_trainer.{hpp,cpp}` (the trainer and the flop-set class tables), the coupling hooks
-in `gpusolver/solver_tied.hpp` (TiedTrainer, TiedAccess), `converge::make_fw_trainer`, the harness option,
-`tests/mccfr_engine/test_mc11c_fw.cpp`.
+Code (§10.11 splits it into work units): `src/mccfr_engine/fw_preflop.{hpp,cpp}` (the preflop class CFR over a
+root-values interface), `fw_coupling.{hpp,cpp}` (the flop roots through T0, the flop-set class tables),
+`fw_engines.{hpp,cpp}` (the engine factory, CPU and hybrid), `fw_trainer.{hpp,cpp}` (the facade),
+`converge_fw.{hpp,cpp}` (`converge::make_fw_trainer`), the coupling hooks in `gpusolver/solver_tied.hpp`
+(TiedTrainer's split iteration, TiedAccess's root reach and root values), the harness option, tests in
+`tests/mccfr_engine/test_mc11c_fw*.cpp`.
 
 ### 10.1 The game it trains
 
@@ -469,7 +472,8 @@ tested by MC11b's suite).
   quarter of the run). An approximation of the CFR average, the one T0 and the engine make; §10.8 lists the
   reach-weighted variant as an option to measure.
 
-Options (FwOptions): the preflop DCFR parameters (or CFR+), the postflop DcfrParams, iterations per `step()` in the
+Options (`FwOptions`: `FwPreflopOptions` and `FwPostflopOptions`): the preflop DCFR parameters (or CFR+), the
+postflop DcfrParams, the engines (`FwEngineOptions`), the flop sampling, and iterations per `step()` in the
 harness (`--cfr-per-step`, as class-cfr).
 
 ### 10.4 The flop-set class tables (game (c))
@@ -539,7 +543,8 @@ re-targetable engine pool for (d) without rebuilds (MC11b §5); exposing the tra
 
 ### 10.9 Results
 
-(filled in by the runs below)
+Each work unit fills its own subsection (10.9.1 U1, 10.9.2 U2, 10.9.3 U3, 10.9.4 U4) so the units do not edit the
+same lines.
 
 ### 10.10 Engine option
 
@@ -547,3 +552,158 @@ Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around th
 gs.sol/2 writer, progress (average positive regret), node locks and value queries all read the Engine's store.
 A full-width engine option needs its own store adapter (the preflop profile and the per-root tied tables as
 the store's rows), checkpoints of the T0 state and a memory gate for the engines; a follow-up package.
+
+### 10.11 Work units (2026-12-10)
+
+The implementation is split into four units that build in parallel from the design commit, each in its own
+worktree. The base commit holds the design, the interfaces (headers with the declarations below), stub
+implementations that throw `std::logic_error("... not implemented yet (MC11c work unit Ux)")` so the tree builds,
+and two pieces that every unit needs and that are done:
+
+* **T0's coupling hooks** (`include/gpusolver/solver_tied.hpp`, `src/core/solver_tied.cpp`, `src/core/tied_ops.hpp`,
+  `src/hybrid/hybrid_solver_impl.hpp`): `TiedTrainer::begin_iteration / train_player(p, Hooks) / end_iteration /
+  evaluate_player(p, Hooks)` (iterate() is now begin, train_player(0), train_player(1), end without hooks; MC11b's
+  `tied` tests and `hybrid_host_tied_is_cpu_bitwise` pass unchanged on the Mac) and `TiedAccess::set_root_reach(q,
+  w)` / `root_cfv(p)` for CpuSolver and HybridSolver<any device> (host rows: the root is a flop node);
+* **the engine factory** (`fw_engines.{hpp,cpp}`): CpuSolver, or gs::HybridSolver under GPUSOLVER_HAS_GPU_DEVICE,
+  or a caller's factory; `gpusolver_mccfr` links `gpusolver_gpu` for it.
+
+Shared files no unit may edit except its owner: `solver_tied.*` and `tied_ops.hpp` (U2, only if a hook must
+change), `fw_engines.*` (U3), `fw_trainer.*` and `converge_fw.*` (U4), `tools/mccfr/mc11c_converge.cpp` (U4). Each
+unit writes its results only in its own subsection of §10.9 and its tests in its own test file. The interfaces
+below are the contract: a unit that needs one changed says so before merging.
+
+**U1: the preflop class CFR** (`src/mccfr_engine/fw_preflop.cpp`; test file `tests/mccfr_engine/test_mc11c_fw_preflop.cpp`,
+filter `mc11c_fw_preflop`).
+
+```cpp
+class FwRootValues {  // fw_preflop.hpp; implemented by U2, by U1's tests with fixed leaf values
+ public:
+  virtual const std::vector<int32_t>& root_nodes() const = 0;
+  virtual void begin_iteration() = 0;
+  virtual void end_iteration() = 0;
+  virtual void seat_rows(int s, std::span<const double> opp_reach, bool train, std::span<double> rows) = 0;
+};
+struct FwPreflopOptions { pushfold::Algorithm algorithm; double alpha = 1.5, beta = 0, gamma = 2; };
+class FwPreflopCfr {
+ public:
+  FwPreflopCfr(const pushfold::ClassGame& game, FwPreflopOptions opt = {}, FwRootValues* roots = nullptr);
+  void iterate(int64_t n = 1);
+  int64_t iterations() const;
+  std::vector<double> average() const;
+  const std::vector<double>& current() const;
+  std::array<double, 2> current_values();
+  double preflop_seconds() const;
+};
+```
+
+Implements §10.3's preflop: per iteration `roots->begin_iteration()`; for s = 0, 1: `edge_reach(sigma)`,
+`terminal_cfv(s)`, the opponent's reach at every root (`last_edge(root, 1 - s)`), `roots->seat_rows(s, ..., true,
+rows)` replacing those terminals' rows, the bottom-up values and pushfold_exact's DCFR / CFR+ update; then
+`end_iteration()`. Gates: (1) without roots, `iterate(n)` equals `pushfold::Solver::step(n)` bit for bit (regrets,
+current, average) on games (a) and (b) (push/fold 10 bb; the hu-leaf game with EQR and with equity leaves); (2) it
+reaches the exact references' tolerance (NashConv <= 1e-6 bb on (a) and (b), as `solve` with `--fw-target`); (3)
+with a test FwRootValues that returns ClassGame's own leaf rows for the flop roots (an "echo" object), the result
+equals the run without roots bit for bit (the substitution path is exact); (4) `current_values()` equals
+`pushfold::evaluate_exact`'s values of the current profile (1e-12 relative). Needs nothing from the other units.
+
+**U2: the flop-root coupling, CPU path** (`src/mccfr_engine/fw_coupling.cpp`; test file
+`tests/mccfr_engine/test_mc11c_fw_coupling.cpp`, filter `mc11c_fw_coupling`; tests of the T0 hooks in
+`tests/test_solver_tied_hooks.cpp`).
+
+```cpp
+pushfold::ClassTables flop_set_class_tables(std::span<const GameSettings::Flop> flops, ThreadPool* pool,
+                                            double total = 1326.0 * 1225.0);
+struct FwPostflopOptions { DcfrParams dcfr; FwEngineOptions engines; int flops_per_iteration = 0; int resident = 0;
+                           uint64_t seed = 1; int threads = 0; std::vector<GameSettings::Flop> all_flops; };
+class TiedRootValues final : public FwRootValues {
+ public:
+  TiedRootValues(const pushfold::ClassGame& game, const GameSettings& settings, FwPostflopOptions opt = {});
+  // FwRootValues, plus:
+  int roots() const; int flops() const;
+  std::vector<float> average_postflop() const;  // TablePolicy rows (store order)
+  std::vector<float> current_postflop() const;
+  const TiedTrainer& tied(int root) const;
+  FwPostflopStats stats() const; uint64_t table_bytes() const; uint64_t memory_bytes() const;
+};
+```
+
+Implements §10.2, §10.4, §10.5: one TiedTrainer per Blueprint root (members = the flops, engines from
+`make_fw_engine`, buckets from `Bucketing::board_buckets`), the hooks setting the root reach and collecting the root
+values per class, the row formula of §10.2, the store-order rows (public node = root.first + template node;
+rows per decision: buckets of its street x actions), and `flop_set_class_tables`. Gates (CPU, the Mac): (1)
+`flop_set_class_tables`' w2 / total equals `HuFlopsEvaluator::class_pair_prob()` (1e-12) and its eq2 averaged over
+all 1,755 canonical flops with their class sizes equals gs_equity's heads-up class table (1e-9; or a cheaper
+subset check if the full sum is too slow for a test); (2) **values**: on a small game (c) (one flop, lean menu,
+small stack, synthetic buckets), `FwPreflopCfr::current_values()` with this object equals the flop-set
+evaluator's `value` for the same current profile (preflop `current()`, postflop `current_postflop()` as a
+TablePolicy) within float tolerance (1e-5 relative), at iteration 0 (uniform) and after a few iterations (needs U1;
+until U1 lands, the same check through a small local driver of §10.3's arithmetic in the test); (3) the T0 hooks:
+train_player with empty hooks equals iterate() bit for bit; set_root_reach with the initial weights changes
+nothing; root_cfv equals root_values()' per-hand EVs in the engine's units; (4) on game (c) K = 1 (lean, the default
+abstraction), the evaluator's IR NashConv of the average falls over iterations; (5) flop sampling: m draws with all
+flops drawn equal full width for that iteration (weights c / m), and the same seed gives the same run. Stubs it can
+use until U1 lands: none needed (the test driver of gate 2). Results in §10.9.2: memory per game (engines,
+tables) and seconds per iteration on (c) K = 1 and 4, lean and full menu.
+
+**U3: the GPU path** (`src/mccfr_engine/fw_engines.cpp` if anything changes; test file
+`tests/cuda/test_cuda_fw.cpp` or `tests/mccfr_engine/test_mc11c_fw_gpu.cpp` under `GPUSOLVER_HAS_CUDA`, filter
+`mc11c_fw_gpu`; the box).
+
+```cpp
+struct FwEngineOptions { std::string backend = "cpu"; std::function<...> make_solver; int threads = 0;
+                         double gpu_fraction = -1; double gpu_memory_gb = 0; };
+bool fw_backend_available(const std::string& backend);
+std::unique_ptr<Solver> make_fw_engine(const FwEngineOptions& o, const ActionTree& tree, std::vector<Card> board,
+                                       std::array<PrivateHands, 2> hands, int engines_total);
+```
+
+The factory exists; U3 makes the hybrid path work and fast for many engines at once: (1) parity: on game (c) K = 1
+(lean, default abstraction) the CUDA hybrid's root rows, values and tables after iteration 1 within float tolerance
+of the CPU path's (as MC11b: relative 1e-6 on the first iteration; later iterations by convergence: IR NashConv
+within the CPU's seed-free trajectory band), and the hooks ran with no shard synced; a host-device parity test
+with `FwEngineOptions::make_solver` = HybridSolver<ResidentHostDevice> in gpusolver_tests (CPU-only machines run it);
+(2) device memory: 7 roots x K engines share 12 GB (`gpu_memory_gb` split; report what fits: K and the menu);
+(3) speed: seconds per iteration GPU vs CPU on (c) K = 1 and 4 (timing runs under the measure lock, one per config);
+(4) batching roots: the roots' traversals are independent within a seat pass, so they can overlap on the device
+(several engines' traversals in flight, e.g. a thread per root over the shared device streams) if (3) shows the
+device idle between roots; a change to TiedRootValues' loop then goes through U2's owner (or lands after U2 as its
+own commit on fw_coupling.cpp). Can start at once with t0-style direct use of `make_fw_engine` + TiedTrainer hooks
+on one root (no need for U1 / U2). Results in §10.9.3.
+
+**U4: the harness and the integration** (`fw_trainer.cpp`, `converge_fw.cpp`, `tools/mccfr/mc11c_converge.cpp`;
+test file `tests/mccfr_engine/test_mc11c_fw_harness.cpp` and a ctest smoke, filter `mc11c_fw_harness`).
+
+```cpp
+struct FwOptions { FwPreflopOptions preflop; FwPostflopOptions postflop; };
+class FullWidthTrainer {  // fw_trainer.hpp: ClassGame + TiedRootValues (if postflop) + FwPreflopCfr
+ public:
+  FullWidthTrainer(const rules::PreflopTree& tree, GameSettings settings, pushfold::ClassTables tables,
+                   FwOptions options = {});
+  void iterate(int64_t n = 1); int64_t iterations() const;
+  std::vector<double> average_profile() const; const std::vector<double>& current_profile() const;
+  bool has_postflop() const; std::vector<float> average_postflop() const; std::vector<float> current_postflop() const;
+  std::array<double, 2> current_values(); const pushfold::ClassGame& class_game() const;
+  const TiedRootValues* postflop() const; uint64_t memory_bytes() const;
+};
+namespace converge {
+std::unique_ptr<ConvergeTrainer> make_fw_trainer(const rules::PreflopTree& tree, GameSettings settings,
+                                                 pushfold::ClassTables tables, FwOptions options, int64_t per_step,
+                                                 const PreflopGame* game);
+}
+```
+
+The facade and the wrapper are written (they forward to U1 / U2). U4 adds `--trainer fw` to mc11c_converge: the
+tables per game ((a), (b): the full deck's, as class-cfr; (c): `flop_set_class_tables(settings.flops)`; (d): the
+full deck's plus `all_flops` = the 1,755 canonical flops, with `--flops-per-iter m --resident R` required: §10.5),
+options `--backend cpu|hybrid --gpu-fraction --gpu-memory-gb --flops-per-iter --resident --fw-threads`, the
+`--cfr-per-step` budget, the setup lines (roots, flops, table and engine memory), and the runs of §10.9.4: (a) and
+(b) fw vs class-cfr vs ES; (c) K = 1 on the Mac (CPU path) against ES: IR curve, seed spread (fw is deterministic:
+its spread is 0, so the `pair` rows show ES's), distance to a fw long-run reference (`--save-ref`); the GPU runs of
+(c) K = 1 / 4 with U3. Gate: `--trainer fw` on (a) and (b) reaches the reference tolerances. Until U1 and U2
+land, the stubs throw, so U4 writes the option parsing, the table setup per game and the smoke tests first, and runs
+the (a) / (b) gates when U1 lands and the (c) runs when U2 does. The nlhe_mccfr engine option stays deferred
+(§10.10) unless the others finish early.
+
+Order: U1, U2, U3 start together; U4 starts on the harness at once and runs its gates as U1 and U2 land. Merge
+order U1, U2, U3, U4.
