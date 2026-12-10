@@ -53,6 +53,7 @@ class RakeEditorController {
   // Opens the sheet on the document's rake (preflop: Use offered) or on the library (the tree tab's link).
   void open(gs::app::RakeEditorModel::Purpose purpose);
   void close();
+  void redraw() { push(true); }  // the fields and tier rows show the model's texts (the gate's typed callbacks)
   bool is_open() const { return model_.is_open(); }
   const gs::app::RakeEditorModel& model() const { return model_; }
   gs::app::RakeEditorModel& model() { return model_; }

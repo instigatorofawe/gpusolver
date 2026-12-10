@@ -161,6 +161,7 @@ export component RakeEditorSheet inherits Rectangle {
                             min-height: Size.row-h * 9;
                             vertical-stretch: 1;
                             VerticalLayout {
+                                alignment: start;
                                 for e[i] in RakeEditorState.entries: Geo {
                                     index: i;
                                     private property <bool> sel: i == RakeEditorState.selected;

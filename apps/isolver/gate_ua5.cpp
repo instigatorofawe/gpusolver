@@ -59,6 +59,7 @@ struct UA5 {
   bool ok = true;
   std::string why;
   int phase = 0, since = 0;
+  bool tree_scrolled = false;
 
   bool alive(const Document* d) const {
     if (!d) return false;
@@ -231,9 +232,11 @@ void add_ua5_steps(const GateHooks& hooks) {
     u->need(line == "4%, cap 1 bb heads-up, 2 bb for 3-4 players, 3 bb for 5+ (players dealt in), no flop no drop",
             "the line in words (" + line + ")");
     u->need(g.get_can_save() && g.get_can_use() && !g.get_summary_error() &&
-                std::string(g.get_save_note()).find("Adds") != std::string::npos,
+                std::string(g.get_save_note()).find("adds") != std::string::npos,
             "Save and Use offered (" + std::string(g.get_save_note()) + ")");
     u->h.record("ua5-editor-tiers", u->ok, u->verdict(line));
+    d->rake_editor()->redraw();  // the line edits show what the callbacks typed
+    u->h.grab(d->window()->window(), 991);
     u->h.shot(d->window()->window(), "ua5_rake_editor.png");
     u->h.clear_events();
     u->press(d, rake_geo::kSave, "ua5-editor-save", [&] { g.invoke_save(); });
@@ -299,14 +302,37 @@ void add_ua5_steps(const GateHooks& hooks) {
       u->h.record("ua5-tree-structure", false, "no heads-up window");
       return true;
     }
-    if (u->h.waited() == 2) {  // More (iSolver) open: the row is drawn
-      d->window()->show();
+    // More (iSolver) sits at the end of the scrolling parameters column: scroll it to the end, click More, scroll
+    // again so the row is in view (once more if the row did not appear).
+    const int w = u->h.waited();
+    auto scroll_end = [&] {
+      const TreeProbeRect e = tree_probe_rect(d->window()->global<TreeState>(), tree_slot::kEditor);
+      if (e.x < 0) return;
+      const slint::LogicalPosition p(slint::Point<float>{e.cx(), e.cy()});
+      d->window()->window().dispatch_pointer_move_event(p);
+      d->window()->window().dispatch_pointer_scroll_event(p, 0, -20000);
+      d->window()->window().dispatch_pointer_exit_event();
+    };
+    const bool drawn = d->rake_editor()->geometry(rake_geo::kTreeStructure).has_value();
+    if (w == 2 || w == 4) d->window()->show();
+    if (!drawn && (w == 4 || w == 20 || w == 8 || w == 24)) {
+      u->h.grab(d->window()->window(), 991);
+      scroll_end();
+      return false;
+    }
+    if (!drawn && (w == 6 || w == 22)) {
       const TreeProbeRect r = tree_probe_rect(d->window()->global<TreeState>(), tree_slot::kMore);
       if (r.x >= 0) click(d->window()->window(), r.cx(), r.cy());
       return false;
     }
-    if (!d->rake_editor()->geometry(rake_geo::kTreeStructure) && u->h.waited() < 30) {
+    if (!drawn && w < 40) {
       u->h.grab(d->window()->window(), 991);
+      return false;
+    }
+    if (u->h.waited() < 40 && !u->tree_scrolled) {  // the row in view
+      u->tree_scrolled = true;
+      u->h.grab(d->window()->window(), 991);
+      scroll_end();
       return false;
     }
     u->start();
@@ -336,6 +362,7 @@ void add_ua5_steps(const GateHooks& hooks) {
     std::snprintf(cap, sizeof cap, "%g", 2 * bb);
     u->need(u->field(d, 8) == cap, "three dealt in: cap 2 bb (" + u->field(d, 8) + ")");
     u->h.record("ua5-tree-structure", u->ok, u->verdict(u->rake(d)));
+    u->h.grab(d->window()->window(), 991);
     u->h.shot(d->window()->window(), "ua5_tree_rake.png");
     // Edit structures…: the sheet on the library.
     u->h.clear_events();
