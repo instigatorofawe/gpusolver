@@ -11,9 +11,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -351,13 +353,15 @@ class FakeClockBackend final : public session::SolveBackend {
   uint32_t it_ = 0, vit_ = 0, last_measure_it_ = UINT32_MAX;
 };
 
-bool wait_core_state(session::JobCore& core, api::JobState want, int timeout_ms = 5000) {
-  for (int i = 0; i < timeout_ms; ++i) {
-    const auto s = core.progress(UINT64_MAX).state;
-    if (s == want || s == api::JobState::kFailed) return s == want;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  return core.progress(UINT64_MAX).state == want;
+// Waits for `want` (false at kFailed). The deadline only guards against a hang: it is far longer than any of
+// these fake-clock runs takes even on a loaded machine, so no result here depends on how fast the worker
+// runs.
+bool wait_core_state(session::JobCore& core, api::JobState want, int timeout_ms = 120000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  api::Progress p = core.progress(UINT64_MAX);
+  while (p.state != want && p.state != api::JobState::kFailed && std::chrono::steady_clock::now() < deadline)
+    p = core.wait_progress(p.seq, 100, UINT64_MAX);
+  return p.state == want;
 }
 
 template <class T, void (*Release)(T*)>
@@ -1046,7 +1050,13 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     }
   }
 
-  // Minor #4: continuous stream of pending queries must NOT starve auto refresh once age >= 2x min_interval_s.
+  // Minor #4: continuous stream of pending queries must NOT starve auto refresh once age >= 2x
+  // min_interval_s. Deterministic: no real time and no scheduling luck. Two query threads take turns (a
+  // relay): while the worker runs one thread's query, that query hands the turn to the other thread and
+  // returns only once the other thread's query is queued. So from the first answered query on, a query is
+  // pending whenever the worker is not inside a drain, in particular every time it decides on an automatic
+  // pass. (The old version raced a free-running query thread against a worker that slept 250 us per iteration
+  // and asserted >= 40 answers: under load it got fewer.)
   {
     FakeClock clk;
     FakeStats stats;
@@ -1059,9 +1069,7 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     auto core = session::JobCore::create(
         "fake",
         [&](const std::string&, api::Status&) {
-          return std::make_unique<FakeClockBackend>(
-              clk, stats, 1.0, 0.05, 0.5, nullptr, 0,
-              [](uint32_t) { std::this_thread::sleep_for(std::chrono::microseconds(250)); });
+          return std::make_unique<FakeClockBackend>(clk, stats, 1.0, 0.05, 0.5);
         },
         st, o);
     CHECK(st.ok());
@@ -1074,30 +1082,67 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     CHECK(core->build("{}", {}).ok());
     CHECK(wait_core_state(*core, api::JobState::kReady));
 
+    std::mutex relay_mu;
+    std::condition_variable relay_cv;
+    int turn = 0;  // the thread that may submit the next query (-1: none)
     std::atomic<bool> stop_q{false};
     std::atomic<uint64_t> q_done{0};
     const uint64_t gen = core->generation();
-    std::thread qt([&] {
-      uint64_t ep = 1;
-      while (!stop_q.load(std::memory_order_acquire)) {
-        if (core->query(gen, ep++, [](session::SolveBackend& b) { (void)b.node({"-", api::kStrategy}); }) ==
-            api::Code::kOk)
-          q_done.fetch_add(1, std::memory_order_relaxed);
+    auto relay = [&](int me) {
+      for (;;) {
+        {
+          std::unique_lock lk(relay_mu);
+          relay_cv.wait(lk, [&] { return turn == me || stop_q.load(std::memory_order_acquire); });
+          if (stop_q.load(std::memory_order_acquire)) return;
+          turn = -1;
+        }
+        const api::Code c = core->query(gen, 0, [&](session::SolveBackend& b) {
+          (void)b.node({"-", api::kStrategy});
+          {
+            std::lock_guard lk(relay_mu);
+            turn = 1 - me;
+          }
+          relay_cv.notify_all();
+          while (!core->queries_pending() && !stop_q.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        });
+        if (c == api::Code::kOk) q_done.fetch_add(1, std::memory_order_relaxed);
       }
-    });
+    };
+    std::thread qa(relay, 0), qb(relay, 1);
+    while (q_done.load(std::memory_order_relaxed) == 0) std::this_thread::yield();  // the relay is running
 
     api::Targets t;
     t.target_metric = 0;
-    t.max_iterations = 80;  // 80 s fake solve time -> at 2x 5 s = 10 s intervals, expect ~7-8 auto passes
+    t.max_iterations = 80;  // 80 s fake solve time -> at 2x 5 s = 10 s intervals, expect ~7 auto passes
     CHECK(core->go(t).ok());
     CHECK(wait_core_state(*core, api::JobState::kFinished));
-    stop_q.store(true, std::memory_order_release);
-    qt.join();
+    {
+      std::lock_guard lk(relay_mu);
+      stop_q.store(true, std::memory_order_release);
+    }
+    relay_cv.notify_all();
+    qa.join();
+    qb.join();
     const api::Progress fin = core->progress(UINT64_MAX);
     core->close();
-    CHECK(q_done.load() >= 40);
-    CHECK(fin.auto_value_passes >= 5);  // without Minor #4 fix this starves to 0-1
+    // Two queries per batch at least: one in the worker loop's drain, one in the drain after iterate().
+    CHECK(q_done.load() >= 2 * 80);
+    CHECK(fin.auto_value_passes >= 5);  // without Minor #4 fix this starves to 0
     CHECK(fin.auto_value_pass_share <= 0.10 + 1e-6);
+    // Every automatic pass waited for 2x min_interval_s (10 s of solve + refresh time, = 10 iterations here):
+    // a query was pending at each decision, so none ran at the plain 5 s interval.
+    // The last pass is finish_stop's.
+    const size_t auto_n = stats.passes.empty() ? 0 : stats.passes.size() - 1;
+    std::printf("  continuous queries: %llu answered, %zu auto passes (iterations",
+                (unsigned long long)q_done.load(), auto_n);
+    for (size_t i = 0; i < auto_n; ++i) std::printf(" %u", stats.passes[i].iteration);
+    std::printf(")\n");
+    CHECK_EQ(fin.auto_value_passes, uint32_t(auto_n));
+    for (size_t i = 0; i < auto_n; ++i) {
+      const uint32_t prev_it = i == 0 ? 0u : stats.passes[i - 1].iteration;
+      CHECK(stats.passes[i].iteration >= prev_it + 10);
+    }
   }
 
   // Minor #5: near-check guard recomputed AFTER measure() with next_k > 1 so an auto pass never lands on a
@@ -1237,15 +1282,17 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     o.clock_seconds = [&clk3] { return clk3.read(); };
     std::atomic<bool> query_fire{false};
     std::atomic<bool> query_done{false};
-    auto core3 = session::JobCore::create(
+    std::shared_ptr<session::JobCore> core3;
+    core3 = session::JobCore::create(
         "fake",
         [&](const std::string&, api::Status&) {
           return std::make_unique<FakeClockBackend>(
               clk3, stats3, 1.0, 0.0, 5.0, nullptr, 0, [&](uint32_t it) {
                 if (it == 2) {
                   query_fire.store(true, std::memory_order_release);
-                  // Give the query thread a moment to enqueue before batch 2 exits so it runs before batch 3.
-                  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                  // Batch 2 ends only once the query is queued, so the drain right after it runs the query
+                  // (deterministic: no sleep, no race with batch 3).
+                  while (!core3->queries_pending()) std::this_thread::yield();
                 }
               });
         },
@@ -1255,7 +1302,7 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     CHECK(wait_core_state(*core3, api::JobState::kReady));
     const uint64_t g3 = core3->generation();
     std::thread qt3([&] {
-      while (!query_fire.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(100));
+      while (!query_fire.load(std::memory_order_acquire)) std::this_thread::yield();
       api::NodeQuery q;
       q.path = "-";
       q.fields = api::kValues;
@@ -1274,8 +1321,8 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     core3->close();
     CHECK(query_done.load());
     CHECK(fin3.stop_reason == "max seconds");
-    CHECK(fin3.iteration <= 3u);
-    CHECK(fin3.elapsed_s >= 7.0 - 1e-9);
+    CHECK_EQ(fin3.iteration, 2u);  // stopped right after the query's pass pushed elapsed_s to 7.0 s
+    CHECK_NEAR(fin3.elapsed_s, 7.0, 1e-9);
 
     // 6d: Auto pass while Running counts toward elapsed_s & max_seconds.
     FakeClock clk4;
@@ -1351,11 +1398,7 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     t.max_iterations = 5;
     CHECK(core->go(t).ok());
     // Note: finish_stop's value_pass also throws -> job ends in kFailed after reaching max_iterations.
-    for (int i = 0; i < 5000; ++i) {
-      auto s = core->progress(UINT64_MAX).state;
-      if (s == api::JobState::kFailed || s == api::JobState::kFinished) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    (void)wait_core_state(*core, api::JobState::kFinished);  // returns at kFailed too
     api::Progress p2 = core->progress(0);
     core->close();
     bool saw_auto_log = false;

@@ -4,7 +4,10 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -22,6 +25,16 @@ using session::JobEvent;
 using session::QueryQueue;
 
 namespace {
+// Waits until the job is in `s`. The deadline only guards against a hang (these jobs run simulated time and
+// finish in milliseconds), so a loaded machine cannot make a test fail.
+bool wait_job_state(const session::JobCore& job, api::JobState s, int timeout_ms = 120000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  api::Progress p = job.progress(UINT64_MAX);
+  while (p.state != s && std::chrono::steady_clock::now() < deadline)
+    p = job.wait_progress(p.seq, 100, UINT64_MAX);
+  return p.state == s;
+}
+
 // S1's exploitability (% pot) after 1..80 iterations (bench/solve --backend cpu, a check after every
 // iteration): the average restarts at index 64, so it jumps from 0.4306 (64) to 3.6940 (65).
 constexpr double kS1[81] = {0,
@@ -83,13 +96,11 @@ TEST(api_query_queue_watermark_cancels_waiting_and_new) {
   bool ran1 = false;
   std::thread t1([&] { c1 = q.submit(3, [&] { ran1 = true; }); });
   while (q.pending() == 0) std::this_thread::yield();
-  const auto t0 = std::chrono::steady_clock::now();
   q.cancel_before(4);
-  t1.join();
-  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  t1.join();  // nothing drains the queue: only the cancellation can wake the waiting query (no timing
+              // assumed)
   CHECK(c1 == api::Code::kCancelled);
   CHECK(!ran1);
-  CHECK(ms < 50);
   c2 = q.submit(2, [] {});
   CHECK(c2 == api::Code::kCancelled);
   CHECK_EQ(q.pending(), size_t(0));
@@ -170,7 +181,7 @@ TEST(api_progress_board_log_cursor) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     b.update([](api::Progress& x) { x.iteration = 10; });
   });
-  auto p3 = b.wait(p2.seq, 2000, p2.log_cursor);
+  auto p3 = b.wait(p2.seq, 120000, p2.log_cursor);  // returns when seq moves; the timeout only guards a hang
   t.join();
   CHECK_EQ(p3.iteration, uint32_t(10));
 }
@@ -322,11 +333,7 @@ TEST(api_job_core_predicted_check_ends_the_batch) {
       "trajectory", [](const std::string&, api::Status&) { return std::make_unique<TrajectoryBackend>(); }, st, o);
   CHECK(st.ok());
   CHECK(job->build("{}", {}).ok());
-  auto wait = [&](api::JobState s) {
-    for (int i = 0; i < 5000 && job->progress(UINT64_MAX).state != s; ++i)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return job->progress(UINT64_MAX).state == s;
-  };
+  auto wait = [&](api::JobState s) { return wait_job_state(*job, s); };
   CHECK(wait(api::JobState::kReady));
   api::Targets t;
   t.target_metric = 0.5;
@@ -408,16 +415,10 @@ TEST(api_job_core_target_seat_seeds_last_metric) {
         o);
     CHECK(st.ok() && bool(job));
     CHECK(job->build("{}", {}).ok());
-    for (int i = 0; i < 5000 && job->progress(UINT64_MAX).state != api::JobState::kReady; ++i)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK(job->progress(UINT64_MAX).state == api::JobState::kReady);
+    CHECK(wait_job_state(*job, api::JobState::kReady));
     return job;
   };
-  auto wait_state = [](session::JobCore& job, api::JobState s) {
-    for (int i = 0; i < 5000 && job.progress(UINT64_MAX).state != s; ++i)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return job.progress(UINT64_MAX).state == s;
-  };
+  auto wait_state = [](session::JobCore& job, api::JobState s) { return wait_job_state(job, s); };
 
   // (1) After a stop (finish_stop): primary metric is 5.0 (far from target 1.0), seat 1 gain is 1.2 (in fine zone
   // <= 1.5) at it 5 and crosses to 0.8 at it 6. Next Go must enter fine checking and stop at it 6, not 8.
@@ -520,5 +521,113 @@ TEST(api_job_core_target_seat_seeds_last_metric) {
     CHECK(p.stop_reason == "accuracy reached");
     CHECK(p.iteration < 50u);
     job->close();
+  }
+}
+
+// SolveBackend::route (docs/design/health1.md): the backend a factory makes may hand a build to another one
+// (nlhe_mccfr: a three-way postflop spot). JobCore asks once per build, then builds, runs and queries only
+// the routed backend (every method, the defaulted ones included: nothing forwards by hand), and never asks it
+// again.
+namespace {
+class RouteProbe final : public session::SolveBackend {
+ public:
+  struct Log {
+    std::mutex mu;
+    std::vector<std::string> calls;  // "<backend>.<method>"
+  };
+  RouteProbe(std::string name, std::shared_ptr<Log> log) : name_(std::move(name)), log_(std::move(log)) {}
+  std::unique_ptr<SolveBackend> route(const session::BuildRequest& req) override {
+    note("route");
+    if (req.spot_json == "{\"route\":true}") return std::make_unique<RouteProbe>("routed", log_);
+    return nullptr;
+  }
+  void build(const session::BuildRequest&, const PhaseFn&, const LogFn&) override { note("build"); }
+  std::string backend_name() const override { return "cpu"; }
+  uint64_t memory_bytes() const override { return 0; }
+  api::Capabilities capabilities() const override { return {}; }
+  std::string spot_json() const override { return "{}"; }
+  std::string provenance_json() const override { return "{}"; }
+  void set_performance(api::Performance, int32_t) override {}
+  int32_t threads() const override { return 1; }
+  void iterate(uint32_t n) override {
+    note("iterate");
+    it_ += n;
+  }
+  uint32_t iteration() const override { return it_; }
+  api::MetricVec measure() override { return {{"exploitability_pct", 1.0, it_}}; }
+  std::string primary_metric() const override { return "exploitability_pct"; }
+  void value_pass() override {}
+  uint32_t values_iteration() const override { return it_; }
+  session::PathResolution resolve(const std::string&) override { return {}; }
+  api::NavResult navigate(const api::NodeQuery&) override { return {}; }
+  api::LineResult line(const std::string&) override { return {}; }
+  api::NodeView node(const api::NodeQuery&) override {
+    note("node");
+    return {};
+  }
+  api::ChanceView chance(const std::string&) override { return {}; }
+  std::string canonical_path(const std::string&, api::Status&) override { return {}; }
+  api::SaveResult save(const std::string&, api::SaveMode, const session::SaveContext&) override { return {}; }
+  api::Projection project(const api::ProjectQuery&) override {
+    note("project");
+    return {};
+  }
+  std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string&,
+                                                                     api::Status&) override {
+    note("abstract_policy");
+    return nullptr;
+  }
+  LbrRunner lbr_runner(const api::LbrQuery&, api::Status&) override {
+    note("lbr_runner");
+    return {};
+  }
+
+ private:
+  void note(const char* method) {
+    std::lock_guard lk(log_->mu);
+    log_->calls.push_back(name_ + "." + method);
+  }
+  std::string name_;
+  std::shared_ptr<Log> log_;
+  uint32_t it_ = 0;
+};
+}  // namespace
+
+TEST(api_job_core_route_serves_the_routed_backend) {
+  for (const bool route : {false, true}) {
+    auto log = std::make_shared<RouteProbe::Log>();
+    session::JobCoreOptions o;
+    o.fixed_batch = 1;
+    o.simulated_ms_per_iteration = 1;
+    api::Status st;
+    auto job = session::JobCore::create(
+        "probe",
+        [log](const std::string&, api::Status&) { return std::make_unique<RouteProbe>("made", log); }, st, o);
+    CHECK(st.ok() && bool(job));
+    {
+      std::lock_guard lk(log->mu);
+      log->calls.clear();  // JobCore::create probes the factory once
+    }
+    CHECK(job->build(route ? "{\"route\":true}" : "{}", {}).ok());
+    CHECK(wait_job_state(*job, api::JobState::kReady));
+    api::Targets t;
+    t.target_metric = 0;
+    t.max_iterations = 2;
+    CHECK(job->go(t).ok());
+    CHECK(wait_job_state(*job, api::JobState::kFinished));
+    CHECK(job->query(job->generation(), 0, [](session::SolveBackend& b) {
+      (void)b.node({"-", api::kStrategy});
+      (void)b.project({});
+      api::Status s;
+      (void)b.abstract_policy("-", s);
+      (void)b.lbr_runner({}, s);
+    }) == api::Code::kOk);
+    job->close();
+    const std::string served = route ? "routed" : "made";
+    const std::vector<std::string> want = {
+        "made.route",     served + ".build",   served + ".iterate",         served + ".iterate",
+        served + ".node", served + ".project", served + ".abstract_policy", served + ".lbr_runner"};
+    std::lock_guard lk(log->mu);
+    CHECK(log->calls == want);
   }
 }
