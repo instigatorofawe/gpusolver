@@ -168,6 +168,16 @@ class SolveBackend {
     out = {api::Code::kUnsupported, "this solution has no abstract postflop strategy", path};
     return nullptr;
   }
+
+  // ---- MC12a: local best response (docs/design/mc12a.md). Called like a query: returns a self-contained evaluator
+  // holding a copy of the solution's current strategy, which Solution::lbr runs off the backend's thread; empty and
+  // `out` set when the solution cannot be measured (or the query is invalid). Default: kUnsupported.
+  using LbrRunner = std::function<api::LbrReport(const api::LbrQuery&)>;
+  virtual LbrRunner lbr_runner(const api::LbrQuery& q, api::Status& out) {
+    (void)q;
+    out = {api::Code::kUnsupported, "local best response needs a heads-up preflop-rooted solution", ""};
+    return {};
+  }
 };
 
 // Creates the backend of an engine id (registry). Returns nullptr and sets `out` for an unknown id.
