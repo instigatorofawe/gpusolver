@@ -56,6 +56,9 @@ struct JobCoreOptions {
   // Optional monotonic clock in seconds (default empty -> steady_clock); tests inject a fake clock to verify
   // time-budgeted scheduling (e.g. automatic in-run value refresh, E2b) without sleeping.
   std::function<double()> clock_seconds;
+  // Tests only: runs on the publishing thread with the state the board is about to take (under the job's
+  // lock), so a test can delay a publisher and check that states still reach the board in order.
+  std::function<void(api::JobState)> on_publish_state;
 };
 
 class JobCore : public std::enable_shared_from_this<JobCore> {
