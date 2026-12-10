@@ -137,7 +137,17 @@ GUI gate (`add_ua5_steps`, apps/isolver/gate_ua5.cpp), after UA3's steps:
 
 ### 3.1 Results (the box)
 
-RESULTS
+* `build/gpusolver_app_tests`: **293 of 293** (`app_ua5` 6 of 6, `app_preflop` 13 of 13, `app_tree` 46 of 46,
+  `app_model` 5 of 5, `app_ua3` 7 of 7). `build/tests/gpusolver_tests`: 468 of 468 (`spot_` 30 of 30).
+  `build/tests/mccfr_engine/gpusolver_mccfr_tests`: 94 of 94, with the four `ua5` tests.
+* **`ctest -j4 --output-on-failure`** in `build/` (Release, clang, CUDA off): **106 of 106 passed** (20 skipped as
+  usual: the long, CUDA-only and table-dependent ones), 5 min.
+* **GUI gate:** `xvfb-run -a -s "-screen 0 1600x1000x24" ./build-gui/isolver-gui --engine hu_postflop_stub --gate
+  gate --report gate.txt` (Linux, Xvfb 1600x1000): **0 failures**, 301 PASS lines, all 8 `ua5-*` steps with their
+  pointer clicks landing (no callback fallbacks) and Escape reaching the sheet. A first run had two failures in the
+  new steps themselves (a check for "Adds" where the note says "adds"; More (iSolver) lies below the scrolled
+  parameters column, so the step now scrolls to it before clicking).
+* macOS was neither built nor run (the box only).
 
 ## 4. Deviations and choices
 
