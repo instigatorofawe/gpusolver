@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -56,12 +57,12 @@ bool settled(Workspace& w, ManualPoster& ui) {
 // A push / fold preset on the real nlhe_mccfr (the app picks pushfold_exact for these presets: the document names
 // the engine). `exact`: the chart convention with the committed heads-up table, so the exact evaluator reports
 // nashconv_mbb, ev_seat<s> and, with locks, gain_pct_seat<s>.
-SpotDocument mccfr_doc(const std::string& preset, bool exact, uint32_t iterations) {
+SpotDocument mccfr_doc(const std::string& preset, bool exact, uint32_t iterations, const std::string& tables_dir = {}) {
   SpotDocument d = preflop_document(find_preflop_preset(preset)->setup);
   json o = {{"mode", "deterministic"}, {"traversals_per_iteration", exact ? 4096 : 1024}, {"batch", 256}, {"seed", 3}};
   if (exact) {
     o["terminal_model"] = "independent_classes";
-    o["tables_dir"] = test::source_path("tests/data/equity");
+    o["tables_dir"] = tables_dir.empty() ? test::source_path("tests/data/equity") : tables_dir;
   }
   SpotDocument::Engine e;
   e.engine_id = "nlhe_mccfr";
@@ -131,6 +132,22 @@ double max_class_spread(const std::vector<float>& rows, int k, const api::NodeVi
   return worst;
 }
 
+// The three-way class table (threeway.gseq, about 21 MB) is generated on request (`gs_equity_tables generate
+// --tables threeway`), not committed: GPUSOLVER_EQUITY_DIR, then the default equity cache. Empty when absent.
+fs::path threeway_tables_dir() {
+  std::vector<fs::path> dirs;
+  if (const char* e = std::getenv("GPUSOLVER_EQUITY_DIR"); e && *e) dirs.emplace_back(e);
+#if defined(__APPLE__)
+  if (const char* h = std::getenv("HOME"); h && *h) dirs.push_back(fs::path(h) / "Library" / "Caches" / "gpusolver" / "equity");
+#else
+  if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) dirs.push_back(fs::path(x) / "gpusolver" / "equity");
+  if (const char* h = std::getenv("HOME"); h && *h) dirs.push_back(fs::path(h) / ".cache" / "gpusolver" / "equity");
+#endif
+  for (const auto& d : dirs)
+    if (fs::exists(d / "threeway.gseq")) return d;
+  return {};
+}
+
 const PreflopTabModel::InfoRow* row_named(const std::vector<PreflopTabModel::InfoRow>& rows, const std::string& label) {
   for (const auto& r : rows)
     if (r.label == label) return &r;
@@ -156,7 +173,7 @@ TEST(app_mc18_preflop_lock_access) {
   const Workspace::NodeLockAccess a = w->node_lock_access(root);
   CHECK(a.enabled && a.editable && a.reason.empty());
   PreflopTabModel tab(*w);
-  for (const auto& n : tab.capability_notes()) CHECK(n != "No node locking.");
+  for (const auto& n : tab.capability_notes()) CHECK(!n.starts_with("No node locking"));
   CHECK(!tab.locks_shown());
 
   // pushfold_exact (the preset's own engine): no locking, so the window stays closed where nothing is locked.
@@ -174,10 +191,12 @@ TEST(app_mc18_preflop_lock_access) {
   const api::NodeView& xr = x->browser().snapshot()->node();
   CHECK(!xr.flags.locks);
   const Workspace::NodeLockAccess xa = x->node_lock_access(xr);
-  CHECK(!xa.enabled && !xa.editable && !xa.reason.empty());
+  // The refusal names the engine that locks (push / fold presets keep pushfold_exact; mc18.md §8.5 question 1).
+  CHECK(!xa.enabled && !xa.editable &&
+        xa.reason == "Node locking needs the nlhe_mccfr engine; this solve runs on pushfold_exact.");
   PreflopTabModel xtab(*x);
   const auto notes = xtab.capability_notes();
-  CHECK(std::find(notes.begin(), notes.end(), "No node locking.") != notes.end());
+  CHECK(std::find(notes.begin(), notes.end(), "No node locking: locking needs the nlhe_mccfr engine.") != notes.end());
 }
 
 // The seat-aware class editor on a three-handed job, at the second seat to act: one combo selects its class, the
@@ -339,7 +358,9 @@ TEST(app_mc18_class_conflict_sheet) {
 }
 
 // After Apply: the gains (exact games), Stop on a seat's gain (Targets::target_seat, one undo step, the target in
-// % pot), and the exploit's value against the values from before the lock; clearing the locks drops them.
+// % pot), and the exploit's value against the values from before the lock. Stop on lists a seat only once its gain
+// is reported. Review fix: Clear keeps the values from before the first lock, and a second lock applied right after
+// the Clear compares against them, not against the values the first lock's solve left (mc18.md §8.6).
 TEST(app_mc18_gains_target_seat_and_exploit_value) {
   test::TempDir tmp("mc18d");
   ManualPoster ui;
@@ -350,9 +371,20 @@ TEST(app_mc18_gains_target_seat_and_exploit_value) {
   CHECK(w->job().metric("ev_seat0") && w->job().metric("ev_seat1") && !w->job().metric("gain_pct_seat0"));
   PreflopTabModel tab(*w);
   CHECK(!tab.locks_shown());
-  const auto items = tab.choice_items("pf.stop_on");
-  CHECK(items.size() == 3 && tab.choice("pf.stop_on") == 0);
-  if (items.size() == 3) CHECK(items[1] == tab.seat_name(0) + " gain (% pot)");
+  // No gain is reported before a lock: Stop on offers only the primary metric, and the Gain row says why.
+  CHECK(tab.choice_items("pf.stop_on").size() == 1 && tab.choice("pf.stop_on") == 0 && tab.stop_on_seats().empty());
+  {
+    const auto g0rows = tab.lock_rows();
+    const auto* g0 = row_named(g0rows, "Gain");
+    CHECK(g0 && g0->value == "reported once a lock is applied (this game is exact)");
+  }
+  // The HU seat note counts seats in the engine's order (BB, SB): the small blind, first to act, is seat 2 of 2.
+  {
+    NodeLockModel sn;
+    CHECK(open_editor(sn, *w, w->browser().snapshot()->node()));
+    CHECK(sn.actor_label().find("SB") != std::string::npos);
+    CHECK(sn.seat_note() == sn.actor_label() + " to act · seat 2 of 2 · locks hold per hand class");
+  }
 
   // The root actor (the small blind) pushes 30 %: a frequency lock on every class, applied.
   const api::NodeView root = w->browser().snapshot()->node();
@@ -368,8 +400,19 @@ TEST(app_mc18_gains_target_seat_and_exploit_value) {
   CHECK(r.applied);
   CHECK(w->unlocked_values() && w->unlocked_values()->ev.size() == 2 && w->unlocked_values()->iteration == 8);
   if (w->unlocked_values()) CHECK(w->unlocked_values()->ev[size_t(other)] == ev_before);
-  // The job re-measures at once: the gains appear.
-  CHECK(tick_until(*w, ui, 30, [&] { return w->job().metric("gain_pct_seat0").has_value(); }));
+  {  // until the re-measure lands, the Gain row waits for it
+    const auto g1rows = tab.lock_rows();
+    const auto* g1 = row_named(g1rows, "Gain");
+    CHECK(g1 && (g1->value.find("% pot") != std::string::npos ||
+                 g1->value == "waiting for the next measure after Apply"));
+  }
+  // The job re-measures at once: the gains appear, and Stop on lists both seats.
+  CHECK(tick_until(*w, ui, 30, [&] {
+    return w->job().metric("gain_pct_seat0").has_value() && w->job().metric("gain_pct_seat1").has_value();
+  }));
+  const auto items = tab.choice_items("pf.stop_on");
+  CHECK(items.size() == 3);
+  if (items.size() == 3) CHECK(items[1] == tab.seat_name(0) + " gain (% pot)");
   CHECK(tab.locks_shown());
   auto rows = tab.lock_rows();
   const auto* locked = row_named(rows, "Locked");
@@ -402,11 +445,139 @@ TEST(app_mc18_gains_target_seat_and_exploit_value) {
   CHECK(*w->job().metric("gain_pct_seat" + std::to_string(other)) < 1.0);
   CHECK(w->job().stats().gains.find("% pot") != std::string::npos);
 
-  // Clearing drops the values from before the locks; the section stays while a seat's gain is the stop metric.
+  // Clearing keeps the values from before the first lock (the cleared profile still holds what the lock taught the
+  // big blind); the section stays while a seat's gain is the stop metric.
   CHECK(w->clear_locks().ok());
-  CHECK(!w->unlocked_values() && w->locks_doc().empty());
+  CHECK(w->locks_doc().empty() && w->locked_since_build());
+  CHECK(w->unlocked_values() && w->unlocked_values()->iteration == 8);
+  if (w->unlocked_values()) CHECK(w->unlocked_values()->ev[size_t(other)] == ev_before);
   const auto cleared = tab.lock_rows();
   CHECK(tab.locks_shown() && row_named(cleared, "Locked") && row_named(cleared, "Locked")->value == "no node");
+  // The re-measure without locks: no gain. The chosen seat keeps its Stop on item, marked, and the target falls back
+  // to the primary metric (JobCore stops on it), so the field's unit is the primary's.
+  CHECK(tick_until(*w, ui, 30, [&] {
+    return !w->job().metric("gain_pct_seat0") && !w->job().metric("gain_pct_seat1");
+  }));
+  const auto items2 = tab.choice_items("pf.stop_on");
+  CHECK(items2.size() == 2 && tab.choice("pf.stop_on") == 1);
+  if (items2.size() == 2) CHECK(items2[1] == tab.seat_name(other) + " gain (not reported)");
+  CHECK(tab.target_unit() == "mbb/hand" && tab.target_label() == "Average positive regret (mbb/hand)");
+  CHECK(tab.stop_metric().id == tab.metric().id);
+  {
+    const auto g2rows = tab.lock_rows();
+    const auto* g2 = row_named(g2rows, "Gain");
+    CHECK(g2 && g2->value == "reported once a lock is applied (this game is exact)");
+  }
+
+  // A second lock right after the Clear, without solving: the baseline is still the never-locked one (iteration 8),
+  // not the values lock A's 32 iterations left the big blind with.
+  std::printf("    BB value: before the locks %.2f, against the lock %.2f, after the Clear %.2f mbb/hand\n", ev_before,
+              ev_after, *w->job().metric("ev_seat" + std::to_string(other)));
+  CHECK(settled(*w, ui));
+  const api::NodeView root2 = w->browser().snapshot()->node();
+  NodeLockModel m2;
+  CHECK(open_editor(m2, *w, root2));
+  m2.click_class(class_index("Q2o"), false);
+  m2.set_selection_to_action(engine_index_of(root2, api::ActionKind::kAllIn));
+  m2.lock_selected();
+  CHECK(w->apply_locks(m2.build_locks_json(), &root2).applied);
+  CHECK(w->unlocked_values() && w->unlocked_values()->iteration == 8);
+  if (w->unlocked_values()) CHECK(w->unlocked_values()->ev[size_t(other)] == ev_before);
+  const auto ex2rows = tab.lock_rows();
+  const auto* ex2 = row_named(ex2rows, tab.seat_name(other) + " exploit");
+  CHECK(ex2 && ex2->value.find("at iteration 8)") != std::string::npos);
+}
+
+// Review fix: a baseline taken for an apply that locked nothing (a refused apply, a check that failed, conflicts the
+// user cancelled) is dropped, so the next apply measures the values again; once a lock has held, nothing replaces
+// the first baseline until a rebuild.
+TEST(app_mc18_baseline_after_nothing_applied) {
+  test::TempDir tmp("mc18f");
+  ManualPoster ui;
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
+  Workspace* w = app.new_window(mccfr_doc("pf_2_10bb", true, 4));
+  CHECK(w && solve(*w, ui));
+  if (!w) return;
+  // The lock window's Save takes the baseline before its check; the check fails (errors): the window drops it.
+  w->remember_unlocked_values();
+  CHECK(w->unlocked_values() && w->unlocked_values()->iteration == 4);
+  w->forget_unapplied_unlocked_values();
+  CHECK(!w->unlocked_values());
+  // A refused apply (a document that does not parse) drops it too.
+  const api::LockResult bad = w->apply_locks("{");
+  CHECK(!bad.applied && !w->unlocked_values() && !w->locked_since_build());
+
+  // Solve on unlocked; the next apply measures the values at the new iteration (the measurement's own iteration).
+  w->document().update("More iterations", [](SpotDocument& d) { d.targets->max_iterations = 12; });
+  CHECK(w->perform("solver.go").ok());
+  CHECK(tick_until(*w, ui, 120, [&] { return w->job().state() == api::JobState::kFinished; }) && settled(*w, ui));
+  const auto measured_at = w->job().metric_iteration("ev_seat0");
+  CHECK(measured_at && *measured_at == 12);
+  const api::NodeView root = w->browser().snapshot()->node();
+  NodeLockModel m;
+  CHECK(open_editor(m, *w, root));
+  m.click_class(class_index("AA"), false);
+  m.set_selection_to_action(engine_index_of(root, api::ActionKind::kAllIn));
+  m.lock_selected();
+  CHECK(w->apply_locks(m.build_locks_json(), &root).applied);
+  CHECK(w->locked_since_build() && w->unlocked_values() && measured_at &&
+        w->unlocked_values()->iteration == *measured_at);
+  // A lock has held: a failed check no longer drops the baseline, nor does a Clear.
+  w->forget_unapplied_unlocked_values();
+  CHECK(w->unlocked_values().has_value());
+  CHECK(w->clear_locks().ok());
+  w->forget_unapplied_unlocked_values();
+  CHECK(w->unlocked_values().has_value());
+  // A rebuild starts over: no baseline, no lock since the build.
+  Outcome o = w->perform("tree.build");
+  if (o.kind == Outcome::Kind::kPrompt) o = w->answer(Answer::kDiscard);
+  CHECK(o.ok());
+  CHECK(tick_until(*w, ui, 60, [&] { return w->job().state() == api::JobState::kReady; }));
+  CHECK(!w->unlocked_values() && !w->locked_since_build());
+}
+
+// Review fix: outside exact games (sampled values, no gains) Stop on offers only the primary metric, the Gain row
+// says the gains need an exact game, and the exploit's value is a sampled estimate ("≈"). A seat chosen in the
+// document (a file, an earlier exact build) keeps its item, marked "not reported", and the target stays in the
+// primary metric's unit.
+TEST(app_mc18_sampled_game_stop_on_and_estimate) {
+  test::TempDir tmp("mc18g");
+  ManualPoster ui;
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
+  Workspace* w = app.new_window(mccfr_doc("pf_3_10bb", false, 2));
+  CHECK(w && solve(*w, ui));
+  if (!w) return;
+  CHECK(w->job().metric("ev_seat0") && !w->job().metric("nashconv_mbb"));
+  PreflopTabModel tab(*w);
+  CHECK(!tab.exact_values());
+  const api::NodeView root = w->browser().snapshot()->node();
+  NodeLockModel m;
+  CHECK(open_editor(m, *w, root));
+  const int push_row = display_index_of(m, api::ActionKind::kAllIn);
+  CHECK(push_row >= 0 && m.move_slider(push_row, 30.0));
+  m.lock_all();
+  CHECK(w->apply_locks(m.build_locks_json(), &root).applied && w->unlocked_values());
+  CHECK(settled(*w, ui));
+  CHECK(tab.choice_items("pf.stop_on").size() == 1 && tab.stop_on_seats().empty());
+  const auto rows = tab.lock_rows();
+  const auto* gain = row_named(rows, "Gain");
+  CHECK(gain && gain->value.find("need an exact game") != std::string::npos);
+  const auto* ex = row_named(rows, tab.seat_name(0) + " exploit");
+  CHECK(ex && ex->value.starts_with("≈ ") && ex->value.find("sampled estimates") != std::string::npos);
+  // A seat chosen in the document: its item stays, marked; the target is the primary metric's.
+  const api::Targets cur = w->go_targets();
+  w->document().update("Stop on seat 2", [&](SpotDocument& d) {
+    api::Targets t = d.targets.value_or(cur);
+    t.target_seat = 2;
+    d.targets = t;
+  });
+  tab.sync();
+  const auto items = tab.choice_items("pf.stop_on");
+  CHECK(items.size() == 2 && tab.choice("pf.stop_on") == 1);
+  if (items.size() == 2) CHECK(items[1] == tab.seat_name(2) + " gain (not reported)");
+  CHECK(tab.target_unit() == "mbb/hand" && tab.target_label() == "Average positive regret (mbb/hand)");
+  tab.set_choice("pf.stop_on", 0);
+  CHECK(w->go_targets().target_seat == -1 && tab.choice_items("pf.stop_on").size() == 1);
 }
 
 // The locks through Save (Full), an opened file (read-only, Solution::locks_json), Save As and Continue Solving.
@@ -512,4 +683,76 @@ TEST(app_mc18_locks_save_open_and_continue) {
   const auto crows = ctab.lock_rows();
   const auto* ex = row_named(crows, "Exploit value");
   CHECK(ex && ex->value.starts_with("unknown"));
+}
+
+// Three-way exact gains in the app (gain_pct_seat2) and Stop on a third seat's gain: three-handed 10bb push / fold
+// on nlhe_mccfr with the exact options. The seat that acts after the first seat folds is locked (30 % pushes), so
+// seat 2 (the first to act) is unlocked; Stop on lists all three seats, and the job stops on seat 2's gain (its
+// trace records the stop metric). Skipped without the three-way table (threeway_tables_dir).
+TEST(app_mc18_three_way_exact_gains_and_stop_on) {
+  const fs::path eq = threeway_tables_dir();
+  if (eq.empty()) {
+    std::printf("    skipped: no threeway.gseq (set GPUSOLVER_EQUITY_DIR to a directory holding it)\n");
+    return;
+  }
+  test::TempDir tmp("mc18h");
+  ManualPoster ui;
+  AppModel app(paths_in(tmp), ui.poster(), "hu_postflop");
+  Workspace* w = app.new_window(mccfr_doc("pf_3_10bb", true, 8, eq.string()));
+  CHECK(w && w->seat_count() == 3);
+  if (!w) return;
+  CHECK(solve(*w, ui));
+  CHECK(w->job().metric("nashconv_mbb") && w->job().metric("ev_seat2") && !w->job().metric("gain_pct_seat2"));
+  PreflopTabModel tab(*w);
+  CHECK(tab.exact_values() && tab.choice_items("pf.stop_on").size() == 1);
+
+  const int first = w->browser().snapshot()->node().header.actor;
+  CHECK(go_to(*w, ui, "F"));
+  const api::NodeView node = w->browser().snapshot()->node();
+  const int locked = node.header.actor;
+  CHECK(locked != first && node.flags.locks);
+  const int target = locked != 2 ? 2 : first;
+  CHECK(target == 2);  // engine order SB, BB, BTN: the button acts first and stays unlocked
+  NodeLockModel m;
+  CHECK(open_editor(m, *w, node));
+  const int push_row = display_index_of(m, api::ActionKind::kAllIn);
+  CHECK(push_row >= 0 && m.move_slider(push_row, 30.0));
+  m.lock_all();
+  CHECK(w->apply_locks(m.build_locks_json(), &node).applied && w->unlocked_values());
+  CHECK(tick_until(*w, ui, 60, [&] {
+    return w->job().metric("gain_pct_seat0") && w->job().metric("gain_pct_seat1") && w->job().metric("gain_pct_seat2");
+  }));
+  const auto rows = tab.lock_rows();
+  const auto* gain = row_named(rows, "Gain");
+  CHECK(gain);
+  if (gain)
+    for (int s = 0; s < 3; ++s) CHECK(gain->value.find(tab.seat_name(s) + " ") != std::string::npos);
+  for (int s = 0; s < 3; ++s) {
+    const auto* ex = row_named(rows, tab.seat_name(s) + " exploit");
+    CHECK(ex && !ex->value.starts_with("≈") && ex->value.find("at iteration 8)") != std::string::npos);
+  }
+
+  // Stop on seat 2's gain: the fourth item.
+  const auto items = tab.choice_items("pf.stop_on");
+  CHECK(items.size() == 4);
+  if (items.size() == 4) CHECK(items[3] == tab.seat_name(2) + " gain (% pot)");
+  tab.set_choice("pf.stop_on", 3);
+  CHECK(w->go_targets().target_seat == 2 && tab.choice("pf.stop_on") == 3);
+  CHECK(tab.target_unit() == "% pot" && tab.target_label().starts_with(tab.seat_name(2) + "'s best-response gain"));
+  const double g2 = *w->job().metric("gain_pct_seat2");
+  const double goal = 2 * g2 + 0.5;  // % pot: above the gain now, so the first measure of the run stops it
+  w->document().update("Stop on the gain", [&](SpotDocument& d) {
+    d.targets->target_metric = goal;
+    d.targets->max_iterations = 408;
+  });
+  CHECK(w->perform("solver.go").ok());
+  CHECK(tick_until(*w, ui, 300, [&] { return w->job().state() == api::JobState::kFinished; }));
+  const api::Progress& p = w->job().progress();
+  const auto g = w->job().metric("gain_pct_seat2");
+  std::printf("    stopped at %u (%s); seat 2 gain %.3g %% pot (target %.3g)\n", p.iteration, p.stop_reason.c_str(),
+              g ? *g : -1.0, goal);
+  CHECK(p.stop_reason == "accuracy reached" && p.iteration < 408u);
+  CHECK(g && *g <= goal);
+  // JobCore stopped on seat 2's gain: the trace records the stop metric's value at each measure.
+  CHECK(!p.trace_value.empty() && g && std::fabs(double(p.trace_value.back()) - *g) <= 1e-4 * std::max(1.0, *g));
 }
