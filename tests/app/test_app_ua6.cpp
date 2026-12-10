@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "api/stub/stub_backend.hpp"
 #include "app/job_model.hpp"
 #include "app/live_fields.hpp"
 #include "fixtures.hpp"
@@ -213,6 +214,8 @@ TEST(app_ua6_readout_fields) {
 
 // The phases a running job really reports (session/job_core.cpp) are the ones the state template counts: a GPU
 // solve's first batch ("warming GPU", the stub that simulates it), and none other while Running.
+// The stub's warm-up batch is held until the test has seen the phase: polling an 8 ms batch missed it on a loaded
+// runner.
 TEST(app_ua6_running_phases_fit_the_state_template) {
   JobModel m("hu_postflop_stub_warmup");
   api::Targets t;
@@ -223,17 +226,33 @@ TEST(app_ua6_running_phases_fit_the_state_template) {
     m.poll();
     return m.state() == api::JobState::kReady;
   }));
-  CHECK(m.go(t).ok());
+  struct Hold {
+    Hold() { gs::api::stub::hold_warmup(true); }
+    ~Hold() { gs::api::stub::hold_warmup(false); }
+  };
   std::vector<std::string> phases;
-  CHECK(test::wait_until(20, [&] {
+  auto record = [&] {
     m.poll();
     const auto& p = m.progress();
     if (p.state == api::JobState::kRunning && !p.phase.empty() &&
         std::find(phases.begin(), phases.end(), p.phase) == phases.end())
       phases.push_back(p.phase);
+  };
+  {
+    Hold hold;
+    CHECK(m.go(t).ok());
+    CHECK(test::wait_until(10, [&] {
+      record();
+      return std::find(phases.begin(), phases.end(), "warming GPU") != phases.end();
+    }));
+  }
+  CHECK(test::wait_until(20, [&] {
+    record();
     return m.state() == api::JobState::kFinished;
   }));
   CHECK(std::find(phases.begin(), phases.end(), "warming GPU") != phases.end());
+  // The phase ends with the warm-up batch.
+  CHECK(m.progress().phase.empty());
   for (const auto& ph : phases) {
     bool listed = false;
     for (const auto k : live::kRunningPhases) listed |= ph == k;
