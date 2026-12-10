@@ -465,6 +465,8 @@ struct HuFlopsEvaluator::Impl::Pass {
   Buf opponent_mass(const double* r);
   void combine(const Groups& G, const std::vector<const double*>& U, const double* own, double* out,
                std::vector<uint8_t>* pick) const;
+  void combine_buckets(int L, const std::vector<const double*>& U, const double* own, double* out,
+                       std::vector<uint8_t>* pick) const;
   void record(uint32_t node, const double* r, const std::vector<Outs>& oa);
   void fold_kernel(int L, size_t b, const double* r, double V, double* u) const;
   void showdown_kernel(size_t b2, const double* r, double W, double Lo, double T, double scale, double* u) const;
@@ -706,6 +708,72 @@ void HuFlopsEvaluator::Impl::Pass::combine(const Groups& G, const std::vector<co
   });
 }
 
+// combine() for the abstract (bucket) groups postflop, in element order: a bucket's members are spread over every
+// board, so visiting them group by group reads each value vector about 8 times over (one cache line per member);
+// here every chunk of boards sums its members' action values per bucket, the chunks are added in a fixed order
+// (the result does not depend on the thread count), and the picks are written back in element order.
+void HuFlopsEvaluator::Impl::Pass::combine_buckets(int L, const std::vector<const double*>& U, const double* own,
+                                                   double* out, std::vector<uint8_t>* pick) const {
+  const ProfScope ps_(kPCombineIr);
+  const size_t k = U.size();
+  const uint32_t nbk = I.nbk[size_t(L)];
+  const uint16_t* bk = I.bk[size_t(L)].data();
+  const size_t nb = I.nb[size_t(L)];
+  constexpr size_t kChunk = 16;  // boards per partial sum
+  const size_t nch = (nb + kChunk - 1) / kChunk;
+  const size_t stride = size_t(nbk) * k;
+  // Per chunk: [q | qo] per bucket and action, and whether a bucket has own reach in the chunk.
+  std::vector<double> part(nch * 2 * stride, 0.0);
+  std::vector<uint8_t> hit(nch * nbk, 0);
+  par(I.pool, nch, 1, [&](size_t c0, size_t c1) {
+    for (size_t c = c0; c < c1; ++c) {
+      double* q = part.data() + c * 2 * stride;
+      double* qo = q + stride;
+      uint8_t* ht = hit.data() + c * nbk;
+      const size_t e1 = std::min(nb, (c + 1) * kChunk) * H;
+      for (size_t i = c * kChunk * H; i < e1; ++i) {
+        const uint32_t b = bk[i];
+        if (b >= nbk) continue;
+        const double wt = I.w[size_t(p)][i % H];
+        double* qb = q + size_t(b) * k;
+        for (size_t a = 0; a < k; ++a) qb[a] += wt * U[a][i];
+        if (own && own[i] > 0) {
+          ht[b] = 1;
+          const double ow = wt * own[i];
+          double* qob = qo + size_t(b) * k;
+          for (size_t a = 0; a < k; ++a) qob[a] += ow * U[a][i];
+        }
+      }
+    }
+  });
+  std::vector<uint8_t> best(nbk, 0);
+  par(I.pool, nbk, 16, [&](size_t b0, size_t b1) {
+    double q[kMaxActions], qo[kMaxActions];
+    for (size_t b = b0; b < b1; ++b) {
+      std::fill(q, q + k, 0.0);
+      std::fill(qo, qo + k, 0.0);
+      bool reached = false;
+      for (size_t c = 0; c < nch; ++c) {
+        const double* pq = part.data() + c * 2 * stride + b * k;
+        for (size_t a = 0; a < k; ++a) {
+          q[a] += pq[a];
+          qo[a] += pq[stride + a];
+        }
+        reached = reached || hit[c * nbk + b];
+      }
+      const double* use = reached ? qo : q;
+      size_t bst = 0;
+      for (size_t a = 1; a < k; ++a)
+        if (use[a] > use[bst]) bst = a;
+      best[b] = uint8_t(bst);
+    }
+  });
+  par(I.pool, nb, 16, [&](size_t b0, size_t b1) {
+    for (size_t i = b0 * H; i < b1 * H; ++i) out[i] = bk[i] < nbk ? U[best[bk[i]]][i] : 0.0;
+  });
+  if (pick) std::copy(best.begin(), best.end(), pick->begin());  // the bucket groups are numbered by bucket
+}
+
 HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32_t node, int L, const double* r,
                                                                          const double* own) {
   const PublicNode& nd = t.node(node);
@@ -820,7 +888,6 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
     combine(gpr, U, nullptr, out.pr.get(), nullptr);
   }
   if (want_ir) {
-    out.ir = zeros(L);
     std::vector<const double*> U(k);
     for (uint32_t a = 0; a < k; ++a) U[a] = oa[a].ir.get();
     std::vector<uint8_t>* pk = nullptr;
@@ -828,7 +895,13 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
       (*picks)[node].assign(gir.size(), 0);
       pk = &(*picks)[node];
     }
-    combine(gir, U, own, out.ir.get(), pk);
+    if (node < I.n_pre) {
+      out.ir = zeros(L);
+      combine(gir, U, own, out.ir.get(), pk);
+    } else {
+      out.ir = pool_.get(L);  // every element written
+      combine_buckets(L, U, own, out.ir.get(), pk);
+    }
   }
   return out;
 }
