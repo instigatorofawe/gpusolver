@@ -1,0 +1,185 @@
+# UA5: custom rake structures in the app
+
+Package UA5 of the unified app (unified_app.md §3.8 and §4's UA5 row; preflop_scope.md's UA5 row; built
+2026-12-09 on UA3 and MC14). Three parts: `game.rake.cap_tiers` un-reserved in gs.spot/2 and the engines, named
+rake structures in a library in the app, and the editor sheet with the two places that use it (the preflop tab's
+Rake choice and the heads-up tree tab's "from structure" row). The contract is gui_contracts.md §4.22.
+
+## 1. What was built
+
+### 1.1 `cap_tiers` in the spot layer and the engines
+
+* **The check** (src/spot/spot.cpp, `read_cap_tiers`). `game.rake.cap_tiers {by, tiers: [{players_gte, cap}]}` is
+  read in all three kinds of spot (heads-up, 3-way, preflop-rooted), with an error at the member that is wrong:
+  not an object or an unknown key (`/game/rake/cap_tiers`); `by` missing or not `dealt` / `saw_flop` (`.../by`);
+  `tiers` missing, not an array, empty or longer than 10 (`.../tiers`); a tier not an object, an unknown key,
+  `players_gte` not a whole number 2..10 or not above the tier before, `cap` missing or < 0
+  (`.../tiers/<i>/...`). A tier above the spot's seat count is a warning ("never applies"). The normalized spot
+  keeps `cap_tiers` as given (only when present, so the normalized form of every earlier spot is unchanged).
+* **Tier selection** is the core's (`RakeRule::cap_for`, src/core/showdown.cpp, which `nlhe_mccfr` already used):
+  the last tier whose `players_gte` is at most the count replaces `cap`; with none, `cap` applies (null: none).
+* **Preflop-rooted spots** (`nlhe_mccfr`): `PreflopBackend::load_spot` builds the game's `RakeRule` with the new
+  `spot::rake_rule(rake_json)` (pct, cap, no flop no drop and the tiers, validated) in place of the refusal. The
+  game counts the seats for `dealt` and the players who saw this hand's flop for `saw_flop`; a pot that ends
+  before the flop counts the players dealt in. Its heads-up postflop subtrees (MC10) take `cap_for(seats, 2)` and
+  its 3-way flop parts (MC14) `cap_for(seats, 3)`, as before. `pushfold_exact` still refuses any rake.
+* **Postflop-rooted spots** (`hu_postflop`, the MC14 3-way game): the number of players who saw the flop is the
+  spot's seat count, so tiers by `saw_flop` are one constant cap, written into `TreeConfig::rake_cap` /
+  `MultiwaySpot::rake_cap`. Tiers by `dealt` are refused at `/game/rake/cap_tiers/by` ("the players dealt in are
+  not part of a postflop spot; give the cap for this pot, or count the players who saw the flop"): see §4.
+* **Projections** (`postflop_root_spot`, the HU and 3-way pots of a preflop solution): a projected pot gets a flat
+  rake whose cap is the one the tiers give that pot (dealt: the source's seats; saw_flop: the pot's live seats),
+  without `cap_tiers`, and `provenance.derived_from.rake` keeps the source's `game.rake` when it had tiers.
+* **Pio config export** writes the cap the tiers give (a note at `/game/rake/cap_tiers`).
+
+### 1.2 Rake structures and the library (app core)
+
+* `RakeStructure` (src/app/rake_library.hpp): name, percent, cap in big blinds (none allowed), no flop no drop,
+  what the tiers count, and up to 10 tiers `{players_gte, cap_bb}`. Big blinds, so a structure fits any stake;
+  `rake_json(s, bb)` writes `game.rake` in the spot's chips (rounded to 1e-6), `rake_from_json` reads one back.
+  `validate_rake` follows the spot check. `rake_summary` says it in words: "4%, cap 1 bb heads-up, 2 bb for 3-4
+  players, 3 bb for 5+ (players dealt in), no flop no drop".
+* **Built-ins**: "None (rake-free)", "5%, cap 4bb (50NL)" and "5%, cap 0.6bb (500NL)" (the three presets the
+  preflop tab had), and two examples of tiers, "Example: cap by players dealt in" and "Example: cap by players
+  who saw the flop". Their numbers are illustrative, not any site's (§5).
+* `RakeLibrary`: the built-ins followed by the user's structures, saved to `rake_structures.json` in the app's
+  configuration folder (`AppPaths::rake_file`, schema `isolver.rake/1`, atomic write). Names are unique ignoring
+  case and may not be a built-in's. Entries that do not read are skipped and counted; a file of another shape is
+  refused with a reason (shown with the app's other load errors). `AppModel::rake_library()` is shared by every
+  window.
+* `RakeEditorModel` (src/app/rake_editor.hpp): the sheet's state. The library list (selecting loads an entry),
+  the name, percent and cap as typed (a trailing `%` or `bb` accepted), no flop no drop, what tiers count, the
+  tier rows as typed with a message per row, the line in words (or the first problem), Save (adds, or replaces
+  the user's structure of that name; refused for a built-in's name), Delete (the user's only), Use (only when
+  opened for a preflop document). The selection follows the draft: an edit that matches no entry selects none.
+
+### 1.3 The app
+
+* **The rake editor sheet** (apps/isolver/ui/files/rake_editor.slint, `RakeEditorController`): over the document
+  window, as the game chooser. Left the library (built-ins in italics) and Delete; right Name, Rake %, Cap (bb),
+  No flop no drop, "Count: players dealt in / players who saw the flop", the tier rows ("From [3] players: cap
+  [2] bb", Remove) and Add tier, the line in words, and a note on what Save does. Close, Save and Use (preflop
+  only). Escape closes. Saving writes the file; the other windows' lists follow at their next poll.
+* **The preflop tab's Rake choice** lists None, 5% cap 4bb (50NL), 5% cap 0.6bb (500NL) (items 0..2 as before),
+  the library's other structures, "As in the spot file: <the rake in words>" when the document's rake is none of
+  them, and "Custom...". A structure writes its `game.rake` (one undo step "Change Rake"); Custom... opens the
+  sheet on the document's rake, and Use writes the draft the same way. The document keeps the rake, not the
+  name: the choice shows whichever structure has the same rake.
+* **The heads-up tree tab** (More (iSolver)): under Rake % and Rake cap, "From structure [Choose a structure...]
+  dealt in [6]" and "Edit structures…". A structure and the number of players dealt in fill both fields with the
+  cap that pot gets (tiers by players who saw the flop count the two in the pot), one undo step "Rake From
+  Structure", and a line saying what was filled ("4%, cap 3 bb with 6 players dealt in"). A hand edit of either
+  field shows "Choose a structure..." again. The link opens the sheet on the library (no Use).
+
+## 2. Files
+
+| File | What |
+|---|---|
+| `src/spot/spot.{hpp,cpp}` | `read_cap_tiers`, the postflop tier cap, normalization, projections, `rake_rule` |
+| `src/spot/pio_config.cpp` | the export's cap |
+| `src/mccfr_engine/preflop_backend.cpp` | tiers into the game's `RakeRule`; `derived_from.rake` |
+| `include/gpusolver/showdown.hpp` | comment only |
+| `schemas/gs.spot.v2.json`, `schemas/diagnostics.md`, `schemas/README.md`, `docs/design/spot_v2.md` | the format |
+| `src/app/rake_library.{hpp,cpp}`, `src/app/rake_editor.{hpp,cpp}` | structures, library, editor model |
+| `src/app/app_model.{hpp,cpp}` | `AppPaths::rake_file`, `rake_library()` |
+| `src/app/preflop.cpp`, `src/app/preflop_tab_model.{hpp,cpp}` | the Rake choice's items, `apply_rake`, the title of a custom rake |
+| `src/app/tree_tab_model.{hpp,cpp}` | the "from structure" row |
+| `apps/isolver/ui/files/rake_editor.slint`, `app.slint`, `document_window.slint`, `tree_tab.slint` | the sheet and the row |
+| `apps/isolver/rake_editor_controller.{hpp,cpp}`, `document.{hpp,cpp}`, `preflop_tab.{hpp,cpp}`, `tree_tab.cpp` | wiring |
+| `apps/isolver/gate_ua5.cpp`, `gate_mc7.hpp`, `gate.cpp`, `cmake/GpusolverGui.cmake` | the gate steps |
+| `docs/design/gui_contracts.md` §4.22 | the contract |
+
+## 3. Tests
+
+Spot layer, `build/tests/gpusolver_tests spot_` (tests/api/test_spot.cpp): the old "cap_tiers reserved" case is
+replaced by 13 diagnostic cases (each pointer and message above, the warning, `dealt` refused for heads-up and
+3-way), and
+* `spot_ua5_cap_tiers_heads_up_round_trip`: tiers by saw_flop in a heads-up spot: the constant cap in the
+  compiled tree, the normalized spot keeps `cap_tiers` and checks again to the same text;
+* `spot_ua5_cap_tiers_preflop_and_rule`: a 6-max spot with tiers: normalized round trip, `rake_rule` tier
+  selection (dealt and saw_flop counts, below the first tier, none with no cap), invalid rules refused.
+
+Engines, `build/tests/mccfr_engine/gpusolver_mccfr_tests`:
+* `nlhe_game_ua5_rake_cap_tiers_settle`: a 6-seat preflop game with three tiers (from 2, 3 and 5 players) parsed
+  by `spot::rake_rule`, once by dealt and once by saw_flop: every terminal that sees a flop settles with the tier
+  for 6 dealt in, or for its own live players (heads-up and multiway pots both seen); none is raked without a
+  flop; over 48 deals each terminal's utilities equal `settle_pots`' net and the seats pay exactly the capped rake;
+* `mc14_ua5_rake_cap_tiers_three_way`: a standalone 3-way spot with saw_flop tiers: normalized with the tiers
+  kept, compiled and settled (`FlopGame`) with the 3-player cap; `dealt` refused at `/game/rake/cap_tiers/by`;
+* `ua5_nlhe_mccfr_rake_cap_tiers_job`: a 6-max job with tiers builds and runs one iteration; `pushfold_exact`
+  fails with "no rake";
+* `ua5_project_rake_cap_tiers`: the projected HU pot's flat cap (dealt: 6-seat tier; saw_flop: 2-seat tier) and
+  `derived_from.rake` only with tiers.
+
+App core, `build/gpusolver_app_tests app_ua5` (tests/app/test_app_ua5.cpp):
+
+| Test | Checks |
+|---|---|
+| `app_ua5_structures` | validation, the line in words (tiers, one tier, no cap, no rake, raked preflop), tier caps, `rake_json` / `rake_from_json` in chips, every built-in accepted by `check_spot`, the heads-up fill, `with_flat_rake` |
+| `app_ua5_library` | built-ins, add, refusals (no name, a built-in's name, an invalid rake, renaming onto another), replace by name, `match`, save and load, delete, skipped entries counted, a broken file refused |
+| `app_ua5_editor_model` | opened on a built-in, field messages, tier rows (added, ordered, bounds), the line, Save / replace / Delete through the file, selection, at most ten tiers, the library purpose |
+| `app_ua5_preflop_rake_choice` | the items, a structure written (undo title, `check_spot`), Use of an unlisted rake (the file's item), presets back, undo, an invalid structure refused, another chip scale |
+| `app_ua5_tree_tab_rake_picker` | the fill for 6, 2 and 3 dealt in, saw_flop tiers, the undo title, a hand edit resets, None |
+| `app_ua5_app_model_library_file` | the file under the config folder, read back by the next AppModel |
+
+GUI gate (`add_ua5_steps`, apps/isolver/gate_ua5.cpp), after UA3's steps:
+
+| Step | Checks |
+|---|---|
+| `ua5-rake-choice` | a new preflop window: the Rake choice's items; Custom... opens the sheet on None, Use offered |
+| `ua5-editor-tiers` | name, 4%, cap 1; two Add tier clicks; a row out of order shows its message and blocks Save and Use; the line in words (screenshot `ua5_rake_editor.png`) |
+| `ua5-editor-save` | Save clicked: in the library, in `rake_structures.json`, listed and selected; the Rake choice lists it |
+| `ua5-editor-use` | Use clicked: `game.rake` with `cap_tiers` in chips, `check_spot` accepts it, "Undo Change Rake", the choice shows the structure (screenshot `ua5_preflop_rake.png`) |
+| `ua5-tree-structure` | a heads-up window, More (iSolver) open: the row lists the structure; 6 dealt in: Rake % 4, Rake cap 3 bb in chips, no tiers in the spot, "Undo Rake From Structure"; 3 dealt in: 2 bb (screenshot `ua5_tree_rake.png`) |
+| `ua5-tree-library` | Edit structures… clicked: the library, no Use, on the chosen structure (screenshot `ua5_rake_library.png`) |
+| `ua5-tree-delete` | Delete clicked: gone from the library and the file; the sheet's and the row's lists follow; the document's rake kept |
+| `ua5-escape` | Escape closes the sheet |
+
+### 3.1 Results (the box)
+
+RESULTS
+
+## 4. Deviations and choices
+
+* **Tiers by players dealt in are refused for postflop-rooted spots.** A heads-up or 3-way spot does not say how
+  many were dealt in, and inventing a count (a new spot member) would change the format beyond un-reserving.
+  The tree tab's row answers the user's case instead: the structure and the players dealt in give a flat cap.
+* **Projections write a flat cap**, so a projected heads-up spot opens in every engine; the tiers stay under
+  `derived_from.rake` for the record.
+* **The library is its own file** (`rake_structures.json` in the configuration folder), not a member of
+  settings.json: the settings file is rewritten as a whole on every change, and the library has its own load
+  errors. It is still "in the app's settings" in the sense of the configuration folder.
+* **A document keeps the rake, not the structure's name.** Renaming or deleting a structure never changes a
+  document; the choice matches by rake.
+* **Save is add-or-replace by name.** Renaming is Save under the new name, then Delete of the old one.
+* **Items 0..2 of the Rake choice stay the presets** (None, 50NL, 500NL), so the earlier preset files and
+  `PreflopSetup::rake` keep their meaning.
+
+## 5. Open questions
+
+1. **Tiers by players dealt in for postflop spots.** Should gs.spot/2 get an optional "players dealt in" member
+   for postflop-rooted spots (so `by: dealt` works there), or is the tree tab's flat fill enough?
+2. **The built-in examples' numbers** are illustrative. Real site structures are user input (preflop_scope.md
+   §9.1 #3); should the app ship any named site structures, or only the examples?
+3. **Where the library lives.** A separate `rake_structures.json` (chosen) or a member of settings.json.
+4. **Sharing structures between machines** (export / import of one structure) is not built.
+
+## 6. Deferred long runs (exact commands)
+
+None needed: every test and the gate run in minutes. A longer check of tiers on a real 6-max solve, if wanted
+(about 30 minutes on the box, under the measure lock):
+
+```sh
+cd ~/gpusolver/wf/ua5
+# A 6-max spot with tiers by players who saw the flop (4%, cap 1 bb, 2 bb from 3, 3 bb from 5):
+python3 - <<'EOF'
+import json
+d = json.load(open('src/schemas/examples/v2/6max_100bb.ispot'))
+s = d.get('spot', d)
+bb = s['game']['bb']
+s['game']['rake'] = {'pct': 4, 'cap': bb, 'cap_tiers': {'by': 'saw_flop', 'tiers': [
+    {'players_gte': 3, 'cap': 2 * bb}, {'players_gte': 5, 'cap': 3 * bb}]}}
+json.dump(d, open('6max_tiers.ispot', 'w'))
+EOF
+flock ~/gpusolver/.measure.lock build/isolver solve 6max_tiers.ispot --engine nlhe_mccfr --max-seconds 1800 -o 6max_tiers.isol
+```
