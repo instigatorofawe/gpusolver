@@ -247,6 +247,13 @@ TEST(pl3_bet_amounts_clamp) {
          std::vector<int32_t>{250}));
   CHECK((bet_amounts(thr_nl, Street::kRiver, 100, 260, 50, 50, 0, parse_bet_sizes("pot", true)) ==
          std::vector<int32_t>{260}));
+  // A minimum bet above the pot (min_bet 150, pot 100): the pot-limit maximum wins (pl3.md §6, deviation 4).
+  TreeConfig mb = pl, mb_nl = nl;
+  mb.pio.min_bet = mb_nl.pio.min_bet = 150;
+  CHECK((bet_amounts(mb, Street::kRiver, 100, 1000, 0, 0, 0, parse_bet_sizes("33%, 75%", false)) ==
+         std::vector<int32_t>{100}));
+  CHECK((bet_amounts(mb_nl, Street::kRiver, 100, 1000, 0, 0, 0, parse_bet_sizes("33%, 75%", false)) ==
+         std::vector<int32_t>{150}));
 }
 
 // River, pot 100, stacks 1000: every line of a 50% / pot / 150% / a menu with 3x / a raises, by hand.

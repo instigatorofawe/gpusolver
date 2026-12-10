@@ -58,6 +58,10 @@ Build). Messages are engine wording (e.g. `RangeParseError`'s token message); th
 | `/game/chip_unit` | error | also for pot and stacks that are not multiples of it; `Nc` sizes and `min_bet` report at their own pointer (E4) |
 | `/tree` | error | tree too large: more than 1,000,000 template nodes (E4; `estimate` also sets `fits_ram = false` with the message in `warnings`) |
 | `/tree/sizes/<street>/<i>/bet` … | error | a size number of 10^15 or more ("number too large") (E4) |
+| `/game/limit` | error | not `"nl"` or `"pl"` (`"fl"` is reserved); `"pl"` on a preflop-rooted (`rules`) spot until PL3r (PL3) |
+| `/tree/cap_mode` | error | `"nl"` under `game.limit: "pl"` (use `"max"`: an all-in is not always legal in pot-limit) (PL3) |
+| `/tree/sizes/<street>/<i>/bet/<j>`, `…/raise/<j>` (also `/tree/sizes/donk/<street>/<j>`, `/tree/one_size_after_raise/bet/<j>` …, `/tree/edits/<i>/size/<j>` …) | warning / info | under `pl`: `N%` above 100 (warning: plays as pot); `e` that can exceed the pot (warning: clamped); `a` (info: plays as the pot-limit maximum) (PL3, plo.md §5.3) |
+| `/tree/add_allin_spr`, `/tree/force_allin_spr`, `/tree/add_allin`, `/tree/allin_threshold_pct_stack` | info | under `pl`: the rule adds or forces the all-in only where the all-in is legal (PL3) |
 | `/<member>`, `/engine/<member>`, `/engine/options` (gs.spotdoc/2 envelope, no `/spot` prefix) | warning | unknown member; engine options the HU engine rejects (E4) |
 
 E4 notes: `check_spot` reports every problem it finds, not only the first; `SpotCheck.status.location` is the
