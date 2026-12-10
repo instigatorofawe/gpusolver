@@ -88,7 +88,14 @@ name. Exclusions are the only names left in the build files:
 | gpusolver_mccfr_tests | tests/mccfr_engine (+ tests/test_main.cpp) | none |
 | gpusolver_tests | tests/ (*.cpp; *.mm with Metal), tests/api (+ tools/dump_fixtures/compose_v02.cpp) | core_link_check.cpp (gs_core_link_check) |
 
-Each globbed set was checked against the old explicit list: equal, file for file. Not converted, because they
+Each globbed set was checked against the old explicit list: equal, file for file. **The order is not the same:**
+the globs are sorted, while the old lists were in the order packages appended to them. The test runners run
+`gs::test::registry()` in static-initialisation order, which is the order of the objects on the link line, so
+gpusolver_tests, gpusolver_app_tests and gpusolver_mccfr_tests now run their cases in a different order than
+before (isolver_gui's static initialisation order changed too; it has no cross-file initialisers, and the gate's
+registry does not depend on it). CTest passed with the new order; a hidden dependency between tests (a shared
+cache, a temp file, a global counter, a slow first-use table load moving which test hits a timeout) would show up
+as a new flake on another platform or build after this change, and a bisect should land here. Not converted, because they
 are not shared hotspots or not one target per directory: cmake/GpusolverAPI.cmake (src/api feeds six libraries
 from one directory tree), the top-level `gpusolver_core` list, bench/CMakeLists.txt and the tests/cli case list.
 

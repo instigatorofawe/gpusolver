@@ -3,8 +3,10 @@
 //
 //   const GateStepRegistration kGateSteps(2400, "ua7", add_ua7_steps);
 //
-// and the gate (gate.cpp) adds the registered sets in the order of their keys, once the first document has a
-// grid. A new package adds its file and edits nothing shared. The keys are fixed numbers (not link or
+// and the gate (gate.cpp) adds the registered sets in the order of their keys right after app.start() has opened
+// the first document; the steps themselves start ticking once that document shows its grid. So add_<pkg>_steps
+// only adds steps: read the document's window or grid inside a step, not while adding them. A new package adds its
+// file and edits nothing shared. The keys are fixed numbers (not link or
 // initialisation order), so the step order is the same on every platform and build; two sets with one key stop
 // the gate at start. List the keys in use with `grep -n GateStepRegistration apps/isolver/*.cpp`.
 #pragma once
