@@ -43,9 +43,9 @@ class FullWidthTrainer {
   const pushfold::ClassGame& class_game() const;
   const TiedRootValues* postflop() const;       // null without postflop
   uint64_t memory_bytes() const;
+  double preflop_seconds() const;               // time in the class game (FwPreflopCfr::preflop_seconds)
 
  private:
-  const rules::PreflopTree* tree_;
   GameSettings settings_;
   pushfold::ClassTables tables_;
   std::unique_ptr<pushfold::ClassGame> cg_;

@@ -76,3 +76,45 @@ add_test(NAME mc11c_converge_schedule_points_smoke
 set_tests_properties(mc11c_converge_schedule_points_smoke PROPERTIES
                      PASS_REGULAR_EXPRESSION "seed 2: no snapshot at schedule points 0 1 2 3 5 .*pair,run,pushfold,class-cfr,1,2,11,"
                      FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+# MC11c step 2 (mc11c.md §10.11 U4): the full-width blueprint trainer, --trainer fw. Gates on (a) and (b): the last
+# snapshot's exact NashConv at or below the references' 1e-6 bb (pushfold_exact's DCFR, which fw's preflop follows
+# bit for bit, reaches it at 400, 14,600 and 19,000 iterations; measured at 1,000, 15,000 and 20,000: 2.5e-7,
+# 8.1e-7 and 8.7e-7 bb, 0.3, 15 and 19 s on the Mac with the reference solves). Smokes of the blueprint games: the
+# tiny reduced game of the smoke above, and the full deal with 2 flops drawn and 2 engines resident per root;
+# --game full without them is refused. Until the work units U1 (preflop) and U2 (flop roots) are
+# merged their stubs throw "not implemented yet (MC11c work unit ..)": the runs that reach them are skipped.
+set(_mc11c_fw_skip "not implemented yet \\(MC11c work unit")
+add_test(NAME mc11c_converge_fw_pushfold_gate
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw
+                 --cfr-per-step 100 --iterations 1000 --snapshots 2 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_hu_leaf_eqr_gate
+         COMMAND mc11c_converge --game hu-leaf --leaf eqr --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw --cfr-per-step 1000
+                 --iterations 15000 --snapshots 1 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_hu_leaf_equity_gate
+         COMMAND mc11c_converge --game hu-leaf --leaf equity --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw --cfr-per-step 1000
+                 --iterations 20000 --snapshots 1 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_reduced_smoke
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --trainer fw --cfr-per-step 4
+                 --iterations 16 --snapshots 2 --first 4 --threads 2 --eval-threads 2)
+set_tests_properties(mc11c_converge_fw_reduced_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "csv,run,reduced,fw,1,1,1,[^,]*,16,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+add_test(NAME mc11c_converge_fw_full_smoke
+         COMMAND mc11c_converge --game full --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity
+                 --trainer fw --flops-per-iter 2 --resident 2 --cfr-per-step 2 --iterations 4 --snapshots 1
+                 --value-deals 4096 --threads 2 --eval-threads 2)
+set_tests_properties(mc11c_converge_fw_full_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "csv,run,full,fw,1,0,0,[^,]*,4,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+set_tests_properties(mc11c_converge_fw_pushfold_gate mc11c_converge_fw_hu_leaf_eqr_gate
+                     mc11c_converge_fw_hu_leaf_equity_gate mc11c_converge_fw_reduced_smoke mc11c_converge_fw_full_smoke
+                     PROPERTIES SKIP_REGULAR_EXPRESSION "${_mc11c_fw_skip}")
+add_test(NAME mc11c_converge_fw_full_needs_sampling
+         COMMAND mc11c_converge --game full --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --trainer fw --iterations 4)
+set_tests_properties(mc11c_converge_fw_full_needs_sampling PROPERTIES
+                     PASS_REGULAR_EXPRESSION "--game full needs --flops-per-iter m and --resident R")

@@ -753,6 +753,69 @@ resident, i.e. K <= 2 on this box at the lean menu; more flops need the re-targe
 (MC11b §5) or flop sampling with few resident engines per root. (iv) The box's CPU runs K = 1 at 1.55 s per
 iteration (contract 0.23 s) against the Mac's 2.27 s (contract 1.06 s).
 
+#### 10.9.4 U4: the harness and the integration (2026-12-10, Mac)
+
+**Built.** `mc11c_converge --trainer fw` on every game; the measurement runs below are the integrator's, after all
+units are merged (not run here).
+
+* Tables per game (`converge::fw_class_tables`): the full deck's (the class games' own `load_equity_tables`) on
+  (a), (b) and (d); on (c) `flop_set_class_tables(settings.flops)`, built once before the seeds and timed
+  (`# fw: flop-set game, class tables ... (s)`). (d) also gets `all_flops` = the 1,755 canonical flops weighted by
+  their class sizes (bench/canonical_flops.hpp).
+* Options (`converge::fw_options`, validated in the argument parser, before any table or abstraction loads):
+  `--fw-preflop dcfr|cfr+` (pushfold_exact's algorithms with their default parameters), `--backend cpu|hybrid`
+  (refused where `fw_backend_available` says no), `--gpu-fraction f` and `--gpu-memory-gb g` (hybrid only;
+  f <= 1, g >= 0), `--flops-per-iter m`, `--resident R` (both refused on the class games; **(d) requires m > 0 and
+  R > 0**), `--fw-threads t` (each engine's pool and T0's apply pool; default `--threads`). The flop draw's seed is
+  the run's seed (`--seed`, `--seeds n`: at full width fw is deterministic, so its `pair` rows are 0). The fw
+  options with another trainer are refused. One step = `--cfr-per-step` iterations (default 10); the trainer's
+  construction (engine builds) is not in `train_s`.
+* Output: a setup line `# fw: preflop dcfr, P profile entries; postflop N roots x F flops, full width | m drawn an
+  iteration (seed s), R resident engines a root, backend b (...), threads; tables X MB, engines and tables Y MB;
+  total Z MB` (`converge::fw_describe`), per seed the build time and after the run `iterations in s, preflop s;
+  postflop s (build, expand, traverse, contract, apply), engine builds, flop traversals, skipped; memory`, and a
+  `fw` block in `--json` (game, tables_s, setup, per seed build_s / train_s / preflop_s / the postflop stats).
+* A gate for any trainer: `--max-nashconv-mbb x` exits 1 unless every seed's last snapshot has `nashconv_mbb <= x`
+  (exact on (a), (b); the PR bound on (c); refused on (d)).
+* Code: `converge_fw.{hpp,cpp}` gains `FwCore` (what the wrapper drives: FullWidthTrainer, or a test's fake),
+  `make_fw_trainer(core, per_step, game)`, `full_width_of(trainer)`, `FwGame`, `FwArgs`, `fw_options`,
+  `fw_class_tables`, `fw_describe`; the declared `make_fw_trainer(tree, settings, tables, options, per_step, game)`
+  is unchanged. `FullWidthTrainer` gains `preflop_seconds()` and loses its unused `tree_` member; otherwise the
+  facade is as the base wrote it.
+
+**Tests** (`gpusolver_mccfr_tests mc11c_fw_harness`, 3.1 s on the Mac): the wrapper over a fake core (steps of
+`per_step` iterations, at least 1; the profile; the postflop rows as a TablePolicy that the flop-set evaluator reads,
+zero-sum, PR >= IR; an iteration schedule 5, 10, 20 snapshotted at those iterations; refusals: postflop without the
+game, rows of the wrong size, no core); the options per game (defaults, (d)'s requirements, backends, GPU options,
+the preflop algorithm, the seed); the tables per game (full deck copies; refusals; on (c) w2 / total equal to
+`HuFlopsEvaluator::class_pair_prob()` within 1e-12, needs U2); through the real trainer: (a) and (b) bit for bit
+equal to `--trainer class-cfr` at every step (profiles and iterations) and (a) at NashConv <= 1e-6 bb at 1,000
+iterations (needs U1), and the tiny (c) (5 bb, lean, Kd7h2c, synthetic 4/4/4 buckets) at full width with an
+evaluable postflop whose IR NashConv falls from 2 to 40 iterations (needs U1 and U2). A case whose unit is not
+merged prints `pending: ...` and returns (the stub's "not implemented yet (MC11c work unit ..)"); any other
+exception fails it.
+
+**ctest** (cmake/GpusolverMccfr.cmake; `SKIP_REGULAR_EXPRESSION` on the stubs' message, so they show as skipped
+until U1 / U2 are merged): `mc11c_converge_fw_pushfold_gate` (1,000 iterations), `_hu_leaf_eqr_gate` (15,000),
+`_hu_leaf_equity_gate` (20,000), each `--max-nashconv-mbb 1e-3` (the references' 1e-6 bb);
+`mc11c_converge_fw_reduced_smoke` (the reduced smoke's tiny game, 16 iterations) and `mc11c_converge_fw_full_smoke`
+(the full deal at 5 bb lean over synthetic buckets, `--flops-per-iter 2 --resident 2`, 4 iterations, 4,096 value
+deals); `mc11c_converge_fw_full_needs_sampling` (the refusal, runs now).
+
+**Checked against U1's commit** (0f9a08da, its `fw_preflop.{hpp,cpp}` checked out into this tree for the run only,
+not committed): every harness test passes (the (a) / (b) cases bit for bit equal to class-cfr), and the three gates
+pass: (a) 2.46e-7 bb at 1,000 iterations (0.07 s of training); (b) EQR 8.13e-7 bb at 15,000 (7.2 s), equity
+8.70e-7 bb at 20,000 (9.4 s; 9.97e-7 at 19,000, too close to the bound for a gate across machines). U2 was not
+committed when this was written: the (c) and (d) paths stop at its stubs (the class game of the blueprint trees
+builds; `TiedRootValues` / `flop_set_class_tables` throw).
+
+**For the integrator (§10.9.4's runs, not done here).** (a), (b): `--trainer fw` vs `class-cfr` vs `es` at the same
+budget, e.g. `mc11c_converge --game hu-leaf --spot schemas/examples/v2/hu_100bb_blueprint.ispot --trainer fw
+--cfr-per-step 100 --seconds 30 --snapshots 12`. (c) K = 1 on the Mac (CPU): `--game reduced --flops 1 --trainer fw
+--cfr-per-step 1 --seconds S --save-ref fwref_k1.bin` for the long reference, then fw and ES runs with
+`--ref fwref_k1.bin` (ES with `--seeds 3` for its spread). GPU (box): the same with `--backend hybrid
+--gpu-memory-gb g` on K = 1 and 4, under the measure lock.
+
 ### 10.10 Engine option
 
 Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
