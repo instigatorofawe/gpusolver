@@ -720,6 +720,7 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
         for (int x = 0; x < 3; ++x) *A[x] = *C[x];
         continue;
       }
+      // Split every sum this child stops sharing before any is added to (they may be one buffer).
       for (int x = 0; x < 3; ++x) {
         if (!*A[x]) continue;
         for (int y = 0; y < x; ++y)
@@ -727,6 +728,9 @@ HuFlopsEvaluator::Impl::Pass::Outs HuFlopsEvaluator::Impl::Pass::decision(uint32
             *A[x] = copy(*A[x]);
             break;
           }
+      }
+      for (int x = 0; x < 3; ++x) {
+        if (!*A[x]) continue;
         bool shared = false;
         for (int y = 0; y < x; ++y) shared = shared || same(*A[y], *A[x]);
         if (!shared) add(*A[x], *C[x]);
