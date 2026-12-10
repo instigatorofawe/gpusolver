@@ -1405,7 +1405,8 @@ neither field.
 
 **App rules (C3′).**
 * `three_way_pot(n)`: a postflop node with `flags.pot_players` > 2. `pot_seat_list(n)` gives its three seats
-  (`pot_seats`; a three-seat view's 0, 1, 2 when the engine leaves it empty), `panel_seats(n)` lists them in the node
+  (`pot_seats`; a three-seat view's 0, 1, 2 when the engine leaves it empty; an older N-seat file without them lists
+  every seat, as in MC14), `panel_seats(n)` lists them in the node
   panel, the line view and the graph (a 6-max blueprint's three-handed pot shows those three seats, not six), and
   `folded_in_pot(n, s)` marks a seat that folded postflop (the node panel's name gets " (folded)").
 * Heads-up-only views stay off in a three-way pot and say why: Runouts, the runout strip, Solve This Flop Exactly

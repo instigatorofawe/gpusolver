@@ -34,8 +34,8 @@ std::vector<int> pot_seat_list(const gs::api::NodeView& n) {
     if (s >= 0 && size_t(s) < n.seats.size() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
   if (out.size() == 3) return out;
   if (n.seats.size() == 3) return {0, 1, 2};  // a standalone 3-way solve that does not fill pot_seats
-  // Older files: the live seats are known, the folded one is not.
-  return std::vector<int>(n.live_seats.begin(), n.live_seats.end());
+  // Older files (no pot seats in a pot of three among more seats): none known, every seat is listed (MC14).
+  return {};
 }
 
 bool folded_in_pot(const gs::api::NodeView& n, int seat) {

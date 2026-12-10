@@ -35,7 +35,8 @@ bool has_live_pair(const gs::api::NodeView& n);
 // three-handed flop, turn or river, or any node of a standalone 3-way solve, also after a postflop fold.
 bool three_way_pot(const gs::api::NodeView& n);
 // The three seats of that pot in postflop order [OOP, MID, IP] (NodeView::pot_seats; when the engine leaves it empty,
-// a three-seat view's seats 0, 1, 2); empty elsewhere.
+// a three-seat view's seats 0, 1, 2); empty elsewhere, and for an older file's N-seat view without pot_seats (every
+// seat is listed then, as in MC14).
 std::vector<int> pot_seat_list(const gs::api::NodeView& n);
 // Seat `seat` is one of the pot's three but folded on this street or before (its cards are dead, its equity 0).
 bool folded_in_pot(const gs::api::NodeView& n, int seat);
