@@ -2,6 +2,7 @@
 #include "mccfr_engine/flop_backend.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -22,6 +24,7 @@
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/flop_game.hpp"
 #include "mccfr_engine/mccfr_options.hpp"
+#include "mccfr_engine/node_equity.hpp"
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/uuid.hpp"
@@ -1142,8 +1145,12 @@ class Flop3Backend final : public session::SolveBackend {
     v.values_iteration = values_iteration_;
     v.values_stale = values_iteration_ < v.iteration;
     v.values_estimated = true;
-    for (int s = 0; s < P; ++s)
-      if (!((tn.folded >> s) & 1)) v.live_seats.push_back(s);
+    std::array<bool, P> live{};
+    for (int s = 0; s < P; ++s) {
+      v.pot_seats.push_back(s);  // UA4 (gui_contracts.md §4.21): the pot's seats, folded ones included
+      live[size_t(s)] = !((tn.folded >> s) & 1);
+      if (live[size_t(s)]) v.live_seats.push_back(s);
+    }
     v.flags.abstracted = true;
     v.flags.runouts = false;
     v.flags.pot_players = P;
@@ -1203,24 +1210,104 @@ class Flop3Backend final : public session::SolveBackend {
         }
       }
     }
-    // Range-level aggregates: combos by reach alone (no joint matchup weights three-way, as a blueprint's three-way
-    // pot); values from the joint deals.
+    // UA4 (gui_contracts.md §4.21): the live seats' joint weights (the other two seats' hands, a folded hand dead but
+    // holding its cards) and, with kEquity, their three-way showdown equity, cached per node.
+    const bool want_equity = (q.fields & api::kEquity) != 0;
+    const PotEquity3& pe = pot3_at(w, rch, live, want_equity);
+    std::vector<double> wgt(size_t(P) * N, 0.0);
+    {
+      std::vector<float> match(size_t(P) * N, 0.f);
+      for (int s = 0; s < P; ++s) {
+        if (!live[size_t(s)]) continue;
+        for (size_t c = 0; c < N; ++c) {
+          match[size_t(s) * N + c] = pe.matchups[size_t(s)][c];
+          wgt[size_t(s) * N + c] = double(rch[size_t(s) * N + c]) * pe.matchups[size_t(s)][c];
+        }
+      }
+      if (q.fields & api::kMatchups) v.matchups = std::move(match);
+    }
+    if (want_equity) {
+      v.equity.assign(size_t(P) * N, 0.f);
+      for (int s = 0; s < P; ++s)
+        if (live[size_t(s)] && !pe.equity[size_t(s)].empty())
+          std::copy(pe.equity[size_t(s)].begin(), pe.equity[size_t(s)].end(),
+                    v.equity.begin() + std::ptrdiff_t(size_t(s) * N));
+    }
+    const double pot = double(v.header.pot);
+    const bool fresh_eqr = want_equity && want_values && (q.fields & api::kValues) != 0 && !v.values_stale && pot > 0;
+    if (fresh_eqr) {  // nodeview.md §5: ev / (equity x pot), 0 where the equity is 0
+      v.eqr.assign(size_t(P) * N, 0.f);
+      for (size_t i = 0; i < v.eqr.size(); ++i)
+        v.eqr[i] = v.equity[i] > 0 ? float(double(ev[i]) / (double(v.equity[i]) * pot)) : 0.f;
+    }
+    // Range-level aggregates: combos by reach; values from the joint deals; equity by the joint weights (the same
+    // joint distribution the deals are drawn from).
     for (int s = 0; s < P; ++s) {
-      double combos = 0;
-      for (size_t c = 0; c < N; ++c) combos += rch[size_t(s) * N + c];
+      double combos = 0, wsum = 0, eqs = 0;
+      for (size_t c = 0; c < N; ++c) {
+        combos += rch[size_t(s) * N + c];
+        wsum += wgt[size_t(s) * N + c];
+        if (want_equity) eqs += wgt[size_t(s) * N + c] * v.equity[size_t(s) * N + c];
+      }
       v.seat_combos.push_back(combos);
       if (want_values) v.seat_ev.push_back(vals_p->seat[size_t(s)]);
+      const double seq = wsum > 0 ? eqs / wsum : 0;
+      if (want_equity) v.seat_equity.push_back(seq);
+      if (fresh_eqr) v.seat_eqr.push_back(seq > 0 ? vals_p->seat[size_t(s)] / (seq * pot) : 0);
     }
     if (A > 0) {
       const double tot = v.seat_combos[size_t(actor)];
+      double wtot = 0;
+      for (size_t c = 0; c < N; ++c) wtot += wgt[size_t(actor) * N + c];
       for (int a = 0; a < A; ++a) {
-        double cmb = 0;
-        for (size_t c = 0; c < N; ++c) cmb += double(rch[size_t(actor) * N + c]) * strat[size_t(a) * N + c];
+        double cmb = 0, wcmb = 0;
+        for (size_t c = 0; c < N; ++c) {
+          cmb += double(rch[size_t(actor) * N + c]) * strat[size_t(a) * N + c];
+          wcmb += wgt[size_t(actor) * N + c] * strat[size_t(a) * N + c];
+        }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
+        v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA4: card-removal weighted
         if (want_values) v.action_ev_avg.push_back(vals_p->action[size_t(a)]);
       }
     }
+  }
+
+  // UA4: the pot's joint weights and (when asked) three-way showdown equity, cached by node path for the current
+  // strategy snapshot. The runouts of a flop node (1,176 a live seat) run on the training pool between batches, or on
+  // a pool of the opened file's own.
+  const PotEquity3& pot3_at(const Walk& w, const std::vector<float>& rch, const std::array<bool, P>& live,
+                            bool equity) {
+    const std::string key = w.paths[w.size() - 1];
+    if (pot3_iteration_ != iteration() || pot3_cache_.size() >= 256) {
+      pot3_cache_.clear();
+      pot3_iteration_ = iteration();
+    }
+    auto it = pot3_cache_.find(key);
+    const auto has_equity = [&](const PotEquity3& p) {
+      for (int s = 0; s < P; ++s)
+        if (live[size_t(s)] && p.equity[size_t(s)].empty()) return false;
+      return true;
+    };
+    if (it != pot3_cache_.end() && (!equity || has_equity(it->second))) return it->second;
+    const size_t nb = w.nboard[w.size() - 1];
+    ThreadPool* pool = pool_.get();
+    if (equity && !pool) {
+      if (!equity_pool_)
+        equity_pool_ = std::make_unique<ThreadPool>(
+            ThreadPoolOptions{int(std::max(1u, std::min(8u, std::thread::hardware_concurrency()))), 0, qos_for(perf_)});
+      pool = equity_pool_.get();
+    }
+    const std::array<std::span<const float, kNumCombos>, 3> r = {
+        std::span<const float, kNumCombos>(rch.data(), kNumCombos),
+        std::span<const float, kNumCombos>(rch.data() + size_t(kNumCombos), kNumCombos),
+        std::span<const float, kNumCombos>(rch.data() + 2 * size_t(kNumCombos), kNumCombos)};
+    PotEquity3 pe = pot_equity3(std::span<const Card>(w.board.data(), nb), r, live, equity ? pool : nullptr, equity);
+    if (it != pot3_cache_.end()) {
+      it->second = std::move(pe);
+      return it->second;
+    }
+    return pot3_cache_.emplace(key, std::move(pe)).first->second;
   }
 
   bool loaded_;
@@ -1239,6 +1326,9 @@ class Flop3Backend final : public session::SolveBackend {
   api::MetricVec last_metrics_;
   uint32_t values_iteration_ = 0;
   std::map<std::string, Values> value_cache_;
+  std::map<std::string, PotEquity3> pot3_cache_;  // UA4: per node path, for the strategy at pot3_iteration_
+  uint32_t pot3_iteration_ = 0;
+  std::unique_ptr<ThreadPool> equity_pool_;  // UA4: an opened file's pool for equity runouts (no training pool)
   std::string parent_id_;
   // Loaded files
   std::unique_ptr<Flop3File> loaded_file_;

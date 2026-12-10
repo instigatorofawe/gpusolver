@@ -360,6 +360,19 @@ TEST(mc14_api_three_way_flop_solve_save_open) {
               v.seat_ev[1], v.seat_ev[2], metric3(p.metrics, "ev_seat0")->value / 10,
               metric3(p.metrics, "ev_seat1")->value / 10, metric3(p.metrics, "ev_seat2")->value / 10);
   CHECK(live_seat_view(v).live_seats == v.live_seats);  // three-way: unchanged
+  // UA4 (gui_contracts.md §4.21): the pot's seats, joint weights and three-way equity; the equities are shares of one
+  // joint distribution (they add up to 1), and a combo's equity is a probability.
+  {
+    const NavResult e = nav3(*live.p, "-", kReach | kEquity | kMatchups | kStrategy);
+    CHECK(e.status.ok() && e.node.pot_seats == (I32Vec{0, 1, 2}));
+    CHECK(e.node.equity.size() == 3 * N && e.node.matchups.size() == 3 * N && e.node.seat_equity.size() == 3);
+    CHECK(e.node.action_freq_real.size() == e.node.header.actions.size());
+    if (e.node.seat_equity.size() == 3) {
+      CHECK_NEAR(e.node.seat_equity[0] + e.node.seat_equity[1] + e.node.seat_equity[2], 1.0, 1e-3);
+      for (double x : e.node.seat_equity) CHECK(x > 0.1 && x < 0.6);
+    }
+    for (size_t i = 0; i < e.node.equity.size(); ++i) CHECK(e.node.equity[i] >= 0.f && e.node.equity[i] <= 1.f);
+  }
 
   // A fold: SB checks, BB bets, BTN folds: two seats live in a three-way pot; BTN's values are 0.
   const NavResult f = nav3(*live.p, "X/B450/F", all);

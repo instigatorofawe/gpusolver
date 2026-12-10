@@ -532,7 +532,20 @@ TEST(mc14_api_three_way_browse_save_open) {
   CHECK(v.live_seats == (I32Vec{root->seat[0], root->seat[1], root->seat[2]}));
   CHECK(v.header.actor == root->seat[0]);
   CHECK(v.flags.abstracted && !v.flags.runouts && v.flags.pot_players == 3);
-  CHECK(v.matchups.empty() && v.equity.empty() && v.eqr.empty() && v.action_freq_real.empty());
+  // UA4 (gui_contracts.md §4.21): the pot's seats; joint weights, three-way equity and card-removal frequencies for
+  // the three live seats. The seats' equities are shares of one joint distribution: they add up to 1.
+  CHECK(v.pot_seats == v.live_seats);
+  CHECK(v.matchups.size() == v.seats.size() * size_t(gs::kNumCombos));
+  CHECK(v.equity.size() == v.seats.size() * size_t(gs::kNumCombos) && v.seat_equity.size() == v.seats.size());
+  CHECK(v.action_freq_real.size() == v.header.actions.size());
+  {
+    double sum = 0;
+    for (int32_t s : v.live_seats) sum += v.seat_equity[size_t(s)];
+    CHECK_NEAR(sum, 1.0, 1e-3);
+    double fr_sum = 0;
+    for (double x : v.action_freq_real) fr_sum += x;
+    CHECK_NEAR(fr_sum, 1.0, 1e-6);
+  }
   const size_t A = v.header.actions.size();
   CHECK(A >= 2 && v.strategy.size() == A * gs::kNumCombos && v.bucket.size() == size_t(gs::kNumCombos));
   CHECK(v.ev.size() == 3 * size_t(gs::kNumCombos) && v.seat_ev.size() == 3 && v.values_estimated);
@@ -550,6 +563,17 @@ TEST(mc14_api_three_way_browse_save_open) {
   // Review fix: the pot stays a pot of three (the folded hand's cards are dead): no two-seat form.
   CHECK(fold.node.flags.pot_players == 3);
   CHECK(live_seat_view(fold.node).seats.size() == fold.node.seats.size());
+  // UA4: the pot's seats stay three; the two live seats' equities (the folded hand dead) add up to 1, the folded
+  // seat has none.
+  {
+    const NavResult fe = nav3(*live.p, bet + "/F", kReach | kEquity | kMatchups);
+    CHECK(fe.status.ok() && fe.node.pot_seats == v.pot_seats && fe.node.seat_equity.size() == fe.node.seats.size());
+    if (fe.status.ok() && fe.node.seat_equity.size() == fe.node.seats.size()) {
+      const auto& e = fe.node.seat_equity;
+      CHECK_NEAR(e[size_t(root->seat[0])] + e[size_t(root->seat[1])], 1.0, 1e-3);
+      CHECK(e[size_t(root->seat[2])] == 0.0);
+    }
+  }
   // Runout reports refuse three-way pots, and two-way ones inside them (the turn after the fold and a call).
   const RunoutReport rr = live->runouts(flop + "/X/X/X/D*", kStrategy);
   CHECK(rr.status.code == Code::kUnsupported);
