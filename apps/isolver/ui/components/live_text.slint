@@ -71,7 +71,7 @@ export component LiveText {
     // The box: the template's width, the font's line height. Fixed, so a layout never asks the value.
     width: template-m.preferred-width + root.slack;
     min-height: template-m.preferred-height;
-    accessible-role: text;
+    accessible-role: AccessibleRole.text;
     accessible-label: root.accessible-text;
 
     Rectangle {  // measured only (x and y set: nothing sizes itself from these)

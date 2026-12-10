@@ -161,7 +161,7 @@ export component StatusBar inherits Rectangle {
         Rectangle {
             horizontal-stretch: 0;
             width: readout-row.preferred-width;
-            accessible-role: text;
+            accessible-role: AccessibleRole.text;
             accessible-label: root.readout-text;
             Rectangle {
                 visible: root.readout-split;
