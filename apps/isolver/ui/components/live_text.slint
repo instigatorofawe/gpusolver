@@ -107,7 +107,9 @@ export component LiveRow inherits HorizontalLayout {
     in property <length> label-width: Size.control-h * 4;
     in property <int> probe: -1;
     spacing: Space.sm;
-    private property <length> row-h: Type.line-caption * Math.max(1, root.lines);
+    // The font's own line height (measured: a second wrapped line that does not fit whole is elided away, so a
+    // pitch a pixel short of the font's would show one line).
+    private property <length> row-h: Math.max(Type.line-caption, line-m.preferred-height) * Math.max(1, root.lines);
     Caption {
         width: root.label-width;
         height: root.row-h;
@@ -138,6 +140,7 @@ export component LiveRow inherits HorizontalLayout {
             height: 0px;
             visible: false;
             value-m := Caption { text: root.value; }
+            line-m := Text { text: "8"; font-size: Type.caption; }
         }
         if value-m.preferred-width > value-box.width * Math.max(1, root.lines) * 0.9: Tooltip {
             text: @markdown("\{root.value}");
