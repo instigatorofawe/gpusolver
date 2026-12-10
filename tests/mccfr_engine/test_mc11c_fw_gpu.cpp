@@ -11,6 +11,8 @@
 //   mc11c_fw_gpu_native_matches_cpu   the build's native device (CUDA on the box, Metal on the Mac) on game (c)
 //                                     K = 1: rows, values and tables within float tolerance of the CPU after
 //                                     iteration 1, close after more; on CUDA the hooks ran with no shard synced
+//   mc11c_fw_gpu_native_overlap       the native device with the roots of a seat pass at once (a thread per root):
+//                                     bitwise the same engines run one root after the other
 //   mc11c_fw_gpu_bench                (GPUSOLVER_FW_BENCH=1 only) seconds per iteration and memory, CPU vs GPU
 //
 // Game (c) here: the HU example blueprint (lean menu as mc11c_converge --lean), flops from bench/canonical_flops.hpp
@@ -20,7 +22,8 @@
 // GPUSOLVER_FW_BENCH_BACKENDS ("cpu,hybrid"), GPUSOLVER_FW_BENCH_ITERS (timed iterations, default 3),
 // GPUSOLVER_FW_BENCH_MENU (lean | full), GPUSOLVER_FW_BENCH_GB (device budget over all engines, default 10),
 // GPUSOLVER_FW_BENCH_THREADS (engine and apply threads, default 0 = hardware), GPUSOLVER_FW_BENCH_FRACTION
-// (gpu_fraction), GPUSOLVER_FW_BENCH_RESIDENT (engines kept built per root, 0 = all).
+// (gpu_fraction), GPUSOLVER_FW_BENCH_RESIDENT (engines kept built per root, 0 = all), GPUSOLVER_FW_BENCH_OVERLAP=1
+// (the roots of a seat pass at once, a thread per root; set the threads per engine accordingly).
 // The parity test: GPUSOLVER_FW_GPU_ITERS (default 12), GPUSOLVER_FW_GPU_GB (default 8), GPUSOLVER_FW_GPU_THREADS.
 #include <algorithm>
 #include <array>
@@ -35,6 +38,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -214,10 +218,19 @@ struct Root {
 };
 
 // The trainer's iteration (§10.3) over several roots: begin every root, seat 0's pass of every root, seat 1's, end.
-void iterate(std::vector<std::unique_ptr<Root>>& roots, int it) {
+// overlap: the roots of a seat pass run at once, a thread per root (they are independent within the pass: §10.11
+// U3 (4)); the same results (each root's engines, tables and rows are its own).
+void iterate(std::vector<std::unique_ptr<Root>>& roots, int it, bool overlap = false) {
   for (auto& r : roots) r->t->begin_iteration();
-  for (int p = 0; p < 2; ++p)
-    for (auto& r : roots) r->t->train_player(p, r->hooks(p, it));
+  for (int p = 0; p < 2; ++p) {
+    if (!overlap) {
+      for (auto& r : roots) r->t->train_player(p, r->hooks(p, it));
+      continue;
+    }
+    std::vector<std::thread> th;
+    for (auto& r : roots) th.emplace_back([&r, p, it] { r->t->train_player(p, r->hooks(p, it)); });
+    for (auto& x : th) x.join();
+  }
   for (auto& r : roots) r->t->end_iteration();
 }
 
@@ -361,7 +374,8 @@ TEST(mc11c_fw_gpu_factory) {
 // (resident shards, CUDA's model, without the tied hooks: the regret half is synced around the host operations).
 // Both run CpuSolver's arithmetic, so the coupled iterations equal the CPU engines' bit for bit: the root reach
 // written by the hook reaches the device's boards through the traversal, and the root values come back.
-// Two roots (the first and the last), two flops, narrower ranges than the trainer's (the test's time).
+// Two roots (the first and the last), two flops, narrower ranges than the trainer's (the test's time). The device
+// roots' seat passes run at once (overlap: a thread per root), the CPU's one after the other.
 TEST(mc11c_fw_gpu_host_device_parity) {
   const Blue blue(hu_spot(2000, true));
   const auto b = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({32, 32, 32}));
@@ -391,7 +405,7 @@ TEST(mc11c_fw_gpu_host_device_parity) {
       const int64_t s0 = gs::hybrid::ResidentHostDevice::shard_syncs_to_device.load();
       for (int it = 0; it < 3; ++it) {
         iterate(ref, it);
-        iterate(dev, it);
+        iterate(dev, it, /*overlap=*/true);  // the device roots' passes at once: the same results
         const Diff d = compare(dev, ref);
         const bool same = bitwise(dev, ref);
         std::printf("    %s gpu_fraction %.1f iteration %d: bitwise %s (rows %.3g, values %.3g, regrets %.3g, "
@@ -524,6 +538,49 @@ TEST(mc11c_fw_gpu_native_matches_cpu) {
 #endif
 }
 
+// The native device with the roots' seat passes at once (a thread per root, as the bench's overlap option): equal
+// to the same device engines run one root after the other, bit for bit (each HybridSolver has its own streams and
+// buffers; the device's results do not depend on what else runs), and on CUDA still no shard synced.
+TEST(mc11c_fw_gpu_native_overlap) {
+  if (!gs::kHasGpuDevice) {
+    std::printf("    no GPU device in this build: skipped\n");
+    return;
+  }
+  const Blue blue(hu_spot(2000, true));
+  const auto b = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({32, 32, 32}));
+  const auto flops = first_flops(1);
+  const std::vector<int> which{0, 1, int(blue.bp->roots().size()) - 1};
+  const std::string range = "22+,A2s+,K8s+,Q9s+,J9s+,T8s+,97s+,86s+,75s+,65s,54s,A8o+,KTo+,QTo+,JTo";
+  nlhe::FwEngineOptions go;
+  go.backend = "hybrid";
+  go.threads = 2;
+  go.gpu_fraction = 0.6;
+  gs::TiedOptions topt;
+  topt.num_threads = 2;
+  std::vector<std::unique_ptr<Root>> seq, ovl;
+  try {
+    seq = build_roots(*blue.bp, which, flops, b, go, range, topt);
+    ovl = build_roots(*blue.bp, which, flops, b, go, range, topt);
+  } catch (const std::runtime_error& e) {
+    std::printf("    no GPU device (%s): skipped\n", e.what());
+    return;
+  }
+#if GPUSOLVER_HAS_CUDA
+  using Dev = gs::cuda::CudaDevice;
+  const int64_t s0 = Dev::shard_syncs_to_device.load() + Dev::shard_syncs_to_host.load();
+#endif
+  for (int it = 0; it < 4; ++it) {
+    iterate(seq, it);
+    iterate(ovl, it, /*overlap=*/true);
+    const bool same = bitwise(ovl, seq);
+    std::printf("    %zu roots, iteration %d: overlap bitwise %s\n", which.size(), it + 1, same ? "yes" : "NO");
+    CHECK(same);
+  }
+#if GPUSOLVER_HAS_CUDA
+  CHECK_EQ(Dev::shard_syncs_to_device.load() + Dev::shard_syncs_to_host.load() - s0, int64_t(0));
+#endif
+}
+
 // GPUSOLVER_FW_BENCH=1: seconds per iteration of the coupled roots (every root of the blueprint, K flops each),
 // per backend, and the memory: what U3 reports in mc11c.md §10.9.3. One run per configuration.
 TEST(mc11c_fw_gpu_bench) {
@@ -534,6 +591,7 @@ TEST(mc11c_fw_gpu_bench) {
   const Blue blue(hu_spot(std::atoll(env("GPUSOLVER_FW_BENCH_STACK", real ? "0" : "3000").c_str()), lean));
   const auto which = all_roots(*blue.bp);
   const int iters = std::atoi(env("GPUSOLVER_FW_BENCH_ITERS", "3").c_str());
+  const bool overlap = env("GPUSOLVER_FW_BENCH_OVERLAP") == "1";
   if (env("GPUSOLVER_FW_BENCH_MEMORY") == "1") {
     // One engine at a time per root on the first flop: the host engine (CPU), and on a device the device's need
     // for every river board (gpu_fraction 1 under GPUSOLVER_FW_BENCH_GB) and the share it got.
@@ -614,7 +672,7 @@ TEST(mc11c_fw_gpu_bench) {
           }
       }
       t0 = now();
-      iterate(roots, 0);  // the first iteration: expansions of every row, device programs, caches
+      iterate(roots, 0, overlap);  // the first iteration: expansions of every row, device programs, caches
       const double first = now() - t0;
       gs::TiedStats s0{};
       for (auto& r : roots) {
@@ -638,7 +696,7 @@ TEST(mc11c_fw_gpu_bench) {
       };
       hs0 = hybrid_stats();
       t0 = now();
-      for (int it = 1; it <= iters; ++it) iterate(roots, it);
+      for (int it = 1; it <= iters; ++it) iterate(roots, it, overlap);
       const double per = (now() - t0) / double(iters);
       gs::TiedStats s1{};
       for (auto& r : roots) {
@@ -649,10 +707,10 @@ TEST(mc11c_fw_gpu_bench) {
       const gs::HybridStats hs1 = hybrid_stats();
       const double n = double(iters);
       std::printf(
-          "bench,%s,K%d,%s,roots %zu,engines %zu,resident %d,threads %d,build %.1f s,first %.2f s,per_iter %.3f s "
+          "bench,%s,K%d,%s%s,roots %zu,engines %zu,resident %d,threads %d,build %.1f s,first %.2f s,per_iter %.3f s "
           "(builds %.3f expand %.3f traverse %.3f contract %.3f apply %.3f),gpu_busy %.3f s/iter,river_wall %.3f s/iter,host %.1f MiB (tables %.1f MiB),"
           "device %.1f MiB,gpu_fraction %.2f-%.2f\n",
-          lean ? "lean" : "full", K, backend.c_str(), roots.size(), roots.size() * flops.size(), topt.resident,
+          lean ? "lean" : "full", K, backend.c_str(), overlap ? " overlap" : "", roots.size(), roots.size() * flops.size(), topt.resident,
           o.threads, build, first, per, (s1.build_s - s0.build_s) / n, (s1.expand_s - s0.expand_s) / n, (s1.traverse_s - s0.traverse_s) / n, (s1.contract_s - s0.contract_s) / n,
           (s1.apply_s - s0.apply_s) / n, (hs1.gpu_busy_s - hs0.gpu_busy_s) / n,
           (hs1.river_wall_s - hs0.river_wall_s) / n, double(host) / double(1 << 20), double(tables) / double(1 << 20),
