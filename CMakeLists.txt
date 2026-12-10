@@ -132,7 +132,9 @@ endif()
 # header, and CTest gs_core_header_check_* keeps gs_platform / gs_poker free of heads-up engine headers.
 #   gs_platform  OS services, threads, arena, build description; nothing poker-specific.
 #   gs_poker     cards, combos, the 169 hand classes, ranges, hand evaluation (over OMPEval), the Waugh hand
-#                indexer, N-seat pot settlement; game-agnostic (any seat count, no HU tree; mc2.md).
+#                indexer, N-seat pot settlement; game-agnostic (any seat count, no HU tree; mc2.md). The
+#                K-card layer beside the hold'em one (PL1, docs/design/pl1.md): variants, HandSpace (colex
+#                hand indices), the Omaha evaluator.
 # The preflop / multiway engines link these two without the HU engine.
 # ---------------------------------------------------------------------------
 set(GS_PLATFORM_HEADERS
@@ -167,16 +169,22 @@ set(GS_POKER_HEADERS
   include/gpusolver/hand_classes.hpp
   include/gpusolver/hand_eval.hpp
   include/gpusolver/hand_indexer.hpp
+  include/gpusolver/hand_space.hpp
+  include/gpusolver/omaha_eval.hpp
   include/gpusolver/range.hpp
-  include/gpusolver/showdown.hpp)
+  include/gpusolver/showdown.hpp
+  include/gpusolver/variant.hpp)
 set(GS_POKER_SOURCES
   src/core/hand_eval.cpp
   src/core/hand_indexer.cpp
+  src/core/hand_space.cpp
+  src/core/omaha_eval.cpp
   src/core/range.cpp
   src/core/showdown.cpp)
 add_library(gs_poker STATIC ${GS_POKER_SOURCES} ${GS_POKER_HEADERS})
 target_include_directories(gs_poker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# OMPEval is private (hand_eval.cpp only; gs_poker headers stay free of it, mc1.md decision 4, mc2.md §2).
+# OMPEval is private (hand_eval.cpp and omaha_eval.cpp only; gs_poker headers stay free of it, mc1.md decision 4,
+# mc2.md §2).
 target_link_libraries(gs_poker PUBLIC gs_platform PRIVATE ompeval gpusolver_options)
 
 include(GsMccfr)  # gs_mccfr: the MCCFR core on gs_platform (docs/design/mc4.md)
