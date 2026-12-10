@@ -568,6 +568,21 @@ TEST(mc14_api_three_way_browse_save_open) {
   const RunoutReport rh = live->runouts(hu_path + "/DQsJh2h/X/X/D*", kReach);
   if (!rh.status.ok()) std::fprintf(stderr, "heads-up runouts: %s\n", rh.status.message.c_str());
   CHECK(rh.status.ok());
+  // MC11's heads-up bridge on a blueprint with three-way roots: a three-way flop root is refused cleanly (also
+  // below a postflop fold that leaves two seats), its abstract policy too; a heads-up root of the same blueprint
+  // still projects.
+  CHECK(live->project(flop).status.code == Code::kUnsupported);
+  CHECK(live->project(bet + "/F").status.code == Code::kUnsupported);
+  {
+    FlopEvalQuery eq;
+    eq.path = flop;
+    eq.max_iterations = 1;
+    eq.t2_sizes = "";
+    CHECK(live->evaluate_flop(eq).status.code == Code::kUnsupported);
+  }
+  const Projection hp = live->project(hu_path + "/DQsJh2h");
+  if (!hp.status.ok()) std::fprintf(stderr, "heads-up projection: %s\n", hp.status.message.c_str());
+  CHECK(hp.status.ok() && hp.seats.size() == 2);
   const ChanceView ch = live->chance(flop + "/X/X/X");
   CHECK(ch.status.ok() && ch.cards_per_deal == 1 && ch.street == Street::kTurn);
   // Save and reopen.

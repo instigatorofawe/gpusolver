@@ -862,6 +862,11 @@ class PreflopBackend final : public session::SolveBackend {
       out = {Code::kUnsupported, "this solution has no abstract postflop strategy", path};
       return nullptr;
     }
+    // MC14: a three-way root has no heads-up ActionTree (Blueprint::tree_of would throw).
+    if (!bp_->heads_up_template(bp_->root(w.root).tmpl)) {
+      out = {Code::kUnsupported, "multiway flop root: the exact engine is heads-up", path};
+      return nullptr;
+    }
     auto p = std::make_shared<session::AbstractRootPolicy>();
     const int r = w.root;
     p->tree = std::shared_ptr<const ActionTree>(bp_, &bp_->tree_of(r));  // aliasing: keeps the blueprint alive

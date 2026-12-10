@@ -90,6 +90,8 @@ std::optional<std::string> flop_decision_of(const std::string& path) {
 bool exact_solve_applies(const gs::api::NodeView& node) {
   if (!postflop_node(node) || node.seats.size() < 2) return false;
   if (!flop_decision_of(node.header.path)) return false;
+  // MC14: not in a three-way pot, even with two seats left after a postflop fold (the exact engine is heads-up).
+  if (node.flags.pot_players > 2) return false;
   const bool terminal = node.header.kind == gs::api::NodeKind::kTerminalFold ||
                         node.header.kind == gs::api::NodeKind::kTerminalShowdown;
   return node.live_seats.size() == 2 || terminal;

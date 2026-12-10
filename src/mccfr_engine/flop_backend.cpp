@@ -605,6 +605,14 @@ class Flop3Backend final : public session::SolveBackend {
         opts_ = Options{};
       }
     }
+    // MC19: an opened file values with the default value options, or the tests' budget (set_open_value_options),
+    // as an opened blueprint does.
+    {
+      const Options d = detail::open_value_options();
+      opts_.value_deals = d.value_deals;
+      opts_.value_se_bb = d.value_se_bb;
+      opts_.value_seconds = d.value_seconds;
+    }
     memory_ = bk_->table_bytes() + 4 * (loaded_values_[0].size() + loaded_values_[1].size() + loaded_values_[2].size());
     values_iteration_ = std::max<uint32_t>(1, loaded_iteration_);
   }
