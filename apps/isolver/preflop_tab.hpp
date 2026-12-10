@@ -30,6 +30,7 @@ enum : int {
   kOpenLimps = 307, kMode = 308, kPerf = 309,
   kPreset0 = 310,  // + preset row (< 40)
   kRunDetails = 342,
+  kStopOn = 343,   // MC18: the Node locks section's Stop on choice
   kSpots = 390,    // Spots ▾
   kPostflop = 391,  // MC7b: the "Play postflop" flag
   // UA1: the flop picker's Random flop / Last flop (nav_card_picker.slint), the strip's flop root row.
