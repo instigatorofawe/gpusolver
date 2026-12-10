@@ -29,10 +29,12 @@
 // clang-format on
 #include <stdio.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -129,6 +131,18 @@ json summary_of(const Abstraction& a) {
   return j;
 }
 
+// UA3: while a named preset builds into the cache folder (or --dir), its marker says so to the app (the preflop setup
+// tab's abstraction state, docs/design/ua3.md). BuildMarker refreshes it every 10 s and removes it at the end (also on
+// an exception); Ctrl-C and SIGTERM remove it here before the process dies. Only a kill that cannot be caught leaves
+// it, and the app counts it stale after 60 s.
+char g_marker_path[4096] = {0};
+
+void remove_marker_and_die(int sig) {
+  if (g_marker_path[0]) ::unlink(g_marker_path);  // async-signal-safe
+  std::signal(sig, SIG_DFL);
+  std::raise(sig);
+}
+
 int cmd_build(int argc, char** argv) {
   // The preset first (the last --preset wins), then every other option overrides it in any position.
   std::string preset = "bringup";
@@ -183,6 +197,9 @@ int cmd_build(int argc, char** argv) {
     }
   }
   if (!out.empty() && !dir.empty()) usage("--out and --dir exclude each other");
+  // Any setting that changes the tables makes the build "custom": its fingerprint is no preset's, so it leaves no
+  // preset's marker (and the header says custom).
+  cfg.preset = effective_preset(cfg);
   if (provenance && git.empty()) git = source_git();
   ThreadPoolOptions po;
   po.num_threads = threads;
@@ -192,6 +209,12 @@ int cmd_build(int argc, char** argv) {
            std::to_string(cfg.buckets[1]) + "/" + std::to_string(cfg.buckets[2]) + ", seed " +
            std::to_string(cfg.seed) + ", " + std::to_string(pool.num_threads()) + " threads");
   BuildReport rep;
+  BuildMarker marker(out.empty() ? cfg.preset : std::string(), dir.empty() ? fs::path() : fs::path(dir));
+  if (!marker.path().empty() && marker.path().string().size() < sizeof(g_marker_path)) {
+    std::snprintf(g_marker_path, sizeof(g_marker_path), "%s", marker.path().c_str());
+    std::signal(SIGINT, remove_marker_and_die);
+    std::signal(SIGTERM, remove_marker_and_die);
+  }
   Abstraction a = build_abstraction(cfg, &pool, log_line, &rep);
   json timings = {
       {"total_s", rep.seconds_total},
