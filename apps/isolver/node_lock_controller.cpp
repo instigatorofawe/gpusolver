@@ -470,12 +470,14 @@ void NodeLockController::push_header_and_status() {
   auto& w = *(*window_);
   const auto form = app_.settings().data.node_id;
   std::string id;
-  // A preflop node has no legacy-format id (MC7), even where the engine fills one for a heads-up tree.
-  if (form == gs::app::NodeIdForm::kPio && !model_.node().header.pio_id.empty() &&
-      model_.node().header.street != gs::api::Street::kPreflop) {
-    id = model_.node().header.pio_id;
+  // A preflop node has no legacy-format id (MC7, as has_pio_ids), even where the engine fills one; heads-up
+  // postflop nodes keep theirs.
+  const auto& hdr = model_.node().header;
+  const bool pio_ids = hdr.street != gs::api::Street::kPreflop;
+  if (form == gs::app::NodeIdForm::kPio && !hdr.pio_id.empty() && pio_ids) {
+    id = hdr.pio_id;
   } else {
-    id = gs::app::display_node_id(model_.node_path(), form);
+    id = gs::app::display_node_id(model_.node_path(), form, pio_ids);
   }
   const std::string heading = model_.actor_label() + " · " + (id.empty() ? model_.node_path() : id);
   w.set_window_title(str("Node Locking — " + heading));

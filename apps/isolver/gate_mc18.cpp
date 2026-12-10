@@ -204,6 +204,8 @@ void add_mc18_steps(const GateHooks& hooks) {
     const std::string note(w->get_seat_note());
     u->need(note.find(" to act · seat ") != std::string::npos && note.find(" of 2 · locks hold per hand class") != std::string::npos,
             "the seat note ('" + note + "')");
+    const std::string heading(w->get_node_heading());
+    u->need(heading.find("r:") == std::string::npos, "no legacy-format id in the heading ('" + heading + "')");
     // A class cell: Q2o all-in, locked.
     u->q2o = class_named("Q2o");
     w->invoke_cell_clicked(u->q2o);
