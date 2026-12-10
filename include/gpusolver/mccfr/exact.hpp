@@ -4,9 +4,19 @@
 //
 // Vector form over the enumerated deals: a walk of the public tree carries, per deal, the reach of every
 // player but the responder times the chance probability; at the responder's decision nodes the best action is
-// chosen per (node, class) from the summed weighted action values. Exact for perfect-recall games (the
-// responder's infoset is (node, class)); with imperfect recall it is the best response that may condition on
-// the full public history, an upper bound on the true one.
+// chosen per (node, class) from the summed weighted action values (the responder's own reach is not in the
+// weights). The result is one action per (node, class): a pure strategy over the game's own infosets, and
+// best_response is that strategy's exact value.
+//  * Perfect recall ((node, class) determines the responder's own classes at its earlier decisions, e.g. a class
+//    game or a perfect-recall class numbering): the responder's own reach is constant within each (node, class),
+//    so the counterfactual argmax is the true best response and best_response is exact.
+//  * Imperfect recall (a (node, class) merges deals on which the responder's earlier classes differ, e.g. card
+//    buckets that forget the earlier streets): the pure strategy is still a valid strategy of the game, so
+//    best_response is a LOWER bound on the game's best-response value (and on any refinement's, such as the
+//    real game behind an abstraction), not necessarily at or above value[p]; NashConv is then a lower bound too
+//    and may even be negative. docs/design/mc11c.md §2.1 has the bounds for the bucketed blueprint.
+//  * An upper bound would arise only if the game's infosets spanned several public nodes (the per-node choice
+//    would then refine them); infosets here are (public node, class), so that does not occur.
 #pragma once
 
 #include <algorithm>
@@ -20,7 +30,8 @@ namespace gs::mccfr {
 
 struct ExactResult {
   std::vector<double> value;          // per player: expected utility of the profile
-  std::vector<double> best_response;  // per player: best-response value against the others
+  std::vector<double> best_response;  // per player: best-response value against the others (above: exact with
+                                      // perfect recall, a lower bound with imperfect recall)
   double nash_conv = 0;               // sum_p (best_response[p] - value[p])
 };
 
