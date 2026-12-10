@@ -25,12 +25,13 @@ using session::JobEvent;
 using session::QueryQueue;
 
 namespace {
-// Waits until the job is in `s`. The deadline only guards against a hang (these jobs run simulated time and
-// finish in milliseconds), so a loaded machine cannot make a test fail.
+// Waits until the job is in `s` (false at once when it fails instead). The deadline only guards against a
+// hang (these jobs run simulated time and finish in milliseconds), so a loaded machine cannot make a test
+// fail.
 bool wait_job_state(const session::JobCore& job, api::JobState s, int timeout_ms = 120000) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   api::Progress p = job.progress(UINT64_MAX);
-  while (p.state != s && std::chrono::steady_clock::now() < deadline)
+  while (p.state != s && p.state != api::JobState::kFailed && std::chrono::steady_clock::now() < deadline)
     p = job.wait_progress(p.seq, 100, UINT64_MAX);
   return p.state == s;
 }

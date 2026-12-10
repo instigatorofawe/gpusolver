@@ -364,6 +364,27 @@ bool wait_core_state(session::JobCore& core, api::JobState want, int timeout_ms 
   return p.state == want;
 }
 
+// Yields until pred() holds; false once timeout_ms have passed (a hang guard like wait_core_state's: a broken
+// JobCore fails the test instead of hanging it).
+template <class Pred>
+bool spin_until(Pred pred, int timeout_ms = 120000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!pred()) {
+    if (std::chrono::steady_clock::now() >= deadline) return pred();
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+// Closes the job and waits until its worker thread has exited (it holds the last other reference until then),
+// so the backend, whose hooks capture the test's locals by reference, cannot run after the caller's scope
+// ends.
+bool close_and_join(const std::shared_ptr<session::JobCore>& core, int timeout_ms = 120000) {
+  core->close();
+  core->shutdown();
+  return spin_until([&] { return core.use_count() == 1; }, timeout_ms);
+}
+
 template <class T, void (*Release)(T*)>
 struct ApiRef {
   T* p = nullptr;
@@ -1110,22 +1131,25 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
       }
     };
     std::thread qa(relay, 0), qb(relay, 1);
-    while (q_done.load(std::memory_order_relaxed) == 0) std::this_thread::yield();  // the relay is running
+    const bool relay_up = spin_until([&] { return q_done.load(std::memory_order_relaxed) > 0; });
+    CHECK(relay_up);  // the first query was answered: from now on one is always pending
 
     api::Targets t;
     t.target_metric = 0;
     t.max_iterations = 80;  // 80 s fake solve time -> at 2x 5 s = 10 s intervals, expect ~7 auto passes
-    CHECK(core->go(t).ok());
-    CHECK(wait_core_state(*core, api::JobState::kFinished));
+    if (relay_up) {
+      CHECK(core->go(t).ok());
+      CHECK(wait_core_state(*core, api::JobState::kFinished));
+    }
+    const api::Progress fin = core->progress(UINT64_MAX);
     {
       std::lock_guard lk(relay_mu);
       stop_q.store(true, std::memory_order_release);
     }
     relay_cv.notify_all();
+    CHECK(close_and_join(core));  // also answers (kStale) a query still waiting, so the joins cannot hang
     qa.join();
     qb.join();
-    const api::Progress fin = core->progress(UINT64_MAX);
-    core->close();
     // Two queries per batch at least: one in the worker loop's drain, one in the drain after iterate().
     CHECK(q_done.load() >= 2 * 80);
     CHECK(fin.auto_value_passes >= 5);  // without Minor #4 fix this starves to 0
@@ -1282,6 +1306,7 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     o.clock_seconds = [&clk3] { return clk3.read(); };
     std::atomic<bool> query_fire{false};
     std::atomic<bool> query_done{false};
+    std::atomic<bool> give_up{false};  // the test is over: hooks stop waiting, then close_and_join
     std::shared_ptr<session::JobCore> core3;
     core3 = session::JobCore::create(
         "fake",
@@ -1292,7 +1317,7 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
                   query_fire.store(true, std::memory_order_release);
                   // Batch 2 ends only once the query is queued, so the drain right after it runs the query
                   // (deterministic: no sleep, no race with batch 3).
-                  while (!core3->queries_pending()) std::this_thread::yield();
+                  (void)spin_until([&] { return core3->queries_pending() || give_up.load(); });
                 }
               });
         },
@@ -1302,7 +1327,9 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     CHECK(wait_core_state(*core3, api::JobState::kReady));
     const uint64_t g3 = core3->generation();
     std::thread qt3([&] {
-      while (!query_fire.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (!spin_until([&] { return query_fire.load(std::memory_order_acquire) || give_up.load(); }) ||
+          !query_fire.load(std::memory_order_acquire))
+        return;  // iteration 2 never came: the checks below fail
       api::NodeQuery q;
       q.path = "-";
       q.fields = api::kValues;
@@ -1316,9 +1343,10 @@ TEST(api_e2b_job_core_fix_round_fake_clock) {
     t.max_seconds = 6.5;  // 2 iters (2.0 s) + query pass (5.0 s) = 7.0 s >= 6.5 s!
     CHECK(core3->go(t).ok());
     CHECK(wait_core_state(*core3, api::JobState::kFinished));
-    qt3.join();
     const api::Progress fin3 = core3->progress(UINT64_MAX);
-    core3->close();
+    give_up.store(true);
+    CHECK(close_and_join(core3));  // the worker is gone before core3, query_fire and give_up go out of scope
+    qt3.join();
     CHECK(query_done.load());
     CHECK(fin3.stop_reason == "max seconds");
     CHECK_EQ(fin3.iteration, 2u);  // stopped right after the query's pass pushed elapsed_s to 7.0 s
