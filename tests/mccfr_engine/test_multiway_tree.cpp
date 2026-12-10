@@ -276,3 +276,150 @@ TEST(mc14_multiway_tree_uncalled) {
   const MultiwayTree hu(h);
   for (uint32_t i = 0; i < hu.size(); ++i) CHECK(hu.uncalled(i) == 0);
 }
+
+// PL3: pot-limit in the N-seat builder. Heads-up it builds the pot-limit ActionTree node for node, and its amounts
+// function equals gs::bet_amounts under pot-limit on random inputs.
+TEST(pl3_multiway_pot_limit_heads_up_equals_action_tree) {
+  std::mt19937_64 rng(23);
+  const std::vector<std::string> bets = {"", "33%", "50%, pot", "e, a", "25%, 150%", "2e", "120c", "max"};
+  const std::vector<std::string> raises = {"", "3x", "2.5x, a", "pot", "50c2r", "e", "200%, max"};
+  for (int k = 0; k < 3000; ++k) {
+    gs::TreeConfig tc;
+    tc.limit = gs::BetLimit::kPotLimit;
+    tc.starting_pot = int32_t(10 + rng() % 400);
+    tc.effective_stack = int32_t(20 + rng() % 3000);
+    tc.add_allin_threshold = (rng() % 2) ? 1.5 : 0;
+    tc.force_allin_threshold = (rng() % 2) ? 0.15 : 0;
+    tc.merging_threshold = (rng() % 2) ? 0.1 : 0;
+    if (rng() % 2) tc.pio.allin_threshold = 0.5 + 0.1 * double(rng() % 5);
+    tc.pio.add_allin[0][0] = rng() % 2;
+    MultiwayConfig mc = MultiwayConfig::from_tree_config(tc);
+    CHECK(mc.limit == gs::BetLimit::kPotLimit);
+    const int32_t stack = int32_t(1 + rng() % uint64_t(tc.effective_stack));
+    const int32_t pot_start = tc.starting_pot + 2 * (tc.effective_stack - stack);
+    const bool raise = rng() % 2;
+    const int32_t prev = raise ? int32_t(1 + rng() % uint64_t(stack)) : 0;
+    const int32_t last_raise = raise ? int32_t(1 + rng() % uint64_t(prev)) : 0;
+    const int nr = raise ? int(rng() % 3) : 0;
+    const auto sizes = gs::parse_bet_sizes(raise ? raises[rng() % raises.size()] : bets[rng() % bets.size()], raise);
+    const gs::Street st = gs::Street(rng() % 3);
+    const auto want = gs::bet_amounts(tc, st, pot_start, stack, prev, last_raise, nr, sizes, 0);
+    const auto got = gs::spot::multiway_bet_amounts(mc, st, pot_start, stack, tc.effective_stack - stack,
+                                                    tc.effective_stack, prev, last_raise, nr, sizes, 0);
+    CHECK(want == got);
+    for (int32_t a : got) CHECK(a <= gs::max_bet_to(gs::BetLimit::kPotLimit, pot_start, stack, prev));
+  }
+  std::string why;
+  int built = 0;
+  for (int k = 0; k < 300; ++k) {
+    gs::TreeConfig tc;
+    tc.limit = gs::BetLimit::kPotLimit;
+    tc.initial_street = gs::Street(rng() % 3);
+    tc.starting_pot = int32_t(20 + rng() % 300);
+    tc.effective_stack = int32_t(50 + rng() % 2000);
+    for (int s = 0; s < 3; ++s)
+      for (int p = 0; p < 2; ++p) {
+        tc.sizes[s][p].bet = gs::parse_bet_sizes(bets[rng() % bets.size()], false);
+        tc.sizes[s][p].raise = gs::parse_bet_sizes(raises[rng() % raises.size()], true);
+      }
+    tc.add_allin_threshold = (rng() % 2) ? 1.5 : 0;
+    tc.force_allin_threshold = (rng() % 2) ? 0.15 : 0;
+    tc.merging_threshold = (rng() % 2) ? 0.1 : 0;
+    const int cap = int(rng() % 4) - 1;
+    tc.max_raises = {cap, cap, cap};
+    tc.pio.cap_allin = cap >= 0 && rng() % 2;
+    for (int s = 0; s < 3; ++s)
+      for (int p = 0; p < 2; ++p) tc.pio.add_allin[s][p] = rng() % 2;
+    try {
+      if (gs::count_tree_nodes(tc, 200000).exceeded) continue;
+    } catch (const std::invalid_argument&) {
+    }
+    std::unique_ptr<gs::ActionTree> at;
+    try {
+      at = std::make_unique<gs::ActionTree>(tc);
+    } catch (const std::invalid_argument&) {
+      bool threw = false;
+      try {
+        MultiwayTree t(MultiwayConfig::from_tree_config(tc));
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      CHECK(threw);
+      continue;
+    }
+    const MultiwayTree mine(MultiwayConfig::from_tree_config(tc));
+    const bool ok = same_tree(mine, MultiwayTree::from_action_tree(*at), 2, &why);
+    if (!ok) std::printf("  pot-limit config %d: %s\n", k, why.c_str());
+    CHECK(ok);
+    ++built;
+  }
+  CHECK(built > 150);
+}
+
+namespace {
+std::string mw_actions(const MultiwayTree& t, const std::string& line) {
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    if (t.line(i) != line) continue;
+    std::string s;
+    for (uint32_t c : t.children(i)) s += (s.empty() ? "" : " ") + gs::to_string(t.node(c).action);
+    return s;
+  }
+  return "<missing>";
+}
+}  // namespace
+
+// Three-way pot-limit, by hand (river, pot 300, deep stacks, pot bets and pot raises): the maximum is the largest
+// street bet plus the pot after calling it, every chip on the table counted (folded players' bets included).
+TEST(pl3_multiway_three_way_pot_limit) {
+  MultiwayConfig c = coarse3(300, {5000, 5000, 5000});
+  c.initial_street = gs::Street::kRiver;
+  c.limit = gs::BetLimit::kPotLimit;
+  for (int s = 0; s < 3; ++s)
+    for (int p = 0; p < 3; ++p) c.sizes[size_t(s)][size_t(p)] = gs::BetSizeOptions::parse("pot", "pot, max");
+  const MultiwayTree t(c);
+  for (const char* l : {"", "B300", "B300 C", "B300 F", "B300 R1200", "B300 R1200 R4200"})
+    std::printf("  [%s] %s\n", l, mw_actions(t, l).c_str());
+  CHECK(mw_actions(t, "") == "X B300");
+  CHECK(mw_actions(t, "B300") == "F C R1200");              // 300 + (600 + 300)
+  CHECK(mw_actions(t, "B300 C") == "F C R1500");            // 300 + (900 + 300)
+  CHECK(mw_actions(t, "B300 F") == "F C R1200");            // the folded player's chips stay in: 300 + (600 + 300)
+  CHECK(mw_actions(t, "B300 R1200") == "F C R4200");        // 1200 + (1800 + 1200)
+  CHECK(mw_actions(t, "B300 R1200 R4200") == "F C A5000");  // 4200 + (6000 + 3900) > 5000: the all-in
+  // Every bet of random three-way pot-limit trees is at most the maximum.
+  std::mt19937_64 rng(29);
+  const std::vector<std::string> lists = {"33%", "pot", "50%, max", "e", "a", "150%, 2e"};
+  int checked = 0;
+  for (int k = 0; k < 40; ++k) {
+    MultiwayConfig r = coarse3(int32_t(50 + rng() % 500), {int32_t(100 + rng() % 4000), int32_t(100 + rng() % 4000),
+                                                           int32_t(100 + rng() % 4000)});
+    r.initial_street = gs::Street(1 + rng() % 2);
+    r.limit = gs::BetLimit::kPotLimit;
+    r.max_raises = {2, 2, 2};
+    r.cap_allin = rng() % 2;
+    r.add_allin_threshold = (rng() % 2) ? 1.5 : 0;
+    r.force_allin_threshold = (rng() % 2) ? 0.15 : 0;
+    for (int s = 0; s < 3; ++s)
+      for (int p = 0; p < 3; ++p)
+        r.sizes[size_t(s)][size_t(p)] =
+            gs::BetSizeOptions::parse(lists[rng() % lists.size()], lists[rng() % lists.size()]);
+    if (gs::spot::count_multiway_nodes(r, 300000).exceeded) continue;
+    const MultiwayTree m(r);
+    for (uint32_t i = 0; i < m.size(); ++i) {
+      if (m.node(i).kind != gs::NodeKind::kDecision) continue;
+      const auto sc = m.street_commit(i);
+      int32_t mb = 0;
+      for (int p = 0; p < 3; ++p) mb = std::max(mb, sc[size_t(p)]);
+      const int64_t base = m.pot(i) - sc[m.node(i).player] - mb;
+      for (uint32_t ch : m.children(i)) {
+        const gs::Action& a = m.node(ch).action;
+        if (a.kind != gs::ActionKind::kBet && a.kind != gs::ActionKind::kRaise && a.kind != gs::ActionKind::kAllIn)
+          continue;
+        const bool ok = a.amount <= base + 3 * int64_t(mb);
+        if (!ok) std::printf("  3-way config %d: %s above %lld\n", k, m.line(ch).c_str(), (long long)(base + 3 * mb));
+        CHECK(ok);
+      }
+    }
+    ++checked;
+  }
+  CHECK(checked > 20);
+}

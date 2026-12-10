@@ -84,7 +84,7 @@ enum class SizeSourceKind : uint8_t {
   kAddAllInSpr,      // TreeConfig::add_allin_threshold
   kAllInThreshold,   // PioTreeOptions::allin_threshold promoted a size to all-in
   kForceAllInSpr,    // TreeConfig::force_allin_threshold promoted a size to all-in
-  kRaiseCapAllIn,    // PioTreeOptions::cap_allin converted the last allowed bet/raise to all-in
+  kRaiseCapAllIn,    // PioTreeOptions::cap_allin made the last allowed bet/raise all-in (PL: the max)
   kEditAddSize,      // TreeConfig::edits[edit_index] (kAddSize)
   kEditReplaceSizes, // TreeConfig::edits[edit_index] (kReplaceSizes)
 };
@@ -221,7 +221,8 @@ TreeCount count_tree_nodes(const TreeConfig& config, int64_t max_nodes);
 //   (excluding the opening bet); sizes: the bet list (prev == 0) or raise list (prev > 0); player: the
 //   bettor (selects TreeConfig::pio.add_allin). The Pio options of cfg.pio that act on one list of amounts
 //   (all-in threshold, add all-in, minimum bet) are applied here; the line-dependent ones (cap mode,
-//   don't 3-bet, force flop, one size after a raise) by the tree builder.
+//   don't 3-bet, force flop, one size after a raise) by the tree builder. Under cfg.limit == kPotLimit every
+//   amount is at most max_bet_to(cfg.limit, pot_start, stack, prev) (PL3, docs/design/pl3.md).
 std::vector<int32_t> bet_amounts(const TreeConfig& cfg, Street street, int32_t pot_start, int32_t stack,
                                  int32_t prev, int32_t last_raise, int num_raises,
                                  const std::vector<BetSize>& sizes, int player = 0);

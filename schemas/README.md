@@ -37,7 +37,8 @@ W0 `gs.spot/1` / `gs.spotdoc/1`, which were deleted without a converter. JSON Sc
   - Pio's global options: `allin_threshold_pct_stack` (all-in threshold, % of the starting effective
     stack), `add_allin` (`{max_pot_pct}`: add an all-in only where another size exists and the all-in, over the
     call, is less than that % of the pot after the call), `raise_cap` + `cap_mode` (betting cap per street; `nl`: the last bet is
-    all-in, `limit`: call only), `dont_3bet`, `force_flop`, `min_bet` (chips), `one_size_after_raise`
+    all-in, `limit`: call only, `max`: the largest legal bet, which is `nl` under no-limit and the only
+    maximum spelling under `game.limit: "pl"`, PL3), `dont_3bet`, `force_flop`, `min_bet` (chips), `one_size_after_raise`
     (replacement sizes after a raise); E4 additions: per street and seat `add_allin` / `dont_3bet` overrides in
     `sizes.<street>[]` (Pio's flags are per street and player) and the donk size `"none"` (no leading bet,
     Pio's empty donk field; `""` keeps meaning "OOP's regular bet sizes");
