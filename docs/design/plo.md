@@ -129,7 +129,7 @@ is no flush; five board cards never play; board quads give trips (or a full hous
 hole kings and one on the board are trips. Ranks use hand_eval.hpp's scale (OMPEval's 16-bit value of the five
 cards, `rank >> 12` = `RankCategory`, 0 = no hand), so hold'em and Omaha ranks compare and print alike. Ties
 split. On one river board the hands take at most **136** distinct values (exhaustive over all 2,598,960
-rivers; pl1.md §4.4), so a u8 group id per hand plus a value table is lossless (PL4).
+rivers; pl1.md §4.2), so a u8 group id per hand plus a value table is lossless (PL4).
 
 ### 3.6 Suit-isomorphism classes
 
@@ -137,7 +137,7 @@ rivers; pl1.md §4.4), so a u8 group id per hand plus a value table is lossless 
   16,432 / 134,459 / 962,988 classes for PLO4 / 5 / 6. This is the id of `iso_f32_b64` (§3.7), of preflop
   blueprint rows (gs.sol/2 `layout.classes` becomes 16,432 for PLO4) and of the `iso` group key (§6.3).
 - **Classes on a board** = `RoundIndexer({K, n})` indices of (hand, board); on a fixed board the number of
-  classes is the Burnside count over the board's stabilizer (AsAh7d: 114,096, pl1.md §4.5).
+  classes is the Burnside count over the board's stabilizer (AsAh7d: 114,096, pl1.md §4.2).
 - The flush-dead merged index (PL1m) is a separate id space with its own name (`"merged"`) when it exists.
 
 ### 3.7 Range-weight encodings (contract for PL5 / PL6; plo_scope.md §7.2)
@@ -195,7 +195,7 @@ intersection.
   PLO5 / PLO6, a sparse (index, weight) list. Hands blocked by the spot's board are dropped later (spot
   checks), not by the parser.
 - `count_hands(variant, expr)` returns the number of matching hands and the weighted count.
-- **Goldens** (plo_scope.md §3.5, checked by PL1 as predicates, pl1.md §4.6): `AA**` 6,961; exactly two aces
+- **Goldens** (plo_scope.md §3.5, checked by PL1 as predicates, pl1.md §4): `AA**` 6,961; exactly two aces
   (`AA**!AAA*`) 6,768; exactly two aces, double-suited (`AA**!AAA*:$ds`) 864. PL2 adds the macros' counts:
   `$ds` 36,504, `$ss` 158,184, `$r` 28,561, `$np` 183,040, `$1p` 82,368, `$2p` 2,808 (PL1 checks these numbers as
   predicates).
@@ -366,7 +366,7 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | taxonomy | 1,820 rank multisets; suit patterns; pairing | hands | PL1 | done |
 | range goldens | 6,961 / 6,768 / 864 (predicates; grammar in PL2) | hands | PL1 / PL2 | predicates done |
 | rule traps | 21 hand / board cases with the five cards that must play | rank | PL1 | done |
-| evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI 17M hands; long run pl1.md §6) |
+| evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI about 19M hands; 1.8e8 + 1e8 in the long run, pl1.md §6) |
 | distinct ranks per river | max 136, mean 106.6981 over 2,598,960 rivers | values | PL1 | done |
 | hand-vs-hand equity | e.g. AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards; eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | open |
 | pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 | open |

@@ -1128,8 +1128,8 @@ abstraction scouts.
 
 | ID | Content | Size | Depends | Parallel |
 |---|---|---:|---|---|
-| PL0 | Contracts `docs/design/plo.md`: variant, limit, range grammar and encodings, pot-limit diagnostics, `hand_space`, `query_hands`, fixtures | 0.5 | MC0 | with PL1 |
-| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, K-generic Burnside / indexer counts, PV0 counts | 1.0 | MC1, MC2 | lane |
+| PL0 | Contracts `docs/design/plo.md`: variant, limit, range grammar and encodings, pot-limit diagnostics, `hand_space`, `query_hands`, fixtures **Code done 2026-12-09** (docs/design/plo.md; branch `wf/pl01`, with PL1; its §8 lists five contract choices for the user) | 0.5 | MC0 | with PL1 |
+| PL1 | Omaha core in gs_poker: `HandSpace`, colex u32, pair-table evaluator, naive + independent oracles, rule traps, K-generic Burnside / indexer counts, PV0 counts **Code done 2026-12-09** (docs/design/pl1.md; branch `wf/pl01`): PV0's count, evaluator and rule-trap parts; hand-vs-hand equity and the range grammar stay with PL2 | 1.0 | MC1, MC2 | lane |
 | PL1m | Flush-dead merged indexer: ranking function for the merged class space (Waugh-style, merge as pre-canonicalization), lookup microbenchmark (the §9.2 risk), merged-count goldens and round-trip tests | 0.75 | PL1 | alongside PLO-B |
 | PL2 | PLO range grammar (after checking PPT), taxonomy, per-board feature bits and categories, exact hand-vs-hand equity, MC equity, CLI `equity` / `range count` | 1.0 | PL1 | |
 | PL3 | Pot-limit in `TreeConfig` / `ActionTree` (§2.3), property test, goldens, PLHE ≡ NL (PV1), bench gate | 0.5 | E4b; after E8 | lane |
