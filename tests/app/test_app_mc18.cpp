@@ -405,7 +405,8 @@ TEST(app_mc18_gains_target_seat_and_exploit_value) {
   // Clearing drops the values from before the locks; the section stays while a seat's gain is the stop metric.
   CHECK(w->clear_locks().ok());
   CHECK(!w->unlocked_values() && w->locks_doc().empty());
-  CHECK(tab.locks_shown() && row_named(tab.lock_rows(), "Locked")->value == "no node");
+  const auto cleared = tab.lock_rows();
+  CHECK(tab.locks_shown() && row_named(cleared, "Locked") && row_named(cleared, "Locked")->value == "no node");
 }
 
 // The locks through Save (Full), an opened file (read-only, Solution::locks_json), Save As and Continue Solving.
@@ -508,6 +509,7 @@ TEST(app_mc18_locks_save_open_and_continue) {
   CHECK(summarize_node_locks(c->locks_doc(), cr).locked_classes == sorted);
   CHECK(!c->unlocked_values());
   PreflopTabModel ctab(*c);
-  const auto* ex = row_named(ctab.lock_rows(), "Exploit value");
+  const auto crows = ctab.lock_rows();
+  const auto* ex = row_named(crows, "Exploit value");
   CHECK(ex && ex->value.starts_with("unknown"));
 }
