@@ -615,7 +615,7 @@ std::vector<PreflopTabModel::InfoRow> PreflopTabModel::lock_rows() const {
     const double d = *now - was;
     rows.push_back({seat_name(s) + " exploit",
                     std::string(d > 0 ? "+" : "") + format_metric(md, d) + " (locked " + format_metric(md, *now) +
-                        ", before the locks " + format_metric(md, was) + " at it " +
+                        ", before the locks " + format_metric(md, was) + " at iteration " +
                         std::to_string(before->iteration) + ")",
                     false});
   }
