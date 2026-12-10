@@ -44,4 +44,12 @@ endif()
 
 add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,OBJCXX>:${_gs_san_flags}>")
 add_link_options(-fsanitize=${GPUSOLVER_SANITIZE})
+if(GPUSOLVER_SANITIZE STREQUAL "thread" AND NOT APPLE)
+  # The test binaries replace operator new / delete (tests/alloc_counter.cpp). Clang links the static TSan
+  # runtime as a whole archive, whose own operators then clash with them ("multiple definition"); the shared
+  # runtime is interposed instead, like the macOS one. Its directory goes into the binaries' run path.
+  execute_process(COMMAND ${CMAKE_CXX_COMPILER} --print-runtime-dir
+                  OUTPUT_VARIABLE _gs_san_rt_dir OUTPUT_STRIP_TRAILING_WHITESPACE)
+  add_link_options(-shared-libsan "-Wl,-rpath,${_gs_san_rt_dir}")
+endif()
 message(STATUS "Sanitizers: ${GPUSOLVER_SANITIZE}")

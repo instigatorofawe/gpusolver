@@ -1,6 +1,6 @@
 // Counting allocator hook shared by all tests: tests/alloc_counter.cpp replaces the global operator new /
 // delete for the whole test binary (there can be only one replacement). Allocations are counted only while
-// g_count_allocs is set; libc++'s array / nothrow forms forward to the replaced scalar forms.
+// g_count_allocs is set; every form (array, aligned, nothrow) is replaced and counted.
 #pragma once
 
 #include <atomic>
