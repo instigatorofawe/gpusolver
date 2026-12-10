@@ -302,6 +302,34 @@ class Workspace {
   // Why Node Locking opens read-only here ("" when it can lock).
   std::string lock_read_only_reason() const;
   bool can_lock_nodes() const;  // live job with Capabilities::node_locking
+  // MC18 (gui_contracts.md §4.15): whether Node Locking opens on `node`, and whether it can edit there. Heads-up
+  // documents: every decision, editable with the capability (as before UA1). Preflop documents follow the node's
+  // flags: editable where `flags.locks` (a live nlhe_mccfr job's preflop decisions), read-only where the locks in
+  // effect hold rows of the node (an opened file, a parked solve; Solution::locks_json), else closed.
+  struct NodeLockAccess {
+    bool enabled = false;   // the menu entry and the grid's Lock Strategy… open the window
+    bool editable = false;  // the window edits and applies (else read-only, with `reason`)
+    std::string reason;     // why it is read-only or closed ("" when editable)
+  };
+  NodeLockAccess node_lock_access(const gs::api::NodeView& node) const;
+  // MC18: the exploit's value (mc18.md §5 question 2, §8.6). The per-seat values (ev_seat<s>) the job reported
+  // before its first lock; the preflop tab shows the locked solve's values against them. The rule: a baseline is
+  // only ever taken from a profile that has never been locked since the last build. remember_unlocked_values()
+  // takes it just before an apply, and only while no lock has held since the build (`locked_since_build_`); it
+  // is kept across Clear Locks and later applies (after a Clear the averages still hold what the lock taught the
+  // other seats, so the job's values then are not unlocked ones), and dropped only by a rebuild. An apply that
+  // locks nothing on a never-locked job, or a check that fails before the apply (forget_unapplied_unlocked_values),
+  // drops it so the next apply measures again. A continued locked file has none (not persisted yet).
+  struct UnlockedValues {
+    std::vector<std::optional<double>> ev;  // per seat, in the ev_seat<s> metric's unit
+    uint32_t iteration = 0;                 // the iteration the values were measured at (JobModel::metric_iteration)
+  };
+  const std::optional<UnlockedValues>& unlocked_values() const { return unlocked_values_; }
+  void remember_unlocked_values();
+  // After a lock check or apply that locked nothing (errors, conflicts the user cancelled, a refused apply): drop a
+  // baseline taken for it unless a lock has held since the build.
+  void forget_unapplied_unlocked_values();
+  bool locked_since_build() const { return locked_since_build_; }
   gs::api::LockResult check_locks(const std::string& json);
   gs::api::LockResult apply_locks(const std::string& json, const gs::api::NodeView* before_snapshot = nullptr);
   // Applies the UI-thread workspace updates for a lock operation executed off-thread via JobModel::job_handle().
@@ -433,6 +461,8 @@ class Workspace {
   // U11: active locks, rebuild re-apply, and Compare Nodes snapshots.
   LockDoc locks_doc_;
   uint64_t locks_generation_ = 0;
+  std::optional<UnlockedValues> unlocked_values_;  // MC18
+  bool locked_since_build_ = false;                // MC18: any lock held on this build (the baseline rule)
   std::string saved_locks_json_;
   std::string pending_reapply_locks_json_;
   bool iso_edit_pending_ = false;  // Rebuild Without Isomorphism's engine edit, undone if the build never starts

@@ -71,6 +71,11 @@ export global PreflopState {
     in property <string> trace-caption;
     in property <[InfoRow]> tree-rows;
     in property <[string]> capability-notes;
+    // MC18: node locks (the calculation column): shown while locks hold or a seat's gain is the stop metric.
+    in property <bool> locks-shown;
+    in property <[InfoRow]> lock-rows;       // locked nodes, best-response gains, the exploit's value per seat
+    in property <[string]> stop-on-items;    // the primary metric, then each seat's gain (Targets::target_seat)
+    in property <int> stop-on;
 
     // ---- The Browser's spot selector.
     in property <bool> active;               // a preflop solution is shown

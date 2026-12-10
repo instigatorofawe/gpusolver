@@ -125,6 +125,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_ua1.cpp  # UA1: the unified browser
     tests/app/test_app_ua2.cpp  # UA2: solve the flop exactly
     tests/app/test_app_ua3.cpp  # UA3: one way to start any solve
+    tests/app/test_app_mc18.cpp  # MC18: preflop node locking
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -248,6 +249,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
   apps/isolver/gate_ua2.cpp  # UA2: solve the flop exactly
   apps/isolver/gate_ua3.cpp  # UA3: one way to start any solve
+  apps/isolver/gate_mc18.cpp  # MC18: preflop node locking
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf
 # Per-platform files: macOS panels / Apple Events / NSMenu audit (Objective-C++ without ARC: Slint's

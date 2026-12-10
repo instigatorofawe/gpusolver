@@ -186,6 +186,9 @@ class App {
   void set_settings(const gs::app::Settings& s);  // AppModel::update_settings: saved, pushed to every window
   void save_ui_state();                           // U8: flush UI state (splitters, frames, tabs) to state.json
   const LaunchOptions& options() const { return opt_; }
+  // --preflop-engine for the windows opened from now on (MC18's gate opens a live nlhe_mccfr window under the
+  // stub engines, then restores ""). Existing windows keep the engine they were made with.
+  void set_preflop_engine(std::string id) { opt_.preflop_engine_id = std::move(id); }
   FileDialogs& dialogs() { return *dialogs_; }
   // Returns the dialogs it replaces (a gate step restores them).
   std::unique_ptr<FileDialogs> set_dialogs(std::unique_ptr<FileDialogs> d) {

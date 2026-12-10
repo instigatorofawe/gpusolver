@@ -870,6 +870,15 @@ MetricDisplay primary_metric_display(std::string_view engine_id) {
   return {"avg_pos_regret_mbb", "Average positive regret", "mbb/hand", true, false};
 }
 
+MetricDisplay metric_display(std::string_view engine_id, std::string_view metric_id) {
+  for (const auto& e : listed_engines()) {
+    if (e.id != engine_id) continue;
+    for (const auto& m : e.metrics)
+      if (m.id == metric_id) return {m.id, m.label, m.unit, m.lower_is_better, m.id == "exploitability_pct"};
+  }
+  return {std::string(metric_id), std::string(metric_id), "", true, false};
+}
+
 std::string format_metric(const MetricDisplay& m, double v) {
   if (m.unit == "% pot") return NumberFormat::fixed(v, 2) + "% pot";
   if (m.unit == "%") return NumberFormat::fixed(v, 1) + "%";

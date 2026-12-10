@@ -1053,10 +1053,11 @@ for `hu_postflop`; the UI enables the Node Locking window (gui.md §2, Pio inter
 #### 4.13.1 MC18 addition: node locking on `nlhe_mccfr` (2026-12-09)
 
 `nlhe_mccfr` implements the same calls on preflop decision nodes of live jobs (mc18.md); opened files and
-`pushfold_exact` answer `kUnsupported`. `Capabilities.node_locking` stays **false** for `nlhe_mccfr` (registry
-and live solutions) until MC18's GUI part lands (after UA1 / UA3): the app keys its lock editor, the grid's
-Lock Strategy entry and the save sheet's wording on that flag, and has no seat-aware preflop editor yet. The GUI
-part flips it. What differs from the heads-up engine:
+`pushfold_exact` answer `kUnsupported`. `Capabilities.node_locking` is **true** for `nlhe_mccfr` since MC18's
+GUI part (registry and live solutions; false for opened files, `pushfold_exact` and the stub's live jobs), and
+`NodeFlags::locks` is set at preflop decisions (not at blueprint postflop nodes or flop roots), bounded by the
+capability like every flag (§4.15). The app's preflop documents gate the lock editor by that flag; its class
+editor and the rules it follows are in mc18.md §8. What differs from the heads-up engine:
 
 * **Hand classes.** The engine's infoset is (node, the actor's hand class of 169), so a lock is a class lock. The
   document still gives 1,326 combos per action. Within each class the combos in the actor's range must be all
@@ -1132,7 +1133,7 @@ gate by the node alone.
 | Backend | `abstracted` | `runouts` | `locks` / `tree_edit` | `live_seats` | `postflop` |
 |---|---|---|---|---|---|
 | `hu_postflop` / hybrid (live and opened), `hu_postflop_stub` | false | a turn or river deal on the node's line, or the node is before the river | decisions (bounded: an opened file cannot lock; the stub cannot edit) | `{0, 1}` everywhere | `kNone` |
-| `nlhe_mccfr`, preflop nodes | false | false | false | empty; at a flop root the seats still in | at a flop root: `kAvailable`, `kMultiway`, `kNoPostflop` or `kAbstractionMissing` |
+| `nlhe_mccfr`, preflop nodes | false | false | `locks` at decisions (MC18; live jobs only) | empty; at a flop root the seats still in | at a flop root: `kAvailable`, `kMultiway`, `kNoPostflop` or `kAbstractionMissing` |
 | `nlhe_mccfr`, blueprint postflop nodes | true | true | false | `[OOP, IP]` of the pot | `kNone` |
 | `pushfold_exact`, `nlhe_mccfr_stub` | false | false | false | as `nlhe_mccfr` (the stub has no postflop: `kMultiway` / `kNoPostflop` at flop roots) | as left |
 
@@ -1163,7 +1164,8 @@ and for the template node, and refuses a flop deal (`kUnsupported`: reports deal
 **UI rules.** Show the flop picker only where `flags.postflop_available`; otherwise show `postflop_reason` at the
 flop root (and, for `kAbstractionMissing`, the find / build actions of unified_app.md §3.4). Badge
 `flags.abstracted` nodes. A UI may enable Analysis ▸ Runouts, the lock editor and tree editing by the node's
-flags within the capabilities. The app (UA1 stage 2) does so for runouts and locks in preflop documents only:
+flags within the capabilities. The app (UA1 stage 2; locks by MC18, `Workspace::node_lock_access`) does so for
+runouts and locks in preflop documents only (an opened preflop file shows its locks read-only where they hold):
 heads-up documents keep the capability gate (`Capabilities.runouts`, `node_locking`; a river-start spot still
 offers Runouts though no node there has `flags.runouts`), and tree editing follows `Capabilities.tree_editing`
 in every document (`flags.tree_edit` is filled but not read yet; ua1.md §2.7, question 3). Hand math, runout
