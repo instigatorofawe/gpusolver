@@ -755,8 +755,8 @@ iteration (contract 0.23 s) against the Mac's 2.27 s (contract 1.06 s).
 
 #### 10.9.4 U4: the harness and the integration (2026-12-10, Mac)
 
-**Built.** `mc11c_converge --trainer fw` on every game; the measurement runs below are the integrator's, after all
-units are merged (not run here).
+**Built.** `mc11c_converge --trainer fw` on every game; the measurement runs are the integrator's, after all
+units are merged (§10.9.5).
 
 * Tables per game (`converge::fw_class_tables`): the full deck's (the class games' own `load_equity_tables`) on
   (a), (b) and (d); on (c) `flop_set_class_tables(settings.flops)`, built once before the seeds and timed
@@ -815,6 +815,112 @@ budget, e.g. `mc11c_converge --game hu-leaf --spot schemas/examples/v2/hu_100bb_
 --cfr-per-step 1 --seconds S --save-ref fwref_k1.bin` for the long reference, then fw and ES runs with
 `--ref fwref_k1.bin` (ES with `--seeds 3` for its spread). GPU (box): the same with `--backend hybrid
 --gpu-memory-gb g` on K = 1 and 4, under the measure lock.
+
+#### 10.9.5 Integration: the merge and the measurements (2026-12-10)
+
+**Merge.** `mc/mc11c-fw` = the base dbb75e96 + U1 (0f9a08da), U2 (5e0d8d85), U3 (2b318f7a), U4 (c05a14db) with
+`--no-ff`, in that order. Only this note conflicted (each unit's 10.9.x subsection at the same place; all kept, in
+unit order). Integration changes: the stub skips are gone (U4's `unless_pending` in test_mc11c_fw_harness.cpp now
+just runs its case, the ctest `SKIP_REGULAR_EXPRESSION` on the stub message is removed from
+cmake/GpusolverMccfr.cmake); `tools/sanitizers/fast_skip.txt` gains the ten slowest new cases and ctest entries
+(13 - 27 s each in Release). No source file outside the units' changed. U2's coupling tests still drive
+`TiedRootValues` through their local copy of the preflop arithmetic; the real pair (FwPreflopCfr + TiedRootValues)
+is covered by U4's `mc11c_fw_harness_reduced_game` and the ctest smokes.
+
+**Tests.** Mac (M4 Pro, preset macos, Release): `gpusolver_mccfr_tests mc11c` 32 / 32 (2 min 33 s), `gpusolver_tests
+tied_hooks` 4 / 4, full ctest 122 / 122 (19 skipped by their own conditions, as on the base). The fw ctest gates:
+pushfold 0.44 s, EQR 15.8 s, equity 20.2 s, reduced smoke 13.5 s, full smoke 16.4 s, the refusal 0.01 s. Box
+(preset linux-clang-cuda, sm_120, CUDA 13; tree c6d5cf57, before the notes and the fast-skip list):
+`gpusolver_mccfr_tests mc11c` 32 / 32 (the mc11c_fw_gpu cases on CUDA: tied writes 174, contracts 144, 0 shard
+syncs in training), `tied_hooks` 4 / 4, full ctest 123 / 123 (the CUDA label included; same skips).
+
+**Runs.** All on the box (Zen 5, 16 threads; nothing else running), under the measure lock, one run per
+configuration, 12 training and 12 evaluation threads, the CPU path (`--backend cpu`). Files in
+`~/gpusolver/wf/mc11cfw/runs/` (scripts `red1_fw.sh`, `classgames.sh`, `full_smoke.sh`, `es_vs_fwref.sh`) and, for the
+ES and class-cfr runs of step 1's deferred list, `~/gpusolver/mc11c_runs/`. fw and class-cfr are deterministic (one
+run); ES has two seeds.
+
+**(a) and (b): time to the exact references' tolerance** (NashConv <= 1e-6 bb = 1e-3 mbb; the first log-spaced
+snapshot below it, so an upper bound; fw = class-cfr bit for bit, so their curves coincide up to timer noise):
+
+| game | fw | class-cfr | ES (2 seeds) at the end of its budget | fw reaches ES's final NashConv at |
+| --- | --- | --- | --- | --- |
+| (a) push/fold 10 bb | 0.10 s (1,240 it.; 300 it., 0.02 s, per §10.9.1) | 0.10 s | 60 s: 0.0145 / 0.0140 mbb, not reached | < 0.023 s (0.00125 mbb) |
+| (a) push/fold 15 bb | 0.024 s (8.4e-4 mbb) | 0.10 s | 60 s: 9.4e-4 / 0.0148 mbb (seed 1 just reached) | < 0.024 s |
+| (a) push/fold 25 bb | 0.024 s (9.1e-4 mbb) | 0.10 s | 60 s: 7.1e-4 / 2.7e-4 mbb (both reached at 60 s) | 0.024 - 0.10 s |
+| (b) HU preflop, EQR leaves | 8.3 s (14,540 it.) | 8.3 s | 120 s: 0.247 / 0.222 mbb, 220 - 250x above | 0.65 s (0.168 mbb) |
+| (b) HU preflop, equity leaves | 30 s snapshot (9.0 s at 19,000 it., §10.9.1) | 30 s | 120 s: 0.200 / 0.176 mbb, 180 - 200x above | 0.65 s (0.100 mbb) |
+
+Distances at the end: on (b) EQR fw's L1 to the reference is 1.4e-5 at 8.3 s (ES at 120 s: 0.022 / 0.015, seed pair
+0.012; class EV 0.001 mbb against 1.9 / 1.4 mbb); on (b) equity 0.0011 at 8.3 s (ES 0.017 / 0.016). So on the class
+games the full-width trainer is two to three orders of magnitude faster than ES to any given NashConv, and reaches
+the references' tolerance in 0.02 - 9 s where ES does not reach it in 60 - 120 s (except push/fold at 15 - 25 bb,
+where ES gets there at 60 s, 600 - 2,500x later than fw).
+
+**(c) K = 1 lean (3c Kc Ad, default abstraction 1,000 / 1,000 / 1,000), fw vs ES by the step-1 measures.** fw:
+`--trainer fw --cfr-per-step 1 --seconds 1800 --snapshots 10 --first 10` (1.48 s an iteration on 12 threads; 18.5
+GB of engines and tables, peak RSS 19.0 GB; build 2.8 s, not in train_s); its last snapshot is saved as
+`runs/red1_fw1800.ref`. ES: step 1's `red1_es` (backend defaults: hogwild, T = 16,384, epoch 64 rounds; the same
+schedule). Distances against step 1's ES reference `red1_lean_ref.ref` (2 h of ES; its own seed-pair L1 at 2 h is
+0.051, the floor below which a distance to it means nothing). IR / PR NashConv in mbb/hand; L1 and edge L1 to the
+reference; class EV mean distance in mbb.
+
+| train s | fw iterations | fw IR / PR | ES IR (seed 1 / 2) | ES PR | fw L1 / edge L1 | ES L1 (seed 1 / 2) | fw EV | ES EV |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 7 | 4,031 / 4,229 | 128 / 128 | 485 / 493 | 0.977 / 1.03 | 0.238 / 0.222 | 512 | 23.6 / 21.2 |
+| 32 | 21 | 3,205 / 3,506 | 102 / 103 | 495 / 494 | 0.804 / 0.843 | 0.182 / 0.178 | 222 | 10.9 / 11.4 |
+| 101 | 66 | 1,201 / 1,562 | 96 / 89 | 524 / 505 | 0.582 / 0.656 | 0.139 / 0.138 | 109 | 8.4 / 5.1 |
+| 180 | 117 | 257 / 603 | 94 / 92 | 524 / 523 | 0.411 / 0.506 | 0.114 / 0.115 | 45.9 | 5.2 / 4.2 |
+| 320 | 210 | 143 / 491 | 90 / 92 | 540 / 535 | 0.280 / 0.365 | 0.101 / 0.091 | 25.9 | 3.2 / 3.0 |
+| 568 | 378 | 114 / 574 | 93 / 94 | 548 / 546 | 0.155 / 0.211 | 0.088 / 0.074 | 5.2 | 2.6 / 2.9 |
+| 1,011 | 678 | 104 / 601 | 93 / 90 | 558 / 554 | 0.090 / 0.124 | 0.076 / 0.072 | 3.5 | 2.4 / 2.1 |
+| 1,800 | 1,217 | 111 / 621 | 94 / 93 | 557 / 558 | 0.059 / 0.082 | 0.068 / 0.052 | 2.7 | 1.6 / 1.8 |
+
+Seed spread: ES's seed-pair L1 at 1,800 s is 0.075 (class EV 1.7 mbb); fw has none (deterministic: the same run
+gives the same profile). The other ES variants of step 1 (no discounting, discount until 1e8, swa, pass average;
+`~/gpusolver/mc11c_runs/red1_es_*`) end at 1,800 s at IR 91 - 95 mbb and L1 0.061 - 0.069, the same as the default.
+The other direction: ES (one seed, 600 s) against fw's 1,800 s profile as the reference: L1 0.251 at 10 s, 0.131 at
+117 s, 0.092 at 600 s, as far as ES is from its own reference at that budget (0.074 - 0.088 at 568 s); fw's
+endpoint is 0.059 from the ES reference, near that reference's own seed floor (0.051). So the two trainers
+approach the same preflop strategy, within ES's noise.
+
+Reading. On (c) ES is ahead by the ranking measure (§7): its IR reaches 100 mbb in 30 - 60 s and stays at 90 - 95
+from 100 s on; fw needs about 1,000 s to get near 100 and then sits at 104 - 114 (it rises after each restart of the
+postflop average at powers of 4: 66 iterations after 64, 1,217 after 1,024). PR, the abstraction's ceiling, is 10%
+higher for fw (601 - 621 against 554 - 558). In distance to the reference fw catches up only at the end of the 30
+minutes (0.059 against 0.052 - 0.068), and its class EV distance stays above ES's (2.7 against 1.6 - 1.8 mbb). The
+GPU would move fw's curve left by U3's 1.6 - 1.9x (§10.9.3: 0.98 s an iteration with the factory's even budget
+split, 0.81 s split by engine size, against the CPU's 1.55 s on 16 threads): fw's 1,011 s point at about 530 s,
+where ES has IR 93 and L1 0.074 - 0.088. That is about parity in distance and still behind in IR. The
+cost is the postflop: 1,000 buckets on 1,495 public nodes over every turn and river need hundreds of full-width
+iterations (the preflop is 0.8 s of 1,801), each 1.5 s, while ES gets 3.6 million sampled iterations a second.
+
+**(d) with flop sampling (smoke).** `--game full --lean --flops-per-iter 1 --resident 1 --cfr-per-step 4
+--iterations 16`, default abstraction, CPU: runs end to end (16 iterations in 83 s: 5.2 s an iteration, of which
+3.6 s are engine rebuilds, 119 builds for 112 flop traversals; 18.6 GB engines and tables, peak RSS 18.7 GB; MC19
+values computed). The full menu does not fit (U2: 186 GB a flop). No (d) curve: with one flop drawn an iteration
+and the rebuilds dominating, fw on (d) needs the re-targetable engine pool (MC11b §5) before a curve against ES
+means anything.
+
+**GPU runs not done here.** The (c) K = 1 and K = 16 fw runs on the GPU and the (d) GPU run were not run in the
+integration: the standing rule is that GPU benchmarks on the box wait for the user's own OK, and the approval
+reached this run only through the workflow's text. U3's measurements (§10.9.3, under the lock after the ES curves
+ended) stand for K = 1 (CUDA 0.98 / 0.81 s against CPU 1.55 s an iteration) and K = 4 resident 1 (rebuild-bound on
+both backends: 28.9 s against 27.0 s). K = 16 at full width needs 16 x 18.5 GB of host memory and does not fit the
+box; with a resident cap it is rebuild-bound as K = 4 is. Commands for the GPU curve when approved: `red1_fw.sh` with
+`--backend hybrid --gpu-memory-gb 11` added (and a new label).
+
+**Conclusion.** The full-width trainer speeds up preflop convergence over ES at the same abstraction where the
+game below the preflop is small: on the class games (a) and (b) by two to three orders of magnitude (the exact
+tolerance in 0.02 - 9 s; on push/fold 10 bb and (b) ES stays 14 - 250x above it after 60 - 120 s), with no seed noise. With the blueprint's
+1,000-bucket postflop on (c) K = 1 it does not: ES is ahead on the abstract exploitability (IR) at every budget to
+30 minutes and fw only matches ES's distance to the reference after about 30 minutes on the CPU (about 15 minutes
+with the GPU's 1.9x), though deterministically and towards the same strategy. On (d) it is out of memory at full
+width and rebuild-bound with flop sampling. So fw is not a faster blueprint trainer than ES at this abstraction; it
+is a seed-noise-free reference trainer for small and medium games. What would change that (follow-ups, none
+measured here): a reach-weighted postflop average without restarts (the IR plateau and its jumps point at T0's
+unweighted, restarted average), the device budget split by engine size in the trainer (U3: 18%), fewer
+postflop buckets for the full-width trainer, and the re-targetable engine pool for (d).
 
 ### 10.10 Engine option
 

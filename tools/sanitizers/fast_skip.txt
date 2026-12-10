@@ -57,3 +57,16 @@ case  solver_cpu_fixed_profile_matches_ref_and_brute_force              9
 case  hybrid_host_pcs_every_outcome_equals_full_width                   9
 case  solver_pcs_converges_on_small_spots                               8
 case  plo_equity_exact_preflop_vs_oracle                                8
+
+# MC11c step 2 (the full-width trainer, mc11c.md §10): not timed under ASan yet; Release seconds on the Mac (M4 Pro,
+# 2026-12-10), every one of them several GB of engines or 15,000+ class-game iterations.
+ctest mc11c_converge_fw_hu_leaf_equity_gate  20
+ctest mc11c_converge_fw_full_smoke           16
+ctest mc11c_converge_fw_hu_leaf_eqr_gate     16
+ctest mc11c_converge_fw_reduced_smoke        14
+case  mc11c_fw_coupling_flop_sampling                                  27
+case  mc11c_fw_harness_reduced_game                                    19
+case  mc11c_fw_gpu_host_device_parity                                  17
+case  mc11c_fw_gpu_native_matches_cpu                                  16
+case  mc11c_fw_preflop_reaches_reference                               16
+case  mc11c_fw_coupling_nashconv_falls                                 13
