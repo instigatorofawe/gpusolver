@@ -28,7 +28,9 @@ previous one). `HandSpace(K)` is two integers: K and C(52,K). It keeps no hand t
 20.4M hands (163 MB of masks); per-board hand lists come from `live_hands(dead)` or `for_each_live(dead, f)`,
 which enumerates K-subsets of the live cards in colex order (raise the lowest position that can move, reset
 the ones below it), so indices come out ascending without sorting. `colex2_to_combo` / `combo_to_colex2`
-convert K = 2 colex to the hold'em combo order (PV1 needs it).
+convert K = 2 colex to the hold'em combo order (PV1 needs it). `HandSpace::numbering()` is `"colex"` for every
+K, hold'em included; the API's `hand_space.order` is the order of the arrays an engine wrote and is `"combo"`
+for the hold'em engines (plo.md §3.3, §6.2), so it is never filled from the core class.
 
 ## 3. Evaluator
 
@@ -70,7 +72,7 @@ one hand. Ranks are hand_eval's OMPEval scale, so `rank_category` and hold'em co
 | `plo_counts_hand_table` | plo_scope.md §3.1's table for all four variants |
 | `plo_counts_preflop_classes_exhaustive` | every PLO4 / PLO5 hand through the Waugh indexer [K]: 16,432 / 134,459 classes, each hit, counts = orbit sizes; K72r live classes 16,429 |
 | `plo_counts_flop_symmetry` | six flops: Burnside over the flop's stabilizer = distinct [4,3] indices of the 211,876 hands; §3.4's ratios; Σ over the 1,755 canonical flops = 204,461,673 |
-| `plo_counts_taxonomy_and_range_goldens` | 1,820 rank multisets; suit patterns 28,561 / 158,184 / 36,504 / 44,616 / 2,860; pairing 183,040 / 82,368 / 2,808 / 2,496 / 13; range goldens as predicates 6,961 / 6,768 / 864 |
+| `plo_counts_taxonomy_and_range_goldens` | 1,820 rank multisets; suit patterns 28,561 / 158,184 / 36,504 / 44,616 / 2,860; pairing 183,040 / 82,368 / 2,808 / 2,496 / 13; range goldens as predicates 6,961 / 6,768 / 864, the short pattern `QQ` = `QQ**` 6,961, and plo.md §4.1's precedence goldens (`AAA*:$ds` 0, `$ds!AA**:KK**` 858; the rejected groupings 6,961 and 36,498) |
 | `poker_indexer_burnside_counts_k_card` | test_poker_core's generating-function Burnside count for the 18 K-card specs of plo_scope.md §3.4 = the table = `RoundIndexer` totals (test_canon.cpp already checked the table with its own Burnside code: now two oracles) |
 
 ### 4.1 Rule traps
@@ -160,7 +162,17 @@ link check and the gs_poker header guard cover them). Full `ctest -j4` on the bo
 
 Box, `ctest -j4` in `build/` (linux-clang, Release): **104/104 passed, 0 failed** (20 of them skipped with exit code 77: MCCFR validation tests whose equity tables are generated only on request, and the schema validator without Python jsonschema; unrelated to this package), 758 s at load average 75-86. `gpusolver_tests` 750.6 s (includes the 16 `plo_*` tests, about 13 s), `gs_core_header_check_gs_poker` and `gs_core_link_check` pass with the new files, `plo_eval_bench_check_smoke` 1.1 s.
 
-## 10. Open questions
+## 10. Deferred (not in PL1)
+
+| Item | Goes to | Note |
+|---|---|---|
+| PV0 exact hand-vs-hand equity (e.g. AsAhKsKh vs 9c8d7c6d over C(44,5) boards) against an external oracle, and eq(a vs b) + eq(b vs a) = 1 | PL2 | needs PL2's equity service (plo.md §6.4); plo.md §7 row "hand-vs-hand equity" is open |
+| The PLO range parser (plo.md §4); its goldens and macro counts are checked here only as predicates on the hand table | PL2 | PL2 parses the same expressions and must reproduce the predicate counts |
+| `HandSpace` hand lists, card masks and subset ids (plo_scope.md §4.3's runtime `HandSpace`) | PL4 | §8.1: lists are per board on demand; subset ids belong to the terminal kernels |
+| Quiet-box throughput rerun of §5 (under ~/gpusolver/.measure.lock) | before PL4k sets its gate | §5's figures are from one run at load average 77 |
+| A Mac build of the new files | next Mac build | only the box (linux-clang) built PL1 |
+
+## 11. Open questions
 
 1. The five contract choices in plo.md §8 (spot-key-preserving `limit` normalization, `@w` weights, dense
    u16 range blobs, `max` under no-limit, file `game` names) need the user's yes or no before PL2 / PL3 / PL5.
