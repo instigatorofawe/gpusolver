@@ -6,6 +6,7 @@
 // an opened file (read-only) and Continue Solving.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -474,17 +475,24 @@ TEST(app_mc18_locks_save_open_and_continue) {
     }
   }
 
-  // Continue Solving: the locks hold again on the live job, editable; the values from before them are unknown.
-  CHECK(b->continue_solution().ok());
-  CHECK(tick_until(*b, ui, 60, [&] { return b->job().state() == api::JobState::kReady; }) && settled(*b, ui));
-  CHECK(!b->browse_mode() && b->job().engine_id() == "nlhe_mccfr");
-  CHECK(!b->locks_doc().empty() && b->locks_json() == kept);
-  const api::NodeView& cr = b->browser().snapshot()->node();
-  const Workspace::NodeLockAccess ca = b->node_lock_access(cr);
+  // Continue Solving (the Full file; the opened window now holds the Standard copy): the locks hold again on the
+  // live job, editable; the values from before them are unknown.
+  api::Status cst;
+  Workspace* c = app.continue_solution_file(full, &cst);
+  CHECK(c && cst.ok());
+  if (!c) {
+    std::fprintf(stderr, "  continue: %s\n", cst.message.c_str());
+    return;
+  }
+  CHECK(tick_until(*c, ui, 60, [&] { return c->job().state() == api::JobState::kReady; }) && settled(*c, ui));
+  CHECK(!c->browse_mode() && c->job().engine_id() == "nlhe_mccfr");
+  CHECK(!c->locks_doc().empty() && c->locks_json() == kept);
+  const api::NodeView& cr = c->browser().snapshot()->node();
+  const Workspace::NodeLockAccess ca = c->node_lock_access(cr);
   CHECK(ca.enabled && ca.editable);
-  CHECK(summarize_node_locks(b->locks_doc(), cr).locked_classes == sorted);
-  CHECK(!b->unlocked_values());
-  PreflopTabModel ctab(*b);
+  CHECK(summarize_node_locks(c->locks_doc(), cr).locked_classes == sorted);
+  CHECK(!c->unlocked_values());
+  PreflopTabModel ctab(*c);
   const auto* ex = row_named(ctab.lock_rows(), "Exploit value");
   CHECK(ex && ex->value.starts_with("unknown"));
 }
