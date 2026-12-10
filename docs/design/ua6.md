@@ -82,7 +82,7 @@ digits that are wider than '8'.
 |---|---|
 | `ua6-hu-open`, `ua6-hu-build` | a heads-up stub window (S3_QsJh2h, no target, 16 s limit, 1280 × 840), Build, Run details opened by a click, Go |
 | `ua6-hu-setup-tab` | once the solve has iterations and a metric: 24 samples (one a tick, 150 ms) of every LiveLayout probe of the status bar and the tab, every TreeState control and field probe; screenshot |
-| `ua6-hu-browser` | the Browser, AKs clicked (the combo tiles show), the pointer out; 24 samples of the status bar, every ViewsBridge probe and the tile line fits; screenshot |
+| `ua6-hu-browser` | the Browser, the first class of the range clicked (the combo tiles show), the pointer out; 24 samples of the status bar, every ViewsBridge probe and the tile line fits; screenshot |
 | `ua6-preflop-*` | the same on a 6-max 100bb preflop stub window whose stop metric is a seat's gain, so the Node locks rows show |
 | `ua6-*-close` | the window closes without questions |
 

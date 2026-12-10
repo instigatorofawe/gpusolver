@@ -17,7 +17,6 @@
 #include <string>
 
 #include "app.hpp"
-#include "app/cards.hpp"
 #include "app/file_io.hpp"
 #include "app/preflop.hpp"
 #include "app/spot_document.hpp"
@@ -311,11 +310,13 @@ void add_window_steps(const std::shared_ptr<UA6>& u, const std::string& tag, boo
     if (u->watch.samples == 0) {
       if (d->browser().loading() || !d->browser().snapshot() || u->h.waited() < 4) return false;
       if (u->h.waited() == 4) {
-        // AKs: a class in every range of these spots; clicked, it stays the combo detail's class.
-        int aks = 0;
-        for (int c = 0; c < gs::app::kNumClasses; ++c)
-          if (gs::app::class_table()[size_t(c)].name == "AKs") aks = c;
-        d->window()->global<ViewsBridge>().invoke_cell_clicked(aks);
+        // The first class in the acting seat's range; clicked, it stays the combo detail's class.
+        const auto& vb = d->window()->global<ViewsBridge>();
+        const auto cells = vb.get_grid_cells();
+        int pick = 0;
+        for (int k = int(cells->row_count()) - 1; k >= 0; --k)
+          if (cells->row_data(size_t(k))->state == 0) pick = k;
+        vb.invoke_cell_clicked(pick);
         d->window()->window().dispatch_pointer_exit_event();
         return false;
       }
