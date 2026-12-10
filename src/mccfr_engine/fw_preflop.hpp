@@ -59,6 +59,9 @@ class FwPreflopCfr {
   // current strategy.
   std::vector<double> average() const;
   const std::vector<double>& current() const;
+  // The raw state in the same layout (pushfold::Solver's regrets() and average_sums()), for tests and checkpoints.
+  const std::vector<double>& regrets() const;
+  const std::vector<double>& average_sums() const;
   // Each seat's value of the current profile, chips per hand (roots by seat_rows(train = false)).
   std::array<double, 2> current_values();
   double preflop_seconds() const;  // time in the class game (not in roots->seat_rows)

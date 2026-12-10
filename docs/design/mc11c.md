@@ -546,6 +546,43 @@ re-targetable engine pool for (d) without rebuilds (MC11b §5); exposing the tra
 Each work unit fills its own subsection (10.9.1 U1, 10.9.2 U2, 10.9.3 U3, 10.9.4 U4) so the units do not edit the
 same lines.
 
+#### 10.9.1 U1: the preflop class CFR (2026-12-10, Mac)
+
+`src/mccfr_engine/fw_preflop.cpp`: `FwPreflopCfr`, pushfold_exact's `Solver::step` with the roots' bracket and
+their rows substituted between `ClassGame::terminal_cfv` and the bottom-up values (§10.3). Per seat pass:
+`edge_reach(sigma)`, `terminal_cfv(s)`, the opponent's reach at each root (its `last_edge` into the root, ones if it
+has not acted), `roots->seat_rows(s, ..., true, rows)` written over those terminals' rows, the values (pushfold's
+`seat_pass` without best responses) and the DCFR / CFR+ update, every operation in Solver's order. Heads-up only
+(throws for other seat counts); with roots, 169 classes and every root node a flop-root terminal of the class game,
+each listed once (else `std::invalid_argument`). `current_values()` = the root node's values / `total_weight()`
+(chips per hand), the roots by `seat_rows(train = false)` outside the bracket. `preflop_seconds()` counts everything
+but `seat_rows`.
+
+Two details the gates found:
+
+* **Floating-point contraction.** gpusolver_mccfr compiles with `-ffp-contract=off` (it links gs_mccfr), gs_pushfold
+  with Clang's default (contract within a statement). The first build differed from `Solver::step` in the last bits
+  on game (b) after one iteration (push/fold happened to agree). `fw_preflop.cpp` therefore sets
+  `#pragma clang fp contract(on)` (Clang only; GCC in ISO mode contracts in neither library), and so does the test
+  file for its formula roots. The trainer is thereby exactly as cross-architecture deterministic as pushfold_exact
+  (not more).
+* **Header**: `regrets()` and `average_sums()` (Solver's raw state, same layout) added to `fw_preflop.hpp`, so the
+  bitwise gate compares regrets and average sums, not only their normalized images; additive.
+
+Gates (`gpusolver_mccfr_tests mc11c_fw_preflop`, all pass, Apple M4 Pro, Release):
+
+| Gate | Test | Result |
+|---|---|---|
+| (1) without roots = `Solver::step` bit for bit (iterations, regrets, current, average sums, average) | `_pushfold_bitwise`, `_hu_leaf_bitwise` | equal after every chunk: (a) push/fold 10 bb, DCFR(1.5, 0, 2) to 622 iterations, DCFR(2, 0.5, 3) and CFR+ to 100; (b) hu-leaf 100 bb (14 decisions, 7 flop roots, 26 terminals) EQR and equity, DCFR to 300, CFR+ to 30 |
+| (2) NashConv <= 1e-6 bb | `_reaches_reference` | (a) 9.44e-7 bb at 300 iterations (0.02 s); (b) EQR 8.13e-7 at 15,000 (7.1 s), equity 9.97e-7 at 19,000 (9.0 s); checked every 100 / 1,000 iterations |
+| (3) echo roots change nothing | `_echo_roots` | bit for bit equal to the run without roots after 1, 2, 7, 57, 200 iterations and in `current_values()`, for: all 7 roots echoed by `terminal_cfv` on a reach holding only the handed-in opponent reach; every other root (in reverse order); on equity leaves, all roots computed independently from the class tables. Call protocol checked (begin, seat 0, seat 1, end per iteration; evaluations outside). Rows shifted by 1 chip per hand change the regrets |
+| (4) `current_values()` = `evaluate_exact`'s values of `current()` | `_current_values` | within 1e-12 relative at iterations 0, 1, 11, 311 on (a) and (b) (both leaves, with and without echo roots); v0 + v1 = 0 within 1e-9 |
+| refusals | `_refusals` | a decision node, a fold terminal, out-of-range ids, a duplicate root throw; an empty root list only brackets |
+
+Time: the class game costs 0.47 ms per iteration on (b) (both seats, 1 thread), 0.07 ms on (a), so on (c) and (d)
+the preflop half is negligible next to the roots. Test wall time 19.7 s, of which gate (2) is 16.7 s (it may belong
+in the sanitizer fast-skip list, `tools/sanitizers/fast_skip.txt`, not edited here).
+
 ### 10.10 Engine option
 
 Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
