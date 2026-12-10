@@ -644,6 +644,115 @@ template is 4.2 GB, the full menu's largest 85 GB, so the full menu cannot run f
 (0.02 s of 73 s). TiedTrainer::exploitability() of a root after coupled training evaluates with the last root reach
 as the engines' weights (set_root_reach persists), not the full ranges.
 
+#### 10.9.3 U3: the GPU path (Mac and box, 2026-12-10)
+
+Code: no change to `fw_engines.{hpp,cpp}` was needed (the base's factory builds `gs::HybridSolver` with
+`use_isomorphism` off, the engine threads, `gpu_fraction`, and `gpu_memory_gb` split evenly over `engines_total`).
+Tests `tests/mccfr_engine/test_mc11c_fw_gpu.cpp` (filter `mc11c_fw_gpu`, in gpusolver_mccfr_tests, which now links
+`gpusolver_hybrid_host` and `gpusolver_gpu`). They couple the engines as the trainer does without U1 / U2 code: one
+TiedTrainer per Blueprint root over K flops (bench/canonical_flops.hpp, class-size weights), engines from
+`make_fw_engine`, and per seat pass `train_player(p, hooks)` whose hooks set both seats' root reach per hand from a
+class reach that moves over the first iterations (some classes at 0, so members are skipped) and sum p's
+`root_cfv` per class times the member weight: the root rows up to ClassGame's scale.
+
+Gates:
+
+* **Factory** (`mc11c_fw_gpu_factory`): cpu always; hybrid only with a device (else `invalid_argument`); unknown
+  backends refused; `make_solver` wins over the backend; on CUDA 1 GiB over 4 engines gives at most 256 MiB of
+  device buffers.
+* **Host-device parity** (`mc11c_fw_gpu_host_device_parity`, every platform, CPU-only machines included):
+  `make_solver` = HybridSolver<HostDevice> (zero-copy) at gpu_fraction 0.5 and <ResidentHostDevice> (resident
+  shards, synced around the host operations) at 0.5 and 1, two roots (the first and the last) x two flops, 32
+  synthetic buckets: root rows, values, regret and cumulative tables bit for bit the CpuSolver engines' at
+  iterations 1 - 3, and after `evaluate_player` (the values-only pass). The device roots run with the root overlap
+  below (a thread per root); the CPU's one after the other.
+* **CUDA vs CPU** (`mc11c_fw_gpu_native_matches_cpu`, box, RTX 5070), game (c) K = 1 (3cKcAd), every root, the
+  device budget split over the roots as the trainer splits it. Default abstraction 1000 / 1000 / 1000, 100 bb,
+  lean, 7 roots, 10 GiB: after iteration 1 root rows within 1.6e-6, values 1.2e-6, regrets 5.3e-6 (relative to
+  the largest entry), cumulative equal (iteration 1's strategy is uniform); iteration 2's cumulative within 2.8e-4
+  (regret matching of iteration 1's regrets, where a bucket whose regrets are near zero can flip). From iteration 3
+  on the entries part (DCFR amplifies last-bit differences, MC11b §2) and the runs are compared by convergence: the
+  sum of the roots' exploitabilities (each root's real subgame at the last root reach) is 3,309.2 / 3,313.0 chips
+  (CPU / CUDA) at iteration 3 and 800.9 / 800.8 at iteration 12. CUDA's tied hooks ran (203 writes, 168 contracts)
+  and no shard was synced in training. The same with synthetic 48-bucket maps at 30 bb (6 roots): 1.6e-6 / 8.3e-7
+  / 3.9e-6 after iteration 1, exploitability 422.56 / 422.32 at 12. On the Mac's Metal (zero-copy) the same test
+  gives 6.9e-7 / 8.5e-7 / 4.6e-6 and 422.56 / 423.95.
+* **Root overlap** (`mc11c_fw_gpu_native_overlap`): the roots' passes of a seat at once, a thread per root (they
+  are independent within a seat pass, §10.3), on the native device: bit for bit the same engines run one root
+  after the other (3 roots, 4 iterations; CUDA and Metal), and on CUDA no shard synced.
+* MC11b's `cuda_hybrid_tied_matches_cpu` and `cuda_hybrid_tied_hooks_match_generic_path` pass on the box with the
+  base's coupling hooks (they had only run on the Mac's host devices).
+
+**Through the whole trainer** (a scratch merge of U1, U2, U3 and U4 on the box, not committed: the code merges
+without conflicts, only this file conflicts): `mc11c_converge --game reduced --flops 1 --lean` with the default
+abstraction, `--trainer fw --cfr-per-step 1`, 4 threads, NashConv (perfect-recall bound / imperfect-recall) in mbb
+of the average:
+
+| iterations | 1 | 2 | 4 | 8 | 17 | 32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| cpu | 28,721 / 28,710 | 26,918 / 26,719 | 18,419 / 18,120 | 4,723 / 4,597 | 3,222 / 2,965 | 1,248 / 1,066 |
+| hybrid, 10 GiB | 28,721 / 28,710 | 26,917 / 26,721 | 18,693 / 18,393 | 5,201 / 5,020 | 3,981 / 3,631 | 1,358 / 1,189 |
+| hybrid, fraction 0.2 | 28,721 / 28,710 | 26,918 / 26,719 | 18,480 / 18,186 | 5,146 / 5,051 | 3,185 / 2,901 | 1,236 / 1,041 |
+
+(and hybrid at 5 GiB: 5,537 / 5,428 at 8). Equal at iteration 1, within 1e-4 at 2, then the trajectories part as
+DCFR's do under last-bit differences: the device runs (which differ from each other only in which river boards are
+on the device) bracket the CPU's at 17 and 32 (IR 1,041 - 1,189 vs 1,066), so there is no systematic offset. The
+CPU's IR at 4 and 32 iterations equals U2's Mac run (18.12 and 1.07 bb). Peak RSS: CPU 18.9 GB; hybrid 13.4 GB at
+10 GiB, 16.6 GB at 5 GiB (the host rows of the device's boards are never touched).
+
+**Device memory** (box, `GPUSOLVER_FW_BENCH_MEMORY=1`: one engine per root at gpu_fraction 1, full range, flop
+3cKcAd; 100 bb lean, default abstraction):
+
+| root | pot / eff (chips) | template nodes | CPU engine | device at fraction 1 | hybrid host |
+| --- | --- | --- | --- | --- | --- |
+| 0, 1, 4 | 200 / 9,900; 800 / 9,600; 600 / 9,700 | 293 | 3,976 MiB | 3,940 MiB | 4,372 MiB |
+| 5 | 2,400 / 8,800 | 221 | 2,446 MiB | 2,410 MiB | 2,842 MiB |
+| 2, 6 | 3,200 / 8,400; 5,280 / 7,360 | 133 | 1,224 MiB | 1,216 MiB | 1,513 MiB |
+| 3 | 7,040 / 6,480 | 89 | 613 MiB | 595 MiB | 849 MiB |
+| all 7 (one flop) | | | 17.0 GiB (18.3 GB) | 16.9 GiB | 19.4 GiB (allocated) |
+
+What fits in 12 GB: the device needs about what the CPU arena is (the offloaded boards' regret, cumulative and
+scratch rows; the bucket ids and CSR of CUDA's hooks are per (board, hand), not per bucket). One flop of the lean
+100 bb blueprint needs 16.9 GiB for every river board on the device, so even K = 1 runs at most about 65% of the
+boards on the device (11 GiB usable) and K flops about 0.65 / K. The bucket count does not change the device's
+share (the tables, 30 MB at 1,000 buckets, 24 B per (node, bucket, action), stay on the host). The host is the
+binding limit for full width: 18.5 GB per flop (box 46 GB: K <= 2 resident; K = 4 needs `resident` or flop
+sampling); the full menu (186 GB per flop, U2) is out on both. The even split wastes budget: at 10 GiB over 7 roots
+each gets 1.43 GiB, so the 133- and 89-node roots stop at the default fraction 0.9 (2.2 GiB of 10 unused) while the
+three 293-node roots, most of the work, get fraction 0.31 (the 221-node root 0.52). A split in proportion to each root's engine size would
+put every root at about 0.6 (bench option `GPUSOLVER_FW_BENCH_SPLIT=need`, measured below); in the trainer it needs
+the caller (TiedRootValues, U2) to pass each root's share, e.g. a per-engine weight in FwEngineOptions.
+
+**Speed** (box, timing lock, one run per configuration; the bench couples every root's TiedTrainer as above, so the
+preflop, 0.01 s per iteration in the trainer, is not in it):
+
+game (c), 100 bb lean, default abstraction, flops from 3cKcAd on; 16 engine threads unless noted; device budget
+11 GiB; seconds per iteration after a first one (3 timed iterations at K = 1, 2 at K = 4):
+
+| configuration | s / iteration | expand / traverse / contract | device | gpu_fraction |
+| --- | --- | --- | --- | --- |
+| K = 1, cpu | 1.553 | 0.355 / 0.970 / 0.225 | | |
+| K = 1, hybrid, budget split evenly (the factory's) | 0.983 (1.58x) | 0.193 / 0.652 / 0.136 | 8.6 GB, busy 0.23 s | 0.35 - 0.90 |
+| K = 1, hybrid, split by engine size (bench option) | **0.808 (1.92x)** | 0.154 / 0.529 / 0.123 | 10.3 GB, busy 0.26 s | 0.42 - 0.60 |
+| K = 1, cpu, roots overlapped (4 threads an engine) | 1.613 | | | |
+| K = 1, hybrid, roots overlapped (4 threads an engine) | 0.919 | | 8.6 GB, busy 0.31 s | 0.35 - 0.90 |
+| K = 4, cpu, resident 1 per root | 26.95 (builds 19.27) | 2.72 / 4.11 / 0.84 | | |
+| K = 4, hybrid, resident 1 per root | 28.88 (builds 21.11) | 3.05 / 3.93 / 0.79 | rebuilt with the engine | |
+
+Findings. (i) At K = 1 the device takes the iteration from 1.55 to 0.98 s, and to 0.81 s with the budget split by
+engine size: the river boards left on the host decide the time (the device is busy 0.23 - 0.26 s of a 0.5 - 0.65 s
+traversal), so the more of the big roots' boards the device holds, the faster; a split by size is worth 18% and
+should become the trainer's (an `FwEngineOptions` weight per root that TiedRootValues sets, U2's loop: not done
+here). The host also gains: the device's boards' host rows are never touched (process peak RSS 10.8 GB for the
+split-by-size hybrid run against 18.6 GB with the CPU engines). (ii) Root overlap (a thread per root in a seat
+pass) gains 7% on the device (0.92 vs 0.98 s) and nothing on the CPU: the engines already use the device and the
+threads well one root at a time, so the trainer's root loop stays sequential (no change to fw_coupling.cpp).
+(iii) K = 4 at full width does not fit the box's host memory (4 x 18.5 GB), and with one resident engine per root
+the rebuilds (19 - 21 s of 27 - 29 s) dominate on both backends: the GPU path pays off only with every engine
+resident, i.e. K <= 2 on this box at the lean menu; more flops need the re-targetable engine pool without rebuilds
+(MC11b §5) or flop sampling with few resident engines per root. (iv) The box's CPU runs K = 1 at 1.55 s per
+iteration (contract 0.23 s) against the Mac's 2.27 s (contract 1.06 s).
+
 ### 10.10 Engine option
 
 Not in this step. nlhe_mccfr's backend (preflop_backend*.cpp) is built around the ES Engine: its checkpoints,
