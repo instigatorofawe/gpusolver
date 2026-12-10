@@ -429,13 +429,13 @@ TEST(ua1_blueprint_flags_and_live_values) {
   CHECK(run(*job.p, kOpts, 2).state == JobState::kFinished);
   SolRef live(job->solution());
   const Capabilities caps = live->capabilities();
-  CHECK(caps.runouts && caps.card_abstraction && !caps.node_locking && !caps.tree_editing);
+  CHECK(caps.runouts && caps.card_abstraction && caps.node_locking && !caps.tree_editing);
 
-  // A preflop decision: no flags, no live seats, no categories.
+  // A preflop decision: no flags but locks (MC18), no live seats, no categories.
   const NavResult root = nav(*live.p, "-", kAll);
   CHECK(root.status.ok() && root.node.header.street == Street::kPreflop);
   const NodeFlags& rf = root.node.flags;
-  CHECK(!rf.abstracted && !rf.runouts && !rf.locks && !rf.tree_edit && !rf.postflop_available);
+  CHECK(!rf.abstracted && !rf.runouts && rf.locks && !rf.tree_edit && !rf.postflop_available);
   CHECK(rf.postflop == PostflopState::kNone && rf.postflop_reason.empty());
   CHECK(root.node.live_seats.empty() && root.node.matchups.empty() && root.node.made_category.empty());
 

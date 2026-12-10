@@ -477,7 +477,9 @@ TEST(ua1_preflop_flop_roots_and_pushfold_flags) {
   q.path = "-";
   const NavResult r = s->navigate(q);
   CHECK(r.status.ok() && r.node.live_seats.empty() && r.node.flags.postflop == PostflopState::kNone);
-  CHECK(!r.node.flags.abstracted && !r.node.flags.runouts && !r.node.flags.locks && !r.node.flags.tree_edit);
+  CHECK(!r.node.flags.abstracted && !r.node.flags.runouts && !r.node.flags.tree_edit);
+  CHECK(r.node.flags.locks && s->capabilities().node_locking);  // MC18: a live job's preflop decisions lock
+  CHECK(!m.node.flags.locks);  // a flop root is not a decision
 
   JobRef pf(job_create("pushfold_exact", st));
   CHECK(run(*pf.p, hu_pushfold(10), "pushfold_exact", R"({"tables_dir":")" + kTables.string() + "\"}", 20).state ==
