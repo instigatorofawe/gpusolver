@@ -15,6 +15,10 @@
 #include "gpusolver/hand_space.hpp"
 #include "gpusolver/omaha_eval.hpp"
 #include "gpusolver/platform.hpp"
+#include "gpusolver/plo_equity.hpp"
+#include "gpusolver/plo_range.hpp"
+#include "gpusolver/plo_ranking.hpp"
+#include "gpusolver/plo_taxonomy.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -66,6 +70,22 @@ int main() {
     expect(gs::rank_category(ob.rank(*pocket)) == gs::RankCategory::kFullHouse &&
                ob.rank(*pocket) == gs::evaluate_omaha(pocket->cards(), *quads_board),
            "Omaha: a pocket pair on board quads is a full house");
+  }
+
+  // gs_poker (PL2): plo_range.cpp, plo_ranking.cpp (+ its data), plo_taxonomy.cpp, plo_equity.cpp.
+  const gs::PloRangeExpr aa = gs::PloRangeExpr::parse("AA$ds", 4);
+  expect(aa.normalized() == "AA**:$ds", "PLO range AA$ds normalizes to AA**:$ds");
+  expect(gs::preflop_class_count(4) == 16432, "16,432 PLO4 preflop classes");
+  expect(gs::plo_rankings().size() <= 1, "rankings table");
+  const auto flop = gs::parse_cards("AhKh2c");
+  const auto aakk = gs::parse_hole_cards("AsAdKsKd");
+  const auto qjt9 = gs::parse_hole_cards("QhJhTc9c");
+  if (flop && aakk && qjt9) {
+    const gs::OmahaBoardClassifier cls(*flop);
+    expect(cls.classify(*aakk).made == uint8_t(gs::PloMade::kTopSet), "AsAdKsKd on AhKh2c is top set");
+    const gs::HoleCards hs[2] = {*aakk, *qjt9};
+    const auto eq = gs::exact_equity(gs::Variant::kPlo4, hs, std::vector<gs::Card>(flop->begin(), flop->end()));
+    expect(eq.boards == 820 && eq.share[0] + eq.share[1] == eq.denominator, "exact equity over 820 runouts");
   }
 
   // gs_platform: thread_pool.cpp, arena.cpp, build_info.cpp, platform_<os>.cpp.
