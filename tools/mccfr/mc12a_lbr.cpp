@@ -13,8 +13,13 @@
 //       (and writes it whole with --json).
 //
 //   <lbr options>: --deals n (default 100000; each played in both seats) --lbr-seed s --lbr-threads t
-//                  --extra "25,150" (the responder's extra bet sizes, pot %) --preflop call|lbr
-//                  --equity range|calling_range --tables-dir D (preflop lbr: hu_class.gseq) --max-seconds x
+//                  --extra "25,150" (the responder's extra bet sizes, pot %) --preflop lbr|call
+//                  --equity calling_range|range --tables-dir D (preflop lbr: hu_class.gseq) --max-seconds x
+//                  --paper (also the paper's variant, preflop call and range equity, on the same strategy)
+//
+//   The defaults are V7's headline variant (mc12a.md §5): preflop "lbr" with calling_range equity. The library's
+//   (nlhe::LbrOptions, gs::api::LbrQuery) default is the paper's, preflop "call" with range equity; --paper adds it
+//   at every report point, so one run gives both numbers for the same blueprint.
 #include <sys/resource.h>
 
 #include <chrono>
@@ -55,8 +60,9 @@ struct Args {
   int64_t deals = 100000;
   uint64_t lbr_seed = 1;
   int lbr_threads = 0;
-  std::string extra, preflop = "call", equity = "range", tables_dir;
+  std::string extra, preflop = "lbr", equity = "calling_range", tables_dir;  // V7's headline variant
   double max_seconds = 0;
+  bool paper = false;  // also the paper's variant (preflop call, range)
 };
 
 std::vector<uint64_t> list_u64(const std::string& s) {
@@ -104,6 +110,7 @@ Args parse(int argc, char** argv) {
     else if (k == "--max-seconds") a.max_seconds = std::stod(val());
     else if (k == "--path") a.path = val();
     else if (k == "--json") a.json_out = val();
+    else if (k == "--paper") a.paper = true;
     else throw std::invalid_argument("unknown option " + k);
   }
   if (a.preflop != "call" && a.preflop != "lbr") throw std::invalid_argument("--preflop call|lbr");
@@ -131,16 +138,31 @@ double peak_rss_mb() {
 #endif
 }
 
-nlhe::LbrOptions lbr_options(const Args& a, const gs::equity::HuClassTable* table) {
+// The LBR variants a run measures: the chosen one, then (--paper) the paper's.
+struct Variant {
+  std::string preflop, equity;
+  std::string name() const { return preflop + "/" + equity; }
+};
+std::vector<Variant> variants(const Args& a) {
+  std::vector<Variant> v{{a.preflop, a.equity}};
+  if (a.paper && !(a.preflop == "call" && a.equity == "range")) v.push_back({"call", "range"});
+  return v;
+}
+
+nlhe::LbrOptions lbr_options(const Args& a, const Variant& v, const gs::equity::HuClassTable* table) {
   nlhe::LbrOptions o;
   o.deals = a.deals;
   o.seed = a.lbr_seed;
   o.max_seconds = a.max_seconds;
   o.extra_bets = a.extra;
-  o.preflop = a.preflop == "lbr" ? nlhe::LbrPreflop::kLbr : nlhe::LbrPreflop::kCall;
-  o.equity = a.equity == "calling_range" ? nlhe::LbrEquity::kCallingRange : nlhe::LbrEquity::kRange;
+  o.preflop = v.preflop == "lbr" ? nlhe::LbrPreflop::kLbr : nlhe::LbrPreflop::kCall;
+  o.equity = v.equity == "calling_range" ? nlhe::LbrEquity::kCallingRange : nlhe::LbrEquity::kRange;
   o.preflop_table = table;
   return o;
+}
+
+void print_warnings(const std::vector<std::string>& w) {
+  for (const std::string& x : w) std::fprintf(stderr, "mc12a_lbr: warning: %s\n", x.c_str());
 }
 
 int cmd_train(const Args& a) {
@@ -163,7 +185,7 @@ int cmd_train(const Args& a) {
   s.blueprint = std::make_shared<const nlhe::Blueprint>(tree, cr.normalized_json);
   s.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::load(a.abstraction, "", a.abs_dir));
   std::unique_ptr<gs::equity::HuClassTable> table;
-  if (a.preflop == "lbr") {
+  if (a.preflop == "lbr") {  // the only variant that uses it (--paper's is "call")
     const auto f = a.tables_dir.empty() ? gs::equity::ensure_table(gs::equity::TableKind::kHuClass)
                                         : std::filesystem::path(a.tables_dir) /
                                               gs::equity::table_file_name(gs::equity::TableKind::kHuClass);
@@ -182,14 +204,18 @@ int cmd_train(const Args& a) {
               a.spot.c_str(), s.buckets->fingerprint().c_str(), s.buckets->buckets(0), s.buckets->buckets(1),
               s.buckets->buckets(2), double(e.store_bytes()) / 1e9, threads, a.mode.c_str(),
               (unsigned long long)a.T, a.batch);
-  std::printf("LBR: %lld deals x 2 seats, preflop %s, equity %s, extra sizes \"%s\", seed %llu, %d threads\n",
-              (long long)a.deals, a.preflop.c_str(), a.equity.c_str(), a.extra.c_str(), (unsigned long long)a.lbr_seed,
+  const std::vector<Variant> vs = variants(a);
+  std::string vnames;
+  for (const Variant& v : vs) vnames += (vnames.empty() ? "" : ", ") + v.name();
+  std::printf("LBR: %lld deals x 2 seats, variants (preflop/equity) %s, extra sizes \"%s\", seed %llu, %d threads\n",
+              (long long)a.deals, vnames.c_str(), a.extra.c_str(), (unsigned long long)a.lbr_seed,
               a.lbr_threads > 0 ? a.lbr_threads : threads);
-  std::printf("%8s %12s %9s %10s %10s %10s %10s %8s %8s %s\n", "rounds", "iterations", "train_s", "lbr_mbb", "se",
-              "seat0_mbb", "seat1_mbb", "deals", "lbr_s", "responder fold/cc/bet flop+turn+river");
+  std::printf("%8s %12s %9s %-20s %10s %10s %10s %10s %8s %8s %s\n", "rounds", "iterations", "train_s", "variant",
+              "lbr_mbb", "se", "seat0_mbb", "seat1_mbb", "deals", "lbr_s",
+              "responder fold/cc/bet flop+turn+river; unmapped");
   gs::ThreadPool lbr_pool(gs::ThreadPoolOptions{a.lbr_threads > 0 ? a.lbr_threads : threads, 0,
                                                 gs::ThreadQos::kUserInitiated});
-  const nlhe::LbrOptions lo = lbr_options(a, table.get());
+  bool warned = false;
   double train_s = 0;
   uint64_t done = 0;
   json out = json::array();
@@ -200,25 +226,37 @@ int cmd_train(const Args& a) {
     train_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
     done = target;
     const auto prof = e.average_profile();
-    const nlhe::LbrResult r =
-        nlhe::local_best_response(e.game(), nlhe::Policy{prof, &e.postflop_policy()}, lo, &lbr_pool);
-    std::array<int64_t, 3> post{};
-    for (int st = 1; st < 4; ++st)
-      for (int k = 0; k < 3; ++k) post[size_t(k)] += r.actions[size_t(st)][size_t(k)];
-    std::printf("%8llu %12llu %9.1f %10.1f %10.1f %10.1f %10.1f %8lld %8.1f %lld/%lld/%lld\n",
-                (unsigned long long)target, (unsigned long long)e.iteration(), train_s, r.lbr * to_mbb,
-                r.lbr_se * to_mbb, r.value[0] * to_mbb, r.value[1] * to_mbb, (long long)r.deals, r.seconds,
-                (long long)post[0], (long long)post[1], (long long)post[2]);
-    std::fflush(stdout);
-    out.push_back({{"rounds", target},
-                   {"iterations", e.iteration()},
-                   {"train_s", train_s},
-                   {"lbr_mbb", r.lbr * to_mbb},
-                   {"se_mbb", r.lbr_se * to_mbb},
-                   {"seat_mbb", {r.value[0] * to_mbb, r.value[1] * to_mbb}},
-                   {"seat_se_mbb", {r.se[0] * to_mbb, r.se[1] * to_mbb}},
-                   {"deals", r.deals},
-                   {"lbr_s", r.seconds}});
+    for (const Variant& v : vs) {
+      const nlhe::LbrResult r = nlhe::local_best_response(e.game(), nlhe::Policy{prof, &e.postflop_policy()},
+                                                          lbr_options(a, v, table.get()), &lbr_pool);
+      if (!warned) print_warnings(r.warnings);
+      warned = true;
+      std::array<int64_t, 3> post{};
+      for (int st = 1; st < 4; ++st)
+        for (int k = 0; k < 3; ++k) post[size_t(k)] += r.actions[size_t(st)][size_t(k)];
+      std::printf("%8llu %12llu %9.1f %-20s %10.1f %10.1f %10.1f %10.1f %8lld %8.1f %lld/%lld/%lld; %lld in %lld runs "
+                  "(%.1f mbb)\n",
+                  (unsigned long long)target, (unsigned long long)e.iteration(), train_s, v.name().c_str(),
+                  r.lbr * to_mbb, r.lbr_se * to_mbb, r.value[0] * to_mbb, r.value[1] * to_mbb, (long long)r.deals,
+                  r.seconds, (long long)post[0], (long long)post[1], (long long)post[2], (long long)r.unmapped,
+                  (long long)r.unmapped_runs, r.unmapped_value * to_mbb);
+      std::fflush(stdout);
+      out.push_back({{"rounds", target},
+                     {"iterations", e.iteration()},
+                     {"train_s", train_s},
+                     {"preflop", v.preflop},
+                     {"equity", v.equity},
+                     {"lbr_mbb", r.lbr * to_mbb},
+                     {"se_mbb", r.lbr_se * to_mbb},
+                     {"seat_mbb", {r.value[0] * to_mbb, r.value[1] * to_mbb}},
+                     {"seat_se_mbb", {r.se[0] * to_mbb, r.se[1] * to_mbb}},
+                     {"deals", r.deals},
+                     {"timed_out", r.timed_out},
+                     {"unmapped_decisions", r.unmapped},
+                     {"unmapped_runs", r.unmapped_runs},
+                     {"unmapped_value_mbb", r.unmapped_value * to_mbb},
+                     {"lbr_s", r.seconds}});
+    }
   }
   std::printf("peak RSS %.0f MB\n", peak_rss_mb());
   if (!a.json_out.empty()) std::ofstream(a.json_out) << out.dump(2) << "\n";
@@ -232,28 +270,44 @@ int cmd_file(const Args& a) {
   oo.abstraction_file = a.abs_file;
   gs::api::Solution* sol = gs::api::solution_open(a.file, oo, st);
   if (!sol) throw std::runtime_error("cannot open " + a.file + ": " + st.message);
-  gs::api::LbrQuery q;
-  q.deals = a.deals;
-  q.seed = a.lbr_seed;
-  q.threads = a.lbr_threads;
-  q.max_seconds = a.max_seconds;
-  q.extra_sizes = a.extra;
-  q.preflop = a.preflop;
-  q.equity = a.equity;
-  q.path = a.path;
-  q.tables_dir = a.tables_dir;
-  const gs::api::LbrReport r = sol->lbr(q);
+  json reports = json::array();
+  for (const Variant& v : variants(a)) {
+    gs::api::LbrQuery q;
+    q.deals = a.deals;
+    q.seed = a.lbr_seed;
+    q.threads = a.lbr_threads;
+    q.max_seconds = a.max_seconds;
+    q.extra_sizes = a.extra;
+    q.preflop = v.preflop;
+    q.equity = v.equity;
+    q.path = a.path;
+    q.tables_dir = a.tables_dir;
+    const gs::api::LbrReport r = sol->lbr(q);
+    if (!r.status.ok()) {
+      gs_api_solution_release(sol);
+      throw std::runtime_error("lbr: " + r.status.message);
+    }
+    const json rep = json::parse(r.report_json);
+    if (reports.empty()) {
+      std::vector<std::string> w;
+      for (const json& x : rep["warnings"]) w.push_back(x.get<std::string>());
+      print_warnings(w);
+    }
+    std::printf("%s%s [%s]: LBR %.1f +- %.1f mbb/hand (seat %s %.1f +- %.1f, seat %s %.1f +- %.1f), %lld deals x 2, "
+                "%.1f s; unmapped %lld in %lld runs (%.1f mbb)\n",
+                a.file.c_str(), a.path.empty() ? "" : (" " + a.path).c_str(), v.name().c_str(), r.lbr_mbb, r.se_mbb,
+                rep["seats"][0]["seat"].dump().c_str(), rep["seats"][0]["value_mbb"].get<double>(),
+                rep["seats"][0]["se_mbb"].get<double>(), rep["seats"][1]["seat"].dump().c_str(),
+                rep["seats"][1]["value_mbb"].get<double>(), rep["seats"][1]["se_mbb"].get<double>(),
+                (long long)r.deals, r.seconds, (long long)rep["unmapped_decisions"].get<int64_t>(),
+                (long long)rep["unmapped_runs"].get<int64_t>(), rep["unmapped_value_mbb"].get<double>());
+    std::printf("%s\n", rep["note"].get<std::string>().c_str());
+    reports.push_back(rep);
+  }
   gs_api_solution_release(sol);
-  if (!r.status.ok()) throw std::runtime_error("lbr: " + r.status.message);
-  const json rep = json::parse(r.report_json);
-  std::printf("%s%s: LBR %.1f +- %.1f mbb/hand (seat %s %.1f +- %.1f, seat %s %.1f +- %.1f), %lld deals x 2, %.1f s\n",
-              a.file.c_str(), a.path.empty() ? "" : (" " + a.path).c_str(), r.lbr_mbb, r.se_mbb,
-              rep["seats"][0]["seat"].dump().c_str(), rep["seats"][0]["value_mbb"].get<double>(),
-              rep["seats"][0]["se_mbb"].get<double>(), rep["seats"][1]["seat"].dump().c_str(),
-              rep["seats"][1]["value_mbb"].get<double>(), rep["seats"][1]["se_mbb"].get<double>(),
-              (long long)r.deals, r.seconds);
-  std::printf("%s\n", rep["note"].get<std::string>().c_str());
-  if (!a.json_out.empty()) std::ofstream(a.json_out) << rep.dump(2) << "\n";
+  // One variant: its gs.lbr/1 report; with --paper: {"reports": [headline, paper]}.
+  if (!a.json_out.empty())
+    std::ofstream(a.json_out) << (reports.size() == 1 ? reports[0] : json{{"reports", reports}}).dump(2) << "\n";
   return 0;
 }
 

@@ -115,9 +115,10 @@ add_test(NAME gpusolver_mccfr_mc19_ev_gate_6max
           F/F/F/R250 F/F/F/R250/F F/F/F/R250/F/R1000 F/F/R250 F/F/R250/F/F/R1000)
 set_tests_properties(gpusolver_mccfr_mc19_ev_gate_6max PROPERTIES TIMEOUT 600)
 # MC12a (docs/design/mc12a.md): the LBR tool end to end on a tiny budget: the heads-up 100bb blueprint example over
-# synthetic buckets, trained in process for 1 and 4 rounds, LBR (preflop local rule, extra sizes) at each point.
+# synthetic buckets, trained in process for 1 and 4 rounds, LBR at each point: V7's headline variant (the tool's
+# default: preflop local rule, calling-range equity) with extra sizes, and --paper's variant on the same strategy.
 add_test(NAME gpusolver_mccfr_mc12a_lbr_smoke
   COMMAND mc12a_lbr train --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
           --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,4 --deals 100 --lbr-threads 2
-          --preflop lbr --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --extra 25,150
+          --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --extra 25,150 --paper
           --json ${CMAKE_CURRENT_BINARY_DIR}/mc12a_lbr_smoke.json)
