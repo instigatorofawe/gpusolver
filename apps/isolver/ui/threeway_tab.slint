@@ -1,0 +1,271 @@
+// UA4: the "3-way Postflop Setup and Calculations" tab of a 3-way postflop document (docs/design/ua4.md §2): the HU
+// tree tab's workflow for three players on a flop, turn or river, solved by nlhe_mccfr over card buckets.
+//  * Left: the spot (board, pot, the three seats' stacks and ranges), the bet menu (one for every player), the card
+//    abstraction and its cache state, then Build tree / Go / Stop, the job's state strip and the sampled
+//    exploitability.
+//  * Right: the calculation column: stop conditions, engine and mode, threads, profile, the tree's size, what the
+//    engine cannot do here, the trace, run details and the log.
+// Text fields go through TreeState (field index = gs::app::ThreeWayTabModel::FieldId); the rest through
+// ThreeWayState. Probe slots 530-549 (apps/isolver/threeway_tab.hpp tw_slot).
+import { ScrollView } from "std-widgets.slint";
+import { InfoRow, SparkData } from "types.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Space, Radius, Stroke, Size, Type, Opacity,
+    Body, Caption, Emphasis, Title, Tone, ButtonVariant
+} from "tokens/tokens.slint";
+import { Sparkline } from "components/sparkline.slint";
+import { LogPane } from "log_pane.slint";
+import { TreeState } from "tree/tree_state.slint";
+import {
+    SetupField, ChoiceBox, LinkButton, TreeButton, SectionHeading, FieldLabel, SentenceText, Group,
+    TreeProbeSlot, JobStateStrip
+} from "tree/tree_widgets.slint";
+import { ThreeWayState } from "threeway/threeway_state.slint";
+
+component Column inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+    clip: true;
+}
+
+component ChoiceRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> id;
+    in property <int> value;
+    in property <[string]> items;
+    in property <bool> allowed: true;
+    in property <int> slot: -1;
+    spacing: Space.sm;
+    FieldLabel { text: root.label; width: Size.control-h * 4; }
+    Rectangle {
+        horizontal-stretch: 1;
+        min-height: Size.control-h;
+        ChoiceBox {
+            width: parent.width;
+            height: parent.height;
+            id: root.id;
+            value: root.value;
+            model: root.items;
+            enabled: TreeState.editable && root.allowed;
+        }
+        if root.slot >= 0: TreeProbeSlot { slot: root.slot; }
+    }
+}
+
+export component ThreeWayTab inherits Rectangle {
+    in property <bool> browse-mode;
+    in property <[InfoRow]> stats-rows;
+    in property <SparkData> spark;
+    out property <float> spark-aspect: spark-view.width / Math.max(Stroke.hairline, spark-view.height);
+    in property <bool> can-build;
+    in property <bool> can-go;
+    in property <bool> can-stop;
+    in property <string> tip-build;
+    in property <string> tip-go;
+    in property <string> tip-stop;
+    callback command(string);
+    background: Surface.base;
+
+    private property <bool> details-open;
+
+    HorizontalLayout {
+        padding: Space.md;
+        spacing: Space.md;
+        // ---- Left: the spot, the menu, the abstraction; the button row and the metric line.
+        Column {
+            horizontal-stretch: 60;
+            min-width: Size.control-h * 18;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SectionHeading { text: "3-way postflop spot"; }
+                    Caption { text: ThreeWayState.spot-line; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: Space.sm;
+                        padding-right: Space.md;
+                        alignment: start;
+                        SetupField { report-probe: false; index: 0; label: "Board"; label-width: Size.control-h * 5; placeholder: "QsJh2h"; show-summary: false; }
+                        SetupField { report-probe: false; index: 1; label: "Pot (bb)"; label-width: Size.control-h * 5; placeholder: "9"; show-summary: false; }
+                        for s[i] in ThreeWayState.seat-labels: Group {
+                            title: s;
+                            SetupField { report-probe: false; index: 2 + i; label: "Stack (bb)"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 5 + i; label: "Range"; label-width: Size.control-h * 5; show-summary: false; }
+                        }
+                        Rectangle { height: Space.xs; }
+                        SectionHeading { text: "Bet menu"; }
+                        if ThreeWayState.menu-note != "": Caption { text: ThreeWayState.menu-note; tone: Tone.muted; wrap: word-wrap; }
+                        Group {
+                            title: "Sizes (flop, turn, river), every player";
+                            dimmed: !ThreeWayState.menu-editable;
+                            SetupField { report-probe: false; index: 8; label: "Flop bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 9; label: "Flop raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 10; label: "Turn bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 11; label: "Turn raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 12; label: "River bets"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 13; label: "River raises"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 14; label: "Betting cap"; label-width: Size.control-h * 5; show-summary: false; }
+                        }
+                        Rectangle { height: Space.xs; }
+                        SectionHeading { text: "Card abstraction"; }
+                        ChoiceRow { label: "Buckets"; id: "tw.abstraction"; value: ThreeWayState.abstraction; items: ThreeWayState.abstraction-items; slot: 533; }
+                        if ThreeWayState.abstraction-state != "": HorizontalLayout {
+                            spacing: Space.sm;
+                            Caption {
+                                text: ThreeWayState.abstraction-state;
+                                min-width: Size.control-h * 4;
+                                tone: ThreeWayState.abstraction-state-kind == 1 ? Tone.primary : Tone.muted;
+                            }
+                            Caption { text: ThreeWayState.abstraction-detail; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                        Caption {
+                            text: "Hands in a card bucket share a strategy: every strategy and value of this solve is an estimate (≈).";
+                            tone: Tone.muted;
+                            wrap: word-wrap;
+                        }
+                        if ThreeWayState.diag-text != "": Caption {
+                            text: ThreeWayState.diag-text;
+                            color: ThreeWayState.diag-error ? Status.danger : Status.warning;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Space.sm;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        TreeButton {
+                            text: "Build tree";
+                            variant: ButtonVariant.primary;
+                            enabled: can-build;
+                            tip: tip-build;
+                            slot: 530;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("tree.build"); }
+                        }
+                        TreeButton {
+                            text: "Go";
+                            enabled: can-go;
+                            tip: tip-go;
+                            slot: 531;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.go"); }
+                        }
+                        TreeButton {
+                            text: "Stop";
+                            enabled: can-stop;
+                            tip: tip-stop;
+                            slot: 532;
+                            horizontal-stretch: 1;
+                            clicked => { root.command("solver.stop"); }
+                        }
+                    }
+                    if TreeState.blocked-text != "": Caption {
+                        text: TreeState.blocked-text;
+                        color: Status.danger;
+                        wrap: word-wrap;
+                    }
+                    JobStateStrip { phase: TreeState.job-phase; }
+                    Caption { text: TreeState.job-phase-text; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Space.md;
+                        Title { text: ThreeWayState.metric-text; vertical-alignment: bottom; overflow: elide; }
+                        Caption { text: ThreeWayState.metric-detail; vertical-alignment: bottom; horizontal-stretch: 1; overflow: elide; }
+                    }
+                }
+            }
+        }
+        // ---- Right: the calculation column.
+        Column {
+            horizontal-stretch: 36;
+            min-width: Size.control-h * 13;
+            VerticalLayout {
+                padding: Space.md;
+                spacing: Space.sm;
+                SectionHeading { text: "Stop conditions"; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SentenceText { text: "Stop after"; }
+                    SetupField { report-probe: false; index: 15; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; placeholder: "none"; }
+                    SentenceText { text: "seconds"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                SetupField { report-probe: false; index: 16; label: "Max iterations"; label-width: Size.control-h * 4; placeholder: "none"; show-summary: false; }
+                HorizontalLayout {
+                    spacing: Space.sm;
+                    SentenceText { text: "Stop at"; }
+                    SetupField { report-probe: false; index: 17; label: ""; field-width: Size.control-h * 2 + Space.md; show-summary: false; placeholder: "none"; }
+                    SentenceText { text: ThreeWayState.target-unit; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Caption { text: ThreeWayState.target-label; tone: Tone.muted; wrap: word-wrap; }
+                Rectangle { height: Space.xs; }
+                SectionHeading { text: "Engine"; }
+                Caption { text: ThreeWayState.engine-line; wrap: word-wrap; }
+                ChoiceRow { label: "Mode"; id: "tw.mode"; value: ThreeWayState.mode; items: ThreeWayState.mode-items; slot: 534; }
+                SetupField { report-probe: false; index: 18; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
+                ChoiceRow { label: "Profile"; id: "tw.perf"; value: ThreeWayState.perf; items: ["Balanced", "Background", "Max"]; slot: 535; }
+                for r in ThreeWayState.tree-rows: HorizontalLayout {
+                    spacing: Space.sm;
+                    Caption { text: r.label; width: Size.control-h * 4; }
+                    Caption { text: r.value; color: Ink.primary; horizontal-stretch: 1; wrap: word-wrap; }
+                }
+                for n in ThreeWayState.capability-notes: Caption { text: n; tone: Tone.muted; wrap: word-wrap; }
+                spark-view := Sparkline {
+                    height: Size.control-h * 3;
+                    background: Surface.sunken;
+                    tint: Accent.base;
+                    commands: spark.commands;
+                    view-width: spark.view-width;
+                    last-x: spark.last-x;
+                    last-y: spark.last-y;
+                    target-y: spark.target-y;
+                    description: spark.description;
+                    empty-text: "No trace yet";
+                }
+                Caption { text: ThreeWayState.trace-caption; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: start;
+                    LinkButton {
+                        text: (root.details-open ? "▾" : "▸") + " Run details";
+                        slot: 536;
+                        clicked => { root.details-open = !root.details-open; }
+                    }
+                }
+                if root.details-open: VerticalLayout {
+                    spacing: Space.xxs;
+                    for r in stats-rows: HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: r.label; width: Size.control-h * 4; }
+                        Caption { text: r.value; color: Ink.primary; wrap: word-wrap; horizontal-stretch: 1; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.xs;
+                    SectionHeading { text: "Log"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    LinkButton { text: "Clear log"; clicked => { TreeState.clear-log(); } }
+                    LinkButton { text: "Copy"; tip: "Copy the whole log"; clicked => { TreeState.copy-log(); } }
+                }
+                LogPane {
+                    vertical-stretch: 1;
+                    min-height: Size.control-h * 5;
+                    title: "";
+                    lines: TreeState.log-lines;
+                    scroll-tick: TreeState.log-scroll-tick;
+                    copy-log => { TreeState.copy-log(); }
+                    copy-last => { TreeState.action("log.copy_last"); }
+                    clear-log => { TreeState.clear-log(); }
+                }
+            }
+        }
+    }
+    public function focus-tab() { tab-focus.focus(); }
+    tab-focus := FocusScope { x: 0; y: 0; width: Stroke.hairline; height: Stroke.hairline; }
+}

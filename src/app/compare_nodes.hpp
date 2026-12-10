@@ -84,6 +84,9 @@ class CompareNodesModel {
   int resolved_seat() const;
   bool valid_ = false;
   gs::api::NodeView before_, after_;
+  gs::api::NodeView before_raw_;  // UA4: as given, to map again when the after node changes pot
+  bool before_mapped_ = false;     // before_ is before_raw_'s two-seat form [OOP, IP] (seat_ is a row of it)
+  void map_pair(const gs::api::NodeView& after);
   std::string before_label_ = "Before", after_label_ = "After";
   CompareMode mode_ = CompareMode::kStrategy;
   int seat_ = -1;

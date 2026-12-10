@@ -82,6 +82,7 @@ add_library(gpusolver_app STATIC
   src/app/live_seats.cpp  # UA1: the node street and the two live seats
   src/app/exact_solves.cpp src/app/app_model_exact.cpp  # UA2: solve the flop exactly
   src/app/game_chooser.cpp  # UA3: File ▸ New by game, the launch window
+  src/app/three_way.cpp  # UA4: the NLHE 3-way postflop game
   src/app/workspace.cpp)
 # Consumers include "app/....hpp" (PUBLIC src) and "gpusolver/api/....hpp" (through gpusolver_api).
 target_include_directories(gpusolver_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -125,6 +126,7 @@ if(GPUSOLVER_BUILD_TESTS)
     tests/app/test_app_ua1.cpp  # UA1: the unified browser
     tests/app/test_app_ua2.cpp  # UA2: solve the flop exactly
     tests/app/test_app_ua3.cpp  # UA3: one way to start any solve
+    tests/app/test_app_ua4.cpp  # UA4: 3-way postflop in the app
     tests/app/test_app_mc18.cpp  # MC18: preflop node locking
     tests/app/fixtures.cpp)
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
@@ -249,6 +251,7 @@ add_executable(isolver_gui MACOSX_BUNDLE
   apps/isolver/preflop_tab.cpp apps/isolver/gate_mc7.cpp  # MC7: the preflop browser
   apps/isolver/gate_ua2.cpp  # UA2: solve the flop exactly
   apps/isolver/gate_ua3.cpp  # UA3: one way to start any solve
+  apps/isolver/threeway_tab.cpp apps/isolver/gate_ua4.cpp  # UA4: 3-way postflop in the app
   apps/isolver/gate_mc18.cpp  # MC18: preflop node locking
   apps/isolver/gate_e2e.cpp  # S2 integration: --e2e
   apps/isolver/gate_perf.cpp)  # S3b: --perf

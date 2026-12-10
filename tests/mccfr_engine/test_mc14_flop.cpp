@@ -360,6 +360,19 @@ TEST(mc14_api_three_way_flop_solve_save_open) {
               v.seat_ev[1], v.seat_ev[2], metric3(p.metrics, "ev_seat0")->value / 10,
               metric3(p.metrics, "ev_seat1")->value / 10, metric3(p.metrics, "ev_seat2")->value / 10);
   CHECK(live_seat_view(v).live_seats == v.live_seats);  // three-way: unchanged
+  // UA4 (gui_contracts.md §4.21): the pot's seats, joint weights and three-way equity; the equities are shares of one
+  // joint distribution (they add up to 1), and a combo's equity is a probability.
+  {
+    const NavResult e = nav3(*live.p, "-", kReach | kEquity | kMatchups | kStrategy);
+    CHECK(e.status.ok() && e.node.pot_seats == (I32Vec{0, 1, 2}));
+    CHECK(e.node.equity.size() == 3 * N && e.node.matchups.size() == 3 * N && e.node.seat_equity.size() == 3);
+    CHECK(e.node.action_freq_real.size() == e.node.header.actions.size());
+    if (e.node.seat_equity.size() == 3) {
+      CHECK_NEAR(e.node.seat_equity[0] + e.node.seat_equity[1] + e.node.seat_equity[2], 1.0, 1e-3);
+      for (double x : e.node.seat_equity) CHECK(x > 0.1 && x < 0.6);
+    }
+    for (size_t i = 0; i < e.node.equity.size(); ++i) CHECK(e.node.equity[i] >= 0.f && e.node.equity[i] <= 1.f);
+  }
 
   // A fold: SB checks, BB bets, BTN folds: two seats live in a three-way pot; BTN's values are 0.
   const NavResult f = nav3(*live.p, "X/B450/F", all);
@@ -370,6 +383,16 @@ TEST(mc14_api_three_way_flop_solve_save_open) {
   const NodeView fv = live_seat_view(f.node);
   CHECK(fv.live_seats == f.node.live_seats && fv.ev.size() == 3 * N);  // not mapped to two seats
   CHECK(nav3(*live.p, "SB:X/BB:B450/BTN:F").status.ok());
+  // UA4 review fix: SB folds too: a fold terminal with one seat left. It browses as in MC14 for any fields (no
+  // showdown: no joint weights or equity, nothing thrown); the opened files below read it as well.
+  for (const uint32_t fields : {0u, uint32_t(kStrategy), all | kEquity | kMatchups | kCategories}) {
+    const NavResult ff = nav3(*live.p, "X/B450/F/F", fields);
+    if (!ff.status.ok()) std::fprintf(stderr, "fold-fold (%u): %s\n", fields, ff.status.message.c_str());
+    CHECK(ff.status.ok() && ff.node.header.kind == NodeKind::kTerminalFold);
+    CHECK(ff.node.live_seats == (I32Vec{1}) && ff.node.pot_seats == (I32Vec{0, 1, 2}) && ff.node.flags.pot_players == 3);
+    CHECK(ff.node.matchups.empty() && ff.node.equity.empty() && ff.node.seat_equity.empty() && ff.node.eqr.empty());
+    CHECK(ff.node.header.actions.empty() && ff.node.action_freq_real.empty());
+  }
   CHECK(nav3(*live.p, "BB:X").status.code == Code::kInvalidArgument);
   CHECK(nav3(*live.p, "B999").status.code == Code::kNotFound);
   CHECK(nav3(*live.p, "Q").status.code == Code::kInvalidArgument);
@@ -408,6 +431,7 @@ TEST(mc14_api_three_way_flop_solve_save_open) {
     CHECK(os.ok() && bool(opened));
     if (!opened) continue;
     CHECK(opened->capabilities().resumable == (file == full));
+    CHECK(nav3(*opened.p, "X/B450/F/F", kStrategy | kReach | kEquity | kMatchups).status.ok());  // UA4 review fix
     for (const std::string& path : {std::string("-"), std::string("X/X/X/D3c"), std::string("X/B450/F")}) {
       const NavResult a = nav3(*live.p, path), b = nav3(*opened.p, path);
       CHECK(b.status.ok() && b.node.strategy.size() == a.node.strategy.size());

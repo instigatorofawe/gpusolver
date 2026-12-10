@@ -14,6 +14,7 @@
 #include "app/deep_link.hpp"
 #include "app/format.hpp"
 #include "app/line_view.hpp"
+#include "app/live_seats.hpp"
 #include "app/pk_line.hpp"
 #include "app/views.hpp"
 #include "browser_nav.hpp"     // S2 U4a
@@ -21,11 +22,13 @@
 #include "node_lock_controller.hpp"  // U11
 #include "png.hpp"             // U15: Grid Image export
 #include "solution_files.hpp"  // S2 U4a
+#include "shell_catalog.hpp"   // UA4: heads-up-only titles
 #include "status_text.hpp"     // L1: the status bar
 #include "gpusolver/api/poker.hpp"
 #include "app/preflop.hpp"
 #include "platform.hpp"
 #include "preflop_tab.hpp"             // MC7
+#include "threeway_tab.hpp"            // UA4
 #include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
 #include "tree_tab.hpp"                // S2 U3
@@ -79,6 +82,18 @@ bool may_ask(std::string_view id) {
          id == "edit.redo" || id == "tree.paste_config" || id.starts_with("tree.template:");
 }
 
+// UA4 (gui_contracts.md §4.21): why a heads-up-only view is off at the shown node, "" when it is not a 3-way pot's
+// node or `id` is no such view. The status line shows it when the view is invoked while off (its key, a button).
+std::string heads_up_only_why(const gs::app::Workspace& w, std::string_view id) {
+  const char* name = id == "analysis.runouts"       ? "Runouts"
+                     : id == "view.runout_strip"     ? "The runout strip"
+                     : id == "analysis.node_locking" ? "Node Locking"
+                     : id == "analysis.solve_exact"  ? "Solve This Flop Exactly"
+                                                     : nullptr;
+  const auto* snap = name && w.browser().source() ? w.browser().snapshot() : nullptr;
+  return snap ? gs::app::heads_up_only_reason(snap->node(), name) : std::string();
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -128,6 +143,24 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       if (tabs[i].tab == Tab::kTree) {
         TabEntry e = *tabs_->row_data(i);
         e.title = ss("Preflop Setup and Calculations");
+        tabs_->set_row_data(i, e);
+      }
+  } else if (ws.three_way()) {
+    // UA4: a 3-way postflop document gets the 3-way setup tab (it owns TreeState as the preflop tab does).
+    window_->set_three_way(true);
+    tw_ = std::make_unique<ThreeWayTabController>(app_, ws, *window_, ThreeWayTabController::Host{
+        [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+        [this] {
+          if (!ws_ || closing_) return;
+          refresh_job_view();
+          apply_spot_summary();
+          update_title();
+        }});
+    const auto tabs = document_tabs();
+    for (size_t i = 0; i < tabs.size() && i < tabs_->row_count(); ++i)
+      if (tabs[i].tab == Tab::kTree) {
+        TabEntry e = *tabs_->row_data(i);
+        e.title = ss("3-way Postflop Setup and Calculations");
         tabs_->set_row_data(i, e);
       }
   } else
@@ -488,6 +521,12 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = gs::app::is_window_command(id) ? w.can(id) : true;
     if (c->checkable) m.checked = w.is_on(id);
   }
+  // UA4 (gui_contracts.md §4.21): a heads-up-only view says why it is off at a node in a 3-way pot, in its title.
+  auto hu_only = [&](const gs::api::NodeView& n) {
+    const std::string suf = gs::app::heads_up_only_suffix(n);
+    if (suf.empty()) return;
+    if (const auto sc = find_shell_command(id)) m.title = sc->menu_title() + suf;  // the shell's items (Analysis)
+  };
   if (id == "edit.undo") {
     m.title = w.document().undo_stack().undo_title();
   } else if (id == "edit.redo") {
@@ -530,11 +569,14 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = src;
   } else if (id == "analysis.runouts") {
     m.enabled = w.supports_runouts();
+    if (const auto* snap = w.browser().snapshot(); src && snap)  // UA4: why it is off in a 3-way pot
+      hu_only(snap->node());
   } else if (id == "view.line_freq_overlay") {
     m.enabled = src;
     m.checked = w.browser().view().line_freq_overlay;
   } else if (id == "view.runout_strip") {
     m.enabled = w.supports_runouts();
+    if (const auto* snap = w.browser().snapshot(); src && snap) hu_only(snap->node());
     m.checked = w.browser().view().runout_strip;
   } else if (id == "view.layout.auto" || id == "view.layout.large" || id == "view.layout.small") {
     m.enabled = true;
@@ -548,11 +590,13 @@ MenuState Document::menu_state(std::string_view id) const {
     // keep the capability gate (an opened HU file still shows its locks read-only).
     const auto* snap = w.browser().snapshot();
     m.enabled = src && snap && w.node_lock_access(snap->node()).enabled;
+    if (src && snap) hu_only(snap->node());  // UA4
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
   } else if (id == "analysis.solve_exact") {  // UA2: at a heads-up postflop node of a blueprint
     const auto* snap = w.browser().snapshot();
     m.enabled = src && w.preflop() && snap && gs::app::exact_solve_applies(snap->node());
+    if (src && snap) hu_only(snap->node());  // UA4
     const auto a = app_.model().availability(w);
     if (a && a->hit) m.title = "Open Exact Solution";
   } else if (id == "analysis.from_blueprint" || id == "analysis.compare_blueprint") {
@@ -614,9 +658,16 @@ void Document::command(std::string_view id) {
     app_.app_command(id, this);
     return;
   }
-  if (c && !menu_state(id).enabled) return;  // a disabled item (e.g. a key while it is disabled)
+  if (c && !menu_state(id).enabled) {  // a disabled item (e.g. a key while it is disabled)
+    if (const std::string why = heads_up_only_why(*ws_, id); !why.empty()) set_status(why);  // UA4
+    return;
+  }
   if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
     set_status("Answer the open question first");
+    return;
+  }
+  if (tw_ && tw_->command(id)) {  // UA4: the 3-way tab's blocked Build
+    if (ws_ && !closing_) tw_->refresh();
     return;
   }
   if (pf_ && pf_->command(id)) {  // MC7: the preflop tab's blocked Build
@@ -649,6 +700,7 @@ void Document::command(std::string_view id) {
   update_title();
   if (tree_) tree_->refresh();
   if (pf_) pf_->refresh();
+  if (tw_) tw_->refresh();  // UA4
 }
 
 bool Document::shell_command(std::string_view id) {
@@ -1149,6 +1201,7 @@ void Document::close_confirmed() {
   if (node_lock_) node_lock_->detach();
   if (compare_nodes_) compare_nodes_->detach();
   if (pf_) pf_->detach();
+  if (tw_) tw_->detach();  // UA4
   frame_at_close_ = current_frame();
   window_->hide();
   app_.document_closed(*this, w);  // the AppModel drops the Workspace; this object goes after the event
@@ -1274,6 +1327,7 @@ bool Document::pristine() const {
 }
 
 gs::app::GameKind Document::game_kind() const {
+  if (ws_ && ws_->three_way()) return gs::app::GameKind::kThreeWayPostflop;  // UA4
   return ws_ && ws_->preflop() ? gs::app::GameKind::kPreflop : gs::app::GameKind::kHeadsUpPostflop;
 }
 
@@ -1391,6 +1445,7 @@ void Document::tick() {
   }
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   if (pf_) pf_->tick();      // MC7
+  if (tw_) tw_->tick();      // UA4
   sync_link_bar();           // UA2
   sync_status();
   settle_close();
@@ -1567,7 +1622,7 @@ void Document::refresh_job_view(bool update_menus) {
   const gs::app::Workspace& ws = *ws_;
   const gs::app::JobModel& job = ws.job();
   w.set_can_build(ws.can("tree.build") && (!tree_ || tree_->model().can_build()) &&
-                  (!pf_ || pf_->model().can_build()));
+                  (!pf_ || pf_->model().can_build()) && (!tw_ || tw_->model().can_build()));
   w.set_can_go(ws.can("solver.go"));
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
@@ -1675,7 +1730,7 @@ void Document::refresh_job_view(bool update_menus) {
   if (!s.gains.empty()) rows.emplace_back("Gains", s.gains);
   if (s.exploitability.empty() && !s.primary.empty()) rows.emplace_back(s.primary_label, s.primary);
   if (!s.samples.empty()) rows.emplace_back("Traversals", s.samples);
-  const gs::app::MetricDisplay md = gs::app::primary_metric_display(job.engine_id());
+  const gs::app::MetricDisplay md = job.primary_metric();
   std::string tgt = target > 0 ? gs::app::format_metric(md, target) : std::string("none");
   if (targets.max_iterations) tgt += ", max " + std::to_string(targets.max_iterations) + " it";
   if (targets.max_seconds > 0) tgt += ", max " + fmt(targets.max_seconds, 0) + " s";
@@ -1708,7 +1763,7 @@ std::string Document::connection() const {
   in.planned_threads = opts.threads > 0 ? opts.threads : int(std::thread::hardware_concurrency());
   const auto j = nlohmann::json::parse(opts.engine_json.empty() ? "{}" : opts.engine_json, nullptr, false);
   if (j.is_object() && j.contains("backend") && j["backend"].is_string()) in.planned_backend = j["backend"].get<std::string>();
-  if (pf_ && in.planned_backend.empty()) in.planned_backend = "cpu";  // MC7: MCCFR v1 trains on the CPU
+  if ((pf_ || tw_) && in.planned_backend.empty()) in.planned_backend = "cpu";  // MC7, UA4: MCCFR trains on the CPU
   if (tree_)
     for (const auto& r : tree_->model().estimate().rows)
       if (r.label == "backend") in.estimate_backend = r.value;

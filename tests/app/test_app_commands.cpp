@@ -39,11 +39,11 @@ TEST(app_commands_text_and_parts) {
 
 TEST(app_features_switch) {
   CHECK(feature_available(Feature::kAlways));
-  // All v0.2 UI packages (U5, U6, U8, U9, U10, U11, U15) are enabled; v0.3+ features and UA4's 3-way game remain
+  // All v0.2 UI packages (U5, U6, U8, U9, U10, U11, U15) and UA4's 3-way game are enabled; v0.3+ features remain
   // hidden.
   for (const auto& sp : feature_specs()) {
     CHECK(!sp.id.empty() && !sp.owner.empty());
-    if (sp.owner == "v0.3" || sp.owner == "UA4")
+    if (sp.owner == "v0.3")
       CHECK(!feature_available(sp.feature));
     else
       CHECK(feature_available(sp.feature));

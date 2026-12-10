@@ -1936,13 +1936,19 @@ class PreflopBackend final : public session::SolveBackend {
     // MC14: a three-way root's seats, less the ones that folded on the way; the heads-up-only parts (matchups,
     // equity, EQR, runout reports, card-removal frequencies) need exactly two (mc14.md §5).
     // A three-way pot stays three-way for them after a postflop fold (the folded hand's cards are dead).
-    bool post_hu = false;
+    bool post_hu = false, post3 = false;
+    std::array<bool, 3> live3{};  // UA4: which of the pot's three seats are still in (postflop order)
     if (post) {
       const nlhe::PostflopRoot& root = bp_->root(w.root);
       const spot::MwNode& tn = tnode(w, last);
       post_hu = root.players == 2;
-      for (int k = 0; k < root.players; ++k)
-        if (post_hu || !((tn.folded >> k) & 1)) v.live_seats.push_back(int32_t(root.seat[size_t(k)]));
+      post3 = root.players == 3;
+      for (int k = 0; k < root.players; ++k) {
+        v.pot_seats.push_back(int32_t(root.seat[size_t(k)]));  // UA4: every seat that saw the flop
+        const bool in = post_hu || !((tn.folded >> k) & 1);
+        if (k < 3) live3[size_t(k)] = in;
+        if (in) v.live_seats.push_back(int32_t(root.seat[size_t(k)]));
+      }
       v.flags.abstracted = true;
       v.flags.runouts = post_hu;
       v.flags.pot_players = root.players;  // stays 3 after a postflop fold (mc14.md §5)
@@ -1985,8 +1991,35 @@ class PreflopBackend final : public session::SolveBackend {
       }
       if (q.fields & api::kMatchups) v.matchups = std::move(match);
     }
+    // UA4 (gui_contracts.md §4.21): in a pot of three the live seats' weights are reach x the joint weight of the
+    // other two seats' hands (pot_equity3's matchups: the folded seat's hand is dead but still holds cards), so the
+    // aggregates describe the joint deal the sampled values come from; equity (kEquity) is the three-way showdown
+    // share, cached per node like the heads-up one. Only where two or more seats still contest the pot (after two
+    // folds there is no showdown: none of it, as MC14) and only when the query reads them: kMatchups, kEquity, the
+    // values' range averages (seat_ev, action_ev_avg are weighted by them) or a decision's card-removal frequencies
+    // (the joint weights alone are cheap; the runouts run only for kEquity).
     const int A = num_actions(w, last);
     const int actor = actor_of(w, last);
+    const bool contested3 = post3 && int(live3[0]) + int(live3[1]) + int(live3[2]) >= 2;
+    const bool want_pot3 =
+        contested3 &&
+        ((q.fields & (api::kEquity | api::kMatchups | api::kValues | api::kActionValues)) != 0 || A > 0);
+    const PotEquity3* pe3 = nullptr;
+    if (want_pot3) {
+      pe3 = &pot3_at(w, rch, v.pot_seats, live3, (q.fields & api::kEquity) != 0);
+      std::vector<float> match(size_t(n) * kNumCombos, 0.f);
+      for (int k = 0; k < 3; ++k) {
+        if (!live3[size_t(k)]) continue;
+        const size_t so = size_t(v.pot_seats[size_t(k)]) * kNumCombos;
+        const auto& m = pe3->matchups[size_t(k)];
+        const auto& start = sp.weights[size_t(v.pot_seats[size_t(k)])];
+        for (int c = 0; c < kNumCombos; ++c) {
+          match[so + size_t(c)] = start[size_t(c)] > 0 ? m[size_t(c)] : 0.f;
+          wgt[so + size_t(c)] = double(rch[so + size_t(c)]) * match[so + size_t(c)];
+        }
+      }
+      if (q.fields & api::kMatchups) v.matchups = std::move(match);
+    }
     std::vector<float> strat;
     if (A > 0) {
       strat = strat_at(le, last);
@@ -2037,13 +2070,19 @@ class PreflopBackend final : public session::SolveBackend {
       }
     }
     // UA1: the live seats' showdown equity at a postflop node (cached per node and strategy snapshot).
-    const bool want_equity = post_hu && (q.fields & api::kEquity) != 0;
-    if (want_equity) {
+    const bool want_equity = (post_hu || want_pot3) && (q.fields & api::kEquity) != 0;
+    if (want_equity && post_hu) {
       const std::array<std::vector<float>, 2>& eq = equity_at(w, rch, v.live_seats);
       v.equity.assign(size_t(n) * kNumCombos, 0.f);
       for (int k = 0; k < 2; ++k)
         std::copy(eq[size_t(k)].begin(), eq[size_t(k)].end(),
                   v.equity.begin() + std::ptrdiff_t(v.live_seats[size_t(k)]) * kNumCombos);
+    } else if (want_equity) {  // UA4: the pot of three
+      v.equity.assign(size_t(n) * kNumCombos, 0.f);
+      for (int k = 0; k < 3; ++k)
+        if (live3[size_t(k)] && !pe3->equity[size_t(k)].empty())
+          std::copy(pe3->equity[size_t(k)].begin(), pe3->equity[size_t(k)].end(),
+                    v.equity.begin() + std::ptrdiff_t(v.pot_seats[size_t(k)]) * kNumCombos);
     }
     const double pot = double(v.header.pot);
     const bool fresh_eqr =
@@ -2082,7 +2121,7 @@ class PreflopBackend final : public session::SolveBackend {
         }
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0 ? cmb / tot : 0);
-        if (post_hu) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
+        if (post_hu || post3) v.action_freq_real.push_back(wtot > 0 ? wcmb / wtot : 0);  // UA1: card-removal weighted
         if (want_values) v.action_ev_avg.push_back(wcmb > 0 ? evsum / wcmb : 0);
       }
     }
@@ -2107,6 +2146,35 @@ class PreflopBackend final : public session::SolveBackend {
                       std::span<float, kNumCombos>(eq[size_t(k)].data(), kNumCombos));
     }
     return equity_cache_.emplace(key, std::move(eq)).first->second;
+  }
+  // UA4: a pot of three's joint weights and (when asked) showdown equity for its live seats (`pot` = the pot's
+  // seats in postflop order), cached by path for the current strategy snapshot. A flop node sweeps 1,176 runouts
+  // per live seat on the value pool.
+  const PotEquity3& pot3_at(const Walk& w, const std::vector<float>& rch, const api::I32Vec& pot,
+                            const std::array<bool, 3>& live, bool equity) {
+    const std::string key = path_of(w, w.size() - 1);
+    if (pot3_iteration_ != iteration() || pot3_cache_.size() >= 256) {
+      pot3_cache_.clear();
+      pot3_iteration_ = iteration();
+    }
+    auto it = pot3_cache_.find(key);
+    const auto has_equity = [&](const PotEquity3& p) {
+      for (int k = 0; k < 3; ++k)
+        if (live[size_t(k)] && p.equity[size_t(k)].empty()) return false;
+      return true;
+    };
+    if (it != pot3_cache_.end() && (!equity || has_equity(it->second))) return it->second;
+    const std::span<const Card> board(w.board.data(), w.nboard[w.pj(w.size() - 1)]);
+    std::array<std::span<const float, kNumCombos>, 3> r = {
+        std::span<const float, kNumCombos>(rch.data() + size_t(pot[0]) * kNumCombos, kNumCombos),
+        std::span<const float, kNumCombos>(rch.data() + size_t(pot[1]) * kNumCombos, kNumCombos),
+        std::span<const float, kNumCombos>(rch.data() + size_t(pot[2]) * kNumCombos, kNumCombos)};
+    PotEquity3 pe = pot_equity3(board, r, live, equity ? value_pool() : nullptr, equity);
+    if (it != pot3_cache_.end()) {
+      it->second = std::move(pe);
+      return it->second;
+    }
+    return pot3_cache_.emplace(key, std::move(pe)).first->second;
   }
 
   // summary/preflop (gsol_format.md §8.3): per decision node path, actor, action tokens, range action_freq and
@@ -2189,6 +2257,8 @@ class PreflopBackend final : public session::SolveBackend {
   // UA1: the live seats' equity rows per postflop node (canonical path), for the strategy at equity_iteration_
   std::map<std::string, std::array<std::vector<float>, 2>> equity_cache_;
   uint32_t equity_iteration_ = 0;
+  std::map<std::string, PotEquity3> pot3_cache_;  // UA4: pots of three, as equity_cache_
+  uint32_t pot3_iteration_ = 0;
   // MC10
   std::shared_ptr<const nlhe::Blueprint> bp_;
   std::shared_ptr<const nlhe::Bucketing> bk_;
