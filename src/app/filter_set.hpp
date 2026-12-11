@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "app/cards.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -67,6 +68,10 @@ struct FilterSet {
   std::vector<RowPick> picks;  // explorer clicks, in click order (outlined rows)
   std::string typed;           // a typed expression (used when there are no picks; rows are not outlined)
   std::vector<uint8_t> suits;  // per hand card (high card first): allowed suits, bit = card_suit; 0 = any
+  // PL6 (docs/design/pl6.md §3.5): one more clause, ANDed with the others: hold'em range text ("AKs,QQ+") for
+  // hold'em, a PL2 hand expression ("AA**:$ds") for PLO (plo_filter_text). Empty = none (every hold'em result
+  // and the view-state text are then exactly as before).
+  std::string hand_expr;
   bool empty() const;          // no clause at all
   bool operator==(const FilterSet&) const = default;
 };
@@ -178,5 +183,30 @@ std::string custom_groups_text(const CustomGroups& groups);
 
 // The short syntax help the filter field's "?" shows.
 std::string filter_syntax_help();
+
+// ---- PLO (PL6, docs/design/pl6.md §3.4-§3.5) --------------------------------------------------------------
+//
+// For K-card games the filter runs engine-side: the FilterSet becomes the text of
+// gs::api::HandTableQuery::filter. The typed box keeps the hold'em outer grammar; where hold'em takes range
+// text, PLO takes a PL2 hand expression: the whole box is PL2 when it uses no outer-grammar token
+// ("AA**:$ds"), otherwise PL2 goes in braces ("{AA**:$ds} && made:top_set"). Picks print as their row ids
+// ("made:top_set"), OR-ed within an explorer group and AND-ed across groups; hand_expr is ANDed as one braced
+// term.
+
+struct PloFilterText {
+  std::string text;        // the query filter ("" = no clause); the valid parts only
+  std::string error;       // the first error ("" = none); its part is left out of `text`
+  std::string error_part;  // "typed", "picks" or "hand_expr"
+  int error_pos = -1;      // byte offset of the error in that part's text
+  int error_len = 0;
+  gs::api::HandRangeDiagnosticVec warnings;  // PL2 warnings, offsets into their part's text
+  bool whole_pl2 = false;                    // the typed part was read as one PL2 expression
+  bool suits_ignored = false;                // hold'em suit rows were set; they do not apply to PLO
+  uint32_t reads = 0;                        // what the filter reads (HandFilterCheck::reads)
+};
+// `variant`: "plo4", "plo5", "plo6".
+PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant);
+// The PLO form of the picks (made / draw / flag / eq / ev groups); custom picks give an error.
+std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error = nullptr);
 
 }  // namespace gs::app

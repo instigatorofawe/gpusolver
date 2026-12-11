@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "app/hand_math.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -129,7 +130,7 @@ DrawRow draw_row_of(uint16_t flags, int combo) {
 // ---- State ------------------------------------------------------------------------------------------------------
 
 bool FilterSet::empty() const {
-  if (!picks.empty() || !trim(typed).empty()) return false;
+  if (!picks.empty() || !trim(typed).empty() || !trim(hand_expr).empty()) return false;
   for (const uint8_t s : suits)
     if (s != 0 && s != 0xF) return false;
   return true;
@@ -652,6 +653,30 @@ HandFilter HandFilter::compile(const FilterSet& f, const CustomGroups& custom) {
     h.expr_ = std::move(p.expr);
     h.fields_ = p.fields;
   }
+  // PL6: hand_expr, hold'em range text, ANDed (left out with an error when it does not parse).
+  if (const std::string he = trim(f.hand_expr); !he.empty()) {
+    const gs::api::RangeParse rp = gs::api::parse_range(he);
+    if (rp.status.ok() && rp.weights.size() == size_t(kNumCombos) && rp.combos > 0) {
+      auto m = std::make_shared<std::vector<uint8_t>>(size_t(kNumCombos), 0);
+      for (int c = 0; c < kNumCombos; ++c) (*m)[size_t(c)] = rp.weights[size_t(c)] > 0;
+      FilterTerm t;
+      t.kind = FilterTerm::Kind::kCombos;
+      t.combos = std::move(m);
+      FilterNode term = term_node(std::move(t));
+      if (h.expr_) {
+        FilterNode both;
+        both.op = FilterNode::Op::kAnd;
+        both.kids.push_back(std::move(*h.expr_));
+        both.kids.push_back(std::move(term));
+        h.expr_ = std::move(both);
+      } else {
+        h.expr_ = std::move(term);
+      }
+    } else if (h.error_.empty()) {
+      h.error_ = "hand filter: " + (rp.status.ok() ? std::string("no combos") : rp.status.message);
+      h.error_pos_ = -1;
+    }
+  }
   return h;
 }
 
@@ -722,6 +747,93 @@ std::string custom_groups_text(const CustomGroups& groups) {
   std::string out;
   for (const auto& g : groups)
     out += (g.name == g.expression ? g.expression : g.name + "; " + g.expression) + "\n";
+  return out;
+}
+
+// ---- PLO --------------------------------------------------------------------------------------------------
+
+std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error) {
+  static constexpr std::string_view kGroups[] = {"made", "draw", "flag", "eq", "ev"};
+  std::string out;
+  for (const auto& p : picks)
+    if (row_group(p.row) == "custom" && error && error->empty())
+      *error = "custom groups are not available for PLO yet";
+  for (const std::string_view g : kGroups) {
+    std::string pos, neg;
+    int npos = 0;
+    for (const auto& p : picks) {
+      if (row_group(p.row) != g || p.row.size() <= g.size() + 1) continue;
+      const std::string t = g == "eq" || g == "ev" ? row_term(p.row) : p.row;
+      if (t.empty()) continue;
+      const bool compound = t.find(' ') != std::string::npos;
+      if (p.negated) {
+        neg += (neg.empty() ? "" : " && ") + std::string("!") + (compound ? "(" + t + ")" : t);
+      } else {
+        pos += (pos.empty() ? "" : " || ") + (t.find("&&") != std::string::npos ? "(" + t + ")" : t);
+        ++npos;
+      }
+    }
+    if (npos == 1 && pos.starts_with("(")) pos = pos.substr(1, pos.size() - 2);
+    for (const std::string& c : {pos, neg})
+      if (!c.empty()) out += (out.empty() ? "" : " && ") + ("(" + c + ")");
+  }
+  return out;
+}
+
+PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant) {
+  PloFilterText out;
+  auto set_error = [&](const char* part, const gs::api::HandFilterCheck& c, int shift) {
+    out.error_part = part;
+    out.error = c.status.message;
+    if (!c.diagnostics.empty())
+      out.error_pos = c.diagnostics[0].offset - shift, out.error_len = c.diagnostics[0].length;
+  };
+  auto add_warnings = [&](const gs::api::HandFilterCheck& c, int shift) {
+    for (auto d : c.diagnostics)
+      if (d.severity == 1) d.offset -= shift, out.warnings.push_back(std::move(d));
+  };
+  for (const uint8_t s : f.suits) out.suits_ignored |= s != 0 && s != 0xF;
+  // The typed / picks part.
+  std::string main;
+  bool main_pl2 = false;
+  const bool picks = !f.picks.empty();
+  std::string pick_error;
+  const std::string src = picks ? plo_picks_expression(f.picks, &pick_error) : trim(f.typed);
+  if (!pick_error.empty()) {
+    out.error_part = "picks", out.error = pick_error;
+  } else if (!src.empty()) {
+    const gs::api::HandFilterCheck c = gs::api::check_hand_filter(variant, src);
+    if (!c.status.ok()) {
+      set_error(picks ? "picks" : "typed", c, 0);
+    } else {
+      main = c.normalized, main_pl2 = c.whole_pl2, out.reads |= c.reads;
+      out.whole_pl2 = c.whole_pl2 && !picks;
+      add_warnings(c, 0);
+    }
+  }
+  // hand_expr: one PL2 expression, checked inside braces (offsets shifted back by the brace).
+  std::string hand;
+  if (const std::string he = trim(f.hand_expr); !he.empty()) {
+    gs::api::HandFilterCheck c;
+    if (he.find_first_of("{}") != std::string::npos) {
+      c.status = {gs::api::Code::kParseError, "a hand expression has no braces", "1"};
+      c.diagnostics.push_back({2, int32_t(he.find_first_of("{}")) + 1, 1, c.status.message});
+    } else {
+      c = gs::api::check_hand_filter(variant, "{" + he + "}");
+    }
+    if (!c.status.ok()) {
+      if (out.error.empty()) set_error("hand_expr", c, 1);
+    } else {
+      hand = c.normalized;  // "{...}"
+      add_warnings(c, 1);
+    }
+  }
+  if (!main.empty() && !hand.empty())
+    out.text = (main_pl2 ? "{" + main + "}" : "(" + main + ")") + " && " + hand;
+  else if (!main.empty())
+    out.text = main;
+  else
+    out.text = hand;
   return out;
 }
 

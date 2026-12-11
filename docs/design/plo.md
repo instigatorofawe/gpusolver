@@ -423,7 +423,7 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | K = 2 engine vs `hu_postflop` (PV1) | `OmahaSolver` (hold'em rule) vs RefSolver on a river, a turn and a flop root, unraked and raked: same profile, and training | chips, % pot | PL4 | done (`plo_engine_pv1_*`, pl4.md §7.1) |
 | spot examples | `schemas/examples/v2/plo4_river_srp.ispot`, `plo4_turn_srp.ispot`, `plo4_hu_preflop.ispot` | gs.spot/2 | PL3 / PL4 / PL8 | open |
 | range weights | one `iso_f32_b64` and one `hands_u16_zstd_b64` round trip, with their spot keys | bytes | PL5 | open |
-| query_hands | a PLO4 river node: top-level `suits` rows equal the range-level fields; a drill-down page | combos, chips | PL6 | open |
+| query_hands | a PLO4 river node: top-level `suits` rows equal the range-level fields; a drill-down page | combos, chips | PL6 | done on branch pl/pl6 (`plo_query_omaha_river_invariant`, pl6.md §7) |
 
 ## 8. Open questions (for the user; defaults stated)
 

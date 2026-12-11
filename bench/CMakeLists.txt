@@ -148,3 +148,12 @@ target_link_libraries(plo_solve PRIVATE gpusolver_core gpusolver_options)
 if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_solve_smoke COMMAND plo_solve --smoke)
 endif()
+
+# PL6 query_hands latency (docs/design/pl6.md §4 G5): a synthetic PLO4 flop node, cold and warm query times.
+if(GPUSOLVER_BUILD_API)
+  add_executable(plo_query_bench plo_query_bench.cpp)
+  target_link_libraries(plo_query_bench PRIVATE gpusolver_api gpusolver_options)
+  if(GPUSOLVER_BUILD_TESTS)
+    add_test(NAME plo_query_bench_smoke COMMAND plo_query_bench --smoke)
+  endif()
+endif()

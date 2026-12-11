@@ -255,6 +255,7 @@ std::string encode_link_view(const ViewState& v) {
       for (const uint8_t m : v.filter.suits) arr.push_back(int(m));
       fj["suits"] = std::move(arr);
     }
+    if (!v.filter.hand_expr.empty()) fj["hand"] = v.filter.hand_expr;  // PL6: only when set
     s += ";f=" + base64url_encode(fj.dump());
   }
   return s;
@@ -310,6 +311,8 @@ ViewState decode_link_view(std::string_view s) {
               }
             while (!v.filter.suits.empty() && v.filter.suits.back() == 0) v.filter.suits.pop_back();
           }
+          if (fj.contains("hand") && fj["hand"].is_string())
+            v.filter.hand_expr = fj["hand"].get<std::string>();
         }
       }
     }

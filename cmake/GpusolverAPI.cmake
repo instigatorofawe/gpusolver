@@ -110,6 +110,7 @@ add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
   src/api/flop_eval.cpp
+  src/api/hand_query.cpp  # PL6: query_hands, per-board caches, the PLO filter (docs/design/pl6.md)
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp
@@ -132,7 +133,7 @@ target_link_libraries(gpusolver_api
 # Hygiene checks (gui.md §3.9)
 # ---------------------------------------------------------------------------------------------------------
 if(GPUSOLVER_BUILD_TESTS)
-  foreach(_h types engine poker threads abstractions)
+  foreach(_h types engine poker threads abstractions hand_query)
     add_test(NAME gpusolver_api_header_check_${_h}
       COMMAND ${CMAKE_COMMAND}
         -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
