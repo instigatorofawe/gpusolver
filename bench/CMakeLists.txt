@@ -58,6 +58,14 @@ if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_merged_bench_smoke COMMAND plo_merged_bench --smoke)
 endif()
 
+# PL9 Omaha card abstraction (docs/design/pl9.md §8): the all-hand bucket lookup per board (G1) and the ES
+# traversal's lookups on a synthetic full-size PLO4 table, and the feature kernel's cost per board (--kernel).
+add_executable(plo_abs_bench plo_abs_bench.cpp)
+target_link_libraries(plo_abs_bench PRIVATE gs_abs gpusolver_options)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME plo_abs_bench_smoke COMMAND plo_abs_bench --smoke)
+endif()
+
 # PL2 equity, ranges and categories (docs/design/pl2.md §5, §6): throughput report, the long PV0 equity check
 # against the tests' oracle (--check), and the top-% ranking generator (--ranking, a new name only).
 add_executable(plo_equity_bench plo_equity_bench.cpp)

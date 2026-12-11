@@ -88,11 +88,11 @@ class RiverKernel {
   int k_;
   int m_;  // 2^K - 2 subset ids per hand
   uint32_t opp_;
-  std::vector<int8_t> sign_;  // per subset slot: -1 / +1 by size parity
   std::vector<HoleCards> hands_;
   std::vector<HandIndex> colex_;
   std::vector<HandRank> rank_;
-  std::vector<uint32_t> ids_;  // size() x m_
+  std::vector<HandRank> all_rank_;  // PLO4: rank_all over the whole HandSpace
+  std::vector<uint32_t> ids_;       // size() x m_, in sweep (rank) order
   std::vector<uint32_t> group_, order_, group_start_;
   uint32_t num_groups_ = 0;
   std::vector<uint32_t> lt_, le_;

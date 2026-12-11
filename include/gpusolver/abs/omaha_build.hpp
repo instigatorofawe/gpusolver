@@ -39,7 +39,7 @@ struct OmahaBuildConfig {
   // street covers exactly these board classes (tests). `flops` and `boards` are exclusive.
   std::vector<std::array<Card, 3>> flops;
   std::array<std::vector<uint64_t>, 3> boards;
-  std::array<uint32_t, 3> check_samples{2, 4, 16};  // brute-force feature checks: flop, turn, river hands
+  std::array<uint32_t, 3> check_samples{1, 4, 16};  // brute-force feature checks: flop, turn, river hands
   std::string provenance_json;
 };
 

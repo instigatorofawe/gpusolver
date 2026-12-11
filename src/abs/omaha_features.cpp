@@ -31,16 +31,93 @@ RiverKernel::RiverKernel(int hole_cards) : k_(hole_cards) {
     throw std::invalid_argument("omaha features: hole cards must be 4 or 5, got " + std::to_string(hole_cards));
   m_ = (1 << k_) - 2;
   opp_ = river_opponents(k_);
-  sign_.resize(size_t(m_));
-  for (int mask = 1; mask <= m_; ++mask) sign_[size_t(mask - 1)] = (std::popcount(unsigned(mask)) & 1) ? -1 : 1;
   w_.assign(subset_offset(k_), 0);
   snap_.assign(size_t(kTops) * w_.size(), 0);
   rank_count_.assign(65536, 0);
 }
 
+namespace {
+
+// Counter ids of the proper non-empty subsets of a hand (mask order 1 .. 2^K - 2).
+void fill_ids(const HoleCards& h, int k, uint32_t* id) {
+  std::array<uint32_t, 7> off{};
+  for (int s = 1; s < k; ++s) off[size_t(s)] = subset_offset(s);
+  const int m = (1 << k) - 2;
+  for (int mask = 1; mask <= m; ++mask) {
+    uint32_t col = 0;
+    int j = 0;
+    for (int b = 0; b < k; ++b)
+      if ((mask >> b) & 1) col += binom52(h.c[size_t(b)], ++j);
+    id[mask - 1] = off[size_t(j)] + col;
+  }
+}
+
+// PLO4: fill_ids unrolled (mask order 1..14; singles at 0, pairs at 52, triples at 52 + 1,326).
+inline void fill_ids4(const HoleCards& h, uint32_t* id) {
+  const uint32_t c0 = h.c[0], c1 = h.c[1], c2 = h.c[2], c3 = h.c[3];
+  const uint32_t p1 = binom52(int(c1), 2), p2 = binom52(int(c2), 2), p3 = binom52(int(c3), 2);
+  const uint32_t t2 = 1378 + binom52(int(c2), 3), t3 = 1378 + binom52(int(c3), 3);
+  id[0] = c0;
+  id[1] = c1;
+  id[2] = 52 + p1 + c0;
+  id[3] = c2;
+  id[4] = 52 + p2 + c0;
+  id[5] = 52 + p2 + c1;
+  id[6] = t2 + p1 + c0;
+  id[7] = c3;
+  id[8] = 52 + p3 + c0;
+  id[9] = 52 + p3 + c1;
+  id[10] = t3 + p1 + c0;
+  id[11] = 52 + p3 + c2;
+  id[12] = t3 + p2 + c0;
+  id[13] = t3 + p2 + c1;
+}
+
+// Σ_{S} (-1)^{|S|} W(S) over the proper non-empty subsets, with the signs known at compile time.
+template <int K>
+inline int64_t signed_sum(const uint32_t* __restrict id, const uint32_t* __restrict w) {
+  constexpr int M = (1 << K) - 2;
+  int64_t d = 0;
+  for (int j = 0; j < M; ++j) {
+    const int64_t v = w[id[j]];
+    d += (std::popcount(unsigned(j + 1)) & 1) ? -v : v;
+  }
+  return d;
+}
+
+template <int K>
+void sweep(const uint32_t* sids, const std::vector<uint32_t>& group_start, const std::vector<uint32_t>& order,
+           uint32_t* w, size_t wsize, uint32_t* snap, uint64_t* snap_processed, const std::vector<uint8_t>& snap_at,
+           bool full, int kTopsN, uint32_t* lt, uint32_t* le) {
+  constexpr int M = (1 << K) - 2;
+  constexpr int self_sign = (K & 1) ? -1 : 1;
+  uint64_t processed = 0;
+  const uint32_t groups = uint32_t(group_start.size() - 1);
+  for (uint32_t g = 0; g < groups; ++g) {
+    if (full && snap_at[g]) {
+      for (int x = 0; x < kTopsN; ++x)
+        if ((snap_at[g] >> x) & 1) {
+          std::copy(w, w + wsize, snap + size_t(x) * wsize);
+          snap_processed[x] = processed;
+        }
+    }
+    const uint32_t b = group_start[g], e = group_start[g + 1];
+    for (uint32_t p = b; p < e; ++p)
+      lt[order[p]] = uint32_t(int64_t(processed) + signed_sum<K>(sids + size_t(p) * M, w));
+    for (uint32_t p = b; p < e; ++p) {
+      const uint32_t* id = sids + size_t(p) * M;
+      for (int j = 0; j < M; ++j) ++w[id[j]];
+    }
+    processed += e - b;
+    for (uint32_t p = b; p < e; ++p)
+      le[order[p]] = uint32_t(int64_t(processed) + signed_sum<K>(sids + size_t(p) * M, w) + self_sign);
+  }
+}
+
+}  // namespace
+
 int64_t RiverKernel::query(const uint32_t* ids, const uint32_t* w, uint64_t processed, int self) const {
-  int64_t d = int64_t(processed);
-  for (int j = 0; j < m_; ++j) d += sign_[size_t(j)] * int64_t(w[ids[j]]);
+  const int64_t d = int64_t(processed) + (k_ == 4 ? signed_sum<4>(ids, w) : signed_sum<5>(ids, w));
   return (k_ & 1) ? d - self : d + self;
 }
 
@@ -55,27 +132,22 @@ void RiverKernel::run(std::span<const Card> board5, bool full) {
   const size_t n = space.live_count(bm);
   hands_.resize(n);
   colex_.resize(n);
-  ids_.resize(n * size_t(m_));
   {
-    std::array<uint32_t, 7> off{};
-    for (int s = 1; s < k_; ++s) off[size_t(s)] = subset_offset(s);
     size_t i = 0;
     space.for_each_live(bm, [&](HandIndex idx, const HoleCards& h) {
       hands_[i] = h;
-      colex_[i] = idx;
-      uint32_t* id = ids_.data() + i * size_t(m_);
-      for (int mask = 1; mask <= m_; ++mask) {
-        uint32_t col = 0;
-        int j = 0;
-        for (int b = 0; b < k_; ++b)
-          if ((mask >> b) & 1) col += binom52(h.c[size_t(b)], ++j);
-        id[mask - 1] = off[size_t(j)] + col;
-      }
-      ++i;
+      colex_[i++] = idx;
     });
   }
   rank_.resize(n);
-  OmahaBoardEval(board5).rank_list(hands_, rank_);
+  const OmahaBoardEval eval(board5);
+  if (k_ == 4) {
+    all_rank_.resize(space.size());
+    eval.rank_all(space, all_rank_);
+    for (size_t i = 0; i < n; ++i) rank_[i] = all_rank_[colex_[i]];
+  } else {
+    eval.rank_list(hands_, rank_);
+  }
 
   // Counting sort by rank: groups ascending, hands within a group in colex order.
   std::vector<uint32_t>& cnt = rank_count_;
@@ -100,6 +172,14 @@ void RiverKernel::run(std::span<const Card> board5, bool full) {
     for (uint32_t p = group_start_[g]; p < group_start_[g + 1]; ++p) group_[order_[p]] = g;
   for (size_t i = 0; i < n; ++i) cnt[rank_[i]] = 0;
 
+  // Subset ids in sweep order (sequential reads in the sweep).
+  ids_.resize(n * size_t(m_));
+  if (k_ == 4) {
+    for (size_t p = 0; p < n; ++p) fill_ids4(hands_[order_[p]], ids_.data() + p * 14);
+  } else {
+    for (size_t p = 0; p < n; ++p) fill_ids(hands_[order_[p]], k_, ids_.data() + p * size_t(m_));
+  }
+
   // Top-x groups (full mode).
   std::vector<uint8_t> snap_at(num_groups_, 0);
   if (full) {
@@ -121,35 +201,19 @@ void RiverKernel::run(std::span<const Card> board5, bool full) {
   std::fill(w_.begin(), w_.end(), 0u);
   lt_.resize(n);
   le_.resize(n);
-  uint64_t processed = 0;
-  for (uint32_t g = 0; g < num_groups_; ++g) {
-    if (full && snap_at[g]) {
-      for (int x = 0; x < kTops; ++x)
-        if ((snap_at[g] >> x) & 1) {
-          std::copy(w_.begin(), w_.end(), snap_.begin() + ptrdiff_t(size_t(x) * w_.size()));
-          snap_processed_[size_t(x)] = processed;
-        }
-    }
-    const uint32_t b = group_start_[g], e = group_start_[g + 1];
-    for (uint32_t p = b; p < e; ++p) {
-      const uint32_t i = order_[p];
-      lt_[i] = uint32_t(query(ids_.data() + size_t(i) * size_t(m_), w_.data(), processed, 0));
-    }
-    for (uint32_t p = b; p < e; ++p) {
-      const uint32_t* id = ids_.data() + size_t(order_[p]) * size_t(m_);
-      for (int j = 0; j < m_; ++j) ++w_[id[j]];
-    }
-    processed += e - b;
-    for (uint32_t p = b; p < e; ++p) {
-      const uint32_t i = order_[p];
-      le_[i] = uint32_t(query(ids_.data() + size_t(i) * size_t(m_), w_.data(), processed, 1));
-    }
-  }
+  if (k_ == 4)
+    sweep<4>(ids_.data(), group_start_, order_, w_.data(), w_.size(), snap_.data(), snap_processed_.data(), snap_at,
+             full, kTops, lt_.data(), le_.data());
+  else
+    sweep<5>(ids_.data(), group_start_, order_, w_.data(), w_.size(), snap_.data(), snap_processed_.data(), snap_at,
+             full, kTops, lt_.data(), le_.data());
   if (!full) return;
+  const uint64_t processed = n;
   top_.resize(n * kTops);
   num_.resize(n * kTops);
-  for (size_t i = 0; i < n; ++i) {
-    const uint32_t* id = ids_.data() + i * size_t(m_);
+  for (size_t p = 0; p < n; ++p) {
+    const size_t i = order_[p];
+    const uint32_t* id = ids_.data() + p * size_t(m_);
     const int64_t all = query(id, w_.data(), processed, 1);
     if (all != int64_t(opp_)) throw std::logic_error("RiverKernel: inclusion-exclusion self-check failed");
     for (int x = 0; x < kTops; ++x) {
