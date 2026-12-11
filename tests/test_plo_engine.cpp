@@ -916,3 +916,113 @@ TEST(plo_engine_rejects_bad_input) {
   const HandSet touching = make_hand_set(4, std::vector<HoleCards>{*parse_hole_cards("Kh2s3s4s")}, std::vector<float>{1.f});
   CHECK(throws([&] { OmahaSolver s(tree, board, {touching, h4}, Variant::kPlo4); }));
 }
+
+// ---------------------------------------------------------------------------
+// PL4b (pl4.md §11.4-§11.6): the river pass and the memory estimate
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Fingerprint plus the current values' bits and the root EVs' bits (the average-strategy traversals).
+Fingerprint fingerprint_all(OmahaSolver& s) {
+  Fingerprint f = fingerprint(s);
+  const auto cv = s.current_values();
+  for (double x : cv) {
+    f.bits.push_back(uint32_t(std::bit_cast<uint64_t>(x)));
+    f.bits.push_back(uint32_t(std::bit_cast<uint64_t>(x) >> 32));
+  }
+  const OmahaRootValues rv = s.root_values();
+  for (int p = 0; p < 2; ++p)
+    for (float x : rv.ev[size_t(p)]) f.bits.push_back(std::bit_cast<uint32_t>(x));
+  return f;
+}
+
+// P1 for one spot: 1 thread (the depth-first walk) against 2, 3, 8 and 16 threads (the river pass), and a solver
+// switched 1 -> 4 -> 1 thread between iterations.
+void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, std::array<int, 2> n, uint64_t seed,
+                      int iters) {
+  const ActionTree tree(cfg);
+  const auto board = cards_of(board_text);
+  std::mt19937_64 rng(seed);
+  const int k = hole_cards(v);
+  std::array<HandSet, 2> hs = {random_set(k, mask_of_cards(board), n[0], rng),
+                               random_set(k, mask_of_cards(board), n[1], rng)};
+  OmahaSolverOptions o1;
+  o1.num_threads = 1;
+  OmahaSolver s1(tree, board, hs, v, o1);
+  CHECK(!s1.river_pass());
+  s1.iterate(iters);
+  const Fingerprint f1 = fingerprint_all(s1);
+  for (int threads : {2, 3, 8, 16}) {
+    OmahaSolverOptions o;
+    o.num_threads = threads;
+    OmahaSolver s(tree, board, hs, v, o);
+    CHECK_EQ(s.num_threads(), threads);
+    CHECK(s.river_pass());
+    s.iterate(iters);
+    const bool same = fingerprint_all(s) == f1;
+    if (!same) std::printf("  river pass differs at %d threads (%s, %d / %d hands)\n", threads, board_text, n[0], n[1]);
+    CHECK(same);
+  }
+  OmahaSolver sw(tree, board, hs, v, o1);
+  sw.iterate(iters / 2);
+  sw.set_num_threads(4);
+  CHECK(sw.river_pass());
+  sw.iterate(iters - iters / 2 - iters / 4);
+  sw.set_num_threads(1);
+  CHECK(!sw.river_pass());
+  sw.iterate(iters / 4);
+  CHECK(fingerprint_all(sw) == f1);
+}
+
+}  // namespace
+
+TEST(plo_engine_river_pass_bitwise) {
+  // PLO4, several hand tiles (2,048 hands each), unraked and raked; PLO5; hold'em rule at K = 2.
+  check_river_pass(pl_config(Street::kRiver, 100, 1000, "50%,pot", "pot"), "Th8h4s3c2h", Variant::kPlo4, {5000, 4300},
+                   7, 12);
+  TreeConfig raked = pl_config(Street::kRiver, 40, 200, "33%,pot", "pot");
+  raked.rake_rate = 0.05;
+  raked.rake_cap = 3;
+  check_river_pass(raked, "Kh9h4c2d7h", Variant::kPlo4, {2500, 2100}, 11, 10);
+  check_river_pass(pl_config(Street::kRiver, 100, 300, "pot", "pot"), "As7d7c3h2s", Variant::kPlo5, {1500, 1700}, 13,
+                   8);
+  check_river_pass(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"), "Qs9d6c3h2h", Variant::kNlhe, {700, 650},
+                   17, 20);
+}
+
+TEST(plo_engine_estimate_memory) {
+  struct Case {
+    Street st;
+    const char* board;
+    int n0, n1, threads;
+  };
+  const Case cases[] = {{Street::kRiver, "Th8h4s3c2h", 3000, 2500, 1}, {Street::kRiver, "Th8h4s3c2h", 3000, 2500, 6},
+                        {Street::kTurn, "Jc8d5d2s", 300, 250, 1},     {Street::kTurn, "Jc8d5d2s", 300, 250, 5},
+                        {Street::kFlop, "Jc8d5d", 40, 30, 3}};
+  std::mt19937_64 rng(5);
+  for (const Case& c : cases) {
+    const ActionTree tree(pl_config(c.st, 60, 300, "pot", "pot"));
+    const auto board = cards_of(c.board);
+    std::array<HandSet, 2> hs = {random_set(4, mask_of_cards(board), c.n0, rng),
+                                 random_set(4, mask_of_cards(board), c.n1, rng)};
+    OmahaSolverOptions o;
+    o.num_threads = c.threads;
+    const OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+    const OmahaMemory got = s.memory();
+    // With the exact bin count every part is exact; with the bound (no hand sets yet) an upper bound.
+    const OmahaMemory est = OmahaSolver::estimate_memory(tree, {c.n0, c.n1}, 4, c.threads,
+                                                         SubsetIndex::count_bins(hs[0], hs[1]));
+    const OmahaMemory bound = OmahaSolver::estimate_memory(tree, {c.n0, c.n1}, 4, c.threads);
+    CHECK_EQ(got.total(), s.memory_bytes());
+    CHECK_EQ(est.strategies, got.strategies);
+    CHECK_EQ(est.workspace, got.workspace);
+    CHECK_EQ(est.river_pass, got.river_pass);
+    CHECK_EQ(est.ranks, got.ranks);
+    CHECK_EQ(est.subsets, got.subsets);
+    CHECK_EQ(est.scratch, got.scratch);
+    CHECK(bound.total() >= got.total());
+    std::printf("  %s, %d threads: built %zu bytes (river pass %zu), estimate %zu, bound %zu\n", c.board, c.threads,
+                got.total(), got.river_pass, est.total(), bound.total());
+  }
+}

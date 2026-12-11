@@ -40,6 +40,45 @@ inline void normalize(const float* __restrict src, size_t src_stride, int k, int
   }
 }
 
+// Workspace shape of a tree (pl4.md §3.2, §11.4): max children of a decision at each depth (1 elsewhere), the
+// depths holding chance nodes, the first chance depth (-1: a river root) and the parallel width.
+struct Shape {
+  std::vector<int> depth_actions;
+  std::vector<bool> chance_at;
+  int first_chance_depth = -1;
+  int par_width = 1;
+};
+
+Shape tree_shape(const ActionTree& tree) {
+  Shape s;
+  s.depth_actions.assign(size_t(tree.max_depth()) + 2, 1);
+  s.chance_at.assign(s.depth_actions.size(), false);
+  for (uint32_t i = 0; i < tree.size(); ++i) {
+    const TreeNode& n = tree.node(i);
+    if (n.kind == NodeKind::kDecision)
+      s.depth_actions[n.depth] = std::max(s.depth_actions[n.depth], int(n.num_children));
+    if (n.kind == NodeKind::kChance) {
+      s.chance_at[n.depth] = true;
+      if (s.first_chance_depth < 0 || n.depth < s.first_chance_depth) s.first_chance_depth = n.depth;
+    }
+  }
+  const int nb0 = 3 + street_index(tree.config().initial_street);
+  s.par_width = s.first_chance_depth >= 0 ? kNumCards - nb0 : OmahaSolver::kRiverMaxThreads;
+  return s;
+}
+
+int clamp_threads(int requested, const Shape& s) {
+  const int t = requested > 0 ? requested : default_thread_count();
+  return std::clamp(t, 1, s.par_width);
+}
+
+// First depth with rows for worker w: participant 0 walks from the root; the others run chance children (below
+// the first chance depth) or, at a river root, only terminals of the river pass (no rows).
+size_t first_row_depth(const Shape& s, size_t w) {
+  if (w == 0) return 0;
+  return s.first_chance_depth >= 0 ? size_t(s.first_chance_depth + 1) : s.depth_actions.size();
+}
+
 }  // namespace
 
 // Per-participant rows, indexed by depth (pl4.md §3.2). Depths a worker never visits have no rows.
@@ -126,17 +165,14 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
   }
 
   // ---- Threads and parallel width ----
-  depth_actions_.assign(size_t(tree.max_depth()) + 2, 1);
-  for (uint32_t i = 0; i < tree.size(); ++i) {
-    const TreeNode& n = tree.node(i);
-    if (n.kind == NodeKind::kDecision)
-      depth_actions_[n.depth] = std::max(depth_actions_[n.depth], int(n.num_children));
-    if (n.kind == NodeKind::kChance && (first_chance_depth_ < 0 || n.depth < first_chance_depth_))
-      first_chance_depth_ = n.depth;
+  {
+    const Shape sh = tree_shape(tree);
+    depth_actions_ = sh.depth_actions;
+    first_chance_depth_ = sh.first_chance_depth;
+    par_width_ = sh.par_width;  // children of a first chance node; a river root: the river pass's cap
   }
-  if (first_chance_depth_ >= 0) par_width_ = kNumCards - nb0;  // children of a first chance node
-  int threads = opts_.num_threads > 0 ? opts_.num_threads : default_thread_count();
-  threads = std::clamp(threads, 1, par_width_);
+  if (first_chance_depth_ < 0) rp_ = make_river_plan(tree);
+  const int threads = clamp_threads(opts_.num_threads, tree_shape(tree));
   ThreadPoolOptions po;
   po.num_threads = threads;
   po.qos = opts_.qos;
@@ -222,20 +258,18 @@ void OmahaSolver::make_workers(int threads) {
   const size_t row = size_t(row_);
   const size_t depths = depth_actions_.size();
   // Does depth d have a chance node (acc row) / which depths does a worker > 0 visit?
-  std::vector<bool> chance_at(depths, false);
-  for (uint32_t i = 0; i < tree_->size(); ++i)
-    if (tree_->node(i).kind == NodeKind::kChance) chance_at[tree_->node(i).depth] = true;
+  const Shape sh = tree_shape(*tree_);
+  const std::vector<bool>& chance_at = sh.chance_at;
   const size_t old = workers_.size();
   workers_.resize(size_t(threads));
   for (size_t w = old; w < size_t(threads); ++w) {
     auto wk = std::make_unique<Worker>();
-    const int first = w == 0 ? 0 : first_chance_depth_ + 1;
     wk->sigma.assign(depths, SIZE_MAX);
     wk->cfv.assign(depths, SIZE_MAX);
     wk->creach.assign(depths, SIZE_MAX);
     wk->acc.assign(depths, SIZE_MAX);
     size_t f = 0, d64 = 0;
-    for (size_t d = size_t(std::max(first, 0)); d < depths; ++d) {
+    for (size_t d = first_row_depth(sh, w); d < depths; ++d) {
       const size_t k = size_t(depth_actions_[d]);
       wk->sigma[d] = f;
       f += k * row;
@@ -256,7 +290,49 @@ void OmahaSolver::make_workers(int threads) {
     workers_[w] = std::move(wk);
   }
   if (threads > 1 && first_chance_depth_ >= 0 && slots_.empty()) slots_.assign(size_t(par_width_) * row, 0.f);
+  // The river pass's rows (pl4.md §11.4): only while it runs (a river root with more than one thread).
+  if (first_chance_depth_ < 0) {
+    if (threads > 1 && rp_buf_.empty()) rp_buf_.assign(rp_.rows() * row, 0.f);
+    if (threads == 1) std::vector<float>().swap(rp_buf_);
+  }
 }
+
+OmahaSolver::RiverPlan OmahaSolver::make_river_plan(const ActionTree& tree) {
+  RiverPlan rp;
+  // Pre-order (children in action order).
+  std::vector<uint32_t> stack{0};
+  while (!stack.empty()) {
+    const uint32_t n = stack.back();
+    stack.pop_back();
+    rp.order.push_back(n);
+    const auto kids = tree.children(n);
+    for (size_t a = kids.size(); a-- > 0;) stack.push_back(kids[a]);
+  }
+  rp.out.assign(tree.size(), -1);
+  for (size_t i = 1; i < rp.order.size(); ++i) rp.out[rp.order[i]] = int32_t(i - 1);
+  rp.out_rows = int(rp.order.size()) - 1;
+  for (int trav = 0; trav < 2; ++trav) {
+    auto& r = rp.reach[size_t(trav)];
+    r.assign(tree.size(), -1);
+    r[0] = 0;
+    int next = 1;
+    for (uint32_t n : rp.order) {
+      const TreeNode& nd = tree.node(n);
+      if (nd.kind != NodeKind::kDecision) continue;
+      const auto kids = tree.children(n);
+      rp.max_k = std::max(rp.max_k, int(nd.num_children));
+      for (size_t a = 0; a < kids.size(); ++a) r[kids[a]] = nd.player == trav ? r[n] : next + int(a);  // consecutive
+      if (nd.player != trav) next += int(kids.size());
+    }
+    rp.reach_rows = std::max(rp.reach_rows, next);
+  }
+  for (NodeKind kind : {NodeKind::kShowdown, NodeKind::kFold})
+    for (uint32_t n : rp.order)
+      if (tree.node(n).kind == kind) rp.terminals.push_back(n);
+  return rp;
+}
+
+bool OmahaSolver::river_pass() const { return first_chance_depth_ < 0 && pool_->num_threads() > 1; }
 
 int OmahaSolver::num_threads() const { return pool_->num_threads(); }
 
@@ -301,11 +377,62 @@ std::vector<NodeRef> OmahaSolver::decision_instances() const {
 
 size_t OmahaSolver::strategy_bytes() const { return (regret_.size() + cum_.size()) * sizeof(float); }
 
-size_t OmahaSolver::memory_bytes() const {
-  size_t b = strategy_bytes() + subsets_->memory_bytes() + (ranks_ ? ranks_->memory_bytes() : 0) + slots_.size() * 4;
-  for (const auto& w : workers_)
-    b += w->buf.size() * 4 + w->dbuf.size() * 8 + w->denom.size() * 4 + w->root_reach.size() * 4 + w->ts.bytes();
-  return b;
+OmahaMemory OmahaSolver::memory() const {
+  OmahaMemory m;
+  m.strategies = strategy_bytes();
+  m.workspace = slots_.size() * 4;
+  for (const auto& w : workers_) {
+    m.workspace += w->buf.size() * 4 + w->dbuf.size() * 8 + w->denom.size() * 4 + w->root_reach.size() * 4;
+    m.scratch += w->ts.bytes();
+  }
+  m.river_pass = rp_buf_.size() * 4;
+  m.subsets = subsets_->memory_bytes();
+  m.ranks = ranks_ ? ranks_->memory_bytes() : 0;
+  return m;
+}
+
+size_t OmahaSolver::memory_bytes() const { return memory().total(); }
+
+OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
+                                         uint32_t num_bins) {
+  if (k < 2 || k > 6) throw std::invalid_argument("OmahaSolver::estimate_memory: k must be 2..6");
+  OmahaMemory m;
+  m.strategies = estimate_strategy_bytes(tree, num_hands);
+  const Shape sh = tree_shape(tree);
+  const int t = clamp_threads(threads, sh);
+  const int max_hands = std::max(num_hands[0], num_hands[1]);
+  const size_t row = size_t(padded(max_hands));
+  const size_t depths = sh.depth_actions.size();
+  const int nb0 = 3 + street_index(tree.config().initial_street);
+  // Subset bins: the built solver numbers the subsets that occur, at most every subset of the live cards.
+  const int M = (1 << k) - 2;
+  uint64_t all_subsets = 0;
+  for (int s = 1; s < k; ++s) {
+    uint64_t c = 1;  // C(52 - nb0, s)
+    for (int i = 0; i < s; ++i) c = c * uint64_t(kNumCards - nb0 - i) / uint64_t(i + 1);
+    all_subsets += c;
+  }
+  const uint64_t bins =
+      num_bins > 0 ? num_bins : 1 + std::min<uint64_t>(all_subsets, uint64_t(M) * uint64_t(num_hands[0] + num_hands[1]));
+  for (int w = 0; w < t; ++w) {
+    size_t f = 0, d64 = 0;
+    for (size_t d = first_row_depth(sh, size_t(w)); d < depths; ++d) {
+      f += (2 * size_t(sh.depth_actions[d]) + 1) * row;
+      if (sh.chance_at[d]) d64 += row;
+    }
+    m.workspace += f * 4 + d64 * 8 + row * 4 + (w == 0 ? row * 4 : 0);  // rows, accumulators, denom, root reach
+    m.scratch += size_t(bins) * 16 + size_t(max_hands) * (16 + 8);    // TerminalScratch::reserve
+  }
+  if (t > 1 && sh.first_chance_depth >= 0) m.workspace += size_t(sh.par_width) * row * 4;
+  if (t > 1 && sh.first_chance_depth < 0) m.river_pass = make_river_plan(tree).rows() * row * 4;
+  const size_t hands = size_t(num_hands[0]) + size_t(num_hands[1]);
+  m.subsets = hands * size_t(M) * 4 + hands * 4 + size_t(bins) * 8;
+  if (tree.count(NodeKind::kShowdown) > 0) {
+    uint64_t rivers = 1;  // unique 5-card river boards: C(52 - nb0, 5 - nb0)
+    for (int i = 0; i < 5 - nb0; ++i) rivers = rivers * uint64_t(kNumCards - nb0 - i) / uint64_t(i + 1);
+    m.ranks = size_t(rivers) * (hands + 256 * 2 + 2 + 8 + 5);
+  }
+  return m;
 }
 
 size_t OmahaSolver::estimate_strategy_bytes(const ActionTree& tree, std::array<int, 2> num_hands) {
@@ -505,7 +632,120 @@ void OmahaSolver::terminal(uint32_t node, int board, int trav, const float* reac
   }
 }
 
+// The level-synchronous river pass (pl4.md §11.4): the depth-first walk's per-node arithmetic in three phases, so
+// every value is bitwise the walk's. Buffers indexed by hand are shared across tiles: tiles partition the hands.
+template <OmahaSolver::Mode M>
+void OmahaSolver::run_river_pass(int trav) {
+  constexpr int kTile = 2048;
+  const size_t row = size_t(row_);
+  float* reach_rows = rp_buf_.data();
+  float* out_rows = reach_rows + size_t(rp_.reach_rows) * row;
+  float* sigma = out_rows + size_t(rp_.out_rows) * row;
+  float* denom = sigma + size_t(rp_.max_k) * row;
+  const std::vector<int32_t>& rslot = rp_.reach[size_t(trav)];
+  auto reach_of = [&](uint32_t n) { return reach_rows + size_t(rslot[n]) * row; };
+  auto out_of = [&](uint32_t n) { return rp_.out[n] < 0 ? root_cfv_[trav].data() : out_rows + size_t(rp_.out[n]) * row; };
+  const int nt = num_hands(trav), no = num_hands(1 - trav);
+  const HandSet& o = hands_[1 - trav];
+  std::copy(o.weights.begin(), o.weights.end(), reach_of(0));
+
+  // 1. Opponent reach, top-down: each opponent decision's strategy into its children's (consecutive) reach rows,
+  // then times its own reach (the walk's cr[j] = s[j] * reach[j]).
+  pool_->parallel_for(0, size_t((no + kTile - 1) / kTile), 1, [&](size_t t, int) {
+    const int j0 = int(t) * kTile, n = std::min(kTile, no - j0);
+    for (uint32_t node : rp_.order) {
+      const TreeNode& nd = tree_->node(node);
+      if (nd.kind != NodeKind::kDecision || nd.player == trav) continue;
+      const int k = nd.num_children;
+      const size_t st = size_t(stride_[nd.player]);
+      const size_t off = offset(node, 0) + size_t(j0);
+      float* dst = reach_of(tree_->children(node)[0]);
+      if constexpr (M == Mode::kTrain) normalize(regret_.data() + off, st, k, n, true, dst + j0, row, denom + j0);
+      else normalize(cum_.data() + off, st, k, n, false, dst + j0, row, denom + j0);
+      const float* __restrict r = reach_of(node);
+      for (int a = 0; a < k; ++a) {
+        float* __restrict c = dst + size_t(a) * row;
+        for (int j = j0; j < j0 + n; ++j) c[j] = c[j] * r[j];
+      }
+    }
+  });
+  // 2. Terminals, one per task (showdowns first).
+  pool_->parallel_for(0, rp_.terminals.size(), 1, [&](size_t t, int wi) {
+    const uint32_t node = rp_.terminals[t];
+    terminal(node, 0, trav, reach_of(node), out_of(node), *workers_[size_t(wi)]);
+  });
+  // 3. Values bottom-up (reverse pre-order: children first), with the traverser's updates.
+  pool_->parallel_for(0, size_t((nt + kTile - 1) / kTile), 1, [&](size_t t, int) {
+    const int i0 = int(t) * kTile, i1 = std::min(nt, i0 + kTile);
+    for (auto it = rp_.order.rbegin(); it != rp_.order.rend(); ++it) {
+      const uint32_t node = *it;
+      const TreeNode& nd = tree_->node(node);
+      if (nd.kind != NodeKind::kDecision) continue;
+      const int k = nd.num_children;
+      const auto kids = tree_->children(node);
+      float* __restrict out = out_of(node);
+      if (nd.player != trav) {
+        const float* __restrict c0 = out_of(kids[0]);
+        for (int i = i0; i < i1; ++i) out[i] = c0[i];
+        for (int a = 1; a < k; ++a) {
+          const float* __restrict c = out_of(kids[size_t(a)]);
+          for (int i = i0; i < i1; ++i) out[i] += c[i];
+        }
+        continue;
+      }
+      if constexpr (M == Mode::kBestResponse) {
+        const float* __restrict c0 = out_of(kids[0]);
+        for (int i = i0; i < i1; ++i) out[i] = c0[i];
+        for (int a = 1; a < k; ++a) {
+          const float* __restrict c = out_of(kids[size_t(a)]);
+          for (int i = i0; i < i1; ++i) out[i] = out[i] > c[i] ? out[i] : c[i];
+        }
+      } else {
+        const size_t st = size_t(stride_[nd.player]);
+        const size_t off = offset(node, 0);
+        if constexpr (M == Mode::kTrain)
+          normalize(regret_.data() + off + size_t(i0), st, k, i1 - i0, true, sigma + i0, row, denom + i0);
+        else
+          normalize(cum_.data() + off + size_t(i0), st, k, i1 - i0, false, sigma + i0, row, denom + i0);
+        for (int a = 0; a < k; ++a) {
+          const float* __restrict sg = sigma + size_t(a) * row;
+          const float* __restrict c = out_of(kids[size_t(a)]);
+          if (a == 0) {
+            for (int i = i0; i < i1; ++i) out[i] = sg[i] * c[i];
+          } else {
+            for (int i = i0; i < i1; ++i) out[i] += sg[i] * c[i];
+          }
+        }
+        if constexpr (M == Mode::kTrain) {
+          float* cum = cum_.data() + off;
+          float* reg = regret_.data() + off;
+          const float alpha = df_.alpha, beta = df_.beta, gamma = df_.gamma;
+          for (int a = 0; a < k; ++a) {
+            float* __restrict c = cum + size_t(a) * st;
+            float* __restrict r = reg + size_t(a) * st;
+            const float* __restrict sg = sigma + size_t(a) * row;
+            const float* __restrict q = out_of(kids[size_t(a)]);
+            for (int i = i0; i < i1; ++i) {
+              c[i] = c[i] * gamma + sg[i];
+              const float coef = std::signbit(r[i]) ? beta : alpha;
+              r[i] = r[i] * coef + q[i];
+              r[i] -= out[i];
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
 void OmahaSolver::run(Mode m, int trav) {
+  if (river_pass()) {
+    switch (m) {
+      case Mode::kTrain: run_river_pass<Mode::kTrain>(trav); return;
+      case Mode::kAverage: run_river_pass<Mode::kAverage>(trav); return;
+      case Mode::kBestResponse: run_river_pass<Mode::kBestResponse>(trav); return;
+    }
+  }
   Worker& w = *workers_[0];
   const HandSet& o = hands_[1 - trav];
   std::copy(o.weights.begin(), o.weights.end(), w.root_reach.begin());
