@@ -9,7 +9,15 @@
 //       weight 1), DCFR for --iters iterations with the exploitability every --check-every: ms per iteration,
 //       memory, exploitability (% pot).
 //   plo_solve --smoke     a few iterations of a small PLO4 river and turn (CTest).
+//
+// PL4g (docs/design/pl4g.md), CUDA builds only:
+//   --gpu            solves with the CUDA terminal backend (river and turn roots; flop roots stay on the CPU);
+//                    with --kernels: the GPU kernel's time on the same board next to the CPU kernels'.
+//   --gpu-check      as --gpu, and every batch is also evaluated by the CPU kernels: gate K2 (pl4g.md §3.3) on
+//                    every output, reported per traversal kind at the end.
+//   --offload-boards N, --gpu-threads N, --gpu-blocks N, --gpu-split N, --gpu-shared N: batch and kernel shape.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +30,15 @@
 #include "gpusolver/hand_set.hpp"
 #include "gpusolver/omaha_terminal.hpp"
 #include "gpusolver/solver_omaha.hpp"
+#include "gpusolver/thread_pool.hpp"
+
+#if GPUSOLVER_HAS_CUDA
+#include <bit>
+#include <cmath>
+
+#include "cuda/omaha_backend.hpp"
+#include "cuda/omaha_k2_bound.hpp"  // the K2 bound
+#endif
 
 using namespace gs;
 using Clock = std::chrono::steady_clock;
@@ -29,6 +46,157 @@ using Clock = std::chrono::steady_clock;
 namespace {
 
 double secs(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
+
+// --gpu-check's record (gate K2 over every output of every batch).
+struct CheckStats {
+  size_t outputs = 0, bitwise = 0, tasks = 0, batches = 0;
+  double worst_ratio = 0, worst_rel = 0;  // max |gpu - cpu| / bound; max |gpu - cpu| / max_i |cpu_i| per task
+};
+
+// --gpu's backend time by call kind: batches (several tasks) and single-task calls (a turn root's turn-street folds,
+// pl4g.md §3.2), each including the copies and the synchronization.
+struct TimeStats {
+  size_t batch_calls = 0, single_calls = 0;
+  double batch_s = 0, single_s = 0;
+};
+
+struct GpuOpts {
+  bool on = false, check = false;
+  int offload_boards = 16;
+#if GPUSOLVER_HAS_CUDA
+  cuda::OmahaCudaOptions cuda;
+#endif
+};
+
+#if GPUSOLVER_HAS_CUDA
+// --gpu-check: the CUDA backend, with every batch also evaluated by the CPU kernels and compared (gate K2).
+class CheckedTerminals final : public OmahaTerminalBackend {
+ public:
+  using Stats = CheckStats;
+  CheckedTerminals(const OmahaTerminalSetup& s, const cuda::OmahaCudaOptions& o, Stats* st)
+      : s_(s), gpu_(cuda::make_omaha_terminals(s, o)), cpu_(make_cpu_omaha_terminals(s)), st_(st) {}
+  const char* name() const override { return "cuda+check"; }
+  float* host_rows(int which, size_t floats) override { return gpu_->host_rows(which, floats); }
+  void set_pool(ThreadPool* p) override {
+    s_.pool = p;
+    cpu_->set_pool(p);
+  }
+  void evaluate(int trav, const float* reach, size_t rf, float* out, size_t of,
+                std::span<const OmahaTerminalTask> tasks) override {
+    gpu_->evaluate(trav, reach, rf, out, of, tasks);
+    if (ref_.size() < of) ref_.resize(of);
+    cpu_->evaluate(trav, reach, rf, ref_.data(), of, tasks);
+    const HandSet& th = *s_.hands[trav];
+    const HandSet& oh = *s_.hands[1 - trav];
+    const int k = th.k, nt = th.size(), no = oh.size();
+    std::vector<Stats> part(tasks.size());
+    s_.pool->parallel_for(0, tasks.size(), 1, [&](size_t t, int) {
+      const OmahaTerminalTask& tk = tasks[t];
+      const float* r = reach + tk.reach_off;
+      const bool sd = tk.kind == kOmahaShowdown;
+      const uint8_t* go = sd ? s_.ranks->groups(1 - trav, int(tk.river)) : nullptr;
+      int S = 0;
+      double sum = 0;
+      cuda::omaha_fixed_scale(r, no, [&](int j) {
+        return sd ? go[j] != OmahaRiverRanks::kBlocked : (oh.masks[size_t(j)] & tk.board) == 0;
+      }, &S, &sum);
+      Stats& p = part[t];
+      double big = 0, worst = 0;
+      for (int i = 0; i < nt; ++i) {
+        const float g = out[tk.out_off + size_t(i)], c = ref_[tk.out_off + size_t(i)];
+        const double d = std::fabs(double(g) - double(c));
+        const double bound = cuda::omaha_k2_bound(g, c, tk.payoff, tk.rake_pay, no, k, S, sum);
+        ++p.outputs;
+        p.bitwise += std::bit_cast<uint32_t>(g) == std::bit_cast<uint32_t>(c) || (g == 0.f && c == 0.f);
+        p.worst_ratio = std::max(p.worst_ratio, bound > 0 ? d / bound : (d > 0 ? 1e30 : 0.0));
+        big = std::max(big, std::fabs(double(c)));
+        worst = std::max(worst, d);
+      }
+      p.worst_rel = big > 0 ? worst / big : worst;
+    });
+    ++st_->batches;
+    for (const Stats& p : part) {
+      ++st_->tasks;
+      st_->outputs += p.outputs;
+      st_->bitwise += p.bitwise;
+      st_->worst_ratio = std::max(st_->worst_ratio, p.worst_ratio);
+      st_->worst_rel = std::max(st_->worst_rel, p.worst_rel);
+    }
+  }
+  size_t host_bytes() const override { return gpu_->host_bytes() + cpu_->host_bytes() + ref_.size() * 4; }
+  size_t device_bytes() const override { return gpu_->device_bytes(); }
+  const OmahaTerminalBackend& gpu() const { return *gpu_; }
+
+ private:
+  OmahaTerminalSetup s_;
+  std::unique_ptr<OmahaTerminalBackend> gpu_, cpu_;
+  std::vector<float> ref_;
+  Stats* st_;
+};
+
+// --gpu: the CUDA backend with each evaluate() timed (TimeStats).
+class TimedTerminals final : public OmahaTerminalBackend {
+ public:
+  TimedTerminals(const OmahaTerminalSetup& s, const cuda::OmahaCudaOptions& o, TimeStats* st)
+      : gpu_(cuda::make_omaha_terminals(s, o)), st_(st) {}
+  const char* name() const override { return "cuda"; }
+  float* host_rows(int which, size_t floats) override { return gpu_->host_rows(which, floats); }
+  void evaluate(int trav, const float* reach, size_t rf, float* out, size_t of,
+                std::span<const OmahaTerminalTask> tasks) override {
+    const auto a = Clock::now();
+    gpu_->evaluate(trav, reach, rf, out, of, tasks);
+    const double t = secs(a, Clock::now());
+    if (tasks.size() == 1) {
+      ++st_->single_calls;
+      st_->single_s += t;
+    } else {
+      ++st_->batch_calls;
+      st_->batch_s += t;
+    }
+  }
+  size_t host_bytes() const override { return gpu_->host_bytes(); }
+  size_t device_bytes() const override { return gpu_->device_bytes(); }
+  const OmahaTerminalBackend& gpu() const { return *gpu_; }
+
+ private:
+  std::unique_ptr<OmahaTerminalBackend> gpu_;
+  TimeStats* st_;
+};
+#endif
+
+// Sets the solver options' terminal backend from the flags; false (with a message) if the GPU was asked for and
+// cannot be used.
+bool set_backend(const GpuOpts& g, OmahaSolverOptions& o, CheckStats* stats, TimeStats* times = nullptr) {
+  o.offload_boards = g.offload_boards;
+  if (!g.on) return true;
+#if GPUSOLVER_HAS_CUDA
+  std::string why;
+  if (!cuda::omaha_terminal_factory(g.cuda, &why)) {
+    std::fprintf(stderr, "--gpu: %s\n", why.c_str());
+    return false;
+  }
+  if (g.check) {
+    const cuda::OmahaCudaOptions co = g.cuda;
+    o.terminals = [co, stats](const OmahaTerminalSetup& s) {
+      return std::unique_ptr<OmahaTerminalBackend>(std::make_unique<CheckedTerminals>(s, co, stats));
+    };
+  } else if (times) {
+    const cuda::OmahaCudaOptions co = g.cuda;
+    o.terminals = [co, times](const OmahaTerminalSetup& s) {
+      return std::unique_ptr<OmahaTerminalBackend>(std::make_unique<TimedTerminals>(s, co, times));
+    };
+  } else {
+    o.terminals = cuda::omaha_terminal_factory(g.cuda);
+  }
+  return true;
+#else
+  (void)o;
+  (void)stats;
+  (void)times;
+  std::fprintf(stderr, "--gpu needs a CUDA build (-DGPUSOLVER_ENABLE_CUDA=ON)\n");
+  return false;
+#endif
+}
 
 HandSet make_set(int k, CardMask dead, int n, std::mt19937_64& rng) {
   const HandSpace space(k);
@@ -51,7 +219,7 @@ Variant variant_of(int k) {
   return k == 2 ? Variant::kNlhe : k == 4 ? Variant::kPlo4 : k == 5 ? Variant::kPlo5 : Variant::kPlo6;
 }
 
-int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed) {
+int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed, const GpuOpts& g) {
   if (board.size() != 5) {
     std::fprintf(stderr, "--kernels needs a river board\n");
     return 2;
@@ -83,7 +251,64 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
               "fold_ns_per_hand=%.2f showdown_ns_per_hand=%.2f\n",
               k, h0.size(), h1.size(), ix.num_bins(), rk.num_groups(0), secs(t0, t1), best_f * 1e3, best_s * 1e3,
               best_f * 1e9 / h0.size(), best_s * 1e9 / h0.size());
+  if (!g.on) return 0;
+#if GPUSOLVER_HAS_CUDA
+  // The GPU kernel on the same board: one fold, one showdown, then batches of 16 of each (one launch each), the
+  // reach copied in and the outputs copied back every time; outputs compared with the CPU kernels.
+  std::vector<float> cpu_f(out.size()), cpu_s(out.size());
+  k_fold(ix, h0, h1, 0, bm, reach.data(), 1.0, cpu_f.data(), ts);
+  k_showdown(ix, rk, 0, 0, reach.data(), 1.0, 0.0, cpu_s.data(), ts);
+  ThreadPoolOptions po;
+  po.num_threads = 1;
+  ThreadPool pool(po);
+  OmahaTerminalSetup setup;
+  setup.hands[0] = &h0;
+  setup.hands[1] = &h1;
+  setup.subsets = &ix;
+  setup.ranks = &rk;
+  setup.pool = &pool;
+  auto be = cuda::make_omaha_terminals(setup, g.cuda);
+  const cuda::OmahaCudaShape sh = cuda::omaha_terminals_shape(*be);
+  const size_t rs = reach.size(), os = out.size();
+  auto time_batch = [&](uint32_t kind, int count, double* best, size_t* equal) {
+    float* R = be->host_rows(0, rs * size_t(count));
+    for (int c = 0; c < count; ++c) std::copy(reach.begin(), reach.end(), R + size_t(c) * rs);
+    float* O = be->host_rows(1, os * size_t(count));
+    std::vector<OmahaTerminalTask> tasks(static_cast<size_t>(count));
+    for (int c = 0; c < count; ++c) {
+      tasks[size_t(c)].reach_off = uint64_t(size_t(c) * rs);
+      tasks[size_t(c)].out_off = uint64_t(size_t(c) * os);
+      tasks[size_t(c)].board = bm;
+      tasks[size_t(c)].payoff = 1.0;
+      tasks[size_t(c)].kind = kind;
+    }
+    *best = 1e30;
+    for (int r = 0; r < std::max(reps, 2); ++r) {
+      const auto a = Clock::now();
+      be->evaluate(0, R, rs * size_t(count), O, os * size_t(count), tasks);
+      *best = std::min(*best, secs(a, Clock::now()));
+    }
+    const std::vector<float>& want = kind == kOmahaShowdown ? cpu_s : cpu_f;
+    *equal = 0;
+    for (size_t i = 0; i < os; ++i) *equal += std::bit_cast<uint32_t>(O[i]) == std::bit_cast<uint32_t>(want[i]);
+  };
+  double f1, s1, f16, s16;
+  size_t ef, es, e2, e3;
+  time_batch(kOmahaFold, 1, &f1, &ef);
+  time_batch(kOmahaShowdown, 1, &s1, &es);
+  time_batch(kOmahaFold, 16, &f16, &e2);
+  time_batch(kOmahaShowdown, 16, &s16, &e3);
+  std::printf("RESULT gpu_kernels k=%d hands=%d/%d threads=%d blocks=%d shared_bins=%u num_bins=%u fold_ms=%.3f "
+              "showdown_ms=%.3f fold16_ms=%.3f showdown16_ms=%.3f fold16_ns_per_hand=%.2f "
+              "showdown16_ns_per_hand=%.2f bitwise_cpu_fold=%.4f bitwise_cpu_showdown=%.4f\n",
+              k, h0.size(), h1.size(), sh.threads, sh.blocks, sh.shared_bins, sh.num_bins, f1 * 1e3, s1 * 1e3,
+              f16 * 1e3, s16 * 1e3, f16 * 1e9 / (16.0 * h0.size()), s16 * 1e9 / (16.0 * h0.size()),
+              double(ef) / double(os), double(es) / double(os));
   return 0;
+#else
+  std::fprintf(stderr, "--gpu needs a CUDA build\n");
+  return 2;
+#endif
 }
 
 TreeConfig pl_config(Street st, int pot, int stack, const std::string& bet, const std::string& raise) {
@@ -100,7 +325,8 @@ TreeConfig pl_config(Street st, int pot, int stack, const std::string& bet, cons
 }
 
 int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, const std::string& bet,
-              const std::string& raise, int iters, int check_every, int threads, uint64_t seed, bool quiet = false) {
+              const std::string& raise, int iters, int check_every, int threads, uint64_t seed, bool quiet = false,
+              const GpuOpts& g = {}) {
   const Street st = board.size() == 3 ? Street::kFlop : board.size() == 4 ? Street::kTurn : Street::kRiver;
   const ActionTree tree(pl_config(st, pot, stack, bet, raise));
   std::mt19937_64 rng(seed);
@@ -110,12 +336,32 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
   std::array<HandSet, 2> hs = {make_set(k, bm, n, rng), make_set(k, bm, n, rng)};
   OmahaSolverOptions o;
   o.num_threads = threads;
+  CheckStats chk;
+  TimeStats times;
+  if (!set_backend(g, o, &chk, &times)) return 2;
   OmahaSolver s(tree, board, hs, variant_of(k), o);
   const auto t1 = Clock::now();
+  if (!quiet && g.on) {
+    if (!s.offload()) std::printf("terminals: cpu (flop roots do not offload)\n");
+#if GPUSOLVER_HAS_CUDA
+    else {
+      const auto* chk = dynamic_cast<const CheckedTerminals*>(s.offload());
+      const auto* tim = dynamic_cast<const TimedTerminals*>(s.offload());
+      const cuda::OmahaCudaShape sh =
+          cuda::omaha_terminals_shape(chk ? chk->gpu() : tim ? tim->gpu() : *s.offload());
+      std::printf("terminals: %s, %d threads x %d blocks, %u bins (%u shared), %d boards per batch, device %.1f MB\n",
+                  s.offload()->name(), sh.threads, sh.blocks, sh.num_bins, sh.shared_bins, g.offload_boards,
+                  double(s.offload()->device_bytes()) / 1e6);
+    }
+#endif
+  }
   if (!quiet)
     std::printf("spot: k=%d street=%d hands=%d/%d nodes=%zu threads=%d strategy_MB=%.1f memory_MB=%.1f setup_s=%.2f\n",
                 k, street_index(st), s.num_hands(0), s.num_hands(1), tree.size(), s.num_threads(),
                 double(s.strategy_bytes()) / 1e6, double(s.memory_bytes()) / 1e6, secs(t0, t1));
+  if (!quiet && s.offload())  // the batched pass's host rows (allocated at construction) and the estimate's total
+    std::printf("offload: host rows %.1f MB, memory %.1f MB, estimate %.1f MB\n", double(s.memory().offload) / 1e6,
+                double(s.memory_bytes()) / 1e6, double(s.memory_at_threads(s.num_threads()).total()) / 1e6);
   double solve_s = 0, expl = 0;
   while (int(s.iterations()) < iters) {
     const int step = std::min(check_every, iters - int(s.iterations()));
@@ -127,11 +373,21 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
       std::printf("  it %u: exploitability %.4f%% pot, %.1f ms/it\n", s.iterations(), expl,
                   1e3 * solve_s / s.iterations());
   }
-  std::printf("RESULT solve k=%d street=%d hands=%d/%d threads=%d iters=%u ms_per_it=%.2f expl_pct=%.5f "
-              "memory_MB=%.1f\n",
-              k, street_index(st), s.num_hands(0), s.num_hands(1), s.num_threads(), s.iterations(),
-              1e3 * solve_s / std::max(1u, s.iterations()), expl, double(s.memory_bytes()) / 1e6);
-  return 0;
+  std::printf("RESULT solve k=%d street=%d hands=%d/%d threads=%d terminals=%s iters=%u ms_per_it=%.2f "
+              "expl_pct=%.5f memory_MB=%.1f\n",
+              k, street_index(st), s.num_hands(0), s.num_hands(1), s.num_threads(),
+              s.offload() ? s.offload()->name() : "cpu", s.iterations(), 1e3 * solve_s / std::max(1u, s.iterations()),
+              expl, double(s.memory_bytes()) / 1e6);
+  if (g.on && !g.check && s.offload())
+    std::printf("RESULT gpu_time batch_calls=%zu batch_ms=%.1f single_calls=%zu single_ms=%.1f (all iterations and "
+                "exploitability checks)\n",
+                times.batch_calls, 1e3 * times.batch_s, times.single_calls, 1e3 * times.single_s);
+  if (g.check)
+    std::printf("RESULT gpu_check batches=%zu tasks=%zu outputs=%zu bitwise_pct=%.4f worst_ratio=%.3g "
+                "worst_rel=%.3g pass=%d\n",
+                chk.batches, chk.tasks, chk.outputs, 100.0 * double(chk.bitwise) / double(std::max<size_t>(chk.outputs, 1)),
+                chk.worst_ratio, chk.worst_rel, chk.worst_ratio <= 1.0 ? 1 : 0);
+  return g.check && chk.worst_ratio > 1.0 ? 1 : 0;
 }
 
 }  // namespace
@@ -141,6 +397,7 @@ int main(int argc, char** argv) {
   uint64_t seed = 1;
   std::string board_s = "Th8h4s3c2h", bet = "50%,pot", raise = "pot";
   bool kernels = false, smoke = false;
+  GpuOpts g;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -164,6 +421,15 @@ int main(int argc, char** argv) {
     else if (a == "--check-every") check_every = std::atoi(next().c_str());
     else if (a == "--threads") threads = std::atoi(next().c_str());
     else if (a == "--seed") seed = std::strtoull(next().c_str(), nullptr, 10);
+    else if (a == "--gpu") g.on = true;
+    else if (a == "--gpu-check") g.on = g.check = true;
+    else if (a == "--offload-boards") g.offload_boards = std::max(1, std::atoi(next().c_str()));
+#if GPUSOLVER_HAS_CUDA
+    else if (a == "--gpu-threads") g.cuda.threads = std::atoi(next().c_str());
+    else if (a == "--gpu-blocks") g.cuda.blocks = std::atoi(next().c_str());
+    else if (a == "--gpu-split") g.cuda.split = std::atoi(next().c_str());
+    else if (a == "--gpu-shared") g.cuda.shared_bins = uint32_t(std::atoi(next().c_str()));
+#endif
     else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());
       return 2;
@@ -180,10 +446,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "bad --board or --k\n");
     return 2;
   }
-  if (kernels) return run_kernels(k, *board, n, reps, seed);
+  if (kernels) return run_kernels(k, *board, n, reps, seed, g);
   if (k == 3) {
     std::fprintf(stderr, "--k 3 is for --kernels only (no 3-card variant to solve)\n");
     return 2;
   }
-  return run_solve(k, *board, n, pot, stack, bet, raise, iters, std::max(1, check_every), threads, seed);
+  return run_solve(k, *board, n, pot, stack, bet, raise, iters, std::max(1, check_every), threads, seed, false, g);
 }

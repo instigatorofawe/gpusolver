@@ -223,6 +223,7 @@ add_library(gpusolver_core STATIC
   src/core/solver_common.cpp
   src/core/solver_cpu.cpp
   src/core/solver_omaha.cpp
+  src/core/solver_omaha_offload.cpp  # PL4g: the batched river pass for a terminal backend
   src/core/solver_ref.cpp
   src/core/solver_tied.cpp
   src/core/terminal_eval.cpp

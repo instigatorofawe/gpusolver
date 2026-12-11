@@ -29,6 +29,7 @@
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/hand_set.hpp"
+#include "gpusolver/omaha_offload.hpp"
 #include "gpusolver/omaha_terminal.hpp"
 #include "gpusolver/solver.hpp"
 #include "gpusolver/thread_pool.hpp"
@@ -49,6 +50,10 @@ struct OmahaSolverOptions {
   // only) also leaves out the river nodes' rows (a No rivers file); their strategy accessors throw.
   bool browse_only = false;
   bool store_rivers = true;
+  // PL4g (docs/design/pl4g.md §2.3): a terminal backend for river and turn roots (the batched river pass); empty:
+  // the CPU kernels in the depth-first walk, as without PL4g. Ignored on flop roots and by browse-only solvers.
+  OmahaTerminalFactory terminals;
+  int offload_boards = 16;  // river boards per batch of a turn root's batched pass (>= 1)
 };
 
 // What OmahaSolver allocates, by part (bytes; pl4.md §11.5). total() is what memory_bytes() reports.
@@ -59,7 +64,8 @@ struct OmahaMemory {
   size_t scratch = 0;     // terminal scratch of every worker
   size_t subsets = 0;     // SubsetIndex (ids, same-hand maps, bin masks)
   size_t ranks = 0;       // OmahaRiverRanks (rank groups per unique river board)
-  size_t total() const { return strategies + workspace + river_pass + scratch + subsets + ranks; }
+  size_t offload = 0;     // PL4g: the batched pass's host rows and the terminal backend's host blocks
+  size_t total() const { return strategies + workspace + river_pass + scratch + subsets + ranks + offload; }
 };
 
 // Per-hand root values (as RootValues without equities).
@@ -161,6 +167,15 @@ class OmahaSolver {
   OmahaMemory memory_at_threads(int threads) const;
   // Whether a traversal runs the river pass (a river root with more than one thread).
   bool river_pass() const;
+  // PL4g: the terminal backend (null without OmahaSolverOptions::terminals, on flop roots, browse-only).
+  OmahaTerminalBackend* offload() const { return offload_.get(); }
+  // PL4g: estimate_memory for a solver with a terminal backend (pl4g.md §3.4): no river-pass rows and no parallel
+  // chance slots, plus `offload` = the batched pass's host rows with `offload_boards` boards per batch (the
+  // solver's decision, strategy and denominator rows, the task list and the backend's two row blocks; what a
+  // backend holds beyond its row blocks, such as the CPU backend's per-thread scratch or the CUDA backend's pinned
+  // task copy, is not counted). Flop roots: estimate_memory (the factory is ignored there).
+  static OmahaMemory estimate_offload_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                             int threads, uint32_t num_bins = 0, int offload_boards = 16);
   // PL5: memory() of a browse-only solver before building it (cumulative-strategy rows of the stored streets and
   // the subset index, with estimate_memory's bin bound).
   static size_t estimate_browse_bytes(const ActionTree& tree, std::array<int, 2> num_hands, int k,
@@ -237,6 +252,29 @@ class OmahaSolver {
   static RiverPlan make_river_plan(const ActionTree& tree);
   RiverPlan rp_;
   std::vector<float> rp_buf_;
+
+  // PL4g: the batched river pass (solver_omaha_offload.cpp; pl4g.md §3.2).
+  struct OffloadPlan;
+  struct OffloadState;
+  std::unique_ptr<OmahaTerminalBackend> offload_;
+  std::unique_ptr<OffloadState> ofs_;
+  void make_offload();
+  size_t offload_bytes() const;
+  // The plans of a river or turn root (plan_of: [node] plan of a river-deal chance node's child subtree, or of the
+  // root (0)) and the batched pass's host rows at their largest (floats; tasks in tasks).
+  struct OffloadRows {
+    size_t reach = 0, out = 0, dec = 0, sigma = 0, denom = 0, tasks = 0;
+  };
+  static void make_offload_plans(const ActionTree& tree, std::vector<OffloadPlan>& plans,
+                                 std::vector<int32_t>& plan_of);
+  static OffloadRows offload_rows(const std::vector<OffloadPlan>& plans, bool river_root, size_t row, int batch);
+  template <Mode M>
+  void offload_river_root(int trav);
+  template <Mode M>
+  void offload_chance(uint32_t node, int board, int trav, const float* cr, double* acc);
+  template <Mode M>
+  void offload_batch(const OffloadPlan& plan, int trav, int b0, int nb, const float* root_reach);
+  void offload_terminal(uint32_t node, int board, int trav, const float* reach, float* out);
 
   DiscountFactors df_;
   uint32_t iteration_ = 0;
