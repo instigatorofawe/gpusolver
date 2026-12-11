@@ -194,7 +194,9 @@ file and prints the root's actions, frequencies and EVs.
 
 ## 5. Test plan
 
-`tests/api/test_api_pl5.cpp` (prefix `api_pl5_`, globbed into `gpusolver_tests`): G1-G9. `tests/cli/isolver_test.cmake`
+`tests/api/test_api_pl5.cpp` (prefix `api_pl5_`, globbed into `gpusolver_tests`): G1-G9, and (review fix pass)
+turn-root re-solves, cache eviction, unreachable rivers, re-solves outside the cache mutex, rake on re-rooted
+subtrees, `line_freq`. The heavy cases are in `tools/sanitizers/fast_skip.txt` (nightly only under ASan). `tests/cli/isolver_test.cmake`
 case `plo`: G11 (the PL4b refusal checks become save checks). G10: the existing suites. M1: `isolver solve -o` and
 `isolver info --open` on the box under `flock ~/gpusolver/.measure.lock`, `/usr/bin/time -v` for memory. Full
 `ctest` on the box (linux-clang); the Mac builds every target and runs `gpusolver_tests api_ plo_ spot_ gsol` (no
@@ -235,8 +237,8 @@ GUI or Metal source changes).
 Done on branch `pl/pl5` (2026-12-11), not merged. Code: `src/gsol/omaha_sol.{hpp,cpp}` (writer, reader),
 `src/session/omaha_resolve.{hpp,cpp}` (re-rooted river subtree, re-solve), `OmahaBackend` loaded mode and saves,
 `OmahaSolver` browse-only mode with optional river rows, the estimate's `save_bytes`, registry / facade routing,
-CLI defaults. Tests: `tests/api/test_api_pl5.cpp` (8 tests), the CLI `plo` case, `api_pl4b` updated (it checked
-the refusal PL5 lifts).
+CLI defaults. Tests: `tests/api/test_api_pl5.cpp` (8 tests, 12 after the review fix pass, §8.4), the CLI `plo`
+case, `api_pl4b` updated (it checked the refusal PL5 lifts).
 
 ### 8.1 Gates
 
@@ -245,7 +247,7 @@ the refusal PL5 lifts).
 | G1 | River root (narrowed ranges, 60 its): max \|Δ\| 1.01e-5 over every instance (tol 1.63e-5); root `action_freq` within 2e-5; exploitability, MES and EVs bitwise. **Pass** |
 | G2 | Turn root (48 rivers, 40 its): max \|Δ\| 7.69e-6. **Pass** |
 | G3 | Flop root No rivers: no `strategy/river`; flop / turn max \|Δ\| 7.63e-6; the river re-solve (43 / 229 hands, 50 its, 0.297% of the river pot) equals a direct `OmahaSolver` on the extracted subgame bitwise at every river decision; its ranges equal an independent walk of the reach over the opened strategies; the re-rooted subtree's `tree` section equals that of a river spot with the same pot and stacks. **Pass** |
-| G4 | The same re-solve opened at 1 and 4 threads: bitwise equal strategies and iteration counts. **Pass** |
+| G4 | The same re-solve opened at 1 and 4 threads: bitwise equal strategies and iteration counts; after the review fix pass the cached subgames also have equal bytes (7,576 B: strategies and ranges only). **Pass** |
 | G5 | Flop root Standard (small ranges, 20 its): max \|Δ\| 7.69e-6. **Pass** |
 | G6 | `omaha_file_bytes` twice: equal; Save As (Standard) of an opened file: `tree`, `hands`, `boards`, `strategy/*`, `summary/root` sections byte-identical, `parent_solution_id` set; No rivers Save As opens with flop / turn strategies identical; a No rivers file refuses Standard. **Pass** |
 | G7 | Full, No turns, No rivers on a river root, a record above the cap (test hook 1,000 B): `kUnsupported` with §2.2's messages, no file left. **Pass** |
@@ -265,17 +267,60 @@ which forms its own chunk; the file opens (`api_pl5_oversize_record`).
 | PLO4 turn Th8h4s3c, full ranges (194,580), pot bets, cap 1, Standard | 10 its, 17.5 s, 5.37% pot | 207.0 MB | 17.5 MiB | 3.0 s | 0.60 s, 911 MB RSS (probe 910 MiB) |
 | same, No rivers | 10 its (20.6 s wall in all) | 1.56 MB | 3.1 MiB | not split out | 0.07 s, 28 MiB (scratch program) |
 
-zstd compresses the turn's river records about 12× here because a 10-iteration solve's strategies are close to
+The file column is not a strategy compression ratio: the `hands` section is written uncompressed (8 B per hand
+per seat, `save_bytes.hands`), 2.85 MB of the 3.0 MiB river file and 3.1 MB of the 3.1 MiB No rivers turn file
+(whose strategy payload is 1.56 MB raw, less compressed). For the Standard turn file, zstd compresses the strategy
+records about 13× (the 17.5 MiB file less 3.0 MiB of hands, for 207 MB raw) because a 10-iteration solve's strategies are close to
 uniform for most hands; a converged solve compresses less (plo_scope.md §7.2's 0.5-1.8 GB raw is the planning
-bound). Re-solve latency on the No rivers turn file (scratch program over the public API): the first strategy
-query of a river (X/X/D2c, full ranges) 1.14 s, of B100/C/D2c 1.05 s, cached 1-2 ms; memory 28 → 189 → 350 MiB
-with two subgames cached (each ≈ 160 MiB at full ranges; four cached ≈ 0.65 GB).
+bound), and the hands section is the floor of any file at these ranges. Re-solve latency on the No rivers turn
+file (scratch program over the public API, 8 threads): the first strategy query of a river (X/X/D2c, full ranges)
+1.14 s, of B100/C/D2c 1.05 s, cached 1-2 ms; memory 28 → 189 → 350 MiB with two subgames cached (each ≈ 160 MiB
+at full ranges, as the cache then kept each re-solve's training solver). After the review fix pass (§8.4; box,
+same spot, a scratch test case over the public API under the measure lock, the open's default thread count of
+16): first queries 0.70 s (X/X/D2c) and 0.64 s (B100/C/D2c), cached 1 ms; `memory_bytes()` 29.7 → 37.9 →
+46.1 MB, i.e. 8.1-8.2 MB per cached full-range subgame (four cached ≈ 33 MB); RSS 129 → 289 → 302 MiB (the first
+re-solve's freed training solver stays in the allocator's pools and is reused by the next one).
 
 ### 8.3 Open items
 
 - PLO spot-key canonicalization (decision 5) and suit isomorphism (PL4v): files keep `isomorphism` false.
 - Store / library indexing of PLO files (decision 6) and the GUI's marking of re-solved rivers: PL7.
 - `query_hands` (PL6) on opened files: per-hand values need a value pass the browse-only solver cannot run.
-- Re-solve memory is not in the probe's `open_bytes` (it grows with use, bounded by 4 cached subgames).
+- Re-solve memory is not in the probe's `open_bytes` (it grows with use, bounded by 4 cached subgames: ≈ 8 MB
+  each at full PLO4 turn ranges after §8.4), and no memory check runs before a re-solve (its training solver is
+  transient: ≈ 160 MiB at full ranges and 8 threads).
+- The `hands` section could be compressed (ascending ids as deltas, weights mostly 1.0): a format change, left for
+  a later package; it sets the floor of small and No rivers files (§8.2).
+- Merges: `docs/design/plo_scope.md` (PL5 / PL6 rows) conflicts with main, and `src/api/registry.cpp` with
+  `pl/pl8b` (both add a routing line to `open_backend`); both are additive. PL6's `omaha_query_data` (on main) calls
+  `root_values()` / `average_strategy()`, which throw on a browse-only or No rivers solver: its `Solution` wiring
+  must check `OmahaBackend::loaded()` (decision 3 / §6 risk 2).
 - A long full-range turn save (converged, hundreds of iterations) to measure the real compression ratio: a
   follow-up longer than this package's 15-minute run limit.
+
+### 8.4 Review fix pass (2026-12-11)
+
+The independent review (verdict ready) had seven findings; all were checked against the code and are fixed or
+answered here.
+
+| Finding | Check | Fix |
+|---|---|---|
+| New cases add ≈ 6 min to the ASan fast subset | confirmed (times below) | `api_pl5_flop_round_trip` saves both modes from one solve (one job solve and one Direct solve instead of two each); the cases of 8 s and more under ASan are in `tools/sanitizers/fast_skip.txt` (they run nightly) |
+| A re-solve holds `sub_mu_`, so `memory_bytes()` blocks | confirmed | the solve runs outside the mutex; an in-flight map of `shared_future`s makes a second query of the same river wait for the first solve (§3.4 item 6). Test `api_pl5_resolve_outside_lock`: from inside a re-solve (test hook `ResolveParams::on_batch`) `memory_bytes()` answers on another thread, and a concurrent query of the same river gets the same subgame with one solve's batches. TSan (macOS) clean on the re-solve cases |
+| Cached subgames keep a training solver and its thread pool | confirmed | a subgame keeps per-decision average strategies, the subsequence maps and the weights; the solver is freed when the solve ends (§3.4 item 4). 7,576 B per cached subgame in G3 at 1 and 4 threads alike; ≈ 8.1 MB instead of ≈ 160 MiB at full PLO4 turn ranges (§8.2) |
+| File-size wording leaves out the uncompressed hands section | confirmed (2,853,848 of 2,858,155 B in `api_pl5_oversize_record`) | §2.3 and §8.2 corrected; `save_bytes.hands` added to the estimate and checked against the section length; the `browse_bytes` name in §3.3 corrected |
+| Re-solve paths without tests | confirmed | `api_pl5_resolve_turn_root_cache`: a turn root saved No rivers re-solves on X/X and bet/call lines, LRU eviction (an evicted river answers reach-only queries without range fields, a re-solve brings it back), an unreachable river (a seat's only hand takes the river card: no subgame, 1/k strategies, `seat_combos` 0). `api_pl5_raked_river_subtree`: every terminal of a raked flop tree's re-rooted river subtrees keeps its pot, rake and both payoffs |
+| Merge conflicts (plo_scope.md with main, registry.cpp with pl/pl8b) | confirmed | not resolvable on this branch (no merges); noted in §8.3 for whoever merges second |
+| `line_freq` always 0 for PLO (pre-existing, PL4b) | confirmed: the tree-only navigator leaves it unset and the facade's fallback measures hold'em 1,326-combo reach, which PLO views do not have | `OmahaSolver::joint_reach_mass` and `OmahaBackend::line_freqs` (§2.3); `kLineFreq` also re-solves the river a line needs. Test `api_pl5_line_freq`: the mass against brute force on random reaches, and a turn → river line (bet, call, deal, check, all-in) through `navigate` and `node` equal to a brute-force walk within 1e-9, the live job within the save's quantization |
+
+ASan+UBSan on the box (linux-clang-asan, `GPUSOLVER_TEST_TIME_SCALE=4`, 4 cores by `taskset`, one run each):
+`api_pl5_flop_round_trip` 56.9 s (169.6 s in the review, with two solves and a busier box), `turn_round_trip`
+53.5 s, `writer_and_save_as` 39.8 s, `robustness` 24.1 s, `no_rivers_resolve` 13.5 s (these five are in
+`fast_skip.txt`), `river_round_trip` 2.4 s, `oversize_record` 0.8 s, `line_freq` 0.6 s, `refusals` 0.4 s,
+`resolve_turn_root_cache` 0.3 s, `resolve_outside_lock` 0.3 s, `raked_river_subtree` < 0.1 s; no ASan or UBSan
+report. The fast subset keeps ≈ 5 s of PL5 cases.
+
+Gates after the fix pass: G1-G11 pass as in §8.1 (same values). Box (linux-clang): full `ctest` 137 / 137 (the
+12 `api_pl5_` cases inside `gpusolver_tests`). Mac (release): `gpusolver_tests api_ plo_ spot_ gsol` 307 / 307
+and the `isolver_plo`, `isolver_usage`, `isolver_solve_info` CLI cases; macOS TSan: `api_pl5_no_rivers_resolve`,
+`api_pl5_resolve_turn_root_cache`, `api_pl5_resolve_outside_lock`, `api_pl5_line_freq` pass with no report.

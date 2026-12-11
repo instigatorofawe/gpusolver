@@ -19,6 +19,11 @@ ctest gs_equity_hu_regenerate               34
 case  hu_game_exact_values_match_engine                               257
 case  mc12a_lbr_api_and_exact_subgame                                 107
 case  api_pl4b_solve_end_to_end                                        88  # box, linux-clang-asan (PL4b review)
+case  api_pl5_flop_round_trip                                          57  # box, linux-clang-asan, 4 cores (PL5 review)
+case  api_pl5_turn_round_trip                                          54  # box, as above
+case  api_pl5_writer_and_save_as                                       40  # box, as above
+case  api_pl5_robustness                                               24  # box, as above
+case  api_pl5_no_rivers_resolve                                        14  # box, as above
 case  mc11_evaluate_flop_tiny                                          81
 case  mc11_evaluate_flop_iso_needs_invariant_buckets                   80
 case  mc11c_flops_eval_full_ranges_and_threads                         63
