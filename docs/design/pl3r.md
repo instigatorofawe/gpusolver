@@ -1,0 +1,187 @@
+# PL3r: pot-limit rule compiler (MC3 extension)
+
+Package PL3r of the PLO roadmap (plo_scope.md §8.2; contracts plo.md §2.1, §5.1-§5.3, §7; plo_scope.md §2.1,
+§2.3, §2.6). Branch `pl/pl3r` from main `4f6b00e4`. PL3 made every postflop builder pot-limit aware and left
+the preflop rule compiler (MC3, `gs_mccfr_rules`) no-limit only, refusing `game.limit: "pl"` in
+`parse_rules_spot` (pl3.md §3, §6 deviation 7). PL3r makes the rule layer pot-limit aware: the interpreter
+(`tools/mccfr/rules_tree.py`, the arbiter of the rule semantics, spot_v2.md §5), the C++ compiler, the fuzz
+and the goldens. PL8 (MCCFR variant plumbing) builds its PLO preflop game on the trees this package compiles.
+
+Status: design (this section and §1-§8); results in §9.
+
+## 1. Scope
+
+| In | Out (who) |
+|---|---|
+| `game.limit` and `game.variant` read by the rule layer (`RulesSpot.limit`, `RulesSpot.variant`); the limit's default by variant (plo.md §2.1) | the engines that solve pot-limit preflop trees (PL8); until then `check_preflop` (nlhe_mccfr, pushfold_exact) refuses them (§5) |
+| the pot-limit raise maximum in the interpreter and the compiler (§2) | the schema's `game.variant` enum (`plo4` …: the variant packages; the rule layer accepts the names already) |
+| the cap vocabulary: `allow` gains `"max"`; the built-in cap (rule 1) and rule 7 offer the maximum, which is an all-in only where pot-limit allows it (§3) | a new cap setting ("third entrant folds"; §3.2, decision for the user) |
+| clamping of rule sizes above the maximum, with the plo.md §5.3 warning `/tree/preflop/<r>/raise/<j>` (§4) | normalization of pot-limit preflop spots (written by PL8 with its engine; §5) |
+| `max_postflop_players` 2 and 3 under pot-limit, goldens for both (the compiler keeps accepting 2-10; the schema keeps 3) | multiway postflop under pot-limit beyond MC14's three seats |
+| PLO preflop goldens (plo_scope.md §2.6, plo.md §7 ladder), path vectors, fuzz and the node-for-node compiler-interpreter diff under pot-limit | |
+| no-limit trees bit for bit unchanged (every golden, path vector, fingerprint) | |
+
+## 2. The raise maximum
+
+plo.md §5.1: call, then raise by the pot after the call. With `cur` the current bet (spot_v2.md §5.1: at least
+the big blind), `pot` every commitment plus the antes, and `commit[p]` the actor's street commitment:
+
+    pl_max(p) = cur + pot + (cur − commit[p])                     (street bet-to)
+    cap_to(p) = min(pl_max(p), eff_allin(p))
+
+Under no-limit `pl_max` is unbounded, so `cap_to` is the effective all-in and every no-limit code path computes
+what it did before. The formula reproduces the pinned ladder (plo_scope.md §2.1, plo.md §7): with 10 chips per
+big blind, 6-max, no ante, an unopened pot of 15: open `R35`; against a 35 open the BB (10 in) 3-bets to
+`35 + 50 + 25 = 110`, a seat with nothing in to `35 + 50 + 35 = 120`; the 4-bet over 110 (opener 35 in, SB
+folded) is `110 + 150 + 75 = 335`; the 5-bet is `335 + 450 + 225 = 1,010 > 1,000`, so the all-in `A1000`.
+
+Antes are dead money in the pot (spot_v2.md §4), so they raise the maximum. A short big blind keeps the bet to
+call at the full big blind (spot_v2.md §5.1); the maximum uses the chips actually in the pot plus that call.
+
+## 3. The cap vocabulary
+
+### 3.1 `max` and `allin`
+
+`allow` gains `"max"`: the largest legal raise. It is the same action kind as `"allin"` (one `AllowBit`,
+`kAllowAllIn`): under no-limit both are the all-in; under pot-limit both are `cap_to`. The action it produces:
+
+* `eff_allin ≤ pl_max`: the all-in, token `A<to>` (amount = the effective all-in), as under no-limit. Facing it
+  is `facing: "allin"`.
+* otherwise a raise to the pot-limit maximum, token `R<pl_max>`, ordered with the sized raises (it is the
+  largest) and merged with a sized raise of the same amount. Facing it is `facing: "raise"`.
+
+The degraded forms are unchanged: an allowed `max` / `allin` that does not exceed the current bet, or one by a
+seat for which betting is not reopened, is the call.
+
+**Decided (PL3r):** both spellings are kept and mean the same in both limits (as `a` / `max` in the size grammar,
+plo.md §5.2). A rule that writes `"allin"` under pot-limit gets an info at `/tree/preflop/<r>/allow/<i>` ("plays
+as the pot-limit maximum; an all-in only where the stack is at most it"), the preflop twin of PL3's `a` info.
+Normalization (no-limit) writes the bit as `"allin"`, so no existing spot key changes; a pot-limit spot will
+write `"max"` (PL8, §5).
+
+### 3.2 The cap (rule 1) and rule 7
+
+Rule 1 (`in_pot_after > max_postflop_players`) offers fold, check and **the maximum** (plo.md §5.2: "the rules'
+cap uses max"); rule 7 (rules 4-6 removed the check) offers the maximum too. Under no-limit that is the all-in,
+so nothing changes. Under pot-limit a capped seat may fold or pot-raise (squeeze); the seats it passes are then
+capped themselves (they may fold or re-pot, and call only as the degraded all-in call of rules 5-6), so flop
+roots still have at most `max_postflop_players` live seats: the fuzz (§7) checks this on every node.
+
+The other reading, "fold, check, and the all-in only where legal" (in effect: a third entrant folds), is what
+plo_scope.md §2.6 calls the cap-2 bring-up profile. It is not the contract, and it would delete every squeeze
+at 100bb. **Decision for the user:** keep "max" (the contract, implemented), or add a cap setting later
+(e.g. `tree.cap_action: "max" | "fold"`). Measured on the `plo_pot` profile (§6): cap 2 gives 945 decision
+nodes with "max" against 112 with "fold"; cap 3 gives 2,919 against 1,253.
+
+## 4. Rule sizes under pot-limit
+
+spot_v2.md §5.4 computes a raise-to `t = max(round(size), min_to)` and drops it when `t ≥ eff_allin` ("the
+all-in, if allowed, covers it"). Under pot-limit:
+
+* if `pl_max < eff_allin`: `t = min(t, pl_max)`, a raise to the maximum (merged with an equal size or the
+  `max` action); a size above the maximum is never dropped, because the all-in is not legal there.
+* else (the all-in is legal): as no-limit, `t ≥ eff_allin` is dropped.
+
+`min_to > pl_max` cannot happen with real blinds (the pot holds at least the bet faced), but if it did the cap
+wins, as PL3's deviation 4.
+
+**Diagnostic** (plo.md §5.3): a size whose own amount (`round(size)`, before the min-raise) is above `pl_max`
+at some decision gets one warning at `/tree/preflop/<r>/raise/<j>`: "above the pot-limit maximum at N decisions
+(first at <path>); it plays as the maximum there". The compiler emits it (the condition depends on the node);
+the interpreter does not report diagnostics other than its two tree errors and is not changed for it.
+
+## 5. Spot layer and engines
+
+* `parse_rules_spot` (rules.cpp): `game.variant` is read (`nlhe`, `plo4`, `plo5`, `plo6`; absent = `nlhe`; any
+  other value is an error at `/game/variant`, where it was ignored before); `game.limit` `nl` | `pl`, absent =
+  the variant's default (`nlhe` → `nl`, `plo*` → `pl`), `fl` reserved and refused, other values refused, at
+  `/game/limit`. `validate()` adds the deck's seat limit at `/seats` (plo.md §2.3: PLO5 ≤ 9, PLO6 ≤ 7 seats;
+  the rule layer's 10 covers hold'em and PLO4). The PL3 refusal goes.
+* `RulesSpot` gains `variant` (canonical name) and `limit` (`rules::Limit`, a std-only enum: the rule layer's
+  headers may include the standard library only, so it does not use `gs::BetLimit`; the names match).
+* `check_preflop` (src/spot/spot.cpp; the check of nlhe_mccfr and pushfold_exact) keeps the compile
+  diagnostics (so a rules editor sees the pot-limit warnings) and then refuses, before ranges and
+  normalization: `game.variant` other than `nlhe` at `/game/variant` ("the preflop engines support \"nlhe\"
+  only"), `game.limit` `pl` at `/game/limit` ("pot-limit preflop spots compile, but no preflop engine solves
+  them yet"). **Decided (PL3r), conservative:** the engines' postflop projection (`postflop_root_spot`), the
+  MC10 / MC11c / MC14 postflop trees and tree/v2 (169 classes) are PL8's plumbing; accepting the spot before
+  they carry the limit would solve a pot-limit preflop over no-limit postflop trees. PL8 lifts the refusal and
+  writes the pot-limit normalization (`game.limit`, `allow` `"max"`).
+* Schema (`schemas/gs.spot.v2.json`): `allow` items gain `"max"`; the descriptions of `allow` and
+  `max_postflop_players` name the pot-limit meaning. `game.variant` is unchanged (§1).
+* spot_v2.md §5.3 (rule 1, rule 7), §5.4 (actions, sizes) and §8 (the two new rows) describe the pot-limit
+  meaning; plo.md §5.2, §5.3 and §7 point here.
+
+## 6. Goldens
+
+`tests/fixtures/mccfr/tree_counts.json` gains a case-level `game` object merged over the file's game (so a case
+can set `limit: "pl"`) and a case-level `max_postflop_players` overriding the profile's; `case_spot` in
+`rules_tree.py`, `rules_testing.cpp` and `tests/api/test_mccfr_stub.cpp` honour both. Existing cases have
+neither, so their spots are byte-identical. New profiles (bb = 100 chips, blinds 0.5 / 1):
+
+* `plo_pot` (plo_scope.md §2.6, "pot raises only, SB may complete"): one rule, `allow [fold, check, call,
+  max]`. With open limps off the non-blind seats can only fold or pot-raise unopened, the SB completes when
+  folded to, the BB checks or pot-raises.
+* `plo_menu`: a sized menu that exercises the clamp: open 2.5bb or max, SB 3bb / complete / max, BB over a limp
+  3x or max, 3-bet 3x or max, 4-bet 4x (above the pot: clamped, merged with max), then fold / call / max.
+
+Cases (game `limit: "pl"`, variant `nlhe`: the rule layer has no cards, so these are the PLO4 trees too; a unit
+test checks that `variant: "plo4"` without a limit compiles the same tree):
+
+| Case | Check | Unit |
+|---|---|---|
+| `plo_pot_2_100bb` | hand-counted (plo_scope.md §2.6, §5.5 "HU PLO"): 12 decision nodes, 33 actions, 9 flop roots, 2 all-in terminals, 11 fold terminals; ladder 3 / 9 / 27 / 81 / all-in | nodes |
+| `plo_pot_2_30bb` | hand-counted: the ladder stops at 27, then all-in at 30 | nodes |
+| `plo_pot_6_100bb`, `plo_pot_6_100bb_cap3` | interpreter = compiler (two implementations) | nodes |
+| `plo_pot_6_10bb` | short stacks: the all-in is legal from the first re-raise | nodes |
+| `plo_menu_2_100bb`, `plo_menu_6_100bb`, `plo_menu_6_100bb_cap3` | interpreter = compiler | nodes |
+| `plo_pot_6_100bb_ante` | antes raise the maximum (each 0.1bb) | nodes |
+
+The scout's 6-max counts in plo_scope.md §2.6 (126 / 1,400 / 26,396 decision nodes for caps 2 / 3 / none) came
+from a scratch script (`preflop_pl.py`) that is not in the repository and are **not** goldens: its cap rule was
+"third entrant folds" (§3.2), and even without a cap its count (26,396) differs from ours (24,661) for reasons
+the script would have to show. The HU tree, which needs no cap, matches exactly.
+
+Path vectors: `tests/fixtures/path/preflop/plo_pot_2_100bb.json` (every node: path, pot, commitments, stacks,
+actions), generated by `rules_tree.py --case-paths`, checked by the interpreter, the compiler and the stub.
+
+Unit tests (C++, `gpusolver_tests pl3r`):
+
+| Test | Checks |
+|---|---|
+| `pl3r_pot_limit_max` | the formula on hand-made states: open, 3-bet BB / IP, 4-bet, 5-bet all-in; antes; a short big blind |
+| `pl3r_ladder_6max` | plo.md §7 ladder by `walk()`: `F/F/F/R35`… with bb 10: `R35`, BB `R110`, IP `R120`, `R335`, `A1000` |
+| `pl3r_hu_pot_tree` | every path of the HU pot tree against the hand list |
+| `pl3r_max_and_allin_alias` | `max` = `allin` in both limits (identical trees); NL `max` = NL `allin` = the NL golden |
+| `pl3r_size_clamp_and_warning` | a 4x 4-bet plays as the maximum and merges with `max`; the warning's pointer and count; no warning under no-limit; a size at or above the all-in where the all-in is legal is dropped as under no-limit |
+| `pl3r_cap_offers_the_max` | rule 1 and rule 7 offer `R<pl_max>` (not the all-in) at 100bb, the all-in at 10bb |
+| `pl3r_limit_and_variant_parse` | default by variant, `fl` / unknown refused, unknown variant refused, PLO5 / PLO6 seat limits, the `allin` info under `pl` and none under `nl` |
+| `pl3r_nl_equivalence` | PV1 for the preflop: every no-limit golden case and 2,000 fuzz spots compiled under `pl`; whenever no edge of the no-limit tree exceeds the pot-limit maximum, the pot-limit tree is the same tree node for node (and otherwise it differs) |
+| `pl3r_check_preflop_refuses` | `check_preflop` refuses `pl` at `/game/limit` and `plo4` at `/game/variant`, after the compile diagnostics; `nl` still checks |
+
+## 7. Fuzz and diff
+
+* C++ property fuzz (`mccfr_rules --fuzz SEED N SEATS CAP [PL_PCT]`): `FuzzOptions::pot_limit_pct` draws the
+  limit and the `max` spelling after every existing draw and only when it is above 0, so the existing seeds give
+  the same spots. `check_properties` adds: a raise is at most `pl_max`, an all-in appears only when
+  `eff_allin ≤ pl_max`, and under pot-limit `max` never yields an all-in above the maximum. New CTest
+  `gpusolver_mccfr_rules_fuzz_cpp_pl` (5,000 spots, all pot-limit, 2-10 seats, caps 2-5).
+* Compiler vs interpreter (`compiler_diff.py --pl-pct P`): a separate random stream turns P % of the spots
+  pot-limit (and spells half their `allin` as `max`), so the existing CTests' spots do not change. New CTest
+  `gpusolver_mccfr_compiler_diff_pl` (2,000 spots, 100 % pot-limit, with the wide generator's third).
+* Interpreter fuzz (`rules_tree.py --fuzz SEED N [--pl]`): new CTest `gpusolver_mccfr_rules_fuzz_pl`.
+
+## 8. Gates
+
+| Gate | Threshold |
+|---|---|
+| No-limit unchanged | all 39 existing golden cases and 8 path vectors pass unchanged in the interpreter, the compiler and the stub; the 6-max v1 tree/v2 fingerprint stays `e915a633469c2ef3`; `mccfr_rules --batch` on 20,000 no-limit fuzz spots (both generators) gives byte-identical output to the base commit's binary |
+| Pot-limit goldens | every new case equal in interpreter, compiler and stub; the hand-counted cases equal the hand counts |
+| Properties | C++ fuzz 0 failures on 5,000 pot-limit spots (CTest) and on 200,000 in one longer run (≤ 15 min) |
+| Compiler = interpreter | 0 mismatches on 2,000 pot-limit spots (CTest) and on 3 × 10,000 in one longer run |
+| PV1 (preflop) | `pl3r_nl_equivalence`: 0 differences where the no-limit tree stays within the maximum |
+| Suite | full ctest on the box (linux-clang) passes; no GUI or Metal source changes, so the Mac runs the rule tests only |
+
+## 9. Results
+
+(filled in after the implementation)
