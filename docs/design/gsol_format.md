@@ -360,7 +360,9 @@ Status: **contract, MC0 (2026-12-07); the `hu_postflop` game is implemented (MC0
 count for a showdown (2 heads-up; MC14 three-way pots: 3, or 2 after a postflop fold) and `0xFF` for a fold,
 the incoming kinds and amounts of §4.1 (ActionTree codes, street bet-to), the pot after the action (MC14: the
 contested pot, without chips no other seat can match any more; equal to the sum heads-up) and every seat's
-commitment since the hand began; the flop root's record becomes kind 1
+commitment since the hand began, all in chips like the preflop records (the template's engine units x chip_unit;
+files saved before that fix with a chip unit other than 1 held engine units there and no longer match the rebuilt
+tree); the flop root's record becomes kind 1
 with one child and flags bit 1. `state/*` of a blueprint hold every decision node of the public tree in
 node-id order (169 × k preflop, B × k postflop). A `preflop_only` save of a blueprint is an `nlhe_preflop`
 file. The header's `abstraction.fingerprint` may be `"synthetic:mod:F,T,R"` (a test abstraction without a
