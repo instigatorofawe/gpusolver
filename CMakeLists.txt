@@ -211,13 +211,16 @@ include(GsAbs)  # gs_abs: the postflop card abstraction and gs.abs/1 (docs/desig
 add_library(gpusolver_core STATIC
   src/core/action_tree.cpp
   src/core/hand_categories.cpp
+  src/core/hand_set.cpp
   src/core/isomorphism.cpp
   src/core/node_lock.cpp
   src/core/node_values.cpp
+  src/core/omaha_terminal.cpp
   src/core/pfs_ref.cpp
   src/core/solver.cpp
   src/core/solver_common.cpp
   src/core/solver_cpu.cpp
+  src/core/solver_omaha.cpp
   src/core/solver_ref.cpp
   src/core/solver_tied.cpp
   src/core/terminal_eval.cpp
