@@ -33,6 +33,7 @@ AppPaths AppPaths::under(const fs::path& dir) {
   p.state_file = dir / "state.json";
   p.recovery_dir = dir / "Recovery";
   p.rake_file = dir / "rake_structures.json";  // UA5
+  p.abstraction_file = dir / "abstractions.json";  // UA7
   return p;
 }
 
@@ -72,6 +73,9 @@ void AppModel::load() {
   err.clear();
   rake_library_ = RakeLibrary(paths_.rake_file);  // UA5
   if (!rake_library_.load(&err) || !err.empty()) load_errors_.push_back("Rake structures: " + err);
+  err.clear();
+  abstraction_library_ = AbstractionLibrary(paths_.abstraction_file);  // UA7
+  if (!abstraction_library_.load(&err) || !err.empty()) load_errors_.push_back("Card abstractions: " + err);
   err.clear();
   const fs::path root = library_root();
   if (!ensure_library(root, &err)) load_errors_.push_back("Library: " + err);
@@ -385,6 +389,21 @@ bool AppModel::rename_favorite(size_t index, const std::string& title) {
 bool AppModel::is_favorite(const Workspace& w) const {
   const std::string id = w.solution_id();
   return !id.empty() && favorites_.contains(id, w.browser().path());
+}
+
+// UA7: tasks that ended since the last poll go into the library (ua7.md §3.4).
+std::vector<AbstractionTaskSnapshot> AppModel::poll_abstractions() {
+  std::vector<AbstractionTaskSnapshot> ended = abstraction_builds_.finished_since(abstraction_seen_);
+  for (const AbstractionTaskSnapshot& s : ended) {
+    abstraction_seen_ = std::max(abstraction_seen_, s.id);
+    if (s.state != AbstractionTaskState::kDone) continue;
+    if (s.kind == AbstractionTaskKind::kBuild)
+      abstraction_library_.record(s.result, s.spec, s.name, s.elapsed_s);
+    else
+      abstraction_library_.record(s.result, std::nullopt, std::string(), 0);
+  }
+  if (!ended.empty()) abstraction_library_.refresh();
+  return ended;
 }
 
 }  // namespace gs::app

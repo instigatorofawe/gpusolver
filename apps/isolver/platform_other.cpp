@@ -32,6 +32,8 @@ void reveal_in_file_manager(const std::filesystem::path& p) {
 
 void activate_app() {}
 
+void request_attention() {}  // UA7
+
 int native_menu_key_equivalent(std::string_view, bool, bool, bool, bool) { return -1; }
 
 std::string native_menu_item_info(std::string_view) { return ""; }

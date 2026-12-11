@@ -20,6 +20,8 @@
 #include "app/library.hpp"
 #include "app/library_model.hpp"  // StoreRef
 #include "app/query_worker.hpp"
+#include "app/abstraction_builds.hpp"   // UA7
+#include "app/abstraction_library.hpp"  // UA7
 #include "app/rake_library.hpp"
 #include "app/recent_files.hpp"
 #include "app/settings.hpp"
@@ -37,6 +39,7 @@ struct AppPaths {
   std::filesystem::path recovery_dir;   // crash-recovery copies of edited documents
   std::filesystem::path templates_dir;  // built-in templates (schemas/examples shipped with the app)
   std::filesystem::path rake_file;      // UA5: the user's rake structures (rake_structures.json)
+  std::filesystem::path abstraction_file;  // UA7: names of card abstractions (abstractions.json)
   // settings_dir() / {settings.json, recent.json, state.json, Recovery, rake_structures.json}; templates_dir stays
   // empty.
   static AppPaths defaults();
@@ -61,6 +64,12 @@ class AppModel {
   UiStateStore& ui_state() { return ui_state_; }
   Favorites& favorites() { return favorites_; }
   RakeLibrary& rake_library() { return rake_library_; }  // UA5: built-in and user rake structures
+  // UA7 (ua7.md §2.4): the card-abstraction library and the app's background builds, shared by every window.
+  AbstractionLibrary& abstraction_library() { return abstraction_library_; }
+  AbstractionBuilds& abstraction_builds() { return abstraction_builds_; }
+  // Records the tasks that ended since the last call in the library (names, settings) and returns them; every
+  // window's poll calls it, so a build that ends is recorded by whichever window polls first.
+  std::vector<AbstractionTaskSnapshot> poll_abstractions();
   SolverRegistry& registry() { return registry_; }
   const SolverRegistry& registry() const { return registry_; }
   std::filesystem::path library_root() const { return settings_.current().library_root_path(); }
@@ -204,6 +213,8 @@ class AppModel {
   UiStateStore ui_state_;
   Favorites favorites_;
   RakeLibrary rake_library_;  // UA5
+  AbstractionLibrary abstraction_library_;  // UA7
+  uint64_t abstraction_seen_ = 0;           // UA7: the last ended task recorded
   SolverRegistry registry_;
   std::vector<std::unique_ptr<Workspace>> windows_;
   std::vector<std::string> load_errors_;
@@ -235,6 +246,7 @@ class AppModel {
   struct OwnStore;
   std::shared_ptr<OwnStore> own_store_;
   std::shared_ptr<bool> exact_alive_ = std::make_shared<bool>(true);
+  AbstractionBuilds abstraction_builds_;  // UA7: its worker uses nothing else here (cancelled and joined at the end)
   QueryWorker exact_worker_;  // last: joined first, while the rest is still alive
 };
 

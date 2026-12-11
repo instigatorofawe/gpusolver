@@ -30,6 +30,7 @@
 #include "app/preflop.hpp"
 #include "platform.hpp"
 #include "preflop_tab.hpp"             // MC7
+#include "abstraction_controller.hpp"  // UA7
 #include "rake_editor_controller.hpp"  // UA5
 #include "threeway_tab.hpp"            // UA4
 #include "runouts_controller.hpp"      // U10
@@ -199,6 +200,50 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
       [this] {
         if (!ws_ || closing_) return;
         if (pf_) pf_->push_rake();
+        window_->invoke_focus_tree_tab();
+      }});
+  // UA7: the card-abstraction sheet, the Postflop section's Build / Find…, the app's background builds' waits.
+  abs_ = std::make_unique<AbstractionController>(app_, *window_, AbstractionController::Host{
+      [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); },
+      [this]() -> gs::app::Workspace* { return ws_ && !closing_ ? ws_ : nullptr; },
+      [this]() -> gs::app::PreflopTabModel* { return pf_ && ws_ && !closing_ ? &pf_->model() : nullptr; },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (pf_) {
+          pf_->refresh();
+          pf_->push_abstraction();
+        }
+        refresh_job_view();
+        apply_spot_summary();
+        update_title();
+        refresh_menus();
+      },
+      [this] {  // Solve when built: Go when the tree is built, else Build then Go when Ready
+        if (!ws_ || closing_) return;
+        if (ws_->can("solver.go")) {
+          command("solver.go");
+        } else if (ws_->can("tree.build")) {
+          autostart_ = true;
+          went_ = false;
+          command("tree.build");
+        }
+      },
+      [this](const fs::path& f) { use_abstraction_file(f); },
+      [this](std::function<void(std::optional<fs::path>)> done) {
+        DialogRequest r;
+        r.kind = DialogKind::kOpen;
+        r.title = "Import Card Abstraction";
+        r.filters = {{"Card abstraction", {"gsabs"}}};
+        r.parent = &window_->window();
+        std::weak_ptr<bool> alive = alive_;
+        app_.dialogs().run(r, [alive, done](std::optional<fs::path> p) {
+          if (!alive.expired()) done(p);
+        });
+      },
+      [this] { drop_hover(); },
+      [this] {
+        if (!ws_ || closing_) return;
+        if (pf_) pf_->refresh();
         window_->invoke_focus_tree_tab();
       }});
   tree_editor_ = std::make_unique<TreeEditorController>(
@@ -938,6 +983,10 @@ bool Document::shell_command(std::string_view id) {
     return false;
   } else if (id == "help.help") {
     set_status("iSolver Help: docs/design/gui.md in the source tree");
+  } else if (id == "solver.abstractions") {  // UA7: Solve ▸ Card Abstractions…
+    if (abs_) abs_->command("abstraction.library");
+  } else if (id.starts_with("abstraction.")) {  // UA7: the Postflop section, the picker's Custom..., the Browser
+    if (!abs_ || !abs_->command(id)) return false;
   } else if (id == "rake.editor" || id == "rake.editor.library") {  // UA5: the preflop tab's Rake ▸ Custom...
     if (rake_)
       rake_->open(id == "rake.editor" && pf_ ? gs::app::RakeEditorModel::Purpose::kPreflop
@@ -1182,6 +1231,7 @@ void Document::request_close(std::function<void(bool)> done) {
   // A close in progress (its question, its save): this request joins it; asking again would replace the
   // Workspace's pending answer.
   if (in_progress) return;
+  if (!asking_ && close_quits_with_build()) return;
   if (asking_) {
     // Another question of this window is open (a save dialog, the rebuild question): the close guard runs
     // once it is answered (settle_close).
@@ -1191,11 +1241,23 @@ void Document::request_close(std::function<void(bool)> done) {
   handle(ws_->request_close());
 }
 
+bool Document::close_quits_with_build() {
+  // UA7: the last window's close quits the app and so cancels a running abstraction build: the app's Quit question
+  // asks instead (Quit closes this window through the quit; Keep Building keeps it).
+  if (!app_.close_asks_quit(*this)) return false;
+  auto done = std::move(close_done_);
+  close_done_ = nullptr;
+  close_deferred_ = false;
+  if (done) done(false);
+  return true;
+}
+
 void Document::settle_close() {
   if (!close_done_ || closing_ || asking_ || !ws_) return;
   if (ws_->awaiting_save() || ws_->has_pending()) return;  // a save continues the close in tick()
   if (close_deferred_) {  // the question that was open when the close came is answered: close now
     close_deferred_ = false;
+    if (close_quits_with_build()) return;
     handle(ws_->request_close());
     return;
   }
@@ -1231,6 +1293,7 @@ void Document::close_confirmed() {
   if (compare_nodes_) compare_nodes_->detach();
   if (pf_) pf_->detach();
   if (rake_) rake_->detach();
+  if (abs_) abs_->detach();  // UA7: a running build goes on (the app's)
   if (tw_) tw_->detach();  // UA4
   frame_at_close_ = current_frame();
   window_->hide();
@@ -1476,6 +1539,7 @@ void Document::tick() {
   if (tree_) tree_->tick();  // S2 U3: the estimate's debounce, the state strip
   if (pf_) pf_->tick();      // MC7
   if (rake_) rake_->tick();  // UA5: the library from another window, the tree tab's row
+  if (abs_) abs_->tick();    // UA7: the build strip, the library, builds that ended
   if (tw_) tw_->tick();      // UA4
   sync_link_bar();           // UA2
   sync_status();

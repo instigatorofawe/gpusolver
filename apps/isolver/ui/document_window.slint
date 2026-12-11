@@ -28,6 +28,7 @@ import { SaveSolutionSheet } from "files/solution_panels.slint";  // S2 U4a
 import { BrowserNav } from "browser/nav_state.slint";              // S2 U4a
 import { GameChooserSheet, GameChooserState } from "files/game_chooser.slint";  // UA3
 import { RakeEditorSheet, RakeEditorState } from "files/rake_editor.slint";  // UA5
+import { AbstractionSheet, AbstractionSheetState } from "files/abstraction_sheet.slint";  // UA7
 
 export component DocumentWindow inherits Window {
     title: window-title;
@@ -224,6 +225,7 @@ export component DocumentWindow inherits Window {
     public function focus-save-sheet() { save-sheet.focus-sheet(); }
     public function focus-game-chooser() { game-chooser.focus-sheet(); }  // UA3
     public function focus-rake-editor() { rake-editor.focus-sheet(); }  // UA5
+    public function focus-abstraction-sheet() { abstraction-sheet.focus-sheet(); }  // UA7
     // ---- end U4a
 
     // Menu order (gui.md §2.12 "Menu order", decisions of 2026-12-07): macOS iSolver | File | Edit | Favorites | View |
@@ -544,5 +546,10 @@ export component DocumentWindow inherits Window {
     rake-editor := RakeEditorSheet {
         x: 0; y: 0; width: root.width; height: root.height;
         visible: RakeEditorState.open;
+    }
+    // ---- UA7: the card-abstraction sheet (Abstraction ▸ Custom..., Manage…, Solve ▸ Card Abstractions…).
+    abstraction-sheet := AbstractionSheet {
+        x: 0; y: 0; width: root.width; height: root.height;
+        visible: AbstractionSheetState.open;
     }
 }

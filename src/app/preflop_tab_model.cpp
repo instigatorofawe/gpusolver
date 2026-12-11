@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/format.hpp"
+#include "app/live_fields.hpp"  // UA7: the build's ETA
 #include "gpusolver/api/engine.hpp"
 
 namespace gs::app {
@@ -478,30 +479,25 @@ const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view
          });
          return true;
        }},
-      {"pf.abstraction",  // UA3
-       // The presets of gsabs build, then what the document names when it is another.
+      {"pf.abstraction",  // UA3; UA7: the library's other entries and Custom...
+       // The presets of gsabs build, the library's other abstractions, what the document names when it is none of
+       // them, then Custom... (the abstraction sheet; writes nothing here).
        [](const PreflopTabModel& m) {
          std::vector<std::string> v;
-         for (const auto& p : gs::api::abstraction_presets()) v.push_back(abstraction_preset_title(p));
-         const SpotDocument& d = m.ws_.document().doc();
-         const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
-         if (b.preset < 0 && !b.fingerprint.empty()) {
-           const bool synthetic = b.fingerprint.starts_with("synthetic:");
-           v.push_back((synthetic ? "Synthetic (testing): " : "From the document: ") +
-                       (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
-                                     : std::string("bucket counts not given")));
-         } else if (b.fingerprint.empty() && m.abstraction_active()) {
-           v.push_back("None: choose one");  // what the options say; any preset (Default too) then writes itself
-         }
+         for (const AbstractionItem& a : m.abstraction_items()) v.push_back(a.title);
          return v;
        },
        [](const PreflopTabModel& m) {
+         const std::vector<AbstractionItem> items = m.abstraction_items();
          const SpotDocument& d = m.ws_.document().doc();
          const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
-         if (b.preset >= 0) return b.preset;
-         // Another abstraction, or none named while postflop is on, is the extra last item ("From the document",
+         if (!b.fingerprint.empty())
+           for (size_t i = 0; i < items.size(); ++i)
+             if (items[i].kind != AbstractionItem::kEditor && items[i].fingerprint == b.fingerprint) return int(i);
+         // Another abstraction, or none named while postflop is on, is the extra item ("From the document",
          // "None"); with postflop off (the control disabled) the default is shown.
-         if (!b.fingerprint.empty() || m.abstraction_active()) return int(gs::api::abstraction_presets().size());
+         for (size_t i = 0; i < items.size(); ++i)
+           if (items[i].kind == AbstractionItem::kDocument) return int(i);
          const auto presets = gs::api::abstraction_presets();
          for (size_t i = 0; i < presets.size(); ++i)
            if (presets[i].id == "default") return int(i);
@@ -509,16 +505,13 @@ const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view
        },
        [](const PreflopTabModel& m) { return m.abstraction_active(); },
        [](PreflopTabModel& m, int index) {
-         const auto presets = gs::api::abstraction_presets();
-         // The extra item ("From the document", "None") is what the options already say: nothing to write.
-         if (size_t(index) >= presets.size() || presets[size_t(index)].fingerprint.empty()) return false;
-         m.ws_.document().update("Change Card Abstraction", [&](SpotDocument& d) {
-           SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
-           if (!d.engine) e.engine_id = preferred_preflop_engine(m.setup_), e.options_json = "{}";
-           e.options_json = with_abstraction_preset(e.options_json, size_t(index));
-           d.engine = e;
-         });
-         return true;
+         const std::vector<AbstractionItem> items = m.abstraction_items();
+         if (size_t(index) >= items.size()) return false;
+         const AbstractionItem& a = items[size_t(index)];
+         // The document's own item is what the options already say; Custom... opens the sheet: nothing to write.
+         if (a.kind == AbstractionItem::kDocument || a.kind == AbstractionItem::kEditor || a.fingerprint.empty())
+           return false;
+         return m.apply_abstraction(a.fingerprint, a.buckets);
        }},
       {"pf.perf",
        [](const PreflopTabModel&) -> std::vector<std::string> { return {"Balanced", "Background", "Max"}; },
@@ -830,6 +823,19 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
   if (!abstraction_active()) return a;
   const SpotDocument& d = ws_.document().doc();
   const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+  // UA7: the app's own build this document waits on (a custom build: its fingerprint is known only at the end).
+  if (abs_builds_ && pending_build_ != 0) {
+    const AbstractionTaskSnapshot s = abs_builds_->snapshot();
+    if (s.id == pending_build_ && s.running()) {
+      a.state = gs::api::AbstractionFileState::kBuilding;
+      a.label = "Building";
+      a.app_build = true;
+      a.detail = s.name + ": " + std::to_string(int(s.fraction * 100)) + "%" +
+                 (s.phase_name.empty() ? std::string() : " · " + s.phase_name) +
+                 (s.eta_s >= 0 ? " · " + live::elapsed(s.eta_s) + " left" : std::string());
+      return a;
+    }
+  }
   if (b.fingerprint.starts_with("synthetic:")) {
     a.state = gs::api::AbstractionFileState::kCached;
     a.label = "Synthetic";
@@ -845,6 +851,27 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
   const std::string preset = b.preset >= 0 ? presets[size_t(b.preset)].id : std::string();
   const gs::api::AbstractionCacheEntry e = gs::api::abstraction_cache_entry(b.fingerprint, preset);
   a.state = e.state;
+  // The settings that build it: a preset's, or the library's entry (UA7).
+  if (b.preset >= 0) {
+    gs::api::AbstractionBuildSpec s;
+    if (gs::api::abstraction_spec_of_preset(preset, s)) a.spec = s;
+  } else if (abs_lib_) {
+    if (const AbstractionEntry* le = abs_lib_->find(b.fingerprint); le && le->spec) a.spec = le->spec;
+  }
+  // The app's own build of this fingerprint (a preset's is known before it is built).
+  if (abs_builds_ && e.state != gs::api::AbstractionFileState::kCached) {
+    const AbstractionTaskSnapshot s = abs_builds_->snapshot();
+    if (s.running() && s.kind == AbstractionTaskKind::kBuild && a.spec && s.spec.buckets == a.spec->buckets &&
+        s.spec.lloyd_updates == a.spec->lloyd_updates && s.spec.seed == a.spec->seed) {
+      a.state = gs::api::AbstractionFileState::kBuilding;
+      a.label = "Building";
+      a.app_build = true;
+      a.detail = std::to_string(int(s.fraction * 100)) + "%" +
+                 (s.phase_name.empty() ? std::string() : " · " + s.phase_name) +
+                 (s.eta_s >= 0 ? " · " + live::elapsed(s.eta_s) + " left" : std::string());
+      return a;
+    }
+  }
   switch (e.state) {
     case gs::api::AbstractionFileState::kCached:
       a.label = "Cached";
@@ -854,18 +881,87 @@ PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
       a.label = "Building";
       a.detail = "gsabs build --preset " + preset + " is running.";
       break;
-    case gs::api::AbstractionFileState::kMissing:
+    case gs::api::AbstractionFileState::kMissing: {
       a.label = "Missing";
+      std::string est;
+      if (a.spec) {
+        gs::api::AbstractionBuildSpec s = *a.spec;
+        s.threads = std::max(1, gs::api::abstraction_build_threads(0) - 1);
+        const gs::api::AbstractionBuildEstimate x = gs::api::estimate_abstraction_build(s);
+        if (x.status.ok())
+          est = " (about " + live::elapsed(x.seconds) + ", " + NumberFormat::bytes(x.peak_bytes) + ")";
+      }
       if (!preset.empty()) {
-        a.detail = "Run gsabs build --preset " + preset + (preset == "default" ? " (about 9 min, 3.7 GB)" : "");
+        a.detail = "Build it here" + est + ", or run gsabs build --preset " + preset;
         // A fingerprint not yet confirmed by a preset build: the build may write another file (open in ua3.md).
         if (!presets[size_t(b.preset)].verified) a.detail += " (its fingerprint is unverified)";
+      } else if (a.spec) {
+        a.detail = "Not in the cache: Build makes it from its settings" + est + ".";
       } else {
         a.detail = e.path.empty() ? "Not a valid fingerprint: " + b.fingerprint : "Not in the cache: " + e.path;
       }
+      a.can_build = a.spec.has_value() && !(abs_builds_ && abs_builds_->busy());
       break;
+    }
   }
   return a;
+}
+
+// ---- UA7: the library's entries in the picker -----------------------------------------------------------------
+
+void PreflopTabModel::set_abstraction_sources(const AbstractionLibrary* library, const AbstractionBuilds* builds) {
+  abs_lib_ = library;
+  abs_builds_ = builds;
+}
+
+std::vector<PreflopTabModel::AbstractionItem> PreflopTabModel::abstraction_items() const {
+  std::vector<AbstractionItem> v;
+  const auto presets = gs::api::abstraction_presets();
+  for (const auto& p : presets)
+    v.push_back({abstraction_preset_title(p), p.fingerprint, {p.buckets, p.buckets, p.buckets}, AbstractionItem::kPreset});
+  // Test tables are listed only when the app builds nothing else (the GUI gate): an engine cannot load them.
+  const bool test_ok = abs_builds_ && abs_builds_->test_tables();
+  if (abs_lib_)
+    for (const AbstractionEntry& e : abs_lib_->entries())
+      if (e.preset < 0 && e.usable() && e.state != AbstractionEntryState::kDamaged && (test_ok || !e.test_tables()))
+        v.push_back({e.name + ": " + abstraction_buckets_text(e.buckets()), e.fingerprint, e.buckets(),
+                     AbstractionItem::kLibrary});
+  const SpotDocument& d = ws_.document().doc();
+  const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+  bool listed = false;
+  for (const AbstractionItem& a : v) listed = listed || (!b.fingerprint.empty() && a.fingerprint == b.fingerprint);
+  if (!listed && !b.fingerprint.empty()) {
+    const bool synthetic = b.fingerprint.starts_with("synthetic:");
+    v.push_back({(synthetic ? "Synthetic (testing): " : "From the document: ") +
+                     (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
+                                   : std::string("bucket counts not given")),
+                 b.fingerprint, b.buckets, AbstractionItem::kDocument});
+  } else if (b.fingerprint.empty() && abstraction_active()) {
+    // What the options say; any preset (Default too) then writes itself.
+    v.push_back({"None: choose one", std::string(), {0, 0, 0}, AbstractionItem::kDocument});
+  }
+  v.push_back({"Custom...", std::string(), {0, 0, 0}, AbstractionItem::kEditor});
+  return v;
+}
+
+int PreflopTabModel::abstraction_editor_item() const { return int(abstraction_items().size()) - 1; }
+
+bool PreflopTabModel::apply_abstraction(const std::string& fingerprint, const std::array<uint32_t, 3>& buckets) {
+  if (ws_.browse_mode() || !readable_) return false;
+  const SpotDocument& cur = ws_.document().doc();
+  const std::string before = cur.engine ? cur.engine->options_json : std::string();
+  const std::string after = with_abstraction(before.empty() ? std::string("{}") : before, fingerprint, buckets);
+  if (after == before || blueprint_abstraction(after).fingerprint.empty()) return false;
+  ws_.document().update("Change Card Abstraction", [&](SpotDocument& d) {
+    SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
+    if (!d.engine) e.engine_id = preferred_preflop_engine(setup_), e.options_json = "{}";
+    e.options_json = with_abstraction(e.options_json, fingerprint, buckets);
+    d.engine = e;
+  });
+  // A choice made here while a build was pending supersedes it: the build's end leaves the document as it is.
+  pending_build_ = 0;
+  sync();
+  return true;
 }
 
 // ---- Calculation column ------------------------------------------------------------------------------------

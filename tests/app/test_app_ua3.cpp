@@ -558,7 +558,8 @@ TEST(app_ua3_postflop_section) {
   // The abstraction preset: the default, the list (bring-up, default, the ladder), a change in the engine options.
   CHECK(m.choice_enabled("pf.abstraction"));
   const auto items = m.choice_items("pf.abstraction");
-  CHECK(items.size() == 7 && items[0].starts_with("Bring-up") && items[1].starts_with("Default"));
+  CHECK(items.size() == 8 && items[0].starts_with("Bring-up") && items[1].starts_with("Default"));
+  CHECK(items.back() == "Custom...");  // UA7: the abstraction sheet
   CHECK(m.choice("pf.abstraction") == 1);
   m.set_choice("pf.abstraction", int(preset_index("bringup")));
   json o = json::parse(w.document().doc().engine->options_json);
@@ -616,7 +617,7 @@ TEST(app_ua3_postflop_section) {
     m.sync();
     st = m.abstraction_state();
     CHECK(st.label == "Missing" && st.detail.find("Not a valid fingerprint") != std::string::npos);
-    CHECK(m.choice("pf.abstraction") == 7 && m.choice_items("pf.abstraction").back().starts_with("From the document"));
+    CHECK(m.choice("pf.abstraction") == 7 && m.choice_items("pf.abstraction")[7].starts_with("From the document"));
     CHECK(w.perform("edit.undo").ok() && w.perform("edit.undo").ok());  // back to bring-up
     m.sync();
     CHECK(m.choice("pf.abstraction") == 0);
@@ -630,14 +631,14 @@ TEST(app_ua3_postflop_section) {
     d.engine->options_json = oo.dump();
   }));
   m.sync();
-  CHECK(m.choice_items("pf.abstraction").size() == 8 && m.choice_items("pf.abstraction").back() == "None: choose one");
+  CHECK(m.choice_items("pf.abstraction").size() == 9 && m.choice_items("pf.abstraction")[7] == "None: choose one");
   CHECK(m.choice("pf.abstraction") == 7 && m.abstraction_state().label == "None");
   m.set_choice("pf.abstraction", 7);  // "None" again: nothing to write
   CHECK(!json::parse(w.document().doc().engine->options_json).contains("abstraction"));
   m.set_choice("pf.abstraction", int(preset_index("default")));
   o = json::parse(w.document().doc().engine->options_json);
   CHECK(o["abstraction"]["fingerprint"] == kDefaultAbstraction && o["buckets"]["river"] == 1000);
-  CHECK(m.choice("pf.abstraction") == 1 && m.choice_items("pf.abstraction").size() == 7);
+  CHECK(m.choice("pf.abstraction") == 1 && m.choice_items("pf.abstraction").size() == 8);
   CHECK(m.abstraction_state().label != "None");
   // An all-zero fingerprint is none too (the engine's reading).
   CHECK(w.document().update("zero", [](SpotDocument& d) {
@@ -655,8 +656,8 @@ TEST(app_ua3_postflop_section) {
     d.engine->options_json = oo.dump();
   }));
   m.sync();
-  CHECK(m.choice_items("pf.abstraction").size() == 8 && m.choice("pf.abstraction") == 7);
-  CHECK(m.choice_items("pf.abstraction").back() == "Synthetic (testing): 8 buckets a street");
+  CHECK(m.choice_items("pf.abstraction").size() == 9 && m.choice("pf.abstraction") == 7);
+  CHECK(m.choice_items("pf.abstraction")[7] == "Synthetic (testing): 8 buckets a street");
   CHECK(m.abstraction_state().label == "Synthetic");
   m.set_choice("pf.abstraction", 7);  // choosing it again changes nothing
   CHECK(json::parse(w.document().doc().engine->options_json)["buckets"]["flop"] == 8);

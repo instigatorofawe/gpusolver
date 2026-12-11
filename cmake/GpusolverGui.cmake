@@ -63,7 +63,9 @@ if(GPUSOLVER_BUILD_TESTS)
   target_link_libraries(gpusolver_app_tests PRIVATE gpusolver_app gpusolver_options)
   target_compile_definitions(gpusolver_app_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   add_test(NAME gpusolver_app_tests COMMAND gpusolver_app_tests)
-  set_tests_properties(gpusolver_app_tests PROPERTIES TIMEOUT 120)
+  # The macOS CI runner takes 101-110 s for this binary on main (2026-12-11) and UA7's tests add about 10 s;
+  # Linux runners take 65-80 s. 300 s leaves room without hiding a hang for long.
+  set_tests_properties(gpusolver_app_tests PROPERTIES TIMEOUT 300)
   # ODR guard: one TU that includes every src/app header, so two headers that define the same name in
   # gs::app (s1/core's and s1/components' LineBox once linked silently into one binary with two layouts)
   # fail to compile instead of corrupting memory at run time. CONFIGURE_DEPENDS re-globs on a new header.

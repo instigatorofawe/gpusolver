@@ -184,6 +184,35 @@ export component PreflopTab inherits Rectangle {
                             }
                             Caption { text: PreflopState.abstraction-detail; wrap: word-wrap; horizontal-stretch: 1; }
                         }
+                        // UA7: Build / Find… / Cancel / Manage… (docs/design/ua7.md §4.2). Probe slots 380-383.
+                        if PreflopState.postflop: HorizontalLayout {
+                            spacing: Space.sm;
+                            alignment: start;
+                            if PreflopState.abstraction-can-build: LinkButton {
+                                text: "Build";
+                                tip: "Build this card abstraction here, in the background (the estimate is above)";
+                                slot: 380;
+                                clicked => { PreflopState.abstraction-action("abstraction.build"); }
+                            }
+                            if PreflopState.abstraction-can-find: LinkButton {
+                                text: "Find…";
+                                tip: "Import its .gsabs file into the abstraction cache";
+                                slot: 381;
+                                clicked => { PreflopState.abstraction-action("abstraction.find"); }
+                            }
+                            if PreflopState.abstraction-can-cancel: LinkButton {
+                                text: "Cancel build";
+                                tip: "Stop the card abstraction build (nothing is written)";
+                                slot: 382;
+                                clicked => { PreflopState.abstraction-action("abstraction.cancel"); }
+                            }
+                            LinkButton {
+                                text: "Manage…";
+                                tip: "The card abstraction library: names, files, custom bucket counts";
+                                slot: 383;
+                                clicked => { PreflopState.abstraction-action("abstraction.library"); }
+                            }
+                        }
                         Rectangle { height: Space.xs; }
                         SectionHeading { text: "Rules tree"; }
                         for r in PreflopState.rule-lines: Caption { text: r; wrap: word-wrap; }

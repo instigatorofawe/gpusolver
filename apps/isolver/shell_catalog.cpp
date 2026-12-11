@@ -61,6 +61,8 @@ constexpr std::array kExtras = {
     Extra{"view.fullscreen", M::kView, "Enter Full Screen", kFullScreen},
     // Tree
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, Feature::kTreeEditor},
+    // Solver
+    Extra{"solver.abstractions", M::kSolver, "Card Abstractions...", None()},  // UA7 (unified_app.md §3.10)
     // Analysis
     Extra{"analysis.runouts", M::kAnalysis, "Runouts (Hotness)", PS("H"), false, Feature::kRunouts},
     Extra{"analysis.range_explorer", M::kAnalysis, "Range Explorer", PS("X")},  // U7
@@ -211,6 +213,7 @@ constexpr std::array kLayout = {
     MenuSlot{"solver.backend.hybrid", M::kSolver, "sub:backend"},
     MenuSlot{"solver.backend.cpu", M::kSolver, "sub:backend"},
     MenuSlot{"solver.show_log", M::kSolver, "s1"},
+    MenuSlot{"solver.abstractions", M::kSolver, "s1"},  // UA7
     // Analysis
     MenuSlot{"analysis.runouts", M::kAnalysis, "s0"},
     MenuSlot{"analysis.range_explorer", M::kAnalysis, "s0"},

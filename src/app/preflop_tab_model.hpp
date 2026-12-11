@@ -20,6 +20,8 @@
 #include <string_view>
 #include <vector>
 
+#include "app/abstraction_builds.hpp"   // UA7
+#include "app/abstraction_library.hpp"  // UA7
 #include "app/preflop.hpp"
 #include "app/rake_library.hpp"
 #include "app/workspace.hpp"
@@ -100,8 +102,24 @@ class PreflopTabModel {
     gs::api::AbstractionFileState state = gs::api::AbstractionFileState::kMissing;
     std::string label;   // "Cached", "Missing", "Building", "" when postflop is off
     std::string detail;  // the file, or how to build it
+    // UA7: the settings that build it (a preset's, or the library entry's), whether Build is offered (Missing, the
+    // settings known, no other build running), and whether the app's own build is the one running.
+    std::optional<gs::api::AbstractionBuildSpec> spec;
+    bool can_build = false;
+    bool app_build = false;
   };
   AbstractionState abstraction_state() const;
+  // ---- UA7 (docs/design/ua7.md §4.2): the picker lists the presets, the library's other entries, the document's own
+  // (when none of them), then "Custom..." (the abstraction sheet). A pending build: the app's build this document
+  // waits on (a custom one: its state shows Building until it ends, when the controller writes its fingerprint).
+  void set_abstraction_sources(const AbstractionLibrary* library, const AbstractionBuilds* builds);
+  int abstraction_editor_item() const;  // the index of "Custom..."
+  void set_pending_build(uint64_t id) { pending_build_ = id; }
+  uint64_t pending_build() const { return pending_build_; }
+  // Writes the abstraction into the engine options (fingerprint, file_hint, buckets): one undo step "Change Card
+  // Abstraction"; false when nothing changed (or browse mode). A change clears the pending build (the user's later
+  // choice wins over "Use in this document when built").
+  bool apply_abstraction(const std::string& fingerprint, const std::array<uint32_t, 3>& buckets);
 
   // ---- The calculation column, capability-gated.
   std::string engine_line() const;               // "nlhe_mccfr_stub: synthetic preflop engine (stub)"
@@ -165,6 +183,16 @@ class PreflopTabModel {
   };
   std::vector<RakeItem> rake_items() const;
   const RakeLibrary* rake_lib_ = nullptr;
+  // UA7: the picker's items (presets, the library's others, the document's own, Custom...).
+  struct AbstractionItem {
+    std::string title, fingerprint;
+    std::array<uint32_t, 3> buckets{0, 0, 0};
+    enum Kind : uint8_t { kPreset, kLibrary, kDocument, kEditor } kind = kPreset;
+  };
+  std::vector<AbstractionItem> abstraction_items() const;
+  const AbstractionLibrary* abs_lib_ = nullptr;
+  const AbstractionBuilds* abs_builds_ = nullptr;
+  uint64_t pending_build_ = 0;
   bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
   std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field

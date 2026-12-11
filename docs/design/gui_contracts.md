@@ -1564,3 +1564,32 @@ UI goes in a LiveText or LiveRow with a template from `gs::app::live`, never in 
 (`kCount` 96); on under `--gate`, `--e2e` and `--perf`. The UA6 gate (gate_ua6.cpp) samples them with TreeState's
 and ViewsBridge's probes and fails on any move; `clear_live_probes()` empties the slots and bumps the epoch so a
 probe that went away shows as gone.
+
+### 4.24 UA7 additions: the card-abstraction library and in-app builds (C1, C3′, C10′; 2026-12-10)
+
+Additive; ua7.md has the design. Nothing existing changes meaning: `pf.abstraction` keeps items 0..6 (the presets)
+and gains the library's other entries and "Custom..." after them.
+
+| Name | What |
+|---|---|
+| `gpusolver/api/abstractions.hpp` (C1) | `AbstractionBuildSpec` (buckets a street, Lloyd updates, seed, threads, dir, `test_tables`), `check_abstraction_spec`, `abstraction_spec_preset` / `abstraction_spec_of_preset`, `estimate_abstraction_build` (seconds, peak bytes, file bytes, per phase; available memory), `AbstractionBuildControl` (cancel, phase, fraction), `build_abstraction` (blocking; the caller's thread), `abstraction_build_phases()`, `AbstractionFileInfo`, `read_abstraction_file`, `list_abstraction_files`, `import_abstraction_file`, `delete_abstraction_file`, `abstraction_cache_folder()`; all `noexcept` |
+| `gpusolver/abs/control.hpp` (gs_abs) | `BuildPhase`, `BuildControl`, `BuildCancelled`, `ControlScope` (thread-local; the pipeline's chunks check it); `build_abstraction(..., const BuildControl*)`, `estimate_build`, `read_summary` |
+| `gs::app::AbstractionLibrary` (C3′) | the presets, the cache's files, the app's records (`abstractions.json`: names, settings, build time); refresh, rename, forget, record, `with_abstraction` |
+| `gs::app::AbstractionBuilds` (C3′) | one background task (build or import) for the app; `start`, `import_file`, `cancel`, `snapshot` (phase, overall fraction never going back, ETA), `finished(id)`, `finished_since(id)`; `set_test_tables` (gate) |
+| `gs::app::AbstractionSheetModel` (C3′) | the sheet's Library and New pages and the build strip; `blueprint_store_estimate` |
+| `AppModel` | `abstraction_library()`, `abstraction_builds()`, `poll_abstractions()`; `AppPaths::abstraction_file` |
+| `PreflopTabModel` | `set_abstraction_sources`, `abstraction_editor_item`, `apply_abstraction` (undo "Change Card Abstraction"), `set_pending_build`; `AbstractionState` gains `spec`, `can_build`, `app_build` |
+
+**Slint (C10′).** `files/abstraction_sheet.slint`: `global AbstractionSheetState`, `AbstractionSheet`,
+`AbstractionRowData`, `AbstractionPairData`; DocumentWindow's `focus-abstraction-sheet()`. `PreflopState` gains
+`abstraction-can-build`, `-can-find`, `-can-cancel`, `-can-build-solution` and `abstraction-action(string)`.
+Probe slots: preflop tab 380-383 (Build, Find…, Cancel build, Manage…) and 398 (the Browser's "Build abstraction…");
+the sheet reports geometry ids (`abs_geo`, abstraction_controller.hpp).
+
+**Commands.** `solver.abstractions` (Solve ▸ Card Abstractions…, shell extra) and the window commands
+`abstraction.library`, `.new`, `.build`, `.cancel`, `.find`, `.build_for_solution` (AbstractionController). Quit while
+a build runs asks first, and so does closing the last document window (`App::close_asks_quit`, `App::last_open`).
+`platform::request_attention()` (macOS: the Dock icon once, when inactive). `build_abstraction` returns `kBusy` for a
+preset whose marker is fresh (gsabs builds it now). `PreflopTabModel::apply_abstraction` clears the pending build (a
+choice made while a "Use when built" build runs wins). Test-tables entries are offered in the picker and for Use only
+while the app builds test tables (the gate).

@@ -43,6 +43,7 @@ class SolutionFilesController;  // S2 U4a: solution_files.hpp
 class NodeLockController;       // U11: node_lock_controller.hpp
 class CompareNodesController;   // U11: compare_nodes_controller.hpp
 class RakeEditorController;     // UA5: rake_editor_controller.hpp
+class AbstractionController;    // UA7: abstraction_controller.hpp
 
 class Document {
  public:
@@ -118,6 +119,7 @@ class Document {
   TreeTabController* tree_tab() { return tree_.get(); }  // S2 U3; null once closed and for preflop documents
   PreflopTabController* preflop_tab() { return pf_.get(); }  // MC7; null for HU documents and once closed
   RakeEditorController* rake_editor() { return rake_.get(); }  // UA5: the rake editor sheet, the tree tab's row
+  AbstractionController* abstractions() { return abs_.get(); }  // UA7: the card-abstraction sheet and builds
   ThreeWayTabController* three_way_tab() { return tw_.get(); }  // UA4; null for other documents and once closed
   TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
@@ -169,6 +171,7 @@ class Document {
   void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
   void close_confirmed();  // after Outcome::kClose
   void settle_close();     // a close in progress that can no longer complete reports done(false)
+  bool close_quits_with_build();  // UA7: the last window, a build running: the app asks Quit instead (true)
   void sync_status();      // the Workspace's status line into the status bar and the log
   // Views.
   void apply_view();
@@ -277,6 +280,7 @@ class Document {
   std::unique_ptr<NodeLockController> node_lock_;  // U11
   std::unique_ptr<CompareNodesController> compare_nodes_;  // U11
   std::unique_ptr<RakeEditorController> rake_;  // UA5
+  std::unique_ptr<AbstractionController> abs_;  // UA7
 };
 
 }  // namespace isolver

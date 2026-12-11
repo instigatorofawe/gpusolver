@@ -9,11 +9,13 @@
 set(GS_ABS_HEADERS
   include/gpusolver/abs/abstraction.hpp
   include/gpusolver/abs/build.hpp
+  include/gpusolver/abs/control.hpp
   include/gpusolver/abs/features.hpp
   include/gpusolver/abs/kmeans.hpp)
 set(GS_ABS_SOURCES
   src/abs/abstraction.cpp
   src/abs/build.cpp
+  src/abs/control.cpp
   src/abs/features.cpp
   src/abs/kmeans.cpp)
 include(GpusolverZstd)
