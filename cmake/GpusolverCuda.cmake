@@ -50,7 +50,8 @@ add_library(gpusolver_cuda STATIC
   src/cuda/probe.cu
   src/cuda/terminal_eval.cu
   src/cuda/river_solve.cu
-  src/cuda/tied.cu)
+  src/cuda/tied.cu
+  src/cuda/resident.cu)
 set_target_properties(gpusolver_cuda PROPERTIES
   CUDA_STANDARD 17
   CUDA_STANDARD_REQUIRED ON
@@ -65,7 +66,8 @@ target_link_libraries(gpusolver_cuda PUBLIC CUDA::cudart)
 # the rest of the host code; the template never reaches nvcc).
 add_library(gpusolver_cuda_hybrid STATIC
   src/cuda/cuda_device.cpp
-  src/cuda/hybrid_cuda.cpp)
+  src/cuda/hybrid_cuda.cpp
+  src/cuda/resident_solver.cpp)
 target_include_directories(gpusolver_cuda_hybrid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_cuda_hybrid PUBLIC gpusolver_cuda gpusolver_core PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_gpu INTERFACE gpusolver_cuda_hybrid)

@@ -165,6 +165,11 @@ typedef struct GsRiverArgs {
   const int16_t* same_hand;
   const uint16_t* board_index;
   const GsActiveItem* active; /* the active list (GsRiverParams::active); may be null otherwise */
+  /* Device-resident engine (docs/design/eng_gpu_resident.md): when set, training reads alpha, beta, gamma
+     from factors[0..2] (device memory, written by an earlier kernel of the same stream: CUDA Graph replay of
+     whole iterations) instead of GsRiverParams (keep = gamma != 0). Null (every other caller): unchanged. Not
+     with GsRiverParams::active. */
+  const float* factors;
 } GsRiverArgs;
 
 #ifdef __cplusplus

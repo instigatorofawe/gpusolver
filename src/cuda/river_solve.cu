@@ -82,6 +82,12 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
     uint32_t id = it;
     float alpha = prm.alpha, beta = prm.beta, gamma = prm.gamma;
     bool keep = prm.keep != 0u;
+    if (kTrain && a.factors) {  // device-resident engine: this iteration's factors from device memory
+      alpha = a.factors[0];
+      beta = a.factors[1];
+      gamma = a.factors[2];
+      keep = gamma != 0.0f;
+    }
     if (kTrain && prm.active) {
       const GsActiveItem e = a.active[it];
       id = e.item;
@@ -426,6 +432,7 @@ cudaError_t launch_river_train(int lanes, bool raked, int threads, int blocks, c
     return cudaErrorInvalidValue;
   if (prm.mode > GS_CUDA_RIVER_BEST_RESPONSE) return cudaErrorInvalidValue;
   if (prm.active && (prm.mode != GS_CUDA_RIVER_TRAIN || !a.active)) return cudaErrorInvalidValue;
+  if (a.factors && (prm.mode != GS_CUDA_RIVER_TRAIN || prm.active)) return cudaErrorInvalidValue;
   if (const cudaError_t e = cudaMemsetAsync(a.counter, 0, sizeof(uint32_t), stream)) return e;
   if (prm.item_end <= prm.item_begin) return cudaSuccess;
   switch (prm.mode) {

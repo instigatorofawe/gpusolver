@@ -731,6 +731,15 @@ Next items and user decisions (2026-12-06/07):
 6f. **3-way postflop (MC14 + UA4,** `preflop_scope.md` §8; made a goal by the user 2026-12-09, abstracted is enough): MCCFR plays 3-way flops, turns and rivers over card buckets, in the blueprint and as standalone 3-way flop spots; UA4 browses and starts them in the app. Planned with MC11c (MC14), UA4 after it.
 7. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
    `plo_scope.md` §8.4, §9.1). The layouts are built to extend to preflop and PLO (ui_layout_plan.md §1.3).
-8. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2), macOS Developer ID signing & notarization
-   via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh` (ad-hoc stays the default), Windows (P5,
-   deprioritized).
+8. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2: prototyped as gpures, below), macOS
+   Developer ID signing & notarization via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh`
+   (ad-hoc stays the default), Windows (P5, deprioritized).
+   - **gpures (prototype, merged 2026-12-11; `docs/design/eng_gpu_resident.md`):** a
+     device-resident exact CUDA engine (`gs::cuda::ResidentSolver`, `bench/solve --backend resident`; whole arena
+     on the GPU, every street and the f64 chance sums on device, each iteration replayed as one CUDA Graph;
+     turn and flop roots), bitwise the CUDA hybrid at fraction 1. Box: idle box (§8.6): S2 0.206 ms/iteration (hybrid
+     0.34-0.41, `cpu` 0.191), 137 MB turn 1.900 vs hybrid 1.880 (level; the loaded-box lead was load), S3 QsJh2d
+     38.97 vs hybrid 32.90, S3 QsJh2h 23.17 vs 21.20; under CPU load it keeps its speed while the hybrid and `cpu`
+     slow 2-2.5x;
+     S4 does not fit and falls back. Follow-ups (idle-box sweep, wiring into HuBackend, resident + CPU share
+     for large flops, batching several trees per graph) in its §8; not a default.
