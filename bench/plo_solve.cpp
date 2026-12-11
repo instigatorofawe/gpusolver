@@ -118,6 +118,7 @@ class CheckedTerminals final : public OmahaTerminalBackend {
   }
   size_t host_bytes() const override { return gpu_->host_bytes() + cpu_->host_bytes() + ref_.size() * 4; }
   size_t device_bytes() const override { return gpu_->device_bytes(); }
+  const OmahaTerminalBackend& gpu() const { return *gpu_; }
 
  private:
   OmahaTerminalSetup s_;
@@ -301,7 +302,8 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
     if (!s.offload()) std::printf("terminals: cpu (flop roots do not offload)\n");
 #if GPUSOLVER_HAS_CUDA
     else {
-      const cuda::OmahaCudaShape sh = cuda::omaha_terminals_shape(*s.offload());
+      const auto* chk = dynamic_cast<const CheckedTerminals*>(s.offload());
+      const cuda::OmahaCudaShape sh = cuda::omaha_terminals_shape(chk ? chk->gpu() : *s.offload());
       std::printf("terminals: %s, %d threads x %d blocks, %u bins (%u shared), %d boards per batch, device %.1f MB\n",
                   s.offload()->name(), sh.threads, sh.blocks, sh.num_bins, sh.shared_bins, g.offload_boards,
                   double(s.offload()->device_bytes()) / 1e6);
