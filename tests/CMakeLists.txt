@@ -187,7 +187,9 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread")
     hybrid_host_memory_budget hybrid_host_state_import_syncs_once hybrid_host_pcs_deterministic
     hybrid_host_pcs_advance_iterations_is_cpu_bitwise hybrid_host_pcs_set_iterations_one_settles_once
     # PL4b: the exact PLO engine's level-synchronous river pass (hand tiles, parallel terminals), a few seconds.
-    plo_engine_river_pass_bitwise)
+    plo_engine_river_pass_bitwise
+    # PL4k: batched terminals in the river pass and the river subtree passes, at several thread counts.
+    plo_kernels_solver_bitwise)
   # The MCCFR core: every trainer case (Hogwild and deterministic, set_pool, checkpoints, locks).
   add_test(NAME tsan_gs_mccfr_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gs_mccfr_tests> COMMAND gs_mccfr_tests)
   # The nlhe_mccfr / flop engines and their jobs, without the long numeric references.
