@@ -543,7 +543,7 @@ c8b24528 (registry tests), the schema / doc commits after them.
 | P2 | Box, measure lock, one run each, load average 29 (other packages building): full PLO4 river (178,365 hands each, 45 nodes), 20 iterations: 1 thread 342.9 ms/it, 8 threads 72.8, 16 threads 57.9 → **5.9×**. **Pass** |
 | N1 | No hold'em solver source changed; `solver_cpu`, `solver_ref`, `terminal_eval`, `tree_layout`, `action_tree`, `solver_common` objects md5-identical to main's (box, linux-clang). S3 `--bits` under the lock, one run each: BITS lines equal (`arena=ea3caada38a71f66 current+ev=6ae8e8637eee95fd`), 0.2979% pot at 170 iterations both; main 249.67 ms/it at load 10-24, branch 226.02 at load 24-32 (−9.5%: load noise, the objects are identical). Bits **pass**; the ±5% timing needs the quiet-box rerun before merge (commands below). |
 
-Suites: box full `ctest` (linux-clang) 127/127 passed (20 skipped by their data or option gates, as on main), at
+Suites: box full `ctest` (linux-clang) 127/127 passed (20 skipped by their data or option gates; `gpusolver_schema_validate` skips without `jsonschema`, so the schema edit is checked only as JSON), at
 load average 8-11; Mac `gpusolver_tests api_ spot_ plo_` 290/290 and `gpusolver_app_tests` 310/310.
 
 Quiet-box rerun (take ~/gpusolver/.measure.lock):
