@@ -949,6 +949,7 @@ void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, 
                                random_set(k, mask_of_cards(board), n[1], rng)};
   OmahaSolverOptions o1;
   o1.num_threads = 1;
+  o1.batch_terminals = false;  // PL4k: the depth-first walk and PL4's kernels (batched solvers always run the pass)
   OmahaSolver s1(tree, board, hs, v, o1);
   CHECK(!s1.river_pass());
   s1.iterate(iters);

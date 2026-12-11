@@ -205,7 +205,8 @@ void check_offload_memory(const TreeConfig& cfg, const char* board_text, std::ar
   for (int t : {1, 3, 16, 2}) {
     s.set_num_threads(t);
     const OmahaMemory est = OmahaSolver::estimate_offload_memory(tree, n, 4, t, bins, batch);
-    const OmahaMemory plain = OmahaSolver::estimate_memory(tree, n, 4, t, bins);
+    // The unbatched engine's estimate: PL4k's batching steps aside with a backend (pl4k.md §2.6).
+    const OmahaMemory plain = OmahaSolver::estimate_memory(tree, n, 4, t, bins, false);
     const OmahaMemory got = s.memory();
     if (!same_parts(got, est))
       std::printf("  %s, %d threads: memory %zu (workspace %zu, offload %zu), estimate %zu (%zu, %zu)\n", board_text,

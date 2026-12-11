@@ -17,7 +17,10 @@
 // identical for every thread count. A river root with more than one thread runs the level-synchronous river
 // pass instead (pl4.md §11.4: reach top-down and values bottom-up tiled over hands, terminals in parallel),
 // whose results are bitwise those of the one-thread walk. Terminals: k_fold / k_showdown
-// (omaha_terminal.hpp). iterate(), best_response_values() and current_values() do not allocate.
+// (omaha_terminal.hpp). PL4k (docs/design/pl4k.md): with OmahaSolverOptions::batch_terminals (the default) a river
+// root always runs the river pass, every river subtree of a turn / flop root runs as a one-worker river pass, and
+// every terminal is evaluated through k_terminals. iterate(), best_response_values() and current_values() do not
+// allocate.
 #pragma once
 
 #include <array>
@@ -54,18 +57,33 @@ struct OmahaSolverOptions {
   // the CPU kernels in the depth-first walk, as without PL4g. Ignored on flop roots and by browse-only solvers.
   OmahaTerminalFactory terminals;
   int offload_boards = 16;  // river boards per batch of a turn root's batched pass (>= 1)
+  // PL4k (docs/design/pl4k.md §2.6, §3.5): every terminal through k_terminals, in batches (a decision node's
+  // terminal children; tree- or subtree-wide in the river passes; shared reach, lanes, cached showdown order).
+  // false: PL4's path and memory (one k_fold / k_showdown call per terminal, no u16 ids). Results are bitwise
+  // equal either way.
+  bool batch_terminals = true;
 };
 
 // What OmahaSolver allocates, by part (bytes; pl4.md §11.5). total() is what memory_bytes() reports.
 struct OmahaMemory {
   size_t strategies = 0;  // regrets + cumulative strategy
   size_t workspace = 0;   // per-worker depth rows, f64 accumulators, chance slots, denominators, root reach
-  size_t river_pass = 0;  // the river pass rows (river roots with more than one thread)
+  size_t river_pass = 0;  // the river pass rows (river roots with more than one thread or batched terminals), the
+                          // river subtree passes' rows and, with batched terminals, the river plans' tables
   size_t scratch = 0;     // terminal scratch of every worker
   size_t subsets = 0;     // SubsetIndex (ids, same-hand maps, bin masks)
   size_t ranks = 0;       // OmahaRiverRanks (rank groups per unique river board)
   size_t offload = 0;     // PL4g: the batched pass's host rows and the terminal backend's host blocks
   size_t total() const { return strategies + workspace + river_pass + scratch + subsets + ranks + offload; }
+};
+
+// PL4k: how terminals were evaluated since construction (tests and benches; OmahaSolver::terminal_counts).
+struct OmahaTerminalCounts {
+  uint64_t single = 0;          // k_fold / k_showdown calls (batch_terminals = false)
+  uint64_t batches = 0;         // k_terminals calls
+  uint64_t batched = 0;         // terminals in them
+  uint64_t river_passes = 0;    // river passes of a river root (one per traversal)
+  uint64_t subtree_passes = 0;  // river subtree passes of a turn / flop root (one per subtree instance)
 };
 
 // Per-hand root values (as RootValues without equities).
@@ -160,22 +178,26 @@ class OmahaSolver {
   // `num_bins`: SubsetIndex::count_bins of the hand sets (then the estimate is exact), or 0 for the upper
   // bound min(sum over 1 <= s < K of C(52 - board, s), M x (n0 + n1)) + 1 (the solver numbers only subsets
   // that occur).
+  // `batch_terminals`: OmahaSolverOptions::batch_terminals (the terminal scratch differs).
   static OmahaMemory estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
-                                     uint32_t num_bins = 0);
+                                     uint32_t num_bins = 0, bool batch_terminals = true);
   // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins:
   // exact).
   OmahaMemory memory_at_threads(int threads) const;
-  // Whether a traversal runs the river pass (a river root with more than one thread).
+  // Whether a traversal runs the river pass (a river root with more than one thread, or with batched terminals).
   bool river_pass() const;
   // PL4g: the terminal backend (null without OmahaSolverOptions::terminals, on flop roots, browse-only).
   OmahaTerminalBackend* offload() const { return offload_.get(); }
-  // PL4g: estimate_memory for a solver with a terminal backend (pl4g.md §3.4): no river-pass rows and no parallel
-  // chance slots, plus `offload` = the batched pass's host rows with `offload_boards` boards per batch (the
-  // solver's decision, strategy and denominator rows, the task list and the backend's two row blocks; what a
-  // backend holds beyond its row blocks, such as the CPU backend's per-thread scratch or the CUDA backend's pinned
-  // task copy, is not counted). Flop roots: estimate_memory (the factory is ignored there).
+  // PL4g: estimate_memory for a solver with a terminal backend (pl4g.md §3.4): unbatched terminals (PL4k's
+  // batching steps aside), no river-pass rows and no parallel chance slots, plus `offload` = the batched
+  // pass's host rows with `offload_boards` boards per batch (the solver's decision, strategy and denominator
+  // rows, the task list and the backend's two row blocks; what a backend holds beyond its row blocks, such as
+  // the CPU backend's per-thread scratch or the CUDA backend's pinned task copy, is not counted). Flop roots:
+  // estimate_memory (the factory is ignored there).
   static OmahaMemory estimate_offload_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k,
                                              int threads, uint32_t num_bins = 0, int offload_boards = 16);
+  // PL4k: the terminal evaluations so far, summed over workers (call between traversals).
+  OmahaTerminalCounts terminal_counts() const;
   // PL5: memory() of a browse-only solver before building it (cumulative-strategy rows of the stored streets and
   // the subset index, with estimate_memory's bin bound).
   static size_t estimate_browse_bytes(const ActionTree& tree, std::array<int, 2> num_hands, int k,
@@ -201,9 +223,20 @@ class OmahaSolver {
   template <Mode M>
   void chance(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w, bool top);
   void terminal(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w);
+  // PL4k: terminals of one board instance (street s) for traverser trav as one k_terminals batch: a decision
+  // node's terminal children, a (sub)tree-wide batch of a river pass, or one all-in runout showdown. Every batched
+  // terminal evaluation goes through here (pl4k.md §2.6: the seam for a GPU backend).
+  void terminal_batch(Street s, int board, int trav, std::span<const TerminalTask> tasks, Worker& w);
+  // PL4k: whether this solver batches its terminals (pl4k.md §2.6). Not with PL4g's offload (offloads_): its
+  // batched pass replaces the river passes, and its turn folds go through terminal().
+  bool batching() const { return opts_.batch_terminals && !opts_.browse_only && !offloads_; }
   void run(Mode m, int trav);
   template <Mode M>
   void run_river_pass(int trav);
+  struct RiverPlan;
+  template <Mode M>
+  void river_phases(const RiverPlan& rp, int board, int trav, const float* root_reach, float* root_out, float* buf,
+                    Worker* single);
   size_t offset(uint32_t node, int board) const;
   CardMask board_mask(Street s, int b) const;
   void make_workers(int threads);
@@ -211,6 +244,9 @@ class OmahaSolver {
   const ActionTree* tree_;
   Variant variant_;
   OmahaSolverOptions opts_;
+  // PL4g's condition for building a terminal backend (OmahaSolverOptions::terminals on a river or turn root,
+  // not browse-only), from the options: batching() needs it before make_offload() runs.
+  bool offloads_ = false;
   std::vector<Card> root_board_;
   std::array<HandSet, 2> hands_;
   std::array<int, 2> stride_{};
@@ -240,18 +276,33 @@ class OmahaSolver {
   std::vector<float> slots_;  // per-child cfv rows of a parallel chance node
 
   // The river pass (pl4.md §11.4): node order, row slots, terminals; rows allocated with more than one
-  // thread.
+  // thread. PL4k: also each river subtree of a turn / flop root. Per-node tables are indexed by the node's
+  // position in `order` (a plan of a subtree stores only its own nodes; plan_pos_ maps node ids).
   struct RiverPlan {
     std::vector<uint32_t> order;                  // decision and terminal nodes in pre-order
-    std::array<std::vector<int32_t>, 2> reach;    // [trav][node]: reach row (opponent hands)
-    std::vector<int32_t> out;                     // [node]: output row (-1 for the root: root_cfv_)
+    std::array<std::vector<int32_t>, 2> reach;    // [trav][pos]: reach row (opponent hands)
+    std::vector<int32_t> out;                     // [pos]: output row (-1 for the root: root_cfv_)
     std::vector<uint32_t> terminals;              // showdowns first, then folds
+    // PL4k (pl4k.md §3.5): phase 2's terminal batches per traverser, by reach row across the whole tree: batch b
+    // is batch_kids[t][batch_begin[t][b] .. batch_begin[t][b + 1]) (plan_river_batches, per thread count), and
+    // the most reach rows / showdown-carrying rows in one batch (the lanes a worker's scratch needs).
+    std::array<std::vector<uint32_t>, 2> batch_begin, batch_kids;
+    int batch_lanes = 0, batch_sd_lanes = 0;
     int reach_rows = 0, out_rows = 0, max_k = 1;  // rows: max over trav / non-root nodes / max actions
     size_t rows() const { return size_t(reach_rows + out_rows + max_k + 1); }  // + sigma rows + denominators
+    size_t table_bytes() const;                   // the tables above (PL4k: counted with batched terminals)
   };
-  static RiverPlan make_river_plan(const ActionTree& tree);
+  // `pos` (tree.size() entries): receives the position of each node of the subtree in the plan's order.
+  static RiverPlan make_river_plan(const ActionTree& tree, uint32_t root, std::vector<int32_t>& pos);
+  static void plan_river_batches(const ActionTree& tree, int k, RiverPlan& plan, int threads);
+  void reserve_scratch(Worker& w) const;               // PL4k: a worker's batched terminal scratch
   RiverPlan rp_;
+  std::vector<int32_t> plan_pos_;  // [node]: position in its plan's order (rp_ or its subtree's plan)
+  // PL4k: plans of the river subtrees of a turn / flop root (batched terminals), by subtree root node.
+  std::vector<RiverPlan> sub_plans_;
+  std::vector<int32_t> sub_plan_of_;
   std::vector<float> rp_buf_;
+  uint64_t river_passes_ = 0;  // PL4k: terminal_counts()
 
   // PL4g: the batched river pass (solver_omaha_offload.cpp; pl4g.md §3.2).
   struct OffloadPlan;

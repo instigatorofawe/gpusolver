@@ -97,3 +97,8 @@ case  pl3r_nl_equivalence                                              16
 case  mc12b_mwlbr_hu_blueprint_vs_mc12a                                 5
 case  mc12b_mwlbr_hu_pushfold_br                                        5
 case  mc12b_mwlbr_seat_reduction                                        3
+
+# PL4k (pl4k.md §7.1): ASan+UBSan seconds on the Mac (M4 Pro, 2026-12-11). plo_kernels_estimate_memory (0.1 s)
+# stays in the fast subset.
+case  plo_kernels_batched_bitwise                                      11
+case  plo_kernels_solver_bitwise                                        8

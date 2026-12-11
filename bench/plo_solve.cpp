@@ -2,12 +2,15 @@
 //
 //   plo_solve --kernels [--k 4] [--hands N] [--reps R] [--board CARDS]
 //       k_fold / k_showdown on one river board, both lists of N hands (0 = every live hand), random reach with
-//       20% zeros: ns per (traverser hand, terminal), best of R calls each.
+//       20% zeros: ns per (traverser hand, terminal), best of R calls each. --lanes L (PL4k) also times
+//       k_terminals with L distinct reach rows (fold-only and showdown-only batches) and checks its outputs bitwise;
+//       --copy-ids: the showdown order with its own copy of the subset ids (TerminalScratch::copy_ids).
 //   plo_solve [--k 4] [--board CARDS] [--hands N] [--pot P] [--stack S] [--bet SIZES] [--raise SIZES]
 //             [--iters N] [--check-every N] [--threads T] [--seed S]
 //       Pot-limit tree from the board's street (3, 4 or 5 cards), N random hands per side (0 = every live hand,
 //       weight 1), DCFR for --iters iterations with the exploitability every --check-every: ms per iteration,
-//       memory, exploitability (% pot).
+//       memory, exploitability (% pot). --no-batch: PL4's one-terminal-per-call kernels (PL4k's A/B);
+//       --hash: the state hash (regrets, cumulative strategies, best-response values) after the run.
 //   plo_solve --smoke     a few iterations of a small PLO4 river and turn (CTest).
 //
 // PL4g (docs/design/pl4g.md), CUDA builds only:
@@ -18,6 +21,7 @@
 //   --offload-boards N, --gpu-threads N, --gpu-blocks N, --gpu-split N, --gpu-shared N: batch and kernel shape.
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -33,7 +37,6 @@
 #include "gpusolver/thread_pool.hpp"
 
 #if GPUSOLVER_HAS_CUDA
-#include <bit>
 #include <cmath>
 
 #include "cuda/omaha_backend.hpp"
@@ -219,7 +222,8 @@ Variant variant_of(int k) {
   return k == 2 ? Variant::kNlhe : k == 4 ? Variant::kPlo4 : k == 5 ? Variant::kPlo5 : Variant::kPlo6;
 }
 
-int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed, const GpuOpts& g) {
+int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed, int lanes,
+                bool copy_ids, const GpuOpts& g) {
   if (board.size() != 5) {
     std::fprintf(stderr, "--kernels needs a river board\n");
     return 2;
@@ -251,7 +255,59 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
               "fold_ns_per_hand=%.2f showdown_ns_per_hand=%.2f\n",
               k, h0.size(), h1.size(), ix.num_bins(), rk.num_groups(0), secs(t0, t1), best_f * 1e3, best_s * 1e3,
               best_f * 1e9 / h0.size(), best_s * 1e9 / h0.size());
-  if (!g.on) return 0;
+  int rc = 0;
+  if (lanes > 0) {
+    // PL4k (docs/design/pl4k.md §5): k_terminals with L distinct reach rows; fold-only and showdown-only
+    // batches, ns per (traverser hand, terminal); outputs checked bitwise against k_fold / k_showdown.
+    std::vector<std::vector<float>> rows(size_t(lanes), std::vector<float>(size_t(h1.size())));
+    std::vector<std::vector<float>> outs(size_t(lanes), std::vector<float>(size_t(h0.size())));
+    for (auto& row : rows)
+      for (float& r : row) r = u(rng) < 0.2f ? 0.f : u(rng);
+    auto batch = [&](bool showdown) {
+      std::vector<TerminalTask> t(static_cast<size_t>(lanes));
+      for (int l = 0; l < lanes; ++l)
+        t[size_t(l)] = {rows[size_t(l)].data(), outs[size_t(l)].data(), 0.5 + 0.1 * l, 0.0, showdown};
+      return t;
+    };
+    const auto tf = batch(false), tsd = batch(true);
+    TerminalScratch bs;
+    bs.copy_ids = copy_ids;
+    bs.reserve_batch(ix, h0.size(), h1.size(), lanes, lanes, true);
+    const auto c0 = Clock::now();
+    k_terminals(ix, h0, h1, &rk, 0, 0, bm, tsd, bs);  // builds the showdown order
+    const double cold = secs(c0, Clock::now());
+    double bf = 1e30, bsd = 1e30;
+    for (int r = 0; r < reps; ++r) {
+      auto a = Clock::now();
+      k_terminals(ix, h0, h1, &rk, 0, 0, bm, tf, bs);
+      auto b = Clock::now();
+      k_terminals(ix, h0, h1, &rk, 0, 0, bm, tsd, bs);
+      auto c = Clock::now();
+      bf = std::min(bf, secs(a, b));
+      bsd = std::min(bsd, secs(b, c));
+    }
+    // Bitwise check against the single-terminal kernels.
+    bool same = true;
+    for (int pass = 0; pass < 2; ++pass) {
+      const auto& tasks = pass == 0 ? tf : tsd;
+      k_terminals(ix, h0, h1, &rk, 0, 0, bm, tasks, bs);
+      for (int l = 0; l < lanes; ++l) {
+        if (pass == 0)
+          k_fold(ix, h0, h1, 0, bm, rows[size_t(l)].data(), tasks[size_t(l)].payoff, out.data(), ts);
+        else
+          k_showdown(ix, rk, 0, 0, rows[size_t(l)].data(), tasks[size_t(l)].payoff, 0.0, out.data(), ts);
+        same = same && std::memcmp(out.data(), outs[size_t(l)].data(), out.size() * sizeof(float)) == 0;
+      }
+    }
+    const double per = 1e9 / (double(h0.size()) * lanes);
+    std::printf(
+        "RESULT lanes k=%d lanes=%d cap=%d copy_ids=%d fold_ms=%.3f showdown_ms=%.3f showdown_cold_ms=%.3f "
+        "fold_ns_per_hand_terminal=%.2f showdown_ns_per_hand_terminal=%.2f order_ms=%.3f bitwise=%d\n",
+        k, lanes, terminal_lane_cap(k), copy_ids ? 1 : 0, bf * 1e3, bsd * 1e3, cold * 1e3, bf * per,
+        bsd * per, (cold - bsd) * 1e3, same ? 1 : 0);
+    if (!same) rc = 1;
+  }
+  if (!g.on) return rc;
 #if GPUSOLVER_HAS_CUDA
   // The GPU kernel on the same board: one fold, one showdown, then batches of 16 of each (one launch each), the
   // reach copied in and the outputs copied back every time; outputs compared with the CPU kernels.
@@ -304,7 +360,7 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
               k, h0.size(), h1.size(), sh.threads, sh.blocks, sh.shared_bins, sh.num_bins, f1 * 1e3, s1 * 1e3,
               f16 * 1e3, s16 * 1e3, f16 * 1e9 / (16.0 * h0.size()), s16 * 1e9 / (16.0 * h0.size()),
               double(ef) / double(os), double(es) / double(os));
-  return 0;
+  return rc;
 #else
   std::fprintf(stderr, "--gpu needs a CUDA build\n");
   return 2;
@@ -324,9 +380,30 @@ TreeConfig pl_config(Street st, int pot, int stack, const std::string& bet, cons
   return c;
 }
 
+// FNV-1a over every regret and cumulative-strategy row and the best-response values (pl4v.md's state_hash).
+uint64_t state_hash(OmahaSolver& s) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint64_t x) {
+    for (int b = 0; b < 8; ++b) {
+      h ^= (x >> (8 * b)) & 0xFF;
+      h *= 1099511628211ull;
+    }
+  };
+  for (const NodeRef r : s.decision_instances()) {
+    const TreeNode& nd = s.tree().node(r.node);
+    const size_t len = size_t(nd.num_children) * size_t(s.row_stride(nd.player));
+    for (const float* row : {s.regret_row(r), s.cum_row(r)})
+      for (size_t i = 0; i < len; ++i) mix(std::bit_cast<uint32_t>(row[i]));
+  }
+  const auto br = s.best_response_values();
+  mix(std::bit_cast<uint64_t>(br[0]));
+  mix(std::bit_cast<uint64_t>(br[1]));
+  return h;
+}
+
 int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, const std::string& bet,
-              const std::string& raise, int iters, int check_every, int threads, uint64_t seed, bool quiet = false,
-              const GpuOpts& g = {}) {
+              const std::string& raise, int iters, int check_every, int threads, uint64_t seed,
+              bool quiet = false, const GpuOpts& g = {}, bool batch = true, bool hash = false) {
   const Street st = board.size() == 3 ? Street::kFlop : board.size() == 4 ? Street::kTurn : Street::kRiver;
   const ActionTree tree(pl_config(st, pot, stack, bet, raise));
   std::mt19937_64 rng(seed);
@@ -336,6 +413,7 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
   std::array<HandSet, 2> hs = {make_set(k, bm, n, rng), make_set(k, bm, n, rng)};
   OmahaSolverOptions o;
   o.num_threads = threads;
+  o.batch_terminals = batch;
   CheckStats chk;
   TimeStats times;
   if (!set_backend(g, o, &chk, &times)) return 2;
@@ -373,11 +451,13 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
       std::printf("  it %u: exploitability %.4f%% pot, %.1f ms/it\n", s.iterations(), expl,
                   1e3 * solve_s / s.iterations());
   }
-  std::printf("RESULT solve k=%d street=%d hands=%d/%d threads=%d terminals=%s iters=%u ms_per_it=%.2f "
-              "expl_pct=%.5f memory_MB=%.1f\n",
-              k, street_index(st), s.num_hands(0), s.num_hands(1), s.num_threads(),
-              s.offload() ? s.offload()->name() : "cpu", s.iterations(), 1e3 * solve_s / std::max(1u, s.iterations()),
-              expl, double(s.memory_bytes()) / 1e6);
+  std::printf(
+      "RESULT solve k=%d street=%d hands=%d/%d threads=%d terminals=%s batch=%d iters=%u ms_per_it=%.2f "
+      "expl_pct=%.5f memory_MB=%.1f\n",
+      k, street_index(st), s.num_hands(0), s.num_hands(1), s.num_threads(),
+      s.offload() ? s.offload()->name() : "cpu", batch && !s.offload() ? 1 : 0, s.iterations(),
+      1e3 * solve_s / std::max(1u, s.iterations()), expl, double(s.memory_bytes()) / 1e6);
+  if (hash) std::printf("RESULT hash %016llx expl_bits=%a\n", (unsigned long long)state_hash(s), expl);
   if (g.on && !g.check && s.offload())
     std::printf("RESULT gpu_time batch_calls=%zu batch_ms=%.1f single_calls=%zu single_ms=%.1f (all iterations and "
                 "exploitability checks)\n",
@@ -393,10 +473,10 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
 }  // namespace
 
 int main(int argc, char** argv) {
-  int k = 4, n = 0, reps = 5, pot = 100, stack = 1000, iters = 200, check_every = 50, threads = 0;
+  int k = 4, n = 0, reps = 5, lanes = 0, pot = 100, stack = 1000, iters = 200, check_every = 50, threads = 0;
   uint64_t seed = 1;
   std::string board_s = "Th8h4s3c2h", bet = "50%,pot", raise = "pot";
-  bool kernels = false, smoke = false;
+  bool kernels = false, smoke = false, batch = true, hash = false, copy_ids = false;
   GpuOpts g;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -409,9 +489,13 @@ int main(int argc, char** argv) {
     };
     if (a == "--kernels") kernels = true;
     else if (a == "--smoke") smoke = true;
+    else if (a == "--no-batch") batch = false;
+    else if (a == "--hash") hash = true;
+    else if (a == "--copy-ids") copy_ids = true;
     else if (a == "--k") k = std::atoi(next().c_str());
     else if (a == "--hands") n = std::atoi(next().c_str());
     else if (a == "--reps") reps = std::atoi(next().c_str());
+    else if (a == "--lanes") lanes = std::atoi(next().c_str());
     else if (a == "--board") board_s = next();
     else if (a == "--pot") pot = std::atoi(next().c_str());
     else if (a == "--stack") stack = std::atoi(next().c_str());
@@ -446,10 +530,11 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "bad --board or --k\n");
     return 2;
   }
-  if (kernels) return run_kernels(k, *board, n, reps, seed, g);
+  if (kernels) return run_kernels(k, *board, n, reps, seed, lanes, copy_ids, g);
   if (k == 3) {
     std::fprintf(stderr, "--k 3 is for --kernels only (no 3-card variant to solve)\n");
     return 2;
   }
-  return run_solve(k, *board, n, pot, stack, bet, raise, iters, std::max(1, check_every), threads, seed, false, g);
+  return run_solve(k, *board, n, pot, stack, bet, raise, iters, std::max(1, check_every), threads, seed,
+                   false, g, batch, hash);
 }
