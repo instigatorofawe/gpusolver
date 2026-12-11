@@ -267,6 +267,33 @@ TEST(plo_valid_lp_vs_cfr) {
   for (const LpCase& lc : cases) check_lp_case(lc, 2000);
 }
 
+// The LP on the clairvoyance fixtures: its game value is the closed form (a check of the LP code that does not use
+// the engine), and its profile has the closed-form range-level frequencies.
+TEST(plo_valid_lp_clairvoyance) {
+  for (const ClairvoyanceCase& cc : clairvoyance_cases()) {
+    const Clairvoyance g = make_clairvoyance(cc.var, cc.bettor, cc.pct, cc.v);
+    const ActionTree tree(g.cfg);
+    OmahaSolver s(tree, g.board, g.hands, cc.var);
+    const RiverLp lp = solve_river_lp(s);
+    CHECK(lp.error.empty());
+    if (!lp.error.empty()) continue;
+    const double P = pot_of(s);
+    const double share = lp.value[size_t(g.bettor)] + 0.5 * P;
+    load_profile(s, lp.strategy);
+    const ClairvoyanceNodes nd = find_nodes(tree, g.bettor);
+    const double bluff = range_freq(s, nd.bet_node, nd.bet_action, g.nut, false);
+    const double call = range_freq(s, nd.call_node, nd.call_action, {}, true);
+    std::printf("  LP %s bettor %d s=%.2f v=%.3f: value %.12f vs %.12f, bluff %.9f vs %.9f, call %.9f vs %.9f\n",
+                std::string(variant_name(cc.var)).c_str(), g.bettor, g.s, g.v, share, g.value_bettor, bluff,
+                g.bluff_freq, call, g.call_freq);
+    CHECK(std::fabs(share - g.value_bettor) <= 1e-9 * P);
+    if (g.mixed) {  // range-level frequencies are unique in the mixed regime
+      CHECK(std::fabs(bluff - g.bluff_freq) <= 1e-6);
+      CHECK(std::fabs(call - g.call_freq) <= 1e-6);
+    }
+  }
+}
+
 // The simplex on a textbook LP and a matrix game with a known value.
 TEST(plo_valid_dense_lp) {
   // min -x - y  s.t. x + 2y + s1 = 4, 3x + y + s2 = 6 -> x = 1.6, y = 1.2, objective -2.8.
