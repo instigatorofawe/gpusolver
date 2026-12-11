@@ -49,6 +49,10 @@ struct OmahaSolverOptions {
   // only) also leaves out the river nodes' rows (a No rivers file); their strategy accessors throw.
   bool browse_only = false;
   bool store_rivers = true;
+  // PL4k (docs/design/pl4k.md §2.6, §3.5): evaluate the terminal children of each decision node as one
+  // k_terminals batch (shared reach, lanes, cached showdown order). false: PL4's one k_fold / k_showdown call per
+  // terminal. Results are bitwise equal either way.
+  bool batch_terminals = true;
 };
 
 // What OmahaSolver allocates, by part (bytes; pl4.md §11.5). total() is what memory_bytes() reports.
@@ -129,8 +133,9 @@ class OmahaSolver {
   // `num_bins`: SubsetIndex::count_bins of the hand sets (then the estimate is exact), or 0 for the upper
   // bound min(sum over 1 <= s < K of C(52 - board, s), M x (n0 + n1)) + 1 (the solver numbers only subsets
   // that occur).
+  // `batch_terminals`: OmahaSolverOptions::batch_terminals (the terminal scratch differs).
   static OmahaMemory estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
-                                     uint32_t num_bins = 0);
+                                     uint32_t num_bins = 0, bool batch_terminals = true);
   // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins:
   // exact).
   OmahaMemory memory_at_threads(int threads) const;
@@ -159,6 +164,9 @@ class OmahaSolver {
   template <Mode M>
   void chance(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w, bool top);
   void terminal(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w);
+  // PL4k: the terminal children `kids` of one decision node (street s, board instance `board`) for traverser trav,
+  // child a's reach reach_of(a) and output out_of(a), as one k_terminals batch (pl4k.md §2.6: the GPU seam).
+  void terminal_batch(Street s, int board, int trav, std::span<const TerminalTask> tasks, Worker& w);
   void run(Mode m, int trav);
   template <Mode M>
   void run_river_pass(int trav);
@@ -204,6 +212,9 @@ class OmahaSolver {
     std::array<std::vector<int32_t>, 2> reach;    // [trav][node]: reach row (opponent hands)
     std::vector<int32_t> out;                     // [node]: output row (-1 for the root: root_cfv_)
     std::vector<uint32_t> terminals;              // showdowns first, then folds
+    // PL4k: decision nodes with terminal children (those with a showdown child first) and their terminal
+    // children's offsets in batch_kids (batch b: batch_kids[batch_begin[b] .. batch_begin[b + 1])).
+    std::vector<uint32_t> batch_parent, batch_begin, batch_kids;
     int reach_rows = 0, out_rows = 0, max_k = 1;  // rows: max over trav / non-root nodes / max actions
     size_t rows() const { return size_t(reach_rows + out_rows + max_k + 1); }  // + sigma rows + denominators
   };
