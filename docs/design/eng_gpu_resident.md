@@ -308,6 +308,38 @@ responses excluded). S2 1000 iterations, T1 400, S3 40; checks every 200 / 100 /
 * CPU-only build on the box (linux-clang, no CUDA): builds, `ctest` **122/122**.
 * macOS (Metal build): builds, `ctest` **123/123** (none of the new code compiles there).
 
+### 6.4 Review fixes
+
+An independent review found one real defect and several weak checks; all fixed on the branch:
+
+* **Copy ordering (defect)**: `to_device()`/`to_host()` and setup used `cudaMemcpy`/`cudaMemset` on the legacy
+  stream while the kernels run on non-blocking streams, so a pageable upload's last DMA chunk could still be
+  in flight when the first kernel read it (a Full-state load followed by `iterate`, `set_average_strategy`
+  followed by an evaluation, the first root-reach copy after setup). The tests passed only because the race
+  is narrow. Now the arena copies are async on the working stream plus a synchronization and setup ends with
+  `cudaDeviceSynchronize` (§3.5). `cuda_resident_uploads_land_before_kernels` repeats those paths against one
+  reference; it exercises the race but cannot prove its absence.
+* **Factor-table window crossing**: the chunked-call test compared two solvers with the same window bases.
+  It now also compares, across the crossing at 1024, with the CUDA hybrid at fraction 1 at 1030 iterations
+  and with a solver continued from iteration 1000 (window base 1000) at 1500. Mutation check on the box: a
+  window rebuilt one iteration early (`table_base = iteration − 1`) passed the old test (exploitability
+  0.00098% < 0.5%) and fails both new comparisons; a missing counter reset fails them too.
+* **G3**: its factor bounds were fitted just above the measured worst (1.019 / 1.219 / 1.104), so they are a
+  coarse guard. The test now also requires the hybrid at fraction 1 to give the same exploitability bit for
+  bit at every checkpoint through 250, and prints the 250 values: the narrow flop's factor against `cpu` is
+  1.932 there (S2-like turn 1.010, wide flop 1.101), identical on the hybrid. Iteration 250 is late in DCFR's
+  [64, 256) averaging window; the original note placed the drift after the restart at 256, which was wrong.
+* `ensure_graph` destroys the captured graph if instantiation fails (no leak on a retry); the ledger is told
+  about freed device memory after the buffers are freed; refusal wording corrected (`set_locks` throws
+  `std::logic_error`, the `Solver` default; D3); §9's claim that the hybrid's timing was checked after the
+  river-kernel change was wrong and is replaced by the measured register changes and a follow-up (§8.5); the
+  T1 lead over the hybrid is marked as a loaded-box result (§8.1 item 2).
+* Re-run on the box after the fixes: `cuda_resident_*` **17/17** (44 s, peak RSS 1.0 GB), the whole
+  `gpusolver_cuda_tests` **68/68**, full `ctest` of the CUDA build **124/124**, CPU-only linux-clang `ctest`
+  **122/122** (both with the reference-data-dependent cases skipped as before). Builds without warnings. No
+  timing was re-measured (the fixes add one synchronization per state load / strategy write, none per
+  iteration). macOS not re-run: no Metal, GUI or CPU-only source changed.
+
 ## 7. Flop roots
 
 Flop roots run in the same code (the upper programs cover both streets: turn chance pulls in the top-down
