@@ -700,3 +700,32 @@ TEST(omaha_abs_format_round_trip_and_refusals) {
     CHECK(!l.header_json().empty());
   }
 }
+
+TEST(omaha_abs_unsampled_classes_take_the_pooled_histogram) {
+  // Two sampled flop runouts: hands touching both get no sample; their classes take the board's pooled histogram.
+  const uint64_t bc = board_indexer(3).index(cards("Td6c2s"));
+  om::FeatureConfig fc;
+  fc.flop_runouts = 2;
+  om::BoardFeaturizer bf(fc);
+  om::BoardPoints bp;
+  bf.run(Street::kFlop, bc, bp);
+  CHECK(bp.unsampled > 0);
+  std::array<uint64_t, om::kRunoutDim> pooled{};
+  uint64_t total = 0;
+  const auto cb = board_indexer(3).unindex(bc).canonical;
+  const size_t live = HandSpace(4).live_count(mask_of(cb));
+  for (size_t i = 0; i < live; ++i) {
+    for (int d = 0; d < om::kRunoutDim; ++d) pooled[size_t(d)] += bf.hand_hist(i)[size_t(d)];
+    total += bf.hand_samples(i);
+  }
+  std::array<uint16_t, om::kRunoutDim> want{};
+  uint64_t cum = 0;
+  for (int d = 0; d < om::kEqBins; ++d) want[size_t(d)] = om::fixed_ratio(cum += pooled[size_t(d)], total);
+  cum = 0;
+  for (int d = 0; d < om::kNutClasses; ++d)
+    want[size_t(om::kEqBins + d)] = om::fixed_ratio(cum += pooled[size_t(om::kEqBins + d)], total);
+  uint32_t pooled_rows = 0;
+  for (uint32_t l = 0; l < bp.classes; ++l)
+    pooled_rows += std::equal(want.begin(), want.end(), bp.points.begin() + ptrdiff_t(size_t(l) * om::kRunoutDim));
+  CHECK(pooled_rows >= bp.unsampled);
+}
