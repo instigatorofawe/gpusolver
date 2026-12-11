@@ -3,6 +3,8 @@
 // so with make_cpu_omaha_terminals the results are bitwise those of the solver without a backend.
 #include "solver_omaha_offload.hpp"
 
+#include "omaha_normalize.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -22,25 +24,7 @@ namespace {
 
 constexpr int kTile = 2048;  // hands per phase-1 / phase-3 task (as the river pass)
 
-// solver_omaha.cpp's normalize (the same arithmetic): dst[a][i] = clamp ? max(src, 0) : src, divided by the
-// action-order sum, or 1 / k where the sum is +0.
-inline void normalize(const float* __restrict src, size_t src_stride, int k, int n, bool clamp, float* __restrict dst,
-                      size_t dst_stride, float* __restrict denom) {
-  const float uniform = 1.0f / float(k);
-  for (int a = 0; a < k; ++a) {
-    const float* __restrict s = src + size_t(a) * src_stride;
-    float* __restrict d = dst + size_t(a) * dst_stride;
-    for (int i = 0; i < n; ++i) {
-      const float x = clamp ? (s[i] > 0.f ? s[i] : 0.f) : s[i];
-      d[i] = x;
-      denom[i] = a == 0 ? x : denom[i] + x;
-    }
-  }
-  for (int a = 0; a < k; ++a) {
-    float* __restrict d = dst + size_t(a) * dst_stride;
-    for (int i = 0; i < n; ++i) d[i] = std::bit_cast<uint32_t>(denom[i]) == 0 ? uniform : d[i] / denom[i];
-  }
-}
+using omaha_detail::normalize;  // the walk's arithmetic (omaha_normalize.hpp)
 
 // ---------------------------------------------------------------------------
 // CPU reference backend
@@ -98,9 +82,10 @@ std::unique_ptr<OmahaTerminalBackend> make_cpu_omaha_terminals(const OmahaTermin
 // Plans
 // ---------------------------------------------------------------------------
 
-void OmahaSolver::make_offload() {
+void OmahaSolver::make_offload_plans(const ActionTree& tree, std::vector<OffloadPlan>& plans,
+                                     std::vector<int32_t>& plan_of) {
   // One subtree's plan: pre-order, terminal rows (showdowns first), decision rows, reach rows per traverser.
-  auto build_plan = [](const ActionTree& tree, uint32_t root, OffloadPlan& p) {
+  auto build_plan = [&](uint32_t root, OffloadPlan& p) {
     p.root = root;
     std::vector<uint32_t> stack{root};
     while (!stack.empty()) {
@@ -140,6 +125,42 @@ void OmahaSolver::make_offload() {
       p.reach_rows = std::max(p.reach_rows, next);
     }
   };
+  plans.clear();
+  plan_of.assign(tree.size(), -1);
+  if (tree.config().initial_street == Street::kRiver) {
+    plans.emplace_back();
+    build_plan(0, plans.back());
+    plan_of[0] = 0;
+    return;
+  }
+  for (uint32_t n = 0; n < tree.size(); ++n) {
+    if (tree.node(n).kind != NodeKind::kChance) continue;
+    plan_of[n] = int32_t(plans.size());
+    plans.emplace_back();
+    build_plan(tree.children(n)[0], plans.back());
+  }
+}
+
+OmahaSolver::OffloadRows OmahaSolver::offload_rows(const std::vector<OffloadPlan>& plans, bool river_root, size_t row,
+                                                   int batch) {
+  // offload_batch's blocks at its largest batch (a turn board has kNumCards - 4 river boards), and
+  // offload_terminal's single rows (turn-street folds).
+  const size_t nb = river_root ? 1 : size_t(std::min(std::max(batch, 1), kNumCards - 4));
+  OffloadRows r;
+  r.reach = r.out = row;
+  r.tasks = 1;
+  for (const OffloadPlan& p : plans) {
+    r.reach = std::max(r.reach, nb * size_t(p.reach_rows) * row);
+    r.out = std::max(r.out, nb * size_t(std::max(p.terms, 1)) * row);
+    r.dec = std::max(r.dec, nb * size_t(std::max(p.decs, 1)) * row);
+    r.sigma = std::max(r.sigma, nb * size_t(p.max_k) * row);
+    r.denom = std::max(r.denom, nb * row);
+    r.tasks = std::max(r.tasks, nb * size_t(p.terms));
+  }
+  return r;
+}
+
+void OmahaSolver::make_offload() {
   const Street s0 = tree_->config().initial_street;
   if (s0 != Street::kRiver && s0 != Street::kTurn) return;  // flop roots: the CPU path (pl4g.md §1)
   OmahaTerminalSetup setup;
@@ -151,24 +172,17 @@ void OmahaSolver::make_offload() {
   offload_ = opts_.terminals(setup);
   if (!offload_) return;
   ofs_ = std::make_unique<OffloadState>();
-  ofs_->plan_of.assign(tree_->size(), -1);
-  ofs_->batch = std::max(1, opts_.offload_boards);
-  if (s0 == Street::kRiver) {
-    ofs_->plans.emplace_back();
-    build_plan(*tree_, 0, ofs_->plans.back());
-    ofs_->plan_of[0] = 0;
-    ofs_->batch = 1;
-    std::vector<float>().swap(rp_buf_);  // the batched pass replaces the river pass
-  } else {
-    for (uint32_t n = 0; n < tree_->size(); ++n) {
-      if (tree_->node(n).kind != NodeKind::kChance) continue;
-      ofs_->plan_of[n] = int32_t(ofs_->plans.size());
-      ofs_->plans.emplace_back();
-      build_plan(*tree_, tree_->children(n)[0], ofs_->plans.back());
-    }
-  }
+  make_offload_plans(*tree_, ofs_->plans, ofs_->plan_of);
+  ofs_->batch = s0 == Street::kRiver ? 1 : std::max(1, opts_.offload_boards);
+  // Every host row at its largest now (the pass never grows them; estimate_offload_memory counts the same).
+  const OffloadRows r = offload_rows(ofs_->plans, s0 == Street::kRiver, size_t(row_), ofs_->batch);
+  ofs_->dec.resize(r.dec);
+  ofs_->sigma.resize(r.sigma);
+  ofs_->denom.resize(r.denom);
+  ofs_->tasks.reserve(r.tasks);
+  offload_->host_rows(0, r.reach);
+  offload_->host_rows(1, r.out);
 }
-
 
 size_t OmahaSolver::offload_bytes() const {
   if (!offload_) return 0;

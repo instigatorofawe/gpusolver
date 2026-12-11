@@ -144,6 +144,13 @@ class OmahaSolver {
   bool river_pass() const;
   // PL4g: the terminal backend (null without OmahaSolverOptions::terminals, on flop roots, browse-only).
   OmahaTerminalBackend* offload() const { return offload_.get(); }
+  // PL4g: estimate_memory for a solver with a terminal backend (pl4g.md §3.4): no river-pass rows and no parallel
+  // chance slots, plus `offload` = the batched pass's host rows with `offload_boards` boards per batch (the
+  // solver's decision, strategy and denominator rows, the task list and the backend's two row blocks; what a
+  // backend holds beyond its row blocks, such as the CPU backend's per-thread scratch or the CUDA backend's pinned
+  // task copy, is not counted). Flop roots: estimate_memory (the factory is ignored there).
+  static OmahaMemory estimate_offload_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                             int threads, uint32_t num_bins = 0, int offload_boards = 16);
   // PL5: memory() of a browse-only solver before building it (cumulative-strategy rows of the stored streets and
   // the subset index, with estimate_memory's bin bound).
   static size_t estimate_browse_bytes(const ActionTree& tree, std::array<int, 2> num_hands, int k,
@@ -226,6 +233,14 @@ class OmahaSolver {
   std::unique_ptr<OffloadState> ofs_;
   void make_offload();
   size_t offload_bytes() const;
+  // The plans of a river or turn root (plan_of: [node] plan of a river-deal chance node's child subtree, or of the
+  // root (0)) and the batched pass's host rows at their largest (floats; tasks in tasks).
+  struct OffloadRows {
+    size_t reach = 0, out = 0, dec = 0, sigma = 0, denom = 0, tasks = 0;
+  };
+  static void make_offload_plans(const ActionTree& tree, std::vector<OffloadPlan>& plans,
+                                 std::vector<int32_t>& plan_of);
+  static OffloadRows offload_rows(const std::vector<OffloadPlan>& plans, bool river_root, size_t row, int batch);
   template <Mode M>
   void offload_river_root(int trav);
   template <Mode M>

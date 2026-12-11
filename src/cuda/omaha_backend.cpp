@@ -163,7 +163,6 @@ OmahaTerminals::OmahaTerminals(const OmahaTerminalSetup& s, OmahaCudaOptions o) 
   shape_.blocks = o.blocks > 0 ? o.blocks : per_sm * sms;
   shape_.shared_bins = shared;
   shape_.num_bins = bins;
-  check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "creating a stream");
 
   const int M = s.subsets->per_hand();
   const OmahaRiverRanks* rk = s.ranks;
@@ -210,6 +209,8 @@ OmahaTerminals::OmahaTerminals(const OmahaTerminalSetup& s, OmahaCudaOptions o) 
   }
   scratch_.ensure(size_t(shape_.blocks) * omaha_scratch_per_block(n_[0], n_[1], bins, shared), "allocating scratch");
   counter_.ensure(1, "allocating the item counter");
+  // Last: the destructor does not run when the constructor throws, and the buffers above free themselves.
+  check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "creating a stream");
 }
 
 void OmahaTerminals::evaluate(int trav, const float* reach, size_t reach_floats, float* out, size_t out_floats,

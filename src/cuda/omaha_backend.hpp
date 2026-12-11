@@ -31,7 +31,9 @@ struct OmahaCudaShape {
 
 class OmahaTerminals;  // implementation (omaha_backend.cpp)
 
-// Builds the backend; throws std::runtime_error when the device is missing or an allocation fails.
+// Builds the backend; throws std::runtime_error when the device is missing, an allocation fails or the kernel does not
+// fit, and std::invalid_argument for an incomplete setup or options the device cannot run (shared_bins above its
+// shared memory).
 std::unique_ptr<OmahaTerminalBackend> make_omaha_terminals(const OmahaTerminalSetup& setup, OmahaCudaOptions o = {});
 // The launch shape of a backend made by make_omaha_terminals (nullopt-like zeros for another backend).
 OmahaCudaShape omaha_terminals_shape(const OmahaTerminalBackend& b);

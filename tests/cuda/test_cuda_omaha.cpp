@@ -8,7 +8,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,7 +50,9 @@ HandSet pick(int k, const std::vector<HoleCards>& pool, int n, std::mt19937_64& 
 }
 
 // Reach row shapes: 0 uniform (0, 1] with 20% zeros; 1 log-uniform over 1e-30..1 with 30% zeros; 2 one nonzero
-// hand; 3 all zero.
+// hand; 3 all zero; 4 subnormal only (1e-45..1.1e-38, the quantization's ex == 0 branch, large S) with 20% zeros;
+// 5 log-uniform over 1e-30..1e30 (negative S) with 15% +0 and 15% -0.0 (the sign bit at a negative scale).
+constexpr int kReachShapes = 6;
 std::vector<float> reach_row(int n, int shape, std::mt19937_64& rng) {
   std::vector<float> r(size_t(n), 0.f);
   std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -60,7 +64,9 @@ std::vector<float> reach_row(int n, int shape, std::mt19937_64& rng) {
   for (float& x : r) {
     const double z = u(rng);
     if (shape == 0) x = z < 0.2 ? 0.f : float(u(rng));
-    else x = z < 0.3 ? 0.f : float(std::pow(10.0, -30.0 * u(rng)));
+    else if (shape == 1) x = z < 0.3 ? 0.f : float(std::pow(10.0, -30.0 * u(rng)));
+    else if (shape == 4) x = z < 0.2 ? 0.f : std::max(float(1.1e-38 * u(rng)), std::numeric_limits<float>::denorm_min());
+    else x = z < 0.15 ? 0.f : z < 0.3 ? -0.f : float(std::pow(10.0, 60.0 * u(rng) - 30.0));
   }
   return r;
 }
@@ -129,7 +135,7 @@ void kernel_case(int k, bool exactly_two, const char* flop_s, int n, int rivers,
         } else {
           t.board = v == 2 ? fm : v == 3 ? turn : full;
         }
-        rows.push_back(reach_row(int(rs), int(tasks.size() % 4), rng));
+        rows.push_back(reach_row(int(rs), int(tasks.size() % kReachShapes), rng));
         tasks.push_back(t);
       }
     }
@@ -247,6 +253,45 @@ TEST(cuda_omaha_launch_validation) {
   CHECK(cuda::launch_omaha_terminals(128, 1, p, a, nullptr) == cudaSuccess);  // nothing to do
 }
 
+// The backend's errors: a missing device is std::runtime_error; options the device cannot run (shared_bins above
+// its shared memory) are std::invalid_argument, before anything is allocated.
+TEST(cuda_omaha_backend_errors) {
+  std::mt19937_64 rng(41);
+  const std::vector<Card> board = *parse_cards("Th8h4s3c2h");
+  std::vector<HoleCards> pool;
+  HandSpace(4).for_each_live(mask_of_cards(board), [&](HandIndex, const HoleCards& h) { pool.push_back(h); });
+  const HandSet h0 = pick(4, pool, 6000, rng), h1 = pick(4, pool, 6000, rng);
+  const SubsetIndex ix(h0, h1);
+  ThreadPoolOptions po;
+  po.num_threads = 1;
+  ThreadPool pool1(po);
+  OmahaTerminalSetup setup;
+  setup.hands[0] = &h0;
+  setup.hands[1] = &h1;
+  setup.subsets = &ix;
+  setup.pool = &pool1;
+  cuda::OmahaCudaOptions bad_device;
+  bad_device.device = 99;
+  bool runtime = false;
+  try {
+    (void)cuda::make_omaha_terminals(setup, bad_device);
+  } catch (const std::runtime_error&) {
+    runtime = true;
+  }
+  CHECK(runtime);
+  cuda::OmahaCudaOptions all_shared;
+  all_shared.shared_bins = 0xFFFFFFFFu;  // every bin in shared memory: 17k bins (139 KB) do not fit on current GPUs
+  bool invalid = false, built = false;
+  try {
+    auto be = cuda::make_omaha_terminals(setup, all_shared);
+    built = cuda::omaha_terminals_shape(*be).shared_bins == ix.num_bins();
+  } catch (const std::invalid_argument&) {
+    invalid = true;
+  }
+  std::printf("  %u bins, all shared: %s\n", ix.num_bins(), invalid ? "std::invalid_argument" : "fits");
+  CHECK(invalid || built);
+}
+
 // ---------------------------------------------------------------------------
 // The solver with the CUDA backend
 // ---------------------------------------------------------------------------
@@ -288,8 +333,9 @@ std::vector<uint32_t> state_bits(OmahaSolver& s) {
   return f;
 }
 
-// E2 + E3 on one spot: CPU engine vs CUDA backend, exploitability every `every` iterations; a second CUDA run at
-// another thread count and kernel shape must give equal bits.
+// E2 + E3 on one spot: CPU engine (4 threads) vs CUDA backend (16 threads, batches of 16 boards, the automatic
+// shape), exploitability every `every` iterations; a second CUDA run at 1 thread, batches of 48 boards and another
+// kernel shape must give equal bits.
 void solver_case(const TreeConfig& cfg, const char* board_s, Variant v, int n, int iters, int every, uint64_t seed) {
   const ActionTree tree(cfg);
   const std::vector<Card> board = *parse_cards(board_s);
@@ -302,11 +348,13 @@ void solver_case(const TreeConfig& cfg, const char* board_s, Variant v, int n, i
   OmahaSolver cpu(tree, board, hs, v, oc);
   std::string why;
   OmahaSolverOptions og = oc;
-  og.offload_boards = 5;
+  og.num_threads = 16;
+  og.offload_boards = 16;
   og.terminals = cuda::omaha_terminal_factory({}, &why);
   CHECK(bool(og.terminals));
   OmahaSolver gpu(tree, board, hs, v, og);
   CHECK(gpu.offload() != nullptr && std::string(gpu.offload()->name()) == "cuda");
+  CHECK_EQ(gpu.num_threads(), 16);
   double worst = 0;
   for (int it = every; it <= iters; it += every) {
     cpu.iterate(every);

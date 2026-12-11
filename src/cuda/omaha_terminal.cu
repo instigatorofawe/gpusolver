@@ -43,9 +43,10 @@ struct Signs {
 };
 
 // llrint(r x 2^S) for a finite r >= 0 with r x 2^S < 2^63, in integer arithmetic (the GPU's f64 rate is low):
-// r = mant x 2^(ex - 150) exactly, so the product is mant shifted by ex - 150 + S, rounded half to even.
+// r = mant x 2^(ex - 150) exactly, so the product is mant shifted by ex - 150 + S, rounded half to even. The sign
+// bit is dropped, so -0.0 quantizes to 0 at every scale (as llrint(-0.0 x 2^S) does).
 __device__ __forceinline__ u64 quant(float r, int S) {
-  const unsigned bits = __float_as_uint(r);
+  const unsigned bits = __float_as_uint(r) & 0x7FFFFFFFu;
   const unsigned ex = bits >> 23;
   const unsigned frac = bits & 0x7FFFFFu;
   if (ex == 0 && frac == 0) return 0;

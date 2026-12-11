@@ -1,5 +1,6 @@
 #include "gpusolver/solver_omaha.hpp"
 
+#include "omaha_normalize.hpp"
 #include "solver_omaha_offload.hpp"  // PL4g
 
 #include <algorithm>
@@ -21,26 +22,7 @@ int padded(int n) { return (n + kPad - 1) / kPad * kPad; }
 
 [[noreturn]] void bad(const std::string& m) { throw std::invalid_argument("OmahaSolver: " + m); }
 
-// dst[a * dst_stride + i] = row-normalized src over actions: x = clamp ? max(src, 0) : src; x / sum_a x (summed in
-// action order), or 1 / k where the sum is +0. detail::normalize_rows's arithmetic, with the denominators in a
-// caller row (any hand count).
-inline void normalize(const float* __restrict src, size_t src_stride, int k, int n, bool clamp, float* __restrict dst,
-                      size_t dst_stride, float* __restrict denom) {
-  const float uniform = 1.0f / float(k);
-  for (int a = 0; a < k; ++a) {
-    const float* __restrict s = src + size_t(a) * src_stride;
-    float* __restrict d = dst + size_t(a) * dst_stride;
-    for (int i = 0; i < n; ++i) {
-      const float x = clamp ? (s[i] > 0.f ? s[i] : 0.f) : s[i];
-      d[i] = x;
-      denom[i] = a == 0 ? x : denom[i] + x;
-    }
-  }
-  for (int a = 0; a < k; ++a) {
-    float* __restrict d = dst + size_t(a) * dst_stride;
-    for (int i = 0; i < n; ++i) d[i] = std::bit_cast<uint32_t>(denom[i]) == 0 ? uniform : d[i] / denom[i];
-  }
-}
+using omaha_detail::normalize;  // omaha_normalize.hpp (shared with the batched river pass)
 
 // Workspace shape of a tree (pl4.md §3.2, §11.4): max children of a decision at each depth (1 elsewhere), the
 // depths holding chance nodes, the first chance depth (-1: a river root) and the parallel width.
@@ -256,8 +238,8 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
   cum_.assign(total, 0.f);
   for (int p = 0; p < 2; ++p) root_cfv_[p].assign(size_t(hands_[p].size()), 0.f);
 
+  if (opts_.terminals && !opts_.browse_only) make_offload();  // PL4g: river and turn roots (before the workers)
   if (!opts_.browse_only) make_workers(pool_->num_threads());
-  if (opts_.terminals && !opts_.browse_only) make_offload();  // PL4g: river and turn roots
 }
 
 OmahaSolver::~OmahaSolver() = default;
@@ -297,10 +279,13 @@ void OmahaSolver::make_workers(int threads) {
     wk->ts.reserve(subsets_->num_bins(), max_hands_, max_hands_);
     workers_[w] = std::move(wk);
   }
-  if (threads > 1 && first_chance_depth_ >= 0 && slots_.empty()) slots_.assign(size_t(par_width_) * row, 0.f);
+  // PL4g: with a terminal backend, the batched pass (pl4g.md §3.2) replaces the parallel chance node's slots and the
+  // river pass, so neither is allocated.
+  if (threads > 1 && first_chance_depth_ >= 0 && slots_.empty() && !offload_)
+    slots_.assign(size_t(par_width_) * row, 0.f);
   // The river pass's rows (pl4.md §11.4): only while it runs (a river root with more than one thread).
   if (first_chance_depth_ < 0) {
-    if (threads > 1 && rp_buf_.empty()) rp_buf_.assign(rp_.rows() * row, 0.f);
+    if (threads > 1 && rp_buf_.empty() && !offload_) rp_buf_.assign(rp_.rows() * row, 0.f);
     if (threads == 1) std::vector<float>().swap(rp_buf_);
   }
 }
@@ -385,10 +370,7 @@ void OmahaSolver::set_num_threads(int n) {
   pool_ = std::make_unique<ThreadPool>(po);
   workers_.resize(std::min(workers_.size(), size_t(threads)));
   make_workers(threads);
-  if (offload_) {  // PL4g: the backend runs on the new pool; a river root never uses the river pass rows
-    offload_->set_pool(pool_.get());
-    if (first_chance_depth_ < 0) std::vector<float>().swap(rp_buf_);
-  }
+  if (offload_) offload_->set_pool(pool_.get());  // PL4g: the backend runs on the new pool
 }
 
 std::pair<int, int> OmahaSolver::child_boards(Street s, int b) const {
@@ -438,6 +420,10 @@ OmahaMemory OmahaSolver::memory() const {
 size_t OmahaSolver::memory_bytes() const { return memory().total(); }
 
 OmahaMemory OmahaSolver::memory_at_threads(int threads) const {
+  if (offload_)  // PL4g
+    return estimate_offload_memory(*tree_, {hands_[0].size(), hands_[1].size()}, hole_cards(variant_),
+                                   threads > 0 ? threads : default_thread_count(), subsets_->num_bins(),
+                                   opts_.offload_boards);
   return estimate_memory(*tree_, {hands_[0].size(), hands_[1].size()}, hole_cards(variant_),
                          threads > 0 ? threads : default_thread_count(), subsets_->num_bins());
 }
@@ -483,6 +469,24 @@ OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int,
     for (int i = 0; i < 5 - nb0; ++i) rivers = rivers * uint64_t(kNumCards - nb0 - i) / uint64_t(i + 1);
     m.ranks = size_t(rivers) * (hands + 256 * 2 + 2 + 8 + 5);
   }
+  return m;
+}
+
+OmahaMemory OmahaSolver::estimate_offload_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                                 int threads, uint32_t num_bins, int offload_boards) {
+  OmahaMemory m = estimate_memory(tree, num_hands, k, threads, num_bins);
+  const Street s0 = tree.config().initial_street;
+  if (s0 != Street::kRiver && s0 != Street::kTurn) return m;  // flop roots ignore the backend
+  const Shape sh = tree_shape(tree);
+  const int t = clamp_threads(threads, sh);
+  const size_t row = size_t(padded(std::max(num_hands[0], num_hands[1])));
+  if (t > 1 && sh.first_chance_depth >= 0) m.workspace -= size_t(sh.par_width) * row * 4;  // no chance slots
+  m.river_pass = 0;
+  std::vector<OffloadPlan> plans;
+  std::vector<int32_t> plan_of;
+  make_offload_plans(tree, plans, plan_of);
+  const OffloadRows r = offload_rows(plans, s0 == Street::kRiver, row, offload_boards);
+  m.offload = (r.reach + r.out + r.dec + r.sigma + r.denom) * sizeof(float) + r.tasks * sizeof(OmahaTerminalTask);
   return m;
 }
 

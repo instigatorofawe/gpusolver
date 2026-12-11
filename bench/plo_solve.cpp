@@ -37,7 +37,7 @@
 #include <cmath>
 
 #include "cuda/omaha_backend.hpp"
-#include "omaha_fixed_model.hpp"  // tests/cuda: the K2 bound
+#include "cuda/omaha_k2_bound.hpp"  // the K2 bound
 #endif
 
 using namespace gs;
@@ -90,7 +90,7 @@ class CheckedTerminals final : public OmahaTerminalBackend {
       const uint8_t* go = sd ? s_.ranks->groups(1 - trav, int(tk.river)) : nullptr;
       int S = 0;
       double sum = 0;
-      test::omaha_fixed_scale(r, no, [&](int j) {
+      cuda::omaha_fixed_scale(r, no, [&](int j) {
         return sd ? go[j] != OmahaRiverRanks::kBlocked : (oh.masks[size_t(j)] & tk.board) == 0;
       }, &S, &sum);
       Stats& p = part[t];
@@ -98,7 +98,7 @@ class CheckedTerminals final : public OmahaTerminalBackend {
       for (int i = 0; i < nt; ++i) {
         const float g = out[tk.out_off + size_t(i)], c = ref_[tk.out_off + size_t(i)];
         const double d = std::fabs(double(g) - double(c));
-        const double bound = test::omaha_k2_bound(g, c, tk.payoff, tk.rake_pay, no, k, S, sum);
+        const double bound = cuda::omaha_k2_bound(g, c, tk.payoff, tk.rake_pay, no, k, S, sum);
         ++p.outputs;
         p.bitwise += std::bit_cast<uint32_t>(g) == std::bit_cast<uint32_t>(c) || (g == 0.f && c == 0.f);
         p.worst_ratio = std::max(p.worst_ratio, bound > 0 ? d / bound : (d > 0 ? 1e30 : 0.0));

@@ -6,7 +6,9 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -74,8 +76,9 @@ std::vector<uint32_t> state_bits(OmahaSolver& s) {
   return f;
 }
 
-// E1 for one spot: the solver without a backend (1 thread) against the CPU backend at several thread counts and
-// batch sizes (and a thread-count switch between iterations).
+// E1 for one spot: the solver without a backend (1 thread) against the CPU backend at 1, 3 and 16 threads (16: more
+// pool workers than the small spots' phase-1 / phase-3 tiles) and several batch sizes (and a thread-count switch
+// between iterations).
 void check_cpu_backend(const TreeConfig& cfg, const char* board_text, Variant v, std::array<int, 2> n, uint64_t seed,
                        int iters, std::vector<int> batches) {
   const ActionTree tree(cfg);
@@ -90,7 +93,7 @@ void check_cpu_backend(const TreeConfig& cfg, const char* board_text, Variant v,
   ref.iterate(iters);
   const std::vector<uint32_t> want = state_bits(ref);
   int calls = 0;
-  for (int threads : {1, 3}) {
+  for (int threads : {1, 3, 16}) {
     for (int batch : batches) {
       OmahaSolverOptions o;
       o.num_threads = threads;
@@ -101,15 +104,18 @@ void check_cpu_backend(const TreeConfig& cfg, const char* board_text, Variant v,
       };
       OmahaSolver s(tree, board, hs, v, o);
       CHECK(s.offload() != nullptr);
-      CHECK(s.memory().offload == 0 || s.memory().offload > 0);
+      // The batched pass's rows exist from construction on (the CPU backend's terminal scratch comes on top while
+      // it runs; plo_offload_memory_estimate checks that the rows never grow).
+      const size_t rows = s.memory().offload;
+      CHECK(rows > 0);
       s.iterate(iters);
-      CHECK(s.memory().offload > 0);
+      CHECK(s.memory().offload >= rows);
       const bool same = state_bits(s) == want;
       if (!same) std::printf("  cpu backend differs: %s, %d threads, batch %d\n", board_text, threads, batch);
       CHECK(same);
     }
   }
-  CHECK_EQ(calls, int(2 * batches.size()));
+  CHECK_EQ(calls, int(3 * batches.size()));
   // Thread switches between iterations (the backend rebinds to the new pool).
   OmahaSolverOptions o;
   o.num_threads = 1;
@@ -148,6 +154,85 @@ TEST(plo_offload_cpu_backend_turn_bitwise) {
   check_cpu_backend(shallow, "Ks7h4c2d", Variant::kPlo4, {200, 240}, 5, 6, {7, 48});
   check_cpu_backend(pl_config(Street::kTurn, 60, 300, "pot", ""), "Qd8s5s2h", Variant::kNlhe, {180, 170}, 9, 8,
                     {16});
+}
+
+namespace {
+
+// The CPU backend with its row blocks counted as exactly what it was asked for (host_bytes = the row blocks), so
+// memory() can be compared with estimate_offload_memory, which leaves out a backend's own scratch.
+class RowsOnly final : public OmahaTerminalBackend {
+ public:
+  explicit RowsOnly(const OmahaTerminalSetup& s) : inner_(make_cpu_omaha_terminals(s)) {}
+  const char* name() const override { return "rows"; }
+  float* host_rows(int which, size_t floats) override {
+    auto& v = rows_[size_t(which & 1)];
+    if (v.size() < floats) v.resize(floats);
+    return v.data();
+  }
+  void evaluate(int trav, const float* reach, size_t rf, float* out, size_t of,
+                std::span<const OmahaTerminalTask> tasks) override {
+    inner_->evaluate(trav, reach, rf, out, of, tasks);
+  }
+  void set_pool(ThreadPool* p) override { inner_->set_pool(p); }
+  size_t host_bytes() const override { return (rows_[0].size() + rows_[1].size()) * sizeof(float); }
+  size_t device_bytes() const override { return 0; }
+
+ private:
+  std::unique_ptr<OmahaTerminalBackend> inner_;
+  std::array<std::vector<float>, 2> rows_;
+};
+
+bool same_parts(const OmahaMemory& a, const OmahaMemory& b) {
+  return a.strategies == b.strategies && a.workspace == b.workspace && a.river_pass == b.river_pass &&
+         a.scratch == b.scratch && a.subsets == b.subsets && a.ranks == b.ranks && a.offload == b.offload;
+}
+
+void check_offload_memory(const TreeConfig& cfg, const char* board_text, std::array<int, 2> n, int batch,
+                          uint64_t seed) {
+  const ActionTree tree(cfg);
+  const auto board = cards_of(board_text);
+  std::mt19937_64 rng(seed);
+  const std::array<HandSet, 2> hs = {random_set(4, board_mask_of(board), n[0], rng),
+                                     random_set(4, board_mask_of(board), n[1], rng)};
+  const uint32_t bins = SubsetIndex::count_bins(hs[0], hs[1]);
+  const bool river = cfg.initial_street == Street::kRiver;
+  OmahaSolverOptions o;
+  o.num_threads = 1;
+  o.offload_boards = batch;
+  o.terminals = [](const OmahaTerminalSetup& s) { return std::make_unique<RowsOnly>(s); };
+  OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+  CHECK(s.offload() != nullptr);
+  for (int t : {1, 3, 16, 2}) {
+    s.set_num_threads(t);
+    const OmahaMemory est = OmahaSolver::estimate_offload_memory(tree, n, 4, t, bins, batch);
+    const OmahaMemory plain = OmahaSolver::estimate_memory(tree, n, 4, t, bins);
+    const OmahaMemory got = s.memory();
+    if (!same_parts(got, est))
+      std::printf("  %s, %d threads: memory %zu (workspace %zu, offload %zu), estimate %zu (%zu, %zu)\n", board_text,
+                  t, got.total(), got.workspace, got.offload, est.total(), est.workspace, est.offload);
+    CHECK(same_parts(got, est));
+    CHECK(same_parts(s.memory_at_threads(t), est));
+    // No river-pass rows and no parallel chance slots; the offload rows are the only addition.
+    CHECK_EQ(got.river_pass, size_t(0));
+    const size_t row = size_t((std::max(n[0], n[1]) + 15) / 16 * 16);
+    const size_t slots = !river && t > 1 ? size_t(kNumCards - 4) * row * 4 : 0;
+    CHECK_EQ(est.workspace + slots, plain.workspace);
+    CHECK(est.offload > 0);
+    s.iterate(2);
+    CHECK(same_parts(s.memory(), est));  // the pass never grows its rows
+  }
+  // Flop roots ignore the backend: the plain estimate.
+  const ActionTree flop(pl_config(Street::kFlop, 60, 120, "pot", ""));
+  CHECK(same_parts(OmahaSolver::estimate_offload_memory(flop, n, 4, 3, bins, batch),
+                   OmahaSolver::estimate_memory(flop, n, 4, 3, bins)));
+}
+
+}  // namespace
+
+TEST(plo_offload_memory_estimate) {
+  check_offload_memory(pl_config(Street::kRiver, 100, 1000, "50%,pot", "pot"), "Th8h4s3c2h", {700, 650}, 16, 31);
+  check_offload_memory(pl_config(Street::kTurn, 100, 600, "pot", "pot"), "Jc8d5d2s", {160, 150}, 5, 33);
+  check_offload_memory(pl_config(Street::kTurn, 100, 130, "50%,pot", "pot"), "Ks7h4c2d", {120, 140}, 100, 35);
 }
 
 TEST(plo_offload_contracts) {
