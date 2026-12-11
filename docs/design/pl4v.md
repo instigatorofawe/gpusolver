@@ -338,8 +338,9 @@ checks that caught it are V3's (the run reported an error instead of a value).
    the printed figure was in units of 1.024 MB while every other figure is bytes / 1e6. Now `ru_maxrss × 1024 / 1e6`
    on Linux (macOS reports bytes, unchanged). The two full-range figures above are corrected by that factor rather
    than rerun (one run per configuration): turn 8,946.9 → 9,161.6 MB, ratio 0.978 → 1.001 (the process held
-   slightly more than the built size plus inputs, well inside V11's ±10%); river 549 → 562 MB. A short box run
-   checked the fixed function against `/usr/bin/time -v` (below).
+   slightly more than the built size plus inputs, well inside V11's ±10%); river 549 → 562 MB. Check on the box
+   (`plo_validate river --iters 2 --threads 4`): the tool now prints 219.1 MB and `/usr/bin/time -v` reports a
+   maximum RSS of 213,928 KiB = 219.1 MB.
 2. **LP fixtures with shared hands.** The five V3 spots drew both players' hands independently from about 178k
    (PLO4) or 1M+ (PLO5) combos, so no hand was ever held by both players and the LP, the only reference
    independent of the engine's inclusion-exclusion design, never saw the identical-hand term. `plo_valid_lp_vs_cfr`
