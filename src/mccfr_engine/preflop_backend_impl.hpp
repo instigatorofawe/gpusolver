@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -30,7 +31,9 @@
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "gsol/gsol.hpp"
+#include "mccfr_engine/aivat.hpp"
 #include "mccfr_engine/lbr.hpp"
+#include "mccfr_engine/lbr_multiway.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/mccfr_options.hpp"
@@ -42,6 +45,8 @@
 #include "spot/spot.hpp"
 
 namespace gs::mccfr_engine::preflop_impl {
+
+struct LbrSnapshot;  // bridge.cpp
 
 using namespace detail;  // Options, parse_options, open_value_options, state_to_json / state_from_json, hint_near
                          // (mccfr_options.hpp)
@@ -160,7 +165,10 @@ class PreflopBackend final : public session::SolveBackend {
   std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override;
 
   // MC12a: the LBR evaluator, with a copy of the current strategy (a query: runs on the worker between batches).
+  // MC12b: 3+ seats run the multiway LBR.
   LbrRunner lbr_runner(const api::LbrQuery& q, Status& out) override;
+  // MC12b: a copy of the current strategy for head-to-head matches (bridge.cpp).
+  std::shared_ptr<const session::PolicySnapshot> policy_snapshot(Status& out) override;
 
   // ---- Save
   SaveResult save(const std::string& file, SaveMode mode, const SaveContext& ctx) override;
@@ -171,6 +179,10 @@ class PreflopBackend final : public session::SolveBackend {
   void load_pfref(const std::string& path);
 
  private:
+  // MC12a / MC12b: everything an evaluation of the current strategy needs, owned (bridge.cpp); null and `out` set when
+  // there is no strategy to measure.
+  std::shared_ptr<LbrSnapshot> make_snapshot(Status& out);
+
   std::string engine_id() const {
     if (kind_ == Kind::kLoaded) return loaded_engine_;
     return kind_ == Kind::kPushfold ? kPushfoldExactId : kNlheMccfrId;

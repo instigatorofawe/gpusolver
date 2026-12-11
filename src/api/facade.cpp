@@ -1,6 +1,7 @@
 // gs::api facade: Job and Solution over session::JobCore (C1 over C8; Store: store_api.cpp). Every entry point is noexcept
 // and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job: the HU
 // engine for "hu_postflop", the synthetic stub (src/api/stub) for the test ids.
+#include <array>
 #include <atomic>
 #include <fstream>
 #include <mutex>
@@ -635,6 +636,51 @@ LbrReport Solution::lbr(const LbrQuery& q) noexcept {
   } catch (...) {
     r = LbrReport{};
     r.status = {Code::kInternal, "lbr failed", q.path};
+  }
+  return r;
+}
+
+// MC12b (docs/design/mc12b.md §2, §4): each backend is held only to copy its strategy (policy_snapshot); the match is
+// played on the caller's thread.
+H2hReport Solution::head_to_head(const Solution& opponent, const H2hQuery& q) noexcept {
+  H2hReport r;
+  try {
+    std::array<std::shared_ptr<const session::PolicySnapshot>, 2> snap;
+    const std::array<Impl*, 2> sides{impl_, opponent.impl_};
+    for (int k = 0; k < 2; ++k) {
+      Status st;
+      const Code c = sides[size_t(k)]->run(0, [&](session::SolveBackend& b) {
+        try {
+          snap[size_t(k)] = b.policy_snapshot(st);
+        } catch (const std::bad_alloc&) {
+          st = {Code::kOutOfMemory, "out of memory", ""};
+        } catch (const std::exception& e) {
+          st = {Code::kInternal, e.what(), ""};
+        }
+      });
+      if (c != Code::kOk) {
+        r.status = {c, code_message(c), ""};
+        return r;
+      }
+      if (!snap[size_t(k)]) {
+        r.status = st.ok() ? Status{Code::kUnsupported, "no head-to-head for this solution", ""} : st;
+        if (k == 1) r.status.message = "opponent: " + r.status.message;
+        return r;
+      }
+    }
+    r = snap[0]->head_to_head(*snap[1], q);
+  } catch (const std::bad_alloc&) {
+    r = H2hReport{};
+    r.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::invalid_argument& e) {
+    r = H2hReport{};
+    r.status = {Code::kInvalidArgument, e.what(), ""};
+  } catch (const std::exception& e) {
+    r = H2hReport{};
+    r.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r = H2hReport{};
+    r.status = {Code::kInternal, "head_to_head failed", ""};
   }
   return r;
 }
