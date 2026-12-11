@@ -92,6 +92,9 @@ def round_chips(x, unit):
 # ---------------------------------------------------------------------------------------------------------
 # Game state
 # ---------------------------------------------------------------------------------------------------------
+HOLE_CARDS = {"nlhe": 2, "plo4": 4, "plo5": 5, "plo6": 6}
+
+
 class Spot:
     def __init__(self, doc):
         if doc.get("schema") != "gs.spot/2":
@@ -115,9 +118,17 @@ class Spot:
         self.ids = [s["id"] for s in self.seats]
         self.positions = position_names(self.n)
         self.start_stack = [s["stack"] for s in self.seats]  # before blinds and antes
-        # game.limit (plo.md section 2.1, 5): absent = the variant's default (nlhe: nl, plo4-6: pl).
+        # game.variant and game.limit (plo.md section 2.1, 5), as the compiler's parser: a known variant, no more
+        # seats than one deck deals (52 - 5 board cards over the hole cards: PLO5 9, PLO6 7), and the limit
+        # absent = the variant's default (nlhe: nl, plo4-6: pl).
         variant = g.get("variant", "nlhe")
-        self.limit = g.get("limit", "pl" if variant.startswith("plo") else "nl")
+        hole = HOLE_CARDS.get(variant) if isinstance(variant, str) else None
+        if hole is None:
+            raise ValueError("unknown variant %r (nlhe, plo4, plo5, plo6)" % (variant,))
+        if self.n > (52 - 5) // hole:
+            raise ValueError("%s deals at most %d players from one deck" % (variant, (52 - 5) // hole))
+        self.variant = variant
+        self.limit = g.get("limit", "pl" if hole > 2 else "nl")
         if self.limit not in ("nl", "pl"):
             raise ValueError("game.limit must be nl or pl")
         self.max_post = tree.get("max_postflop_players", 2)
@@ -682,10 +693,39 @@ def pot_limit_violation(spot, kind, st, actor, acts):
     return None
 
 
+def variant_failures():
+    """The variant checks the compiler's parser makes (rules.cpp validate()): the interpreter refuses an unknown
+    or non-string variant and more seats than one deck deals, and defaults the limit by variant."""
+    bad = 0
+
+    def spot(variant, seats, limit=None):
+        doc = random_spot(random.Random(seats))
+        doc["seats"] = [{"id": "S%d" % i, "stack": 10000} for i in range(seats)]
+        doc["tree"]["preflop"] = [{"allow": ["fold", "check", "call", "max"]}]
+        doc["game"]["variant"] = variant
+        if limit:
+            doc["game"]["limit"] = limit
+        return doc
+
+    for variant, seats, limit, want in (("nlhe", 10, None, "nl"), ("plo4", 10, None, "pl"), ("plo5", 9, None, "pl"),
+                                        ("plo6", 7, None, "pl"), ("plo4", 6, "nl", "nl"), ("plo5", 10, None, None),
+                                        ("plo6", 8, None, None), ("plo7", 2, None, None), ("PLO4", 2, None, None),
+                                        (4, 2, None, None), (None, 2, None, None)):
+        try:
+            got = Spot(spot(variant, seats, limit)).limit
+        except ValueError:
+            got = None
+        if got != want:
+            bad += 1
+            print("FAIL variant %r, %d seats, limit %r: got %r, want %r" % (variant, seats, limit, got, want))
+    return bad
+
+
 def fuzz(seed, count, max_nodes=3000, pot_limit=False):
     r = random.Random(seed)
     rp = random.Random(seed * 7919 + 1)  # a separate stream: the no-limit spots stay those of earlier runs
-    bad = done = 0
+    bad = variant_failures() if pot_limit else 0
+    done = 0
     while done < count:
         doc = random_spot(r)
         if pot_limit:

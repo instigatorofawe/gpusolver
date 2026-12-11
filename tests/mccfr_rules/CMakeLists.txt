@@ -26,7 +26,9 @@ if(Python3_FOUND)
             --max-nodes 20000 --wide-pct 34)
 endif()
 
-# PL3r (docs/design/pl3r.md §7): the same checks with every spot pot-limit (about 4 s each).
+# PL3r (docs/design/pl3r.md §7): the same checks with every spot pot-limit. Release on the box (Ryzen 9700X):
+# about 8 s (C++ fuzz), 10-14 s (diff), 1.5 s (interpreter fuzz); under ASan+UBSan the C++ fuzz takes ~47 s and
+# is left out of the sanitizer fast subset (tools/sanitizers/fast_skip.txt).
 add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_pl COMMAND mccfr_rules --fuzz 3 5000 10 5 100)
 if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff_pl

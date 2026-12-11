@@ -427,6 +427,18 @@ TEST(app_preflop_tab_model) {
   m.sync();
   CHECK(m.choice("pf.profile") == 2 && !m.choice_enabled("pf.seats") && !m.custom_note().empty());
   CHECK(m.rule_lines().front() == "Unopened, SB: fold, call, raise 3bb / 4bb");
+  // "max" (the largest legal raise: the all-in under no-limit; PL3r) reads as "all-in", like "allin".
+  const std::vector<std::string> spelled_allin = m.rule_lines();
+  int respelled = 0;
+  for (auto& r : c["tree"]["preflop"])
+    for (auto& a : r["allow"])
+      if (a == "allin") a = "max", ++respelled;
+  CHECK(respelled > 0);
+  CHECK(w.edit_spot("Paste", c.dump()));
+  m.sync();
+  CHECK(m.rule_lines() == spelled_allin);
+  CHECK(std::any_of(spelled_allin.begin(), spelled_allin.end(),
+                    [](const std::string& l) { return l.find("all-in") != std::string::npos; }));
 }
 
 TEST(app_preflop_tab_keeps_what_the_setup_cannot_express) {
