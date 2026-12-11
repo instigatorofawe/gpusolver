@@ -113,6 +113,7 @@ struct TerminalScratch {
   struct Order {
     uint64_t serial = 0, index_serial = 0;  // OmahaRiverRanks / SubsetIndex serial() of the cache (0: none)
     int board = -1;
+    bool copied = false;  // ids16 / ids32 hold the ids (copy_ids when built)
     std::array<std::vector<uint32_t>, 2> pos;     // [p]: p's live hands in group order (positions)
     std::array<std::vector<uint16_t>, 2> ids16;   // [p]: their subset ids in that order (u16 indexes)
     std::array<std::vector<uint32_t>, 2> ids32;   // [p]: same, u32 (when the index has no u16 ids)
@@ -121,13 +122,17 @@ struct TerminalScratch {
   std::vector<double> lbins, lall, llt;
   Order order;
   int lanes = 0, sd_lanes = 0;  // reserved lane counts (0: not reserved; k_terminals reserves 4 / 4 then)
+  // Whether the showdown order holds its own copy of the subset ids (sequential reads, M x 2-4 B per hand more) or
+  // reads the index's lists through the order's positions (prefetched; shared by every worker, so it stays in a
+  // shared cache: OmahaSolver's choice, pl4k.md §8). Set before reserving.
+  bool copy_ids = false;
   // Sizes everything k_terminals needs for up to `lanes` reach rows per pass and `sd_lanes` showdown rows, lists of
   // up to n_trav / n_opp hands, and (with `showdowns`) one board's showdown order of both players.
   void reserve_batch(const SubsetIndex& ix, int max_hands0, int max_hands1, int lanes, int sd_lanes,
                      bool showdowns);
   // reserve_batch's bytes without the objects (OmahaSolver::estimate_memory).
   static size_t batch_bytes(uint32_t num_bins, int k, int max_hands0, int max_hands1, int lanes, int sd_lanes,
-                            bool showdowns);
+                            bool showdowns, bool copy_ids = false);
   size_t bytes() const;
 };
 

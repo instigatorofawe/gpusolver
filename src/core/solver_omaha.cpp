@@ -50,6 +50,7 @@ struct Shape {
   // PL4k: the most terminal / showdown children of one decision node (the lanes a terminal batch can need) and the
   // most children of any node (the batch task list).
   int term_lanes = 1, term_sd = 1, max_children = 1;
+  int terminals = 0, showdowns = 0;  // in the whole tree
 };
 
 Shape tree_shape(const ActionTree& tree) {
@@ -69,6 +70,8 @@ Shape tree_shape(const ActionTree& tree) {
       s.term_sd = std::max(s.term_sd, sd);
       s.max_children = std::max(s.max_children, int(n.num_children));
     }
+    s.terminals += tree.is_terminal(i) ? 1 : 0;
+    s.showdowns += n.kind == NodeKind::kShowdown ? 1 : 0;
     if (n.kind == NodeKind::kChance) {
       s.chance_at[n.depth] = true;
       if (s.first_chance_depth < 0 || n.depth < s.first_chance_depth) s.first_chance_depth = n.depth;
@@ -91,9 +94,14 @@ size_t first_row_depth(const Shape& s, size_t w) {
   return s.first_chance_depth >= 0 ? size_t(s.first_chance_depth + 1) : s.depth_actions.size();
 }
 
-// PL4k: the lanes a worker's terminal scratch is reserved for (pl4k.md §2.5): the tree's need, capped.
-int scratch_lanes(const Shape& s, int k) { return std::clamp(s.term_lanes, 1, terminal_lane_cap(k)); }
-int scratch_sd_lanes(const Shape& s, int k) { return std::clamp(s.term_sd, 1, scratch_lanes(s, k)); }
+// PL4k: the lanes a worker's terminal scratch is reserved for (pl4k.md §2.5), capped: a river root's batches span
+// the whole tree (plan_river_batches: up to the cap of any rows), the depth-first walk's one node's children.
+int scratch_lanes(const Shape& s, int k) {
+  return std::clamp(s.first_chance_depth < 0 ? s.terminals : s.term_lanes, 1, terminal_lane_cap(k));
+}
+int scratch_sd_lanes(const Shape& s, int k) {
+  return std::clamp(s.first_chance_depth < 0 ? s.showdowns : s.term_sd, 1, scratch_lanes(s, k));
+}
 
 }  // namespace
 
@@ -320,8 +328,10 @@ void OmahaSolver::make_workers(int threads) {
   if (threads > 1 && first_chance_depth_ >= 0 && slots_.empty()) slots_.assign(size_t(par_width_) * row, 0.f);
   // The river pass's rows (pl4.md §11.4): only while it runs (a river root with more than one thread).
   if (first_chance_depth_ < 0) {
-    if (threads > 1 && rp_buf_.empty()) rp_buf_.assign(rp_.rows() * row, 0.f);
-    if (threads == 1) std::vector<float>().swap(rp_buf_);
+    const bool pass = threads > 1 || opts_.batch_terminals;
+    if (pass && rp_buf_.empty()) rp_buf_.assign(rp_.rows() * row, 0.f);
+    if (!pass) std::vector<float>().swap(rp_buf_);
+    if (opts_.batch_terminals) plan_river_batches(threads);
   }
 }
 
@@ -358,26 +368,45 @@ OmahaSolver::RiverPlan OmahaSolver::make_river_plan(const ActionTree& tree) {
   for (NodeKind kind : {NodeKind::kShowdown, NodeKind::kFold})
     for (uint32_t n : rp.order)
       if (tree.node(n).kind == kind) rp.terminals.push_back(n);
-  // PL4k: terminal batches by parent, those with a showdown child first (the larger tasks), pre-order within.
-  for (int with_sd = 1; with_sd >= 0; --with_sd)
-    for (uint32_t n : rp.order) {
-      if (tree.node(n).kind != NodeKind::kDecision) continue;
-      bool term = false, sd = false;
-      for (uint32_t c : tree.children(n)) {
-        term = term || tree.is_terminal(c);
-        sd = sd || tree.node(c).kind == NodeKind::kShowdown;
-      }
-      if (!term || sd != bool(with_sd)) continue;
-      rp.batch_parent.push_back(n);
-      rp.batch_begin.push_back(uint32_t(rp.batch_kids.size()));
-      for (uint32_t c : tree.children(n))
-        if (tree.is_terminal(c)) rp.batch_kids.push_back(c);
-    }
-  rp.batch_begin.push_back(uint32_t(rp.batch_kids.size()));
   return rp;
 }
 
-bool OmahaSolver::river_pass() const { return first_chance_depth_ < 0 && pool_->num_threads() > 1; }
+bool OmahaSolver::river_pass() const {
+  return first_chance_depth_ < 0 && (pool_->num_threads() > 1 || opts_.batch_terminals);
+}
+
+// PL4k (pl4k.md §3.5): the river pass's terminal batches. Each traverser's terminals are grouped by reach row
+// (children of its own decisions share one); rows carrying a showdown come first, then fold-only rows, each in
+// pre-order; consecutive rows form batches of ceil(rows / threads) rows, at most the lane cap, so one thread runs
+// full lanes and many threads keep one task per thread. Any grouping gives the same bits (k_terminals).
+void OmahaSolver::plan_river_batches(int threads) {
+  const int cap = terminal_lane_cap(hands_[0].k);
+  for (int trav = 0; trav < 2; ++trav) {
+    const auto& slot = rp_.reach[size_t(trav)];
+    std::vector<int32_t> rows;  // distinct reach slots: showdown-carrying first
+    for (int with_sd = 1; with_sd >= 0; --with_sd)
+      for (uint32_t n : rp_.order) {
+        if (!tree_->is_terminal(n)) continue;
+        const int32_t r = slot[n];
+        if (std::find(rows.begin(), rows.end(), r) != rows.end()) continue;
+        bool sd = false;
+        for (uint32_t m : rp_.terminals) sd = sd || (slot[m] == r && tree_->node(m).kind == NodeKind::kShowdown);
+        if (sd == bool(with_sd)) rows.push_back(r);
+      }
+    const int per = std::clamp((int(rows.size()) + threads - 1) / std::max(1, threads), 1, cap);
+    auto& begin = rp_.batch_begin[size_t(trav)];
+    auto& kids = rp_.batch_kids[size_t(trav)];
+    begin.clear();
+    kids.clear();
+    for (size_t r0 = 0; r0 < rows.size(); r0 += size_t(per)) {
+      begin.push_back(uint32_t(kids.size()));
+      for (size_t r = r0; r < std::min(rows.size(), r0 + size_t(per)); ++r)
+        for (uint32_t n : rp_.order)
+          if (tree_->is_terminal(n) && slot[n] == rows[r]) kids.push_back(n);
+    }
+    begin.push_back(uint32_t(kids.size()));
+  }
+}
 
 int OmahaSolver::num_threads() const { return pool_->num_threads(); }
 
@@ -510,7 +539,7 @@ OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int,
       m.scratch += size_t(bins) * 16 + size_t(max_hands) * (16 + 8);  // TerminalScratch::reserve
   }
   if (t > 1 && sh.first_chance_depth >= 0) m.workspace += size_t(sh.par_width) * row * 4;
-  if (t > 1 && sh.first_chance_depth < 0) m.river_pass = make_river_plan(tree).rows() * row * 4;
+  if ((t > 1 || batch_terminals) && sh.first_chance_depth < 0) m.river_pass = make_river_plan(tree).rows() * row * 4;
   const size_t hands = size_t(num_hands[0]) + size_t(num_hands[1]);
   m.subsets = hands * size_t(M) * (k <= 4 ? 6 : 4) + hands * 4 + size_t(bins) * 8;  // u32 ids (+ u16 for k <= 4)
   if (tree.count(NodeKind::kShowdown) > 0) {
@@ -862,11 +891,13 @@ void OmahaSolver::run_river_pass(int trav) {
   });
   // 2. Terminals, one per task (showdowns first); PL4k: one batch per parent decision node per task.
   if (opts_.batch_terminals) {
-    pool_->parallel_for(0, rp_.batch_parent.size(), 1, [&](size_t b, int wi) {
+    const auto& begin = rp_.batch_begin[size_t(trav)];
+    const auto& kids = rp_.batch_kids[size_t(trav)];
+    pool_->parallel_for(0, begin.size() - 1, 1, [&](size_t b, int wi) {
       Worker& wk = *workers_[size_t(wi)];
       wk.tasks.clear();
-      for (uint32_t q = rp_.batch_begin[b]; q < rp_.batch_begin[b + 1]; ++q) {
-        const uint32_t c = rp_.batch_kids[q];
+      for (uint32_t q = begin[b]; q < begin[b + 1]; ++q) {
+        const uint32_t c = kids[q];
         wk.tasks.push_back({reach_of(c), out_of(c), payoff_[trav][c], rake_pay_[c],
                             tree_->node(c).kind == NodeKind::kShowdown});
       }

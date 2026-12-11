@@ -139,7 +139,7 @@ class OmahaSolver {
   // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins:
   // exact).
   OmahaMemory memory_at_threads(int threads) const;
-  // Whether a traversal runs the river pass (a river root with more than one thread).
+  // Whether a traversal runs the river pass (a river root with more than one thread, or with batched terminals).
   bool river_pass() const;
   // PL5: memory() of a browse-only solver before building it (cumulative-strategy rows of the stored streets and
   // the subset index, with estimate_memory's bin bound).
@@ -212,13 +212,14 @@ class OmahaSolver {
     std::array<std::vector<int32_t>, 2> reach;    // [trav][node]: reach row (opponent hands)
     std::vector<int32_t> out;                     // [node]: output row (-1 for the root: root_cfv_)
     std::vector<uint32_t> terminals;              // showdowns first, then folds
-    // PL4k: decision nodes with terminal children (those with a showdown child first) and their terminal
-    // children's offsets in batch_kids (batch b: batch_kids[batch_begin[b] .. batch_begin[b + 1])).
-    std::vector<uint32_t> batch_parent, batch_begin, batch_kids;
+    // PL4k (pl4k.md §3.5): phase 2's terminal batches per traverser, by reach row across the whole tree: batch b
+    // is batch_kids[t][batch_begin[t][b] .. batch_begin[t][b + 1]) (plan_river_batches, per thread count).
+    std::array<std::vector<uint32_t>, 2> batch_begin, batch_kids;
     int reach_rows = 0, out_rows = 0, max_k = 1;  // rows: max over trav / non-root nodes / max actions
     size_t rows() const { return size_t(reach_rows + out_rows + max_k + 1); }  // + sigma rows + denominators
   };
   static RiverPlan make_river_plan(const ActionTree& tree);
+  void plan_river_batches(int threads);
   RiverPlan rp_;
   std::vector<float> rp_buf_;
 

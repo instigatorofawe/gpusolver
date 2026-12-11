@@ -3,7 +3,8 @@
 //   plo_solve --kernels [--k 4] [--hands N] [--reps R] [--board CARDS]
 //       k_fold / k_showdown on one river board, both lists of N hands (0 = every live hand), random reach with
 //       20% zeros: ns per (traverser hand, terminal), best of R calls each. --lanes L (PL4k) also times
-//       k_terminals with L distinct reach rows (fold-only and showdown-only batches) and checks its outputs bitwise.
+//       k_terminals with L distinct reach rows (fold-only and showdown-only batches) and checks its outputs bitwise;
+//       --copy-ids: the showdown order with its own copy of the subset ids (TerminalScratch::copy_ids).
 //   plo_solve [--k 4] [--board CARDS] [--hands N] [--pot P] [--stack S] [--bet SIZES] [--raise SIZES]
 //             [--iters N] [--check-every N] [--threads T] [--seed S]
 //       Pot-limit tree from the board's street (3, 4 or 5 cards), N random hands per side (0 = every live hand,
@@ -54,7 +55,7 @@ Variant variant_of(int k) {
   return k == 2 ? Variant::kNlhe : k == 4 ? Variant::kPlo4 : k == 5 ? Variant::kPlo5 : Variant::kPlo6;
 }
 
-int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed, int lanes) {
+int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed, int lanes, bool copy_ids) {
   if (board.size() != 5) {
     std::fprintf(stderr, "--kernels needs a river board\n");
     return 2;
@@ -102,6 +103,7 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
   };
   const auto tf = batch(false), tsd = batch(true);
   TerminalScratch bs;
+  bs.copy_ids = copy_ids;
   bs.reserve_batch(ix, h0.size(), h1.size(), lanes, lanes, true);
   const auto c0 = Clock::now();
   k_terminals(ix, h0, h1, &rk, 0, 0, bm, tsd, bs);  // builds the showdown order
@@ -128,9 +130,9 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
     }
   }
   const double per = 1e9 / (double(h0.size()) * lanes);
-  std::printf("RESULT lanes k=%d lanes=%d cap=%d fold_ms=%.3f showdown_ms=%.3f showdown_cold_ms=%.3f "
+  std::printf("RESULT lanes k=%d lanes=%d cap=%d copy_ids=%d fold_ms=%.3f showdown_ms=%.3f showdown_cold_ms=%.3f "
               "fold_ns_per_hand_terminal=%.2f showdown_ns_per_hand_terminal=%.2f order_ms=%.3f bitwise=%d\n",
-              k, lanes, terminal_lane_cap(k), bf * 1e3, bsd * 1e3, cold * 1e3, bf * per, bsd * per,
+              k, lanes, terminal_lane_cap(k), copy_ids ? 1 : 0, bf * 1e3, bsd * 1e3, cold * 1e3, bf * per, bsd * per,
               (cold - bsd) * 1e3, same ? 1 : 0);
   return same ? 0 : 1;
 }
@@ -213,7 +215,7 @@ int main(int argc, char** argv) {
   int k = 4, n = 0, reps = 5, lanes = 0, pot = 100, stack = 1000, iters = 200, check_every = 50, threads = 0;
   uint64_t seed = 1;
   std::string board_s = "Th8h4s3c2h", bet = "50%,pot", raise = "pot";
-  bool kernels = false, smoke = false, batch = true, hash = false;
+  bool kernels = false, smoke = false, batch = true, hash = false, copy_ids = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -227,6 +229,7 @@ int main(int argc, char** argv) {
     else if (a == "--smoke") smoke = true;
     else if (a == "--no-batch") batch = false;
     else if (a == "--hash") hash = true;
+    else if (a == "--copy-ids") copy_ids = true;
     else if (a == "--k") k = std::atoi(next().c_str());
     else if (a == "--hands") n = std::atoi(next().c_str());
     else if (a == "--reps") reps = std::atoi(next().c_str());
@@ -256,7 +259,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "bad --board or --k\n");
     return 2;
   }
-  if (kernels) return run_kernels(k, *board, n, reps, seed, lanes);
+  if (kernels) return run_kernels(k, *board, n, reps, seed, lanes, copy_ids);
   if (k == 3) {
     std::fprintf(stderr, "--k 3 is for --kernels only (no 3-card variant to solve)\n");
     return 2;

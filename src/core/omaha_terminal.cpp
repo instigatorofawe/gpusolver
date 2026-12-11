@@ -268,11 +268,11 @@ size_t TerminalScratch::bytes() const {
 int terminal_lane_cap(int k) { return k <= 4 ? 4 : 2; }
 
 size_t TerminalScratch::batch_bytes(uint32_t num_bins, int k, int max_hands0, int max_hands1, int lanes,
-                                    int sd_lanes, bool showdowns) {
+                                    int sd_lanes, bool showdowns, bool copy_ids) {
   const size_t m = size_t((1 << k) - 2);
   const size_t n = size_t(std::max(max_hands0, max_hands1));
   size_t b = size_t(lanes) * num_bins * 8 + 2 * size_t(sd_lanes) * n * 8;
-  if (showdowns) b += (size_t(max_hands0) + size_t(max_hands1)) * (4 + m * (k <= 4 ? 2 : 4));
+  if (showdowns) b += (size_t(max_hands0) + size_t(max_hands1)) * (4 + (copy_ids ? m * (k <= 4 ? 2 : 4) : 0));
   return b;
 }
 
@@ -292,6 +292,7 @@ void TerminalScratch::reserve_batch(const SubsetIndex& ix, int max_hands0, int m
     const std::array<size_t, 2> np = {size_t(max_hands0), size_t(max_hands1)};
     for (int p = 0; p < 2; ++p) {
       grow(order.pos[size_t(p)], np[size_t(p)]);
+      if (!copy_ids) continue;
       if (ix.has_ids16()) grow(order.ids16[size_t(p)], np[size_t(p)] * m);
       else grow(order.ids32[size_t(p)], np[size_t(p)] * m);
     }
@@ -492,6 +493,31 @@ const IdOf<K>* order_ids(const TerminalScratch::Order& o, int p) {
   else return o.ids32[size_t(p)].data();
 }
 
+// Subset ids of the q-th hand of a player's showdown order: the order's own copy (sequential reads) or the index's
+// list through the order's positions (shared by every worker; prefetched kDist hands ahead).
+template <int K, bool Copy>
+struct OrderIds {
+  static constexpr int M = SubsetSigns<K>::M;
+  static constexpr uint32_t kDist = 12;
+  const IdOf<K>* base;
+  const uint32_t* pos;
+  uint32_t end;
+  const IdOf<K>* at(uint32_t q) const {
+    if constexpr (Copy) return base + size_t(q) * M;
+    else return base + size_t(pos[q]) * M;
+  }
+  void prefetch(uint32_t q) const {
+    if constexpr (!Copy)
+      if (q + kDist < end) __builtin_prefetch(base + size_t(pos[q + kDist]) * M);
+  }
+};
+
+template <int K, bool Copy>
+OrderIds<K, Copy> order_source(const SubsetIndex& ix, const TerminalScratch::Order& o, int p, uint32_t end) {
+  if constexpr (Copy) return {order_ids<K>(o, p), o.pos[size_t(p)].data(), end};
+  else return {index_ids<K>(ix, p), o.pos[size_t(p)].data(), end};
+}
+
 template <int K, int L, typename Id>
 inline void lane_add(double* __restrict bins, const Id* __restrict id, const double* __restrict r) {
   for (int m = 0; m < SubsetSigns<K>::M; ++m) {
@@ -530,7 +556,7 @@ struct Chunk {
 // Builds the showdown order of both players on river board b (pl4k.md §3.3): live hands in group order (stable)
 // and their subset ids copied in that order.
 template <int K>
-void build_order(const SubsetIndex& ix, const OmahaRiverRanks& rk, int b, TerminalScratch::Order& o) {
+void build_order(const SubsetIndex& ix, const OmahaRiverRanks& rk, int b, bool copy_ids, TerminalScratch::Order& o) {
   constexpr int M = SubsetSigns<K>::M;
   const int G = rk.num_groups(b);
   for (int p = 0; p < 2; ++p) {
@@ -546,12 +572,14 @@ void build_order(const SubsetIndex& ix, const OmahaRiverRanks& rk, int b, Termin
     uint32_t* pos = o.pos[size_t(p)].data();
     for (int i = 0; i < n; ++i)
       if (g[i] != OmahaRiverRanks::kBlocked) pos[c[g[i]]++] = uint32_t(i);
+    if (!copy_ids) continue;
     const IdOf<K>* src = index_ids<K>(ix, p);
     IdOf<K>* dst;
     if constexpr (K <= 4) dst = o.ids16[size_t(p)].data();
     else dst = o.ids32[size_t(p)].data();
     const uint32_t live = bd[size_t(G)];
     for (uint32_t q = 0; q < live; ++q) {
+      if (q + 12 < live) __builtin_prefetch(src + size_t(pos[q + 12]) * M);
       const IdOf<K>* s = src + size_t(pos[q]) * M;
       IdOf<K>* d = dst + size_t(q) * M;
       for (int m = 0; m < M; ++m) d[m] = s[m];
@@ -560,6 +588,7 @@ void build_order(const SubsetIndex& ix, const OmahaRiverRanks& rk, int b, Termin
   o.serial = rk.serial();
   o.index_serial = ix.serial();
   o.board = b;
+  o.copied = copy_ids;
 }
 
 // Pass 1 accumulation: every live opponent hand in index order into L lane bins and totals.
@@ -591,7 +620,7 @@ inline float fold_out(const LaneTask& f, const double* acc, int32_t sj) {
 }
 
 // Pass 1 queries and the folds' outputs; showdown lanes' sums into lall (group order, stride Ls).
-template <int K, int L>
+template <int K, int L, bool Copy>
 void pass1(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const OmahaRiverRanks* rk, int trav, int b,
            CardMask board, const Chunk& c, TerminalScratch& s) {
   constexpr int M = SubsetSigns<K>::M;
@@ -614,11 +643,12 @@ void pass1(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const Om
     const TerminalScratch::Order& o = s.order;
     const uint32_t live = o.bounds[size_t(trav)][size_t(rk->num_groups(b))];
     const uint32_t* tpos = o.pos[size_t(trav)].data();
-    const IdOf<K>* tid = order_ids<K>(o, trav);
+    const auto tid = order_source<K, Copy>(ix, o, trav, live);
     double* lall = s.lall.data();
     const int Ls = c.Ls;
     for (uint32_t q = 0; q < live; ++q) {
-      lane_query<K, L>(bins, tid + size_t(q) * M, total, acc);
+      tid.prefetch(q);
+      lane_query<K, L>(bins, tid.at(q), total, acc);
       for (int l = 0; l < Ls; ++l) lall[size_t(q) * size_t(Ls) + size_t(l)] = acc[l];
       if (c.nf > 0) {
         const uint32_t i = tpos[q];
@@ -648,29 +678,32 @@ void pass1(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const Om
 }
 
 // Pass 2: the showdown sweep over the cached order, Ls showdown lanes.
-template <int K, int Ls>
+template <int K, int Ls, bool Copy>
 void pass2(const SubsetIndex& ix, const OmahaRiverRanks& rk, int trav, int b, const Chunk& c, TerminalScratch& s) {
-  constexpr int M = SubsetSigns<K>::M;
   const uint32_t nbins = ix.num_bins();
   const TerminalScratch::Order& o = s.order;
   const auto& tb = o.bounds[size_t(trav)];
   const auto& ob = o.bounds[size_t(1 - trav)];
   const uint32_t* tpos = o.pos[size_t(trav)].data();
   const uint32_t* opos = o.pos[size_t(1 - trav)].data();
-  const IdOf<K>* tid = order_ids<K>(o, trav);
-  const IdOf<K>* oid = order_ids<K>(o, 1 - trav);
+  const int G = rk.num_groups(b);
+  const auto tid = order_source<K, Copy>(ix, o, trav, tb[size_t(G)]);
+  const auto oid = order_source<K, Copy>(ix, o, 1 - trav, ob[size_t(G)]);
   const double* lall = s.lall.data();
   double* llt = s.llt.data();
   double* run = s.lbins.data();
   std::fill(run, run + size_t(nbins) * Ls, 0.0);
   double run_total[Ls];
   for (int l = 0; l < Ls; ++l) run_total[l] = 0;
-  const int G = rk.num_groups(b);
   double le[Ls];
   for (int g = 0; g < G; ++g) {
     const uint32_t t0 = tb[size_t(g)], t1 = tb[size_t(g) + 1];
-    for (uint32_t q = t0; q < t1; ++q) lane_query<K, Ls>(run, tid + size_t(q) * M, run_total, llt + size_t(q) * Ls);
+    for (uint32_t q = t0; q < t1; ++q) {
+      tid.prefetch(q);
+      lane_query<K, Ls>(run, tid.at(q), run_total, llt + size_t(q) * Ls);
+    }
     for (uint32_t q = ob[size_t(g)]; q < ob[size_t(g) + 1]; ++q) {
+      oid.prefetch(q);
       const uint32_t j = opos[q];
       double r[Ls];
       bool any = false;
@@ -680,10 +713,10 @@ void pass2(const SubsetIndex& ix, const OmahaRiverRanks& rk, int trav, int b, co
       }
       if (!any) continue;
       for (int l = 0; l < Ls; ++l) run_total[l] += r[l];
-      lane_add<K, Ls>(run, oid + size_t(q) * M, r);
+      lane_add<K, Ls>(run, oid.at(q), r);
     }
     for (uint32_t q = t0; q < t1; ++q) {
-      lane_query<K, Ls>(run, tid + size_t(q) * M, run_total, le);
+      lane_query<K, Ls>(run, tid.at(q), run_total, le);
       const uint32_t i = tpos[q];
       for (int f = 0; f < c.ns; ++f) {
         const LaneTask& st = c.sds[size_t(f)];
@@ -702,22 +735,29 @@ void pass2(const SubsetIndex& ix, const OmahaRiverRanks& rk, int trav, int b, co
   }
 }
 
-template <int K>
-void run_chunk(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const OmahaRiverRanks* rk, int trav, int b,
-               CardMask board, const Chunk& c, TerminalScratch& s) {
+template <int K, bool Copy>
+void run_chunk_t(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const OmahaRiverRanks* rk, int trav,
+                 int b, CardMask board, const Chunk& c, TerminalScratch& s) {
   switch (c.L) {
-    case 1: pass1<K, 1>(ix, th, oh, rk, trav, b, board, c, s); break;
-    case 2: pass1<K, 2>(ix, th, oh, rk, trav, b, board, c, s); break;
-    case 3: pass1<K, 3>(ix, th, oh, rk, trav, b, board, c, s); break;
-    default: pass1<K, 4>(ix, th, oh, rk, trav, b, board, c, s); break;
+    case 1: pass1<K, 1, Copy>(ix, th, oh, rk, trav, b, board, c, s); break;
+    case 2: pass1<K, 2, Copy>(ix, th, oh, rk, trav, b, board, c, s); break;
+    case 3: pass1<K, 3, Copy>(ix, th, oh, rk, trav, b, board, c, s); break;
+    default: pass1<K, 4, Copy>(ix, th, oh, rk, trav, b, board, c, s); break;
   }
   switch (c.Ls) {
     case 0: break;
-    case 1: pass2<K, 1>(ix, *rk, trav, b, c, s); break;
-    case 2: pass2<K, 2>(ix, *rk, trav, b, c, s); break;
-    case 3: pass2<K, 3>(ix, *rk, trav, b, c, s); break;
-    default: pass2<K, 4>(ix, *rk, trav, b, c, s); break;
+    case 1: pass2<K, 1, Copy>(ix, *rk, trav, b, c, s); break;
+    case 2: pass2<K, 2, Copy>(ix, *rk, trav, b, c, s); break;
+    case 3: pass2<K, 3, Copy>(ix, *rk, trav, b, c, s); break;
+    default: pass2<K, 4, Copy>(ix, *rk, trav, b, c, s); break;
   }
+}
+
+template <int K>
+void run_chunk(const SubsetIndex& ix, const HandSet& th, const HandSet& oh, const OmahaRiverRanks* rk, int trav, int b,
+               CardMask board, const Chunk& c, TerminalScratch& s) {
+  if (s.copy_ids) run_chunk_t<K, true>(ix, th, oh, rk, trav, b, board, c, s);
+  else run_chunk_t<K, false>(ix, th, oh, rk, trav, b, board, c, s);
 }
 
 template <int K>
@@ -757,15 +797,16 @@ void terminals_impl(const SubsetIndex& ix, const HandSet& th, const HandSet& oh,
     const bool small = s.lanes == 0 || s.lbins.size() < size_t(s.lanes) * ix.num_bins() ||
                        s.lall.size() < size_t(s.sd_lanes) * n || s.llt.size() < size_t(s.sd_lanes) * n ||
                        (any_sd && (s.order.pos[0].size() < size_t(n0) || s.order.pos[1].size() < size_t(n1) ||
-                                   order_ids_p(0) < size_t(n0) * m || order_ids_p(1) < size_t(n1) * m));
+                                   (s.copy_ids && (order_ids_p(0) < size_t(n0) * m || order_ids_p(1) < size_t(n1) * m))));
     if (small) {
       s.reserve_batch(ix, std::max<int>(n0, int(s.order.pos[0].size())), std::max<int>(n1, int(s.order.pos[1].size())),
                       s.lanes > 0 ? s.lanes : 4, s.sd_lanes > 0 ? s.sd_lanes : 4, any_sd);
       s.order.serial = 0;  // resized: rebuild
     }
   }
-  if (any_sd && (s.order.serial != rk->serial() || s.order.index_serial != ix.serial() || s.order.board != b))
-    build_order<K>(ix, *rk, b, s.order);
+  if (any_sd && (s.order.serial != rk->serial() || s.order.index_serial != ix.serial() || s.order.board != b ||
+                 s.order.copied != s.copy_ids))
+    build_order<K>(ix, *rk, b, s.copy_ids, s.order);
 
   const int lane_cap = std::min(s.lanes, terminal_lane_cap(ix.k()));
   const int sd_cap = std::min(s.sd_lanes, lane_cap);
