@@ -573,6 +573,11 @@ flock ~/gpusolver/.measure.lock build/bench/plo_solve --iters 20 --check-every 2
 flock ~/gpusolver/.measure.lock build/bench/plo_solve --iters 20 --check-every 20 --threads 16
 ```
 
+Quiet-box rerun, done 2026-12-11 03:55 (box, linux-clang, measure lock, one run each; load average 0.3 at the
+start, 6-9 later as another package began building): S3 CPU main 152.06 ms/it, `pl/pl4b` 151.97 ms/it (**−0.06%,
+N1 passes**), BITS lines equal, 0.2979% pot at 170 iterations both. Full PLO4 river, 20 iterations: 1 thread
+159.9 ms/it, 16 threads 32.6 ms/it (**4.9×**), 5.55097% pot at both.
+
 ### 11.11 Review fixes (2026-12-11)
 
 An independent review of 9cb79ea9 found no blocker and twelve minor issues or nits. Each was checked against the

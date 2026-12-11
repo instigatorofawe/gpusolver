@@ -293,6 +293,13 @@ run, load average 3.8 at the start and 4.8 at the end (other packages running): 
   lookups); the plan's line model (6.8 µs per thread-iteration on SRP PL1, plo_scope.md §4.1.3) is the right order.
   These replace the plan's estimates for this tree only; the PL11 run measures the real blueprint.
 
+Rerun 2026-12-11 03:56 on the merged review-fix build (box, measure lock, one run; load average 8.8 at the start
+and 5.9 at the end, from another package building, so still not a fully quiet box): deal + 2 ranks + 6 merged
+buckets, HU PLO4, **956.5 ns** (plan 1,500); merged buckets 561.9 ns, lossless 336.9 ns per deal; ES HU PLO4
+preflop 0.871 / 0.199 µs per iteration at 1 / 4 threads, HU PLO4 blueprint on the placeholder 6.436 / 1.558
+(hold'em twin 5.554 / 1.012). Deal, class, rank and bucket rows are within about 1% of the first run; the
+blueprint ES rows are faster than its loaded-box 9.55 / 2.14. G9 passes.
+
 ### 9.5 Decisions for the user, and what remains
 
 Decisions (conservative defaults taken, §7): (1) the API keeps refusing Omaha and pot-limit preflop spots until the
