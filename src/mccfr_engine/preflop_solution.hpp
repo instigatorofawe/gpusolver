@@ -29,6 +29,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -37,6 +38,7 @@
 #include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gsol/gsol.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
+#include "mccfr_engine/game_variant.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
 
 namespace gs::mccfr_engine {
@@ -79,6 +81,12 @@ struct PreflopSaveInput {
   const BlueprintSaveInput* blueprint = nullptr;
   // Raw postflop strategy sections of a loaded blueprint (Save As without an engine), by street slot.
   const std::array<std::string, 3>* raw_postflop = nullptr;
+  // PL8 second slice (docs/design/pl8.md §10.2): an Omaha preflop file. `classes` per decision row (169 hold'em),
+  // `game` ("" = nlhe_preflop / nlhe_blueprint; else preflop_game_name()), layout.hand_space (canonical JSON;
+  // "" = absent, hold'em). The profile, tree/v2 and state rows use `classes`.
+  uint32_t classes = 169;
+  std::string game;
+  std::string hand_space_json;
 };
 // Writes the file atomically. Never throws.
 api::SaveResult save_preflop(const std::string& file, const PreflopSaveInput& in);
@@ -102,7 +110,19 @@ struct PreflopFile {
   std::string engine, save_mode, spot_json, spot_key, rules_fingerprint;
   std::string provenance_json, summary_root_json, summary_preflop_json, state_json;
   std::string locks_json;  // MC18: the `locks` section ("" = none)
+  // PL8 second slice: the header's game, its preflop class count (169 for hold'em files) and, for Omaha files,
+  // layout.hand_space (canonical JSON).
+  std::string game;
+  uint32_t classes = 169;
+  std::string hand_space_json;
 };
+// PL8 second slice (plo.md §6.1): the game names of Omaha preflop files ("plo4_preflop", "plo5_preflop",
+// "plo6_preflop"; hold'em: "nlhe_preflop"), the variant of such a name (nullopt for any other), and the canonical
+// layout.hand_space of a variant ({"cards", "count", "order": "colex", "variant"}; "" for hold'em).
+std::string preflop_game_name(Variant v);
+std::optional<Variant> variant_of_preflop_game(const std::string& game);
+std::string hand_space_json(Variant v);
+
 // Header and section table of an nlhe_preflop file (§5 rules 1-3 and the game's required sections). Throws
 // solfile::FormatError (or std::runtime_error for I/O).
 PreflopFile read_preflop_header(const std::string& path);

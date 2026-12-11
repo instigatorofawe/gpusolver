@@ -40,6 +40,7 @@
 #include "mccfr_engine/node_equity.hpp"
 #include "mccfr_engine/preflop_locks.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
+#include "mccfr_engine/variant_backend.hpp"
 #include "nav/navigator.hpp"
 #include "session/uuid.hpp"
 #include "spot/spot.hpp"

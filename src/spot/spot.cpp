@@ -1515,8 +1515,8 @@ static json canonical_when(const mccfr::rules::When& w) {
   return o;
 }
 
-// MC6 / PL8: check_preflop (engines: the two PL3r refusals of the preflop engines) and check_preflop_variant (none).
-static CheckResult check_preflop_impl(const std::string& text, bool engines) {
+// MC6 / PL8: check_preflop and check_preflop_variant (the same since PL8's second slice lifted the PL3r refusals).
+static CheckResult check_preflop_impl(const std::string& text) {
   CheckResult res;
   Ctx c{res.diagnostics, ""};
   json root;
@@ -1555,17 +1555,9 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
     res.diagnostics.push_back({d.severity, d.pointer, d.message, 0});
     if (d.severity >= 2) ++c.errors;
   }
-  // PL3r: the rule layer compiles Omaha and pot-limit trees (its diagnostics are above), but the preflop engines
-  // (nlhe_mccfr, pushfold_exact) solve hold'em no-limit only until their postflop projection and tables carry
-  // the variant and the limit (PL8; docs/design/pl3r.md §5).
-  if (engines && cr.ok && cr.tree.spot().variant != "nlhe") {
-    c.err(base + "/game/variant", "the preflop engines support \"nlhe\" only");
-    return res;
-  }
-  if (engines && cr.ok && cr.tree.spot().limit == mccfr::rules::Limit::kPotLimit) {
-    c.err(base + "/game/limit", "pot-limit preflop spots compile, but no preflop engine solves them yet");
-    return res;
-  }
+  // PL3r refused Omaha and pot-limit spots here until the preflop engines solved them; PL8's second slice lifted
+  // both (docs/design/pl8.md §10.4, §10.6 5): nlhe_mccfr solves Omaha on the variant backend and pot-limit hold'em on
+  // the hold'em backend, pushfold_exact refuses Omaha itself.
   if (!cr.ok) {
     const json* tr = member(*sp, "tree");
     const json* kd = tr && tr->is_object() ? member(*tr, "kind") : nullptr;
@@ -1581,7 +1573,7 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
   // ---- normalized form (spot_v2.md §7)
   json n;
   n["schema"] = "gs.spot/2";
-  // PL8: the variant as the rule layer read it ("nlhe" whenever `engines`), and game.limit for every spot except
+  // PL8: the variant as the rule layer read it, and game.limit for every spot except
   // hold'em no-limit (plo.md §2.1), so no hold'em no-limit key changes.
   const bool pot_limit = r.limit == mccfr::rules::Limit::kPotLimit;
   const std::optional<Variant> var = parse_variant(r.variant);
@@ -1821,8 +1813,8 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
   return res;
 }
 
-CheckResult check_preflop(const std::string& text) { return check_preflop_impl(text, true); }
-CheckResult check_preflop_variant(const std::string& text) { return check_preflop_impl(text, false); }
+CheckResult check_preflop(const std::string& text) { return check_preflop_impl(text); }
+CheckResult check_preflop_variant(const std::string& text) { return check_preflop_impl(text); }
 
 // UA5: game.rake of a projected flop root: a flat rake whose cap is the one cap_tiers give this pot (`dealt` players
 // dealt in, `saw` of them at the flop), so the projected spot settles as the blueprint's root does.

@@ -5,12 +5,15 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <random>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "gpusolver/abs/omaha_build.hpp"
+#include "gpusolver/api/engine.hpp"
 #include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/mccfr/trainer.hpp"
 #include "gpusolver/merged_index.hpp"
@@ -192,4 +195,37 @@ TEST(pl8b_adapter_reduced_table_blueprint) {
   std::printf("  reduced-table blueprint: %llu infosets, %llu decision visits, store hash %016llx\n",
               (unsigned long long)lay.infosets, (unsigned long long)stats.decision_visits,
               (unsigned long long)t1.store().hash());
+}
+
+// G16: nlhe_mccfr refuses a reduced Omaha table (it covers only some boards; a blueprint deals every board) with
+// kUnsupported, naming the reason; the build never starts training.
+TEST(pl8b_adapter_reduced_table_refused_by_api) {
+  const auto& abs = reduced_table();
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gpusolver_pl8b_tests";
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path file = dir / "reduced_plo4.gsabs";
+  abs->write_file(file);
+  const std::string spot =
+      pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules(), 0, false, json::array({pl8test::small_entry()}))
+          .dump();
+  const json opts = {{"abstraction", {{"fingerprint", abs->fingerprint()}, {"file_hint", file.string()}}}};
+  gs::api::Status st;
+  gs::api::Job* job = gs::api::job_create("nlhe_mccfr", st);
+  CHECK(job != nullptr);
+  if (!job) return;
+  CHECK(job->build(spot, {"nlhe_mccfr", 1, gs::api::Performance::kBalanced, opts.dump()}).ok());
+  gs::api::Progress p;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (;;) {
+    p = job->progress(0);
+    if (p.state == gs::api::JobState::kFailed || p.state == gs::api::JobState::kReady) break;
+    if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(60)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(p.state == gs::api::JobState::kFailed);
+  CHECK(p.error.code == gs::api::Code::kUnsupported);
+  CHECK(p.error.message.find("some boards") != std::string::npos);
+  std::printf("  refused: %s\n", p.error.message.c_str());
+  gs_api_job_release(job);
+  std::filesystem::remove(file);
 }
