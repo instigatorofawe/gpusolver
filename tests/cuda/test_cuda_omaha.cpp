@@ -51,7 +51,8 @@ HandSet pick(int k, const std::vector<HoleCards>& pool, int n, std::mt19937_64& 
 
 // Reach row shapes: 0 uniform (0, 1] with 20% zeros; 1 log-uniform over 1e-30..1 with 30% zeros; 2 one nonzero
 // hand; 3 all zero; 4 subnormal only (1e-45..1.1e-38, the quantization's ex == 0 branch, large S) with 20% zeros;
-// 5 log-uniform over 1e-30..1e30 (negative S) with 15% +0 and 15% -0.0 (the sign bit at a negative scale).
+// 5 log-uniform over 1e-30..1e30 with 15% +0 and 15% -0.0, and three hands at 1e36..1e37 (S near -70: a -0.0
+// read as 2^23 x 2^(106 + S) would add 2^58 or so to its bins).
 constexpr int kReachShapes = 6;
 std::vector<float> reach_row(int n, int shape, std::mt19937_64& rng) {
   std::vector<float> r(size_t(n), 0.f);
@@ -68,6 +69,8 @@ std::vector<float> reach_row(int n, int shape, std::mt19937_64& rng) {
     else if (shape == 4) x = z < 0.2 ? 0.f : std::max(float(1.1e-38 * u(rng)), std::numeric_limits<float>::denorm_min());
     else x = z < 0.15 ? 0.f : z < 0.3 ? -0.f : float(std::pow(10.0, 60.0 * u(rng) - 30.0));
   }
+  if (shape == 5 && n > 0)
+    for (int h = 0; h < 3; ++h) r[size_t(rng() % uint64_t(n))] = float(std::pow(10.0, 36.0 + u(rng)));
   return r;
 }
 
