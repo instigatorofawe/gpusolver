@@ -23,6 +23,10 @@ card  := rank suit                       ; rank "23456789TJQKA", suit "cdhs" (lo
 - `F` fold, `X` check, `C` call. `B`, `R`, `A` carry the **street bet-to** amount of the actor after the
   action (the engine's token amount: `TreeNode` street commitment), not the increment and not the
   cumulative amount: `X/B18/R54` = check, bet 18, raise to 54 on the same street.
+  **Units.** Postflop amounts are the engine's: chips / `game.chip_unit` (spot_adapter.md). `Action::street_to`,
+  `total_commit` and the node headers report chips (the engine amount x chip_unit), so with chip unit 10 the
+  step `B5` is a bet to 50 chips. With the default chip unit 1 the two are the same. Preflop steps (§8) are in
+  chips.
   `A` is a bet or raise that puts the actor all-in; it is written `A` even when the all-in is a bet.
 - `D` deals cards at a chance node, in deal order: `D8d` (turn), `D3c` (river). One step per chance node;
   a multi-card deal (`DQsJh2h`, a flop inside a preflop-rooted path) is one step.
@@ -204,7 +208,9 @@ Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchange
 - Steps: `F`, `X` (the BB's option), `C` (a limp, the SB completing, a call, an all-in call for less),
   `R<to>`, `A<to>`. Never `B` preflop: the blinds are a bet. Amounts are **street bet-to in chip units with
   the blinds counted and the antes not**; preflop profiles use bb = 100 chips, so `R250` is a raise to
-  2.5 bb and `A10000` an all-in for 100 bb.
+  2.5 bb and `A10000` an all-in for 100 bb. Below a blueprint's flop root the steps use the postflop
+  template's engine units (§1 units: chips / `game.chip_unit`), like a heads-up postflop spot of the same chip
+  unit, while the headers, `street_to`, `total_commit` and the gs.sol/2 tree/v2 records are in chips.
 - A flop root is a chance node whose step deals the three flop cards in one `D` step (`DQsJh2h`, §1). Board
   cards in preflop-rooted trees are never isomorphic-resolved at the flop: all 52 cards are `dealt` in
   ChanceView (no hole cards are public). **Normal form of the 3-card step:** the cards in descending card

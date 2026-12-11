@@ -58,7 +58,7 @@ enum class SizeBucket : uint8_t { kNone, kSmall, kMedium, kLarge, kOverbet, kAll
 struct Action {
   ActionKind kind = ActionKind::kCheck;
   int32_t seat = 0;          // actor
-  int64_t street_to = 0;     // street "bet-to" chips (engine token amount)
+  int64_t street_to = 0;     // street "bet-to" chips: a B/R/A token's amount (x chip_unit postflop)
   int64_t total_commit = 0;  // cumulative chips since the spot root (Pio node-id amount, node_paths.md)
   double pot_fraction = 0;   // bet: size / pot before; raise: raise-to / pot after calling. Drives colour
   SizeBucket bucket = SizeBucket::kNone;

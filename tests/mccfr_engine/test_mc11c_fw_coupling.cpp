@@ -405,16 +405,16 @@ TEST(mc11c_fw_coupling_class_tables_full_deck) {
 // roots and their nodes, a zero-sum game. Games: one flop (P(f) = 1); three flops of weights 1 / 2.5 / 0.7 (the sum
 // over flops of P(f) x root values against the evaluator's deal: a wrong flop weighting or normalization shows); a
 // big-blind ante (dead money at the flop roots: the rows' offset_s = fixed + pot / 2 is not 0); chip unit 10 (the
-// rows' S x chip_unit scale and the pot check in engine units). The chip-unit game is compared with the same game at
-// chip unit 1 (same chips, engine trees in units of 10 chips), not with the evaluator: PreflopGame's heads-up
-// postflop terminals add the template's commitments (engine units) to the preflop chips, so the evaluator's
-// values are not the game's when chip_unit != 1 (pre-existing, mc11c.md §10.9.6); and only at iterations 0 and 1
-// (afterwards f32 rounding in other units flips near-tied regret matching, as the CPU and the GPU do).
+// rows' S x chip_unit scale and the pot check in engine units). The chip-unit game is compared with the evaluator on
+// its own game (PreflopGame scales the templates' engine units to chips: mc11c.md §10.9.6, test_chip_unit.cpp) and
+// with the same game at chip unit 1 (same chips, engine trees in units of 10 chips), the latter only at iterations 0
+// and 1 (afterwards f32 rounding in other units flips near-tied regret matching, as the CPU and the GPU do).
 // Tolerance: absolute, 2e-6 of the 400-chip stack (8e-4 chips), as the zero-sum check: the engines' rows are f32
 // (measured worst 2.5e-4 to 3e-4 chips), and a relative tolerance would depend on the game's value.
 namespace {
 constexpr double kGate2Tol = 2e-6 * 400;
 
+// ref: values of the same game at chip unit 1 for the first ref->size() entries of upto_list, compared too.
 std::vector<std::array<double, 2>> gate2(const FwGame& gm, const char* label, int flops,
                                          const std::vector<int>& upto_list, gs::ThreadPool& pool,
                                          const std::vector<std::array<double, 2>>* ref = nullptr) {
@@ -437,30 +437,33 @@ std::vector<std::array<double, 2>> gate2(const FwGame& gm, const char* label, in
   const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
   Driver d(*gm.cg, &rv);
   std::vector<std::array<double, 2>> out;
-  double worst = 0, worst_rel = 0;
+  double worst = 0, worst_rel = 0, worst_ref = 0;
   for (const int upto : upto_list) {
     while (d.it < upto) d.step();
     const std::array<double, 2> mine = d.current_values();
-    std::array<double, 2> other{};
-    if (ref) {
-      other = (*ref)[out.size()];
-    } else {
-      const nlhe::FlopsEval e = eval_profile(ev, *gm.game, d.sigma, rv.current_postflop(), false);
-      other = {e.value[0], e.value[1]};
-    }
+    const nlhe::FlopsEval e = eval_profile(ev, *gm.game, d.sigma, rv.current_postflop(), false);
+    const std::array<double, 2> other{e.value[0], e.value[1]};
+    const bool with_ref = ref && out.size() < ref->size();
+    const std::array<double, 2> unit1 = with_ref ? (*ref)[out.size()] : std::array<double, 2>{};
     out.push_back(mine);
     for (int s = 0; s < 2; ++s) {
       const double diff = std::fabs(mine[size_t(s)] - other[size_t(s)]);
       worst = std::max(worst, diff);
       worst_rel = std::max(worst_rel, diff / std::max(1.0, std::fabs(other[size_t(s)])));
+      if (with_ref) worst_ref = std::max(worst_ref, std::fabs(mine[size_t(s)] - unit1[size_t(s)]));
     }
-    std::printf("    iteration %d: driver values %.8f / %.8f chips, %s %.8f / %.8f\n", upto, mine[0], mine[1],
-                ref ? "chip unit 1" : "evaluator", other[0], other[1]);
+    std::printf("    iteration %d: driver values %.8f / %.8f chips, evaluator %.8f / %.8f", upto, mine[0], mine[1],
+                other[0], other[1]);
+    if (with_ref) std::printf(", chip unit 1 %.8f / %.8f", unit1[0], unit1[1]);
+    std::printf("\n");
     // Zero-sum up to the engines' f32 rows (the evaluator's sums are f64): 2e-6 of the stack (400 chips).
     CHECK(std::fabs(mine[0] + mine[1]) <= kGate2Tol);
   }
-  std::printf("    worst difference %.3g chips (gate %.3g), %.3g relative\n", worst, kGate2Tol, worst_rel);
+  std::printf("    worst difference %.3g chips (gate %.3g), %.3g relative", worst, kGate2Tol, worst_rel);
+  if (ref) std::printf("; against chip unit 1 %.3g chips", worst_ref);
+  std::printf("\n");
   CHECK(worst <= kGate2Tol);
+  CHECK(worst_ref <= kGate2Tol);
   // Values only: no state change.
   const auto before = rv.tied(0).regrets();
   d.current_values();
@@ -500,7 +503,8 @@ TEST(mc11c_fw_coupling_values_match_evaluator) {
     FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 10);
     CHECK_EQ(int64_t(gm.tree->spot().chip_unit), int64_t(10));
     CHECK_EQ(int64_t(gm.settings.blueprint->tree_of(0).config().starting_pot) * 10, gm.settings.blueprint->root(0).pot);
-    gate2(gm, "chip unit 10 against chip unit 1, 1 flop", 1, {0, 1}, pool, &unit1);
+    const std::vector<std::array<double, 2>> unit1_01(unit1.begin(), unit1.begin() + 2);  // iterations 0 and 1
+    gate2(gm, "chip unit 10, 1 flop (and against chip unit 1)", 1, {0, 1, 3}, pool, &unit1_01);
   }
 }
 

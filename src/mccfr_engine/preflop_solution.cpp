@@ -241,8 +241,9 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       put_u8(b, tn.parent < 0 ? 0u : child_index[i]);
       put_u8(b, tn.runout ? 1u : 0u);
       put_u8(b, 0);
-      put_u32(b, uint32_t(tn.action.amount));
-      put_u32(b, uint32_t(int32_t(r.pot + at.pot(i) - at.config().starting_pot - at.uncalled(i))));  // contested
+      // Chips, as the preflop records: the template's amounts are engine units (blueprint.hpp), x chip_unit.
+      put_u32(b, uint32_t(int32_t(bp->to_chips(tn.action.amount))));
+      put_u32(b, uint32_t(int32_t(bp->pot_chips(ri, i, /*contested=*/true))));
       put_u32(b, 0);
       if (tn.kind == gs::NodeKind::kDecision) {
         const int slot = street_index(tn.street);
@@ -253,7 +254,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       }
       for (int s = 0; s < n; ++s) {
         int64_t c = pre_commit[size_t(s)];
-        if (const int k = r.player_of(s); k >= 0) c += tn.commit[size_t(k)];
+        if (const int k = r.player_of(s); k >= 0) c += bp->to_chips(tn.commit[size_t(k)]);
         put_u32(b, uint32_t(int32_t(c)));
       }
     }
@@ -403,8 +404,18 @@ void verify_blueprint_tree(const PreflopFile& f, const mccfr::nlhe::PreflopGame&
   const std::string stored = solfile::read_section(f.info, *f.info.find("tree/v2"));
   const std::string mine = blueprint_tree_bytes(game);
   const std::string fp = f.info.header["tree"]["fingerprint"].as_string("tree.fingerprint");
-  if (stored != mine || solfile::fingerprint(stored) != fp)
-    throw FormatError("gs.sol: the stored tree/v2 differs from the blueprint tree of the stored spot");
+  if (stored != mine || solfile::fingerprint(stored) != fp) {
+    std::string msg = "gs.sol: the stored tree/v2 differs from the blueprint tree of the stored spot";
+    // Blueprints saved before the chip-unit fix (mc11c.md 10.9.6) held engine units (chips / chip_unit) in
+    // their postflop records; with a chip unit other than 1 they no longer match the rebuilt tree
+    // (gsol_format.md 8.2).
+    const mccfr::nlhe::Blueprint* bp = game.blueprint();
+    if (bp && bp->chip_unit() != 1)
+      msg += " (chip_unit " + std::to_string(bp->chip_unit()) +
+             ": a blueprint saved before the chip-unit fix stored its postflop amounts in engine units; "
+             "solve the spot again)";
+    throw FormatError(msg);
+  }
   if (rules_fingerprint(f.spot_json) != f.rules_fingerprint)
     throw FormatError("gs.sol: rules_fingerprint does not match the stored spot");
 }

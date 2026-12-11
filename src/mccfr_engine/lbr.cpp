@@ -378,7 +378,9 @@ class Runner {
     const PostflopRoot& root = s_.bp->root(r);
     const TreeNode& tn = t.node(n);
     const int me = L_ == root.oop ? 0 : 1;
-    const double x_me = double(root.c_pre + tn.commit[size_t(me)]), x_ot = double(root.c_pre + tn.commit[size_t(1 - me)]);
+    // The tree's commitments are engine units (blueprint.hpp): x chip_unit in chips.
+    const double x_me = double(root.c_pre + s_.bp->to_chips(tn.commit[size_t(me)]));
+    const double x_ot = double(root.c_pre + s_.bp->to_chips(tn.commit[size_t(1 - me)]));
     const double m = std::min(x_me, x_ot);
     const double total = double(root.pot - 2 * root.c_pre) + 2 * m;
     const RakeRule& rk = s_.g.settings().rake;
@@ -708,7 +710,10 @@ double post_terminal_utility(const PreflopGame& game, int root, const ActionTree
   const TreeNode& tn = tree.node(node);
   const int me = seat == R.oop ? 0 : 1;
   const int other = R.oop + R.ip - seat;
-  const double x_me = double(R.c_pre + tn.commit[size_t(me)]), x_ot = double(R.c_pre + tn.commit[size_t(1 - me)]);
+  // The tree's commitments are engine units (blueprint.hpp): x chip_unit in chips.
+  const Blueprint& bp = *game.blueprint();
+  const double x_me = double(R.c_pre + bp.to_chips(tn.commit[size_t(me)]));
+  const double x_ot = double(R.c_pre + bp.to_chips(tn.commit[size_t(1 - me)]));
   const double m = std::min(x_me, x_ot);
   const double total = double(R.pot - 2 * R.c_pre) + 2 * m;  // dead money (antes, folded seats) + matched chips
   const RakeRule& rk = game.settings().rake;

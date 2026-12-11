@@ -206,7 +206,7 @@ class PreflopGame {
     return d.bucket[size_t(seat)][size_t(slot)];
   }
   // Chips the seat has put in (blinds, bets, antes) at a public node; for a postflop node of a live seat its
-  // preflop chips plus its postflop bets on the path (the template's commitment).
+  // preflop chips plus its postflop bets on the path (the template's commitment, in engine units, x chip_unit).
   double paid_at(uint32_t node, int seat) const;
   // MC10: C_I of a decision node (< 0 at postflop decisions before the river, else 0).
   float prune_threshold(uint32_t node) const { return node < n_pre_ ? 0.f : prune_[node - n_pre_]; }
@@ -251,7 +251,7 @@ class PreflopGame {
     uint16_t root = 0;
     uint8_t showdown = 0;  // 0 fold, 1 showdown
     uint8_t folder = 0;    // fold: the seat that folded
-    std::array<int32_t, 2> post{};  // chips OOP, IP put in since the flop root
+    std::array<int64_t, 2> post{};  // chips OOP, IP put in since the flop root (the template's x chip_unit)
   };
   static constexpr uint32_t kPostTerm = 0x80000000u;  // PublicNode::aux of a postflop terminal: flag | index
   // MC14: a three-way postflop terminal: flag | index into post_terms_n_ (a Terminal settled by seat_net).

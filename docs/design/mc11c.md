@@ -985,14 +985,24 @@ Two reviews of 26318200 (one "ready", one "needs fixes"); every finding was chec
   cumulative ones; §10.9.5's statements on ES's IR range, on fw's rises after the average's restarts (one rise
   visible, not a pattern) and on the (a) timings (snapshot schedules) now follow their tables.
 
-**Found here, not fixed (pre-existing, outside MC11c):** PreflopGame (MC10's game, which ES trains and
-HuFlopsEvaluator walks) adds the heads-up template's postflop commitments, which are in engine units
+**Found here (pre-existing, outside MC11c), fixed afterwards on fix/chip-unit:** PreflopGame (MC10's game, which
+ES trains and HuFlopsEvaluator walks) added the heads-up template's postflop commitments, which are in engine units
 (chips / chip_unit: the template's starting pot is the root's pot / chip_unit), to the preflop chips (c_pre, pot)
-at heads-up postflop terminals (`post_utility`, `paid_at`; the prune bound mixes them too). With chip_unit != 1 its
-values are not the game's: on the chip-unit-10 game above the evaluator reports 34.02 chips at the uniform profile
+at heads-up postflop terminals (`post_utility`, `paid_at`; the prune bound mixed them too). With chip_unit != 1 its
+values were not the game's: on the chip-unit-10 game above the evaluator reported 34.02 chips at the uniform profile
 where the same game at chip unit 1 (and fw at either unit) gives 33.49, and -12.5 against -45.1 after three
-iterations. Every spot measured so far has chip_unit 1. A fix belongs to the game (scale `tn.commit` by chip_unit
-there) with its own tests.
+iterations. Every spot measured so far has chip_unit 1. The same mix was in the three-way postflop Terminal
+(preflop chips + the template's commitments), LBR (`post_terminal_utility` and its walk's win / lose payoffs), the
+backend's postflop node headers (pot, stacks, committed, the actions' street_to / total_commit / labels) and the
+gs.sol/2 `tree/v2` postflop records (amount, pot, commitments). The fix scales the templates' amounts by the chip
+unit wherever they meet chips (`Blueprint::chip_unit` / `to_chips` / `pot_chips`, blueprint.hpp; mc10.md §2.3);
+chip unit 1 is unchanged bit for bit (the same integers). Tests: `test_chip_unit.cpp` builds the same games at chip
+units 1 and 10 (heads-up with antes, with and without rake; three seats with three-way roots) and requires equal
+paid_at, pruning thresholds, terminal utilities (and gs::settle_pots from independently scaled chips), LBR terminal
+payoffs, `tree/v2` bytes, ES store bits, HuFlopsEvaluator values (uniform and trained), LBR results and api headers;
+gate 2's chip-unit-10 game is now also compared with the evaluator (iterations 0, 1, 3: 33.49039 / -39.01632 /
+-45.10467 chips, worst driver difference 2.5e-4 chips) besides chip unit 1. Path tokens below a blueprint's flop
+roots stay the template's (engine units, as the projected heads-up spot's and a heads-up postflop solution's).
 
 **Tests after the fixes.** Mac (M4 Pro, preset macos, Release): `gpusolver_mccfr_tests mc11c` 32 / 32 (peak RSS
 6.2 GB; gate 2 now 25 s), `gpusolver_tests tied` 15 / 15, full ctest 123 / 123 (19 skipped by their own conditions,

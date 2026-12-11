@@ -12,6 +12,7 @@ namespace gs::mccfr::nlhe {
 
 Blueprint::Blueprint(const rules::PreflopTree& tree, const std::string& normalized_spot_json, BlueprintOptions options)
     : preflop_nodes_(uint32_t(tree.size())),
+      chip_unit_(tree.spot().chip_unit),
       spot_json_(normalized_spot_json),
       tree_copy_(std::make_shared<rules::PreflopTree>(tree)) {
   root_of_pre_.assign(tree.size(), -1);
@@ -111,6 +112,12 @@ std::pair<int, uint32_t> Blueprint::locate(uint32_t pub) const {
                                    [](uint32_t v, const PostflopRoot& r) { return v < r.first; });
   const int r = int(it - roots_.begin()) - 1;
   return {r, pub - roots_[size_t(r)].first};
+}
+
+int64_t Blueprint::pot_chips(int r, uint32_t i, bool contested) const {
+  const spot::MultiwayTree& mt = mw_tree_of(r);
+  const int64_t post = mt.pot(i) - int64_t(mt.config().starting_pot) - (contested ? mt.uncalled(i) : 0);
+  return roots_[size_t(r)].pot + to_chips(post);
 }
 
 std::string Blueprint::root_spot(int r, const std::string& board, const std::array<std::string, 2>* ranges) const {
