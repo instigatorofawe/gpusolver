@@ -267,6 +267,9 @@ class Flop3Backend final : public session::SolveBackend {
   uint64_t memory_bytes() const override { return memory_; }
   api::Capabilities capabilities() const override {
     api::Capabilities c = nlhe_mccfr_info().caps;
+    // PL8 second slice: a solution names its own variant and limit (the engine lists Omaha too).
+    c.variants = {"nlhe"};
+    c.limits = {spot_.ms.tree.limit == BetLimit::kPotLimit ? "pl" : "nl"};
     c.card_abstraction = true;
     c.runouts = false;  // runout reports weigh two seats against each other
     c.node_locking = false;

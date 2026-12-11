@@ -132,6 +132,8 @@ SaveResult PreflopBackend::save(const std::string& file, SaveMode mode, const Sa
 void PreflopBackend::load(const std::string& path, const std::string& abstraction_file) {
   loaded_file_ = std::make_unique<PreflopFile>(read_preflop_header(path));
   const PreflopFile& f = *loaded_file_;
+  if (f.classes != uint32_t(K))  // PL8 second slice: Omaha files open on the variant backend (open_variant_solution)
+    throw solfile::FormatError("gs.sol: " + f.game + " is an Omaha preflop solution");
   try {
     spot_ = load_spot(f.spot_json);
   } catch (const std::exception& e) {

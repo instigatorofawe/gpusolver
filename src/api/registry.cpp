@@ -20,6 +20,7 @@
 #include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
+#include "mccfr_engine/variant_backend.hpp"
 #include "session/hu_backend.hpp"
 #include "session/omaha_backend.hpp"
 
@@ -145,17 +146,25 @@ bool is_flop3_file(const SolHeader& h) {  // MC14: nlhe_mccfr's standalone three
 }
 }  // namespace
 
-// nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10), nlhe_postflop3 (MC14)
+namespace {
+bool is_variant_file(const SolHeader& h) {  // PL8 second slice: nlhe_mccfr's Omaha preflop files (plo4_preflop, ...)
+  const std::string g = json_raw_value(h.header_json, "game");
+  return g.size() > 2 && mccfr_engine::variant_of_preflop_game(g.substr(1, g.size() - 2)).has_value();
+}
+}  // namespace
+
+// nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10), nlhe_postflop3 (MC14), plo*_preflop (PL8)
 bool is_preflop_file(const SolHeader& h) {
   const std::string g = json_raw_value(h.header_json, "game");
   return g == std::string("\"") + mccfr_engine::kGameNlhePreflop + "\"" ||
-         g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"" || is_flop3_file(h);
+         g == std::string("\"") + mccfr_engine::kGameNlheBlueprint + "\"" || is_flop3_file(h) || is_variant_file(h);
 }
 
 std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& out, bool browse_only,
                                                     const std::string& abstraction_file) {
   out = {};
   if (is_flop3_file(h)) return mccfr_engine::open_flop3_solution(h.file, out, abstraction_file);  // MC14
+  if (is_variant_file(h)) return mccfr_engine::open_variant_solution(h.file, out);                  // PL8
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
   if (!stub_file(h)) {
     solfile::OpenOptions o;

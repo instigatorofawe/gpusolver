@@ -201,17 +201,29 @@ TEST(spot_pl3_refusals) {
   CHECK(!ex.status.ok());
   CHECK(ex.status.location == "/game/limit");
   CHECK(gs::spot::export_pio_config(s3().dump()).status.ok());
-  // Preflop rules trees: the rule layer compiles pot-limit and Omaha trees since PL3r, but the preflop engines
-  // (check_preflop) solve hold'em no-limit only until PL8 (pl3r.md §5); the compile diagnostics still show.
+  // Preflop rules trees: the rule layer compiles pot-limit and Omaha trees since PL3r; the preflop engines solve
+  // them since PL8's second slice (pl8.md §10.6 5: check_preflop no longer refuses them); the compile diagnostics
+  // still show.
   json pre = json::parse(gs::test_spot::read_file(gs::test_spot::source_path("schemas/examples/v2/hu_100bb_blueprint.ispot")));
   json& sp = pre.contains("spot") ? pre["spot"] : pre;
   sp["game"]["limit"] = "pl";
   const auto rp = gs::spot::check_preflop(pre.dump());
-  CHECK(!rp.ok());
-  bool at_limit = false;
-  for (const auto& d : rp.diagnostics) at_limit = at_limit || (d.severity == 2 && d.pointer.find("/game/limit") != std::string::npos);
-  if (!at_limit) std::printf("  %s\n", dump_diags(rp.diagnostics).c_str());
-  CHECK(at_limit);
+  // No refusal at /game/limit any more; this example's postflop tree keeps cap_mode "allin", which pot-limit refuses.
+  bool at_limit = false, at_cap_mode = false;
+  for (const auto& d : rp.diagnostics) {
+    at_limit = at_limit || (d.severity == 2 && d.pointer.find("/game/limit") != std::string::npos);
+    at_cap_mode = at_cap_mode || (d.severity == 2 && d.pointer.find("/cap_mode") != std::string::npos);
+  }
+  if (at_limit || !at_cap_mode) std::printf("  %s\n", dump_diags(rp.diagnostics).c_str());
+  CHECK(!rp.ok() && !at_limit && at_cap_mode);
+  {
+    json no_post = pre;
+    (no_post.contains("spot") ? no_post["spot"] : no_post)["tree"].erase("postflop");
+    const auto rn = gs::spot::check_preflop(no_post.dump());
+    if (!rn.ok()) std::printf("  %s\n", dump_diags(rn.diagnostics).c_str());
+    CHECK(rn.ok());
+    if (rn.ok()) CHECK(json::parse(rn.normalized_json)["game"]["limit"] == "pl");
+  }
   bool allin_info = false;  // the rule layer's pot-limit info about "allin" reaches check_spot
   for (const auto& d : rp.diagnostics) allin_info = allin_info || (d.severity == 0 && d.pointer.find("/allow/") != std::string::npos);
   bool has_allin = pre.dump().find("\"allin\"") != std::string::npos;
@@ -219,11 +231,11 @@ TEST(spot_pl3_refusals) {
   sp["game"]["limit"] = "fl";
   CHECK(!gs::spot::check_preflop(pre.dump()).ok());
   sp["game"].erase("limit");
-  sp["game"]["variant"] = "plo4";  // pot-limit by default; refused at the variant first
+  sp["game"]["variant"] = "plo4";  // pot-limit by default; no refusal at /game/variant any more
   const auto rv = gs::spot::check_preflop(pre.dump());
   bool at_variant = false;
   for (const auto& d : rv.diagnostics) at_variant = at_variant || (d.severity == 2 && d.pointer.find("/game/variant") != std::string::npos);
-  CHECK(!rv.ok() && at_variant);
+  CHECK(!at_variant);
   sp["game"]["variant"] = "nlhe";
   sp["game"]["limit"] = "nl";
   const auto ok = gs::spot::check_preflop(pre.dump());

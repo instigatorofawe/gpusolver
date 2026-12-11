@@ -1,6 +1,6 @@
 // PL8 spot layer (docs/design/pl8.md §2.4): check_preflop_variant normalizes pot-limit and Omaha preflop spots
 // (game.variant, game.limit, allow "max", PLO ranges) and equals check_preflop on every hold'em no-limit golden case;
-// check_preflop (the API path) keeps PL3r's refusals; the postflop projection carries game.limit and stays byte for
+// check_preflop (the API path) kept PL3r's refusals until PL8's second slice lifted them; the postflop projection carries game.limit and stays byte for
 // byte the same for no-limit spots.
 #include <filesystem>
 #include <fstream>
@@ -48,12 +48,14 @@ TEST(pl8_spot_holdem_nl_unchanged) {
   CHECK(cases >= 39);
 }
 
-// Pot-limit and Omaha spots: check_preflop refuses (unchanged pointers), check_preflop_variant normalizes them.
+// Pot-limit and Omaha spots: check_preflop_variant normalizes them; check_preflop, which refused them until PL8's
+// second slice (pl8.md §10.6 5), is the same normalizer now.
 TEST(pl8_spot_variant_normalization) {
   const json plo = pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules());
-  const gs::spot::CheckResult refused = gs::spot::check_preflop(plo.dump());
-  CHECK(refused.first_error() && refused.first_error()->pointer == "/game/variant");
+  const gs::spot::CheckResult lifted = gs::spot::check_preflop(plo.dump());
+  CHECK(first_error(lifted) == std::string());
   const gs::spot::CheckResult ok = gs::spot::check_preflop_variant(plo.dump());
+  CHECK(lifted.normalized_json == ok.normalized_json && lifted.spot_key == ok.spot_key);
   CHECK(first_error(ok) == std::string());
   const json n = json::parse(ok.normalized_json);
   CHECK(n["game"]["variant"].get<std::string>() == std::string("plo4"));
@@ -66,11 +68,12 @@ TEST(pl8_spot_variant_normalization) {
   plo_allin["tree"]["preflop"][0]["allow"] = {"fold", "check", "call", "allin"};
   CHECK(gs::spot::check_preflop_variant(plo_default.dump()).spot_key == ok.spot_key);
   CHECK(gs::spot::check_preflop_variant(plo_allin.dump()).spot_key == ok.spot_key);
-  // Pot-limit hold'em: refused by the engines' check at /game/limit, normalized with game.limit by the variant one.
+  // Pot-limit hold'em: normalized with game.limit by both.
   const json plhe = pl8test::spot("nlhe", "pl", {10000, 10000}, pl8test::pot_rules());
   const gs::spot::CheckResult r2 = gs::spot::check_preflop(plhe.dump());
-  CHECK(r2.first_error() && r2.first_error()->pointer == "/game/limit");
+  CHECK(first_error(r2) == std::string());
   const gs::spot::CheckResult v2 = gs::spot::check_preflop_variant(plhe.dump());
+  CHECK(r2.normalized_json == v2.normalized_json);
   CHECK(first_error(v2) == std::string());
   CHECK(json::parse(v2.normalized_json)["game"]["limit"].get<std::string>() == std::string("pl"));
   // No-limit Omaha writes "nl" (only hold'em no-limit leaves the limit out).

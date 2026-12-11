@@ -133,8 +133,10 @@ void put_u64(std::vector<uint8_t>& b, uint64_t v) {
 }
 }  // namespace
 
-std::vector<uint8_t> tree_v2_bytes(const PreflopTree& t) {
-  constexpr uint64_t kClasses = 169;
+std::vector<uint8_t> tree_v2_bytes(const PreflopTree& t) { return tree_v2_bytes(t, 169); }
+
+std::vector<uint8_t> tree_v2_bytes(const PreflopTree& t, uint32_t classes) {
+  const uint64_t kClasses = classes;
   const int n = t.seats();
   const uint32_t record = 32 + 4 * uint32_t(n);
   std::vector<uint8_t> b;
@@ -142,7 +144,7 @@ std::vector<uint8_t> tree_v2_bytes(const PreflopTree& t) {
   put_u32(b, uint32_t(t.size()));
   put_u32(b, uint32_t(n));
   put_u32(b, record);
-  uint64_t values = 0;  // strategy/preflop: 169 x (k - 1) values per decision, node-id order
+  uint64_t values = 0;  // strategy/preflop: classes x (k - 1) values per decision, node-id order
   for (int32_t id = 0; id < int32_t(t.size()); ++id) {
     const Node& nd = t.node(id);
     put_u32(b, nd.parent < 0 ? 0xFFFFFFFFu : uint32_t(nd.parent));

@@ -15,7 +15,7 @@ using solfile::FormatError;
 
 namespace {
 
-constexpr size_t K = 169;
+constexpr size_t kHoldemClasses = 169;
 
 const std::vector<int32_t>& decisions(const rules::PreflopTree& t) { return t.decision_nodes(); }
 
@@ -30,8 +30,8 @@ void put_f64(std::string& out, double v) {
   out.append(b, 8);
 }
 
-std::string tree_bytes(const rules::PreflopTree& t) {
-  const std::vector<uint8_t> b = rules::tree_v2_bytes(t);
+std::string tree_bytes(const rules::PreflopTree& t, size_t classes = kHoldemClasses) {
+  const std::vector<uint8_t> b = classes == kHoldemClasses ? rules::tree_v2_bytes(t) : rules::tree_v2_bytes(t, uint32_t(classes));
   return std::string(reinterpret_cast<const char*>(b.data()), b.size());
 }
 
@@ -59,13 +59,15 @@ void put_u8(std::string& b, uint32_t v) { b.push_back(char(uint8_t(v))); }
 std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json::Value& header) {
   if (!in.tree) throw std::invalid_argument("gs.sol: no tree");
   const rules::PreflopTree& t = *in.tree;
+  const size_t K = in.classes;  // PL8: the variant's preflop classes (169 for hold'em)
+  if (K == 0) throw std::invalid_argument("gs.sol: no classes");
   const auto& dec = decisions(t);
   if (in.profile.size() != K * size_t(t.counts().actions)) throw std::invalid_argument("gs.sol: profile size");
   const BlueprintSaveInput* bp = in.save_mode == "preflop_only" ? nullptr : in.blueprint;
   if (bp && (!bp->game || !bp->game->has_postflop() || !(bp->policy || in.raw_postflop)))
     throw std::invalid_argument("gs.sol: a blueprint save needs its game and postflop strategy");
   std::vector<solfile::ContainerSection> secs;
-  secs.push_back({"tree/v2", "raw", "", bp ? blueprint_tree_bytes(*bp->game) : tree_bytes(t), true});
+  secs.push_back({"tree/v2", "raw", "", bp ? blueprint_tree_bytes(*bp->game) : tree_bytes(t, K), true});
   const std::string tree_fp = solfile::fingerprint(secs.back().bytes);
   secs.push_back({"strategy/preflop", "chunked", "",
                   solfile::chunked_section(kChunkKindF32Strategy, dec.size(),
@@ -166,7 +168,7 @@ std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json
 
   json::Value h = json::Value::object();
   h.set("schema", json::Value::string(solfile::kSchema));
-  h.set("game", json::Value::string(bp ? kGameNlheBlueprint : kGameNlhePreflop));
+  h.set("game", json::Value::string(!in.game.empty() ? in.game : bp ? kGameNlheBlueprint : kGameNlhePreflop));
   h.set("seats", json::Value::number(t.seats()));
   h.set("solution_id", json::Value::string(in.solution_id));
   h.set("save_mode", json::Value::string(in.save_mode));
@@ -184,6 +186,8 @@ std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json
   json::Value layout = json::Value::object();
   layout.set("classes", json::Value::number(double(K)));
   layout.set("quant", json::Value::string("f32"));
+  // PL8 (plo.md §6.1): non-hold'em files name their hand space; hold'em files keep today's bytes.
+  if (!in.hand_space_json.empty()) layout.set("hand_space", json::parse(in.hand_space_json));
   if (bp) {
     json::Value b = json::Value::object();
     const char* names[3] = {"flop", "turn", "river"};
@@ -201,6 +205,26 @@ std::vector<solfile::ContainerSection> sections(const PreflopSaveInput& in, json
 }
 
 }  // namespace
+
+std::optional<Variant> variant_of_preflop_game(const std::string& game) {
+  for (const Variant v : {Variant::kPlo4, Variant::kPlo5, Variant::kPlo6})
+    if (game == preflop_game_name(v)) return v;
+  return std::nullopt;
+}
+
+std::string preflop_game_name(Variant v) {
+  return v == Variant::kNlhe ? std::string(kGameNlhePreflop) : std::string(variant_name(v)) + "_preflop";
+}
+
+std::string hand_space_json(Variant v) {
+  if (v == Variant::kNlhe) return {};
+  json::Value o = json::Value::object();
+  o.set("variant", json::Value::string(std::string(variant_name(v))));
+  o.set("cards", json::Value::number(double(hole_cards(v))));
+  o.set("count", json::Value::number(double(mccfr::variant::hand_count(v))));
+  o.set("order", json::Value::string("colex"));
+  return json::canonical(o);
+}
 
 std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
   const rules::PreflopTree& t = g.rules_tree();
@@ -299,9 +323,19 @@ PreflopFile read_preflop_header(const std::string& path) {
   const json::Value& h = f.info.header;
   try {
     const std::string game = h["game"].as_string("game");
-    if (game != kGameNlhePreflop && game != kGameNlheBlueprint)
-      throw FormatError("gs.sol: not an nlhe_preflop or nlhe_blueprint solution (game " + game + ")");
+    f.game = game;
+    const std::optional<Variant> pv = variant_of_preflop_game(game);
+    if (game != kGameNlhePreflop && game != kGameNlheBlueprint && !pv)
+      throw FormatError("gs.sol: not an nlhe_preflop, nlhe_blueprint or plo*_preflop solution (game " + game + ")");
     f.blueprint = game == kGameNlheBlueprint;
+    if (pv) {
+      // PL8 (plo.md §6.1): the variant's class count and hand space.
+      f.classes = mccfr::variant::preflop_class_count(*pv);
+      const json::Value* hs = h["layout"].find("hand_space");
+      if (!hs || !hs->is_object()) throw FormatError("gs.sol: layout.hand_space missing");
+      f.hand_space_json = json::canonical(*hs);
+      if (f.hand_space_json != hand_space_json(*pv)) throw FormatError("gs.sol: layout.hand_space does not match " + game);
+    }
     if (f.blueprint) {
       const json::Value& ab = h["abstraction"];
       f.abstraction_json = json::canonical(ab);
@@ -326,7 +360,7 @@ PreflopFile read_preflop_header(const std::string& path) {
     if (const json::Value* e = h["provenance"].find("engine"); e && e->is_string()) f.engine = e->as_string();
     if (const json::Value* st = h.find("state")) f.state_json = json::canonical(*st);
     if (h["layout"]["quant"].as_string("layout.quant") != "f32") throw FormatError("gs.sol: layout.quant must be f32");
-    if (h["layout"]["classes"].as_int("layout.classes") != int64_t(K)) throw FormatError("gs.sol: layout.classes");
+    if (h["layout"]["classes"].as_int("layout.classes") != int64_t(f.classes)) throw FormatError("gs.sol: layout.classes");
   } catch (const std::invalid_argument& e) {
     throw FormatError(std::string("gs.sol: bad header: ") + e.what());
   }
@@ -345,7 +379,7 @@ PreflopFile read_preflop_header(const std::string& path) {
 
 void verify_tree(const PreflopFile& f, const rules::PreflopTree& tree) {
   const std::string stored = solfile::read_section(f.info, *f.info.find("tree/v2"));
-  const std::string mine = tree_bytes(tree);
+  const std::string mine = tree_bytes(tree, f.classes);
   const std::string fp = f.info.header["tree"]["fingerprint"].as_string("tree.fingerprint");
   if (stored != mine || solfile::fingerprint(stored) != fp)
     throw FormatError("gs.sol: the stored tree/v2 differs from the tree of the stored spot");
@@ -355,6 +389,7 @@ void verify_tree(const PreflopFile& f, const rules::PreflopTree& tree) {
 
 std::vector<double> read_profile(const PreflopFile& f, const rules::PreflopTree& t) {
   const auto& dec = decisions(t);
+  const size_t K = f.classes;
   std::vector<double> p(K * size_t(t.counts().actions), 0.0);
   solfile::read_chunked(
       f.info, *f.info.find("strategy/preflop"), kChunkKindF32Strategy, dec.size(),
@@ -380,6 +415,7 @@ std::vector<double> read_profile(const PreflopFile& f, const rules::PreflopTree&
 void read_state(const PreflopFile& f, const rules::PreflopTree& t, std::vector<float>& regrets,
                 std::vector<double>& averages) {
   const auto& dec = decisions(t);
+  const size_t K = f.classes;
   const size_t ia = K * size_t(t.counts().actions);
   regrets.assign(ia, 0.f);
   averages.assign(ia, 0.0);

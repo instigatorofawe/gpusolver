@@ -1,6 +1,11 @@
 // estimate() of the preflop engines (preflop_backend.hpp; preflop_backend_impl.hpp).
 #include "mccfr_engine/preflop_backend_impl.hpp"
 
+#include <optional>
+
+#include "gpusolver/abs/omaha_abstraction.hpp"
+#include "mccfr_engine/omaha_table_buckets.hpp"
+
 namespace gs::mccfr_engine {
 
 using namespace preflop_impl;
@@ -65,6 +70,15 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   }
   const rules::CompileResult cr = rules::compile_json(r.normalized_json);
   const rules::TreeCounts& c = cr.tree.counts();
+  // PL8 second slice: an Omaha spot's preflop classes (16,432 for PLO4); pushfold_exact's tables are hold'em's.
+  const std::optional<Variant> var = parse_variant(cr.tree.spot().variant);
+  const bool omaha = var && *var != Variant::kNlhe;
+  const uint64_t classes = omaha ? mccfr::variant::preflop_class_count(*var) : uint64_t(K);
+  if (omaha && o.engine_id == kPushfoldExactId) {
+    est.status = {Code::kInvalidArgument, "pushfold_exact solves hold'em (\"nlhe\") only; Omaha preflop spots solve on nlhe_mccfr",
+                  "/game/variant"};
+    return est;
+  }
   // The engine options as the build parses them (a spot document's engine.options included), so `isolver
   // check` reports what `isolver solve` would refuse.
   Options opts;
@@ -91,7 +105,33 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   } else {
     uint64_t bytes = 0;
     for (int32_t id : cr.tree.decision_nodes())
-      bytes += uint64_t(K) * mccfr::infoset_stride(cr.tree.node(id).num_edges);
+      bytes += classes * mccfr::infoset_stride(cr.tree.node(id).num_edges);
+    std::optional<mccfr::variant::TableHeaderInfo> table;  // a gs.abs/1 Omaha table, read from its header
+    if (omaha) {
+      // PL8: a K-card placeholder fingerprint gives the bucket counts (synthetic:merged:K:F,T,R); a gs.abs/1 table
+      // gives its dense counts (the flop's board-local ids: 112,320 at PLO4 / 64) and its memory, from the header
+      // alone, found as the build finds it (pl8.md §10.10).
+      int kk = 0;
+      std::array<uint32_t, 3> syn{};
+      if (parse_kcard_synthetic(opts.abs_fingerprint, kk, syn)) {
+        if (!opts.buckets_given) opts.buckets = syn;
+      } else if (post_roots > 0 && abstraction_chosen(opts) && opts.abs_fingerprint.rfind("synthetic:", 0) != 0) {
+        try {
+          const std::string want = cardabs::normalize_fingerprint(opts.abs_fingerprint);
+          const std::filesystem::path file = mccfr::variant::table_file(want, opts.abs_file_hint);
+          if (!std::filesystem::exists(file)) throw std::runtime_error("not found: " + file.string());
+          table = mccfr::variant::table_header_info(cardabs::OmahaAbstraction::read_header_json(file));
+          if (table->fingerprint != want) throw std::runtime_error(file.string() + " holds " + table->fingerprint);
+          opts.buckets = table->dense;
+        } catch (const std::exception& e) {
+          table.reset();
+          est.warnings.push_back(std::string("the Omaha abstraction could not be read (") + e.what() +
+                                 "): the build refuses the spot without it, and the postflop figures below count " +
+                                 std::to_string(opts.buckets[0]) + " / " + std::to_string(opts.buckets[1]) + " / " +
+                                 std::to_string(opts.buckets[2]) + " buckets instead of the table's");
+        }
+      }
+    }
     if (post_roots > 0 && abstraction_chosen(opts)) {
       // MC10: node x bucket infosets of the postflop subtrees (preflop_scope.md §2.4), plus the bucket tables.
       try {
@@ -121,8 +161,22 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
                                  " three-way flop roots match a tree.postflop entry without when.players: they play "
                                  "the coarse three-way menu (one bet of 50% pot per street, raises all-in)");
         std::array<uint32_t, 3> syn{};
-        if (!nlhe::Bucketing::parse_synthetic(opts.abs_fingerprint, syn))  // the gs.abs/1 tables: u16 per class
+        if (omaha) {
+          // PL8: a gs.abs/1 Omaha table's memory (u16 per merged class: about 2.6 GB at PLO4) and what the build
+          // refuses of it.
+          if (table) {
+            bytes += table->table_bytes;
+            if (!table->covers_all)
+              est.warnings.push_back("the Omaha abstraction covers only some boards (a reduced build): a blueprint "
+                                     "deals every board, so the build refuses it");
+            if (table->hole_cards != hole_cards(*var))
+              est.warnings.push_back("the Omaha abstraction is for " + std::to_string(table->hole_cards) +
+                                     "-card hands, the spot deals " + std::to_string(hole_cards(*var)) +
+                                     ": the build refuses it");
+          }
+        } else if (!nlhe::Bucketing::parse_synthetic(opts.abs_fingerprint, syn)) {  // the gs.abs/1 tables: u16 per class
           for (int n = 3; n <= 5; ++n) bytes += 2 * hand_indexer(n).total_classes();
+        }
         post = {{"roots", bp.counts().roots},
                 {"templates", bp.counts().templates},
                 {"nodes", bp.counts().nodes},
@@ -133,6 +187,7 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
                 {"store_bytes", post_bytes},
                 {"multiway_roots", bp.counts().multiway_roots},  // MC14: three-way roots and their nodes
                 {"multiway_nodes", bp.counts().multiway_nodes}};
+        if (table) post["table_bytes"] = table->table_bytes;  // PL8: the Omaha table (hold'em details keep their bytes)
       } catch (const std::exception& e) {
         est.status = {Code::kInvalidArgument, e.what(), "/tree/postflop"};
         return est;
@@ -152,6 +207,10 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
   est.fits_ram = est.bytes < uint64_t(0.7 * double(est.bytes_available));
   json d = {{"seats", cr.tree.seats()}, {"decisions", c.decisions}, {"actions", c.actions},
             {"flop_roots", c.flop_roots}, {"allin_terminals", c.allin_terminals}, {"fold_terminals", c.fold_terminals}};
+  if (omaha) {  // PL8: the variant and its class count (hold'em details keep their bytes)
+    d["variant"] = cr.tree.spot().variant;
+    d["preflop_classes"] = classes;
+  }
   if (!post.is_null()) d["postflop"] = post;
   est.details_json = d.dump();
   return est;

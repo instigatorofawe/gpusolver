@@ -77,8 +77,11 @@ McSpot parse_mc_spot(const std::string& text) {
     sp.open_limps = r.open_limps;
     sp.rules = r;
     // Ranges: the stub deals synthetic strategies over them (the compiler does not read them).
+    // PL8 second slice: an Omaha spot's ranges are K-card (the PLO grammar, read by the variant backend); the
+    // 1,326-combo weights here are hold'em's, so an Omaha seat gets the full hold'em range as a placeholder.
+    const bool holdem = r.variant == "nlhe";
     for (const json& s : doc.at("seats")) {
-      const Range rg = s.contains("range") ? Range::parse(s["range"].get<std::string>()) : Range::full();
+      const Range rg = holdem && s.contains("range") ? Range::parse(s["range"].get<std::string>()) : Range::full();
       if (rg.empty()) throw std::invalid_argument("empty range for seat " + s.at("id").get<std::string>());
       sp.weights.push_back(rg.weights());
     }

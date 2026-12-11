@@ -58,6 +58,11 @@ void add_common_metrics(api::EngineInfo& e) {
 }  // namespace
 
 Spot load_spot(const std::string& text) {
+  // PL8 second slice: Omaha spots train on the variant backend (nlhe_mccfr routes them there); the hold'em backends
+  // and pushfold_exact's 169-class tables refuse them.
+  if (is_omaha_preflop_spot(text))
+    throw std::invalid_argument("/game/variant: pushfold_exact solves hold'em (\"nlhe\") only; Omaha preflop spots "
+                                "solve on nlhe_mccfr");
   const spot::CheckResult r = spot::check_preflop(text);
   if (const api::Diagnostic* e = r.first_error()) {
     if (r.legacy) throw BuildError(Code::kFormat, spot::kLegacySpotMessage);
@@ -160,6 +165,8 @@ std::shared_ptr<const nlhe::LeafEquity> load_leaf_equity(const rules::PreflopTre
 
 std::unique_ptr<session::SolveBackend> PreflopBackend::route(const BuildRequest& req) {
   if (kind_ == Kind::kMccfr && is_three_way_postflop_spot(req.spot_json)) return make_flop3_backend();
+  // PL8 second slice (pl8.md §10.3): Omaha preflop spots train on the variant game.
+  if (kind_ == Kind::kMccfr && is_omaha_preflop_spot(req.spot_json)) return make_variant_backend();
   return nullptr;
 }
 
@@ -348,6 +355,9 @@ void PreflopBackend::build(const BuildRequest& req, const PhaseFn& set_phase, co
 Capabilities PreflopBackend::capabilities() const {
   const bool pf = kind_ == Kind::kPushfold || (kind_ == Kind::kLoaded && loaded_engine_ == kPushfoldExactId);
   Capabilities c = pf ? pushfold_exact_info().caps : nlhe_mccfr_info().caps;
+  // PL8 second slice: a solution names its own variant and limit (PL4b's rule); hold'em no-limit keeps the defaults.
+  c.variants = {"nlhe"};
+  c.limits = {spot_.tree && spot_.tree->spot().limit == rules::Limit::kPotLimit ? "pl" : "nl"};
   c.card_abstraction = bool(bp_);  // MC10: a blueprint's postflop is bucketed
   // UA1 (gui_contracts.md §4.15): a blueprint's postflop nodes serve runout reports (one-card deals, through
   // live_seat_view); NodeFlags::runouts says where. Preflop nodes and the flop deal never do.
@@ -594,6 +604,10 @@ api::EngineInfo nlhe_mccfr_info() {
   e.caps.save_modes = save_bit(SaveMode::kFull) | save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly);
   e.caps.card_abstraction = true;  // MC10: a blueprint's postflop is bucketed (instances: only with postflop)
   e.caps.sampled = true;
+  // PL8 second slice (pl8.md §10.2): hold'em and Omaha preflop-rooted spots, no-limit and pot-limit (Omaha spots
+  // route to the variant backend, variant_backend.hpp).
+  e.caps.variants = {"nlhe", "plo4", "plo5", "plo6"};
+  e.caps.limits = {"nl", "pl"};
   e.metrics.push_back({"avg_pos_regret_mbb", "Average positive regret", "mbb/hand", true});
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});
@@ -630,6 +644,7 @@ api::EngineInfo pushfold_exact_info() {
   e.caps.save_modes = save_bit(SaveMode::kStandard) | save_bit(SaveMode::kPreflopOnly);
   e.caps.card_abstraction = false;
   e.caps.sampled = false;
+  e.caps.limits = {"nl", "pl"};  // PL8 second slice: pot-limit hold'em (its class tables are hold'em's)
   e.metrics.push_back({"nashconv_mbb", "NashConv", "mbb/hand", true});
   add_common_metrics(e);
   e.primary_metric = "nashconv_mbb";
