@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "gpusolver/variant.hpp"
+
 namespace gs::session {
 
 ActionTree river_subtree(const ActionTree& t, uint32_t root, std::vector<int32_t>& node_map) {
@@ -250,6 +252,69 @@ std::vector<float> RiverEval::equity(uint32_t node, int trav, const std::vector<
       solver->node_equity({uint32_t(sub), 0}, trav, sub_of(opp_reach, to_full[size_t(1 - trav)]));
   if (e.empty()) return {};
   return full_of(e, to_full[size_t(trav)], full_hands[size_t(trav)]);
+}
+
+std::unique_ptr<OmahaRiverRanks> river_ranks(const OmahaSolver& full, const std::vector<Card>& board) {
+  if (board.size() != 5) throw std::invalid_argument("river_ranks: not a river board");
+  std::array<Card, 5> b5{};
+  std::copy(board.begin(), board.end(), b5.begin());
+  return std::make_unique<OmahaRiverRanks>(variant_info(full.variant()).exactly_two, full.hands(0),
+                                           full.hands(1), std::vector<std::array<Card, 5>>{b5});
+}
+
+std::vector<float> river_equity(const OmahaSolver& full, const OmahaRiverRanks& ranks, int trav,
+                                const std::vector<float>& opp_reach) {
+  const size_t n = size_t(full.num_hands(trav));
+  if (opp_reach.size() != size_t(full.num_hands(1 - trav)))
+    throw std::invalid_argument("river_equity: reach size");
+  TerminalScratch ts;
+  std::vector<float> all(n, 0.f), wl(n, 0.f), eq(n, 0.f);
+  k_fold(full.subsets(), full.hands(trav), full.hands(1 - trav), trav, ranks.board_mask(0), opp_reach.data(),
+         1.0, all.data(), ts);
+  k_showdown(full.subsets(), ranks, trav, 0, opp_reach.data(), 1.0, 0.0, wl.data(), ts);
+  for (size_t i = 0; i < n; ++i) {
+    const double a = all[i];
+    eq[i] = a > 0 ? float((double(wl[i]) + a) / (2 * a)) : 0.f;
+  }
+  return eq;
+}
+
+OmahaNodeValues showdown_values(const OmahaSolver& full, const ActionTree& tree, uint32_t node,
+                                const OmahaRiverRanks& ranks,
+                                const std::array<std::vector<float>, 2>& reach) {
+  const TreeNode& n = tree.node(node);
+  if (n.kind != NodeKind::kShowdown) throw std::invalid_argument("showdown_values: not a showdown");
+  // The solver's payoffs (OmahaSolver's constructor) in chips rather than per hand pair: the winner's payoff
+  // x (win - lose) + the tie payoff x all, relative to half the starting pot plus the commitment.
+  const TreeConfig& cfg = tree.config();
+  const double half = 0.5 * double(cfg.starting_pot);
+  TerminalScratch ts;
+  OmahaNodeValues v;
+  for (int t = 0; t < 2; ++t) {
+    const size_t nt = size_t(full.num_hands(t));
+    const std::vector<float>& opp = reach[size_t(1 - t)];
+    if (opp.size() != size_t(full.num_hands(1 - t)))
+      throw std::invalid_argument("showdown_values: reach size");
+    double pay = tree.payoff(node, t), tie = 0.0;
+    if (cfg.raked()) {
+      const double pot = double(cfg.starting_pot + 2 * n.commit[0]);
+      const double rake = cfg.rake_of(pot);
+      pay = 0.5 * pot - 0.5 * rake;
+      tie = -0.5 * rake;
+    }
+    std::vector<float>& m = v.matchups[size_t(t)];
+    std::vector<float> out(nt, 0.f);
+    m.assign(nt, 0.f);
+    k_fold(full.subsets(), full.hands(t), full.hands(1 - t), t, ranks.board_mask(0), opp.data(), 1.0,
+           m.data(), ts);
+    k_showdown(full.subsets(), ranks, t, 0, opp.data(), pay, tie, out.data(), ts);
+    const double base = half + double(n.commit[t]);
+    std::vector<float>& e = v.ev[size_t(t)];
+    e.assign(nt, 0.f);
+    for (size_t i = 0; i < nt; ++i)
+      if (m[i] > 0.f) e[i] = float(double(out[i]) / double(m[i]) + base);
+  }
+  return v;
 }
 
 size_t RiverEval::memory_bytes() const {

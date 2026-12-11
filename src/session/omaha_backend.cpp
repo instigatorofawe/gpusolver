@@ -185,6 +185,7 @@ uint64_t OmahaBackend::memory_bytes() const {
   for (const auto& d : node_cache_) b += d->bytes();
   if (hq_cache_) b += hq_cache_->bytes();
   if (reval_.second) b += reval_.second->memory_bytes();
+  if (ranks_.second) b += ranks_.second->memory_bytes();
   return b;
 }
 
@@ -623,6 +624,17 @@ std::shared_ptr<RiverEval> OmahaBackend::river_eval_for(const NodeData& d) {
   return e;
 }
 
+std::shared_ptr<const OmahaRiverRanks> OmahaBackend::river_ranks_for(const std::vector<Card>& board) {
+  {
+    std::lock_guard lk(qh_mu_);
+    if (ranks_.second && ranks_.first == board) return ranks_.second;
+  }
+  std::shared_ptr<const OmahaRiverRanks> r = river_ranks(*solver_, board);
+  std::lock_guard lk(qh_mu_);
+  ranks_ = {board, r};
+  return r;
+}
+
 void OmahaBackend::fill_values(NodeData& d, bool want_ev, bool want_eq) {
   std::array<std::vector<float>, 2> ev, eq, mu;
   std::vector<float> aev;
@@ -644,17 +656,24 @@ void OmahaBackend::fill_values(NodeData& d, bool want_ev, bool want_eq) {
       eq_done = true;
     }
   } else if ((want_ev && !ev_done) || (want_eq && !eq_done)) {
-    // An opened file: a transient solver over the line's river subtree (river nodes only).
-    if (d.street == Street::kRiver && d.river_root != UINT32_MAX) {
-      const std::shared_ptr<RiverEval> re = river_eval_for(d);
+    // An opened file, river nodes only (pl6.md §10.3). Equity from the board's rank table (no solver); EVs
+    // from a transient solver over the line's river subtree, or, at a showdown no river decision leads to (an
+    // all-in before the river), from the showdown kernels directly.
+    if (d.street == Street::kRiver) {
+      if (want_eq && !eq_done) {
+        const std::shared_ptr<const OmahaRiverRanks> rk = river_ranks_for(d.board);
+        for (int t = 0; t < 2; ++t) eq[size_t(t)] = river_equity(*solver_, *rk, t, d.reach[size_t(1 - t)]);
+      }
       if (want_ev && !ev_done) {
-        OmahaNodeValues v = re->values(d.at.node, d.reach, decision);
+        OmahaNodeValues v;
+        if (d.river_root != UINT32_MAX)
+          v = river_eval_for(d)->values(d.at.node, d.reach, decision);
+        else if (d.kind == NodeKind::kShowdown)
+          v = showdown_values(*solver_, *tree_, d.at.node, *river_ranks_for(d.board), d.reach);
         ev = std::move(v.ev);
         mu = std::move(v.matchups);
         aev = std::move(v.action_ev);
       }
-      if (want_eq && !eq_done)
-        for (int t = 0; t < 2; ++t) eq[size_t(t)] = re->equity(d.at.node, t, d.reach[size_t(1 - t)]);
     }
     ev_done = ev_done || want_ev;
     eq_done = eq_done || want_eq;
@@ -748,7 +767,9 @@ api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
     if (!hq_cache_) hq_cache_ = std::make_unique<HandQueryCache>();
   }
   page = gs::query_hands(v, q, *hq_cache_);
-  if (page.status.ok() && !v.ev.empty()) page.values_iteration = loaded_ ? ev_it_ : d->iteration;
+  // At least 1 with EVs (a job built but not run serves the uniform profile's; NodeView's convention).
+  if (page.status.ok() && !v.ev.empty())
+    page.values_iteration = std::max<uint32_t>(1, loaded_ ? ev_it_ : d->iteration);
   return page;
 }
 

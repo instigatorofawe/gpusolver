@@ -67,8 +67,9 @@ struct HandTablePage {
   // PL6 additions
   HandTableRow totals;     // the aggregate of every hand the query selects (filter and `within` applied)
   uint32_t available = 0;  // HandTableField bits that carry data (asked for and provided by the engine)
-  // PL6w (pl6.md §10.2): the iteration of the EV columns (0: the page carries no EV). Solution::query_hands
-  // computes a node's values when asked, so they are never stale.
+  // PL6w (pl6.md §10.2): the iteration of the EV columns (0: the page carries no EV; at least 1 when it does,
+  // also on a job built but not yet run, as NodeView's). Solution::query_hands computes a node's values when
+  // asked, so they are never stale.
   uint32_t values_iteration = 0;
 };
 

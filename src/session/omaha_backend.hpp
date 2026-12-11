@@ -134,6 +134,8 @@ class OmahaBackend final : public SolveBackend {
   std::shared_ptr<NodeData> node_data(const nav::Walk& w, api::Status& out);
   void fill_values(NodeData& d, bool ev, bool equity);
   std::shared_ptr<RiverEval> river_eval_for(const NodeData& d);
+  // Opened files: the rank table of river board `board` (the last one kept).
+  std::shared_ptr<const OmahaRiverRanks> river_ranks_for(const std::vector<Card>& board);
   // The thread count set_performance applies: `threads` (0 = all cores), or with memory_check the largest
   // count between the current one and it whose extra workers and river-pass rows fit in the available memory.
   int threads_that_fit(int32_t threads) const;
@@ -175,6 +177,8 @@ class OmahaBackend final : public SolveBackend {
   // Opened files: the transient river solver of the last river root evaluated ((root node, river board) ->
   // eval).
   std::pair<std::pair<uint32_t, int>, std::shared_ptr<RiverEval>> reval_{{UINT32_MAX, -1}, nullptr};
+  // Opened files: the rank table of the last river board whose equity or showdown values were asked for.
+  std::pair<std::vector<Card>, std::shared_ptr<const OmahaRiverRanks>> ranks_;
   std::array<uint64_t, 2> hands_key_{};
 };
 

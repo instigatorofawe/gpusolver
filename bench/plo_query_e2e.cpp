@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -133,7 +134,13 @@ int main(int argc, char** argv) {
   nq.fields = kStrategy;
   const std::string child = live->node(nq).header.actions.at(0).token;
   suite(*live, "live job", child, reps);
-  const std::string file = (std::filesystem::temp_directory_path() / "plo_query_e2e.isol").string();
+  // A name of this run's own: concurrent runs (ctest -j, other worktrees on a shared machine) share the temp
+  // directory.
+  const std::string file =
+      (std::filesystem::temp_directory_path() /
+       ("plo_query_e2e_" + std::to_string(std::random_device{}()) + "_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".isol"))
+          .string();
   if (!job->save(file, SaveMode::kStandard).status.ok()) return 1;
   Solution* opened = solution_open(file, kLoadDefault, st);
   if (!opened) return 1;

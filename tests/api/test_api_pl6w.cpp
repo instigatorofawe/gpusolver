@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -24,6 +25,7 @@
 #include "mccfr_engine/variant_backend.hpp"
 #include "nlohmann/json.hpp"
 #include "plo_fixtures.hpp"
+#include "session/omaha_resolve.hpp"
 #include "spot/spot.hpp"
 
 using nj = nlohmann::json;
@@ -81,6 +83,15 @@ nj plo_spot(const char* street, const char* board, const char* r0, const char* r
 }
 nj river_spot() { return plo_spot("river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876"); }
 nj turn_spot() { return plo_spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", ""); }
+// A turn root whose pot-sized bet is all-in (stacks = the pot): bet, call, then the river runout to a
+// showdown no river decision leads to.
+nj allin_spot(bool raked) {
+  nj s = plo_spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", "");
+  s["seats"][0]["stack"] = 100;
+  s["seats"][1]["stack"] = 100;
+  if (raked) s["game"]["rake"] = {{"pct", 5}, {"cap", 3}};
+  return s;
+}
 
 Progress wait_for(Job& j, std::initializer_list<JobState> states, double sec = 300) {
   Progress p;
@@ -115,6 +126,7 @@ struct Direct {
   std::unique_ptr<gs::OmahaSolver> solver;
   Direct(const nj& s, int iterations) {
     const gs::spot::CheckResult cr = gs::spot::check(s.dump());
+    if (!cr.hu) throw std::runtime_error("Direct: spot rejected");
     spot = *cr.hu;
     tree = std::make_unique<gs::ActionTree>(spot.tree);
     gs::OmahaSolverOptions o;
@@ -375,6 +387,177 @@ TEST(api_pl6w_opened) {
   const HandTablePage ch = live->query_hands(hq("X/X", {"made"}, 0));
   CHECK(ch.status.ok() &&
         ch.available == (kAll & ~uint32_t(HandTableField::kFreq) & ~uint32_t(HandTableField::kActionEv)));
+}
+
+// Review fixes: opened files' river values without a river decision on the line (an all-in before the river)
+// and river equity without the transient solver. First the kernels against the solver's own walk and equity
+// (raked and unraked), then the API: opened Standard and No rivers files against the live job.
+TEST(api_pl6w_river_kernels) {
+  for (const bool raked : {false, true}) {
+    const Direct d(allin_spot(raked), 10);
+    const gs::ActionTree& t = *d.tree;
+    uint32_t sd = UINT32_MAX;  // a river showdown below a runout deal
+    for (uint32_t i = 0; i < t.size() && sd == UINT32_MAX; ++i)
+      if (t.node(i).kind == gs::NodeKind::kShowdown && t.node(i).street == gs::Street::kRiver &&
+          t.node(uint32_t(t.node(i).parent)).kind == gs::NodeKind::kChance)
+        sd = i;
+    CHECK(sd != UINT32_MAX);
+    if (sd == UINT32_MAX) return;
+    CHECK(raked == t.config().raked());
+    const int nb = d.solver->num_boards(gs::Street::kRiver);
+    double worst_ev = 0, worst_eq = 0;
+    for (const int b : {0, nb / 2, nb - 1}) {
+      const gs::BoardInstance& bi = d.solver->board(gs::Street::kRiver, b);
+      const std::vector<gs::Card> cards(bi.cards.begin(), bi.cards.begin() + bi.num_cards);
+      const gs::CardMask bm = gs::mask_of(cards);
+      std::array<std::vector<float>, 2> reach;
+      for (int p = 0; p < 2; ++p) {
+        reach[size_t(p)] = d.solver->hands(p).weights;
+        for (size_t i = 0; i < reach[size_t(p)].size(); ++i)
+          if (d.solver->hands(p).masks[i] & bm)
+            reach[size_t(p)][i] = 0.f;
+          else if (i % 3 == 0)
+            reach[size_t(p)][i] *= 0.25f;  // a reach that is not the initial weights
+      }
+      const gs::OmahaNodeValues want = d.solver->node_values({sd, b}, reach);
+      const auto ranks = gs::session::river_ranks(*d.solver, cards);
+      const gs::OmahaNodeValues got = gs::session::showdown_values(*d.solver, t, sd, *ranks, reach);
+      const double pot = double(t.pot(sd));
+      for (int p = 0; p < 2; ++p) {
+        CHECK(got.matchups[size_t(p)] == want.matchups[size_t(p)]);
+        for (size_t i = 0; i < want.ev[size_t(p)].size(); ++i)
+          worst_ev =
+              std::max(worst_ev, std::fabs(double(got.ev[size_t(p)][i]) - want.ev[size_t(p)][i]) / pot);
+        const std::vector<float> eq = gs::session::river_equity(*d.solver, *ranks, p, reach[size_t(1 - p)]);
+        const std::vector<float> weq = d.solver->node_equity({sd, b}, p, reach[size_t(1 - p)]);
+        CHECK_EQ(eq.size(), weq.size());
+        for (size_t i = 0; i < eq.size() && i < weq.size(); ++i)
+          worst_eq = std::max(worst_eq, std::fabs(double(eq[i]) - weq[i]));
+      }
+    }
+    std::printf("  %s: showdown EV worst %.3g of the pot, equity worst %.3g\n", raked ? "raked" : "unraked",
+                worst_ev, worst_eq);
+    CHECK(worst_ev <= 1e-6);
+    CHECK(worst_eq <= 1e-7);
+  }
+}
+
+TEST(api_pl6w_allin_showdown_on_open) {
+  Status st;
+  for (const bool raked : {false, true}) {
+    const nj spot = allin_spot(raked);
+    JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+    CHECK(bool(job));
+    if (!job) return;
+    // A job built but not run serves the uniform profile's EVs, stamped iteration 1 (NodeView's convention).
+    EngineOptions o;
+    o.engine_id = gs::spot::kOmahaEngineId;
+    o.threads = 3;
+    CHECK(job->build(spot.dump(), o).ok());
+    CHECK(wait_for(*job.p, {JobState::kReady, JobState::kFailed}).state == JobState::kReady);
+    {
+      SolRef ready(job->solution());
+      CHECK(bool(ready));
+      if (!ready) return;
+      const HandTablePage p0 = ready->query_hands(hq("-", {"made"}));
+      CHECK(p0.status.ok() && (p0.available & uint32_t(HandTableField::kEv)) != 0);
+      CHECK_EQ(p0.values_iteration, 1u);
+    }
+    Targets tg;
+    tg.target_metric = 0;
+    tg.max_iterations = 20;
+    CHECK(job->go(tg).ok());
+    CHECK(wait_for(*job.p, {JobState::kFinished, JobState::kFailed, JobState::kStopped}).state ==
+          JobState::kFinished);
+    const std::string std_file = tmp(raked ? "allin_r.isol" : "allin.isol");
+    const std::string nr_file = tmp(raked ? "allin_r_nr.isol" : "allin_nr.isol");
+    CHECK(job->save(std_file, SaveMode::kStandard).status.ok());
+    CHECK(job->save(nr_file, SaveMode::kNoRivers).status.ok());
+    SolRef live(job->solution()), sf(solution_open(std_file, kLoadDefault, st)),
+        nr(solution_open(nr_file, kLoadDefault, st));
+    CHECK(bool(live) && bool(sf) && bool(nr));
+    if (!live || !sf || !nr) return;
+    // OOP bets the pot (all-in), IP calls: the turn -> river runout, then a river showdown.
+    NodeQuery nq;
+    nq.path = "-";
+    nq.fields = kStrategy;
+    const NodeView root = live->node(nq);
+    CHECK(root.status.ok() && root.header.actions.size() == 2);
+    if (root.header.actions.size() != 2) return;
+    const std::string bet = root.header.actions[1].token;
+    std::string call;
+    nq.path = bet;
+    for (const auto& a : live->node(nq).header.actions)
+      if (a.token == "C") call = a.token;
+    CHECK(!call.empty());
+    std::string card;
+    for (const CardOutcome& co : live->chance(bet + "/" + call).cards)
+      if (co.state == CardState::kDealt) {
+        card = gs::card_string(gs::Card(co.card));
+        break;
+      }
+    CHECK(!card.empty());
+    const std::string sd = bet + "/" + call + "/D" + card;
+    CHECK(live->query_hands(hq(sd, {"made"})).status.location == "seat");  // a terminal: no actor
+    const gs::spot::CheckResult cr = gs::spot::check(spot.dump());
+    const double pot = 300.0, rake = raked ? cr.hu->tree.rake_of(pot) : 0.0;
+    CHECK(!raked || rake > 0);
+    const uint32_t want = kAll & ~(uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kActionEv));
+    for (int seat = 0; seat < 2; ++seat) {
+      const HandTableQuery q = hq(sd, {"made"}, seat);
+      const HandTablePage b = live->query_hands(q);
+      CHECK(b.status.ok());
+      CHECK_EQ(b.available, want);
+      for (Solution* s : {sf.p, nr.p}) {
+        const HandTablePage a = s->query_hands(q);
+        CHECK(a.status.ok());
+        CHECK_EQ(a.available, want);
+        CHECK_EQ(a.values_iteration, 20u);
+        CHECK(rel(a.totals.reach, b.totals.reach, 1e-3));
+        CHECK(std::fabs(a.totals.ev - b.totals.ev) <= 0.05);
+        CHECK(std::fabs(a.totals.equity - b.totals.equity) <= 1e-3);
+        // An equity filter is served there too.
+        HandTableQuery fq = hq(sd, {"made"}, seat, uint32_t(HandTableField::kFreq));
+        fq.filter = "eq > 50";
+        CHECK(s->query_hands(fq).status.ok());
+      }
+      std::printf("  %s showdown %s seat %d: totals ev live %.6f, Standard %.6f, No rivers %.6f\n",
+                  raked ? "raked" : "unraked", sd.c_str(), seat, b.totals.ev, sf->query_hands(q).totals.ev,
+                  nr->query_hands(q).totals.ev);
+    }
+    // The seats' EVs sum to the pot less the rake every showdown pays.
+    for (Solution* s : {sf.p, nr.p, live.p}) CHECK(rel(ev_sum(*s, sd), pot - rake, 1e-5));
+  }
+}
+
+// Equity alone at an opened file's river node needs no transient solver: the arena grows by a rank table
+// only, far less than the solver an EV query then builds.
+TEST(api_pl6w_equity_without_river_solver) {
+  Status st;
+  JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+  CHECK(bool(job) && solve(*job.p, river_spot(), 20));
+  if (!job) return;
+  const std::string file = tmp("river_eq.isol");
+  CHECK(job->save(file, SaveMode::kStandard).status.ok());
+  SolRef live(job->solution()), sol(solution_open(file, kLoadDefault, st));
+  CHECK(bool(sol) && bool(live));
+  if (!sol || !live) return;
+  // Warm the per-board caches with a values-free query first.
+  CHECK(sol->query_hands(hq("X", {"made"}, 1, uint32_t(HandTableField::kFreq))).status.ok());
+  const uint64_t m0 = sol->memory_bytes();
+  const HandTableQuery eq = hq("X", {"made"}, 1, uint32_t(HandTableField::kEquity));
+  const HandTablePage a = sol->query_hands(eq), b = live->query_hands(eq);
+  CHECK(a.status.ok() && b.status.ok());
+  CHECK_EQ(a.available, uint32_t(HandTableField::kEquity));
+  CHECK_EQ(a.values_iteration, 0u);
+  CHECK(std::fabs(a.totals.equity - b.totals.equity) <= 1e-3);
+  const uint64_t m1 = sol->memory_bytes();
+  CHECK(sol->query_hands(hq("X", {"made"}, 1, uint32_t(HandTableField::kEv))).status.ok());
+  const uint64_t m2 = sol->memory_bytes();
+  std::printf("  arena: %llu, after equity +%llu, after EV +%llu bytes\n", (unsigned long long)m0,
+              (unsigned long long)(m1 - m0), (unsigned long long)(m2 - m1));
+  CHECK(m1 >= m0 && m2 > m1);
+  CHECK(m1 - m0 < (m2 - m1) / 4);
 }
 
 // W5: the committed fixtures regenerate within a tolerance (strings, booleans and counts exactly).

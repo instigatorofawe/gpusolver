@@ -380,7 +380,7 @@ printed, §10.2), and no hold'em source file changes behaviour.
 HandTablePage Solution::query_hands(const HandTableQuery& q) const noexcept;
 // api/hand_query.hpp
 struct HandTableQuery { ...; uint64_t epoch = 0; };        // (+) cancellation, as NodeQuery::epoch
-struct HandTablePage  { ...; uint32_t values_iteration = 0; };  // (+) the iteration of ev / action_ev (0: none)
+struct HandTablePage  { ...; uint32_t values_iteration = 0; };  // (+) the iteration of ev / action_ev (0: none, else >= 1)
 // types.hpp
 struct Capabilities { ...; bool hand_tables = false; };   // (+) query_hands is served (OmahaBackend: true)
 // session/solve_backend.hpp
@@ -406,9 +406,13 @@ board instance: under a No rivers file a river node is the re-solved subgame's, 
 | opened Standard file | stored strategies | yes | river nodes | river nodes |
 | opened No rivers file | stored + re-solved rivers | yes | river nodes (re-solved strategies) | river nodes |
 
+"River nodes" includes the showdowns of an all-in before the river (no river decision on the line).
+
 `values_iteration` is the live job's iteration when EVs were computed (the page's values are always current:
 there is no stale read, since they are computed for the node on demand), the file's iteration for an opened
-file, 0 when the page carries no EV.
+file, 0 when the page carries no EV. It is at least 1 when the page carries EVs: a job built but not yet run
+serves the uniform starting profile's EVs stamped 1, NodeView's convention (navigator.hpp; the preflop and MCCFR
+backends do the same), so "0 = no EV" holds for every page.
 
 ### 10.3 Algorithms
 
@@ -427,9 +431,10 @@ instances, plus the iteration on a live job), so paging and drilling down at one
 `OmahaSolver::subsets()`; a browse-only solver has one too): m_s[i] = Σ_j compatible r_{1-s}[j].
 
 **EV (live): `OmahaSolver::node_values(NodeRef at, reach)`.** For each seat t, one average-profile walk from
-`at` (the walk the value pass runs from the root; `Mode::kAverage`, worker 0, no pool fan-out: the
-workspace rows are indexed by tree depth, so a walk can start at any node) with the opponent's reach at the node
-gives cfv_t (chips / N per unit of opponent reach). Then
+`at` (the walk the value pass runs from the root; `Mode::kAverage` on worker 0 as the top-level walk, so the
+first chance node below `at` fans its boards out over the pool into `slots_` and sums them in board order, the
+value pass's thread-independent scheme; the workspace rows are indexed by tree depth, so a walk can start at any
+node) with the opponent's reach at the node gives cfv_t (chips / N per unit of opponent reach). Then
 
   ev_t[i] = cfv_t[i] · N / m_t[i] + starting_pot / 2 + commit_t(at)        (0 where m_t[i] = 0)
 
@@ -447,26 +452,34 @@ below river root R (the first river decision of the line, or node 0 of a river-r
 `OmahaSolver` over the hands with reach > 0 at R (weights = that reach), sets every decision's average strategy
 from the file (Standard) or the re-solved subgame (No rivers), and runs `node_values` at X with the reach at X.
 The shifted tree keeps the pot, the commitments relative to the river root and the rake, so the EVs are in the
-same units (`starting_pot' / 2 + commit'` = `starting_pot / 2 + commit`). Cached through `NodeData`.
+same units (`starting_pot' / 2 + commit'` = `starting_pot / 2 + commit`). Cached through `NodeData`. A river
+showdown with no river decision on its line (both seats all-in before the river: the runout deals lead straight
+to it) has no river subtree to root a solver at; `showdown_values` (omaha_resolve) evaluates it directly with the
+board's rank table and `k_showdown`, paying the solver's (raked) showdown payoffs in chips:
+ev_t[i] = (pay · (win − lose)[i] + tie · m_t[i]) / m_t[i] + starting_pot / 2 + commit_t, which equals
+`node_values` there within 1.0e-7 of the pot.
 
-**Equity: `OmahaSolver::node_equity(NodeRef at, trav, opp_reach, out)`.** Every distinct river board below
+**Equity: `std::vector<float> OmahaSolver::node_equity(NodeRef at, trav, opp_reach)`.** Every distinct river board below
 `at` (1 at a river node, 48 at a turn node), all equally likely: per board b, `k_fold` (payoff 1) gives the
 compatible opponent reach a_b[i] and `k_showdown` (payoff 1) the win − lose w_b[i]; then
 equity[i] = Σ_b (w_b[i] + a_b[i]) / (2 Σ_b a_b[i]) in f64 (0 where the sum is 0). Each hand pair (i, j) without a
 common card meets on the same number of rivers (52 − 4 − 2K at a turn), so this is nodeview.md §5's "all runouts
 equally likely". Boards run in batches of 16 on the solver's pool, each into its own slot, and the slots are
 summed in board order: the same bits for any thread count. Needs the solver's rank tables, so live solvers
-only; opened files get river equity from the transient river solver. At a river node it equals PL6's
-`omaha_query_data` equity.
+only. At a river node it equals PL6's `omaha_query_data` equity. Opened files compute river equity the
+`omaha_query_data` way, with no solver: one rank table of the node's board over the full hand lists
+(`river_ranks`; the backend keeps the last board's) and `k_fold` / `k_showdown`
+(`river_equity`), the same bits as the live job's `node_equity`. An equity-only query (an `eq` filter, an equity
+sort) therefore never builds the transient river solver.
 
 ### 10.4 Gates
 
 | Gate | Threshold | How |
 |---|---|---|
-| W1 routing | `Solution::query_hands` on a live PLO job equals `gs::query_hands(omaha_query_data(...))` on the same solver state at the river root and a river node (rows, totals bit for bit for reach / freq; values within 1e-6 relative); hold'em and PLO preflop solutions answer `kUnsupported`; bad seat / path / chance without seat give the §10.2 statuses; a cancelled epoch `kCancelled` | `api_pl6w_*` |
-| W2 node EVs | `node_values` equals an independent brute-force evaluation of the average profile (pairwise, naive ranks) per hand within 1e-5 relative at river, turn and flop-root nodes (decision, chance, terminal), raked and unraked; Σ_a σ_a action_ev_a = ev; Σ_s seat EV = pot at the node (unraked) within 1e-6 relative; at the root equal to `root_values()` | `plo_node_values_*` |
-| W3 equity | `node_equity` equals a brute-force pairwise equity over every river at a turn node and the river node equity of `omaha_query_data`, within 1e-6; the same bits at 1 and 4 threads | `plo_node_values_equity*` |
-| W4 opened files | on an opened Standard and an opened No rivers file: reach / strategy rows equal the live solver's (Standard: within the file's u16 quantization); river-node EVs of the transient solver equal the live solver's `node_values` within the quantization (Standard) and are present; turn / flop EV and equity absent (`available`), `ev` filters `kUnsupported` | `api_pl6w_opened_*` |
+| W1 routing | `Solution::query_hands` on a live PLO job equals `gs::query_hands(omaha_query_data(...))` on the same solver state at the river root and a river node (rows bit for bit for keys, reach, freq and equity; EVs within 1e-3 chips per row, which differ only in the summation of node_values against root_values; totals EV within 1e-5 relative); hold'em and PLO preflop solutions answer `kUnsupported`; bad seat / path / chance without seat give the §10.2 statuses; a cancelled epoch `kCancelled` | `api_pl6w_*` |
+| W2 node EVs | `node_values` equals an independent brute-force evaluation of the average profile (pairwise, naive ranks) per hand within 1e-5 relative at river, turn and flop-root nodes (decision, chance, terminal), raked and unraked; Σ_a σ_a action_ev_a = ev; Σ_s seat EV = pot at the node (unraked) within 1e-5 relative; at the root equal to `root_values()` | `plo_node_values_*` |
+| W3 equity | `node_equity` equals a brute-force pairwise equity over every river at a turn node and the river node equity of `omaha_query_data`, within 1e-6; the same bits at 1 and 4 threads | `plo_node_values_river`, `plo_node_values_turn` (the equity checks), `api_pl6w_river_kernels` |
+| W4 opened files | on an opened Standard and an opened No rivers file: reach / strategy rows equal the live solver's (Standard: within the file's u16 quantization); river-node EVs of the transient solver equal the live solver's `node_values` within the quantization (Standard) and are present; turn / flop EV and equity absent (`available`), `ev` filters `kUnsupported`; river showdowns after an all-in before the river carry EV and equity as on the live job (raked and unraked; seat EVs sum to the pot less the rake); an equity-only query builds no transient solver | `api_pl6w_opened`, `api_pl6w_allin_showdown_on_open`, `api_pl6w_equity_without_river_solver` |
 | W5 fixtures | `query_hands_plo4_{river,turn,flop}.json` and the drill-down page regenerate within 1e-5 relative (strings and integers exact) | `api_pl6w_fixtures` |
 | W6 latency | PL6's G5 bench rerun once under the measure lock (load recorded): every warm query ≤ 16 ms; `Solution::query_hands` end to end on a full-range PLO4 river solution (178,365 hands per seat): first query (node data, matchups, equity, EVs) reported, warm query ≤ 16 ms | `bench/plo_query_bench`, `bench/plo_query_e2e` (box) |
 | W7 unchanged | full ctest on the box (linux-clang); C7 and MC0 fixtures reproduce byte for byte | ctest |
@@ -476,7 +489,9 @@ only; opened files get river equity from the transient river solver. At a river 
 - `tests/test_plo_node_values.cpp` (`plo_node_values_*`): W2 and W3 on small spots (narrow random PLO4 lists),
   a raked river, a turn root with a random profile, a flop root; the threads check.
 - `tests/api/test_api_pl6w.cpp` (`api_pl6w_*`): W1 and W4 through `gs::api` (live jobs, saves, opened files,
-  routing refusals) and W5.
+  routing refusals) and W5; after review, `api_pl6w_river_kernels` (`showdown_values` and `river_equity` against
+  the solver's `node_values` / `node_equity`, raked and unraked), `api_pl6w_allin_showdown_on_open` (opened
+  files at an all-in showdown; `values_iteration` of a job not yet run) and `api_pl6w_equity_without_river_solver`.
 - Bench: `plo_query_bench` (unchanged, G5) and a new end-to-end mode on a solved full-range river.
 
 ### 10.6 Risks and follow-ups
@@ -529,7 +544,34 @@ classification), 83 ms at a child; on the opened file the first river query also
 solver (199 ms). The opened solution then holds 267 MB (the browse-only solver, the transient solver of the full
 river with its rank tables, PL6's caches); the transient solver stays cached for the next node of the same river.
 
-**Tests added**: `plo_node_values_*` 5, `api_pl6w_*` 4, CTest `plo_query_e2e_smoke`. New files pass
+**Load dependence.** The pass above was measured at load about 5. The review's single run at load 11-12 (other
+packages on the box) measured opened-file warm queries up to 20.8 ms (`iso_board` by EV; `hand` top 200 9.6 ms)
+and first queries 2-3x slower (opened root 668 ms). The live and opened warm paths run the same code, so this is
+contention, not the opened path: the ≤ 3.6 ms figure holds on an otherwise idle 16-thread machine, and a heavily
+loaded one can miss the 16 ms gate.
+
+**Review fixes** (2026-12-11, same branch). (1) Opened files now give EV and equity at a river showdown with no
+river decision on its line (an all-in before the river), which had no river subtree for the transient solver:
+`showdown_values` (§10.3). (2) River equity on opened files comes from one rank table of the board (`river_ranks`,
+`river_equity`), so an equity-only query (an `eq` filter, an equity sort) no longer builds and caches the
+transient training solver; the arena grew by 0.2 MB for an equity query on the test spot against 16.7 MB for
+the EV query that then builds the solver. (3) `values_iteration` is at least 1 on a page with EVs (a job built
+but not run had 0 with EVs present; §10.8 item 8). (4) `plo_query_e2e` saves to a per-run temp name. (5) The
+slow PL6w cases are in the ASan fast-subset skip list (tools/sanitizers/fast_skip.txt). (6) §10.3 / §10.4 text
+corrected (node_values fans out over the pool below the first chance node; `node_equity` returns its vector; the
+gate table names the real tests and the thresholds they apply).
+
+| Check | Result |
+|---|---|
+| `api_pl6w_river_kernels` | `showdown_values` against the solver's `node_values` at an all-in river showdown, 3 river boards, a non-uniform reach: worst 1.0e-7 of the pot, unraked and raked; matchups identical; `river_equity` against `node_equity`: identical bits (worst 0) |
+| `api_pl6w_allin_showdown_on_open` | opened Standard and No rivers turn files at `A100/C/D2c`: available = EV, equity, EQR as on the live job; totals EV live 134.336855 / 165.663146 vs opened 134.336894 / 165.663106 (unraked), 135.433272 / 161.566728 vs 135.433292 / 161.566708 (raked, 5 % capped at 3); seat EVs sum to 300 less the rake; an `eq` filter is served; a Ready job's page has EVs stamped `values_iteration` 1 |
+| `api_pl6w_equity_without_river_solver` | opened river file, equity-only query at `X`: equity as live's within 1e-3, `values_iteration` 0, arena +0.2 MB vs +16.7 MB for the following EV query |
+| suites | `api_pl6w_` (7), `plo_node_values_`, `plo_query`, `api_pl5`: 35 / 35 pass (box, linux-clang Release) |
+| W7 | full ctest on the box (linux-clang, -j4): 141 tests, 0 failed (121 passed, 20 skipped by their own guards, as on main) |
+| W6 rerun | `plo_query_e2e --iterations 50 --threads 8` once under the measure lock, load 2.4 before / 2.3 after: live warm 0.56-3.52 ms, opened warm 0.54-3.55 ms (gate 16 ms), opened first root query 202 ms, child 76 ms, opened memory 267.3 MB: as in the table above |
+| Mac | changed sources compile (`-fsyntax-only`, Apple clang, the macOS flags); no Metal or GUI source changed |
+
+**Tests added**: `plo_node_values_*` 5, `api_pl6w_*` 7 (3 after review), CTest `plo_query_e2e_smoke`. New files pass
 `clang-format`; the added lines in existing files were formatted with `--lines` (those files were not clean on
 main). Mac: no Metal or GUI source changed; the changed and new sources compile (`-fsyntax-only`) with Apple clang.
 
@@ -546,11 +588,14 @@ main). Mac: no Metal or GUI source changed; the changed and new sources compile 
    only (turn / flop EVs would need the full training arena). `available` says so; `eq` / `ev` filters there are
    `kUnsupported`.
 5. The opened file's transient river solver is cached (one river at a time) to make the next node of that river
-   fast; it costs the river subtree's training arena (123 MB for a full-range river root).
+   fast; it costs the river subtree's training arena (123 MB for a full-range river root). It is built for EVs
+   only: river equity on opened files comes from one rank table of the board (review fix).
 6. `gs::query_hands` moved from `gpusolver_api` to `gpusolver_hu` (same source file) because `OmahaBackend` now calls
    it; `gpusolver_api` links `gpusolver_hu`, so every user still links it.
 7. PLO preflop rows (PL8b's `variant_class_rows` through the `iso` key) and NodeView values below the root for PLO
    are follow-ups (§10.6).
+8. `values_iteration` is at least 1 on a page with EVs (a job built but not run: 1, its EVs being the uniform
+   starting profile's), NodeView's convention, rather than widening the field's "0 = no EV" contract (review fix).
 
 ### 10.9 Remainder (follow-ups)
 

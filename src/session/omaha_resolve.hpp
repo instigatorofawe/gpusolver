@@ -93,4 +93,16 @@ std::unique_ptr<RiverEval> river_eval(const OmahaSolver& full, const ActionTree&
                                       const std::function<std::vector<float>(uint32_t)>& strategy,
                                       int threads, ThreadQos qos);
 
+// PL6w (pl6.md §10.3): river values of a browse-only solution that need no solver, from one board's rank
+// table (river_ranks: over the full solver's hand lists) and the terminal kernels. river_equity: seat
+// `trav`'s showdown equity against the opponent's reach `opp_reach` (full hands), ties half, 0 without a
+// compatible opponent hand: omaha_query_data's formula. showdown_values: EV and matchups of both seats at
+// river showdown `node` (OmahaNodeValues' units, rake as the solver pays it), for a showdown with no river
+// decision on its line (an all-in before the river), which no river subtree contains.
+std::unique_ptr<OmahaRiverRanks> river_ranks(const OmahaSolver& full, const std::vector<Card>& board);
+std::vector<float> river_equity(const OmahaSolver& full, const OmahaRiverRanks& ranks, int trav,
+                                const std::vector<float>& opp_reach);
+OmahaNodeValues showdown_values(const OmahaSolver& full, const ActionTree& tree, uint32_t node,
+                                const OmahaRiverRanks& ranks, const std::array<std::vector<float>, 2>& reach);
+
 }  // namespace gs::session

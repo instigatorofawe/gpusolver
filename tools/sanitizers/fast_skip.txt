@@ -28,6 +28,10 @@ case  api_pl5_turn_round_trip                                          54  # box
 case  api_pl5_writer_and_save_as                                       40  # box, as above
 case  api_pl5_robustness                                               24  # box, as above
 case  api_pl5_no_rivers_resolve                                        14  # box, as above
+case  api_pl6w_fixtures                                                24  # box, linux-clang-asan (PL6w review)
+case  api_pl6w_opened                                                  10  # box, as above
+case  api_pl6w_river_kernels                                            2  # box Release, not timed under ASan (as opened's 2.3 s)
+case  api_pl6w_allin_showdown_on_open                                   2  # box Release, as above
 case  mc11_evaluate_flop_tiny                                          81
 case  mc11_evaluate_flop_iso_needs_invariant_buckets                   80
 case  mc11c_flops_eval_full_ranges_and_threads                         63
