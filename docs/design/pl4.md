@@ -216,7 +216,11 @@ in f64).
 
 ### 7.2 Full suite
 
-(filled in after the run)
+Box, `ctest -j4` in `build/` (linux-clang Release, CPU build): **123/123 passed, 0 failed** (20 skipped with
+exit code 77: the MCCFR validation tests whose equity tables are generated on request and the schema validator
+without Python jsonschema, as on main), 978 s at load average 40-53; `gpusolver_tests` 750 s, `plo_solve_smoke`
+0.07 s. Mac (Apple clang, Metal build): `gpusolver_tests plo_engine` 14/14; no GUI, Metal or API source
+changed, so the Mac's full suite was not run.
 
 ### 7.3 NLHE bench gate
 
