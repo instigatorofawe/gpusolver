@@ -14,7 +14,7 @@
 //       per-hand EVs); --self-sym hand h against its image under the clubs <-> spades swap (boards without
 //       clubs and spades, hand sets closed under the swap).
 //   plo_validate turn [--k 4] [--board B] [--hands 0] [--bet ..] [--raise ..] [--pot P] [--stack S] [--iters N]
-//                     [--check-every N] [--threads T] [--seed S] [--determinism T2] [--det-iters N]
+//                     [--check-every N] [--threads T] [--seed S] [--determinism T2] [--det-iters N] [--estimate-only]
 //       PV4: a turn root: estimate vs build vs peak RSS, curve; --determinism T2 also runs --det-iters iterations
 //       at --threads and at T2 threads (one solver after the other) and compares state hashes.
 //   plo_validate --smoke   every subcommand at toy size (CTest).
@@ -120,7 +120,7 @@ struct Opts {
   double v = 0.5;
   uint64_t seed = 1;
   std::string board, bet, raise;
-  bool f64_ref = false, suit_perm = false, self_sym = false;
+  bool f64_ref = false, suit_perm = false, self_sym = false, estimate_only = false;
 };
 
 // Trains to o.iters with the exploitability every o.check_every; returns the last exploitability (% pot).
@@ -352,6 +352,13 @@ int run_turn(const Opts& o) {
     OmahaSolverOptions so;
     so.num_threads = o.threads;
     const OmahaMemory est = OmahaSolver::estimate_memory(tree, {hs[0].size(), hs[1].size()}, o.k, o.threads);
+    std::printf("RESULT estimate nodes=%zu hands=%d/%d strategies_MB=%.1f workspace_MB=%.1f scratch_MB=%.1f "
+                "subsets_MB=%.1f ranks_MB=%.1f total_MB=%.1f\n",
+                tree.size(), hs[0].size(), hs[1].size(), double(est.strategies) / 1e6, double(est.workspace) / 1e6,
+                double(est.scratch) / 1e6, double(est.subsets) / 1e6, double(est.ranks) / 1e6,
+                double(est.total()) / 1e6);
+    std::fflush(stdout);
+    if (o.estimate_only) return 0;
     const auto t0 = Clock::now();
     OmahaSolver s(tree, *board, hs, var, so);
     const double built = double(s.memory_bytes()) / 1e6;
@@ -427,6 +434,7 @@ int main(int argc, char** argv) {
     else if (a == "--f64-ref") o.f64_ref = true;
     else if (a == "--suit-perm") o.suit_perm = true;
     else if (a == "--self-sym") o.self_sym = true;
+    else if (a == "--estimate-only") o.estimate_only = true;
     else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());
       return 2;
