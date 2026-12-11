@@ -1,0 +1,221 @@
+# PL4g: the CUDA Omaha terminal kernel and its hybrid integration into the exact PLO engine
+
+Package PL4g of the PLO roadmap (plo_scope.md §8.2 row PL4g; the GPU analysis of §4.2.5 and §4.1.4; the CPU
+engine of pl4.md). Branch `pl/pl4g` from main 7853eb31, 2026-12-11. PL4k (branch `pl/pl4k`) optimizes the CPU
+kernels in parallel; the two packages meet only at the kernel seam of `omaha_terminal.hpp` (§2.1), which this
+package reads and does not change.
+
+## 1. Scope
+
+| Item | This package | Where |
+|---|---|---|
+| CUDA kernel for Omaha fold and showdown terminals: subset table in shared memory, i64 fixed-point accumulation, K = 2..6, raked and unraked | yes | `src/cuda/omaha_terminal.cu`, `src/cuda/omaha_kernels.h`, `src/cuda/omaha_launch.h` |
+| A kernel interface independent of the solver's tree (hand lists, subset ids, rank groups, a flat list of (reach row, output row, board, payoff) tasks), so PL14's full-width abstracted PLO can call it on its sampled boards | yes | same |
+| A host fixed-point model of the kernel (bitwise reference) | yes | `tests/cuda/omaha_fixed_model.hpp` |
+| A terminal-offload seam in the exact engine: `OmahaTerminalBackend` (core, no CUDA), a CPU implementation (the existing kernels), the batched river pass that feeds it | yes | `include/gpusolver/omaha_offload.hpp`, `src/core/solver_omaha_offload.cpp`, hooks in `solver_omaha.cpp` |
+| The CUDA backend (`gs::cuda::OmahaTerminals`): device tables, pinned row blocks, one launch per batch | yes | `src/cuda/omaha_backend.{hpp,cpp}` |
+| Offload of river roots and turn roots | yes | |
+| Offload of flop roots | **no** (§8): the factory is ignored on flop roots, which keep the CPU path |
+| Bench: `plo_solve --gpu`, `--gpu-check`, `--kernels --gpu` | yes | `bench/plo_solve.cpp` |
+| API option (`hu_postflop_omaha` engine option `backend`) | only if time allows (§8); conservative default CPU | |
+| Device-resident node operations (the resident prototype's design for PLO) | **no**: follow-up (§8) | |
+| Metal | **no**: Metal's 32 KB threadgroup memory cannot hold the table (plo_scope.md §4.2.5) | |
+
+Everything existing stays bit for bit: hold'em sources (CUDA, hybrid, CPU) are not touched; the exact PLO
+engine without a backend runs exactly the code it ran before (the hooks are behind a null check); CPU-only and
+macOS builds compile no new code except the core seam (§2.3), which only runs when a factory is set.
+
+## 2. Contracts and data formats
+
+### 2.1 The CPU kernel seam (read only)
+
+`k_fold(ix, trav_hands, opp_hands, trav, board, reach, payoff, out, scratch)` and `k_showdown(ix, ranks, trav,
+b, reach, payoff, rake_pay, out, scratch)` (omaha_terminal.hpp, pl4.md §2.4) define the values. The GPU kernel
+computes the same function: out[i] = payoff × (compatible opponent reach of hand i) for a fold; out[i] =
+payoff × (win − lose) + rake_pay × all for a showdown; 0 for traverser hands touching the board. PL4k may
+change how the CPU computes it (lanes, tiling, f32 bins); the GPU gate compares with whatever `k_fold` /
+`k_showdown` compute, within the bound of §3.3.
+
+### 2.2 Kernel interface (`src/cuda/omaha_kernels.h`, plain C, POD)
+
+```c
+typedef struct GsOmahaSide {      /* one player's hand list (device pointers), 56 bytes */
+  const uint32_t* ids;            /* [n][M] subset bin ids, M = 2^K - 2 (SubsetIndex::ids order; bin 0 = zero bin) */
+  const uint64_t* masks;          /* [n] card masks */
+  const int32_t* same;            /* [n] the other list's index of the same hand, or -1 */
+  const uint8_t* groups;          /* [boards][n] rank group on each river board, 0xFF = touches the board */
+  const uint32_t* order;          /* [boards][n] live hands by group ascending, index order within a group */
+  const uint32_t* group_begin;    /* [boards][257] start of group g in order; entry G = live hands */
+  uint32_t n, pad;
+} GsOmahaSide;
+typedef struct GsOmahaTask {      /* one terminal evaluation, 48 bytes */
+  uint64_t reach_off, out_off;    /* floats from GsOmahaArgs::reach / ::out: opponent reach row, traverser row */
+  uint64_t board_mask;            /* the terminal's board (folds: hands touching it are dead) */
+  double payoff, rake_pay;        /* rake_pay: raked showdowns' tie term, else 0 */
+  uint32_t kind, board;           /* GS_OMAHA_FOLD / GS_OMAHA_SHOWDOWN; showdown: river board of the rank tables */
+} GsOmahaTask;
+typedef struct GsOmahaParams { uint32_t k, num_bins, chunk_bins, n_tasks, split, trav, pad[2]; } GsOmahaParams;
+typedef struct GsOmahaArgs {
+  GsOmahaSide side[2]; const GsOmahaTask* tasks; const float* reach; float* out;
+  int64_t* scratch;               /* [blocks][2 * side[trav].n] */
+  uint32_t* counter;              /* item counter of the persistent grid (reset by the launch) */
+} GsOmahaArgs;
+```
+
+Launch API (`src/cuda/omaha_launch.h`, namespace `gs::cuda`): `omaha_smem_bytes(chunk_bins)`,
+`omaha_max_chunk_bins(max_smem_per_block)`, `omaha_blocks_per_sm(threads, chunk_bins, &blocks)`,
+`launch_omaha_terminals(threads, blocks, params, args, stream)`. Nothing in it names a tree, a node or a street:
+the caller (the exact engine here, PL14's full-width trainer later) owns the meaning of the rows. The
+hold'em `kernels.h` / `launch.h` are not edited.
+
+### 2.3 The offload seam in the engine (`include/gpusolver/omaha_offload.hpp`, core)
+
+```cpp
+struct OmahaTerminalTask {        // = GsOmahaTask, field for field
+  uint64_t reach_off, out_off; CardMask board; double payoff, rake_pay; uint32_t kind, river;
+};
+struct OmahaTerminalSetup {       // what a backend needs, alive as long as the solver
+  const HandSet* hands[2]; const SubsetIndex* subsets; const OmahaRiverRanks* ranks; ThreadPool* pool;
+};
+class OmahaTerminalBackend {
+ public:
+  virtual ~OmahaTerminalBackend();
+  virtual const char* name() const = 0;
+  virtual float* host_rows(int which, size_t floats) = 0;   // row blocks 0 (reach) and 1 (out); may be pinned
+  virtual void evaluate(int trav, const float* reach, size_t reach_floats, float* out, size_t out_floats,
+                        std::span<const OmahaTerminalTask> tasks) = 0;   // synchronous
+  virtual size_t host_bytes() const = 0;
+  virtual size_t device_bytes() const = 0;
+};
+using OmahaTerminalFactory = std::function<std::unique_ptr<OmahaTerminalBackend>(const OmahaTerminalSetup&)>;
+std::unique_ptr<OmahaTerminalBackend> make_cpu_omaha_terminals(const OmahaTerminalSetup&);  // k_fold / k_showdown
+```
+
+`OmahaSolverOptions` gains `terminals` (an `OmahaTerminalFactory`, empty by default = today's engine) and
+`offload_boards` (river boards per batch, default 16). `OmahaSolver::offload()` returns the backend (null
+without one, on flop roots, and for browse-only solvers). The CUDA factory is
+`gs::cuda::omaha_terminal_factory(OmahaCudaOptions, std::string* why)` (src/cuda/omaha_backend.hpp, CUDA builds
+only); it returns an empty factory when there is no device.
+
+## 3. Algorithms
+
+### 3.1 The kernel
+
+One **item** = (task, part): a block evaluates one terminal for the traverser hands of its part (`split` parts per
+task partition the traverser hands, so a river root with few terminals still fills the GPU). Persistent grid:
+`blocks` blocks claim items from an atomic counter; per-block scratch holds two i64 per traverser hand.
+
+1. **Scale.** m = max reach over the live opponent hands (folds: hands not touching the board; showdowns: group
+   ≠ 0xFF), a block max over the f32 bit patterns. With m = f × 2^e (frexp, f ∈ [0.5, 1)) and L =
+   ⌈log2 n_opp⌉, the scale is S = 62 − L − e and each live hand's reach becomes q_j = llrint(r_j × 2^S) (exact
+   double product, one rounding), so q_j ≤ 2^(62−L) and every sum of them is below 2^62.
+2. **Subset table in shared memory, in chunks.** The table holds `chunk_bins` i64 bins (bins [lo, hi) of the
+   subset index). A full PLO4 river has 17,344 bins = 139 KB as i64, above the RTX 5070's 99 KB per block, so the
+   kernel walks the bins in ⌈num_bins / chunk_bins⌉ passes; each pass zeroes the table, adds every live opponent
+   hand into the bins of its subsets that fall in the chunk (shared-memory 64-bit atomic adds), and lets each
+   traverser hand gather the chunk's bins with their signs into its i64 scratch. Bin-independent terms (the
+   total, the running totals of the sweep, the identical-hand term) are added in pass 0 only.
+3. **Fold.** Per pass: scatter, barrier, gather. Final: v_i = total + Σ_m sign_m bins[id_m] + (−1)^K q_same(i).
+4. **Showdown.** Per pass, the CPU kernel's rank-group sweep: groups ascending; a read phase answers "rank < g" for
+   group g's traverser hands and "rank ≤ g − 1" for group g − 1's (the two queries see the same table state), a
+   barrier, an add phase inserts group g's opponent hands, a barrier; after the last group the "≤ G − 1" and the
+   "all" queries. Per hand D_i = lt + le − all and A_i = all accumulate in scratch. The identical hand cancels as
+   in the CPU kernel; a raked showdown's whole compatible reach is A_i + (−1)^K q_same(i).
+5. **Output.** out[i] = float(payoff × ldexp(double(D_i), −S)) (raked: payoff × x + rake_pay × ldexp(double(A_i +
+   same term), −S), no FMA: nvcc -fmad=false); blocked traverser hands 0.
+
+All accumulation is integer (unsigned 64-bit, wrapping; the final values fit in 63 bits), so **the result does not
+depend on the order of the atomic adds, the block size, the chunk size, the split or the grid**: the kernel is
+deterministic and a host model with the same integer arithmetic reproduces it bit for bit (gate K1).
+
+### 3.2 Batched river pass (engine side)
+
+The engine's river pass of pl4.md §11.4 (reach top-down, terminals, values bottom-up), generalized to a batch of
+river boards and any river subtree root:
+
+* **River root**: one subtree (the whole tree), one board, root reach = the opponent's weights, root values into
+  the solver's root row. Used whenever a backend is set (also at one thread).
+* **Turn root**: at each river-deal chance node of the top-level walk, its child subtree on all 48 river boards in
+  batches of `offload_boards`: (1) reach rows for every (board, node) top-down on the CPU pool (tiles of 2,048
+  hands × boards), (2) one `evaluate` call for every (board, terminal) of the batch, (3) values and DCFR updates
+  bottom-up on the CPU pool; each board's root row is added into the chance node's f64 accumulator in child
+  order. Folds on the turn street are evaluated through the backend one at a time.
+* Per-node arithmetic is the depth-first walk's (as the existing river pass), so **with the CPU backend the batched
+  pass is bitwise the engine without a backend** (gate E1), and the only difference the GPU makes is the terminal
+  values.
+
+Row blocks per batch: reach rows (from the backend, pinned for CUDA) [boards][reach rows][padded hands], terminal
+output rows (backend) [boards][terminals][padded hands], decision output rows, strategy rows and denominators
+(solver). A full-range turn root (194,580 hands, 0.78 MB per row) with 16 boards per batch and a 45-node river
+subtree holds about 16 × 70 rows = 0.9 GB of host rows; the estimate counts them (§3.4).
+
+### 3.3 The fixed-point bound (gate K2)
+
+Each opponent hand contributes to an output through a coefficient c_ij ∈ {−1, 0, +1} (fold: 1 if compatible;
+showdown: +1 lower rank, 0 tie, −1 higher), so the fixed-point value differs from the exact value of the f32
+inputs by at most
+
+  E_fix = |payoff| × n_opp × 2^−(S+1),   2^−S ≤ 2^(L+e−62) ≤ 4 n_opp × m × 2^−62,
+
+i.e. ≤ |payoff| × n_opp² × m × 2^−60 (178,365 hands: 2.8e-8 × m × |payoff|, against values of order n × m ×
+|payoff|), plus two f64 roundings (2^−52 relative). The CPU kernel's f64 sums have their own a-priori bound E_cpu
+= |payoff| × 3 × 2^K × (n_opp + 2^K) × 2^−53 × Σ_j r_j (recursive summation into the bins, 2^K bins per query,
+three queries). Both round once to f32, so the gate is
+
+  |gpu_i − cpu_i| ≤ ulp32(max(|gpu_i|, |cpu_i|)) + E_fix + E_cpu   for every output i,
+
+and the report gives the observed maximum of |gpu_i − cpu_i| / that bound and the share of bitwise-equal outputs.
+
+### 3.4 Memory
+
+Device: subset ids (M × 4 B per hand per side: PLO4 56 B), masks 8 B, same-hand 4 B, rank groups 1 B and orders
+4 B per hand per river board per side, 257 × 4 B per board per side, reach and output blocks of one batch, tasks,
+scratch (blocks × 16 B × traverser hands). Full-range turn root, 16 boards per batch: ids 22 MB, groups 19 MB,
+orders 75 MB, reach rows 0.6 GB, output rows 0.3 GB, scratch 0.15 GB: about 1.2 GB. Host: the same row blocks
+(pinned) plus the solver's decision rows. `OmahaSolver::memory()` gains an `offload` part (host bytes of the
+batch rows and the backend's host blocks); the backend reports `device_bytes()`.
+
+## 4. Gates (numeric)
+
+| Id | Check | Threshold |
+|---|---|---|
+| K1 | GPU kernel vs the host fixed-point model on random and adversarial inputs: K = 2 (hold'em rule), 4, 5, 6; folds on flop, turn and river boards, showdowns raked and unraked; zero reach rows, single-hand rows, reach spanning 1e-30..1; several (threads, chunk_bins, split, blocks) shapes | bitwise equal, every output |
+| K2 | GPU kernel vs the CPU kernels (`k_fold`, `k_showdown`) on the same inputs, and on **full-range PLO4 river and turn roots**: every terminal of a traversal on real reach rows (after 10 iterations, both traversers; the turn root's 48 river boards) | every output within the bound of §3.3; observed max ratio and bitwise share reported |
+| E1 | Batched pass with the CPU backend vs the engine without a backend: PLO4 river (unraked, raked), PLO5 river, K = 2 river, PLO4 turn roots (with all-in runouts) at 1 and several threads, batches of 1, 5 and 48 boards: regrets, cumulative strategies, best-response and current values after 10 iterations | equal bits |
+| E2 | Exploitability curves, CUDA backend vs CPU engine (CI-size river and turn in the CUDA tests; full-range PLO4 river and turn on the box) | relative difference ≤ 1e-3 at every checkpoint (or ≤ 1e-4 % pot absolute when the exploitability is below 0.1% pot) |
+| E3 | Determinism of the CUDA backend: two runs, and 1 vs 16 CPU threads, and two kernel shapes | equal bits |
+| E4 | Speedup report: full-range PLO4 river (Th8h4s3c2h, 178,365 hands each) and turn (Jc8d5d2s, 194,580 hands; pl4v's PV4 menu), ms per iteration of the hybrid vs the CPU engine at 16 threads, one run each under the measure lock, load recorded | reported, no target |
+| N1 | Hold'em untouched: no hold'em source changed (git diff), the hold'em CUDA tests pass; the PLO engine without a backend unchanged (E1's reference is main's code path) | as stated |
+| N2 | Builds: CPU-only (box linux-clang), CUDA (box linux-clang-cuda, all five architectures as CI), macOS (Mac) compile; full ctest on the box (CPU build and CUDA build); `gpusolver_cuda_tests` pass on the RTX 5070 | all pass |
+
+## 5. Test plan
+
+* `tests/test_plo_offload.cpp` (globbed into `gpusolver_tests`, prefix `plo_offload_`): E1 with the CPU backend,
+  the seam's contracts (flop roots ignore the factory, browse-only solvers never call it, memory parts).
+* `tests/cuda/test_cuda_omaha.cpp` (in `gpusolver_cuda_tests`, prefix `cuda_omaha_`): K1, K2 at CI size, E2 / E3 at
+  CI size; exit 77 without a device as the rest of the binary.
+* `bench/plo_solve`: `--kernels --gpu` (kernel times and K2 on one full board), `--gpu` (hybrid solve),
+  `--gpu-check` (K2 on every terminal of every traversal of a real solve: river and turn roots, full range).
+* Full ctest on the box: CPU build and CUDA build; the Mac builds and runs `gpusolver_tests plo_`.
+
+## 6. Risks
+
+1. **Shared memory and barriers.** The table is split into chunks, so each pass repeats the opponent scatter; the
+   sweep has two barriers per rank group (up to 136 groups) per pass. On river roots there are only about 10-20
+   terminals per traversal, so `split` spreads each over several blocks; on turn roots the batch has hundreds.
+2. **Transfers.** The node operations stay on the CPU, so every traversal ships the batch's reach rows to the GPU
+   and the terminal rows back (full-range turn root: about 1.1 GB up and 0.75 GB down per traversal over PCIe 5).
+   The hybrid may lose to the CPU where the kernels are fast relative to the copies; the report says where.
+3. **Host memory of the batch rows** (0.9 GB per 16 boards on a full turn root): `offload_boards` bounds it.
+4. **PL4k merging**: PL4k changes the CPU kernels and possibly the river pass; this package keeps its engine code
+   in a new file and adds a handful of hook lines to `solver_omaha.cpp`.
+
+## 7. Decisions taken by default (listed for the user)
+
+1. **CPU stays the default.** The GPU terminals run only when asked for (`OmahaSolverOptions::terminals`, the
+   bench flag); no automatic backend choice for PLO yet.
+2. **Fixed-point i64 with a per-row power-of-two scale** from the row's maximum reach (not a global scale, not f64
+   atomics): deterministic and order-free; not bitwise equal to the CPU's f64 sums (within §3.3's bound).
+3. **Flop roots stay on the CPU** in this package (their river deals sit inside parallel turn tasks).
+4. **Node operations stay on the CPU** (hybrid, not resident); a resident PLO engine is a follow-up.
+5. **Batches of 16 river boards** by default (host memory against transfer granularity).
