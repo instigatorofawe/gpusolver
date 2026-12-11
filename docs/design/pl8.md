@@ -176,7 +176,7 @@ Preflop infoset-actions × 12 B, from PL3r's goldens (plo_scope.md §5.5 with pl
 (G5), `test_pl8_spot.cpp` (spot layer: variant normalization, `max`, PLO ranges, the projection's limit, the API
 refusals unchanged, hold'em equality, Omaha ranges the game would refuse), `test_pl8_spot_golden.cpp` (G8's pin
 to main). `tools/mccfr/pl8_plo.cpp` (`bench`, `classes --cards K`). All tests in Release in seconds; the
-2^21-iteration training check about 1.5 s on 3 threads.
+2^21-iteration training check about 1.5 s on the box.
 
 ## 7. Decisions (conservative defaults; for the user)
 
@@ -214,7 +214,7 @@ to main). `tools/mccfr/pl8_plo.cpp` (`bench`, `classes --cards K`). All tests in
 | `CardBucketing` (prepare per board and street, bucket per hand; 128-byte `BoardState`), `merged_mod_bucketing`, `iso_mod_bucketing`, `holdem_bucketing` | `src/mccfr_engine/kcard_buckets.{hpp,cpp}` |
 | `VariantGame` (K-card deals, classes, Omaha / hold'em ranks, the NLHE game's terminals, MC10 / MC14 postflop, MC11c flop sets, pruning thresholds) | `src/mccfr_engine/variant_game.{hpp,cpp}` |
 | `check_preflop_variant`; `check_preflop` = it + the PL3r refusals; Omaha ranges (PLO grammar, warnings passed through); `game.limit` in the projections | `src/spot/spot.{hpp,cpp}` |
-| Tests (23 cases, about 3 s in Release on the box) | `tests/mccfr_engine/test_pl8_{classes,game,regression,spot}.cpp`, `pl8_testing.hpp` |
+| Tests (26 cases after the review fixes, about 3 s in Release on the box) | `tests/mccfr_engine/test_pl8_{classes,game,regression,spot,spot_golden}.cpp`, `pl8_testing.hpp`, `tests/fixtures/mccfr/pl8_check_preflop_nl.json` |
 | `pl8_plo bench` / `classes`; CTests `gpusolver_pl8_bench_smoke`, `gpusolver_pl8_classes_plo4` | `tools/mccfr/pl8_plo.cpp`, `cmake/GpusolverMccfr.cmake`, `tests/mccfr_engine/CMakeLists.txt` |
 
 No hold'em game, trainer, store, backend, GUI or Metal source changed; `spot.cpp` changes only paths that a hold'em
@@ -230,8 +230,8 @@ no-limit spot never takes (pinned by G8).
 | G4 deal | no shared card, ascending hands, PLO4 / PLO5 / PLO6 at 2 seats and at the deck's limit (10 / 9 / 7); seats beyond the limit refused; HU PLO4 class chi-square 16,485 on 16,431 df (z 0.30) over 2^20 deals; weighted ranges P(As) 0.6801 against 0.6800 ± 0.0015; PLO6 weighted ranges refused, all-equal weights accepted as full |
 | G5 K = 2 regression | 0 mismatches in deals, classes, buckets and utilities, equal store hashes and node-visit counts: push/fold HU (`23696eb59ce38a02`), mixed 3 and 6 seats with antes and rake, weighted ranges, restricted flops, MC10 HU blueprint with pruning, MC14 three-way blueprint, pot-limit hold'em blueprint |
 | G6 PLO training | `plo_pot_2_100bb`: 197,184 infosets, 542,256 infoset-actions, 7,098,624 B; deterministic mode equal at 1 and 3 threads; after 2^21 Hogwild iterations the SB raises 50.4% of the top 5% (plo4_eq_v1) against 19.7% of the bottom 30% (which folds 46.1%); a pot-limit blueprint on `synthetic:merged:4:16,32,32` trains with pruning, every template raise is within the pot-limit maximum and some sit exactly at it (the entry's raise `a` would be an all-in under no-limit) |
-| G7 infoset goldens | all 9 pot-limit cases, PLO4 and PLO5: infosets = decisions × classes, infoset-actions = actions × classes (table below) |
-| G8 NLHE unchanged | `check_preflop_variant` = `check_preflop` (text, key, diagnostics) on every no-limit golden case, no `limit` key; no-limit projections carry no `limit`; full suite in §9.3 |
+| G7 infoset goldens | all 9 pot-limit cases, PLO4 and PLO5: the store layout equals the pinned literals (table below; PLO5 up to 1,717,713,725 infosets / 3,940,993,290 infoset-actions for `plo_menu_6_100bb_cap3`), decisions and actions recounted on the compiled tree, every preflop decision at the variant's class count; HU and three-way PLO4 blueprints: 12 / 69 preflop and 822 / 7,851 postflop decisions at their counts, 53,376 / 506,880 sampled classes all below their node's count (§9.6) |
+| G8 NLHE unchanged | `check_preflop` pinned to main `eda7c06b`: 43 hold'em no-limit spots (39 golden cases, ranges with antes and rake, a range conflict, HU and three-way blueprints with 2 / 14 projected roots), 0 differ in spot key, normalized-JSON hash, diagnostics or projections (§9.6); `check_preflop_variant` = `check_preflop` on the golden cases; full suite in §9.3 |
 | G9 microbenchmark | §9.4 (provisional: shared box) |
 
 G7, PLO4 (store bytes from `StoreLayout`, padding included):
@@ -315,3 +315,19 @@ Remaining for PL8's next slice (each item small and independent of PL9's quality
 4. **Projection of PLO blueprints for browsing** (`Blueprint::root_spot` writes hold'em spots with hold'em ranges):
    PL5 / PL10.
 5. A quiet-box rerun of `pl8_plo bench` for a non-provisional G9.
+
+### 9.6 Review fixes (2026-12-11)
+
+An independent review found no blocking defect and seven minor or nit findings; each was checked before acting.
+
+| Finding | Verified | Fix |
+|---|---|---|
+| G7 goldens tautological (the test multiplied the numbers the game used) | yes | The 18 PLO4 / PLO5 infoset and infoset-action counts are pinned literals in the test; decisions and actions are recounted on the compiled tree; every preflop decision must carry the variant's class count. New `pl8_game_class_ranges`: on HU and three-way PLO4 blueprints every postflop decision carries its street's bucket count (16 / 32 / 48, never 16,432) and the classes of sampled deals stay below their node's count (catches a wrong count or an overflowing id) |
+| G8 cannot see a change to `check_preflop`'s no-limit output | yes | `test_pl8_spot_golden.cpp` pins `check_preflop` to main: the same test, built on main `eda7c06b` (with only `pl8_testing.hpp`'s `build()` pointed at `check_preflop`), wrote `tests/fixtures/mccfr/pl8_check_preflop_nl.json` (spot key, FNV-1a of the normalized JSON, diagnostics count and hash, hash of every projected root for the blueprint spots; 43 spots). The branch reproduces it exactly |
+| Spot layer accepts Omaha ranges the game refuses | yes (PLO6 "AA****" accepted after an 81 MB evaluation; "AsAhAdAc" twice accepted) | `check_preflop_variant` refuses PLO6 explicit ranges other than the full one without evaluating them, and checks Omaha dealability with the new `gs::hands_dealable` (range.hpp): a counting bound (per card, rank and suit, the seats' minimum holdings against the deck) answers "AA**" for three seats and "AAA**" + "AA***" at once, then `ranges_dealable`'s exact search over K-card masks (kUnknown warns, as for hold'em). Omaha ranges are scanned with `for_each` (no dense vector). `VariantGame` uses the same search before its trial deals, so "AsAhAdAc" twice now fails with "cannot be dealt together" |
+| `VariantGame` keeps a copy of the dense weights | yes | The constructor releases `settings_.weights` once the alias tables are built (documented on `GameSettings::weights`); the test moves its settings in. `pl8_game_weighted_ranges` max RSS: 502 MB before, 264 MB after (box, `/usr/bin/time -v`; what remains is the test's own 2 × 81 MB PLO6 vectors and the class tables) |
+| Design text disagrees with code and tests | yes, (a)-(g); (h) half: the row's bold status without a separator follows the PL3r row's convention | §2.1 `members` is u32, §2.3 shows the prepare / bucket interface, §5 G4-G6 give the tests' sample sizes and bands, §6 drops the `train` subcommand, the tool and CMake comments say about 6 s for K = 6, the status line says "core slice" as the roadmap row does |
+| Bench load average "n/a" on macOS | yes | `getloadavg` (Linux and macOS): the Mac smoke prints "load average 3.33 4.53 4.91" |
+| New cases join the TSan run unmeasured | yes (no TSan build here either) | `pl8_classes_plo5_orbits` (single-threaded, 2.6M hands × 24 permutations twice) is deny-listed in `tsan_gpusolver_mccfr_tests`; the Hogwild training case stays in, it is the one TSan should see |
+
+Suites after the fixes: box (linux-clang, Release, `nice -n 10`, `-j4`, load average about 10) build clean with 0 warnings, full ctest **129/129 passed**, the same 20 skipped by their own guards, 582 s; `gpusolver_mccfr_tests pl8_` 26/26, `gpusolver_tests spot` 47/47. Mac `macos-asan` (ASan + UBSan): `gpusolver_mccfr_tests pl8_` 26/26 in 7.9 s.
