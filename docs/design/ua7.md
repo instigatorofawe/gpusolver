@@ -165,7 +165,9 @@ fingerprint, so the postflop part is counted): `details_json.postflop.store_byte
 `overall = (Σ estimated seconds of the finished phases + fraction × estimated seconds of the current phase) / Σ all`.
 The ETA blends the model and the measured pace: `eta = remaining_model × (elapsed / done_model)` once
 `done_model ≥ 2 %` of the total and 10 s have passed, before that the model's remaining time. The overall fraction
-never goes back (a phase that finishes early jumps forward).
+never goes back (a phase that finishes early jumps forward): `snapshot()` clamps it, because pool threads report a
+phase's fraction with relaxed stores and a late one can land after the next phase began. `phase` is reported as is,
+so the tests of the pipeline's order read that, not the fraction (§8.5).
 
 ### 3.3 Cancel
 
@@ -173,7 +175,9 @@ The UI sets `control.cancel`; every parallel chunk checks it, so a chunk (at mos
 river board group of 64) is the latency: at k = 20,000 about 0.1 s of one thread. The build thread throws
 `BuildCancelled` out of the pipeline; the marker's destructor removes the marker; nothing has been written (the file is
 written only after the tables are complete, atomically). Quit while a build runs asks first ("Quit and cancel the
-abstraction build?"); the app's destructor cancels and joins.
+abstraction build?"); so does closing the last document window, since the app quits with it (`App::close_asks_quit`,
+§8.5). The app's destructor cancels and joins. A preset whose marker is fresh (`gsabs build --preset` runs into the
+same folder) is not built a second time: `build_abstraction` returns kBusy and the sheet says gsabs is building it.
 
 ### 3.4 Waiting documents
 
@@ -181,7 +185,8 @@ A window that starts a build (or asks for the running one) remembers the build's
 fingerprint into its options (custom builds, or a preset not chosen yet), start its solve ("Solve when built"), or, in
 the Browser of a blueprint whose abstraction is missing, reopen the solution with the new file. Each window's poll
 (the document timer, 100-250 ms) sees the finished build by id; a closed window simply never polls, and the build's
-file and library entry stay.
+file and library entry stay. An abstraction chosen in the document while it waits (the picker, the sheet's Use)
+supersedes the wait: the build's end leaves the document as it is and does not solve (§8.5).
 
 ## 4. The GUI
 
@@ -280,12 +285,12 @@ Abstractions….
 |---|---|
 | E1 | `abs_ua7_estimate_model` passes against the box's seven preset builds (bring-up 23.6 s ... b20000 20,955 s; RSS, file sizes): time within ±25 %, RSS and file within ±10 %, monotone in k, Lloyd updates and threads |
 | E2 | Box, after the change, one run under the measure lock (load 51 from other packages, so the 118.7 s wall time is not a timing result): `gsabs build --preset bringup --threads 16 --no-provenance` gives `sha256:1a81b40e…945f`; `check-golden tests/fixtures/abs/bringup.golden --file` OK (fingerprint, 3 table hashes, 600 entries). Peak RSS 2.43 GiB |
-| E3 | Covered by E6's run (through `AbstractionBuilds` → `gs::api::build_abstraction`, 15 threads, box): the same fingerprint `sha256:1a81b40e…945f`, all 16 phases reported in order, the overall fraction monotone and 1 at the end |
-| E4 | `abs_ua7_cancel_build` (kRiverStrength by default; kRiverInit / kRiverLloyd with GPUSOLVER_ABS_FULL_TESTS): kCancelled 0.018 s after the cancel; no `.gsabs`, `.tmp-*` or marker left. The API test cancels a test-tables build in under 2 s with an empty folder |
-| E5 | `gpusolver_app_tests` app_ua7_* (8 tests) and the updated app_ua3_postflop_section pass: box 318/318, Mac 318/318 |
-| E6 | Box, opt-in, under the measure lock: bring-up built in 38.0 s at load 44 (model 24.7 s for an idle box), 2,334 UI polls, worst `snapshot()` 0.015 ms (threshold 50 ms) |
-| E7 | GUI gate ua7-* (picker, new, build, cancel, library, import, section-build, close): 0 failures on macOS and on Linux (Xvfb, box), whole gate |
-| E8 | Full ctest: box linux-clang 127/127, Mac 128/128 (the usual opt-in skips) |
+| E3 | Covered by E6's run (through `AbstractionBuilds` → `gs::api::build_abstraction`, 15 threads, box; rerun after the review fixes): the same fingerprint `sha256:1a81b40e…945f`; the phases as reported (not clamped) came strictly in order, `-1 0 2 3 4 5 6 7 8 9 10 11 12 13 15`: 14 of the 16 phases, since OCHS (1) is too short to see at 16 ms polls and a bring-up build samples no flop, so the flop assignment (14) does not run; the test checks the order, that 14 never shows, at least 10 phases and the last at 13 or later. The shown fraction never went back (clamped, §3.2) and ended at 1 |
+| E4 | On the real pipeline through the facade: `api_ua7_real_cancel_leaves_nothing` (added in the review fixes) cancels a bring-up build during river hand strength: kCancelled 0.015 s after the cancel (box; 0.004 s on the Mac), the preset's marker present while it ran, the folder empty afterwards (no `.gsabs`, `.tmp-*` or marker). `abs_ua7_cancel_build` (gs_abs, no folder; kRiverInit / kRiverLloyd too with GPUSOLVER_ABS_FULL_TESTS) checks the latency alone: thrown 0.004-0.018 s after the cancel. The test-tables API test cancels at phase 3 in under 2 s with an empty folder |
+| E5 | `gpusolver_app_tests` app_ua7_* (9 tests) and the updated app_ua3_postflop_section pass: box 319/319, Mac 319/319 |
+| E6 | Box, opt-in, under the measure lock, after the review fixes (load 2-5): bring-up built in 23.7 s (model 24.7 s), 1,453 polls. Each poll times the UI thread's work while a build runs: `snapshot()`, the strip and the rows every poll, and once a second a library refresh and a river-field edit with new estimates, the 6-max spot's blueprint store row included (23 edits). Worst `snapshot()` 0.015 ms, worst whole poll 19.7 ms (threshold 50 ms). The first run (before the fixes, load 44) timed only `snapshot()`: 38.0 s, worst 0.015 ms |
+| E7 | GUI gate ua7-* (picker, new, build, cancel, library, import, section-build, superseded, window-close, close): 0 failures on macOS and on Linux (Xvfb, box), whole gate, after the review fixes. ua7-build also checks that the reported phase never went back |
+| E8 | Full ctest after the review fixes: box linux-clang 127/127 (263.8 s, load 0-5), Mac 128/128 (292.8 s) (the usual opt-in skips) |
 
 ### 8.2 Decisions taken by default (also in the hand-off)
 
@@ -302,8 +307,10 @@ Abstractions….
   and 2 %. Beyond 20,000 buckets the sheet says the estimate is an extrapolation; a peak above 70 % of the
   available memory is flagged.
 * Names and settings live in `abstractions.json` next to the settings; files stay content-addressed in the cache.
-* Quit while a build runs asks ("Quit and cancel the card abstraction build?", Quit / Keep Building).
-* Import accepts files that are not full size (test tables); the library marks them "Test tables".
+* Quit while a build runs asks ("Quit and cancel the card abstraction build?", Quit / Keep Building); closing the last
+  document window asks the same, with "Closing the last window quits iSolver." in front of the detail.
+* Import accepts files that are not full size (test tables); the library marks them "Test tables", and they are not
+  offered in the Postflop picker or for Use (outside the gate, which builds only test tables).
 * The blueprint store estimate uses `nlhe_mccfr`'s static count when the document's engine does not report one (the
   gate's stub).
 
@@ -319,6 +326,11 @@ Abstractions….
   51.1 MB; the 6-max default spot's blueprint store 206.0 MB (whole job 485.1 MB). Default preset: about 2 min 23 s,
   2.80 GB with 15 threads.
 
+* After the review fixes (box nearly idle, load 0-5): `gs_abs_tests abs_ua7` 5/5, `gpusolver_tests api_ua7` 4/4,
+  `gpusolver_app_tests` 319/319, E6 as above, GUI gate under Xvfb 329 PASS, 0 failures, full ctest 127/127. Mac:
+  `api_ua7` 4/4, `abs_ua7` 5/5, `app_ua7` 9/9 (E6 included, not a timing run), GUI gate 331 PASS, 0 failures, full
+  ctest 128/128. The box build (clang, Release) is free of warnings in the changed files.
+
 ### 8.4 Deviations and what remains
 
 * The controller is `AbstractionController` (apps/isolver/abstraction_controller.*), not "AbstractionSheetController".
@@ -329,3 +341,43 @@ Abstractions….
   bounces the Dock, without a status line.
 * Real (full-size) builds in the GUI were not run in the gate (test tables, §4.4); E6 runs the real pipeline through
   the app core.
+
+### 8.5 Review fixes (2026-12-10)
+
+An independent review found one major problem, two minor ones and four nits. Each was checked against the code
+first; all held.
+
+* **Closing the last window quit and cancelled a build without asking (major).** The app quits with its last
+  document window, and `App::document_closed` called `quit_now` without the build question that `request_quit`
+  asks. Now `Document::request_close` (and a close that waited for another question) asks
+  `App::close_asks_quit` first. When the window is the last open one (`App::last_open`) and a build runs, the close
+  becomes `request_quit`, which asks "Quit and cancel the card abstraction build?" with "Closing the last window quits
+  iSolver." in front of the detail. Quit closes the windows through the quit; Keep Building keeps the window. A
+  finished build is recorded by whichever window polls, and the app never runs without a window, so no finished build
+  goes unrecorded. The gate keeps its first window open to the end, so it cannot close the last window. Instead,
+  `ua7-window-close` checks the predicate (alone: yes; beside the others: no). It also checks that a window which
+  starts a build and closes beside others closes without the question, that the build goes on, and that the
+  remaining window's poll records it in the library. `ua7-section-build` already covers the question itself (Keep
+  Building).
+* **The monotone checks and E6 could not fail (minor).** The shown fraction is clamped by design (§3.2). The tests now
+  read the raw `phase` for order: E6 checks that it strictly increases, and the gate's ua7-build checks that it never
+  went back. A new `app_ua7_progress_clamp` test shows that the clamp hides a phase reported out of order while
+  `phase` shows it. E6 now times the UI thread's whole poll: snapshot, strip, rows, a library refresh once a second,
+  and a field edit with new estimates including the store row. That poll took 19.7 ms at worst, against 50 ms.
+* **E3/E4 claimed more than was measured (minor).** E3 now records the phases actually seen (14 of 16, and why).
+  E4's no-leftovers claim now rests on a new real-pipeline test, `api_ua7_real_cancel_leaves_nothing` (§8.1).
+* **"Use when built" overwrote a later choice (nit).** `PreflopTabModel::apply_abstraction` (the picker, the sheet's
+  Use) clears the pending build. When the build ends, the controller writes the fingerprint and solves only if the
+  document still waits on it; otherwise it notes `abstractions:used:superseded` and leaves the document alone. This
+  is tested in `app_ua7_preflop_picker` and the gate's `ua7-superseded`.
+* **A second build of a preset gsabs was building (nit).** `build_abstraction` returns kBusy for a preset whose marker
+  is fresh, so another process's marker is never removed. The sheet's New page refuses with "gsabs is building it in
+  another process." During the app's own preset build, the details say "Building here". This is tested in
+  `api_ua7_fresh_marker_refused` (fresh marker refused, custom spec unaffected, stale marker ignored) and in
+  `app_ua7_sheet`.
+* **Test tables in the picker (nit).** Entries whose file is not full size are offered in the picker and for Use only
+  while the app builds test tables (the gate). This is tested in `app_ua7_preflop_picker` and `app_ua7_sheet`.
+* **Warnings and the doc's constants (nit).** The unused `kStreets` is removed, the six `Status` initializers in
+  the tests are complete, and §3.1's peak-memory constants now match `estimate_build` (2.45 GB and 1.92 GB). The
+  Browser's "Build abstraction…" reopen path is still not run by a test (it needs a browsed blueprint whose file is
+  missing). It stays open.
