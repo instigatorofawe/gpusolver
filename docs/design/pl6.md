@@ -493,3 +493,69 @@ only; opened files get river equity from the transient river solver. At a river 
   `kUnsupported`) and a per-hand view spread from `variant_class_rows` (reach = hand weight × class strategy
   product; EVs from the sampled root values only). Small in code, but the per-hand list is 270,725 (PLO4) to
   20.4 M (PLO6) hands; a class-level path (`iso` rows straight from class rows) is the better design. Follow-up.
+
+### 10.7 Results
+
+2026-12-11, branch pl/pl6w. Box (Zen 5, linux-clang, Release), one run per configuration.
+
+| Gate | Result |
+|---|---|
+| W1 routing | pass: `api_pl6w_live_river` (a live river job's root page equals PL6's `query_hands` over `omaha_query_data` of the same solve: keys, hands, combos, reach, frequencies and equity bit for bit, EVs within 1e-3 chips, totals EV within 1e-5 relative; `totals` equal NodeView's `seat_combos`, `action_freq` and root `seat_ev`; at a deeper node rows bit for bit; the seats' EVs sum to the pot at the root, a deeper node and a showdown terminal within 1e-5), `api_pl6w_refusals` (seat 2, unknown path, unknown group key, cancellation by epoch, hold'em stub and PL8b variant backend `kUnsupported`, `hand_tables` in the capabilities and `engines()`) |
+| W2 node EVs | pass: `plo_node_values_{river,river_raked,turn,flop}`: every present hand's EV and action EV against the brute force, worst 3.3e-7 of the pot (gate 1e-5) at river, turn and flop-root decisions, chance nodes and fold / showdown terminals, raked and unraked; Σ_a σ_a action_ev = ev; seat EVs sum to the pot; the root equals `root_values()` |
+| W3 equity | pass: river equity bit for bit `omaha_query_data`'s; turn equity over 48 rivers against the pairwise oracle, worst 3.0e-8 (gate 1e-6); `node_values` and `node_equity` bit for bit at 1 and 4 threads |
+| W4 opened files | pass: `api_pl6w_opened`: an opened Standard river file's root rows equal the live job's within the u16 quantization (EV within 0.05 chips, totals within 0.05), values at `X` from the transient solver, seat EVs summing to the pot; Standard and No rivers turn files: no EV or equity on the turn (`available` = freq, `eq` filter `kUnsupported` at `filter`), river node `X/X/D2c` with every column (totals EV live 84.520145, Standard 84.520172, No rivers re-solved 84.512785) |
+| W5 fixtures | pass: `api_pl6w_fixtures` (4 files, 10.4 KB) |
+| W6 latency | pass, below |
+| W7 unchanged | pass: full ctest on the box (linux-clang, -j4), 141 tests, 0 failed (121 passed, 20 skipped by their own guards as on main); `dump_fixtures` writes `tests/fixtures/api` byte for byte as committed, `gpusolver_mccfr_fixtures_reproduce` passes; after the formatting commit the `api_pl6w_`, `plo_node_values_`, `plo_query`, `api_pl5` suites and the header / noexcept / fixture CTests pass again |
+
+**W6** (under `~/gpusolver/.measure.lock`, one run each, load average 4.8 / 5.1 / 4.1 before and 4.6 / 5.0 / 4.1
+after). PL6's G5 rerun (`plo_query_bench --reps 7`, synthetic PLO4 flop node, 211,876 hands): every warm query ≤
+5.85 ms (`iso_board`; gate 16 ms), the others 0.3-3.7 ms, first queries on a new board 10-24 ms, as in §7.
+End to end (`plo_query_e2e --iterations 50 --threads 8`: the full-range PLO4 river Th8h4s3c2h, 178,365 hands per
+seat, solved in 1.6 s; times in ms, first call then the median of 5 warm calls):
+
+| Query (all fields) | Live first | Live warm | Opened first | Opened warm | Rows |
+|---|---:|---:|---:|---:|---:|
+| root, `made` (cold: node data, matchups, equity, EVs, board facts) | 145.8 | 1.50 | 198.5 | 1.48 | 15 |
+| root, `iso` top 200 by reach | 8.8 | 2.11 | 8.7 | 2.10 | 16,415 |
+| root, `hand` top 200 by EV | 2.2 | 2.06 | 2.1 | 2.07 | 178,365 |
+| root, `draw` within the largest made row | 0.5 | 0.52 | 0.5 | 0.52 | 1 |
+| root, `iso_board` by EV | 18.9 | 3.53 | 18.9 | 3.50 | 178,365 |
+| child `X`, `made` (cold node) | 83.4 | 1.55 | 81.9 | 1.54 | 15 |
+
+Every warm query through `Solution::query_hands` is ≤ 3.6 ms (gate 16 ms). A node's first query pays its values:
+146 ms at the full-range root of the live job (two average-profile traversals, the 1-board equity, the board
+classification), 83 ms at a child; on the opened file the first river query also builds the transient river
+solver (199 ms). The opened solution then holds 267 MB (the browse-only solver, the transient solver of the full
+river with its rank tables, PL6's caches); the transient solver stays cached for the next node of the same river.
+
+**Tests added**: `plo_node_values_*` 5, `api_pl6w_*` 4, CTest `plo_query_e2e_smoke`. New files pass
+`clang-format`; the added lines in existing files were formatted with `--lines` (those files were not clean on
+main). Mac: no Metal or GUI source changed; the changed and new sources compile (`-fsyntax-only`) with Apple clang.
+
+### 10.8 Decisions taken by default (for the user)
+
+1. `Solution::query_hands` is `const noexcept` as plo.md §6.3 wrote it; `HandTableQuery` gains `epoch` (cancellation
+   like NodeQuery), `HandTablePage` `values_iteration`, `Capabilities` `hand_tables` (the GUI enables hand tables by
+   capability; not printed in the existing C7 `engines.json`, so that file is unchanged).
+2. `seat = -1` at a chance or terminal node is `kInvalidArgument` at `seat` (no actor to default to) rather than
+   seat 0.
+3. Values are computed for the node on demand at the current iteration (no stale reads and no `allow_stale_values`
+   for hand tables); a running job's EV columns cost one subtree traversal per seat per refresh.
+4. Flop-node equity is not served (≈ 45 s per flop node at full range); opened files get values at river nodes
+   only (turn / flop EVs would need the full training arena). `available` says so; `eq` / `ev` filters there are
+   `kUnsupported`.
+5. The opened file's transient river solver is cached (one river at a time) to make the next node of that river
+   fast; it costs the river subtree's training arena (123 MB for a full-range river root).
+6. `gs::query_hands` moved from `gpusolver_api` to `gpusolver_hu` (same source file) because `OmahaBackend` now calls
+   it; `gpusolver_api` links `gpusolver_hu`, so every user still links it.
+7. PLO preflop rows (PL8b's `variant_class_rows` through the `iso` key) and NodeView values below the root for PLO
+   are follow-ups (§10.6).
+
+### 10.9 Remainder (follow-ups)
+
+1. PLO preflop hand tables: a board-free `query_hands` with class-level `iso` rows from `variant_class_rows`
+   (§10.6).
+2. Flop-node equity (sampled or cached per turn), turn equity and turn / flop EVs on opened files.
+3. NodeView `seat_ev` / `seat_equity` / `action_ev_avg` below the root for PLO, from `node_values` / `node_equity`.
+4. PL6x and the GUI (PL7), when scheduled.
