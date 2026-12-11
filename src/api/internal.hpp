@@ -32,6 +32,7 @@ bool is_stub_file(const SolHeader& h);
 // MC6: game "nlhe_preflop" (nlhe_mccfr, pushfold_exact): opened by src/mccfr_engine, outlines composed (also
 // "nlhe_blueprint", MC10, and "nlhe_postflop3", MC14).
 bool is_preflop_file(const SolHeader& h);
+bool is_omaha_file(const SolHeader& h);  // PL5: game hu_postflop_omaha
 // Backend serving a loaded solution (W0: the stub over the stored spot).
 // browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.
 // `abstraction_file` (UA1, OpenOptions): a blueprint's gs.abs/1 file instead of its header's file_hint.

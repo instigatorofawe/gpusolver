@@ -532,7 +532,8 @@ Full `ctest` on the box (linux-clang); the Mac builds and runs `gpusolver_tests 
 3. **Per-hand node data** (`query_hands`, NodeView per-hand arrays, hand-level EV): PL6. NodeView carries the
    range-level fields of §11.3 only; `seat_ev` at the root after a value pass.
 4. **Saves and resume** (gs.sol/2 PLO): PL5. `save` is kUnsupported, `caps.save_modes = 0`, `isolver solve`
-   needs `--no-save`.
+   needs `--no-save`. **Saves done by PL5** (pl5.md: Standard / No rivers, browse-only opens); resume (Full
+   saves) stays out.
 5. **PLO spot-key canonicalization** (suit permutations of K-card range text): PL5 (§11.3).
 6. **`spot_outline` before building** refuses a PLO spot at `/game/variant` (it compiles the hold'em spot);
    `describe_tree` already serves PLO spots (its outline, counts and key come from `check()`), and a PLO solve's

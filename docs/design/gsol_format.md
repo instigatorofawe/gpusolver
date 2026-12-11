@@ -520,3 +520,14 @@ Required sections:
 Full saves add `state/regrets` (kind 3, f32) and `state/averages` (kind 6, f64), zstd level 1, CRC-32: every
 decision node in node-id order, `B × k` values (the trainer's store order). Continuing needs a Full save, the
 same abstraction fingerprint and the same tree; options given to `build_from_file` overlay the stored ones.
+
+### 8.8 Exact heads-up PLO solutions: `hu_postflop_omaha` (PL5, 2026-12-11)
+
+Written and read by `src/gsol/omaha_sol.cpp` (pl5.md §2.1 has the full table). §3's header and §4's sections,
+with these differences: `game` `"hu_postflop_omaha"` (the hold'em reader refuses it and names the engine);
+`save_mode` `"standard"` or `"no_rivers"` (no Full saves); `layout.hand_space`
+`{"cards": K, "count": C(52, K), "order": "colex", "variant": "plo4"}` (plo.md §3.3) and `layout.isomorphism`
+false; `hands` per seat `u32 n`, `n × u32` colex ids ascending, `n × f32` weights; `strategy/<street>` as §4.4
+with the oversize rule of plo.md §6.1 (a record above 1 MiB forms its own chunk; the writer refuses a record
+above the reader's 64 MiB bound with `kUnsupported`). A `no_rivers` file has no `strategy/river`: the reader
+re-solves a river subgame when a strategy below it is asked for (pl5.md §3.4). Hold'em files are unchanged.

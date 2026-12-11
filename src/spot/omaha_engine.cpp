@@ -3,6 +3,7 @@
 // §11.5).
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstdio>
 #include <stdexcept>
@@ -51,9 +52,10 @@ api::EngineInfo omaha_engine_info() {
   e.version = "0.1.0";
   e.caps.exact_values = true;
   e.caps.exploitability = true;
-  e.caps.resumable = false;  // saves are PL5
+  e.caps.resumable = false;  // PL5: no Full saves (pl5.md §7 decision 1)
   e.caps.isomorphism = false;
-  e.caps.save_modes = 0;
+  // PL5: Standard (every root) and No rivers (turn and flop roots); a live solution lists its root's.
+  e.caps.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kNoRivers));
   e.caps.variants = {"plo4", "plo5", "plo6"};
   e.caps.limits = {"nl", "pl"};
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
@@ -141,6 +143,81 @@ std::array<HandSet, 2> omaha_hand_sets(const HuSpot& s) {
   return out;
 }
 
+void HandCardCounts::add(CardMask hand) {
+  ++n;
+  std::array<int, kMaxHandCards> c{};
+  int m = 0;
+  for (CardMask x = hand; x && m < kMaxHandCards; x &= x - 1) c[size_t(m++)] = std::countr_zero(x);
+  for (int i = 0; i < m; ++i) {
+    ++one[size_t(c[size_t(i)])];
+    for (int j = i + 1; j < m; ++j) ++two[size_t(c[size_t(i)]) * kNumCards + size_t(c[size_t(j)])];
+  }
+}
+
+int64_t HandCardCounts::present(CardMask dealt) const {
+  std::array<int, 2> c{};
+  int m = 0;
+  for (CardMask x = dealt; x; x &= x - 1) {
+    if (m == 2) throw std::invalid_argument("HandCardCounts::present: at most two dealt cards");
+    c[size_t(m++)] = std::countr_zero(x);
+  }
+  if (m == 0) return n;
+  if (m == 1) return n - one[size_t(c[0])];
+  return n - one[size_t(c[0])] - one[size_t(c[1])] + two[size_t(c[0]) * kNumCards + size_t(c[1])];
+}
+
+OmahaSaveBytes omaha_save_bytes(const ActionTree& tree, CardMask root_board,
+                                const std::array<HandCardCounts, 2>& counts) {
+  // Per street and seat: the present hands summed over the street's board instances (every card dealt, as
+  // OmahaSolver instantiates them; a flop root's rivers are ordered (turn, river) pairs) and their maximum.
+  const int s0 = street_index(tree.config().initial_street);
+  std::array<std::array<uint64_t, 2>, kNumStreets> sum{}, most{};
+  for (int p = 0; p < 2; ++p) {
+    const HandCardCounts& c = counts[size_t(p)];
+    auto note = [&](int st, int64_t v) {
+      sum[size_t(st)][size_t(p)] += uint64_t(v);
+      most[size_t(st)][size_t(p)] = std::max(most[size_t(st)][size_t(p)], uint64_t(v));
+    };
+    note(s0, c.n);
+    for (int a = 0; a < kNumCards && s0 < 2; ++a) {
+      if (root_board & card_bit(Card(a))) continue;
+      note(s0 + 1, c.present(card_bit(Card(a))));
+      if (s0 == 0)
+        for (int b = 0; b < kNumCards; ++b)
+          if (b != a && !(root_board & card_bit(Card(b))))
+            note(2, c.present(card_bit(Card(a)) | card_bit(Card(b))));
+    }
+  }
+  OmahaSaveBytes out;
+  for (uint32_t i = 0; i < tree.size(); ++i) {
+    const TreeNode& n = tree.node(i);
+    if (n.kind != NodeKind::kDecision) continue;
+    const int st = street_index(n.street);
+    const uint64_t per = 2 * uint64_t(n.num_children - 1);
+    const uint64_t b = per * sum[size_t(st)][n.player];
+    out.standard += b;
+    if (n.street != Street::kRiver) out.no_rivers += b;
+    out.max_record = std::max(out.max_record, per * most[size_t(st)][n.player]);
+  }
+  return out;
+}
+
+std::array<HandCardCounts, 2> omaha_card_counts(const HuSpot& s) {
+  require_plo(s);
+  const CardMask dead = mask_of(s.board);
+  std::array<HandCardCounts, 2> out;
+  for (int p = 0; p < 2; ++p) {
+    const PloRangeExpr e = parse_range(s, p);
+    int64_t any = 0;
+    e.for_each([&](HandIndex, const HoleCards& h, float) {
+      ++any;
+      if (!(h.mask() & dead)) out[size_t(p)].add(h.mask());
+    });
+    if (out[size_t(p)].n == 0) no_hands(s, p, any > 0);
+  }
+  return out;
+}
+
 OmahaMemoryPlan omaha_memory(const ActionTree& tree, Variant v, std::array<int, 2> num_hands, int threads,
                              uint32_t num_bins) {
   OmahaMemoryPlan m;
@@ -175,8 +252,10 @@ api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOpti
   }
   const HuSpot& s = *r.hu;
   std::array<int, 2> n{};
+  std::array<HandCardCounts, 2> counts;  // PL5: the hand counts and the save sizes from one pass
   try {
-    n = omaha_hand_counts(s);
+    counts = omaha_card_counts(s);
+    n = {int(counts[0].n), int(counts[1].n)};
   } catch (const SpotError& e) {
     est.status = {api::Code::kInvalidArgument, e.what(), e.pointer};
     return est;
@@ -223,6 +302,14 @@ api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOpti
             {"memory_check", eo.memory_check},
             {"template_nodes", tree.size()},
             {"spot_key", r.spot_key}};
+  // PL5 (pl5.md §2.3): the raw strategy payload of each save mode (No rivers: turn and flop roots), and the hands
+  // section every mode writes uncompressed (a u32 count per seat, a u32 id and an f32 weight per hand).
+  {
+    const OmahaSaveBytes sb = omaha_save_bytes(tree, mask_of(s.board), counts);
+    d["save_bytes"] = {{"standard", sb.standard},
+                       {"hands", uint64_t(8) + uint64_t(8) * uint64_t(counts[0].n + counts[1].n)}};
+    if (s.tree.initial_street != Street::kRiver) d["save_bytes"]["no_rivers"] = sb.no_rivers;
+  }
   est.details_json = canonical(d);
   return est;
 }

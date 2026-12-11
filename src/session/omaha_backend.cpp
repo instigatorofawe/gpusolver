@@ -1,11 +1,18 @@
 #include "session/omaha_backend.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <new>
 #include <stdexcept>
+#include <system_error>
 
 #include "gpusolver/build_info.hpp"
 #include "gpusolver/omaha_terminal.hpp"
+#include "gpusolver/platform.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "gsol/hu_solution.hpp"
+#include "gsol/omaha_sol.hpp"
 #include "session/json_lite.hpp"
 #include "spot/spot_key.hpp"
 
@@ -37,6 +44,7 @@ OmahaBackend::OmahaBackend() = default;
 OmahaBackend::~OmahaBackend() = default;
 
 void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) {
+  if (loaded_) throw std::logic_error("an opened PLO solution cannot be rebuilt");
   nav_.reset();
   solver_.reset();
   tree_.reset();
@@ -108,6 +116,12 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
                   solver_->num_threads(), solver_->river_pass() ? ", river pass" : "");
     log(buf);
   }
+  make_navigator();
+  measured_it_ = UINT32_MAX;
+  have_ev_ = false;
+}
+
+void OmahaBackend::make_navigator() {
   nav::SpotMeta meta;
   for (int s = 0; s < 2; ++s) {
     nav::SeatMeta& m = meta.seats[size_t(s)];
@@ -120,11 +134,19 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
   // Tree-only mode: no hold'em hands, no isomorphism; the solver's boards are every card in the same order.
   nav_ = std::make_unique<nav::Navigator>(*tree_, spot_.board, std::array<std::vector<Hole>, 2>{},
                                           std::array<std::vector<float>, 2>{}, false, std::move(meta));
-  measured_it_ = UINT32_MAX;
-  have_ev_ = false;
 }
 
-uint64_t OmahaBackend::memory_bytes() const { return solver_ ? uint64_t(solver_->memory_bytes()) : 0; }
+uint32_t OmahaBackend::cur_iteration() const {
+  if (loaded_) return loaded_it_;
+  return solver_ ? solver_->iterations() : 0;
+}
+
+uint64_t OmahaBackend::memory_bytes() const {
+  uint64_t b = solver_ ? uint64_t(solver_->memory_bytes()) : 0;
+  std::lock_guard lk(sub_mu_);
+  for (const auto& e : subs_) b += e.second->memory_bytes();
+  return b;
+}
 
 api::Capabilities OmahaBackend::capabilities() const {
   api::Capabilities c;
@@ -134,13 +156,22 @@ api::Capabilities OmahaBackend::capabilities() const {
   c.tree_editing = false;
   c.resumable = false;
   c.isomorphism = false;
+  // PL5 (pl5.md §2.2): Standard when the strategies of every street are held, No rivers below a turn or flop root.
   c.save_modes = 0;
+  if (tree_ && solver_) {
+    bool rivers = true;
+    for (uint32_t i = 0; i < tree_->size(); ++i)
+      if (tree_->node(i).kind == NodeKind::kDecision && !solver_->stores(i)) rivers = false;
+    if (rivers) c.save_modes |= 1u << uint32_t(api::SaveMode::kStandard);
+    if (tree_->config().initial_street != Street::kRiver) c.save_modes |= 1u << uint32_t(api::SaveMode::kNoRivers);
+  }
   c.variants = {std::string(variant_name(spot_.variant))};
   c.limits = {std::string(limit_name(spot_.tree.limit))};
   return c;
 }
 
 std::string OmahaBackend::provenance_json() const {
+  if (loaded_) return provenance_;
   std::string s =
       "{\"engine\":\"hu_postflop_omaha\",\"version\":" + json::quote(build_info()) +
       ",\"backend\":\"cpu\",\"options\":{\"memory_check\":" + (eopt_.memory_check ? "true" : "false") + "}";
@@ -149,6 +180,7 @@ std::string OmahaBackend::provenance_json() const {
 }
 
 void OmahaBackend::set_performance(api::Performance perf, int32_t threads) {
+  if (loaded_) return;  // a browse-only solver keeps one thread (re-solves use the open's count)
   perf_ = perf;
   set_current_thread_qos(qos_of(perf));
   if (solver_)
@@ -178,11 +210,15 @@ int OmahaBackend::threads_that_fit(int32_t threads) const {
 
 int32_t OmahaBackend::threads() const { return solver_ ? solver_->num_threads() : 0; }
 
-void OmahaBackend::iterate(uint32_t n) { solver_->iterate(int(n)); }
+void OmahaBackend::iterate(uint32_t n) {
+  if (loaded_) throw std::logic_error("an opened PLO solution cannot continue solving");
+  solver_->iterate(int(n));
+}
 
-uint32_t OmahaBackend::iteration() const { return solver_ ? solver_->iterations() : 0; }
+uint32_t OmahaBackend::iteration() const { return cur_iteration(); }
 
 api::MetricVec OmahaBackend::measure() {
+  if (loaded_) return metrics_;  // the saved solve's (summary/root)
   const uint32_t it = solver_->iterations();
   if (it != measured_it_) {
     // As HuBackend::measure: with rake the mean best-response gain subtracts the profile's own values.
@@ -207,6 +243,7 @@ api::MetricVec OmahaBackend::measure() {
 }
 
 void OmahaBackend::value_pass() {
+  if (loaded_) return;  // root values come from the file (a browse-only solver cannot traverse)
   const OmahaRootValues rv = solver_->root_values();
   ev_ = rv.game_value;
   ev_it_ = solver_->iterations();
@@ -217,15 +254,31 @@ void OmahaBackend::value_pass() {
 // Queries
 // ---------------------------------------------------------------------------------------------------------
 
-OmahaBackend::PathState OmahaBackend::path_state(const nav::Walk& w) const {
+bool OmahaBackend::PathState::has_strategy(const OmahaSolver& s, const nav::Walk& w, size_t i) const {
+  return i <= last_valid && (sub[i] != nullptr || s.stores(w.nodes[i]));
+}
+
+OmahaBackend::PathState OmahaBackend::path_state(const nav::Walk& w, bool resolve) const {
   PathState ps;
+  ps.last_valid = w.size() - 1;
   ps.boards.assign(w.size(), 0);
   ps.reach.resize(w.size());
+  ps.sub.resize(w.size());
   for (int p = 0; p < 2; ++p) ps.reach[0][size_t(p)] = solver_->hands(p).weights;
-  for (size_t i = 0; i + 1 < w.size(); ++i) {
+  for (size_t i = 0; i < w.size(); ++i) {
     const TreeNode& n = tree_->node(w.nodes[i]);
+    // PL5: the first river decision of a No rivers solution's line roots a subgame solved again from the
+    // reach here (pl5.md §3.4); the states below it read their strategies from that subgame.
+    if (n.kind == NodeKind::kDecision && !ps.sub[i] && !solver_->stores(w.nodes[i]))
+      ps.sub[i] = subgame(w.nodes[i], ps.boards[i], ps.reach[i], resolve);
+    if (i + 1 == w.size()) break;
+    if (n.kind == NodeKind::kDecision && !ps.has_strategy(*solver_, w, i)) {
+      ps.last_valid = i;  // not re-solved: the reaches below are unknown
+      break;
+    }
     ps.reach[i + 1] = ps.reach[i];
     ps.boards[i + 1] = ps.boards[i];
+    ps.sub[i + 1] = ps.sub[i];
     if (w.steps[i].deal) {
       // The child instance dealing this card (boards ascend by card within a parent, as OmahaSolver builds
       // them).
@@ -247,7 +300,7 @@ OmahaBackend::PathState OmahaBackend::path_state(const nav::Walk& w) const {
       }
     } else if (n.kind == NodeKind::kDecision) {
       const int p = n.player, nh = solver_->num_hands(p), a = w.steps[i].action;
-      const std::vector<float> st = solver_->average_strategy({w.nodes[i], ps.boards[i]});
+      const std::vector<float> st = strategy_at(w, ps, i);
       auto& r = ps.reach[i + 1][size_t(p)];
       for (int h = 0; h < nh; ++h) r[size_t(h)] *= st[size_t(a) * size_t(nh) + size_t(h)];
     }
@@ -255,18 +308,80 @@ OmahaBackend::PathState OmahaBackend::path_state(const nav::Walk& w) const {
   return ps;
 }
 
+std::vector<float> OmahaBackend::strategy_at(const nav::Walk& w, const PathState& ps, size_t i) const {
+  const uint32_t node = w.nodes[i];
+  if (ps.sub[i]) return ps.sub[i]->strategy(*tree_, node, solver_->num_hands(tree_->node(node).player));
+  return solver_->average_strategy({node, ps.boards[i]});
+}
+
+std::shared_ptr<const RiverSubgame> OmahaBackend::subgame(uint32_t root, int board,
+                                                          const std::array<std::vector<float>, 2>& reach,
+                                                          bool resolve) const {
+  // sub_mu_ guards the cache and the in-flight list only; the solve runs outside it (memory_bytes() and other
+  // rivers' lookups do not wait for it). A second query of a river being solved waits for that solve.
+  const std::pair<uint32_t, int> key{root, board};
+  std::promise<std::shared_ptr<const RiverSubgame>> mine;
+  {
+    std::unique_lock lk(sub_mu_);
+    for (auto it = subs_.begin(); it != subs_.end(); ++it)
+      if (it->first == key) {
+        subs_.splice(subs_.begin(), subs_, it);
+        return subs_.front().second;
+      }
+    if (!resolve) return nullptr;  // reach-only queries never wait for a solve
+    if (const auto f = inflight_.find(key); f != inflight_.end()) {
+      const auto wait = f->second;
+      lk.unlock();
+      return wait.get();  // rethrows the solve's exception
+    }
+    inflight_.emplace(key, mine.get_future().share());
+  }
+  std::shared_ptr<const RiverSubgame> g;
+  try {
+    const BoardInstance& bi = solver_->board(Street::kRiver, board);
+    const std::vector<Card> cards(bi.cards.begin(), bi.cards.begin() + bi.num_cards);
+    ResolveParams prm = open_opts_.resolve;
+    prm.threads = open_opts_.threads;
+    prm.qos = open_opts_.qos;
+    g = resolve_river(*solver_, *tree_, root, cards, reach, prm);
+  } catch (...) {
+    {
+      std::lock_guard lk(sub_mu_);
+      inflight_.erase(key);
+    }
+    mine.set_exception(std::current_exception());
+    throw;
+  }
+  {
+    std::lock_guard lk(sub_mu_);
+    subs_.emplace_front(key, g);
+    while (subs_.size() > kSubgameCache) subs_.pop_back();
+    inflight_.erase(key);
+  }
+  mine.set_value(g);
+  return g;
+}
+
+std::shared_ptr<const RiverSubgame> OmahaBackend::river_subgame(const std::string& path) {
+  api::Status st;
+  const auto w = nav_->walk(path, st);
+  if (!w) return nullptr;
+  return path_state(*w, true).sub.back();
+}
+
 void OmahaBackend::fill_range_fields(const nav::Walk& w, const PathState& ps, const api::NodeQuery& q,
                                      api::NodeView& v) const {
   const size_t last = w.size() - 1;
+  if (last > ps.last_valid) return;  // PL5: below a river not re-solved yet (no range fields)
   const TreeNode& n = tree_->node(w.nodes[last]);
   for (int s = 0; s < 2; ++s) {
     double combos = 0;
     for (float x : ps.reach[last][size_t(s)]) combos += x;
     v.seat_combos.push_back(combos);
   }
-  if (n.kind == NodeKind::kDecision && (q.fields & api::kStrategy)) {
+  if (n.kind == NodeKind::kDecision && (q.fields & api::kStrategy) && ps.has_strategy(*solver_, w, last)) {
     const int p = n.player, nh = solver_->num_hands(p), k = n.num_children;
-    const std::vector<float> st = solver_->average_strategy({w.nodes[last], ps.boards[last]});
+    const std::vector<float> st = strategy_at(w, ps, last);
     const auto& r = ps.reach[last][size_t(p)];
     const double tot = v.seat_combos[size_t(p)];
     for (int a = 0; a < k; ++a) {
@@ -282,7 +397,7 @@ void OmahaBackend::fill_range_fields(const nav::Walk& w, const PathState& ps, co
   if ((q.fields & api::kValues) && last == 0 && have_ev_ && ev_it_ > 0) {
     v.seat_ev = {ev_[0], ev_[1]};
     v.values_iteration = ev_it_;
-    v.values_stale = ev_it_ != solver_->iterations();
+    v.values_stale = ev_it_ != cur_iteration() && !loaded_;
   }
 }
 
@@ -290,9 +405,9 @@ void OmahaBackend::fill_line_freqs(const nav::Walk& w, const PathState& ps,
                                    std::vector<api::NodeHeader>& line) const {
   for (size_t i = 0; i < line.size() && i < w.size(); ++i) {
     const TreeNode& n = tree_->node(w.nodes[i]);
-    if (n.kind != NodeKind::kDecision) continue;
+    if (n.kind != NodeKind::kDecision || !ps.has_strategy(*solver_, w, i)) continue;
     const int p = n.player, nh = solver_->num_hands(p);
-    const std::vector<float> st = solver_->average_strategy({w.nodes[i], ps.boards[i]});
+    const std::vector<float> st = strategy_at(w, ps, i);
     const auto& r = ps.reach[i][size_t(p)];
     double tot = 0;
     std::vector<double> f(size_t(n.num_children), 0.0);
@@ -320,48 +435,322 @@ api::LineResult OmahaBackend::line(const std::string& path) {
   api::LineResult r = nav_->line(path);
   if (!r.status.ok()) return r;
   api::Status st;
-  if (const auto w = nav_->walk(path, st)) fill_line_freqs(*w, path_state(*w), r.nodes);
+  if (const auto w = nav_->walk(path, st)) fill_line_freqs(*w, path_state(*w, true), r.nodes);
   return r;
 }
 
 // Root values on request (the hold'em engine's rule, nodeview.md §6): a query that does not allow stale
 // values runs a value pass first when the last one is older than the solve.
 void OmahaBackend::refresh_values(const api::NodeQuery& q) {
+  if (loaded_) return;  // the file's values (pl5.md §3.2)
   if ((q.fields & api::kValues) && !q.allow_stale_values && (!have_ev_ || ev_it_ != solver_->iterations()))
     value_pass();
 }
 
+// Strategy and line-frequency queries re-solve the rivers they reach (a No rivers file); header and reach-only
+// queries (outlines) use cached subgames only.
+namespace {
+bool needs_strategies(const api::NodeQuery& q) { return (q.fields & (api::kStrategy | api::kLineFreq)) != 0; }
+}  // namespace
+
+std::vector<double> OmahaBackend::line_freqs(const nav::Walk& w, const PathState& ps, bool all) const {
+  std::vector<double> out(w.size(), -1.0);
+  const size_t last = std::min(w.size() - 1, ps.last_valid);
+  const double root = solver_->joint_reach_mass(ps.reach[0][0], ps.reach[0][1]);
+  const int k = solver_->hands(0).k;
+  double chance = 1;
+  for (size_t i = 0; i <= last; ++i) {
+    if (all || i + 1 == w.size()) {
+      const double m = i == 0 ? root : solver_->joint_reach_mass(ps.reach[i][0], ps.reach[i][1]);
+      out[i] = root > 0 ? m / root * chance : 0;
+    }
+    const TreeNode& n = tree_->node(w.nodes[i]);
+    // A deal: one of the cards on neither the board nor either hand.
+    if (n.kind == NodeKind::kChance)
+      chance /= double(kNumCards - solver_->board(n.street, ps.boards[i]).num_cards - 2 * k);
+  }
+  return out;
+}
+
 api::NodeView OmahaBackend::node(const api::NodeQuery& q) {
   refresh_values(q);
-  api::NodeView v = nav_->node(q, solver_->iterations());
+  api::NodeView v = nav_->node(q, cur_iteration());
   if (!v.status.ok()) return v;
   api::Status st;
-  if (const auto w = nav_->walk(q.path, st)) fill_range_fields(*w, path_state(*w), q, v);
+  if (const auto w = nav_->walk(q.path, st)) {
+    const PathState ps = path_state(*w, needs_strategies(q));
+    fill_range_fields(*w, ps, q, v);
+    if (q.fields & api::kLineFreq) v.header.line_freq = line_freqs(*w, ps, false).back();
+  }
   return v;
 }
 
 api::NavResult OmahaBackend::navigate(const api::NodeQuery& q) {
   refresh_values(q);
-  api::NavResult r = nav_->navigate(q, solver_->iterations());
+  api::NavResult r = nav_->navigate(q, cur_iteration());
   if (!r.status.ok()) return r;
   api::Status st;
   if (const auto w = nav_->walk(q.path, st)) {
-    const PathState ps = path_state(*w);
+    const PathState ps = path_state(*w, needs_strategies(q));
     fill_range_fields(*w, ps, q, r.node);
     fill_line_freqs(*w, ps, r.line);
+    if (q.fields & api::kLineFreq) {
+      const std::vector<double> f = line_freqs(*w, ps, q.with_line);
+      for (size_t i = 0; i < r.line.size() && i < f.size(); ++i) r.line[i].line_freq = f[i];
+      r.node.header.line_freq = f.back();
+    }
   }
   return r;
 }
 
 api::ChanceView OmahaBackend::chance(const std::string& path) { return nav_->chance(path); }
 
+// ---------------------------------------------------------------------------------------------------------
+// PL5: saves (pl5.md §2.2, §3.1)
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+
+bool same_file(const std::string& a, const std::string& b) {
+  std::error_code ec;
+  const bool eq = std::filesystem::equivalent(a, b, ec);
+  return !ec && eq;
+}
+
+std::string str_member(const solfile::json::Value& o, const char* key) {
+  const solfile::json::Value* v = o.find(key);
+  return v && v->is_string() ? v->as_string() : std::string();
+}
+
+}  // namespace
+
 api::SaveResult OmahaBackend::save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) {
-  (void)file;
-  (void)mode;
-  (void)ctx;
   api::SaveResult r;
-  r.status = {api::Code::kUnsupported, "saving PLO solutions is not available yet (package PL5)", ""};
+  if (!solver_ || !tree_) {
+    r.status = {api::Code::kInvalidArgument, "nothing to save: no solve", ""};
+    return r;
+  }
+  const bool river_root = tree_->config().initial_street == Street::kRiver;
+  if (mode == api::SaveMode::kFull) {
+    r.status = {api::Code::kUnsupported,
+                "Full saves (continuing a solve) are not available for PLO solutions; save Standard or No rivers",
+                ""};
+    return r;
+  }
+  if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kNoRivers) {
+    r.status = {api::Code::kUnsupported, "this save mode is not available for PLO solutions; save Standard or No rivers",
+                ""};
+    return r;
+  }
+  if (mode == api::SaveMode::kNoRivers && river_root) {
+    r.status = {api::Code::kUnsupported, "a river root has no rivers to leave out: save Standard", ""};
+    return r;
+  }
+  if (!(capabilities().save_modes & (1u << uint32_t(mode)))) {
+    r.status = {api::Code::kUnsupported,
+                "this solution has no river strategies (it was saved No rivers): save it No rivers", ""};
+    return r;
+  }
+  try {
+    solfile::OmahaSaveInput in;
+    in.solver = solver_.get();
+    in.spot_json = spot_json_;
+    in.spot_key = spot_key_;
+    in.rivers = mode == api::SaveMode::kStandard;
+    if (loaded_) {
+      // Save As of an opened file: its spot key, provenance and summary/root, a new solution id recording the
+      // opened one as the parent (as the hold'em loader, E7c).
+      in.solution_id = ctx.solution_id.empty() ? solution_id_ : ctx.solution_id;
+      in.provenance_json = in.solution_id != solution_id_ && !solution_id_.empty()
+                               ? solfile::with_parent(provenance_, solution_id_)
+                               : provenance_;
+      in.summary_root_json = summary_root_;
+      if (!tree_provenance_.empty()) in.optional.push_back({"tree_provenance", "json", "", tree_provenance_});
+    } else {
+      in.solution_id = ctx.solution_id;
+      const std::string opts = std::string("{\"memory_check\":") + (eopt_.memory_check ? "true" : "false") + "}";
+      solfile::json::Value prov =
+          solfile::json::parse(solfile::make_provenance(ctx.progress, "cpu", opts, solver_->iterations()));
+      prov.set("engine", solfile::json::Value::string(spot::kOmahaEngineId));
+      in.provenance_json = solfile::json::canonical(prov);
+      // summary/root (gsol_format.md §4.5) from the last measurement and value pass when they are current.
+      const uint32_t it = solver_->iterations();
+      if (measured_it_ != it) (void)measure();
+      if (!have_ev_ || ev_it_ != it) value_pass();
+      const double pot = double(tree_->config().starting_pot);
+      solfile::OmahaSummary sm;
+      sm.ev = ev_;
+      sm.mes = {br_[0] + 0.5 * pot, br_[1] + 0.5 * pot};
+      sm.exploitability_chips = expl_chips_;
+      sm.exploitability_pct = 100.0 * expl_chips_ / pot;
+      sm.iteration = it;
+      in.summary_root_json = solfile::omaha_summary_json(sm);
+      if (tree_->has_provenance()) {
+        std::string tp = solfile::tree_provenance_section(*tree_);
+        if (!tp.empty()) in.optional.push_back({"tree_provenance", "json", "", std::move(tp)});
+      }
+    }
+    r = solfile::save_omaha(file, in);
+    // Saved over the opened file itself: the backend now describes the new file.
+    if (r.status.ok() && loaded_ && same_file(file, file_)) {
+      try {
+        const solfile::FileInfo fresh = solfile::read_omaha_info(file_);
+        solution_id_ = str_member(fresh.header, "solution_id");
+        if (const solfile::json::Value* p = fresh.header.find("provenance"); p && p->is_object())
+          provenance_ = solfile::json::canonical(*p);
+      } catch (const std::exception&) {  // the save itself succeeded
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    r = {};
+    r.status = {api::Code::kOutOfMemory, "out of memory while saving", ""};
+  } catch (const std::exception& e) {
+    r = {};
+    r.status = {api::Code::kInternal, e.what(), ""};
+  }
   return r;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// PL5: opened files (pl5.md §3.2, §3.3)
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The stored spot of a hu_postflop_omaha file, checked as a build checks it.
+spot::CheckResult stored_spot(const solfile::FileInfo& fi, std::string& canonical) {
+  const solfile::json::Value* sp = fi.header.find("spot");
+  if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header has no spot");
+  canonical = solfile::json::canonical(*sp);
+  spot::CheckResult r = spot::check(canonical);
+  if (const api::Diagnostic* e = r.first_error())
+    throw solfile::FormatError("gs.sol: stored spot: " + e->pointer + ": " + e->message);
+  if (!r.hu || r.hu->variant == Variant::kNlhe)
+    throw solfile::FormatError("gs.sol: the stored spot of a hu_postflop_omaha file is not a PLO spot");
+  const std::string hs = str_member(fi.header["layout"]["hand_space"], "variant");
+  if (hs != variant_name(r.hu->variant))
+    throw solfile::FormatError("gs.sol: layout.hand_space names " + hs + ", the stored spot " +
+                               std::string(variant_name(r.hu->variant)));
+  return r;
+}
+
+uint64_t open_bytes_of(const ActionTree& tree, const std::array<int, 2>& n, Variant v, bool rivers) {
+  return uint64_t(OmahaSolver::estimate_browse_bytes(tree, n, hole_cards(v), rivers)) +
+         uint64_t(n[0] + n[1]) * 72;  // the hand sets and their construction (spot::omaha_memory's inputs)
+}
+
+}  // namespace
+
+uint64_t OmahaBackend::open_bytes(const std::string& path) {
+  const solfile::FileInfo fi = solfile::read_omaha_info(path);
+  std::string canonical;
+  const spot::CheckResult r = stored_spot(fi, canonical);
+  const ActionTree tree = solfile::load_stored_tree(fi, r.hu->tree);
+  return open_bytes_of(tree, solfile::omaha_hand_counts_of(fi), r.hu->variant, solfile::omaha_rivers_stored(fi));
+}
+
+void OmahaBackend::open_file(const std::string& path, const OpenOptions& o) {
+  if (solver_ || loaded_) throw std::logic_error("OmahaBackend::open_file: not a fresh backend");
+  solfile::FileInfo fi = solfile::read_omaha_info(path);
+  const bool rivers = solfile::omaha_rivers_stored(fi);
+  std::string canonical;
+  const spot::CheckResult r = stored_spot(fi, canonical);
+  spot_ = *r.hu;
+  spot_json_ = canonical;
+  spot_key_ = str_member(fi.header, "spot_key");
+  if (spot_key_.empty()) spot_key_ = r.spot_key;
+  solution_id_ = str_member(fi.header, "solution_id");
+  if (const solfile::json::Value* p = fi.header.find("provenance"); p && p->is_object())
+    provenance_ = solfile::json::canonical(*p);
+  else
+    provenance_ = "{}";
+
+  // The stored tree (fingerprint and structure checked), its optional size provenance.
+  tree_ = std::make_unique<ActionTree>(solfile::load_stored_tree(fi, spot_.tree));
+  if (const solfile::SectionRef* tp = fi.find("tree_provenance")) {
+    tree_provenance_ = solfile::read_section(fi, *tp);
+    solfile::load_tree_provenance(tree_provenance_, *tree_);
+  }
+
+  // The memory check before anything large is allocated.
+  const std::array<int, 2> n = solfile::omaha_hand_counts_of(fi);
+  const uint64_t need = open_bytes_of(*tree_, n, spot_.variant, rivers);
+  const uint64_t avail = o.available_bytes > 0 ? o.available_bytes : platform::available_memory_bytes();
+  if (need > avail)
+    throw BuildError(api::Code::kOutOfMemory,
+                     "opening this solution needs " + gb(need) + " of memory, " + gb(avail) + " is available");
+
+  std::array<HandSet, 2> hands;
+  try {
+    hands = spot::omaha_hand_sets(spot_);
+  } catch (const spot::SpotError& e) {
+    throw solfile::FormatError("gs.sol: stored spot: " + e.pointer + ": " + e.what());
+  }
+  solfile::verify_omaha_hands(fi, hands);
+  OmahaSolverOptions so;
+  so.browse_only = true;
+  so.store_rivers = rivers;
+  so.qos = o.qos;
+  solver_ = std::make_unique<OmahaSolver>(*tree_, spot_.board, std::move(hands), spot_.variant, so);
+  solfile::verify_omaha_boards(fi, *solver_);
+  solfile::load_omaha_strategies(fi, *solver_);
+
+  // Metrics and root EVs: the saved solve's (summary/root).
+  summary_root_ = solfile::read_section(fi, *fi.find("summary/root"));
+  try {
+    const solfile::json::Value sm = solfile::json::parse(summary_root_);
+    const int64_t it = sm["iteration"].as_int("summary/root.iteration");
+    if (it < 0 || it > int64_t(UINT32_MAX)) throw solfile::FormatError("gs.sol: bad summary/root iteration");
+    loaded_it_ = uint32_t(it);
+    for (const auto& [k, v] : sm.as_object()) {
+      if (k == "ev" || k == "mes") {
+        const auto& a = v.as_array(k);
+        if (a.size() != 2) throw solfile::FormatError("gs.sol: summary/root." + k + " needs 2 values");
+        for (size_t s = 0; s < 2; ++s)
+          metrics_.push_back({(k == "ev" ? "ev_seat" : "mes_seat") + std::to_string(s), a[s].as_number(k), loaded_it_});
+        if (k == "ev") ev_ = {a[0].as_number(k), a[1].as_number(k)};
+      } else if (k == "exploitability_chips" || k == "exploitability_pct") {
+        metrics_.push_back({k, v.as_number(k), loaded_it_});
+      }
+    }
+    if (!sm.find("ev")) throw solfile::FormatError("gs.sol: summary/root has no ev");
+  } catch (const solfile::json::ParseError& e) {
+    throw solfile::FormatError(std::string("gs.sol: summary/root: ") + e.what());
+  } catch (const std::invalid_argument& e) {
+    throw solfile::FormatError(std::string("gs.sol: summary/root: ") + e.what());
+  }
+  // The values carry the solve's iteration (at least 1: 0 means "no pass yet", nodeview.md §6).
+  have_ev_ = true;
+  ev_it_ = std::max<uint32_t>(1, loaded_it_);
+  open_opts_ = o;
+  file_ = path;
+  loaded_ = true;
+  make_navigator();
+}
+
+std::unique_ptr<SolveBackend> open_omaha_solution(const std::string& path, api::Status& out,
+                                                  const OmahaBackend::OpenOptions& o) {
+  out = {};
+  try {
+    auto b = std::make_unique<OmahaBackend>();
+    b->open_file(path, o);
+    return b;
+  } catch (const solfile::FormatError& e) {
+    out = {api::Code::kFormat, e.what(), ""};
+  } catch (const BuildError& e) {
+    out = {e.code(), e.what(), ""};
+  } catch (const std::bad_alloc&) {
+    out = {api::Code::kOutOfMemory, "out of memory opening " + path, ""};
+  } catch (const std::domain_error& e) {
+    out = {api::Code::kUnsupported, e.what(), ""};
+  } catch (const std::invalid_argument& e) {  // tree config / header field types
+    out = {api::Code::kFormat, std::string("gs.sol: ") + e.what(), ""};
+  } catch (const std::exception& e) {  // read_container's I/O errors
+    out = {api::Code::kIo, e.what(), ""};
+  } catch (...) {
+    out = {api::Code::kInternal, "solution_open failed", ""};
+  }
+  return nullptr;
 }
 
 }  // namespace gs::session

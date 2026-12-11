@@ -45,7 +45,8 @@ const char* const kHelp =
     "\n"
     "A heads-up postflop PLO spot (game.variant plo4, plo5 or plo6) solves on hu_postflop_omaha (exact, "
     "CPU).\n"
-    "Its solutions cannot be saved yet: solve it with --no-save (the results are printed).\n"
+    "Its solutions save standard or no-rivers (turn and flop roots: the river strategies are left out and\n"
+    "solved again when a river is browsed); a flop root saves no-rivers unless --save names a mode.\n"
     "\n"
     "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
     "(default 1800) and when the run ends; --continue resumes it after a crash. A checkpoint_file in the\n"
@@ -68,8 +69,8 @@ const char* const kHelp =
     "  --perf P              background, balanced (default) or max: thread priority\n"
     "  --no-isomorphism      solve without suit isomorphism\n"
     "  --save MODE           standard (default) or full (also the solver state, so --continue can resume\n"
-    "                        it; much larger); preflop-only for the preflop engines; no-rivers and no-turns\n"
-    "                        are not available yet\n"
+    "                        it; much larger); preflop-only for the preflop engines; no-rivers for PLO\n"
+    "                        spots (the default of PLO flop roots); no-turns is not available yet\n"
     "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
     "                        the iteration count goes on (--max-iters counts from the start); --backend as\n"
     "                        for a spot (the same backend and GPU share continue bit for bit)\n"
@@ -276,6 +277,19 @@ int cmd_solve(int argc, char** argv, int first) {
 
   // PL4b: hu_postflop_omaha is exact and CPU only: the hold'em engine's backend and isomorphism flags do
   // nothing.
+  // PL5: a PLO flop root saves No rivers unless --save names a mode (pl5.md §3.5); Full is refused before the
+  // build.
+  if (s.engine_id == "hu_postflop_omaha" && !no_save) {
+    if (!a.get("save") && !cont) {
+      const auto j = nlohmann::json::parse(check_spot(text).normalized_json, nullptr, false);
+      if (j.is_object() && j.contains("start") && j["start"].is_object() && j["start"].value("street", "") == "flop")
+        s.save_mode = SaveMode::kNoRivers;
+    }
+    for (const EngineInfo& e : engines())
+      if (e.id == s.engine_id && !(e.caps.save_modes & (1u << uint32_t(s.save_mode))))
+        throw Failure(std::string("save mode ") + save_mode_name(s.save_mode) +
+                      " is not available for PLO solutions: use --save standard or no-rivers");
+  }
   if (s.engine_id == "hu_postflop_omaha" && (backend || a.flag("no-isomorphism")))
     print_note(
         "note: --backend and --no-isomorphism do not apply to hu_postflop_omaha (CPU, no isomorphism); "
@@ -346,7 +360,9 @@ int cmd_solve(int argc, char** argv, int first) {
     if (live) gs_api_solution_release(live);
     if (!no_save && !(modes & (1u << uint32_t(s.save_mode))))
       throw Failure(std::string("save mode ") + save_mode_name(s.save_mode) +
-                    " is not supported by this engine (use --save standard)");
+                    (s.engine_id == "hu_postflop_omaha" && s.save_mode == SaveMode::kNoRivers
+                         ? " is not available for a river root (use --save standard)"
+                         : " is not supported by this engine (use --save standard)"));
   }
 
   // ---- Solve.

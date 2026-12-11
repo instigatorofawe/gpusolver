@@ -333,6 +333,11 @@ Pointers follow spot_v2.md §8's style; the exact wording of each message is PL3
 - `strategy/<street>` records keep the quantization rules; their per-hand rows follow the `hands` order.
 - Flop-root exact saves default to "No rivers" (E12) for PLO; river and turn roots save Standard.
 
+**Implemented (PL5, pl5.md; gsol_format.md §8.8):** `hu_postflop_omaha` files with `layout.hand_space`, u32 hands
+and oversize chunks; Standard for every root, No rivers (rivers re-solved on demand when browsed) for turn and
+flop roots, the CLI's default for flop roots; opened files are browse-only. The u16 range-weight encoding (§3.7)
+is not used by saves (hands carry f32 weights), so its ratio stays unmeasured.
+
 ### 6.2 API types (C1 additive, types.hpp)
 
 ```cpp

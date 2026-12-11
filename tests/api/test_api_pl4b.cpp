@@ -196,7 +196,8 @@ TEST(api_pl4b_engine_routing) {
   CHECK_EQ(es.size(), size_t(4));
   CHECK(es[0].caps.variants == StringVec{"nlhe"} && es[0].caps.limits == (StringVec{"nl", "pl"}));
   CHECK(es[3].id == gs::spot::kOmahaEngineId && es[3].primary_metric == "exploitability_pct");
-  CHECK(es[3].caps.variants == (StringVec{"plo4", "plo5", "plo6"}) && es[3].caps.save_modes == 0);
+  CHECK(es[3].caps.variants == (StringVec{"plo4", "plo5", "plo6"}) && es[3].caps.save_modes ==
+                (1u << uint32_t(SaveMode::kStandard) | 1u << uint32_t(SaveMode::kNoRivers)));  // PL5
   CHECK(!es[3].caps.resumable && !es[3].caps.node_locking && !es[3].caps.isomorphism);
 }
 
@@ -306,7 +307,11 @@ TEST(api_pl4b_solve_end_to_end) {
     SolRef sol(job->solution());
     CHECK(bool(sol));
     const Capabilities caps = sol->capabilities();
-    CHECK(caps.variants == StringVec{"plo4"} && !caps.runouts && caps.save_modes == 0);
+    CHECK(caps.variants == StringVec{"plo4"} && !caps.runouts);
+    // PL5: Standard, and No rivers below a turn root (pl5.md §2.2).
+    CHECK(caps.save_modes == (spot["start"]["street"] == "river"
+                                  ? 1u << uint32_t(SaveMode::kStandard)
+                                  : (1u << uint32_t(SaveMode::kStandard) | 1u << uint32_t(SaveMode::kNoRivers))));
     // Root: both seats' combos, the actor's frequencies from the average strategy.
     NodeQuery q;
     q.path = "-";
@@ -367,9 +372,9 @@ TEST(api_pl4b_solve_end_to_end) {
     const NodeView vv = sol->node(qv);
     CHECK(vv.status.ok() && vv.seat_ev.size() == 2 && vv.values_iteration == p.iteration);
     if (vv.seat_ev.size() == 2) CHECK(std::fabs(vv.seat_ev[0] + vv.seat_ev[1] - 100.0) <= 1e-3);
-    // Saving is PL5's.
-    const SaveResult sr = job->save("/nonexistent/x.isol", SaveMode::kStandard);
-    CHECK(sr.status.code == Code::kUnsupported);
+    // Saving (PL5): Full is refused; a Standard save to a missing directory fails with an I/O error.
+    CHECK(job->save("/nonexistent/x.isol", SaveMode::kFull).status.code == Code::kUnsupported);
+    CHECK(job->save("/nonexistent/x.isol", SaveMode::kStandard).status.code == Code::kIo);
   }
 }
 

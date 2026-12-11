@@ -43,6 +43,12 @@ struct OmahaSolverOptions {
   // (the children of its first chance node; OmahaSolver::kRiverMaxThreads for a river root).
   int num_threads = 0;
   ThreadQos qos = ThreadQos::kUserInteractive;
+  // PL5 (docs/design/pl5.md §3.2): a solver that only holds strategies, for browsing a saved solution. No
+  // regrets, rank tables or traversal workspaces, one thread: iterate(), best_response_values(),
+  // current_values(), exploitability() and root_values() throw std::logic_error. `store_rivers` false (browse
+  // only) also leaves out the river nodes' rows (a No rivers file); their strategy accessors throw.
+  bool browse_only = false;
+  bool store_rivers = true;
 };
 
 // What OmahaSolver allocates, by part (bytes; pl4.md §11.5). total() is what memory_bytes() reports.
@@ -94,6 +100,10 @@ class OmahaSolver {
   const HandSet& hands(int p) const { return hands_[p]; }
   int num_hands(int p) const { return hands_[p].size(); }
   double num_combinations() const { return num_combinations_; }
+  // The joint mass of two reach vectors (over this solver's hands of seat 0 and seat 1): the sum of r0[i] x r1[j]
+  // over the pairs of hands without a common card (inclusion-exclusion over the subset index, as the
+  // constructor's compatible weights). num_combinations() is this at the initial weights. Line frequencies.
+  double joint_reach_mass(const std::vector<float>& r0, const std::vector<float>& r1) const;
   const std::vector<Card>& root_board() const { return root_board_; }
   int num_boards(Street s) const { return int(boards_[street_index(s)].size()); }
   const BoardInstance& board(Street s, int b) const { return boards_[street_index(s)][size_t(b)]; }
@@ -126,6 +136,13 @@ class OmahaSolver {
   OmahaMemory memory_at_threads(int threads) const;
   // Whether a traversal runs the river pass (a river root with more than one thread).
   bool river_pass() const;
+  // PL5: memory() of a browse-only solver before building it (cumulative-strategy rows of the stored streets and
+  // the subset index, with estimate_memory's bin bound).
+  static size_t estimate_browse_bytes(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                      bool store_rivers);
+  bool browse_only() const { return opts_.browse_only; }
+  // Whether node `node`'s strategy rows exist (false for river nodes of a solver without river rows).
+  bool stores(uint32_t node) const;
 
   // Tests: the raw rows (num_actions x row_stride(actor) floats) and the stride.
   const float* regret_row(NodeRef at) const;

@@ -17,6 +17,7 @@
 #include "spot/spot.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/hu_solution.hpp"
+#include "gsol/omaha_sol.hpp"
 #include "mccfr_engine/flop_backend.hpp"
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
@@ -153,6 +154,11 @@ bool is_variant_file(const SolHeader& h) {  // PL8 second slice: nlhe_mccfr's Om
 }
 }  // namespace
 
+// PL5: exact heads-up PLO solutions (game hu_postflop_omaha), opened by the PLO engine's backend.
+bool is_omaha_file(const SolHeader& h) {
+  return json_raw_value(h.header_json, "game") == std::string("\"") + solfile::kGameHuPostflopOmaha + "\"";
+}
+
 // nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10), nlhe_postflop3 (MC14), plo*_preflop (PL8)
 bool is_preflop_file(const SolHeader& h) {
   const std::string g = json_raw_value(h.header_json, "game");
@@ -166,6 +172,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   if (is_flop3_file(h)) return mccfr_engine::open_flop3_solution(h.file, out, abstraction_file);  // MC14
   if (is_variant_file(h)) return mccfr_engine::open_variant_solution(h.file, out);                  // PL8
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
+  if (is_omaha_file(h)) return session::open_omaha_solution(h.file, out);  // PL5: always browse-only
   if (!stub_file(h)) {
     solfile::OpenOptions o;
     o.browse_only = browse_only;
@@ -195,6 +202,7 @@ uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
     return (ec ? 0 : 4 * uint64_t(n)) + (uint64_t(64) << 20);
   }
   if (is_preflop_file(h)) return mccfr_engine::preflop_open_bytes(h.file);
+  if (is_omaha_file(h)) return session::OmahaBackend::open_bytes(h.file);  // PL5: browse-only either way
   if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;
   auto b = open_backend(h, st);
