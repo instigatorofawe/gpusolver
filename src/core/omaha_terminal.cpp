@@ -109,6 +109,26 @@ SubsetIndex::SubsetIndex(const HandSet& h0, const HandSet& h1) {
   }
 }
 
+uint32_t SubsetIndex::count_bins(const HandSet& h0, const HandSet& h1) {
+  if (h0.k != h1.k || h0.k < 2 || h0.k > kMaxHandCards)
+    throw std::invalid_argument("SubsetIndex: both hand sets need the same k in 2..6");
+  const int k = h0.k;
+  const auto pos = subset_positions(k);
+  std::vector<uint8_t> seen(subset_offset(k), 0);
+  uint32_t bins = 1;
+  for (const HandSet* h : {&h0, &h1})
+    for (const HoleCards& hand : h->cards)
+      for (const auto& ps : pos) {
+        HoleCards sub;
+        sub.k = uint8_t(ps.size());
+        for (size_t t = 0; t < ps.size(); ++t) sub.c[t] = hand.c[size_t(ps[t])];
+        uint8_t& f = seen[subset_offset(sub.k) + colex_index(sub)];
+        bins += f == 0;
+        f = 1;
+      }
+  return bins;
+}
+
 size_t SubsetIndex::memory_bytes() const {
   return (ids_[0].size() + ids_[1].size()) * 4 + (same_[0].size() + same_[1].size()) * 4 + bin_mask_.size() * 8;
 }

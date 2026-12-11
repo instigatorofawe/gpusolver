@@ -4,6 +4,7 @@
 // same backend they give the same numbers bit for bit; the HU navigator computes line_freq itself (navigator.cpp).
 #include "api/v02_queries.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -92,6 +93,10 @@ RunoutReport failed(const std::string& templ, Status st) {
 // ---------------------------------------------------------------------------------------------------------
 // Runout reports
 // ---------------------------------------------------------------------------------------------------------
+bool holdem_variant(const Capabilities& c) {
+  return std::find(c.variants.begin(), c.variants.end(), "nlhe") != c.variants.end();
+}
+
 RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const std::function<bool()>& cancelled) {
   const std::string& t = q.path_template;
   const std::vector<std::string> steps = split_path(t);
@@ -101,6 +106,9 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
   if (stars != 1) return failed(t, {Code::kInvalidArgument, "a runout template needs exactly one D* step", t});
   const std::string prefix = join_steps(steps, 0, at);
   const std::vector<std::string> suffix(steps.begin() + std::ptrdiff_t(at) + 1, steps.end());
+  if (!holdem_variant(b.capabilities()))  // PL4b: a PLO solution's node views have no 1,326-combo arrays
+    return failed(t,
+                  {Code::kUnsupported, "runout reports are available for hold'em solutions only", steps[at]});
 
   const ChanceView cv = b.chance(prefix);  // kNotFound (token), kInvalidArgument (not a chance node)
   if (!cv.status.ok()) return failed(t, cv.status);
@@ -338,6 +346,10 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
   const spot::CheckResult c = spot::check(spot_json);
   if (const Diagnostic* e = c.first_error()) {
     out = {c.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
+    return nullptr;
+  }
+  if (c.hu && c.hu->variant != Variant::kNlhe) {  // PL4b: the hold'em template tree (compile_hu_spot)
+    out = {Code::kInvalidArgument, spot::hu_variant_message(c.hu->variant), "/game/variant"};
     return nullptr;
   }
   auto t = std::make_shared<SpotTree>();

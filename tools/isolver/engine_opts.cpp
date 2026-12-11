@@ -157,6 +157,10 @@ std::string default_engine_for(const std::string& normalized_spot_json) {
     return "nlhe_mccfr";
   // MC14: a postflop spot of three seats is nlhe_mccfr's (abstracted three-way postflop).
   if (j.is_object() && j.contains("seats") && j["seats"].is_array() && j["seats"].size() == 3) return "nlhe_mccfr";
+  // PL4b: a heads-up postflop PLO spot is the exact K-card engine's.
+  if (j.is_object() && j.contains("game") && j["game"].is_object() &&
+      j["game"].value("variant", "nlhe") != "nlhe")
+    return "hu_postflop_omaha";
   return "hu_postflop";
 }
 

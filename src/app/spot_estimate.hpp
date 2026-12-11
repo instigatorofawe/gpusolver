@@ -51,7 +51,8 @@ uint64_t estimate_host_bytes(const gs::api::Estimate& e);
 EstimateView present_estimate(const gs::api::Estimate& e, double memory_warning, const gs::api::Targets* targets = nullptr);
 
 // The engine id the estimate is asked for: the HU test engines (hu_postflop_stub, ...) build the same tree,
-// so they are estimated as hu_postflop (the stub engine has no estimate of its own).
+// so they are estimated as hu_postflop (the stub engine has no estimate of its own); other ids,
+// hu_postflop_omaha included, are their own.
 std::string estimate_engine_id(const std::string& engine_id);
 
 // Canonical cache key for an estimate request (normalized with estimate_engine_id).

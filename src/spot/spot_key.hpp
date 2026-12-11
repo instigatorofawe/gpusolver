@@ -12,8 +12,10 @@
 //     same key iff the (board, ranges) pairs are suit-isomorphic.
 //  5. start.board and seats[].range are replaced, the result serialized with canonical() and the key is
 //     "3:" + the first 32 hex digits of its SHA-256.
-// Seats need no reordering: gs.spot/2 lists them in postflop action order (spot_v2.md §3). Versions 1 and 2
-// (gs.spot/1's normalized hash and E14's canonical-board key) went away with gs.spot/1 (MC0b).
+// A PLO spot (game.variant plo4 / plo5 / plo6) is keyed by its normalized text as is, without steps 2-4
+// (PL4b; canonicalizing K-card ranges is PL5's). Seats need no reordering: gs.spot/2 lists them in postflop
+// action order (spot_v2.md §3). Versions 1 and 2 (gs.spot/1's normalized hash and E14's canonical-board key)
+// went away with gs.spot/1 (MC0b).
 #pragma once
 
 #include <array>

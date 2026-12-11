@@ -22,7 +22,8 @@ const char* const kHelp =
     "Options:\n"
     "  --json               machine-readable report on stdout\n"
     "  --engine ID          engine the estimate assumes (default: from the spot, as solve picks it:\n"
-    "                       nlhe_mccfr for a preflop-rooted spot, else hu_postflop)\n"
+    "                       nlhe_mccfr for a preflop-rooted spot, hu_postflop_omaha for a PLO spot,\n"
+    "                       else hu_postflop)\n"
     "  --backend B          backend the estimate assumes: hybrid (default) or cpu\n"
     "  --no-isomorphism     estimate without suit isomorphism\n"
     "  -h, --help           show this help\n"
@@ -85,9 +86,14 @@ int cmd_check(int argc, char** argv, int first) {
   gs::api::Estimate est;
   if (valid && !s.engine_given) s.engine_id = default_engine_for(c.normalized_json);  // as solve picks it
   const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
+  const bool plo = s.engine_id == "hu_postflop_omaha";  // PL4b: no backend or isomorphism options
   if (valid) est = gs::api::estimate(text, engine_options(s));
-  if (valid && preflop && est.status.code == gs::api::Code::kInvalidArgument &&
-      est.status.location.rfind("/engine", 0) == 0) {  // engine options solve would refuse: an error here too
+  // Engine options solve would refuse: an error here too. PL4b: so is every hu_postflop_omaha refusal
+  // (check_spot does not evaluate PLO ranges: a range with no hand left on the board is the estimate's
+  // error), and an engine that does not solve the spot's variant.
+  if (valid && est.status.code == gs::api::Code::kInvalidArgument &&
+      (plo || est.status.location == "/game/variant" ||
+       (preflop && est.status.location.rfind("/engine", 0) == 0))) {
     c.diagnostics.push_back({2, est.status.location, est.status.message, 0});
     ++errors;
     valid = false;
@@ -104,7 +110,7 @@ int cmd_check(int argc, char** argv, int first) {
       ojson e;
       e["status"] = status_json(est.status);
       e["engine"] = s.engine_id;
-      if (!preflop) {
+      if (!preflop && !plo) {
         e["backend"] = s.backend;
         e["isomorphism"] = s.isomorphism;
       }
@@ -142,7 +148,7 @@ int cmd_check(int argc, char** argv, int first) {
   for (const auto& st : est.streets)
     std::printf("  %-5s %8lld decision nodes  %8lld boards\n", street_name(st.street).c_str(),
                 static_cast<long long>(st.decisions), static_cast<long long>(st.boards));
-  if (preflop)
+  if (preflop || plo)
     std::printf("memory: %s (%s, %s available; engine %s)\n", fmt_bytes(est.bytes).c_str(),
                 est.fits_ram ? "fits" : "does NOT fit", fmt_bytes(est.bytes_available).c_str(), s.engine_id.c_str());
   else

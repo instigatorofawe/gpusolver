@@ -47,7 +47,8 @@ gs::api::EngineOptions engine_options(const SolveSettings& s);
 // The checkpoint file engine_options gives the engine ("" = no autosave).
 std::string autosave_file(const gs::api::EngineOptions& o);
 // The engine a spot is solved with when neither --engine nor the document names one: nlhe_mccfr for a
-// preflop-rooted spot (the normalized spot's start.street "preflop"), else hu_postflop.
+// preflop-rooted spot (the normalized spot's start.street "preflop") or a postflop spot of three seats,
+// hu_postflop_omaha for a heads-up postflop PLO spot (PL4b), else hu_postflop.
 std::string default_engine_for(const std::string& normalized_spot_json);
 
 }  // namespace isolver

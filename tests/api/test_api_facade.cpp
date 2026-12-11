@@ -54,7 +54,7 @@ std::string tmp_path(const char* name) {
 
 TEST(api_engines_registry) {
   const auto es = engines();
-  CHECK_EQ(es.size(), size_t(3));  // MC6: the registry table
+  CHECK_EQ(es.size(), size_t(4));  // MC6: the registry table (PL4b: hu_postflop_omaha last)
   CHECK(es[0].id == "hu_postflop");
   CHECK(es[0].primary_metric == "exploitability_pct");
   CHECK(!es[0].metrics.empty());

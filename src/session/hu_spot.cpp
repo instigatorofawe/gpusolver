@@ -31,6 +31,8 @@ HuSpot compile_hu_spot(const std::string& text) {
   if (const api::Diagnostic* e = r.first_error())
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
   const spot::HuSpot& s = *r.hu;
+  if (s.variant != Variant::kNlhe)  // PL4b: the engine's own variant check (plo.md §2.3)
+    throw std::invalid_argument("/game/variant: " + spot::hu_variant_message(s.variant));
   HuSpot h;
   h.config = s.tree;
   h.board = s.board;

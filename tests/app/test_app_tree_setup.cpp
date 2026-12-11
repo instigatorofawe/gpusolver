@@ -308,6 +308,9 @@ TEST(app_tree_estimate_view) {
   CHECK(row(v, "backend") && row(v, "backend")->value == "cpu" && !row(v, "GPU buffer"));
   CHECK(estimate_engine_id("hu_postflop_stub") == "hu_postflop");
   CHECK(estimate_engine_id("other") == "other");
+  CHECK(estimate_engine_id("hu_postflop_stub_warmup") == "hu_postflop");
+  CHECK(estimate_engine_id("hu_postflop_fixtures") == "hu_postflop");
+  CHECK(estimate_engine_id("hu_postflop_omaha") == "hu_postflop_omaha");  // PL4b: a real engine of its own
 }
 
 TEST(app_tree_estimate_worker) {

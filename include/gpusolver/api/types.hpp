@@ -84,6 +84,11 @@ struct Capabilities {
   // buckets: combos in a bucket share a strategy; the "approximately abstracted" badge), and it is trained by sampling
   // (values and metrics are estimates; NodeView::values_estimated is always true).
   bool card_abstraction = false, sampled = false;
+  // PL4b (plo.md §2.3, pl4.md §11.3): the game variants ("nlhe", "plo4", "plo5", "plo6") and betting limits
+  // ("nl", "pl") an engine solves; a solution's capabilities name its own variant. The GUI offers an engine
+  // for a spot when both of the spot's are listed; features stay enabled by capability, never by engine id.
+  StringVec variants{"nlhe"};
+  StringVec limits{"nl"};
 };
 struct MetricDef {
   std::string id, label, unit;

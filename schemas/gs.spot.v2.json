@@ -56,7 +56,7 @@
       "required": ["variant", "bb"],
       "additionalProperties": false,
       "properties": {
-        "variant": { "enum": ["nlhe"] },
+        "variant": { "enum": ["nlhe", "plo4", "plo5", "plo6"], "description": "game variant (docs/design/plo.md §2.1): hold'em, or Omaha with 4 / 5 / 6 hole cards (exactly two play); PLO spots solve on hu_postflop_omaha (heads-up postflop) and use the PLO range grammar in seats[].range" },
         "limit": { "enum": ["nl", "pl"], "description": "betting limit: nl no-limit, pl pot-limit (the largest bet or raise is the pot after calling). Absent = the variant's default (nlhe: nl); normalization writes it for every spot except nlhe with nl (docs/design/plo.md §2.1)" },
         "chip_unit": { "type": "number", "exclusiveMinimum": 0, "default": 1, "description": "smallest chip; every amount is a multiple of it" },
         "bb": { "type": "number", "exclusiveMinimum": 0, "description": "big blind in chips: posted in preflop-rooted spots; the bb display unit everywhere. Preflop profiles use 100 chips per bb so 2.2bb and 0.5bb are integers" },
@@ -114,7 +114,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_+]{0,15}$", "description": "seat label shown in the UI and used by node paths' optional seat prefix, e.g. BTN, UTG+1" },
         "stack": { "type": "number", "exclusiveMinimum": 0, "description": "preflop-rooted: chips at the start of the hand, before blinds and antes (100bb = 100 x game.bb); postflop-rooted: chips behind at the start of the spot" },
-        "range": { "type": "string", "description": "range text (Pio / postflop-solver syntax with :w weights, range.hpp). Required for postflop-rooted spots; preflop-rooted: absent = every hand (weight 1)" },
+        "range": { "type": "string", "description": "range text (Pio / postflop-solver syntax with :w weights, range.hpp; PLO variants: the PLO range grammar, plo.md §4). Required for postflop-rooted spots; preflop-rooted: absent = every hand (weight 1)" },
         "committed": { "$ref": "#/$defs/chips", "description": "postflop-rooted only: chips this seat put into start.pot before the spot (display; dead money = pot - sum). Default: equal shares of the pot" }
       }
     },

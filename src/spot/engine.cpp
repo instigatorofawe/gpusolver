@@ -46,6 +46,11 @@ HuEngineOptions parse_engine_json(const std::string& engine_json) {
   return o;
 }
 
+std::string hu_variant_message(Variant v) {
+  return "the HU engine (hu_postflop) solves \"nlhe\" only; a \"" + std::string(variant_name(v)) +
+         "\" spot solves on hu_postflop_omaha";
+}
+
 api::EngineInfo hu_engine_info() {
   api::EngineInfo e;
   e.id = kHuEngineId;
@@ -53,6 +58,7 @@ api::EngineInfo hu_engine_info() {
   e.version = "0.1.0";
   e.caps.tree_editing = true;  // E8: tree.edits applied by ActionTree; describe_tree / spot_outline
   e.caps.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
+  e.caps.limits = {"nl", "pl"};  // PL3: pot-limit hold'em (variants: the default, nlhe)
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
                {"exploitability_chips", "Exploitability", "chips", true},
                {"ev_seat0", "EV seat 0", "chips", false},
@@ -149,6 +155,10 @@ api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& o
     return est;
   }
   const HuSpot& s = *r.hu;
+  if (s.variant != Variant::kNlhe) {  // PL4b: each engine checks the variant (plo.md §2.3)
+    est.status = {api::Code::kInvalidArgument, hu_variant_message(s.variant), "/game/variant"};
+    return est;
+  }
   const ActionTree tree(s.tree);  // the only build: check() counted the nodes without storing them
   const auto boards = board_counts(s, eo.isomorphism);
   for (int st = street_index(s.tree.initial_street); st < kNumStreets; ++st)

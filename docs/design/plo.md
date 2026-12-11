@@ -57,6 +57,11 @@ one definition). The MCCFR `GameVariant` (plo_scope.md §4.1.1) is PL8's and bui
 
 ### 2.3 Engines and capabilities
 
+**Implemented (PL4b, pl4.md §11):** check_spot's variant routing, `Capabilities.variants` / `limits`, the
+`hu_postflop_omaha` registry row (`variants: ["plo4", "plo5", "plo6"]`, `limits: ["nl", "pl"]`; `hu_postflop`:
+`["nlhe"]` / `["nl", "pl"]`), each engine's error at `/game/variant`. A PLO spot's key hashes its normalized text
+as is until PL5 canonicalizes K-card ranges (pl4.md §11.3).
+
 - `Capabilities.variants` (StringVec of variant names) and `Capabilities.limits` (StringVec of limit names),
   both additive with defaults `["nlhe"]` / `["nl"]` so existing engines need no change. The GUI offers an
   engine for a spot when the spot's variant and limit are both listed; features are still enabled by

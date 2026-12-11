@@ -21,6 +21,7 @@
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "session/hu_backend.hpp"
+#include "session/omaha_backend.hpp"
 
 namespace gs::api {
 
@@ -30,6 +31,7 @@ session::BackendFactory backend_factory() {
   return [](const std::string& engine_id, Status& out) -> std::unique_ptr<session::SolveBackend> {
     out = {};
     if (engine_id == "hu_postflop") return std::make_unique<session::HuBackend>();
+    if (engine_id == spot::kOmahaEngineId) return std::make_unique<session::OmahaBackend>();  // PL4b
     // MC6: the preflop engines (src/mccfr_engine).
     if (engine_id == mccfr_engine::kNlheMccfrId) return mccfr_engine::make_mccfr_backend();
     if (engine_id == mccfr_engine::kPushfoldExactId) return mccfr_engine::make_pushfold_backend();
@@ -201,8 +203,10 @@ EngineInfoVec engines() noexcept {
     e.caps.node_locking = true;
     e.metrics.push_back({"gain_pct_seat0", "Best-response gain seat 0", "% pot", true});
     e.metrics.push_back({"gain_pct_seat1", "Best-response gain seat 1", "% pot", true});
-    // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines.
-    return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info()};
+    // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines; PL4b:
+    // the exact heads-up PLO engine last (pl4.md §11.3).
+    return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info(),
+            spot::omaha_engine_info()};
   } catch (...) {
     return {};
   }
@@ -213,6 +217,7 @@ Estimate estimate(const std::string& spot_json, const EngineOptions& o) noexcept
   try {
     if (o.engine_id == mccfr_engine::kNlheMccfrId || o.engine_id == mccfr_engine::kPushfoldExactId)
       return mccfr_engine::estimate(spot_json, o);
+    if (o.engine_id == spot::kOmahaEngineId) return spot::estimate_omaha(spot_json, o);  // PL4b
     return spot::estimate(spot_json, o);
   } catch (const std::bad_alloc&) {
     est.status = {Code::kOutOfMemory, "out of memory", ""};
