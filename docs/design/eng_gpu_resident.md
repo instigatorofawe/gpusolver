@@ -295,6 +295,7 @@ responses excluded). S2 1000 iterations, T1 400, S3 40; checks every 200 / 100 /
   strategies exact; fixed-profile best response within 2e-7 × pot, root EVs within 3.8e-6 × pot; S2 at 1000
   iterations 0.00644% pot against postflop-solver's 0.00656%; convergence factor vs `cpu` worst 1.019 (S2-like
   turn), 1.219 (narrow flop), 1.104 (wide flop) over iterations 5-200.
+* Full `ctest` of the CUDA build on the box at the final code (includes `gpusolver_cuda_tests`): **124/124**.
 * CPU-only build on the box (linux-clang, no CUDA): builds, `ctest` **122/122**.
 * macOS (Metal build): builds, `ctest` **123/123** (none of the new code compiles there).
 
