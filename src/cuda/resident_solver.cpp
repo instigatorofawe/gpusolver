@@ -102,7 +102,10 @@ struct ResidentSolver::Impl {
   };
   std::array<std::vector<Level>, 2> top, bot;  // [traverser]: top-down levels (in order), bottom-up (in order)
   std::array<Level, 2> chance;                 // [traverser]: the river chance sums
+  std::array<Level, 2> folds;                  // [traverser]: every fold of the upper streets (one launch)
   cudaStream_t stream = nullptr;
+  cudaStream_t side = nullptr;                      // the folds run here, beside the river kernel
+  cudaEvent_t fork_ev = nullptr, join_ev = nullptr;
   cudaGraph_t graph = nullptr;
   cudaGraphExec_t exec = nullptr;
   int launches = 0;
@@ -135,6 +138,10 @@ struct ResidentSolver::Impl {
     if (stream) cudaStreamSynchronize(stream);
     if (exec) cudaGraphExecDestroy(exec);
     if (graph) cudaGraphDestroy(graph);
+    if (side) cudaStreamSynchronize(side);
+    if (fork_ev) cudaEventDestroy(fork_ev);
+    if (join_ev) cudaEventDestroy(join_ev);
+    if (side) cudaStreamDestroy(side);
     if (stream) cudaStreamDestroy(stream);
     hybrid::DeviceMemoryLedger::process().freed(counted);
   }
@@ -228,10 +235,15 @@ void ResidentSolver::Impl::build_upper(int p, std::vector<UpOp>& O, std::vector<
     item_base += size_t(c1 - c0) * size_t(eng.n_roots);
   }
   chance[size_t(p)].end = uint32_t(O.size());
-  // Bottom-up levels (CpuEngine::bot_item), deepest first.
+  // Bottom-up levels (CpuEngine::bot_item), deepest first. A fold reads only its reach row (complete after
+  // the top-down levels; its owner's row is overwritten only later, by the owner's own bottom-up op) and writes
+  // only its own row (read only by its parent), so every fold of the traversal goes into one level of its own
+  // that runs beside the river kernel: one serial f64 chain of latency instead of one per depth.
+  std::vector<UpOp> fold_ops;
+  std::vector<std::vector<UpOp>> bot_ops;
   const auto& bl = eng.bot[size_t(p)];
   for (auto lvl = bl.rbegin(); lvl != bl.rend(); ++lvl) {
-    Level lv{uint32_t(O.size()), 0};
+    std::vector<UpOp>& LO = bot_ops.emplace_back();
     for (const detail::CpuEngine::Item& it : *lvl) {
       const uint32_t n = it.node;
       const int b = it.board;
@@ -245,7 +257,8 @@ void ResidentSolver::Impl::build_upper(int p, std::vector<UpOp>& O, std::vector<
           op.row = scr(n, b, 0);
           op.payoff = eng.spot.payoff_d[size_t(p)][n];
           op.mask = eng.mask[size_t(street_index(N.street))][size_t(b)];
-          break;
+          fold_ops.push_back(op);
+          continue;
         case NodeKind::kChance: {  // flop chance node: f64 over the turn boards, isomorphic groups
           const uint32_t child = tree.children(n)[0];
           const auto [c0, c1] = L.child_boards(N.street, b);
@@ -274,10 +287,17 @@ void ResidentSolver::Impl::build_upper(int p, std::vector<UpOp>& O, std::vector<
           break;
         }
       }
-      O.push_back(op);
+      LO.push_back(op);
     }
-    lv.end = uint32_t(O.size());
-    if (lv.end > lv.begin) bot[size_t(p)].push_back(lv);
+  }
+  folds[size_t(p)].begin = uint32_t(O.size());
+  O.insert(O.end(), fold_ops.begin(), fold_ops.end());
+  folds[size_t(p)].end = uint32_t(O.size());
+  for (const std::vector<UpOp>& LO : bot_ops) {
+    if (LO.empty()) continue;
+    const Level lv{uint32_t(O.size()), uint32_t(O.size() + LO.size())};
+    O.insert(O.end(), LO.begin(), LO.end());
+    bot[size_t(p)].push_back(lv);
   }
 }
 
@@ -418,9 +438,15 @@ void ResidentSolver::Impl::setup() {
     upload(weights[q], eng.spot.weights[o], bytes);
   }
   check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "creating a stream");
-  // Launches per training iteration: begin + per traversal (root copy, levels, counter memset, river, chance).
+  check(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking), "creating a stream");
+  check(cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming), "creating an event");
+  check(cudaEventCreateWithFlags(&join_ev, cudaEventDisableTiming), "creating an event");
+  // Launches per training iteration: begin + per traversal (root copy, top levels, counter memset, river, folds,
+  // chance, bottom levels).
   launches = 1;
-  for (int p = 0; p < 2; ++p) launches += 1 + int(top[size_t(p)].size()) + 2 + 1 + int(bot[size_t(p)].size());
+  for (int p = 0; p < 2; ++p)
+    launches += 1 + int(top[size_t(p)].size()) + 2 + int(folds[size_t(p)].end > folds[size_t(p)].begin) + 1 +
+                int(bot[size_t(p)].size());
 }
 
 UpArgs ResidentSolver::Impl::up_args(int p) const {
@@ -487,7 +513,19 @@ void ResidentSolver::Impl::enqueue_traversal(int p, int mode) {
   r.same_hand = t_same[q].as<int16_t>();
   r.board_index = board_index.as<uint16_t>();
   r.factors = mode == kResTrain ? cur.as<float>() : nullptr;
+  // The folds on the side stream, concurrent with the river kernel (fork / join; in a capture these become
+  // parallel graph branches).
+  const bool fork = folds[q].end > folds[q].begin;
+  if (fork) {
+    check(cudaEventRecord(fork_ev, stream), "forking");
+    check(cudaStreamWaitEvent(side, fork_ev, 0), "forking");
+    a.op_begin = folds[q].begin;
+    a.op_end = folds[q].end;
+    check(launch_up_level(mode, a, side), "launching the folds");
+    check(cudaEventRecord(join_ev, side), "joining");
+  }
   check(launch_river_train(lanes, raked, threads, blocks, prm, r, stream), "launching river_train");
+  if (fork) check(cudaStreamWaitEvent(stream, join_ev, 0), "joining");
   a.op_begin = chance[q].begin;
   a.op_end = chance[q].end;
   check(launch_up_level(mode, a, stream), "launching the chance sums");

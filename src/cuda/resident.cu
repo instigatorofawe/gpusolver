@@ -124,24 +124,25 @@ __device__ void fold_op(const UpArgs& a, const UpOp& op) {
   __shared__ double total;
   const uint32_t tid = threadIdx.x, T = blockDim.x;
   const float* reach = frow(a.arena, op.reach);
-  for (uint32_t j = tid; j < a.n_opp; j += T) raw[j] = reach[j];
+  // Stage the reach with blocked hands zeroed. The CPU skips blocked and zero-reach hands; adding +0.0 to a
+  // sum of non-negative terms (which is never -0) leaves it unchanged, so the branch-free chains below give
+  // the CPU's bits while the loads stay off the dependency chain. A traverser hand's same-cards opponent hand
+  // is blocked exactly when the traverser hand is, so the staged value also serves `same`.
+  for (uint32_t j = tid; j < a.n_opp; j += T) raw[j] = (a.opp_mask[j] & op.mask) ? 0.0f : reach[j];
   __syncthreads();
   // Per card: the opponent hands holding it in index order (the CPU's csum[c] gets them in that order);
-  // the total over every hand in index order. Blocked and zero reach skipped.
+  // the total over every hand in index order.
   if (tid < 52) {
     double s = 0.0;
-    for (uint32_t e = a.card_begin[tid]; e < a.card_begin[tid + 1]; ++e) {
-      const uint32_t j = a.card_hands[e];
-      const float p = raw[j];
-      if (!(a.opp_mask[j] & op.mask) && p != 0.0f) s += double(p);
-    }
+    const uint32_t e1 = a.card_begin[tid + 1];
+#pragma unroll 4
+    for (uint32_t e = a.card_begin[tid]; e < e1; ++e) s += double(raw[a.card_hands[e]]);
     csum[tid] = s;
   } else if (tid == 64) {
     double s = 0.0;
-    for (uint32_t j = 0; j < a.n_opp; ++j) {
-      const float p = raw[j];
-      if (!(a.opp_mask[j] & op.mask) && p != 0.0f) s += double(p);
-    }
+    const uint32_t n = a.n_opp;
+#pragma unroll 16
+    for (uint32_t j = 0; j < n; ++j) s += double(raw[j]);
     total = s;
   }
   __syncthreads();
