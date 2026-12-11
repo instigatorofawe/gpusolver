@@ -583,6 +583,32 @@ TEST(chip_unit_api_headers_match_unit_1) {
   w.go("R300/C/DQsJh2h", "R300/C/DQsJh2h", 5);
   std::printf("  saved chip-unit-10 file: %d headers compared, %d mismatches\n", w.nodes, w.bad);
   CHECK_EQ(w.bad, 0);
+
+  // A tree/v2 that differs from the rebuilt blueprint tree (as one saved before the chip-unit fix does:
+  // engine units in its postflop records) is refused, and with chip_unit != 1 the message names the likely
+  // cause. The last 4 bytes of the section are the last postflop record's last commitment.
+  {
+    const gs::solfile::FileInfo info =
+        gs::solfile::read_container(file.string(), [](const std::string&) { return true; });
+    const gs::solfile::SectionRef* tv = info.find("tree/v2");
+    CHECK(tv != nullptr);
+    if (!tv) return;
+    std::fstream io(file, std::ios::in | std::ios::out | std::ios::binary);
+    const std::streamoff at = std::streamoff(info.data_start + tv->offset + tv->length - 4);
+    char c = 0;
+    io.seekg(at);
+    io.read(&c, 1);
+    c = char(c ^ 1);
+    io.seekp(at);
+    io.write(&c, 1);
+    io.close();
+    Status bad_st;
+    CuSol g(solution_open(file.string(), kLoadBrowseOnly, bad_st));
+    std::printf("  altered tree/v2: %s\n", bad_st.message.c_str());
+    CHECK(!g);
+    CHECK(bad_st.message.find("tree/v2 differs") != std::string::npos);
+    CHECK(bad_st.message.find("chip_unit 10") != std::string::npos);
+  }
   std::error_code ec;
   fs::remove(file, ec);
 }

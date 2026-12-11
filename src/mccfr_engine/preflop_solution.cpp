@@ -404,8 +404,18 @@ void verify_blueprint_tree(const PreflopFile& f, const mccfr::nlhe::PreflopGame&
   const std::string stored = solfile::read_section(f.info, *f.info.find("tree/v2"));
   const std::string mine = blueprint_tree_bytes(game);
   const std::string fp = f.info.header["tree"]["fingerprint"].as_string("tree.fingerprint");
-  if (stored != mine || solfile::fingerprint(stored) != fp)
-    throw FormatError("gs.sol: the stored tree/v2 differs from the blueprint tree of the stored spot");
+  if (stored != mine || solfile::fingerprint(stored) != fp) {
+    std::string msg = "gs.sol: the stored tree/v2 differs from the blueprint tree of the stored spot";
+    // Blueprints saved before the chip-unit fix (mc11c.md 10.9.6) held engine units (chips / chip_unit) in
+    // their postflop records; with a chip unit other than 1 they no longer match the rebuilt tree
+    // (gsol_format.md 8.2).
+    const mccfr::nlhe::Blueprint* bp = game.blueprint();
+    if (bp && bp->chip_unit() != 1)
+      msg += " (chip_unit " + std::to_string(bp->chip_unit()) +
+             ": a blueprint saved before the chip-unit fix stored its postflop amounts in engine units; "
+             "solve the spot again)";
+    throw FormatError(msg);
+  }
   if (rules_fingerprint(f.spot_json) != f.rules_fingerprint)
     throw FormatError("gs.sol: rules_fingerprint does not match the stored spot");
 }
