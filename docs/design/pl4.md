@@ -194,7 +194,8 @@ iteration time and exploitability of a full-range PLO4 river solve, a turn root 
 
 ### 7.1 Gates
 
-`gpusolver_tests plo_engine` (14 tests, 4.3 s on the box under load, the same on the Mac): all pass on both.
+`gpusolver_tests plo_engine` (18 tests after the review fixes of §7.4; 11.6 s on the box under load, 5.4 s on the
+Mac): all pass on both.
 
 | Id | Result |
 |---|---|
@@ -203,15 +204,19 @@ iteration time and exploitability of a full-range PLO4 river solve, a turn root 
 | G3 | pass: 17,344 bins on a full PLO4 river; ids decode to their subsets; PLO5 narrowed lists use only the subsets that occur |
 | G4 (a) | pass: best-response values agree to 3e-6 chips (pot 100, so 3e-8 pot) on the river and 1.3e-6 on the turn; current values likewise; per-hand root EV max \|Δ\| 6.1e-5 / 3.8e-5 chips |
 | G4 (b) | pass: after 10 iterations current strategies within 1.1e-5 (river) / 6.2e-5 (turn) and exploitability equal to 7 digits; after 60, 0.3659 vs 0.3669 and 0.3037 vs 0.2942 % pot |
-| G5 | pass: 1, 3 and 8 threads give bitwise equal regrets, cumulative strategies and best-response values (PLO4 turn root, 300 / 250 hands) |
-| G6 | pass: PLO4 river (random and trained profile, BR and current values), PLO4 turn root, PLO5 and PLO6 rivers: relative differences 1e-9 to 4e-8 |
+| G4 raked | pass (`plo_engine_pv1_k2_vs_ref_raked`, 5% rake capped at 3 chips, pot 40, river and turn): (a) best-response and current values within 3e-6 chips, exploitability (the raked branch) within 1e-5 pot, per-hand EVs within 1.5e-5 chips; (b) current strategies and exploitability identical after 10 and 30 iterations (1.519920 / 3.919723 % pot on both engines) |
+| G4 flop | pass (`plo_engine_pv1_k2_vs_ref_flop`, flop root, pot 60, stack 120, pot sizes): (a) best-response values within 3.2e-6 chips, per-hand EVs within 7.6e-6 chips; (b) exploitability after 10 iterations 6.2563 vs 6.2549 % pot (bound 1e-3 relative). The current strategies are not compared: the narrow ranges leave exactly tied actions on many river boards (regrets 7e-12 against 0 after one iteration, differently rounded sums in the two engines), so regret matching flips from iteration 1, the same effect as G4 (b)'s note |
+| G5 | pass: 1, 3 and 8 threads give bitwise equal regrets, cumulative strategies and best-response values (PLO4 turn root, 300 / 250 hands); on a PLO4 flop root (85 nodes, chance nodes at two depths) 1 and 6 threads, and one solver switched 1 → 5 → 2 threads between iterations, likewise |
+| G6 | pass: PLO4 river (random and trained profile, BR and current values), PLO4 turn root, PLO5 and PLO6 rivers: relative differences 1e-9 to 4e-8; PLO4 flop root (6 × 5 hands, the brute force deals every turn and river card) within 1.9e-7 relative (bound 1e-6); a weighted PLO4 river from `hand_set_from_dense` (about 400 hands each, weights 1 or in (0.05, 1.05)) within 1e-5. `estimate_strategy_bytes` equals `strategy_bytes()` on river, turn and flop roots |
 | G7 | pass: PLO4 river 3,000 × 3,000, pot-limit 50% / pot, raise pot: 0.0886 / 0.0273 / 0.0159 % pot after 100 / 200 / 300 iterations (box; the Mac's hand sample differs, 0.171 / 0.055 / 0.032) |
 | G8 | pass (\|cur0 + cur1\| ≤ 1e-6 pot; game values sum to the pot within 1e-4 pot) |
 | G9 | pass: exploitability equal to 8 digits after 50 iterations (turn root, 200 hands each) |
 | G10 | pass: §7.3 |
 
 Also: `plo_engine_pv1_plhe_equals_nl` (the K = 2 engine on a pot-limit and a no-limit tree with the same
-explicit sizes: bitwise equal solutions on a river and a turn; PL3 had shown it with `hu_postflop`).
+explicit sizes: bitwise equal solutions on a river and a turn; PL3 had shown it with `hu_postflop`). This
+checks the trees, not the engine: both sides run the same engine, so an engine error would cancel. The K = 2
+engine's PV1 evidence is G4.
 
 **G4 (b) amended.** Against RefSolver's default mode (f32 prefix-scan terminals) the training runs part
 after the first iteration on the turn spot (current strategies up to 0.67 apart at iteration 2), and
@@ -228,6 +233,10 @@ without Python jsonschema, as on main), 978 s at load average 40-53; `gpusolver_
 0.07 s. Mac (Apple clang, Metal build): `gpusolver_tests plo_engine` 14/14; no GUI, Metal or API source
 changed, so the Mac's full suite was not run.
 
+After the review fixes (§7.4), box again: **123/123 passed, 0 failed**, the same 20 skipped with exit code 77,
+439 s at load average 15-25; `gpusolver_tests` 327 s (plo_engine 18/18 in 11.6 s), `plo_solve_smoke` 0.04 s.
+Mac: `gpusolver_tests plo_engine` 18/18 and `plo_solve --smoke`.
+
 ### 7.3 NLHE bench gate
 
 No hold'em source changed: the diff adds files and three source lines to `gpusolver_core`'s list, one bench
@@ -237,9 +246,33 @@ target and doc rows. The object files of `solver_cpu`, `solver_ref`, `terminal_e
 the measure lock: **BITS lines equal** (`gv=0x1.560202b81p+4,0x1.0cfefea8d8p+5 arena=ea3caada38a71f66
 current+ev=6ae8e8637eee95fd`), 170 iterations, 0.29789% pot, EVs 21.375491 / 33.624509 on both. Timing:
 main 344.9 ms/it, branch 307.8 ms/it, 16 threads, at load average 28 and 43 (other packages were building;
-the box was never quiet in this session). The 11% difference is load noise in the branch's favour; with
-identical object code the ±5% timing gate is met in substance, and a quiet-box rerun is one command each
-(§8.2).
+the box was never quiet in this session). The 11% difference is load noise in the branch's favour. With
+identical object code a regression is implausible, but the ±5% timing gate itself is **not confirmed**: it
+needs the quiet-box rerun of §8.2 (one command each, under the measure lock).
+
+### 7.4 Review fixes
+
+An independent review found no correctness bug; its findings, each checked before fixing:
+
+1. **Flop roots and rake had no engine-level test** (confirmed: every `OmahaSolver` test used a river or turn
+   root and an unraked tree). Added `plo_engine_pv1_k2_vs_ref_raked`, `plo_engine_pv1_k2_vs_ref_flop`,
+   `plo_engine_flop_root_brute_force_and_threads` and `plo_engine_dense_weights_brute_force` (results in
+   §7.1 under G4, G5, G6), and an exploitability comparison in G4 (a) for the raked branch. Mutation checks
+   on the Mac: setting the raked showdown's tie term to 0 fails the raked test; mapping river instances to
+   the wrong unique board fails the K = 2 flop and PLO4 flop brute-force tests. `plo_solve --smoke` also
+   runs a K = 2 solve now.
+2. **`omaha_terminal.cpp` allowed FP contraction** (confirmed: the raked showdown's `payoff * v + rake_pay *
+   whole` may fuse on arm64 / FMA targets). Added `#pragma clang fp contract(off)`, as in solver_omaha.cpp
+   and the hold'em engines. The unraked outputs were already exact multiplications by ±1 sums, and every
+   gate result above is unchanged.
+3. **`plo_solve --k 2` / `--k 3` aborted** (confirmed: `variant_of` mapped both to PLO6). k = 2 now solves
+   with the hold'em rule (`Variant::kNlhe`); k = 3 is accepted for `--kernels` only and otherwise rejected
+   with a message and exit code 2.
+4. **Doc mismatches** (confirmed, fixed): §2.5 now names `estimate_strategy_bytes(tree, num_hands)` and says
+   what it counts; §3.4 says N is computed by the constructor's own inclusion-exclusion loop; §2.3 prices a
+   flop root's rank groups at the 1,176 distinct rivers it stores (0.5 GB at full range, not 0.9 GB).
+5. **PLHE = NL checks the trees, not the engine** (correct): the test comment and §7.1 now say so; the K = 2
+   engine's PV1 evidence is G4.
 
 ## 8. Measurements
 
