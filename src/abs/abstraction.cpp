@@ -366,6 +366,10 @@ Abstraction Abstraction::from_bytes(std::string_view b, const ReadOptions& opt) 
   const size_t data_start = pad_to(kPreamble + size_t(hlen));
   std::map<std::string, std::string_view> sec;
   try {
+    // PL9: a merged-index (Omaha) file is OmahaAbstraction's (omaha_abstraction.hpp).
+    if (h.contains("identity") && h.at("identity").is_object() && h.at("identity").contains("indexer") &&
+        h.at("identity").at("indexer").is_object() && h.at("identity").at("indexer").value("name", "") == "merged")
+      throw FormatError("gs.abs: an Omaha (merged-index) abstraction; read it with gs::cardabs::OmahaAbstraction");
     for (const json& s : h.at("sections")) {
       const uint64_t off = s.at("offset").get<uint64_t>(), len = s.at("length").get<uint64_t>();
       if (off % kAlign != 0 || data_start + off > b.size() || len > b.size() - data_start - off)

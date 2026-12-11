@@ -77,3 +77,12 @@ Generated files are never committed. `gsabs build` writes `<cache>/<fingerprint 
 §5). The repository holds golden subsets (`tests/fixtures/abs/*.golden`: fingerprint, table hashes, sampled
 entries). The app's `Library/abstractions/` (preflop_scope.md §5.4) is the same content-addressed naming; wiring
 the app library to it is MC10's (the blueprint loader).
+
+## 7. Merged-index (Omaha) files (PL9)
+
+Omaha abstractions (docs/design/pl9.md §5, `gs::cardabs::OmahaAbstraction`, `include/gpusolver/abs/omaha_abstraction.hpp`)
+use this framing, version and cache unchanged, with `identity.indexer.name = "merged"` (PL1m's flush-dead merged
+index: `id_space`, `numbering_version` 1, `hole_cards`, per street `board_cards`), a per-street coverage (every
+board class or a sorted list), board-local or global buckets, and the sections `coverage/`, `buckets/`,
+`centroids/`, `cells/`, `stats/` per street. Each reader refuses the other kind with a `FormatError` naming the
+right class; hold'em files and their fingerprints are unchanged.

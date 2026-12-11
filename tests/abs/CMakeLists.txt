@@ -42,3 +42,27 @@ add_test(NAME gs_abs_full_golden
 set_tests_properties(gs_abs_full_build gs_abs_full_golden PROPERTIES SKIP_RETURN_CODE 77 LABELS abs_full)
 set_tests_properties(gs_abs_full_build PROPERTIES RUN_SERIAL TRUE TIMEOUT 7200 FIXTURES_SETUP gs_abs_full)
 set_tests_properties(gs_abs_full_golden PROPERTIES FIXTURES_REQUIRED gs_abs_full)
+
+# PL9 Omaha card abstraction (docs/design/pl9.md §9): features against brute force, clustering, a reduced build,
+# the merged-index gs.abs/1 file.
+add_executable(gs_abs_omaha_tests
+  ${PROJECT_SOURCE_DIR}/tests/test_main.cpp
+  test_omaha_abs.cpp)
+target_include_directories(gs_abs_omaha_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_link_libraries(gs_abs_omaha_tests PRIVATE gs_abs gpusolver_options)
+add_test(NAME gs_abs_omaha_tests COMMAND gs_abs_omaha_tests)
+# The plo-* commands end to end: a reduced build (explicit board classes) written to the build tree, then verified.
+set(GS_ABS_OMAHA_SMALL ${CMAKE_CURRENT_BINARY_DIR}/omaha/small.gsabs)
+add_test(NAME gs_abs_omaha_tool_build
+  COMMAND gsabs plo-build --boards "100;200,201,202;300,301,302,303,304,305,306,307" --flop-runouts 32
+          --buckets 8,16,16 --checks 0,1,4 --threads 2 --no-provenance --out ${GS_ABS_OMAHA_SMALL})
+add_test(NAME gs_abs_omaha_tool_verify
+  COMMAND gsabs plo-verify ${GS_ABS_OMAHA_SMALL} --samples 300 --feature-boards 100)
+add_test(NAME gs_abs_omaha_tool_info COMMAND gsabs plo-info ${GS_ABS_OMAHA_SMALL})
+set_tests_properties(gs_abs_omaha_tool_build PROPERTIES FIXTURES_SETUP gs_abs_omaha_tool)
+set_tests_properties(gs_abs_omaha_tool_verify gs_abs_omaha_tool_info PROPERTIES FIXTURES_REQUIRED gs_abs_omaha_tool)
+set_tests_properties(gs_abs_omaha_tool_info PROPERTIES PASS_REGULAR_EXPRESSION "\"id_space\": \"merged\"")
+# A full-size PLO5 build is refused (reduced coverage only).
+add_test(NAME gs_abs_omaha_tool_plo5_refused COMMAND gsabs plo-build --cards 5 --threads 1 --out ${CMAKE_CURRENT_BINARY_DIR}/omaha/plo5.gsabs)
+set_tests_properties(gs_abs_omaha_tool_plo5_refused PROPERTIES PASS_REGULAR_EXPRESSION "PLO5 builds need reduced coverage"
+  TIMEOUT 60)
