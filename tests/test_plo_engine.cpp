@@ -455,8 +455,10 @@ TEST(plo_engine_rank_groups) {
 namespace {
 
 // PV1 (G4): OmahaSolver at K = 2 (hold'em rule) against RefSolver on the same tree and hands.
+// strat_tol / expl10_rel: the 10-iteration bounds of (b); a flop root with narrow ranges has exactly tied actions
+// on many river boards, whose regrets (0 vs 1e-11) flip regret matching from the first iteration on.
 void pv1_compare(const TreeConfig& cfg, const char* board_s, const char* oop, const char* ip, int iters,
-                 double end_tol_pct) {
+                 double end_tol_pct, double strat_tol = 1e-3, double expl10_rel = 1e-4) {
   const ActionTree tree(cfg);
   const auto board = cards_of(board_s);
   const CardMask bm = mask_of_cards(board);
@@ -487,6 +489,8 @@ void pv1_compare(const TreeConfig& cfg, const char* board_s, const char* oop, co
     CHECK(std::fabs(br_r[p] - br_o[p]) <= 1e-5 * pot);
     CHECK(std::fabs(cv_r[p] - cv_o[p]) <= 1e-5 * pot);
   }
+  // Raked trees take exploitability's other branch (mean best-response gain over the current values).
+  CHECK(std::fabs(ref.exploitability() - om.exploitability()) <= 1e-5 * pot);
   const RootValues rv = ref.root_values();
   const OmahaRootValues ov = om.root_values();
   double worst = 0;
@@ -519,8 +523,13 @@ void pv1_compare(const TreeConfig& cfg, const char* board_s, const char* oop, co
         sdiff = std::max(sdiff, std::fabs(double(a[size_t(x) * nh + size_t(perm[pl][size_t(i)])]) - b[size_t(x) * nh + size_t(i)]));
   }
   const double er10 = ref2.exploitability_pct(), eo10 = om2.exploitability_pct();
-  CHECK(sdiff <= 1e-3);
-  CHECK(rel_close(eo10, er10, 1e-4));
+  CHECK(sdiff <= strat_tol);
+  CHECK(rel_close(eo10, er10, expl10_rel));
+  if (iters <= 10) {
+    std::printf("  pv1 %s: after 10 iterations: current strategies max |d| %.3g, exploitability %.6f / %.6f%% pot\n",
+                board_s, sdiff, er10, eo10);
+    return;
+  }
   ref2.iterate(iters - 10);
   om2.iterate(iters - 10);
   const double er = ref2.exploitability_pct(), eo = om2.exploitability_pct();
@@ -542,6 +551,43 @@ TEST(plo_engine_pv1_k2_vs_ref_river) {
               60, 0.05);
 }
 
+// G4 with rake: the raked payoff setup (win / lose / tie per terminal) and exploitability's raked branch. The cap
+// binds at the larger pots (5% of a 100 pot is 5 > 3).
+TEST(plo_engine_pv1_k2_vs_ref_raked) {
+  TreeConfig r;
+  r.initial_street = Street::kRiver;
+  r.starting_pot = 40;
+  r.effective_stack = 200;
+  r.set_sizes(Street::kRiver, BetSizeOptions::parse("50%,100%", "60%"));
+  r.rake_rate = 0.05;
+  r.rake_cap = 3;
+  pv1_compare(r, "QsJh2d8c3s", "AA-88,AKs-ATs,KQs,QJs,JTs,AKo-AJo,KQo", "AA-22,AKs-A2s,KQs-K9s,QJs-Q9s,JTs,T9s,AKo-ATo,KQo-KJo,QJo",
+              30, 0.05);
+  TreeConfig t;
+  t.initial_street = Street::kTurn;
+  t.starting_pot = 40;
+  t.effective_stack = 150;
+  t.set_sizes(Street::kTurn, BetSizeOptions::parse("75%", ""));
+  t.set_sizes(Street::kRiver, BetSizeOptions::parse("100%", ""));
+  t.rake_rate = 0.05;
+  t.rake_cap = 3;
+  pv1_compare(t, "Ks9h4c2d", "AA-TT,AKs-AQs,KQs,AKo", "QQ-77,AQs-ATs,KQs-KTs,QJs,JTs,AQo-ATo,KQo", 30, 0.05);
+}
+
+// G4 on a flop root (K = 2): the turn-major river boards, the river-board deduplication and the deeper chance node
+// run inside a pool task. (a) as on the river and turn (RefSolver's 10-iteration profile); (b) only the
+// exploitability after 10 iterations, within 1e-3 relative: the narrow ranges leave exact ties on many river
+// boards (regrets 0 against 7e-12 after one iteration), so current strategies flip from the first iteration
+// on, as pv1_compare's note describes for RefSolver's own two modes.
+TEST(plo_engine_pv1_k2_vs_ref_flop) {
+  TreeConfig c;
+  c.initial_street = Street::kFlop;
+  c.starting_pot = 60;
+  c.effective_stack = 120;
+  for (const Street s : {Street::kFlop, Street::kTurn, Street::kRiver}) c.set_sizes(s, BetSizeOptions::parse("pot", ""));
+  pv1_compare(c, "Ks9h4c", "AA-QQ,AKs,K9s", "JJ-99,AQs-AJs,KQs", 10, 0, 1.0, 1e-3);
+}
+
 TEST(plo_engine_pv1_k2_vs_ref_turn) {
   TreeConfig c;
   c.initial_street = Street::kTurn;
@@ -553,7 +599,9 @@ TEST(plo_engine_pv1_k2_vs_ref_turn) {
 }
 
 // PV1 (plo_scope.md §6, deferred by PL3 to PL4): pot-limit hold'em equals no-limit with the same explicit sizes of
-// at most the pot and the all-in rules off. Same engine (K = 2), same tree: the solutions are bitwise equal.
+// at most the pot and the all-in rules off. Same engine (K = 2) on both trees, so this checks the trees (PL3's
+// pot-limit tree builder), not the engine: an engine error would show on both sides. The K = 2 engine's own PV1
+// checks are the RefSolver comparisons above (G4).
 TEST(plo_engine_pv1_plhe_equals_nl) {
   struct Spot {
     Street st;
@@ -656,6 +704,108 @@ TEST(plo_engine_brute_force_best_response_turn) {
     CHECK(rel_close(br[p], bb, 1e-5));
     std::printf("  turn brute force p%d: br %.9g vs %.9g\n", p, br[p], bb);
   }
+}
+
+namespace {
+
+// Regrets and cumulative strategies of every decision instance, as raw bits, and the best-response values.
+struct Fingerprint {
+  std::vector<uint32_t> bits;
+  std::array<uint64_t, 2> br{};
+  bool operator==(const Fingerprint&) const = default;
+};
+
+Fingerprint fingerprint(OmahaSolver& s) {
+  Fingerprint f;
+  for (const NodeRef r : s.decision_instances()) {
+    const TreeNode& n = s.tree().node(r.node);
+    const size_t len = size_t(n.num_children) * size_t(s.row_stride(n.player));
+    for (const float* row : {s.regret_row(r), s.cum_row(r)})
+      for (size_t i = 0; i < len; ++i) f.bits.push_back(std::bit_cast<uint32_t>(row[i]));
+  }
+  const auto br = s.best_response_values();
+  f.br = {std::bit_cast<uint64_t>(br[0]), std::bit_cast<uint64_t>(br[1])};
+  return f;
+}
+
+}  // namespace
+
+// G6 and G5 on a PLO4 flop root: the brute force walks every turn and river card itself; 1 and 6 threads, and a
+// solver whose pool shrinks and grows between iterations (set_num_threads 1 -> 5 -> 2), agree bitwise.
+TEST(plo_engine_flop_root_brute_force_and_threads) {
+  const ActionTree tree(pl_config(Street::kFlop, 60, 120, "pot", ""));
+  const auto board = cards_of("Jc8d5d");
+  const CardMask bm = mask_of_cards(board);
+  std::mt19937_64 rng(41);
+  std::array<HandSet, 2> hs = {random_set(4, bm, 6, rng), random_set(4, bm, 5, rng)};
+  OmahaSolverOptions o1;
+  o1.num_threads = 1;
+  OmahaSolver s(tree, board, hs, Variant::kPlo4, o1);
+  CHECK_EQ(s.strategy_bytes(), OmahaSolver::estimate_strategy_bytes(tree, {s.num_hands(0), s.num_hands(1)}));
+  s.iterate(6);
+  const Brute b(s);
+  CHECK(rel_close(s.num_combinations(), b.n_comb, 1e-12));
+  const auto br = s.best_response_values();
+  const auto cv = s.current_values();
+  for (int p = 0; p < 2; ++p) {
+    const double bb = b.total(p, true), bc = b.total(p, false);
+    CHECK(rel_close(br[p], bb, 1e-6));
+    CHECK(std::fabs(cv[p] - bc) <= 1e-6 * std::max(std::fabs(bc), 1e-3 * tree.config().starting_pot));
+    std::printf("  flop root (%zu nodes) brute force p%d: br %.9g vs %.9g, cur %.9g vs %.9g\n", tree.size(), p, br[p],
+                bb, cv[p], bc);
+  }
+  const Fingerprint f1 = fingerprint(s);
+
+  OmahaSolverOptions o6;
+  o6.num_threads = 6;
+  OmahaSolver s6(tree, board, hs, Variant::kPlo4, o6);
+  CHECK_EQ(s6.num_threads(), 6);
+  s6.iterate(6);
+  CHECK(fingerprint(s6) == f1);
+
+  OmahaSolver sv(tree, board, hs, Variant::kPlo4, o1);
+  sv.iterate(2);
+  sv.set_num_threads(5);
+  CHECK_EQ(sv.num_threads(), 5);
+  sv.iterate(2);
+  sv.set_num_threads(2);
+  CHECK_EQ(sv.num_threads(), 2);
+  sv.iterate(2);
+  CHECK(fingerprint(sv) == f1);
+}
+
+// G6 with a weighted range from hand_set_from_dense (PL2's range evaluator's output format), and the strategy
+// estimate on river and turn roots.
+TEST(plo_engine_dense_weights_brute_force) {
+  const ActionTree tree(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"));
+  const auto board = cards_of("Ts9s4h4c2d");
+  const CardMask bm = mask_of_cards(board);
+  const HandSpace space(4);
+  std::mt19937_64 rng(17);
+  std::uniform_real_distribution<float> u(0.f, 1.f);
+  std::array<HandSet, 2> hs;
+  for (int p = 0; p < 2; ++p) {
+    std::vector<float> dense(space.size(), 0.f);
+    for (int n = 0; n < 400; ++n) dense[size_t(rng() % space.size())] = u(rng) < 0.3f ? 1.f : 0.05f + u(rng);
+    hs[p] = hand_set_from_dense(space, dense, bm);
+    CHECK(hs[p].size() > 100);
+  }
+  OmahaSolver s(tree, board, hs, Variant::kPlo4);
+  CHECK_EQ(s.strategy_bytes(), OmahaSolver::estimate_strategy_bytes(tree, {s.num_hands(0), s.num_hands(1)}));
+  s.iterate(20);
+  const Brute b(s);
+  const auto br = s.best_response_values();
+  const auto cv = s.current_values();
+  for (int p = 0; p < 2; ++p) {
+    CHECK(rel_close(br[p], b.total(p, true), 1e-5));
+    const double bc = b.total(p, false);
+    CHECK(std::fabs(cv[p] - bc) <= 1e-5 * std::max(std::fabs(bc), 1e-3 * tree.config().starting_pot));
+  }
+  const ActionTree turn(pl_config(Street::kTurn, 60, 300, "50%,pot", "pot"));
+  std::array<HandSet, 2> ht = {random_set(4, mask_of_cards(cards_of("Jc8d5d2s")), 30, rng),
+                               random_set(4, mask_of_cards(cards_of("Jc8d5d2s")), 20, rng)};
+  OmahaSolver st(turn, cards_of("Jc8d5d2s"), ht, Variant::kPlo4);
+  CHECK_EQ(st.strategy_bytes(), OmahaSolver::estimate_strategy_bytes(turn, {30, 20}));
 }
 
 TEST(plo_engine_thread_count_determinism) {
@@ -766,5 +916,3 @@ TEST(plo_engine_rejects_bad_input) {
   const HandSet touching = make_hand_set(4, std::vector<HoleCards>{*parse_hole_cards("Kh2s3s4s")}, std::vector<float>{1.f});
   CHECK(throws([&] { OmahaSolver s(tree, board, {touching, h4}, Variant::kPlo4); }));
 }
-
-

@@ -46,7 +46,10 @@ HandSet make_set(int k, CardMask dead, int n, std::mt19937_64& rng) {
   return make_hand_set(k, all, w);
 }
 
-Variant variant_of(int k) { return k == 4 ? Variant::kPlo4 : k == 5 ? Variant::kPlo5 : Variant::kPlo6; }
+// Solves: k = 2 is hold'em (the PV1 engine), 4..6 Omaha; k = 3 has no variant (kernels only).
+Variant variant_of(int k) {
+  return k == 2 ? Variant::kNlhe : k == 4 ? Variant::kPlo4 : k == 5 ? Variant::kPlo5 : Variant::kPlo6;
+}
 
 int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t seed) {
   if (board.size() != 5) {
@@ -169,6 +172,7 @@ int main(int argc, char** argv) {
   if (smoke) {
     int rc = run_solve(4, *parse_cards("Kh9h4c2d7h"), 300, 100, 500, "pot", "pot", 4, 2, 2, 1, true);
     rc |= run_solve(4, *parse_cards("Qd8s5s2h"), 60, 60, 300, "pot", "", 2, 2, 3, 1, true);
+    rc |= run_solve(2, *parse_cards("Kh9h4c2d7h"), 60, 100, 500, "pot", "pot", 2, 2, 1, 1, true);  // hold'em, K = 2
     return rc;
   }
   const auto board = parse_cards(board_s);
@@ -177,5 +181,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (kernels) return run_kernels(k, *board, n, reps, seed);
+  if (k == 3) {
+    std::fprintf(stderr, "--k 3 is for --kernels only (no 3-card variant to solve)\n");
+    return 2;
+  }
   return run_solve(k, *board, n, pot, stack, bet, raise, iters, std::max(1, check_every), threads, seed);
 }

@@ -72,7 +72,8 @@ ranks of the union of both lists on that board in ascending rank order, so group
 G ≤ 136 for every Omaha river (pl1.md §4.2) and for hold'em at K = 2 (91 rank pairs + at most 45 flush
 classes); construction throws if a board ever exceeds 255. Ranks: `OmahaBoardEval::rank_list` (Omaha rule) or
 `BoardEval` (hold'em rule, K = 2). Memory 1 B per hand per unique river board per player (turn root, full
-range: 48 × 194,580 × 2 = 18.7 MB; flop root 2,352 boards, about 0.9 GB at full range, as §4.2.1 priced).
+range: 48 × 194,580 × 2 = 18.7 MB; flop root: the 2,352 turn-major river instances are only C(49, 2) = 1,176
+distinct 5-card boards, so 1,176 × 211,876 × 2 = 0.5 GB at full range, half of §4.2.1's 0.9 GB price).
 Sorted orders are not stored: each showdown counting-sorts its hands by group in O(n) into per-thread
 scratch. Note: G counts the distinct ranks of the **hands**, which can be fewer than the pair table's distinct
 values that pl1.md §4.2 counted (a hand's rank is the best of its C(K, 2) pair entries, so some pair values never
@@ -103,7 +104,8 @@ OmahaSolver(const ActionTree&, std::vector<Card> board, std::array<HandSet, 2>, 
 iterate(n), iterations(), best_response_values(), current_values(), exploitability(), exploitability_pct(),
 root_values(), average_strategy(NodeRef, float*), current_strategy(...), set_average_strategy(...),
 decision_instances(), num_boards(Street), board(Street, b), hands(p), num_combinations(), memory_bytes(),
-num_threads(), set_num_threads(n), static estimate_bytes(tree, num_hands, board_cards, threads)
+num_threads(), set_num_threads(n), strategy_bytes(),
+static estimate_strategy_bytes(tree, num_hands)   // regrets + cumulative strategy only (= strategy_bytes())
 ```
 
 Semantics are `RefSolver`'s (docs/design/m3.md §2; solver.hpp): postflop-solver's DCFR (alpha 1.5, beta 0,
@@ -114,6 +116,9 @@ Boards are instantiated exactly like `TreeLayout`'s default provider (every card
 turn-major), so `NodeRef` board indices agree with the hold'em engines when isomorphism is off. Strategy
 layout: num_actions × num_hands(actor), action-major (as `Solver::average_strategy`). The variant chooses the
 showdown rule (`exactly_two`) and K; it must match the hand sets' K.
+
+`estimate_strategy_bytes` counts strategy storage only; workspace rows, subset ids and rank groups are in
+`memory_bytes()` after construction, and a full pre-build estimate is part of §9 item 1 (c).
 
 It does not implement `gs::Solver` (whose `hands()` returns `std::vector<Hole>` and whose `layout()` is the
 hold'em `TreeLayout`); a shared interface is a §9 item for the API engine.
@@ -146,8 +151,9 @@ parallel terminals are PL4k's.
 ### 3.4 Setup
 
 `SubsetIndex` once; the unique river boards (5-card masks, first appearance) and their rank groups, built in
-parallel over boards; N with the fold kernel on the root board (reach = weights), so setup is O(n · 2^K), not
-O(n²).
+parallel over boards; N and each hand's compatible opponent weight with the fold kernel's inclusion-exclusion
+over the subset bins, written out in the constructor (weights scattered into bins, M gathers per hand plus the
+identical-hand term; `k_fold` itself is not called), so setup is O(n · 2^K), not O(n²).
 
 ## 4. Gates (numeric)
 

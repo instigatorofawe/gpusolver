@@ -8,6 +8,10 @@
 #include "gpusolver/omaha_eval.hpp"
 #include "gpusolver/thread_pool.hpp"
 
+// No fused multiply-adds (as solver_omaha.cpp): the raked showdown's payoff x v + rake_pay x whole must round the
+// same on every platform (arm64 and x86 with FMA would otherwise fuse it; hold'em's showdown_raked_f64 likewise).
+#pragma clang fp contract(off)
+
 namespace gs {
 
 namespace {
