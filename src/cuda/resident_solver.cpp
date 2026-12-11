@@ -81,7 +81,7 @@ struct ResidentSolver::Impl {
   detail::CpuEngine eng;
   DeviceInfo info;
   std::unique_lock<std::mutex> gate;  // the process-wide setup gate (hybrid/device_memory.hpp)
-  size_t bytes = 0, counted = 0, needed = 0;
+  size_t bytes = 0, needed = 0;
   int lanes = 0, threads = 256, blocks = 0;
   bool raked = false;
   uint32_t out_stride = 0, ws_floats = 0;
@@ -91,6 +91,14 @@ struct ResidentSolver::Impl {
   bool table_valid = false;  // the device factor table holds [table_base, table_base + kTableIterations)
   uint32_t table_base = 0;
 
+  // Reports the device memory as freed to the process ledger once every DevMem below has freed it (members are
+  // destroyed in reverse order, so this one goes last).
+  struct LedgerRelease {
+    size_t n = 0;
+    ~LedgerRelease() {
+      if (n) hybrid::DeviceMemoryLedger::process().freed(n);
+    }
+  } counted;
   // Device buffers.
   DevMem arena, out, ws, counter, table, cur, ctr, board_index, items, grp_begin, grp_list;
   std::array<DevMem, 2> progs, decs, childs, terms, t_order, t_seg, t_lookups, t_same;
@@ -131,7 +139,7 @@ struct ResidentSolver::Impl {
     check(device_info(0, &info), "querying the device");
     setup();
     hybrid::DeviceMemoryLedger::process().allocated(bytes);
-    counted = bytes;
+    counted.n = bytes;
     gate.unlock();
   }
   ~Impl() {
@@ -143,7 +151,6 @@ struct ResidentSolver::Impl {
     if (join_ev) cudaEventDestroy(join_ev);
     if (side) cudaStreamDestroy(side);
     if (stream) cudaStreamDestroy(stream);
-    hybrid::DeviceMemoryLedger::process().freed(counted);
   }
 
   void setup();
@@ -161,13 +168,20 @@ struct ResidentSolver::Impl {
   void upload_if_host_newer();
   void download_all() const;
   void root_row(int p);
-  // Copies [off, off + n) of the device arena into the host arena (or back).
+  // Copies [off, off + n) of the device arena into the host arena (or back). On the working stream and waited
+  // for: the streams are non-blocking (they do not wait for the legacy default stream), and a cudaMemcpy from
+  // pageable memory may return before its DMA has landed, so a kernel queued next could read stale rows (as
+  // CudaDevice's locked-row upload, cuda_device.cpp). On the stream, a copy back also follows every queued kernel.
   void to_host(size_t off, size_t n) const {
-    check(cudaMemcpy(const_cast<std::byte*>(eng.arena.data()) + off, arena.p + off, n, cudaMemcpyDeviceToHost),
+    check(cudaMemcpyAsync(const_cast<std::byte*>(eng.arena.data()) + off, arena.p + off, n, cudaMemcpyDeviceToHost,
+                          stream),
           "copying rows to the host");
+    check(cudaStreamSynchronize(stream), "copying rows to the host");
   }
   void to_device(size_t off, size_t n) {
-    check(cudaMemcpy(arena.p + off, eng.arena.data() + off, n, cudaMemcpyHostToDevice), "copying rows to the device");
+    check(cudaMemcpyAsync(arena.p + off, eng.arena.data() + off, n, cudaMemcpyHostToDevice, stream),
+          "copying rows to the device");
+    check(cudaStreamSynchronize(stream), "copying rows to the device");
   }
 };
 
@@ -441,6 +455,9 @@ void ResidentSolver::Impl::setup() {
   check(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking), "creating a stream");
   check(cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming), "creating an event");
   check(cudaEventCreateWithFlags(&join_ev, cudaEventDisableTiming), "creating an event");
+  // The uploads and memsets above ran on the legacy default stream, which the non-blocking streams do not wait
+  // for, and a pageable cudaMemcpy may return before its DMA lands: wait for all of them before any kernel.
+  check(cudaDeviceSynchronize(), "finishing the uploads");
   // Launches per training iteration: begin + per traversal (root copy, top levels, counter memset, river, folds,
   // chance, bottom levels).
   launches = 1;
@@ -554,8 +571,19 @@ void ResidentSolver::Impl::ensure_graph() {
     (void)cudaGetLastError();
     throw;
   }
-  check(cudaStreamEndCapture(stream, &graph), "ending the graph capture");
-  check(cudaGraphInstantiate(&exec, graph, 0), "instantiating the graph");
+  cudaGraph_t g = nullptr;
+  if (const cudaError_t e = cudaStreamEndCapture(stream, &g)) {
+    if (g) cudaGraphDestroy(g);
+    (void)cudaGetLastError();
+    fail(e, "ending the graph capture");
+  }
+  if (const cudaError_t e = cudaGraphInstantiate(&exec, g, 0)) {
+    cudaGraphDestroy(g);  // a retry captures again; nothing is kept from this one
+    exec = nullptr;
+    (void)cudaGetLastError();
+    fail(e, "instantiating the graph");
+  }
+  graph = g;
 }
 
 void ResidentSolver::Impl::upload_if_host_newer() {
@@ -568,9 +596,10 @@ void ResidentSolver::Impl::download_all() const { to_host(0, eng.arena.size()); 
 
 void ResidentSolver::Impl::root_row(int p) {
   check(cudaStreamSynchronize(stream), "running a traversal");
-  check(cudaMemcpy(root_cfv[size_t(p)].data(), arena.p + cfv_row_of(0, 0), size_t(eng.nh[size_t(p)]) * sizeof(float),
-                   cudaMemcpyDeviceToHost),
+  check(cudaMemcpyAsync(root_cfv[size_t(p)].data(), arena.p + cfv_row_of(0, 0),
+                        size_t(eng.nh[size_t(p)]) * sizeof(float), cudaMemcpyDeviceToHost, stream),
         "copying the root values");
+  check(cudaStreamSynchronize(stream), "copying the root values");
 }
 
 // ---------------------------------------------------------------------------------------------------------

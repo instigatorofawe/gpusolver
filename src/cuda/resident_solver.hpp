@@ -2,8 +2,9 @@
 // eng_gpu_resident.md). The whole TreeLayout arena (regrets, cumulative strategies, the upper streets' scratch
 // rows) lives in device memory; a training iteration is one fixed sequence of kernels (upper top-down levels,
 // every river subtree on every river board, the f64 chance sums, upper bottom-up levels, for both players) that
-// runs without the host and is replayed as a CUDA Graph. Turn and flop roots; river roots, public chance
-// sampling, node locking and bucket-tied training are refused (std::invalid_argument).
+// runs without the host and is replayed as a CUDA Graph. Turn and flop roots. Refused: river roots
+// (std::invalid_argument), node locking (set_locks throws std::logic_error, Solver's default); public chance
+// sampling and bucket-tied training have no option (tied_access() is null).
 //
 // Same semantics and arithmetic as CpuSolver: the upper streets and the f64 sums are CpuEngine's operations in
 // CpuEngine's order (bitwise the CPU's given the same river rows); the river subtrees are the hybrid's kernel
@@ -72,6 +73,8 @@ class ResidentSolver final : public Solver {
   const std::vector<float>& initial_weights(int p) const override;
   double num_combinations() const override;
 
+  // The strategy reads copy the instance's row into the host arena, so they are const but not safe to call
+  // concurrently with each other or with any other member (single-threaded use, as bench and the tests).
   using Solver::average_strategy;
   void average_strategy(NodeRef at, float* out) const override;  // copies the instance's row from the device
   void current_strategy(NodeRef at, float* out) const override;
@@ -97,7 +100,7 @@ class ResidentSolver final : public Solver {
   int gpu_blocks() const;
   bool cuda_graph() const;
   int launches_per_iteration() const;  // kernels, copies and memsets of one training iteration
-  // Device memory the spot needs (the fits-in-VRAM check of the constructor; also when it threw: 0 then).
+  // Device memory the spot needs: the figure the constructor's fits-in-VRAM check compared with the budget.
   size_t gpu_bytes_needed() const;
 
  private:

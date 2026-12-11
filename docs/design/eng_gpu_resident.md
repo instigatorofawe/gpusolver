@@ -25,8 +25,9 @@ first, then flop roots.
 
 * CUDA only. Turn roots first, flop roots in the same code (§7). River roots are refused (one board: the
   CPU is already ~0.02 ms per iteration on S1).
-* Full width, no node locks, no public chance sampling, no bucket-tied training (all refused with
-  `std::invalid_argument`; the hybrid handles them). Rake is supported (the hybrid's raked river kernel; the
+* Full width, no node locks, no public chance sampling, no bucket-tied training (the hybrid handles them).
+  `set_locks` throws `std::logic_error`, the `Solver` contract for a backend that cannot lock;
+  `tied_access()` is null; sampling and tied training have no option in `ResidentSolverOptions`. Rake is supported (the hybrid's raked river kernel; the
   upper streets' folds already carry the rake in their payoff).
 * A new `Solver` (`gs::cuda::ResidentSolver`, `src/cuda/resident_solver.{hpp,cpp}`), selectable in
   `bench/solve --backend resident`. Not wired into HuBackend, the session layer or the GUI (decision D1, §3.7).
@@ -195,7 +196,8 @@ back.
   parallel tree reductions: exactly the CPU's (and the hybrid's) values. The fold's one-thread total is a chain
   of ~1300 dependent f64 adds (~25-30 µs on the RTX 5070, whose f64 rate is 1/64); one fold launch per
   traversal beside the river kernel hides it (§6.2).
-* **D3. Refusals instead of partial support**: river roots, locks, sampling, tied training, browse-only.
+* **D3. Refusals instead of partial support**: river roots (`std::invalid_argument`), locks
+  (`std::logic_error`, the `Solver` default), sampling and tied training (no option; `tied_access()` null).
 * **D4. Fallback = the hybrid**, decided by the caller (bench prints it), not inside the solver.
 
 ## 4. Gates
@@ -314,10 +316,13 @@ to the hybrid. On an idle box the hybrid stays ahead on these flops (§6.2), bec
 
 1. **Idle-box timings** of `cpu` and the hybrid on T1 and a sweep of turn trees (10 MB - 1 GB), one run each,
    to place the crossovers; this prototype's `cpu` / hybrid columns were measured under load.
-2. **Where it wins today**: turn trees from tens of MB up (T1: 1.93 ms against the hybrid's 2.95 under load),
-   any spot while the host is busy (the GUI's own threads, other solves), and every evaluation (best
-   response 0.27 ms on S2 against 1.1-1.5 for hybrid / cpu under load; 23 ms on S3 QsJh2d against 48 / 150).
-   Where it loses: the tiny S2-class turn on an idle box (≈ `cpu`) and large flops (0.85-0.92× of the hybrid).
+2. **Where it might win (not established)**: on the loaded box it led on the 137 MB turn T1 (1.93 ms against
+   the hybrid's 2.95), on every spot while the host was busy, and on evaluations (best response 0.27 ms on S2
+   against 1.1-1.5 for hybrid / cpu; 23 ms on S3 QsJh2d against 48 / 150). Both sides of those comparisons ran
+   under load 19-25, which slows mainly the hybrid's host part, so they favour the resident engine; whether
+   the T1 lead survives on an idle box is item 1's question. Idle-box comparisons so far all go the other way
+   or are level: S2 is 0.92× of idle `cpu` (0.208 vs 0.191; 1.7× the idle hybrid), large flops 0.85-0.92× of
+   the idle hybrid.
 3. **Wiring** (after 1): a `"backend": "resident"` engine option in HuBackend (CUDA builds), `estimate()`
    reporting `gpu_bytes_needed()`, an automatic choice "resident if it fits and the tree is a turn or a
    flop below N GB, hybrid otherwise" with N from the sweep, and the session layer's pause / continue /
@@ -386,4 +391,8 @@ smaller than on CUDA.
 * **Graph and the CUDA driver**: graphs are captured once per solver; a driver that rejects a captured call
   (none today) would throw at the first `iterate()`; `cuda_graph = false` is the escape hatch.
 * **Kernel change shared with the hybrid**: the river kernel gained one optional pointer and one branch; its
-  values are unchanged (G1, G8), its register use could move by a few (checked in the hybrid's timings, §6.2).
+  values are unchanged (G1, G8), but its code generation moved (ptxas -v, sm_120, main vs branch: <2 lanes,
+  unraked, train> 62 → 60 registers, <4, unraked, train> 61 → 62, <2, raked, mode 2> 64 → 63, stack frame of
+  <1, raked, train> 32 → 24 bytes). The hybrid's speed with the changed kernel was **not measured** (§6.2's
+  hybrid columns are the branch's kernel under load, with no main-branch run beside them); follow-up §8.5
+  item 1.

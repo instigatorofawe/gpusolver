@@ -141,9 +141,12 @@ TEST(cuda_resident_convergence_curve_matches_cpu) {
   // so the bound is per spot (measured worst on the RTX 5070 in brackets; the CUDA hybrid at its default
   // fraction 0.9 deviates from the CPU by the same order, eng_gpu_resident.md §6): the S2-like turn within a
   // factor 1.05 at every checkpoint [1.019], the tie-heavy narrow-range flop 1.3 [1.219], the wide-range flop 1.15
-  // [1.104] (or within 1e-3% of the pot). Checkpoints stop before DCFR's average restart at iteration 256, after
-  // which the narrow flop's curve oscillates (factor 1.9 at 250 for every GPU trajectory). Root game values
-  // within 1e-3 x pot.
+  // [1.104] (or within 1e-3% of the pot). The bounds were set just above the measured worst, so this is a coarse
+  // guard (a shared-kernel change that moves a curve by a few percent passes it); the exact check is that the
+  // CUDA hybrid at fraction 1 follows the same curve bit for bit at every checkpoint, here through 250. The
+  // factor bound stops at 200: after DCFR's average restart at iteration 256 the narrow flop's curve wobbles
+  // against the CPU's (factor ~1.9 at 250, printed), and the hybrid at fraction 1 shows the same values. Root
+  // game values within 1e-3 x pot.
   struct Spot {
     TreeConfig cfg;
     const char* board;
@@ -160,18 +163,24 @@ TEST(cuda_resident_convergence_curve_matches_cpu) {
     const auto hands = hands_for(sp.oop, sp.ip, board);
     const double pot = sp.cfg.starting_pot;
     CpuSolver c(tree, board, hands, cpu_opts(true, 0));
-    auto r = MakeResident{}(tree, board, hands, hyb_opts(true));
+    HybridSolverOptions ho = hyb_opts(true, 1.0);
+    ho.gpu_memory_budget = kTestBudget;
+    auto r = MakeResident{}(tree, board, hands, ho);
+    CudaHybrid h(tree, board, hands, ho);
     int done = 0;
     double worst = 1;
-    for (const int at : {5, 10, 25, 50, 100, 150, 200}) {
+    for (const int at : {5, 10, 25, 50, 100, 150, 200, 250}) {
       c.iterate(at - done);
       r->iterate(at - done);
+      h.iterate(at - done);
       done = at;
-      const double ec = c.exploitability_pct(), er = r->exploitability_pct();
+      const double ec = c.exploitability_pct(), er = r->exploitability_pct(), eh = h.exploitability_pct();
       const double f = std::max(er / ec, ec / er);
-      std::printf("    %s it %3d: exploitability resident %.6f%% vs cpu %.6f%% pot (factor %.4f)\n", sp.board, at, er,
-                  ec, f);
-      if (std::fabs(er - ec) > 1e-3) {
+      std::printf("    %s it %3d: exploitability resident %.6f%% (hybrid at fraction 1: %s) vs cpu %.6f%% pot "
+                  "(factor %.4f)\n",
+                  sp.board, at, er, eh == er ? "same" : "DIFFERS", ec, f);
+      CHECK(eh == er);
+      if (at <= 200 && std::fabs(er - ec) > 1e-3) {
         worst = std::max(worst, f);
         CHECK(f <= sp.factor);
       }
@@ -188,7 +197,7 @@ TEST(cuda_resident_convergence_curve_matches_cpu) {
 
 TEST(cuda_resident_graph_equals_direct_launches) {
   // The graph replays the launches the direct path issues, so every bit is the same; and iterate(a) + iterate(b)
-  // equals iterate(a + b) (the factor table is uploaded per call, the counter restarts at its first entry).
+  // equals iterate(a + b) (the factor-table window persists across calls; the device counter indexes it).
   for (const ResCase& c : {cases()[2], cases()[5]}) {
     const auto board = cards(c.board);
     const ActionTree tree(c.cfg);
@@ -209,17 +218,86 @@ TEST(cuda_resident_graph_equals_direct_launches) {
 }
 
 TEST(cuda_resident_long_runs_chunk_the_factor_table) {
-  // More iterations in one call than the factor table holds (1024): the same bits as shorter calls.
+  // The device factor table holds 1024 iterations from a window base; the window moves when an iteration falls
+  // outside it. Checked across the crossing at 1024 against references whose windows differ: the CUDA hybrid at
+  // fraction 1 (factors computed on the host each iteration, bitwise the resident engine) at 1030 iterations,
+  // and a solver continued from iteration 1000 through state_arena() (window base 1000, no crossing before 1500).
+  // A wrong crossing (counter not reset, window rebuilt at the wrong base) reads other factors in one of them.
   const auto board = cards("Ks7s2s5h");
   const ActionTree tree(turn_config());
   const auto hands = hands_for(kTurnOop, kTurnIp, board);
-  ResidentSolver a(tree, board, hands, res_opts(hyb_opts(true)));
-  ResidentSolver b(tree, board, hands, res_opts(hyb_opts(true)));
-  a.iterate(1500);
-  for (int k = 0; k < 3; ++k) b.iterate(500);
+  HybridSolverOptions ho = hyb_opts(true, 1.0);
+  ho.gpu_memory_budget = kTestBudget;
+  ResidentSolver a(tree, board, hands, res_opts(ho));
+  ResidentSolver b(tree, board, hands, res_opts(ho));
+  {
+    CudaHybrid h(tree, board, hands, ho);
+    h.iterate(1030);
+    a.iterate(1030);  // crosses 1024 inside the call
+    const bool eq = same_strategy_arrays(a, a.arena(), h.arena());
+    std::printf("    1030 it: arrays %s the hybrid's at fraction 1\n", eq ? "equal" : "DIFFER from");
+    CHECK(eq);
+  }
+  a.iterate(470);
+  for (int k = 0; k < 3; ++k) b.iterate(500);  // crosses 1024 inside the third call
   CHECK(same_strategy_arrays(a, a.arena(), b.arena()));
-  std::printf("    1500 it: exploitability %.6f%% pot\n", a.exploitability_pct());
+  // Continued from iteration 1000 in a new solver: its window starts at 1000.
+  ResidentSolver d(tree, board, hands, res_opts(ho));
+  d.iterate(1000);
+  ResidentSolver c(tree, board, hands, res_opts(ho));
+  {
+    const Arena& src = d.arena();
+    Arena& dst = c.state_arena();
+    const TreeLayout& L = d.layout();
+    for (const ArrayKind k : {ArrayKind::kRegret, ArrayKind::kCumStrategy})
+      std::memcpy(dst.at<std::byte>(L.region_offset(k)), src.at<std::byte>(L.region_offset(k)), L.region_bytes(k));
+  }
+  c.set_iterations(1000);
+  c.iterate(500);
+  CHECK_EQ(c.iterations(), 1500u);
+  const bool eq = same_strategy_arrays(a, a.arena(), c.arena());
+  std::printf("    1500 it: continued from 1000 %s; exploitability %.6f%% pot\n", eq ? "equal" : "DIFFERS",
+              a.exploitability_pct());
+  CHECK(eq);
   CHECK(a.exploitability_pct() < 0.5);
+}
+
+TEST(cuda_resident_uploads_land_before_kernels) {
+  // Host-to-device copies (setup's tables, state_arena() loads, set_average_strategy rows) are waited for before
+  // any kernel reads them: the solver's streams are non-blocking and a pageable copy on the legacy stream may
+  // return before its DMA lands. A race would show as run-to-run differences, so this repeats the paths whose
+  // first kernel reads a just-uploaded buffer (direct launches read the root weights right after setup; a whole
+  // flop arena is loaded and iterated at once) against one reference. It cannot prove the absence of the race,
+  // only exercise it; the ordering itself is in to_device() and setup().
+  const auto board = cards("QsJh2d");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const HybridSolverOptions ho = hyb_opts(false, 1.0);
+  ResidentSolver ref(tree, board, hands, res_opts(ho, false));
+  ref.iterate(3);
+  const Arena& ra = ref.arena();
+  ResidentSolver src(tree, board, hands, res_opts(ho));
+  src.iterate(2);
+  for (int rep = 0; rep < 4; ++rep) {
+    ResidentSolver d(tree, board, hands, res_opts(ho, false));  // first kernel after setup: the root copy
+    d.iterate(3);
+    CHECK(same_strategy_arrays(d, d.arena(), ra));
+    ResidentSolver c(tree, board, hands, res_opts(ho, rep % 2 == 0));
+    Arena& dst = c.state_arena();
+    std::memcpy(dst.data(), src.arena().data(), dst.size());  // the whole arena, scratch included
+    c.set_iterations(2);
+    c.iterate(1);  // uploads the arena, then the first kernel at once
+    CHECK(same_strategy_arrays(c, c.arena(), ra));
+  }
+  // A row written with set_average_strategy, read by the evaluation that follows at once.
+  std::vector<std::array<double, 2>> brs;
+  for (int rep = 0; rep < 3; ++rep) {
+    ResidentSolver r(tree, board, hands, res_opts(ho));
+    r.iterate(1);
+    load_pseudo_random_profile(r, 5);
+    brs.push_back(r.best_response_values());
+    CHECK(brs.back() == brs.front());
+  }
 }
 
 TEST(cuda_resident_continuation_and_state_arena) {
