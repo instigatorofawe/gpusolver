@@ -10,17 +10,27 @@
 // Queries: nav::Navigator in tree-only mode (paths, Pio ids, line headers, chance views; boards are every
 // card, as the solver instantiates them) plus the range-level fields of NodeView (seat_combos, action_combos,
 // action_freq; seat_ev at the root) computed from the solver's average strategies; no per-hand arrays (PL6's
-// query_hands), no saves (PL5), no node locking.
+// query_hands), no node locking.
+//
+// PL5 (docs/design/pl5.md): saves in gs.sol/2 (game hu_postflop_omaha; Standard, and No rivers for turn and flop
+// roots) and opened files: open_file() makes a loaded backend over a browse-only OmahaSolver (strategies only)
+// that answers the same queries; metrics and root EVs come from the file's summary/root. River nodes of a No
+// rivers file are re-solved on demand (omaha_resolve.hpp), the last few subgames cached.
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
 #include "gpusolver/solver_omaha.hpp"
 #include "nav/navigator.hpp"
+#include "session/omaha_resolve.hpp"
 #include "session/solve_backend.hpp"
 #include "spot/spot.hpp"
 
@@ -57,9 +67,29 @@ class OmahaBackend final : public SolveBackend {
 
   api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) override;
 
+  // ---- PL5: an opened file (pl5.md §3.2)
+  struct OpenOptions {
+    int threads = 0;  // river re-solves (<= 0: all cores)
+    ThreadQos qos = ThreadQos::kUserInitiated;
+    uint64_t available_bytes = 0;  // the memory check's limit (0: the platform's available memory)
+    ResolveParams resolve;         // river re-solves of a No rivers file
+  };
+  // Loads `path` (a hu_postflop_omaha file) into this fresh backend. Throws solfile::FormatError (malformed file,
+  // mismatching tree / hands / boards), std::domain_error (a save mode or layout this version cannot open),
+  // BuildError kOutOfMemory, std::runtime_error (I/O).
+  void open_file(const std::string& path, const OpenOptions& o);
+  bool loaded() const { return loaded_; }
+  // Bytes open_file allocates (the browse-only solver and the inputs), from the header and the hands section's
+  // counts. Throws like open_file.
+  static uint64_t open_bytes(const std::string& path);
+
   // Tests (worker thread only).
   OmahaSolver& solver() { return *solver_; }
+  const ActionTree& tree() const { return *tree_; }
   const spot::HuSpot& spot() const { return spot_; }
+  // The river subgame a path reaches (resolving it when needed), or null when the path's node is not on a river
+  // with unstored strategies.
+  std::shared_ptr<const RiverSubgame> river_subgame(const std::string& path);
 
  private:
   // Along a walk: the solver's board instance and both seats' reach (initial weight x own average strategy, 0
@@ -67,8 +97,23 @@ class OmahaBackend final : public SolveBackend {
   struct PathState {
     std::vector<int> boards;
     std::vector<std::array<std::vector<float>, 2>> reach;
+    // PL5: the re-solved river subgame at each state of a No rivers solution's river (null elsewhere), and the
+    // last state whose reach is known: a walk without re-solves stops at a river decision whose subgame is not
+    // solved yet (its strategy is unknown, so are the reaches below it).
+    std::vector<std::shared_ptr<const RiverSubgame>> sub;
+    size_t last_valid = 0;
+    bool has_strategy(const OmahaSolver& s, const nav::Walk& w, size_t i) const;
   };
-  PathState path_state(const nav::Walk& w) const;
+  // The average strategy at walk state i (k x num_hands(actor), action-major): the solver's, or the re-solved
+  // subgame's for a river node whose rows the file did not store.
+  std::vector<float> strategy_at(const nav::Walk& w, const PathState& ps, size_t i) const;
+  std::shared_ptr<const RiverSubgame> subgame(uint32_t root, int board, const std::array<std::vector<float>, 2>& reach,
+                                              bool resolve) const;
+  void make_navigator();
+  uint32_t cur_iteration() const;  // the solver's, or an opened file's
+  // `resolve`: re-solve a No rivers solution's river subgames the walk needs (PL5; otherwise only cached ones are
+  // used). Queries asking for strategies resolve; header and reach-only queries (outlines) do not.
+  PathState path_state(const nav::Walk& w, bool resolve) const;
   void fill_range_fields(const nav::Walk& w, const PathState& ps, const api::NodeQuery& q,
                          api::NodeView& v) const;
   void refresh_values(const api::NodeQuery& q);
@@ -91,6 +136,22 @@ class OmahaBackend final : public SolveBackend {
   bool have_ev_ = false;
   std::array<double, 2> ev_{};
   uint32_t ev_it_ = 0;
+
+  // PL5: an opened file.
+  bool loaded_ = false;
+  std::string file_, solution_id_, provenance_, summary_root_, tree_provenance_;
+  uint32_t loaded_it_ = 0;
+  api::MetricVec metrics_;
+  OpenOptions open_opts_;
+  // Re-solved river subgames, most recently used first (pl5.md §3.4).
+  static constexpr size_t kSubgameCache = 4;
+  mutable std::mutex sub_mu_;
+  mutable std::list<std::pair<std::pair<uint32_t, int>, std::shared_ptr<const RiverSubgame>>> subs_;
 };
+
+// PL5: opens a hu_postflop_omaha file for browsing (solution_open routes the game here). Never throws: nullptr
+// with `out` = kIo, kFormat, kUnsupported or kOutOfMemory.
+std::unique_ptr<SolveBackend> open_omaha_solution(const std::string& path, api::Status& out,
+                                                  const OmahaBackend::OpenOptions& o = {});
 
 }  // namespace gs::session

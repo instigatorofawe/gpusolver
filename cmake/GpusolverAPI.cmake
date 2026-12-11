@@ -57,6 +57,7 @@ add_library(gpusolver_gsol STATIC
   src/gsol/hu_spot.cpp
   src/gsol/json.cpp
   src/gsol/node_fill.cpp
+  src/gsol/omaha_sol.cpp  # PL5: gs.sol/2 files of hu_postflop_omaha
   src/gsol/summaries.cpp)
 target_link_libraries(gpusolver_gsol
   PUBLIC  gpusolver_nav gpusolver_session gpusolver_spot gpusolver_core
@@ -85,7 +86,8 @@ add_library(gpusolver_hu STATIC
   src/session/hu_locks.cpp
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp
-  src/session/omaha_backend.cpp)  # PL4b: hu_postflop_omaha (OmahaSolver behind JobCore)
+  src/session/omaha_backend.cpp  # PL4b: hu_postflop_omaha (OmahaSolver behind JobCore)
+  src/session/omaha_resolve.cpp)  # PL5: river re-solves of No rivers files
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 

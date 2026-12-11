@@ -120,6 +120,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
     }
     stride_[p] = padded(h.size());
   }
+  if (!opts_.store_rivers && !opts_.browse_only) bad("store_rivers = false needs browse_only");
   max_hands_ = std::max(hands_[0].size(), hands_[1].size());
   row_ = padded(max_hands_);
 
@@ -172,7 +173,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
     par_width_ = sh.par_width;  // children of a first chance node; a river root: the river pass's cap
   }
   if (first_chance_depth_ < 0) rp_ = make_river_plan(tree);
-  const int threads = clamp_threads(opts_.num_threads, tree_shape(tree));
+  const int threads = opts_.browse_only ? 1 : clamp_threads(opts_.num_threads, tree_shape(tree));
   ThreadPoolOptions po;
   po.num_threads = threads;
   po.qos = opts_.qos;
@@ -180,7 +181,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
 
   // ---- Card-removal bins, rank groups, N ----
   subsets_ = std::make_unique<SubsetIndex>(hands_[0], hands_[1]);
-  if (tree.count(NodeKind::kShowdown) > 0)
+  if (tree.count(NodeKind::kShowdown) > 0 && !opts_.browse_only)  // PL5: a browse-only solver never traverses
     ranks_ = std::make_unique<OmahaRiverRanks>(variant_info(variant).exactly_two, hands_[0], hands_[1],
                                                std::move(unique), pool_.get());
   for (int p = 0; p < 2; ++p) {
@@ -242,14 +243,18 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
   for (uint32_t i = 0; i < tree.size(); ++i) {
     const TreeNode& n = tree.node(i);
     if (n.kind != NodeKind::kDecision) continue;
+    if (!opts_.store_rivers && n.street == Street::kRiver) {  // PL5: a No rivers file's solver
+      node_offset_[i] = SIZE_MAX;
+      continue;
+    }
     node_offset_[i] = total;
     total += size_t(num_boards(n.street)) * size_t(n.num_children) * size_t(stride_[n.player]);
   }
-  regret_.assign(total, 0.f);
+  if (!opts_.browse_only) regret_.assign(total, 0.f);
   cum_.assign(total, 0.f);
   for (int p = 0; p < 2; ++p) root_cfv_[p].assign(size_t(hands_[p].size()), 0.f);
 
-  make_workers(pool_->num_threads());
+  if (!opts_.browse_only) make_workers(pool_->num_threads());
 }
 
 OmahaSolver::~OmahaSolver() = default;
@@ -338,6 +343,7 @@ bool OmahaSolver::river_pass() const { return first_chance_depth_ < 0 && pool_->
 int OmahaSolver::num_threads() const { return pool_->num_threads(); }
 
 void OmahaSolver::set_num_threads(int n) {
+  if (opts_.browse_only) return;  // PL5: one thread, no workspaces
   int threads = n > 0 ? n : default_thread_count();
   threads = std::clamp(threads, 1, par_width_);
   if (threads == pool_->num_threads()) return;
@@ -460,12 +466,59 @@ size_t OmahaSolver::estimate_strategy_bytes(const ActionTree& tree, std::array<i
   return 2 * total * sizeof(float);
 }
 
+size_t OmahaSolver::estimate_browse_bytes(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                          bool store_rivers) {
+  if (k < 2 || k > 6) throw std::invalid_argument("OmahaSolver::estimate_browse_bytes: k must be 2..6");
+  const int s0 = street_index(tree.config().initial_street);
+  const int nb0 = 3 + s0;
+  std::array<size_t, kNumStreets> boards{};
+  size_t n = 1;
+  for (int s = s0; s < kNumStreets; ++s) {
+    boards[size_t(s)] = n;
+    n *= size_t(kNumCards - nb0 - (s - s0));
+  }
+  size_t cum = 0;
+  for (uint32_t i = 0; i < tree.size(); ++i) {
+    const TreeNode& nd = tree.node(i);
+    if (nd.kind != NodeKind::kDecision || (!store_rivers && nd.street == Street::kRiver)) continue;
+    cum += boards[size_t(street_index(nd.street))] * nd.num_children * size_t(padded(num_hands[nd.player]));
+  }
+  // The subset index as estimate_memory bounds it (the constructor needs it for num_combinations()).
+  const int M = (1 << k) - 2;
+  uint64_t all_subsets = 0;
+  for (int s = 1; s < k; ++s) {
+    uint64_t c = 1;
+    for (int i = 0; i < s; ++i) c = c * uint64_t(kNumCards - nb0 - i) / uint64_t(i + 1);
+    all_subsets += c;
+  }
+  const size_t hands = size_t(num_hands[0]) + size_t(num_hands[1]);
+  const uint64_t bins = 1 + std::min<uint64_t>(all_subsets, uint64_t(M) * hands);
+  return cum * sizeof(float) + hands * size_t(M) * 4 + hands * 4 + size_t(bins) * 8;
+}
+
 // ---------------------------------------------------------------------------
 // Strategies
 // ---------------------------------------------------------------------------
 
-const float* OmahaSolver::regret_row(NodeRef at) const { return regret_.data() + offset(at.node, at.board); }
-const float* OmahaSolver::cum_row(NodeRef at) const { return cum_.data() + offset(at.node, at.board); }
+bool OmahaSolver::stores(uint32_t node) const {
+  return node < node_offset_.size() && tree_->node(node).kind == NodeKind::kDecision && node_offset_[node] != SIZE_MAX;
+}
+
+namespace {
+void require_rows(bool stored, bool regrets) {
+  if (!stored) throw std::logic_error("OmahaSolver: this node's strategy is not stored (a solver without river rows)");
+  if (!regrets) throw std::logic_error("OmahaSolver: a browse-only solver has no regrets");
+}
+}  // namespace
+
+const float* OmahaSolver::regret_row(NodeRef at) const {
+  require_rows(stores(at.node), !opts_.browse_only);
+  return regret_.data() + offset(at.node, at.board);
+}
+const float* OmahaSolver::cum_row(NodeRef at) const {
+  require_rows(stores(at.node), true);
+  return cum_.data() + offset(at.node, at.board);
+}
 
 void OmahaSolver::average_strategy(NodeRef at, float* out) const {
   const TreeNode& n = tree_->node(at.node);
@@ -493,6 +546,7 @@ void OmahaSolver::current_strategy(NodeRef at, float* out) const {
 void OmahaSolver::set_average_strategy(NodeRef at, const float* strategy) {
   const TreeNode& n = tree_->node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("set_average_strategy: not a decision node");
+  require_rows(stores(at.node), true);
   float* s = cum_.data() + offset(at.node, at.board);
   const size_t st = size_t(stride_[n.player]);
   const int k = n.num_children, nh = num_hands(n.player);
@@ -752,6 +806,7 @@ void OmahaSolver::run_river_pass(int trav) {
 }
 
 void OmahaSolver::run(Mode m, int trav) {
+  if (opts_.browse_only) throw std::logic_error("OmahaSolver: a browse-only solver cannot traverse the tree");
   if (river_pass()) {
     switch (m) {
       case Mode::kTrain:

@@ -281,6 +281,24 @@ OmahaMemoryPlan omaha_memory(const ActionTree& tree, Variant v, std::array<int, 
 uint64_t omaha_available_bytes(const OmahaEngineOptions& o);
 // estimate() for kOmahaEngineId (registry.cpp routes on the engine id).
 api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOptions& opts);
+// PL5 (docs/design/pl5.md §2.3): one seat's hands counted per card and per card pair, so the hands that miss an
+// instance board (the root board plus up to two dealt cards) count without a pass over the hands.
+struct HandCardCounts {
+  int64_t n = 0;
+  std::array<int64_t, kNumCards> one{};
+  std::vector<int64_t> two = std::vector<int64_t>(size_t(kNumCards) * kNumCards, 0);  // [a * 52 + b], a < b
+  void add(CardMask hand);
+  int64_t present(CardMask dealt) const;  // hands without a card of `dealt` (0, 1 or 2 cards)
+};
+// The raw strategy/<street> payload of a save (u16 values before zstd; gsol_format.md §4.4): every mode's total
+// and the largest record. `root_board`: the spot's board (the tree's initial street).
+struct OmahaSaveBytes {
+  uint64_t standard = 0, no_rivers = 0, max_record = 0;
+};
+OmahaSaveBytes omaha_save_bytes(const ActionTree& tree, CardMask root_board,
+                                const std::array<HandCardCounts, 2>& counts);
+// The counts of a checked PLO spot's ranges (hands touching the board left out); errors as omaha_hand_counts.
+std::array<HandCardCounts, 2> omaha_card_counts(const HuSpot& s);
 
 // ---------------------------------------------------------------------------------------------------------
 // The hybrid backend before anything is built: GPU limits, the device-memory prediction, the automatic
