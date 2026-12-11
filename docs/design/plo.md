@@ -409,6 +409,8 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | hand-vs-hand equity | AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards = 1,304,560 / 2,172,016 (0.600622, no ties); eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | done (tests/test_plo_equity.cpp vs the independent oracle; once vs PHEvaluator, pl2.md §5.3) |
 | pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 / PL3r | postflop SPR ladder done (PL3, `pl3_golden_spr_ladder`); the preflop ladder waits for PL3r |
 | PLHE ≡ NL | same explicit ≤ pot sizes, all-in rules off: identical trees and solution bits on a river and a turn | nodes, bits | PL3 | done (`spot_pl3_pv1_solution_bits_equal`, pl3.md §5) |
+| K-card kernels | `k_fold` / `k_showdown` vs an O(n²) brute force, K = 2..6, raked and unraked; full PLO4 river 17,344 bins | chips, within 1e-6 relative | PL4 | done (tests/test_plo_engine.cpp, pl4.md §7.1) |
+| K = 2 engine vs `hu_postflop` (PV1) | `OmahaSolver` (hold'em rule) vs RefSolver on a river and a turn: same profile, and training | chips, % pot | PL4 | done (`plo_engine_pv1_*`, pl4.md §7.1) |
 | spot examples | `schemas/examples/v2/plo4_river_srp.ispot`, `plo4_turn_srp.ispot`, `plo4_hu_preflop.ispot` | gs.spot/2 | PL3 / PL4 / PL8 | open |
 | range weights | one `iso_f32_b64` and one `hands_u16_zstd_b64` round trip, with their spot keys | bytes | PL5 | open |
 | query_hands | a PLO4 river node: top-level `suits` rows equal the range-level fields; a drill-down page | combos, chips | PL6 | open |
