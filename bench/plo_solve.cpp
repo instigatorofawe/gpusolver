@@ -15,7 +15,7 @@
 //                    with --kernels: the GPU kernel's time on the same board next to the CPU kernels'.
 //   --gpu-check      as --gpu, and every batch is also evaluated by the CPU kernels: gate K2 (pl4g.md §3.3) on
 //                    every output, reported per traversal kind at the end.
-//   --offload-boards N, --gpu-threads N, --gpu-blocks N, --gpu-split N, --gpu-chunk N: batch and kernel shape.
+//   --offload-boards N, --gpu-threads N, --gpu-blocks N, --gpu-split N, --gpu-shared N: batch and kernel shape.
 
 #include <algorithm>
 #include <chrono>
@@ -255,10 +255,10 @@ int run_kernels(int k, const std::vector<Card>& board, int n, int reps, uint64_t
   time_batch(kOmahaShowdown, 1, &s1, &es);
   time_batch(kOmahaFold, 16, &f16, &e2);
   time_batch(kOmahaShowdown, 16, &s16, &e3);
-  std::printf("RESULT gpu_kernels k=%d hands=%d/%d threads=%d blocks=%d chunk_bins=%u chunks=%u fold_ms=%.3f "
+  std::printf("RESULT gpu_kernels k=%d hands=%d/%d threads=%d blocks=%d shared_bins=%u num_bins=%u fold_ms=%.3f "
               "showdown_ms=%.3f fold16_ms=%.3f showdown16_ms=%.3f fold16_ns_per_hand=%.2f "
               "showdown16_ns_per_hand=%.2f bitwise_cpu_fold=%.4f bitwise_cpu_showdown=%.4f\n",
-              k, h0.size(), h1.size(), sh.threads, sh.blocks, sh.chunk_bins, sh.chunks, f1 * 1e3, s1 * 1e3,
+              k, h0.size(), h1.size(), sh.threads, sh.blocks, sh.shared_bins, sh.num_bins, f1 * 1e3, s1 * 1e3,
               f16 * 1e3, s16 * 1e3, f16 * 1e9 / (16.0 * h0.size()), s16 * 1e9 / (16.0 * h0.size()),
               double(ef) / double(os), double(es) / double(os));
   return 0;
@@ -302,10 +302,9 @@ int run_solve(int k, const std::vector<Card>& board, int n, int pot, int stack, 
 #if GPUSOLVER_HAS_CUDA
     else {
       const cuda::OmahaCudaShape sh = cuda::omaha_terminals_shape(*s.offload());
-      std::printf("terminals: %s, %d threads x %d blocks, %u bins in %u chunks of %u, %d boards per batch, "
-                  "device %.1f MB\n",
-                  s.offload()->name(), sh.threads, sh.blocks, sh.num_bins, sh.chunks, sh.chunk_bins,
-                  g.offload_boards, double(s.offload()->device_bytes()) / 1e6);
+      std::printf("terminals: %s, %d threads x %d blocks, %u bins (%u shared), %d boards per batch, device %.1f MB\n",
+                  s.offload()->name(), sh.threads, sh.blocks, sh.num_bins, sh.shared_bins, g.offload_boards,
+                  double(s.offload()->device_bytes()) / 1e6);
     }
 #endif
   }
@@ -375,7 +374,7 @@ int main(int argc, char** argv) {
     else if (a == "--gpu-threads") g.cuda.threads = std::atoi(next().c_str());
     else if (a == "--gpu-blocks") g.cuda.blocks = std::atoi(next().c_str());
     else if (a == "--gpu-split") g.cuda.split = std::atoi(next().c_str());
-    else if (a == "--gpu-chunk") g.cuda.chunk_bins = uint32_t(std::atoi(next().c_str()));
+    else if (a == "--gpu-shared") g.cuda.shared_bins = uint32_t(std::atoi(next().c_str()));
 #endif
     else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());

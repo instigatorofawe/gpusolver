@@ -18,14 +18,15 @@ struct OmahaCudaOptions {
   int device = 0;
   int threads = 512;        // per block (multiple of 32, 64..1024)
   int blocks = 0;           // persistent blocks; 0: one wave (multiprocessors x blocks per multiprocessor)
-  int split = 0;            // blocks per task; 0: automatic (spread a small batch over the grid, at most 8)
-  uint32_t chunk_bins = 0;  // bins per shared-memory pass; 0: the most that fit, chunks of equal size
+  int split = 0;             // blocks per task; 0: automatic (spread a small batch over the grid, at most 4)
+  uint32_t shared_bins = 0;  // bins in shared memory (the smallest subsets first); 0: the zero bin and the subsets
+                             // of at most two cards, as far as they fit
 };
 
 // The kernel's launch shape for a backend (after construction).
 struct OmahaCudaShape {
   int threads = 0, blocks = 0;
-  uint32_t chunk_bins = 0, num_bins = 0, chunks = 0;
+  uint32_t shared_bins = 0, num_bins = 0;
 };
 
 class OmahaTerminals;  // implementation (omaha_backend.cpp)

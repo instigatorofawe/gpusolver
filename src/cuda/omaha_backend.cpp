@@ -3,6 +3,7 @@
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
@@ -138,23 +139,30 @@ OmahaTerminals::OmahaTerminals(const OmahaTerminalSetup& s, OmahaCudaOptions o) 
   check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, o.device), "device attributes");
   k_ = s.subsets->k();
   const uint32_t bins = s.subsets->num_bins();
+  // Device bin numbering: by subset size (then SubsetIndex's id), so the small subsets, which hold the most
+  // hands per bin, are the first bins and go to shared memory.
+  std::vector<uint32_t> dev_id(bins);
+  uint32_t small = 1;  // bins of at most two cards, with the zero bin
+  {
+    std::vector<uint32_t> by(bins);
+    for (uint32_t b = 0; b < bins; ++b) by[b] = b;
+    auto size_of = [&](uint32_t b) { return b == 0 ? 0 : std::popcount(s.subsets->bin_mask(b)); };
+    std::stable_sort(by.begin(), by.end(), [&](uint32_t x, uint32_t y) { return size_of(x) < size_of(y); });
+    for (uint32_t r = 0; r < bins; ++r) dev_id[by[r]] = r;
+    for (uint32_t b = 1; b < bins; ++b) small += size_of(b) <= 2;
+  }
   size_t static_smem = 0;
   check(omaha_static_smem_bytes(k_, &static_smem), "kernel attributes");
   const uint32_t cap = uint32_t((size_t(smem_optin) - static_smem - 64) / 8);
-  uint32_t chunk = o.chunk_bins ? std::min(o.chunk_bins, bins) : 0;
-  if (!chunk) {
-    const uint32_t nch = (bins + cap - 1) / cap;
-    chunk = (bins + nch - 1) / nch;
-  }
-  if (chunk > cap) throw std::invalid_argument("CUDA Omaha terminals: chunk_bins above the shared memory limit");
+  const uint32_t shared = o.shared_bins ? std::min(o.shared_bins, bins) : std::min(small, cap);
+  if (shared > cap) throw std::invalid_argument("CUDA Omaha terminals: shared_bins above the shared memory limit");
   int per_sm = 0;
-  check(omaha_blocks_per_sm(k_, o.threads, chunk, &per_sm), "occupancy");
+  check(omaha_blocks_per_sm(k_, o.threads, shared, &per_sm), "occupancy");
   if (per_sm < 1) throw std::runtime_error("CUDA Omaha terminals: the kernel does not fit on a multiprocessor");
   shape_.threads = o.threads;
   shape_.blocks = o.blocks > 0 ? o.blocks : per_sm * sms;
-  shape_.chunk_bins = chunk;
+  shape_.shared_bins = shared;
   shape_.num_bins = bins;
-  shape_.chunks = (bins + chunk - 1) / chunk;
   check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "creating a stream");
 
   const int M = s.subsets->per_hand();
@@ -163,7 +171,10 @@ OmahaTerminals::OmahaTerminals(const OmahaTerminalSetup& s, OmahaCudaOptions o) 
     const HandSet& h = *s.hands[p];
     const size_t n = size_t(h.size());
     n_[p] = uint32_t(n);
-    ids_[p].upload(s.subsets->ids(p, 0), n * size_t(M), "uploading subset ids");
+    std::vector<uint32_t> ids(n * size_t(M));
+    const uint32_t* src = s.subsets->ids(p, 0);
+    for (size_t x = 0; x < ids.size(); ++x) ids[x] = dev_id[src[x]];
+    ids_[p].upload(ids.data(), ids.size(), "uploading subset ids");
     masks_[p].upload(h.masks.data(), n, "uploading masks");
     std::vector<int32_t> same(n);
     for (size_t i = 0; i < n; ++i) same[i] = s.subsets->same_hand(p, int(i));
@@ -197,7 +208,7 @@ OmahaTerminals::OmahaTerminals(const OmahaTerminalSetup& s, OmahaCudaOptions o) 
     for (int b = 0; b < rk->num_boards(); ++b) ng[size_t(b)] = uint16_t(rk->num_groups(b));
     num_groups_.upload(ng.data(), ng.size(), "uploading group counts");
   }
-  scratch_.ensure(size_t(shape_.blocks) * 2 * std::max(n_[0], n_[1]), "allocating scratch");
+  scratch_.ensure(size_t(shape_.blocks) * omaha_scratch_per_block(n_[0], n_[1], bins, shared), "allocating scratch");
   counter_.ensure(1, "allocating the item counter");
 }
 
@@ -217,10 +228,10 @@ void OmahaTerminals::evaluate(int trav, const float* reach, size_t reach_floats,
   GsOmahaParams prm{};
   prm.k = uint32_t(k_);
   prm.num_bins = shape_.num_bins;
-  prm.chunk_bins = shape_.chunk_bins;
+  prm.shared_bins = shape_.shared_bins;
   prm.n_tasks = uint32_t(tasks.size());
   prm.split = o_.split > 0 ? uint32_t(o_.split)
-                           : uint32_t(std::clamp<size_t>(size_t(shape_.blocks) / tasks.size(), 1, 8));
+                           : uint32_t(std::clamp<size_t>(size_t(shape_.blocks) / tasks.size(), 1, 4));
   prm.trav = uint32_t(trav);
   GsOmahaArgs a{};
   for (int p = 0; p < 2; ++p) {

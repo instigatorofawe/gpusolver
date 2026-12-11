@@ -58,7 +58,8 @@ typedef struct GsOmahaTask {    /* one terminal evaluation (48 bytes; = gs::Omah
 typedef struct GsOmahaParams {
   uint32_t k;                   /* 2..6 */
   uint32_t num_bins;            /* subset bins, bin 0 the zero bin */
-  uint32_t chunk_bins;          /* bins per shared-memory pass (1..num_bins) */
+  uint32_t shared_bins;         /* bins [0, shared_bins) live in shared memory, the rest in the block's scratch
+                                   (1..num_bins); number the small subsets first */
   uint32_t n_tasks;
   uint32_t split;               /* blocks per task: the traverser hands are partitioned (>= 1) */
   uint32_t trav;                /* side[trav] is the traverser */
@@ -71,7 +72,8 @@ typedef struct GsOmahaArgs {
   const GsOmahaTask* tasks;
   const float* reach;
   float* out;                   /* must not overlap the reach rows a launch reads */
-  int64_t* scratch;             /* [blocks][2 * side[trav].n] */
+  int64_t* scratch;             /* [blocks][max(side[0].n, side[1].n) + num_bins - shared_bins]
+                                   (gs::cuda::omaha_scratch_per_block) */
   uint32_t* counter;            /* item counter of the persistent grid (reset by the launch function) */
 } GsOmahaArgs;
 

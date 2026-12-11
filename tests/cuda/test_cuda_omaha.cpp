@@ -176,8 +176,8 @@ void kernel_case(int k, bool exactly_two, const char* flop_s, int n, int rivers,
       for (size_t x = 0; x < want.size(); ++x) bad += std::bit_cast<uint32_t>(O[x]) != std::bit_cast<uint32_t>(want[x]);
       if (bad) {
         const cuda::OmahaCudaShape sh = cuda::omaha_terminals_shape(*be);
-        std::printf("  K1: k=%d trav=%d threads %d blocks %d chunk %u split %d: %zu of %zu outputs differ\n", k, trav,
-                    sh.threads, sh.blocks, sh.chunk_bins, o.split, bad, want.size());
+        std::printf("  K1: k=%d trav=%d threads %d blocks %d shared bins %u split %d: %zu of %zu outputs differ\n", k,
+                    trav, sh.threads, sh.blocks, sh.shared_bins, o.split, bad, want.size());
         for (size_t x = 0; x < want.size(); ++x)
           if (std::bit_cast<uint32_t>(O[x]) != std::bit_cast<uint32_t>(want[x])) {
             std::printf("    first at task %zu hand %zu: gpu %.9g model %.9g\n", x / os, x % os, O[x], want[x]);
@@ -189,21 +189,21 @@ void kernel_case(int k, bool exactly_two, const char* flop_s, int n, int rivers,
   }
 }
 
-std::vector<cuda::OmahaCudaOptions> shapes_for(uint32_t small_chunk) {
+std::vector<cuda::OmahaCudaOptions> shapes_for(uint32_t some_shared) {
   std::vector<cuda::OmahaCudaOptions> v;
   cuda::OmahaCudaOptions a;  // automatic
   v.push_back(a);
-  cuda::OmahaCudaOptions b;  // many chunks, 3 blocks per task, few blocks
+  cuda::OmahaCudaOptions b;  // a few shared bins (the rest global), 3 blocks per task, few blocks
   b.threads = 64;
   b.blocks = 5;
   b.split = 3;
-  b.chunk_bins = small_chunk;
+  b.shared_bins = some_shared;
   v.push_back(b);
-  cuda::OmahaCudaOptions c;  // 1024 threads, one block
+  cuda::OmahaCudaOptions c;  // 1024 threads, one block, only the zero bin shared
   c.threads = 1024;
   c.blocks = 1;
   c.split = 1;
-  c.chunk_bins = small_chunk * 3 + 1;
+  c.shared_bins = 1;
   v.push_back(c);
   return v;
 }
@@ -228,7 +228,7 @@ TEST(cuda_omaha_launch_validation) {
   GsOmahaArgs a{};
   p.k = 4;
   p.num_bins = 10;
-  p.chunk_bins = 10;
+  p.shared_bins = 10;
   p.n_tasks = 1;
   p.split = 1;
   CHECK(cuda::launch_omaha_terminals(48, 1, p, a, nullptr) == cudaErrorInvalidValue);
@@ -237,9 +237,9 @@ TEST(cuda_omaha_launch_validation) {
   p.k = 7;
   CHECK(cuda::launch_omaha_terminals(128, 1, p, a, nullptr) == cudaErrorInvalidValue);
   p.k = 4;
-  p.chunk_bins = 11;
+  p.shared_bins = 11;
   CHECK(cuda::launch_omaha_terminals(128, 1, p, a, nullptr) == cudaErrorInvalidValue);
-  p.chunk_bins = 10;
+  p.shared_bins = 10;
   p.split = 0;
   CHECK(cuda::launch_omaha_terminals(128, 1, p, a, nullptr) == cudaErrorInvalidValue);
   p.split = 1;
@@ -323,7 +323,7 @@ void solver_case(const TreeConfig& cfg, const char* board_s, Variant v, int n, i
   shape.threads = 128;
   shape.blocks = 3;
   shape.split = 2;
-  shape.chunk_bins = 211;
+  shape.shared_bins = 211;
   OmahaSolverOptions o2;
   o2.num_threads = 1;
   o2.offload_boards = 48;
