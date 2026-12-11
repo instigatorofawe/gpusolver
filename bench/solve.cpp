@@ -19,8 +19,13 @@
 //                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake). CAP 0 means
 //                           no rake (pfs rule; a warning is printed); an empty CAP is rejected
 // Solver:
-//   --backend cpu|hybrid|ref   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
-//                              ref = RefSolver (M3, single-threaded)
+//   --backend cpu|hybrid|ref|resident   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
+//                              ref = RefSolver (M3, single-threaded); resident (CUDA builds; prototype,
+//                              docs/design/eng_gpu_resident.md) = the device-resident engine (whole arena in device
+//                              memory, CUDA Graph replay of each iteration; turn and flop roots): when the spot is
+//                              not supported or does not fit, prints "resident: fallback ..." and runs hybrid.
+//                              Uses --gpu-threads, --gpu-lanes, --gpu-tg (persistent river blocks), --gpu-budget
+//   --no-graph              resident: issue each iteration's launches directly instead of replaying a CUDA Graph
 //   --threads N             pool participants (default: all cores); ref always runs 1 thread; cpu / hybrid
 //                           cap it at the spot's parallel width (1 for a river root): RESULT threads= is
 //                           effective. hybrid: the CPU pool (GPU submission and completion need no thread)
@@ -106,6 +111,9 @@
 #include "gpusolver/solver_ref.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "session/check_schedule.hpp"
+#if defined(GPUSOLVER_HAS_CUDA) && GPUSOLVER_HAS_CUDA
+#include "cuda/resident_solver.hpp"
+#endif
 
 namespace {
 
@@ -136,6 +144,7 @@ int main(int argc, char** argv) {
   double add = 1.5, force = 0.15, merge = 0.1, fine_ratio = 1.5, gpu_fraction = -1;
   bool iso = true, bits = false;
   [[maybe_unused]] bool cpu_eval = false, compare_eval = false;  // hybrid only
+  [[maybe_unused]] bool no_graph = false;                         // resident only
   std::string check_rule = "predict";
   double predict_safety = 0.5;
   std::string bet[3], raise[3];
@@ -211,6 +220,7 @@ int main(int argc, char** argv) {
     else if (a == "--gpu-lanes") gpu_lanes = int_val();
     else if (a == "--gpu-budget") gpu_budget_mib = int_val();
     else if (a == "--cpu-eval") cpu_eval = true;
+    else if (a == "--no-graph") no_graph = true;
     else if (a == "--compare-eval") compare_eval = true;
     else if (a == "--check-rule") check_rule = val();
     else if (a == "--predict-safety") predict_safety = std::atof(val().c_str());
@@ -223,14 +233,20 @@ int main(int argc, char** argv) {
     } else usage(("unknown flag " + a).c_str());
   }
 
+#if !(defined(GPUSOLVER_HAS_CUDA) && GPUSOLVER_HAS_CUDA)
+  if (backend == "resident") {
+    std::fprintf(stderr, "solve: --backend resident needs a CUDA build (GPUSOLVER_ENABLE_CUDA)\n");
+    return 2;
+  }
+#endif
 #if !GPUSOLVER_HAS_GPU_DEVICE
   if (backend == "hybrid") {
     std::fprintf(stderr, "solve: --backend hybrid needs a build with a GPU device (Metal, or GPUSOLVER_ENABLE_CUDA)\n");
     return 2;
   }
 #endif
-  if (backend != "cpu" && backend != "ref" && backend != "hybrid")
-    usage(("unknown --backend " + backend + " (cpu, hybrid, ref)").c_str());
+  if (backend != "cpu" && backend != "ref" && backend != "hybrid" && backend != "resident")
+    usage(("unknown --backend " + backend + " (cpu, hybrid, ref, resident)").c_str());
   if (gpu_fraction > 1) usage("--gpu-fraction must be in [0, 1]");
   if (!qos_name.empty() && qos_name != "interactive" && qos_name != "initiated" && qos_name != "utility")
     usage("--qos must be interactive, initiated or utility");
@@ -310,6 +326,33 @@ int main(int argc, char** argv) {
       o.chunk_size = chunk >= 0 ? chunk : 1;
       o.scratch_ring = ring >= 0 ? ring : 1;
       solver = std::make_unique<RefSolver>(tree, board, hands, o);
+    }
+#if defined(GPUSOLVER_HAS_CUDA) && GPUSOLVER_HAS_CUDA
+    if (backend == "resident") {
+      cuda::ResidentSolverOptions o;
+      o.use_isomorphism = iso;
+      o.gpu_threads = gpu_threads;
+      o.gpu_lanes = gpu_lanes;
+      o.gpu_blocks = gpu_tg;
+      o.gpu_memory_budget = size_t(gpu_budget_mib) << 20;
+      o.cuda_graph = !no_graph;
+      try {
+        auto s = std::make_unique<cuda::ResidentSolver>(tree, board, hands, o);
+        char buf[192];
+        std::snprintf(buf, sizeof buf,
+                      " gpu_device=\"%s\" gpu_lanes=%d gpu_blocks=%d gpu_buffers=%.3f GiB graph=%d launches_per_iter=%d",
+                      s->gpu_device().c_str(), s->gpu_lanes(), s->gpu_blocks(),
+                      double(s->gpu_buffer_bytes()) / double(1u << 30), int(s->cuda_graph()),
+                      s->launches_per_iteration());
+        extra = buf;
+        solver = std::move(s);
+      } catch (const std::exception& e) {
+        std::printf("resident: fallback to hybrid (%s)\n", e.what());
+        backend = "hybrid";
+      }
+    }
+#endif
+    if (solver) {
 #if GPUSOLVER_HAS_GPU_DEVICE
     } else if (backend == "hybrid") {
       HybridSolverOptions o;
@@ -471,6 +514,9 @@ int main(int argc, char** argv) {
       if (auto* c = dynamic_cast<CpuSolver*>(solver.get())) ar = &c->arena();
 #if GPUSOLVER_HAS_GPU_DEVICE
       if (auto* h = dynamic_cast<HybridSolver*>(solver.get())) ar = &h->arena();
+#endif
+#if defined(GPUSOLVER_HAS_CUDA) && GPUSOLVER_HAS_CUDA
+      if (auto* r = dynamic_cast<cuda::ResidentSolver*>(solver.get())) ar = &r->arena();
 #endif
       uint64_t hash = 1469598103934665603ull;  // FNV-1a over both regions
       if (ar)
