@@ -207,11 +207,21 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // MC12a (docs/design/mc12a.md): local best response against a heads-up preflop-rooted solution (an nlhe_mccfr
   // blueprint or preflop solution, or a pushfold_exact one; live or opened). The strategy is copied out of the
   // backend (a live job: at the next batch boundary), then the deals are played on the caller's thread with
-  // q.threads workers. Blocking: seconds to minutes. kUnsupported for more than two seats, a heads-up engine's
+  // q.threads workers. Blocking: seconds to minutes. kUnsupported for a heads-up engine's
   // solution, or a blueprint whose abstraction (or leaf equities) is not at hand, or preflop "lbr" on the whole game
-  // without the class table; kInvalidArgument for a bad query. Options that do not apply (extra sizes without a
-  // postflop blueprint) are reported in gs.lbr/1's `warnings` (gui_contracts.md §4.19).
+  // without the class table (heads-up); kInvalidArgument for a bad query. Options that do not apply (extra sizes
+  // without a postflop blueprint) are reported in gs.lbr/1's `warnings` (gui_contracts.md §4.19).
   LbrReport lbr(const LbrQuery& q) noexcept;
+  // MC12b (docs/design/mc12b.md): a solution of 3+ seats is measured by the multiway LBR (every seat in turn against
+  // the solution, with a self-play baseline: per-seat gains, their sum a lower bound on NashConv, rake or not);
+  // `extra_sizes` and `path` are kUnsupported there, `equity` "range" is reported in `warnings` as not applicable.
+  // MC12b: head-to-head of this solution (A) against `opponent` (B): A in one seat, B in every other, rotated over
+  // the hero seats with the same cards, with AIVAT's variance reduction; the gs.h2h/1 report also holds the plain
+  // Monte Carlo estimate and the unbiasedness check. Both must be nlhe_mccfr or pushfold_exact preflop-rooted
+  // solutions (live or opened) of the same spot and tree; their card abstractions may differ. Blocking like lbr().
+  // kUnsupported for other solutions or different games (the first difference named), kInvalidArgument for a bad
+  // query.
+  H2hReport head_to_head(const Solution& opponent, const H2hQuery& q) noexcept;
   ~Solution();
 
  private:

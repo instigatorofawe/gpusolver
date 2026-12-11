@@ -682,8 +682,9 @@ TEST(mc12a_lbr_raked_report) {
   CHECK(j["note"].get<std::string>().find("not a bound") != std::string::npos);
 }
 
-// Three seats: kUnsupported (LBR here is heads-up only).
-TEST(mc12a_lbr_refuses_three_seats) {
+// Three seats: MC12b's multiway LBR (mc12b.md §3.3; MC12a refused them with kUnsupported). Extra sizes and subgames
+// stay refused there; "range" equity is reported as not applicable.
+TEST(mc12a_lbr_three_seats_multiway) {
   const std::array<double, 3> st{10, 10, 10};
   const std::string spot = gs::pushfold::pushfold_spot_json(gs::pushfold::pushfold_spot(3, st, 0.0));
   JobRef job;
@@ -692,6 +693,35 @@ TEST(mc12a_lbr_refuses_three_seats) {
   SolRef s(job->solution());
   CHECK(bool(s));
   if (!s) return;
-  const LbrReport r = s->lbr(LbrQuery{});
-  CHECK(r.status.code == Code::kUnsupported);
+  LbrQuery q;
+  q.deals = 300;
+  q.threads = 2;
+  q.samples = 32;
+  q.boards = 4;
+  const LbrReport r = s->lbr(q);
+  CHECK(r.status.ok());
+  if (!r.status.ok()) {
+    std::fprintf(stderr, "  3-seat lbr: %s\n", r.status.message.c_str());
+    return;
+  }
+  const json j = json::parse(r.report_json);
+  CHECK(j["schema"] == "gs.lbr/1" && j["multiway"] == true && j["seats"].size() == 3);
+  CHECK(j["seats"][0].contains("gain_mbb") && j["seats"][0].contains("self_mbb") && j.contains("gain_sum_mbb"));
+  CHECK(j["warnings"].size() == 1);  // equity "range" does not apply
+  CHECK(std::abs(j["gain_sum_mbb"].get<double>() / 3 - r.lbr_mbb) <= 1e-6 * (1 + std::abs(r.lbr_mbb)));  // no rake
+  std::printf("  3 seats: LBR %.0f +- %.0f mbb, gain sum %.0f mbb, %.2f s\n", r.lbr_mbb, r.se_mbb,
+              j["gain_sum_mbb"].get<double>(), r.seconds);
+  LbrQuery x = q;
+  x.extra_sizes = "25";
+  CHECK(s->lbr(x).status.code == Code::kUnsupported);
+  x = q;
+  x.samples = 0;
+  CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
+  x = q;
+  x.samples = 65536;  // samples x boards is capped (each worker keeps that many deals)
+  x.boards = 2;
+  CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
+  x.samples = 1 << 30;
+  x.boards = 4096;  // no overflow in the product
+  CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
 }

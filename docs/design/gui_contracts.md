@@ -417,6 +417,7 @@ tests, as for C1–C9 (gui.md §6).
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
 | `LbrQuery`, `LbrReport`, `Solution::lbr`; the `gs.lbr/1` report | types.hpp, engine.hpp | **implemented (MC12a, 2026-12-09)** (`mc12a.md`, §4.19) | MC12a | V7 (`mc12a_lbr`); a future exploitability panel |
+| `LbrQuery::samples`, `boards`; `Solution::lbr` on 3+ seats (multiway `gs.lbr/1`); `H2hQuery`, `H2hReport`, `Solution::head_to_head`; the `gs.h2h/1` report | types.hpp, engine.hpp | **implemented (MC12b, 2026-12-10)** (`mc12b.md`, §4.19b) | MC12b | V8 / MC17 (`mc12a_lbr`) |
 | `AbstractionPreset`, `abstraction_presets()`, `AbstractionFileState`, `abstraction_cache_entry()` | engine.hpp | **implemented (UA3, 2026-12-09)** (`ua3.md`, §4.20) | UA3 | the preflop setup tab's Postflop section |
 | C7 additions | `tests/fixtures/{api,categories,store}` | **updated (E6, E9)**: `v02_nav_categories_X_B18_C_D8d.json` (real) and `dump_fixtures` calling E9's queries (§4.8) | E6, E9 | UI tests, previews |
 
@@ -1346,7 +1347,7 @@ side of preflop_scope.md §6 V7; the algorithm, its bias and the measurements ar
 |---|---|---|
 | `LbrQuery` | types.hpp | `deals` (100,000; each played twice, the responder in either seat), `seed`, `threads` (0 = all cores), `max_seconds` (0 = no cap), `extra_sizes` (the responder's extra bet sizes, pot percentages, `"25,150"`), `preflop` (`"call"`, the default, or `"lbr"`), `equity` (`"range"`, the default, or `"calling_range"`), `path` (`""`: the whole game; `<flop root>/D<flop>`: that subgame), `tables_dir` (preflop `"lbr"`: the directory of `hu_class.gseq`; `""` = the gs_equity cache) |
 | `LbrReport` | types.hpp | `status`, `report_json` (`gs.lbr/1`), `lbr_mbb`, `se_mbb`, `deals`, `seconds` |
-| `Solution::lbr(q)` | engine.hpp | LBR on a live job or an opened file: an `nlhe_mccfr` blueprint or preflop solution, or a `pushfold_exact` one, heads-up |
+| `Solution::lbr(q)` | engine.hpp | LBR on a live job or an opened file: an `nlhe_mccfr` blueprint or preflop solution, or a `pushfold_exact` one; heads-up here, 3+ seats since MC12b (§4.19b) |
 
 **Threading.** `lbr` blocks the caller's thread: seconds to minutes (mc12a.md §4: 600-1,800 hands a second at 6
 threads on a real blueprint). The backend is held only to copy the strategy (a live job: at its next batch boundary);
@@ -1359,7 +1360,7 @@ at a chunk of 32 deals, `timed_out` is true and the numbers are not reproducible
 `"lbr"` with `"calling_range"` (mc12a.md §5): the paper's variant goes negative against our blueprints and then
 bounds nothing. A subgame (`path`) starts at the flop and ignores `preflop` (it needs no class table).
 
-**Codes.** `kUnsupported`: more than two seats, a heads-up engine's (`hu_postflop`) solution, a blueprint whose
+**Codes.** `kUnsupported`: more than two seats (until MC12b; since then the multiway LBR, §4.19b), a heads-up engine's (`hu_postflop`) solution, a blueprint whose
 abstraction or leaf equities are not at hand, or preflop `"lbr"` on the whole game without `hu_class.gseq` in
 `tables_dir` (or the cache). `kInvalidArgument`: `deals` < 1, `preflop` or `equity` not one of the names, a `path`
 that is not a flop decision (or is below one), malformed `extra_sizes`. `kNotFound`: a path with no such node (as `navigate`).
@@ -1380,6 +1381,51 @@ convention, so they compare with `gs.flop_eval/1`'s `t1.br`).
 | `rich_nodes` | the largest richer tree per responder position (OOP, IP); 0 without extra sizes |
 | `unmapped_decisions`, `unmapped_fallback`, `unmapped_actions`, `unmapped_runs`, `unmapped_value_mbb` | with extra sizes: blueprint decisions the translation cannot place (the template has no decision left there, typically its all-in was called where the richer tree leaves chips behind); the blueprint then checks or calls (`unmapped_fallback` `"check_call"`, `unmapped_actions` counts it), the runs that reached one, and their share of `lbr_mbb` |
 | `warnings` | options that were not (fully) used: extra sizes without a postflop blueprint (push/fold, preflop only), size lists the richer tree leaves as they are (a donk street set to `"none"`, one size after a raise); empty otherwise |
+
+### 4.19b MC12b additions: multiway LBR and head-to-head (C1; 2026-12-10)
+
+Additive: two fields at the end of `LbrQuery`, two types after `LbrReport` and one `Solution` method; `Solution::lbr`
+now measures solutions of 3+ seats instead of refusing them. The heads-up path and its report are unchanged. The
+algorithms, their bias and the measurements are in mc12b.md.
+
+| Addition | Where | What |
+|---|---|---|
+| `LbrQuery::samples`, `boards` | types.hpp | 3+ seats: opponent-hand tuples per responder decision (256) and board completions per tuple (16) |
+| `Solution::lbr` on 3+ seats | engine.hpp | the multiway LBR: every seat in turn against the solution, with a self-play run on the same deals |
+| `H2hQuery` | types.hpp | `deals` (100,000; each played once per hero seat), `seed`, `threads`, `max_seconds`, `preflop_boards` (64), `hero_seats` (ids or indexes, comma separated; `""` = every seat) |
+| `H2hReport` | types.hpp | `status`, `report_json` (`gs.h2h/1`), `value_mbb`, `se_mbb`, `plain_mbb`, `plain_se_mbb`, `variance_factor`, `deals`, `seconds` |
+| `Solution::head_to_head(opponent, q)` | engine.hpp | this solution (A) against `opponent` (B): A in one seat, B in every other, rotated over the hero seats with the same cards; AIVAT estimate and plain Monte Carlo on the same hands |
+
+**Threading** as `lbr` (§4.19): each backend is held only to copy its strategy, the hands are played on the caller's
+thread with `threads` workers, the same bits for any thread count without `max_seconds`.
+
+**Codes.** `lbr` with 3+ seats: kUnsupported for `extra_sizes` or a `path` (the whole game with the solution's sizes
+only), kInvalidArgument for `samples` < 1, `boards` outside 1-4096 or `samples` x `boards` above 65,536 (each
+worker keeps that many sampled deals); `equity` `"range"` is reported in `warnings`
+(the multiway responder always values a called bet against the hands that continue). `head_to_head`: kUnsupported
+when either side is not an `nlhe_mccfr` or `pushfold_exact` preflop-rooted solution, or the two are not the same
+game (seats, tree, chips at a node, rake, ranges, terminal model: the first difference is named; card abstractions
+may differ); kInvalidArgument for `deals` < 1, `preflop_boards` outside 1-4096 or an unknown hero seat.
+
+**Multiway `gs.lbr/1`.** The keys of §4.19, with `multiway: true`; `seats` has an entry per seat with `value_mbb`,
+`se_mbb`, `self_mbb`, `self_se_mbb` (the solution's own winnings in that seat on the same deals), `gain_mbb`,
+`gain_se_mbb` (value - self, paired); `gain_sum_mbb`, `gain_sum_se_mbb` (a lower bound on NashConv, rake or not);
+`lbr_mbb` is the mean of the seats' values; `tuples_dropped`; `query` adds `samples`, `boards`; the `unmapped_*` keys
+and `rich_nodes` are 0.
+
+**`gs.h2h/1`.** Values are A's net winnings in mbb per hand.
+
+| Key | Content |
+|---|---|
+| `schema` | `"gs.h2h/1"` |
+| `a`, `b` | each side's `source` as in `gs.lbr/1` |
+| `query`, `units` | the query as used (`threads` resolved); the units |
+| `value_mbb`, `se_mbb` | AIVAT over the hero seats |
+| `plain_mbb`, `plain_se_mbb` | plain Monte Carlo on the same hands |
+| `diff_mbb`, `diff_se_mbb`, `diff_z` | plain - AIVAT per deal: 0 in expectation (the unbiasedness check) |
+| `variance_factor`, `plain_equivalent_deals` | var(plain) / var(AIVAT) per deal; deals x factor |
+| `seats` | per hero seat `{seat, value_mbb, se_mbb, plain_mbb, plain_se_mbb, variance_factor}` |
+| `deals`, `seconds`, `deals_per_s`, `timed_out`, `raked`, `note` | |
 
 ### 4.20 UA3 addition: abstraction presets and their cache state (C1; 2026-12-09)
 

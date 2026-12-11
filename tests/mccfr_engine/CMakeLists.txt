@@ -118,3 +118,10 @@ add_test(NAME gpusolver_mccfr_mc12a_lbr_smoke
           --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,4 --deals 100 --lbr-threads 2
           --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --extra 25,150 --paper
           --json ${CMAKE_CURRENT_BINARY_DIR}/mc12a_lbr_smoke.json)
+# MC12b (docs/design/mc12b.md §5): the same tool on the 6-max blueprint example over synthetic buckets, trained for 1
+# and 2 rounds: the multiway LBR (every seat and self-play, both preflop rules) and, at the second point, AIVAT
+# head-to-head against the first.
+add_test(NAME gpusolver_mccfr_mc12b_multiway_smoke
+  COMMAND mc12a_lbr train --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb_blueprint.ispot
+          --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,2 --deals 64 --lbr-threads 2 --samples 64
+          --boards 8 --paper --h2h-prev --h2h-deals 200 --json ${CMAKE_CURRENT_BINARY_DIR}/mc12b_multiway_smoke.json)

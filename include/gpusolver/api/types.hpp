@@ -648,12 +648,40 @@ struct LbrQuery {
   std::string equity = "range";  // a bet's called branch: "range" (the paper's) or "calling_range"
   std::string path;              // "": the whole game; a flop decision "<flop root>/D<flop>": that subgame only
   std::string tables_dir;        // preflop "lbr": the directory of hu_class.gseq ("" = the gs_equity cache)
+  // MC12b (docs/design/mc12b.md §3; gui_contracts.md §4.19b): solutions of 3+ seats are measured by the multiway LBR,
+  // which values actions on sampled opponent hands: `samples` tuples per decision, `boards` completions each
+  // (samples >= 1, boards 1-4096, samples x boards <= 65536; else kInvalidArgument).
+  int32_t samples = 256;
+  int32_t boards = 16;
 };
 struct LbrReport {
   Status status;
   std::string report_json;  // gs.lbr/1 (gui_contracts.md §4.19, mc12a.md §2.4)
   double lbr_mbb = 0;       // the responder's mean winnings over both seats, mbb per hand (no rake: <= exploitability)
   double se_mbb = 0;        // its standard error
+  int64_t deals = 0;
+  double seconds = 0;
+};
+
+// Solution::head_to_head (MC12b, docs/design/mc12b.md §2; preflop_scope.md §6 V8; gui_contracts.md §4.19b): this
+// solution (A) against another of the same spot and tree (B), A in one seat and B in every other, rotated over the
+// hero seats with the same cards; AIVAT (Burch et al. 2018) removes most of the luck.
+struct H2hQuery {
+  int64_t deals = 100000;      // deals sampled; each is played once per hero seat
+  uint64_t seed = 1;
+  int32_t threads = 0;         // 0 = all cores
+  double max_seconds = 0;      // 0 = no cap (the result is then the same bits for any thread count)
+  int32_t preflop_boards = 64; // boards per deal for the preflop check-down values (1-4096; else kInvalidArgument)
+  std::string hero_seats;      // the seats A plays in turn, seat ids or indexes, comma separated; "" = every seat
+};
+struct H2hReport {
+  Status status;
+  std::string report_json;     // gs.h2h/1 (gui_contracts.md §4.19b)
+  double value_mbb = 0;        // A's mean winnings per hand (AIVAT), mbb
+  double se_mbb = 0;
+  double plain_mbb = 0;        // the same hands' plain Monte Carlo estimate
+  double plain_se_mbb = 0;
+  double variance_factor = 0;  // var(plain) / var(AIVAT)
   int64_t deals = 0;
   double seconds = 0;
 };

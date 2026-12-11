@@ -80,6 +80,17 @@ struct AbstractRootPolicy {
   }
 };
 
+// MC12b (docs/design/mc12b.md §4): an evaluator's copy of a solution's strategy (SolveBackend::policy_snapshot), opaque
+// to the session layer, for head-to-head matches between two solutions (Solution::head_to_head), run off the
+// backends' threads.
+class PolicySnapshot {
+ public:
+  virtual ~PolicySnapshot() = default;
+  // The match of this snapshot (side A) against `other` (side B); a report with kUnsupported when `other` is of
+  // another kind or game. Throws std::invalid_argument for a bad query.
+  virtual api::H2hReport head_to_head(const PolicySnapshot& other, const api::H2hQuery& q) const = 0;
+};
+
 // What the save hook gets besides the backend's own state (provenance, gs.sol/2 header).
 struct SaveContext {
   api::Progress progress;      // final snapshot: metrics, trace, iteration, elapsed
@@ -188,6 +199,13 @@ class SolveBackend {
     (void)q;
     out = {api::Code::kUnsupported, "local best response needs a heads-up preflop-rooted solution", ""};
     return {};
+  }
+
+  // ---- MC12b: a copy of the solution's current strategy for head-to-head matches (called like a query); null and
+  // `out` set when the solution cannot play one. Default: kUnsupported.
+  virtual std::shared_ptr<const PolicySnapshot> policy_snapshot(api::Status& out) {
+    out = {api::Code::kUnsupported, "head-to-head needs an nlhe_mccfr or pushfold_exact preflop-rooted solution", ""};
+    return nullptr;
   }
 };
 

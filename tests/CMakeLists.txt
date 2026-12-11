@@ -191,6 +191,7 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread")
   # The nlhe_mccfr / flop engines and their jobs, without the long numeric references.
   add_test(NAME tsan_gpusolver_mccfr_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_mccfr_tests> COMMAND gpusolver_mccfr_tests
     -mc11_evaluate_flop -mc11_project_round_trip -mc11c_es_on_flop_set -mc11c_flops_eval -mc12a_lbr
+    -mc12b_mwlbr_hu_pushfold_br -mc12b_mwlbr_seat_reduction -mc12b_mwlbr_hu_blueprint_vs_mc12a
     -mc14_flop_sampled_best_response -mc14_river_exact_best_response -mc14_api_three_way_flop_solve_save_open
     -mc19_values_hu_equity_leaves_exact -mc19_values_3way_pushfold_vs_brute_force -mc8_class_game_leaves_match_es_game
     -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown)
