@@ -351,3 +351,145 @@ confirmed):
    `query_hands` with a worker-owned `HandQueryCache`; C7 fixtures `query_hands_plo4_{flop,turn,river}.json`.
 2. Node values below the root (EV, turn / flop equity) for the view, from PL4b's value pass.
 3. PL6x additions (plo_ui.md §7.2) and the `hu_postflop_omaha_stub` engine, when scheduled.
+
+## 10. PL6w: the wiring slice (`Solution::query_hands`, node values below the root)
+
+Package pl6w (plo_scope.md row PL6, remainder items 1 and 2 of §9). Branch `pl/pl6w` from main 7853eb31,
+2026-12-11, after PL4b, PL5 and PL8b merged. PL6x and every GUI view (PL7) stay out of scope.
+
+### 10.1 Scope
+
+| Item | This slice | Where |
+|---|---|---|
+| `Solution::query_hands(const HandTableQuery&) const noexcept` (plo.md §6.3) | **yes**, a query like `node()`: cancellation by epoch, served by the worker at a batch boundary on a live job, inline on an opened file | `include/gpusolver/api/engine.hpp`, `src/api/facade.cpp` |
+| `SolveBackend::query_hands` virtual | **yes**, default `kUnsupported` ("this solution has no hand tables"): every hold'em engine, the stubs and PL8b's `VariantBackend` | `src/session/solve_backend.hpp` |
+| `OmahaBackend::query_hands` | **yes**: path and seat resolution, the node's per-seat data from its `PathState` (re-solved rivers of a No rivers file included), a per-backend `HandQueryCache` (128 MiB) and a small per-node data cache | `src/session/omaha_backend.*` |
+| Node values below the root (§9 item 2) | **yes, live solvers**: per-hand EV and action EV at every decision, chance and terminal node (one average-profile traversal of the node's subtree per seat, `OmahaSolver::node_values`); equity at river and turn nodes (`OmahaSolver::node_equity`, the solver's rank tables). **Opened files**: EV, action EV and equity at river nodes (a transient river solver); none at turn and flop nodes. **Flop-node equity**: not served (§10.6) | `include/gpusolver/solver_omaha.hpp`, `src/core/solver_omaha.cpp`, `src/session/omaha_resolve.*` |
+| C7 fixtures `query_hands_plo4_{flop,turn,river}.json` | **yes**, plus a drill-down page; written by `dump_fixtures --plo`, checked by a test within a tolerance (real-engine floats are not byte-stable across compilers) | `tests/fixtures/plo/api/`, `tools/dump_fixtures/plo_fixtures.*` |
+| PLO preflop rows (PL8b `variant_class_rows` through the `iso` key) | **no**, follow-up (§10.6): `query_hands` needs a 3-5 card board today, and a preflop view needs a 270,725-hand (PLO4) to 20,358,520-hand (PLO6) list spread from 16,432-962,988 class rows | |
+| NodeView range-level values below the root (`seat_ev` / `seat_equity` of PLO inner nodes) | **no**: NodeView output stays as on main; the same `node_values` can fill it later | |
+
+Hold'em paths, saves and goldens are untouched: the new virtual has a default, `HuBackend` and the other
+backends do not override it, the C7 dumper's existing files are unchanged (the new `Capabilities` field is not
+printed, §10.2), and no hold'em source file changes behaviour.
+
+### 10.2 Contracts (C1 additive)
+
+```cpp
+// engine.hpp (includes api/hand_query.hpp)
+HandTablePage Solution::query_hands(const HandTableQuery& q) const noexcept;
+// api/hand_query.hpp
+struct HandTableQuery { ...; uint64_t epoch = 0; };        // (+) cancellation, as NodeQuery::epoch
+struct HandTablePage  { ...; uint32_t values_iteration = 0; };  // (+) the iteration of ev / action_ev (0: none)
+// types.hpp
+struct Capabilities { ...; bool hand_tables = false; };   // (+) query_hands is served (OmahaBackend: true)
+// session/solve_backend.hpp
+virtual api::HandTablePage query_hands(const api::HandTableQuery& q);   // default kUnsupported at ""
+```
+
+Statuses: an unknown path is the navigator's (`kNotFound` / `kInvalidArgument`, location the token); `seat`
+outside -1..1 is `kInvalidArgument` at `seat`; `seat = -1` at a chance or terminal node (no actor) is
+`kInvalidArgument` at `seat` ("name a seat"); a stale or closed live job `kStale`; a cancelled query
+`kCancelled`; every other status comes from `gs::query_hands` (pl6.md §2). `available` (PL6) says which value
+columns carry data at the node, so a column without data is greyed, never shown as zeros; an `eq` / `ev` filter
+term on such a node is `kUnsupported` at `filter` (PL6's rule).
+
+**Nodes.** Decision nodes (the actor's strategy, `actions`), chance nodes (the board before the deal, no
+actions; a seat must be named) and terminal nodes (a seat must be named). The board of the view is the node's
+board instance: under a No rivers file a river node is the re-solved subgame's, exactly as `node()` shows it.
+
+**Values** (nodeview.md §5's units: engine chips, the pot share at the node, after rake):
+
+| Source | Reach, strategy, freq | Matchups | EV, action EV | Equity |
+|---|---|---|---|---|
+| live job, any node | current iteration | yes | current iteration, on demand | river and turn nodes |
+| opened Standard file | stored strategies | yes | river nodes | river nodes |
+| opened No rivers file | stored + re-solved rivers | yes | river nodes (re-solved strategies) | river nodes |
+
+`values_iteration` is the live job's iteration when EVs were computed (the page's values are always current:
+there is no stale read, since they are computed for the node on demand), the file's iteration for an opened
+file, 0 when the page carries no EV.
+
+### 10.3 Algorithms
+
+**Routing.** `Solution::query_hands` runs `backend.query_hands(q)` through `Impl::run(q.epoch, ...)`, as
+`node()`; exceptions become `kInternal` / `kOutOfMemory` with the path as location.
+
+**Node data.** `OmahaBackend::query_hands` walks `q.path` (the navigator), builds the `PathState` with
+re-solves (a No rivers file re-solves the river the path reaches, as `node(kStrategy)` does), and keeps one
+`NodeData` per node instance: both seats' reach, the actor's strategy and action tokens, the board and the pot.
+Matchups, equity and EVs are filled lazily, only when the query asks for them (fields, sort key, or an
+`eq` / `ev` filter term). The last 4 `NodeData` are kept (LRU, keyed by the walk's node ids and board
+instances, plus the iteration on a live job), so paging and drilling down at one node computes its values once.
+`HandQueryCache` (PL6's per-board facts, 128 MiB) lives with the backend (one per worker or opened solution).
+
+**Matchups.** `k_fold` with payoff 1 over the solver's own `SubsetIndex` (now exposed read-only:
+`OmahaSolver::subsets()`; a browse-only solver has one too): m_s[i] = Σ_j compatible r_{1-s}[j].
+
+**EV (live): `OmahaSolver::node_values(NodeRef at, reach)`.** For each seat t, one average-profile walk from
+`at` (the walk the value pass runs from the root; `Mode::kAverage`, worker 0, no pool fan-out: the
+workspace rows are indexed by tree depth, so a walk can start at any node) with the opponent's reach at the node
+gives cfv_t (chips / N per unit of opponent reach). Then
+
+  ev_t[i] = cfv_t[i] · N / m_t[i] + starting_pot / 2 + commit_t(at)        (0 where m_t[i] = 0)
+
+(nodeview.md §5's formula; payoffs are net of the hand's start, so the node's own commitment converts them to
+the pot share at the node; with rake the payoffs are the raked ones). At the actor's node each child is walked
+separately for the actor: action_ev_a[i] = cfv_a[i] · N / m[i] + starting_pot / 2 + commit_actor(at), so
+Σ_a σ_a · action_ev_a = ev per hand (the walk combines the children the same way) and a fold is 0. At the root
+this is `root_values()` (same walk, same reach). The walk runs on the worker thread between batches (queries
+are served there), so it never races an iteration. Cost: at most one average-profile iteration of the node's
+subtree per seat; a river node's subtree is small.
+
+**EV (opened files): a transient river solver.** A browse-only solver cannot traverse. For a river node X
+below river root R (the first river decision of the line, or node 0 of a river-root spot), `river_eval`
+(omaha_resolve) builds R's subtree (`river_subtree`; the whole tree for a river root), a training-capable
+`OmahaSolver` over the hands with reach > 0 at R (weights = that reach), sets every decision's average strategy
+from the file (Standard) or the re-solved subgame (No rivers), and runs `node_values` at X with the reach at X.
+The shifted tree keeps the pot, the commitments relative to the river root and the rake, so the EVs are in the
+same units (`starting_pot' / 2 + commit'` = `starting_pot / 2 + commit`). Cached through `NodeData`.
+
+**Equity: `OmahaSolver::node_equity(NodeRef at, trav, opp_reach, out)`.** Every distinct river board below
+`at` (1 at a river node, 48 at a turn node), all equally likely: per board b, `k_fold` (payoff 1) gives the
+compatible opponent reach a_b[i] and `k_showdown` (payoff 1) the win − lose w_b[i]; then
+equity[i] = Σ_b (w_b[i] + a_b[i]) / (2 Σ_b a_b[i]) in f64 (0 where the sum is 0). Each hand pair (i, j) without a
+common card meets on the same number of rivers (52 − 4 − 2K at a turn), so this is nodeview.md §5's "all runouts
+equally likely". Boards run in batches of 16 on the solver's pool, each into its own slot, and the slots are
+summed in board order: the same bits for any thread count. Needs the solver's rank tables, so live solvers
+only; opened files get river equity from the transient river solver. At a river node it equals PL6's
+`omaha_query_data` equity.
+
+### 10.4 Gates
+
+| Gate | Threshold | How |
+|---|---|---|
+| W1 routing | `Solution::query_hands` on a live PLO job equals `gs::query_hands(omaha_query_data(...))` on the same solver state at the river root and a river node (rows, totals bit for bit for reach / freq; values within 1e-6 relative); hold'em and PLO preflop solutions answer `kUnsupported`; bad seat / path / chance without seat give the §10.2 statuses; a cancelled epoch `kCancelled` | `api_pl6w_*` |
+| W2 node EVs | `node_values` equals an independent brute-force evaluation of the average profile (pairwise, naive ranks) per hand within 1e-5 relative at river, turn and flop-root nodes (decision, chance, terminal), raked and unraked; Σ_a σ_a action_ev_a = ev; Σ_s seat EV = pot at the node (unraked) within 1e-6 relative; at the root equal to `root_values()` | `plo_node_values_*` |
+| W3 equity | `node_equity` equals a brute-force pairwise equity over every river at a turn node and the river node equity of `omaha_query_data`, within 1e-6; the same bits at 1 and 4 threads | `plo_node_values_equity*` |
+| W4 opened files | on an opened Standard and an opened No rivers file: reach / strategy rows equal the live solver's (Standard: within the file's u16 quantization); river-node EVs of the transient solver equal the live solver's `node_values` within the quantization (Standard) and are present; turn / flop EV and equity absent (`available`), `ev` filters `kUnsupported` | `api_pl6w_opened_*` |
+| W5 fixtures | `query_hands_plo4_{river,turn,flop}.json` and the drill-down page regenerate within 1e-5 relative (strings and integers exact) | `api_pl6w_fixtures` |
+| W6 latency | PL6's G5 bench rerun once under the measure lock (load recorded): every warm query ≤ 16 ms; `Solution::query_hands` end to end on a full-range PLO4 river solution (178,365 hands per seat): first query (node data, matchups, equity, EVs) reported, warm query ≤ 16 ms | `bench/plo_query_bench`, `bench/plo_query_e2e` (box) |
+| W7 unchanged | full ctest on the box (linux-clang); C7 and MC0 fixtures reproduce byte for byte | ctest |
+
+### 10.5 Test plan
+
+- `tests/test_plo_node_values.cpp` (`plo_node_values_*`): W2 and W3 on small spots (narrow random PLO4 lists),
+  a raked river, a turn root with a random profile, a flop root; the threads check.
+- `tests/api/test_api_pl6w.cpp` (`api_pl6w_*`): W1 and W4 through `gs::api` (live jobs, saves, opened files,
+  routing refusals) and W5.
+- Bench: `plo_query_bench` (unchanged, G5) and a new end-to-end mode on a solved full-range river.
+
+### 10.6 Risks and follow-ups
+
+- **Values cost on a running job.** EVs are computed at the current iteration whenever a query asks for them, so
+  an EV-sorted table refreshed every batch costs one subtree traversal per seat per refresh; the node data
+  cache makes paging free within one iteration. A flop node of a full-range flop root costs about one iteration.
+- **Flop-node equity** is not served: 1,176 distinct rivers per flop at about 20 ms each (fold + showdown, full
+  range, both seats) is ≈ 45 s on one thread. A sampled or per-turn cached evaluator is a follow-up.
+- **Opened files below the river**: turn / flop EVs need the whole subtree in a training-capable solver (the
+  full arena); turn equity needs 48 rank tables (≈ 2-9 s at full range). Both are follow-ups; `available`
+  says so.
+- **PLO preflop rows** (PL8b): needs a board-free `query_hands` (preflop keys only; category keys and terms
+  `kUnsupported`) and a per-hand view spread from `variant_class_rows` (reach = hand weight × class strategy
+  product; EVs from the sampled root values only). Small in code, but the per-hand list is 270,725 (PLO4) to
+  20.4 M (PLO6) hands; a class-level path (`iso` rows straight from class rows) is the better design. Follow-up.
