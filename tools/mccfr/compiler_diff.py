@@ -7,6 +7,7 @@ both: tools/mccfr/rules_tree.py (the arbiter of the rule semantics, spot_v2.md s
 `mccfr_rules --batch`. Every spot must give the same outcome: the same tree (counts, and every node's path,
 kind, pot, commitments, stacks, live seats, actor, action tokens and pot type, in node-id order), the same
 diagnostic pointer (a /tree or /tree/preflop error), or "too large" for both (more than --max-nodes nodes).
+--pl-pct percent of the spots are made pot-limit (game.limit "pl", half of them spelling "allin" as "max"; PL3r).
 In --broken-pct percent of the spots the final catch-all rule allows one random action only, so profiles that
 offer nothing legal somewhere (the /tree/preflop diagnostic) are compared too. --wide-pct percent of the spots
 come from a third generator, `wide_spot`, instead: odd blinds (bb 2 to 250, sb anywhere from 0 to bb or left
@@ -14,7 +15,7 @@ out), chip units 1 to 100, integer stacks from 1 chip to 300bb, every predicate,
 list, 2-10 seats, caps 2-10 and postflop entries.
 
 Usage: compiler_diff.py --compiler build/<preset>/mccfr_rules [--seed 1] [--spots 3000] [--max-seats 10]
-                        [--max-cap 5] [--max-nodes 3000] [--broken-pct 10] [--wide-pct 0]
+                        [--max-cap 5] [--max-nodes 3000] [--broken-pct 10] [--wide-pct 0] [--pl-pct 0]
 Standard library only. Exit 0 = every spot agrees.
 """
 import argparse
@@ -191,6 +192,7 @@ def main(argv):
     ap.add_argument("--max-nodes", type=int, default=3000)
     ap.add_argument("--broken-pct", type=float, default=10)
     ap.add_argument("--wide-pct", type=float, default=0)
+    ap.add_argument("--pl-pct", type=float, default=0)
     args = ap.parse_args(argv)
     rt = load_rules_tree()
 
@@ -205,6 +207,11 @@ def main(argv):
     for d in docs:
         if r.random() * 100 < args.broken_pct:
             d["tree"]["preflop"][-1] = {"allow": [r.choice(rt.ACTIONS)]}
+    if args.pl_pct > 0:  # PL3r: a separate stream, so the spots of runs without --pl-pct stay the same
+        rp = random.Random(args.seed * 7919 + 2)
+        for d in docs:
+            if rp.random() * 100 < args.pl_pct:
+                rt.make_pot_limit(d, rp)
 
     with tempfile.TemporaryDirectory() as tmp:
         spots = pathlib.Path(tmp) / "spots.jsonl"

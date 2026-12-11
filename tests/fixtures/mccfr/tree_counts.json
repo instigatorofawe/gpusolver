@@ -439,6 +439,113 @@
      }
     ]
    }
+  },
+  "plo_pot": {
+   "description": "PL3r (plo_scope.md section 2.6, docs/design/pl3r.md section 6): pot-limit, pot raises only, the SB may complete when folded to; one rule, fold / check / call / max (the largest legal raise: the pot-limit maximum, an all-in only where the stack is at most it). Cases set game.limit \"pl\"",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "allow": [
+       "fold",
+       "check",
+       "call",
+       "max"
+      ]
+     }
+    ]
+   }
+  },
+  "plo_menu": {
+   "description": "PL3r (docs/design/pl3r.md section 6): a sized pot-limit menu: open 2.5bb or max (the SB too, or complete), the BB over a limp 3x or max, 3-bet 3x or max, 4-bet 4x (above the pot: plays as the maximum and merges with it) or max, then fold / call / max. Cases set game.limit \"pl\"",
+   "tree": {
+    "kind": "rules",
+    "max_postflop_players": 2,
+    "preflop": [
+     {
+      "when": {
+       "facing": "unopened",
+       "position": [
+        "SB"
+       ]
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "max"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "unopened"
+      },
+      "allow": [
+       "fold",
+       "raise",
+       "max"
+      ],
+      "raise": [
+       "2.5bb"
+      ]
+     },
+     {
+      "when": {
+       "facing": "limp",
+       "position": [
+        "BB"
+       ]
+      },
+      "allow": [
+       "check",
+       "raise",
+       "max"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "when": {
+       "level": 1
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "max"
+      ],
+      "raise": [
+       "3x"
+      ]
+     },
+     {
+      "when": {
+       "level": 2
+      },
+      "allow": [
+       "fold",
+       "call",
+       "raise",
+       "max"
+      ],
+      "raise": [
+       "4x"
+      ]
+     },
+     {
+      "allow": [
+       "fold",
+       "call",
+       "max"
+      ]
+     }
+    ]
+   }
   }
  },
  "cases": [
@@ -1437,6 +1544,304 @@
     "flop_roots": 0,
     "flop_roots_by_pot_type": {},
     "max_actions": 2
+   }
+  },
+  {
+   "name": "plo_pot_2_100bb",
+   "profile": "plo_pot",
+   "seats": 2,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "note": "HU PLO, pot raises (plo_scope.md sections 2.6 and 5.5, hand-counted): ladder 3 / 9 / 27 / 81 / all-in from either blind; 12 decision nodes, 33 actions, 9 flop roots",
+   "source": "hand count (pl3r.md section 6); rules_tree.py and the rule compiler",
+   "expect": {
+    "decision_nodes": 12,
+    "actions": 33,
+    "infosets": 2028,
+    "infoset_actions": 5577,
+    "fold_terminals": 11,
+    "allin_terminals": 2,
+    "allin_terminals_by_players": {
+     "2": 2
+    },
+    "flop_roots": 9,
+    "flop_roots_by_pot_type": {
+     "3bp": 2,
+     "4bp": 2,
+     "5bp+": 2,
+     "limped": 1,
+     "srp": 2
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_pot_2_30bb",
+   "profile": "plo_pot",
+   "seats": 2,
+   "stack_bb": 30,
+   "game": {
+    "limit": "pl"
+   },
+   "note": "HU, 30bb: ladder 3 / 9 / 27, then the all-in at 30 (hand-counted: 10 decision nodes, 27 actions, 7 flop roots, 9 fold terminals)",
+   "source": "hand count (pl3r.md section 6); rules_tree.py and the rule compiler",
+   "expect": {
+    "decision_nodes": 10,
+    "actions": 27,
+    "infosets": 1690,
+    "infoset_actions": 4563,
+    "fold_terminals": 9,
+    "allin_terminals": 2,
+    "allin_terminals_by_players": {
+     "2": 2
+    },
+    "flop_roots": 7,
+    "flop_roots_by_pot_type": {
+     "3bp": 2,
+     "4bp": 2,
+     "limped": 1,
+     "srp": 2
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_pot_6_100bb",
+   "profile": "plo_pot",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 945,
+    "actions": 2036,
+    "infosets": 159705,
+    "infoset_actions": 344084,
+    "fold_terminals": 318,
+    "allin_terminals": 628,
+    "allin_terminals_by_players": {
+     "2": 322,
+     "3": 204,
+     "4": 81,
+     "5": 19,
+     "6": 2
+    },
+    "flop_roots": 146,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 91,
+     "5bp+": 2,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_pot_6_100bb_cap3",
+   "profile": "plo_pot",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "max_postflop_players": 3,
+   "note": "three-way flops (the PLO product cap, plo_scope.md section 2.6)",
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 2919,
+    "actions": 6572,
+    "infosets": 493311,
+    "infoset_actions": 1110668,
+    "fold_terminals": 891,
+    "allin_terminals": 2029,
+    "allin_terminals_by_players": {
+     "2": 1139,
+     "3": 665,
+     "4": 181,
+     "5": 40,
+     "6": 4
+    },
+    "flop_roots": 734,
+    "flop_roots_by_pot_type": {
+     "3bp": 161,
+     "4bp": 534,
+     "5bp+": 2,
+     "limped": 1,
+     "srp": 36
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_pot_6_10bb",
+   "profile": "plo_pot",
+   "seats": 6,
+   "stack_bb": 10,
+   "game": {
+    "limit": "pl"
+   },
+   "note": "short stacks: the all-in is legal from the first re-raise",
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 292,
+    "actions": 603,
+    "infosets": 49348,
+    "infoset_actions": 101907,
+    "fold_terminals": 45,
+    "allin_terminals": 248,
+    "allin_terminals_by_players": {
+     "2": 91,
+     "3": 91,
+     "4": 49,
+     "5": 15,
+     "6": 2
+    },
+    "flop_roots": 19,
+    "flop_roots_by_pot_type": {
+     "3bp": 2,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_pot_6_100bb_ante",
+   "profile": "plo_pot",
+   "seats": 6,
+   "stack_bb": 100,
+   "ante_bb": 0.1,
+   "game": {
+    "limit": "pl"
+   },
+   "note": "antes are pot: they raise the maximum",
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 943,
+    "actions": 2030,
+    "infosets": 159367,
+    "infoset_actions": 343070,
+    "fold_terminals": 316,
+    "allin_terminals": 628,
+    "allin_terminals_by_players": {
+     "2": 322,
+     "3": 204,
+     "4": 81,
+     "5": 19,
+     "6": 2
+    },
+    "flop_roots": 144,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 91,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 3
+   }
+  },
+  {
+   "name": "plo_menu_2_100bb",
+   "profile": "plo_menu",
+   "seats": 2,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 17,
+    "actions": 48,
+    "infosets": 2873,
+    "infoset_actions": 8112,
+    "fold_terminals": 16,
+    "allin_terminals": 3,
+    "allin_terminals_by_players": {
+     "2": 3
+    },
+    "flop_roots": 13,
+    "flop_roots_by_pot_type": {
+     "3bp": 3,
+     "4bp": 3,
+     "5bp+": 3,
+     "limped": 1,
+     "srp": 3
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "plo_menu_6_100bb",
+   "profile": "plo_menu",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 2922,
+    "actions": 6381,
+    "infosets": 493818,
+    "infoset_actions": 1078389,
+    "fold_terminals": 1051,
+    "allin_terminals": 1905,
+    "allin_terminals_by_players": {
+     "2": 987,
+     "3": 612,
+     "4": 243,
+     "5": 57,
+     "6": 6
+    },
+    "flop_roots": 504,
+    "flop_roots_by_pot_type": {
+     "3bp": 99,
+     "4bp": 249,
+     "5bp+": 124,
+     "limped": 1,
+     "srp": 31
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "plo_menu_6_100bb_cap3",
+   "profile": "plo_menu",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "max_postflop_players": 3,
+   "source": "rules_tree.py and the rule compiler (PL3r, docs/design/pl3r.md section 6)",
+   "expect": {
+    "decision_nodes": 12775,
+    "actions": 29310,
+    "infosets": 2158975,
+    "infoset_actions": 4953390,
+    "fold_terminals": 4286,
+    "allin_terminals": 8721,
+    "allin_terminals_by_players": {
+     "2": 5169,
+     "3": 2772,
+     "4": 627,
+     "5": 139,
+     "6": 14
+    },
+    "flop_roots": 3529,
+    "flop_roots_by_pot_type": {
+     "3bp": 549,
+     "4bp": 2269,
+     "5bp+": 639,
+     "limped": 1,
+     "srp": 71
+    },
+    "max_actions": 4
    }
   }
  ]

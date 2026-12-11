@@ -40,13 +40,16 @@ json case_spot(const json& golden, const json& c) {
     seats.push_back({{"id", names[size_t(i)]}, {"stack", std::llround(s * bb)}});
   }
   json game = golden["game"];
+  if (c.contains("game")) game.update(c["game"]);  // PL3r: e.g. {"limit": "pl"}
   if (c.contains("ante_bb"))
     game["ante"] = {{"mode", c.value("ante_mode", "each")}, {"amount", std::llround(c["ante_bb"].get<double>() * bb)}};
+  json tree = golden["profiles"][c["profile"].get<std::string>()]["tree"];
+  if (c.contains("max_postflop_players")) tree["max_postflop_players"] = c["max_postflop_players"];
   return {{"schema", "gs.spot/2"},
           {"game", game},
           {"seats", seats},
           {"start", {{"street", "preflop"}}},
-          {"tree", golden["profiles"][c["profile"].get<std::string>()]["tree"]}};
+          {"tree", tree}};
 }
 
 template <class T, void (*Release)(T*)>

@@ -190,7 +190,7 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
   }
 }
 
-void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out, Reader& rd) {
+void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out, Reader& rd, Limit limit) {
   if (!r.is_object()) {
     add(rd.d, Diagnostic::kError, ptr, "a preflop rule must be an object");
     return;
@@ -206,15 +206,20 @@ void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out,
     if (rd.strings(r["allow"], ptr + "/allow", allow))
       for (size_t i = 0; i < allow.size(); ++i) {
         const std::string& a = allow[i];
-        const uint8_t bit = a == "fold"    ? kAllowFold
-                            : a == "check" ? kAllowCheck
-                            : a == "call"  ? kAllowCall
-                            : a == "raise" ? kAllowRaise
-                            : a == "allin" ? kAllowAllIn
-                                           : 0;
+        // "max" (PL3r) is the largest legal raise, the same action as "allin" (pl3r.md §3.1).
+        const uint8_t bit = a == "fold"                 ? kAllowFold
+                            : a == "check"              ? kAllowCheck
+                            : a == "call"               ? kAllowCall
+                            : a == "raise"              ? kAllowRaise
+                            : a == "allin" || a == "max" ? kAllowAllIn
+                                                        : 0;
         if (!bit)
           add(rd.d, Diagnostic::kError, ptr + "/allow/" + std::to_string(i),
-              "unknown action `" + a + "` (fold, check, call, raise, allin)");
+              "unknown action `" + a + "` (fold, check, call, raise, allin, max)");
+        else if (a == "allin" && limit == Limit::kPotLimit)
+          add(rd.d, Diagnostic::kInfo, ptr + "/allow/" + std::to_string(i),
+              "under pot-limit \"allin\" plays as the pot-limit maximum (an all-in only where the stack is at "
+              "most that maximum); \"max\" says the same");
         out.allow |= bit;
       }
   }
@@ -345,6 +350,12 @@ void parse_leaf_model(const json& m, const std::string& ptr, LeafModel& out, Rea
 
 }  // namespace
 
+const char* limit_text(Limit l) { return l == Limit::kPotLimit ? "pl" : "nl"; }
+
+int variant_hole_cards(std::string_view v) {
+  return v == "nlhe" ? 2 : v == "plo4" ? 4 : v == "plo5" ? 5 : v == "plo6" ? 6 : 0;
+}
+
 bool has_error(const Diagnostics& d) {
   return std::any_of(d.begin(), d.end(),
                      [](const Diagnostic& x) { return x.severity >= Diagnostic::kError; });
@@ -443,6 +454,15 @@ Diagnostics validate(const RulesSpot& sp) {
   if (n < kMinSeats || n > kMaxSeats)
     add(d, Diagnostic::kError, "/seats",
         "the rule layer needs 2 to 10 seats (got " + std::to_string(n) + ")");
+  // The variant (plo.md §2.1, §2.3): a known name, and no more seats than one deck deals (PLO5 9, PLO6 7).
+  const int hole = variant_hole_cards(sp.variant);
+  if (hole == 0)
+    add(d, Diagnostic::kError, "/game/variant",
+        "unknown variant `" + sp.variant + "` (nlhe, plo4, plo5, plo6)");
+  else if (n > deck_seat_limit(hole) && n <= kMaxSeats)
+    add(d, Diagnostic::kError, "/seats",
+        sp.variant + " deals at most " + std::to_string(deck_seat_limit(hole)) + " players from one deck (got " +
+            std::to_string(n) + ")");
   if (sp.ids.size() != sp.stacks.size()) add(d, Diagnostic::kError, "/seats", "one id per seat");
   for (size_t i = 0; i < sp.ids.size(); ++i) {
     if (!valid_seat_id(sp.ids[i]))
@@ -541,13 +561,25 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   rd.integer(g, "bb", gp, sp.bb, 1, kBig);
   sp.sb = sp.bb / 2 / sp.chip_unit * sp.chip_unit;
   rd.integer(g, "sb", gp, sp.sb, 0, kBig);
-  // game.limit (plo.md §2.1): the rule compiler is no-limit only until PL3r (the pot-limit raise maximum and cap
-  // vocabulary); refuse "pl" instead of compiling it as no-limit.
-  if (g.contains("limit") && !(g["limit"].is_string() && g["limit"].get<std::string>() == "nl"))
-    add(d, Diagnostic::kError, gp + "/limit",
-        g["limit"].is_string() && g["limit"].get<std::string>() == "pl"
-            ? "pot-limit rules trees are not supported yet (preflop-rooted spots are no-limit only)"
-            : "must be \"nl\" (rules trees are no-limit only)");
+  // game.variant and game.limit (plo.md §2.1; PL3r): the limit defaults by variant (nlhe: nl, plo4-6: pl); "fl"
+  // is reserved. validate() checks the variant's name and seat limit.
+  if (g.contains("variant")) {
+    if (g["variant"].is_string())
+      sp.variant = g["variant"].get<std::string>();
+    else
+      add(d, Diagnostic::kError, gp + "/variant", "variant must be a string (nlhe, plo4, plo5, plo6)");
+  }
+  sp.limit = variant_hole_cards(sp.variant) > 2 ? Limit::kPotLimit : Limit::kNoLimit;
+  if (g.contains("limit")) {
+    if (is_str(g, "limit", "nl"))
+      sp.limit = Limit::kNoLimit;
+    else if (is_str(g, "limit", "pl"))
+      sp.limit = Limit::kPotLimit;
+    else
+      add(d, Diagnostic::kError, gp + "/limit",
+          is_str(g, "limit", "fl") ? "fixed-limit (\"fl\") is reserved and not supported"
+                                   : "must be \"nl\" (no-limit) or \"pl\" (pot-limit)");
+  }
   if (g.contains("ante")) {
     const json& a = g["ante"];
     if (is_str(a, "mode", "none"))
@@ -605,7 +637,7 @@ ParsedSpot parse_rules_spot(std::string_view text) {
     const json& rules = t["preflop"];
     sp.preflop.resize(rules.size());
     for (size_t r = 0; r < rules.size(); ++r)
-      parse_preflop_rule(rules[r], tp + "/preflop/" + std::to_string(r), sp.preflop[r], rd);
+      parse_preflop_rule(rules[r], tp + "/preflop/" + std::to_string(r), sp.preflop[r], rd, sp.limit);
   }
   if (t.contains("postflop")) {
     if (!t["postflop"].is_array()) {

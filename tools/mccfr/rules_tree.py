@@ -15,9 +15,11 @@ Usage:
   rules_tree.py --spot   tests/fixtures/mccfr/tree_counts.json CASE the gs.spot/2 document of a golden case
   rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json CASE   gs.pathvectors/2 of a golden case
   rules_tree.py --check-paths DIR tests/fixtures/mccfr/tree_counts.json   DIR/<case>.json are up to date
-  rules_tree.py --fuzz SEED N                                       N random profiles, stacks, blinds and antes: no
+  rules_tree.py --fuzz SEED N [--pl]                                N random profiles, stacks, blinds and antes: no
                                                                     multiway flop, no empty decision (section 5.5) and,
-                                                                    without open_limps, no limp but the SB's completion
+                                                                    without open_limps, no limp but the SB's completion;
+                                                                    --pl: every spot pot-limit (no raise or all-in
+                                                                    above the pot-limit maximum)
 
 Standard library only. Chips are integers (spot chip units).
 """
@@ -27,7 +29,7 @@ import pathlib
 import random
 import sys
 
-ACTIONS = ("fold", "check", "call", "raise", "allin")
+ACTIONS = ("fold", "check", "call", "raise", "allin")  # "max" (PL3r) is the same action as "allin"
 FACING = ("unopened", "limp", "raise", "allin")
 
 
@@ -90,6 +92,9 @@ def round_chips(x, unit):
 # ---------------------------------------------------------------------------------------------------------
 # Game state
 # ---------------------------------------------------------------------------------------------------------
+HOLE_CARDS = {"nlhe": 2, "plo4": 4, "plo5": 5, "plo6": 6}
+
+
 class Spot:
     def __init__(self, doc):
         if doc.get("schema") != "gs.spot/2":
@@ -113,6 +118,19 @@ class Spot:
         self.ids = [s["id"] for s in self.seats]
         self.positions = position_names(self.n)
         self.start_stack = [s["stack"] for s in self.seats]  # before blinds and antes
+        # game.variant and game.limit (plo.md section 2.1, 5), as the compiler's parser: a known variant, no more
+        # seats than one deck deals (52 - 5 board cards over the hole cards: PLO5 9, PLO6 7), and the limit
+        # absent = the variant's default (nlhe: nl, plo4-6: pl).
+        variant = g.get("variant", "nlhe")
+        hole = HOLE_CARDS.get(variant) if isinstance(variant, str) else None
+        if hole is None:
+            raise ValueError("unknown variant %r (nlhe, plo4, plo5, plo6)" % (variant,))
+        if self.n > (52 - 5) // hole:
+            raise ValueError("%s deals at most %d players from one deck" % (variant, (52 - 5) // hole))
+        self.variant = variant
+        self.limit = g.get("limit", "pl" if hole > 2 else "nl")
+        if self.limit not in ("nl", "pl"):
+            raise ValueError("game.limit must be nl or pl")
         self.max_post = tree.get("max_postflop_players", 2)
         self.open_limps = tree.get("open_limps", False)
         self.rules = tree.get("preflop", [])
@@ -186,6 +204,14 @@ def eff_allin(spot, st, p):
     own = st.commit[p] + st.behind[p]
     other = max(st.commit[q] + st.behind[q] for q in st.live() if q != p)
     return min(own, other)
+
+
+def pot_limit_max(spot, st, p):
+    """Street bet-to of the pot-limit maximum raise (plo.md section 5.1): call, then raise by the pot after the
+    call: current bet + pot (every commitment and the antes) + the call. None under no-limit."""
+    if spot.limit != "pl":
+        return None
+    return st.current_bet + st.pot() + (st.current_bet - st.commit[p])
 
 
 def call_to(spot, st, p):
@@ -307,7 +333,10 @@ def legal_actions(spot, st, p):
         allow, sizes = {"fold", "check", "call"}, []  # rule 3: no matching rule, passive options only
         for r in spot.rules:
             if matches(spot, st, p, r.get("when")):
-                allow, sizes = set(r["allow"]), list(r.get("raise", []))
+                # "max" (the largest legal raise) and "allin" are one action kind: under no-limit the all-in,
+                # under pot-limit the pot-limit maximum, an all-in only when the stack is at most that maximum.
+                allow = {"allin" if a == "max" else a for a in r["allow"]}
+                sizes = list(r.get("raise", []))
                 break
     fold_ok = "fold" in allow and to_call > 0
     check_ok = "check" in allow and to_call == 0
@@ -318,6 +347,7 @@ def legal_actions(spot, st, p):
                                                                         not st.can_raise[p])))
     allin_ok = "allin" in allow and st.can_raise[p] and allin_to > st.current_bet
     to = call_to(spot, st, p)
+    pmax = pot_limit_max(spot, st, p)
     # Rules 4-6 remove a passive action; the actor keeps the cap's options: fold facing a bet, else the all-in.
     if check_ok and not passive_ok(spot, st, p, st.commit[p], capped):
         check_ok = False
@@ -346,9 +376,14 @@ def legal_actions(spot, st, p):
             r += per_caller * spot.bb * st.callers
             r = round_chips(r, spot.unit)
             r = max(r, min_to)
-            if r >= allin_to:
+            if pmax is not None and pmax < allin_to:
+                r = min(r, pmax)  # pot-limit: a size above the maximum plays as the maximum
+            elif r >= allin_to:
                 continue  # the all-in, if allowed, covers it
             raises.add(r)
+    if allin_ok and pmax is not None and pmax < allin_to:
+        raises.add(pmax)  # pot-limit "max" below the effective all-in: a raise to the pot-limit maximum
+        allin_ok = False
     for r in sorted(raises):
         acts.append(("R%d" % r, "raise", r))
     if allin_ok:
@@ -512,14 +547,18 @@ def case_spot(golden, case):
     stacks_bb = case.get("stacks_bb") or [case["stack_bb"]] * n
     seats = [{"id": names[i], "stack": int(round(stacks_bb[i] * bb))} for i in range(n)]
     game = json.loads(json.dumps(golden["game"]))
+    game.update(case.get("game", {}))  # PL3r: case-level game members, e.g. {"limit": "pl"}
     if "ante_bb" in case:
         game["ante"] = {"mode": case.get("ante_mode", "each"), "amount": int(round(case["ante_bb"] * bb))}
+    tree = prof["tree"]
+    if "max_postflop_players" in case:
+        tree = dict(tree, max_postflop_players=case["max_postflop_players"])
     return {
         "schema": "gs.spot/2",
         "game": game,
         "seats": seats,
         "start": {"street": "preflop"},
-        "tree": prof["tree"],
+        "tree": tree,
     }
 
 
@@ -634,11 +673,63 @@ def limp_violation(spot, kind, st, actor, acts):
     return None
 
 
-def fuzz(seed, count, max_nodes=3000):
+def make_pot_limit(doc, r):
+    """PL3r: the spot under pot-limit, half of its "allin" spelled "max" (the same action)."""
+    doc["game"]["limit"] = "pl"
+    if r.random() < 0.5:
+        for rule in doc["tree"]["preflop"]:
+            rule["allow"] = ["max" if a == "allin" else a for a in rule["allow"]]
+    return doc
+
+
+def pot_limit_violation(spot, kind, st, actor, acts):
+    """Under pot-limit: a raise above the maximum, or an all-in above it (plo.md section 5.1)."""
+    if spot.limit != "pl" or kind != "decision":
+        return None
+    pmax = pot_limit_max(spot, st, actor)
+    for tok, k, to in acts:
+        if k in ("raise", "allin") and to > pmax:
+            return "%s above the pot-limit maximum %d at %s" % (tok, pmax, "/".join(st.path) or "-")
+    return None
+
+
+def variant_failures():
+    """The variant checks the compiler's parser makes (rules.cpp validate()): the interpreter refuses an unknown
+    or non-string variant and more seats than one deck deals, and defaults the limit by variant."""
+    bad = 0
+
+    def spot(variant, seats, limit=None):
+        doc = random_spot(random.Random(seats))
+        doc["seats"] = [{"id": "S%d" % i, "stack": 10000} for i in range(seats)]
+        doc["tree"]["preflop"] = [{"allow": ["fold", "check", "call", "max"]}]
+        doc["game"]["variant"] = variant
+        if limit:
+            doc["game"]["limit"] = limit
+        return doc
+
+    for variant, seats, limit, want in (("nlhe", 10, None, "nl"), ("plo4", 10, None, "pl"), ("plo5", 9, None, "pl"),
+                                        ("plo6", 7, None, "pl"), ("plo4", 6, "nl", "nl"), ("plo5", 10, None, None),
+                                        ("plo6", 8, None, None), ("plo7", 2, None, None), ("PLO4", 2, None, None),
+                                        (4, 2, None, None), (None, 2, None, None)):
+        try:
+            got = Spot(spot(variant, seats, limit)).limit
+        except ValueError:
+            got = None
+        if got != want:
+            bad += 1
+            print("FAIL variant %r, %d seats, limit %r: got %r, want %r" % (variant, seats, limit, got, want))
+    return bad
+
+
+def fuzz(seed, count, max_nodes=3000, pot_limit=False):
     r = random.Random(seed)
-    bad = done = 0
+    rp = random.Random(seed * 7919 + 1)  # a separate stream: the no-limit spots stay those of earlier runs
+    bad = variant_failures() if pot_limit else 0
+    done = 0
     while done < count:
         doc = random_spot(r)
+        if pot_limit:
+            make_pot_limit(doc, rp)
         spot = Spot(doc)
         seen = [0]
 
@@ -649,7 +740,7 @@ def fuzz(seed, count, max_nodes=3000):
             seen[0] += 1
             if seen[0] > max_nodes:
                 raise Big()
-            why = limp_violation(spot, kind, st, actor, acts)
+            why = limp_violation(spot, kind, st, actor, acts) or pot_limit_violation(spot, kind, st, actor, acts)
             if why:
                 raise TreeError(why, "/tree/preflop")
         try:
@@ -693,7 +784,7 @@ def main(argv):
             bad += not ok
         return 1 if bad else 0
     if len(argv) >= 3 and argv[0] == "--fuzz":
-        return fuzz(int(argv[1]), int(argv[2]))
+        return fuzz(int(argv[1]), int(argv[2]), pot_limit="--pl" in argv[3:])
     if len(argv) >= 3 and argv[0] == "--spot":
         golden = json.loads(pathlib.Path(argv[1]).read_text())
         case = next(c for c in golden["cases"] if c["name"] == argv[2])

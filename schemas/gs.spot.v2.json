@@ -312,8 +312,8 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "enum": ["fold", "check", "call", "raise", "allin"] },
-          "description": "action kinds offered where legal: fold only facing a bet, check only when not, call (at level 0 the SB completing, or a limp with open_limps), raise (the sizes in `raise`), allin (the effective all-in; when it does not exceed the bet faced it is the call)"
+          "items": { "enum": ["fold", "check", "call", "raise", "allin", "max"] },
+          "description": "action kinds offered where legal: fold only facing a bet, check only when not, call (at level 0 the SB completing, or a limp with open_limps), raise (the sizes in `raise`), allin (the effective all-in; when it does not exceed the bet faced it is the call); max = allin, the largest legal raise: under game.limit pl the pot-limit maximum (an all-in only where the stack is at most it; spot_v2.md section 5.4, docs/design/pl3r.md)"
         },
         "raise": { "type": "array", "uniqueItems": true, "maxItems": 8, "items": { "$ref": "#/$defs/preflop_size" }, "default": [] },
         "note": { "type": "string", "description": "free text for the rules editor; not part of the spot key" }
@@ -355,7 +355,7 @@
       "description": "the N-seat rule layer (spot_v2.md section 5; preflop_scope.md sections 2.1, 7.3)",
       "properties": {
         "kind": { "const": "rules" },
-        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in; a limp also counts the big blind. A setting, not a structural assumption: 2 = only heads-up pots see a flop (the default and every profile so far); 3 = three-way flops, as leaves (MC8: leaf_model; three-way postflop trees are MC14); larger values are a later goal (arbitrary trees)" },
+        "max_postflop_players": { "type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "the built-in cap rule (spot_v2.md section 5.3): an actor whose entry would put more than this many seats in the pot (entered voluntarily, or all-in) may only fold, check or go all-in (under pot-limit: make the maximum raise); a limp also counts the big blind. A setting, not a structural assumption: 2 = only heads-up pots see a flop (the default and every profile so far); 3 = three-way flops, as leaves (MC8: leaf_model; three-way postflop trees are MC14); larger values are a later goal (arbitrary trees)" },
         "open_limps": { "type": "boolean", "default": false, "description": "limps beyond the small blind completing when folded to (spot_v2.md section 5.3, rule 4a). false (the default; user decision 2026-12-07): no open limps and no over-limps, whatever the rules allow; the SB may still complete when every other non-blind seat has folded, and the big blind may check or raise. true: every limp the rules allow, kept within the cap by rule 4b (general machinery for arbitrary trees, a later goal)" },
         "preflop": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/preflop_rule" }, "description": "first matching rule wins, after the cap rule; no match = fold / check / call only" },
         "postflop": { "type": "array", "default": [], "items": { "$ref": "#/$defs/postflop_rule" }, "description": "first match wins per flop root; a root without a match is a leaf (valued by leaf_model)" },

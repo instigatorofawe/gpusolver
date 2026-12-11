@@ -136,7 +136,9 @@ std::string rule_text(const json& r) {
       for (const auto& z : r.contains("raise") && r["raise"].is_array() ? r["raise"] : json::array())
         if (z.is_string()) sizes += (sizes.empty() ? "" : " / ") + z.get<std::string>();
       if (!sizes.empty()) t += " " + sizes;
-    } else if (t == "allin") {
+    } else if (t == "allin" || t == "max") {
+      // "max" is the largest legal raise (spot_v2.md §5.4): the all-in under no-limit, the only limit the
+      // preflop tab writes and the preflop engines solve (pot-limit preflop is PL8).
       t = "all-in";
     }
     allow += (allow.empty() ? "" : ", ") + t;

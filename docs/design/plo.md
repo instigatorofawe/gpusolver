@@ -291,6 +291,9 @@ other diagnostics in pl2.md §2.4.
   maximum legal raise (under `nl` identical to `"nl"`). gs.spot/2's schema enum becomes `["nl", "limit", "max"]`.
 - Rules trees (`tree.kind: "rules"`, MC3): the raise maximum is a function of `game.limit`, the cap vocabulary
   does not hard-code all-in (the rules' cap uses `"max"`), `max_postflop_players` up to 3 for PLO (PL3r).
+  **Implemented by PL3r** (docs/design/pl3r.md): `allow` gains `"max"` (= `"allin"`, the largest legal raise);
+  the cap (rule 1) and rule 7 offer it; rule sizes above the maximum play as it; goldens for caps 2 and 3. The
+  preflop engines refuse pot-limit spots until PL8.
 - `min_bet` default stays off (the pfs convention); real-rules presets set 1bb.
 
 ### 5.3 Diagnostics (check_spot)
@@ -304,7 +307,7 @@ other diagnostics in pl2.md §2.4.
 | same | info | `a` under `pl` ("all-in plays as the pot-limit maximum") |
 | `/tree/cap_mode` | error | `"nl"` under `pl` ("use max: an all-in is not always legal in pot-limit") |
 | `/tree/add_allin_spr`, `/tree/force_allin_spr` | info | under `pl`, the rule fires only where the all-in is legal |
-| `/tree/preflop/<r>/raise/<j>` | warning | a preflop size above the pot-limit maximum (clamped) |
+| `/tree/preflop/<r>/raise/<j>` | warning | a preflop size above the pot-limit maximum (clamped; PL3r, emitted by the rule compiler) |
 | `/seats` | error | more seats than `deck_seat_limit(variant)` (§2.3) |
 
 Pointers follow spot_v2.md §8's style; the exact wording of each message is PL3's, without product names.
@@ -409,7 +412,7 @@ Every fixture names its unit (plo_scope.md §6). Integers are exact; equities ar
 | evaluator oracles | pair table = from scratch = independent oracle | rank, 0 mismatches | PL1 | done (CI about 19M hands; 1.8e8 + 1e8 in the long run, pl1.md §6) |
 | distinct ranks per river | max 136, mean 106.6981 over 2,598,960 rivers | values | PL1 | done |
 | hand-vs-hand equity | AsAhKsKh vs 9c8d7c6d preflop over C(44,5) = 1,086,008 boards = 1,304,560 / 2,172,016 (0.600622, no ties); eq(a,b) + eq(b,a) = 1 | exact fraction | PL2 | done (tests/test_plo_equity.cpp vs the independent oracle; once vs PHEvaluator, pl2.md §5.3) |
-| pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 / PL3r | postflop SPR ladder done (PL3, `pl3_golden_spr_ladder`); the preflop ladder waits for PL3r |
+| pot-limit ladder | 10 chips/bb, 6-max open 35, pot 3-bet 110 (BB) / 120 (IP), 4-bet 335, 5-bet all-in at 1,000; SPR 1 / 4 / 13 after 1 / 2 / 3 called pot bets | chips | PL3 / PL3r | done: postflop SPR ladder (PL3, `pl3_golden_spr_ladder`); preflop ladder (PL3r, `pl3r_ladder_6max`, pl3r.md §6) |
 | PLHE ≡ NL | same explicit ≤ pot sizes, all-in rules off: identical trees and solution bits on a river and a turn | nodes, bits | PL3 | done (`spot_pl3_pv1_solution_bits_equal`, pl3.md §5) |
 | spot examples | `schemas/examples/v2/plo4_river_srp.ispot`, `plo4_turn_srp.ispot`, `plo4_hu_preflop.ispot` | gs.spot/2 | PL3 / PL4 / PL8 | open |
 | range weights | one `iso_f32_b64` and one `hands_u16_zstd_b64` round trip, with their spot keys | bytes | PL5 | open |

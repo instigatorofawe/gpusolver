@@ -53,7 +53,9 @@ inline constexpr int kPotTypes = 5;
 const char* pot_type_name(PotType t);
 inline PotType pot_type_of_level(int level) { return PotType(level < 4 ? level : 4); }
 
-// Action kinds a rule may allow (bit set over `allow`).
+// Action kinds a rule may allow (bit set over `allow`). kAllowAllIn is "the largest legal raise": the
+// `allow` tokens "allin" and "max" both set it. Under no-limit it is the all-in; under pot-limit the pot-limit
+// maximum, an all-in only when the effective stack is at most that maximum (PL3r, docs/design/pl3r.md §3).
 enum AllowBit : uint8_t {
   kAllowFold = 1,
   kAllowCheck = 2,
@@ -61,6 +63,15 @@ enum AllowBit : uint8_t {
   kAllowRaise = 8,
   kAllowAllIn = 16
 };
+
+// game.limit (plo.md §2.1, §5). The rule layer's own std-only enum, named as gs::BetLimit (gpusolver/variant.hpp):
+// the rule layer's headers use the standard library only.
+enum class Limit : uint8_t { kNoLimit, kPotLimit };
+const char* limit_text(Limit l);  // "nl", "pl"
+// The variants the rule layer accepts (plo.md §2.1): "nlhe", "plo4", "plo5", "plo6". Hole cards per seat, 0 for
+// an unknown name; the deck's seat limit is (52 - 5) / hole cards (plo.md §2.3).
+int variant_hole_cards(std::string_view variant);
+inline int deck_seat_limit(int hole_cards) { return hole_cards > 0 ? (52 - 5) / hole_cards : 0; }
 
 // A raise-to size (spot_v2.md §5.4): N big blinds, N times the current bet or N chips, plus M bb per caller.
 struct RaiseSize {
@@ -141,6 +152,9 @@ struct RulesSpot {
   // game (chips are integers for preflop-rooted spots; bb = 100 chips in the preflop profiles)
   int64_t chip_unit = 1, bb = 100, sb = 50, ante = 0;
   AnteMode ante_mode = AnteMode::kNone;
+  std::string variant = "nlhe";  // game.variant (PL3r): the rule layer has no cards; it sets the limit's
+                                 // default and the deck's seat limit
+  Limit limit = Limit::kNoLimit;  // game.limit (PL3r): the raise maximum and the meaning of "max" / "allin"
   // seats, in postflop action order (the button last)
   std::vector<std::string> ids;
   std::vector<int64_t> stacks;  // chips at the start of the hand, before blinds and antes
@@ -153,8 +167,14 @@ struct RulesSpot {
   int seats() const { return int(stacks.size()); }
 };
 
+// The pot-limit maximum raise (plo.md §5.1) as a street bet-to: call, then raise by the pot after the call,
+// cur + pot + (cur - own), with `pot` every commitment and the antes (validate() keeps all chips in 32 bits).
+inline int64_t pot_limit_max(int64_t current_bet, int64_t pot, int64_t own_commit) {
+  return current_bet + pot + (current_bet - own_commit);
+}
+
 // Semantic checks of a RulesSpot that a JSON Schema cannot express (spot_v2.md §8, the rule-layer rows):
-// errors for a seat count outside 2..10, duplicate ids, sb > bb, non-positive amounts, a cap below 2, more
+// errors for a seat count outside 2..10 (or the variant's deck limit), an unknown variant, duplicate ids, sb > bb, non-positive amounts, a cap below 2, more
 // than 8 raise sizes, chips beyond 32 bits (gs.sol/2 tree/v2), EQR leaves with a cap above 3; warnings for a
 // position the seat count does not have, a rule after an unconditional one (unreachable) and raise sizes
 // without `raise` in `allow`.

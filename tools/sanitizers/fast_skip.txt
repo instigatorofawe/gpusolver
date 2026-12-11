@@ -72,3 +72,8 @@ case  mc11c_fw_gpu_host_device_parity                                   9
 case  mc11c_fw_gpu_native_matches_cpu                                   4
 case  mc11c_fw_preflop_reaches_reference                               16
 case  mc11c_fw_coupling_nashconv_falls                                 13
+
+# PL3r (pl3r.md §7): ASan+UBSan seconds on the Mac (M4 Pro, load 5-18, 2026-12-10). The pot-limit diff
+# (gpusolver_mccfr_compiler_diff_pl, 13 s) and the other pl3r_* cases (1 s or less) stay in the fast subset.
+ctest gpusolver_mccfr_rules_fuzz_cpp_pl     38
+case  pl3r_nl_equivalence                                              16

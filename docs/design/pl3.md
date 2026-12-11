@@ -172,7 +172,7 @@ paths are untouched" side; see §7 for the full ctest run.
    **Decided** (review, 2026-12-09): left for PL7.
 7. **The pot-limit ladder fixture** (plo.md §7) is a 6-max **preflop** ladder (open 35, 3-bet 110 / 120, …). It
    needs PL3r's rule compiler and stays open. PL3 covers the postflop half (the SPR ladder golden above). The
-   "PLHE ≡ NL" fixture is done.
+   "PLHE ≡ NL" fixture is done. (The preflop ladder was done by PL3r: `pl3r_ladder_6max`, pl3r.md §6.)
 8. **No example spot file** for PLHE in `schemas/examples/`. The tests build their spots inline.
 9. **No independent tree counter** (`pl_tree.py` style, plo_scope §6 PV1). The property test checks every
    amount against the rule directly, and checks `count_tree_nodes` against the builder. A separate Python
