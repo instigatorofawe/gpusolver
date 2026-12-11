@@ -322,6 +322,12 @@ Longer runs not done here (each over the 15-minute budget or needing a quiet box
 (PL1: about 6.6 GB of strategies, plo_scope.md §4.2.3) and PLO5 / PLO6 full river solves; they belong to PL4v
 (PV3, PV4) after PL4k's kernels.
 
+### 8.3 Quiet-box hold'em speed gate (G10 timing, 2026-12-11)
+
+`bench/solve --ref tests/data/pfs_ref/S3.pfsref --backend cpu --bits` (linux-clang), box idle (load 0.48), measure
+lock, one run each: main before PL4 (e7bcc10b) 152.44 ms/iteration, after (297fb822) 152.46 (+0.01%; steady
+151.79 both); both reach 0.2979% pot at 170 iterations and the BITS lines are equal (as §7.3). **G10 passes.**
+
 ## 9. Remainder of PL4 (not in this slice)
 
 1. **`hu_postflop_omaha` engine id** (plo.md §2.3, plo_scope.md §7.3): (a) the spot layer: `check_spot`

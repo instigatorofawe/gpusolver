@@ -306,6 +306,14 @@ fixed:
 | Memory was a layout estimate (15 MB river) | Measured (`--memory`): about 17 MB per river indexer on the box, 19.5 MB on the Mac (section 8.4) |
 | Section 10 said the risk was retired for PLO4 and PLO5 | Section 10 now says what section 8.4 shows |
 
+### 8.8 Quiet-box rerun (2026-12-11)
+
+`bench/plo_merged_bench --boards 32 --seed 1` on main 297fb822 (linux-clang), box idle (load 0.49), measure lock,
+one run. ns per traversal: 3 prepares only 257 / 258 / 258 (PLO4 / 5 / 6); heads-up (6 lookups) **509** / 547 /
+578; 6-max (18 lookups) 897 / 1,015 / 1,110. PLO4 per-hand local lookup 29 - 31 ns, at most 4.2 ms per board;
+PLO5 21 - 33 ms per board, PLO6 153 - 253 ms (reported, not gated). **G5 passes: 509 ns against the 750 ns
+gate** (the loaded-box 948 ns of §8.7 was the load), so the §9.2 risk is retired for ES on PLO4 too.
+
 ## 9. Decisions for the user
 
 1. **Board stays lossless** (section 2): the definition that reproduces the plan's counts. Merging dead board
