@@ -65,18 +65,18 @@ std::shared_ptr<const RiverSubgame> resolve_river(const OmahaSolver& full, const
                                                   const std::array<std::vector<float>, 2>& reach,
                                                   const ResolveParams& params);
 
-// PL6w (docs/design/pl6.md §10.3): values of a browse-only solution at river nodes. A training-capable solver over
-// the river subtree of `root` (a river decision below a deal: river_subtree; or node 0 of a river-root tree: the
-// whole tree), over the hands with reach > 0 at `root` (weights = that reach), every decision's average strategy
-// set from the solution. Its walks give the EVs a browse-only solver cannot (same units: the shifted tree keeps
-// the pot, the commitments relative to the river root and the rake).
+// PL6w (docs/design/pl6.md §10.3): values of a browse-only solution at river nodes. A training-capable solver
+// over the river subtree of `root` (a river decision below a deal: river_subtree; or node 0 of a river-root
+// tree: the whole tree), over the hands with reach > 0 at `root` (weights = that reach), every decision's
+// average strategy set from the solution. Its walks give the EVs a browse-only solver cannot (same units: the
+// shifted tree keeps the pot, the commitments relative to the river root and the rake).
 struct RiverEval {
-  std::unique_ptr<ActionTree> owned;            // the subtree (null for a river-root tree: `tree` is the full one)
+  std::unique_ptr<ActionTree> owned;  // the subtree (null for a river-root tree: `tree` is the full one)
   const ActionTree* tree = nullptr;
   std::vector<int32_t> node_map;                // full tree id -> subtree id (-1 outside)
   std::array<std::vector<int32_t>, 2> to_full;  // subtree hand position -> the full solver's
   std::array<int, 2> full_hands{};
-  std::unique_ptr<OmahaSolver> solver;          // null when unreachable (no hand pair can meet)
+  std::unique_ptr<OmahaSolver> solver;  // null when unreachable (no hand pair can meet)
   // Values at full-tree river node `node` (in the subtree) for both seats' reach there over the full solver's
   // hands; per-hand results over the full hands (0 for hands outside the subtree's lists).
   OmahaNodeValues values(uint32_t node, const std::array<std::vector<float>, 2>& reach, bool action_ev);
@@ -84,11 +84,13 @@ struct RiverEval {
   size_t memory_bytes() const;
 };
 
-// `strategy(full_node)`: the average strategy of a full-tree decision of the subtree, actions x full hands of the
-// actor (action-major). Throws std::invalid_argument for a `root` that is neither (river_subtree's message).
+// `strategy(full_node)`: the average strategy of a full-tree decision of the subtree, actions x full hands of
+// the actor (action-major). Throws std::invalid_argument for a `root` that is neither (river_subtree's
+// message).
 std::unique_ptr<RiverEval> river_eval(const OmahaSolver& full, const ActionTree& tree, uint32_t root,
-                                      const std::vector<Card>& cards, const std::array<std::vector<float>, 2>& reach,
-                                      const std::function<std::vector<float>(uint32_t)>& strategy, int threads,
-                                      ThreadQos qos);
+                                      const std::vector<Card>& cards,
+                                      const std::array<std::vector<float>, 2>& reach,
+                                      const std::function<std::vector<float>(uint32_t)>& strategy,
+                                      int threads, ThreadQos qos);
 
 }  // namespace gs::session

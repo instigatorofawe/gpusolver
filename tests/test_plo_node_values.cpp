@@ -1,7 +1,8 @@
-// PL6w (docs/design/pl6.md §10.3-§10.4, gates W2 and W3): OmahaSolver::node_values and node_equity below the root
-// against an independent brute-force evaluation of the average profile (pairwise, naive ranks), raked and
-// unraked, at decision, chance and terminal nodes of river, turn and flop roots; the root against root_values();
-// equity against omaha_query_data (river) and a pairwise oracle over every river (turn); thread-count independence.
+// PL6w (docs/design/pl6.md §10.3-§10.4, gates W2 and W3): OmahaSolver::node_values and node_equity below the
+// root against an independent brute-force evaluation of the average profile (pairwise, naive ranks), raked
+// and unraked, at decision, chance and terminal nodes of river, turn and flop roots; the root against
+// root_values(); equity against omaha_query_data (river) and a pairwise oracle over every river (turn);
+// thread-count independence.
 
 #include <algorithm>
 #include <bit>
@@ -48,7 +49,8 @@ TreeConfig pl_config(Street st, int pot, int stack, const char* bet, const char*
   c.starting_pot = pot;
   c.effective_stack = stack;
   c.limit = BetLimit::kPotLimit;
-  for (int s = street_index(st); s < kNumStreets; ++s) c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
+  for (int s = street_index(st); s < kNumStreets; ++s)
+    c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
   c.add_allin_threshold = 0;
   c.force_allin_threshold = 0;
   c.merging_threshold = 0;
@@ -66,8 +68,8 @@ void randomize_profile(OmahaSolver& s, uint64_t seed) {
   }
 }
 
-// Both seats' reach at node instance `at` (any kind): initial weights x own average strategy along the path, 0 for
-// hands touching the node's board.
+// Both seats' reach at node instance `at` (any kind): initial weights x own average strategy along the path,
+// 0 for hands touching the node's board.
 std::array<std::vector<float>, 2> reach_at(const OmahaSolver& s, NodeRef at) {
   const ActionTree& t = s.tree();
   const Street st = t.node(at.node).street;
@@ -92,7 +94,8 @@ std::array<std::vector<float>, 2> reach_at(const OmahaSolver& s, NodeRef at) {
     if (pn.kind == NodeKind::kDecision) {
       const auto ch = t.children(par);
       const size_t a = size_t(std::find(ch.begin(), ch.end(), cur) - ch.begin());
-      const std::vector<float> strat = s.average_strategy(NodeRef{par, bidx[size_t(street_index(pn.street))]});
+      const std::vector<float> strat =
+          s.average_strategy(NodeRef{par, bidx[size_t(street_index(pn.street))]});
       auto& rp = r[size_t(pn.player)];
       for (size_t i = 0; i < rp.size(); ++i) rp[i] *= strat[a * rp.size() + i];
     }
@@ -101,8 +104,8 @@ std::array<std::vector<float>, 2> reach_at(const OmahaSolver& s, NodeRef at) {
   return r;
 }
 
-// Independent evaluation of the average profile below a node for one hand of seat p (payoffs / N, raked as the
-// engine's formulas), and the pairwise equity over every river below a board.
+// Independent evaluation of the average profile below a node for one hand of seat p (payoffs / N, raked as
+// the engine's formulas), and the pairwise equity over every river below a board.
 struct Brute {
   const OmahaSolver& s;
   bool exactly_two;
@@ -154,7 +157,8 @@ struct Brute {
       double sum = 0;
       for (int a = 0; a < n.num_children; ++a) {
         if (n.player == p) {
-          sum += double(row[size_t(a) * me.size() + size_t(i)]) * value(p, i, t.children(node)[size_t(a)], board, reach);
+          sum += double(row[size_t(a) * me.size() + size_t(i)]) *
+                 value(p, i, t.children(node)[size_t(a)], board, reach);
         } else {
           std::vector<double> r2(reach.size());
           for (size_t j = 0; j < reach.size(); ++j) r2[j] = reach[j] * row[size_t(a) * op.size() + j];
@@ -198,8 +202,8 @@ struct Brute {
     return acc / n_comb;
   }
 
-  // EV (nodeview.md §5) of hand i of seat p at `at` with both seats' reach there; `child` >= 0: the EV of taking
-  // that action (the actor). NaN where no compatible opponent reach.
+  // EV (nodeview.md §5) of hand i of seat p at `at` with both seats' reach there; `child` >= 0: the EV of
+  // taking that action (the actor). NaN where no compatible opponent reach.
   double ev(int p, int i, NodeRef at, const std::array<std::vector<float>, 2>& r, int child = -1) const {
     const ActionTree& t = s.tree();
     const TreeNode& n = t.node(at.node);
@@ -253,8 +257,9 @@ struct Brute {
   }
 };
 
-// Every value of node_values at `at` against the brute force (present hands: reach > 0, matchups > 0), the actor's
-// action EVs, Σ_a σ_a action_ev = ev, and (unraked) the range EVs summing to the pot. Returns the worst relative error.
+// Every value of node_values at `at` against the brute force (present hands: reach > 0, matchups > 0), the
+// actor's action EVs, Σ_a σ_a action_ev = ev, and (unraked) the range EVs summing to the pot. Returns the
+// worst relative error.
 double check_node(OmahaSolver& s, const Brute& b, NodeRef at, const char* what) {
   const ActionTree& t = s.tree();
   const TreeNode& n = t.node(at.node);
@@ -275,7 +280,8 @@ double check_node(OmahaSolver& s, const Brute& b, NodeRef at, const char* what) 
       worst = std::max(worst, err);
       if (err > 1e-5) {
         CHECK(err <= 1e-5);
-        std::fprintf(stderr, "  %s p%d i%d: ev %.9g vs brute %.9g\n", what, p, i, v.ev[size_t(p)][size_t(i)], e);
+        std::fprintf(stderr, "  %s p%d i%d: ev %.9g vs brute %.9g\n", what, p, i, v.ev[size_t(p)][size_t(i)],
+                     e);
         return worst;
       }
       const double w = double(r[size_t(p)][size_t(i)]) * v.matchups[size_t(p)][size_t(i)];
@@ -304,7 +310,10 @@ double check_node(OmahaSolver& s, const Brute& b, NodeRef at, const char* what) 
     CHECK(std::fabs(sum - pot) <= 1e-5 * pot);
   }
   std::printf("  %s (node %u, board %d, %s): worst |ev - brute| / pot %.2e\n", what, at.node, at.board,
-              n.kind == NodeKind::kDecision ? "decision" : n.kind == NodeKind::kChance ? "chance" : "terminal", worst);
+              n.kind == NodeKind::kDecision ? "decision"
+              : n.kind == NodeKind::kChance ? "chance"
+                                            : "terminal",
+              worst);
   return worst;
 }
 
@@ -315,15 +324,17 @@ uint32_t find_node(const ActionTree& t, NodeKind kind, Street street, int skip =
   return UINT32_MAX;
 }
 
-// A board instance of `street` for node `node` reachable in this solver (the first child chain from the root).
+// A board instance of `street` for node `node` reachable in this solver (the first child chain from the
+// root).
 int some_board(const OmahaSolver& s, Street street, int pick) {
   return std::min(pick, s.num_boards(street) - 1);
 }
 
 }  // namespace
 
-// W2 on a PLO4 river root (random profile, then a trained one): the root equals root_values(); decisions deeper in
-// the tree, a fold and a showdown terminal against the brute force; equity equals omaha_query_data's bit for bit.
+// W2 on a PLO4 river root (random profile, then a trained one): the root equals root_values(); decisions
+// deeper in the tree, a fold and a showdown terminal against the brute force; equity equals
+// omaha_query_data's bit for bit.
 TEST(plo_node_values_river) {
   const ActionTree tree(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"));
   const auto board = cards_of("Kh9h4c2d7h");
@@ -332,8 +343,10 @@ TEST(plo_node_values_river) {
   std::array<HandSet, 2> hs = {random_set(4, bm, 70, rng), random_set(4, bm, 60, rng)};
   OmahaSolver s(tree, board, hs, Variant::kPlo4);
   for (int round = 0; round < 2; ++round) {
-    if (round == 0) randomize_profile(s, 9);
-    else s.iterate(30);
+    if (round == 0)
+      randomize_profile(s, 9);
+    else
+      s.iterate(30);
     const Brute b(s);
     // The root equals root_values().
     const OmahaRootValues rv = s.root_values();
@@ -360,7 +373,8 @@ TEST(plo_node_values_river) {
       CHECK_EQ(e.size(), qd.equity[p].size());
       bool same = e.size() == qd.equity[p].size();
       for (size_t i = 0; same && i < e.size(); ++i)
-        same = r[size_t(p)][i] <= 0 || std::bit_cast<uint32_t>(e[i]) == std::bit_cast<uint32_t>(qd.equity[p][i]);
+        same =
+            r[size_t(p)][i] <= 0 || std::bit_cast<uint32_t>(e[i]) == std::bit_cast<uint32_t>(qd.equity[p][i]);
       CHECK(same);
     }
   }
@@ -427,7 +441,8 @@ TEST(plo_node_values_turn) {
       const std::vector<float> e4 = s4.node_equity(at, p, r[size_t(1 - p)]);
       CHECK_EQ(e1.size(), size_t(s.num_hands(p)));
       bool same = e1.size() == e4.size();
-      for (size_t i = 0; same && i < e1.size(); ++i) same = std::bit_cast<uint32_t>(e1[i]) == std::bit_cast<uint32_t>(e4[i]);
+      for (size_t i = 0; same && i < e1.size(); ++i)
+        same = std::bit_cast<uint32_t>(e1[i]) == std::bit_cast<uint32_t>(e4[i]);
       CHECK(same);
       for (int i = 0; i < s.num_hands(p); ++i) {
         if (!(r[size_t(p)][size_t(i)] > 0)) continue;
@@ -450,8 +465,8 @@ TEST(plo_node_values_turn) {
   CHECK_EQ(s.rivers_below(Street::kTurn, 0).size(), size_t(48));
 }
 
-// W2 on a PLO4 flop root (tiny lists): a flop decision, a turn decision under a dealt turn and a river decision
-// under a dealt turn and river; the flop -> turn deal.
+// W2 on a PLO4 flop root (tiny lists): a flop decision, a turn decision under a dealt turn and a river
+// decision under a dealt turn and river; the flop -> turn deal.
 TEST(plo_node_values_flop) {
   const ActionTree tree(pl_config(Street::kFlop, 60, 120, "pot", ""));
   const auto board = cards_of("Jc8d5d");
@@ -470,7 +485,8 @@ TEST(plo_node_values_flop) {
   check_node(s, b, {find_node(tree, NodeKind::kDecision, Street::kTurn, 0), tb}, "turn decision (dealt)");
   const auto [r0, r1] = s.child_boards(Street::kTurn, tb);
   (void)r1;
-  check_node(s, b, {find_node(tree, NodeKind::kDecision, Street::kRiver, 0), r0 + 5}, "river decision (dealt)");
+  check_node(s, b, {find_node(tree, NodeKind::kDecision, Street::kRiver, 0), r0 + 5},
+             "river decision (dealt)");
   // A flop node's rivers: C(49 - 2 - ..., 2) distinct boards (each unordered turn-river pair once).
   CHECK_EQ(s.rivers_below(Street::kFlop, 0).size(), size_t(49 * 48 / 2));
 }

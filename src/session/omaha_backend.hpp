@@ -9,13 +9,13 @@
 // average-profile traversal with rake), mes_seat0/1, ev_seat0/1 from the last value pass (root values).
 // Queries: nav::Navigator in tree-only mode (paths, Pio ids, line headers, chance views; boards are every
 // card, as the solver instantiates them) plus the range-level fields of NodeView (seat_combos, action_combos,
-// action_freq; seat_ev at the root) computed from the solver's average strategies; no per-hand arrays (they are
-// reached through query_hands, PL6w), no node locking.
+// action_freq; seat_ev at the root) computed from the solver's average strategies; no per-hand arrays (they
+// are reached through query_hands, PL6w), no node locking.
 //
-// PL5 (docs/design/pl5.md): saves in gs.sol/2 (game hu_postflop_omaha; Standard, and No rivers for turn and flop
-// roots) and opened files: open_file() makes a loaded backend over a browse-only OmahaSolver (strategies only)
-// that answers the same queries; metrics and root EVs come from the file's summary/root. River nodes of a No
-// rivers file are re-solved on demand (omaha_resolve.hpp), the last few subgames cached.
+// PL5 (docs/design/pl5.md): saves in gs.sol/2 (game hu_postflop_omaha; Standard, and No rivers for turn and
+// flop roots) and opened files: open_file() makes a loaded backend over a browse-only OmahaSolver (strategies
+// only) that answers the same queries; metrics and root EVs come from the file's summary/root. River nodes of
+// a No rivers file are re-solved on demand (omaha_resolve.hpp), the last few subgames cached.
 #pragma once
 
 #include <array>
@@ -67,8 +67,8 @@ class OmahaBackend final : public SolveBackend {
   api::NodeView node(const api::NodeQuery& q) override;
   api::ChanceView chance(const std::string& path) override;
   std::string canonical_path(const std::string& any_form, api::Status& out) override;
-  // PL6w (docs/design/pl6.md §10): hand tables at a decision, chance or terminal node (PL6's query_hands over the
-  // node's data: reach, the actor's strategy, matchups, and the values pl6.md §10.2 lists).
+  // PL6w (docs/design/pl6.md §10): hand tables at a decision, chance or terminal node (PL6's query_hands over
+  // the node's data: reach, the actor's strategy, matchups, and the values pl6.md §10.2 lists).
   api::HandTablePage query_hands(const api::HandTableQuery& q) override;
 
   api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) override;
@@ -128,7 +128,8 @@ class OmahaBackend final : public SolveBackend {
   // deal above it, M = the joint reach mass (OmahaSolver::joint_reach_mass); -1 past the known reach. `all`
   // false: the last state only (the others -1).
   std::vector<double> line_freqs(const nav::Walk& w, const PathState& ps, bool all) const;
-  // PL6w: one node instance's data for query_hands (pl6.md §10.3), values filled lazily; the last kNodeCache kept.
+  // PL6w: one node instance's data for query_hands (pl6.md §10.3), values filled lazily; the last kNodeCache
+  // kept.
   struct NodeData;
   std::shared_ptr<NodeData> node_data(const nav::Walk& w, api::Status& out);
   void fill_values(NodeData& d, bool ev, bool equity);
@@ -165,13 +166,14 @@ class OmahaBackend final : public SolveBackend {
   mutable std::list<std::pair<std::pair<uint32_t, int>, std::shared_ptr<const RiverSubgame>>> subs_;
   mutable std::map<std::pair<uint32_t, int>, std::shared_future<std::shared_ptr<const RiverSubgame>>> inflight_;
 
-  // PL6w: query_hands caches (queries are serialized: the worker, or the opened solution's inline queue; the mutex
-  // guards them against memory_bytes()).
+  // PL6w: query_hands caches (queries are serialized: the worker, or the opened solution's inline queue; the
+  // mutex guards them against memory_bytes()).
   static constexpr size_t kNodeCache = 4;
   mutable std::mutex qh_mu_;
   std::list<std::shared_ptr<NodeData>> node_cache_;  // most recently used first
   std::unique_ptr<HandQueryCache> hq_cache_;         // PL6's per-board facts and filter terms (128 MiB)
-  // Opened files: the transient river solver of the last river root evaluated ((root node, river board) -> eval).
+  // Opened files: the transient river solver of the last river root evaluated ((root node, river board) ->
+  // eval).
   std::pair<std::pair<uint32_t, int>, std::shared_ptr<RiverEval>> reval_{{UINT32_MAX, -1}, nullptr};
   std::array<uint64_t, 2> hands_key_{};
 };

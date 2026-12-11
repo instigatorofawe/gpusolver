@@ -932,7 +932,8 @@ OmahaRootValues OmahaSolver::root_values() {
 // PL6w: values and equity below the root (docs/design/pl6.md §10.3)
 // ---------------------------------------------------------------------------
 
-OmahaNodeValues OmahaSolver::node_values(NodeRef at, const std::array<std::vector<float>, 2>& reach, bool action_ev) {
+OmahaNodeValues OmahaSolver::node_values(NodeRef at, const std::array<std::vector<float>, 2>& reach,
+                                         bool action_ev) {
   if (opts_.browse_only) throw std::logic_error("OmahaSolver: a browse-only solver cannot traverse the tree");
   if (at.node >= tree_->size()) bad("node_values: no such node");
   const TreeNode& n = tree_->node(at.node);
@@ -955,7 +956,8 @@ OmahaNodeValues OmahaSolver::node_values(NodeRef at, const std::array<std::vecto
     std::fill(opp.begin() + num_hands(1 - t), opp.end(), 0.f);
     const bool split = actor_rows && n.player == t;
     if (split) {
-      // The actor's children one by one, combined as decision() combines them (same float operations, same order).
+      // The actor's children one by one, combined as decision() combines them (same float operations, same
+      // order).
       cfv.assign(size_t(k) * row, 0.f);
       for (int a = 0; a < k; ++a)
         walk<Mode::kAverage>(kids[size_t(a)], at.board, t, opp.data(), cfv.data() + size_t(a) * row, w, true);
@@ -988,7 +990,8 @@ OmahaNodeValues OmahaSolver::node_values(NodeRef at, const std::array<std::vecto
       v.action_ev.resize(size_t(k) * size_t(nt));
       for (int a = 0; a < k; ++a)
         for (int i = 0; i < nt; ++i)
-          v.action_ev[size_t(a) * size_t(nt) + size_t(i)] = to_ev(cfv[size_t(a) * row + size_t(i)], m[size_t(i)]);
+          v.action_ev[size_t(a) * size_t(nt) + size_t(i)] =
+              to_ev(cfv[size_t(a) * row + size_t(i)], m[size_t(i)]);
     }
   }
   return v;
@@ -1035,7 +1038,8 @@ std::vector<float> OmahaSolver::node_equity(NodeRef at, int trav, const std::vec
       const int ub = rivers[j];
       float* a = slots.data() + (j - b0) * 2 * row;
       float* d = a + row;
-      k_fold(*subsets_, hands_[trav], hands_[1 - trav], trav, ranks_->board_mask(ub), opp.data(), 1.0, a, w.ts);
+      k_fold(*subsets_, hands_[trav], hands_[1 - trav], trav, ranks_->board_mask(ub), opp.data(), 1.0, a,
+             w.ts);
       k_showdown(*subsets_, *ranks_, trav, ub, opp.data(), 1.0, 0.0, d, w.ts);
     };
     if (pool_->num_threads() > 1 && b1 - b0 > 1)

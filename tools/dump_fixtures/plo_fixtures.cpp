@@ -7,7 +7,8 @@ namespace gs::api::plo_fixtures {
 
 namespace {
 
-// A gs.spot/2 PLO4 spot (pl5's test spots): pot 100, stacks 300, pot-limit sizes on every street from `street`.
+// A gs.spot/2 PLO4 spot (pl5's test spots): pot 100, stacks 300, pot-limit sizes on every street from
+// `street`.
 std::string spot(const char* street, const char* board, const char* r0, const char* r1, const char* bet,
                  const char* raise) {
   const std::string st = street;
@@ -16,13 +17,13 @@ std::string spot(const char* street, const char* board, const char* r0, const ch
   std::string sizes;
   for (int s = first; s < 3; ++s) {
     if (!sizes.empty()) sizes += ",";
-    sizes += std::string("\"") + names[s] + "\":[{\"seat\":\"BB\",\"bet\":\"" + bet + "\",\"raise\":\"" + raise +
-             "\"},{\"seat\":\"BTN\",\"bet\":\"" + bet + "\",\"raise\":\"" + raise + "\"}]";
+    sizes += std::string("\"") + names[s] + "\":[{\"seat\":\"BB\",\"bet\":\"" + bet + "\",\"raise\":\"" +
+             raise + "\"},{\"seat\":\"BTN\",\"bet\":\"" + bet + "\",\"raise\":\"" + raise + "\"}]";
   }
   return std::string(R"({"schema":"gs.spot/2","game":{"variant":"plo4","bb":2,"chip_unit":1},)") +
          R"("start":{"pot":100,"street":")" + street + R"(","board":")" + board + R"("},)" +
-         R"("seats":[{"id":"BB","stack":300,"range":")" + r0 + R"("},{"id":"BTN","stack":300,"range":")" + r1 +
-         R"("}],)" +
+         R"("seats":[{"id":"BB","stack":300,"range":")" + r0 + R"("},{"id":"BTN","stack":300,"range":")" +
+         r1 + R"("}],)" +
          R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)" +
          R"("raise_cap":[1,1,1],"cap_mode":"limit","sizes":{)" + sizes + "}}}";
 }
@@ -49,7 +50,8 @@ Solution* solve(const std::string& spot_json, uint32_t iterations, Job*& job, st
   EngineOptions o;
   o.engine_id = "hu_postflop_omaha";
   o.threads = 2;
-  if (!job->build(spot_json, o).ok() || wait_for(*job, {JobState::kReady, JobState::kFailed}).state != JobState::kReady) {
+  if (!job->build(spot_json, o).ok() ||
+      wait_for(*job, {JobState::kReady, JobState::kFailed}).state != JobState::kReady) {
     error = "build failed: " + job->progress(0).error.message;
     return nullptr;
   }
@@ -69,7 +71,8 @@ constexpr uint32_t kAll = uint32_t(HandTableField::kFreq) | uint32_t(HandTableFi
                           uint32_t(HandTableField::kActionEv) | uint32_t(HandTableField::kEquity) |
                           uint32_t(HandTableField::kEqr);
 
-HandTableQuery query(const char* path, StringVec group_by, const char* sort_key = "reach", uint32_t limit = 200) {
+HandTableQuery query(const char* path, StringVec group_by, const char* sort_key = "reach",
+                     uint32_t limit = 200) {
   HandTableQuery q;
   q.path = path;
   q.group_by = std::move(group_by);
@@ -89,7 +92,8 @@ std::vector<Page> make(std::string& error) {
     uint32_t iterations;
   };
   const Spot spots[] = {
-      {"river", spot("river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876", "50,pot", "pot"), 40},
+      {"river",
+       spot("river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876", "50,pot", "pot"), 40},
       {"turn", spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", ""), 20},
       {"flop", spot("flop", "Jc8d5d", "AAKK,QQJJ,T987", "AAQQ,KKJJ,9876", "pot", ""), 10},
   };
@@ -102,7 +106,8 @@ std::vector<Page> make(std::string& error) {
       return {};
     }
     const std::string base = std::string("query_hands_plo4_") + s.name;
-    // The root (river, flop: OOP to act) or IP after OOP's check (turn), grouped by made category, every field.
+    // The root (river, flop: OOP to act) or IP after OOP's check (turn), grouped by made category, every
+    // field.
     Page p{base + ".json", query(std::string(s.name) == "turn" ? "X" : "-", {"made"}), {}};
     p.page = sol->query_hands(p.query);
     const bool ok = p.page.status.ok() && !p.page.rows.empty();

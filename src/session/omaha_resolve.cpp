@@ -143,9 +143,10 @@ std::shared_ptr<const RiverSubgame> resolve_river(const OmahaSolver& full, const
 // ---------------------------------------------------------------------------------------------------------
 
 std::unique_ptr<RiverEval> river_eval(const OmahaSolver& full, const ActionTree& tree, uint32_t root,
-                                      const std::vector<Card>& cards, const std::array<std::vector<float>, 2>& reach,
-                                      const std::function<std::vector<float>(uint32_t)>& strategy, int threads,
-                                      ThreadQos qos) {
+                                      const std::vector<Card>& cards,
+                                      const std::array<std::vector<float>, 2>& reach,
+                                      const std::function<std::vector<float>(uint32_t)>& strategy,
+                                      int threads, ThreadQos qos) {
   auto e = std::make_unique<RiverEval>();
   if (tree.node(root).parent < 0 && tree.config().initial_street == Street::kRiver) {
     e->tree = &tree;
@@ -205,7 +206,8 @@ std::vector<float> sub_of(const std::vector<float>& full, const std::vector<int3
   for (size_t j = 0; j < map.size(); ++j) s[j] = full[size_t(map[j])];
   return s;
 }
-std::vector<float> full_of(const std::vector<float>& sub, const std::vector<int32_t>& map, int full_n, int rows = 1) {
+std::vector<float> full_of(const std::vector<float>& sub, const std::vector<int32_t>& map, int full_n,
+                           int rows = 1) {
   std::vector<float> f(size_t(rows) * size_t(full_n), 0.f);
   const size_t nh = map.size();
   for (int a = 0; a < rows; ++a)
@@ -214,7 +216,8 @@ std::vector<float> full_of(const std::vector<float>& sub, const std::vector<int3
 }
 }  // namespace
 
-OmahaNodeValues RiverEval::values(uint32_t node, const std::array<std::vector<float>, 2>& reach, bool action_ev) {
+OmahaNodeValues RiverEval::values(uint32_t node, const std::array<std::vector<float>, 2>& reach,
+                                  bool action_ev) {
   OmahaNodeValues out;
   if (!solver) {
     for (int p = 0; p < 2; ++p) {
@@ -243,7 +246,8 @@ std::vector<float> RiverEval::equity(uint32_t node, int trav, const std::vector<
   if (!solver) return std::vector<float>(size_t(full_hands[size_t(trav)]), 0.f);
   const int32_t sub = node < node_map.size() ? node_map[node] : -1;
   if (sub < 0) throw std::logic_error("RiverEval: node outside the subtree");
-  const std::vector<float> e = solver->node_equity({uint32_t(sub), 0}, trav, sub_of(opp_reach, to_full[size_t(1 - trav)]));
+  const std::vector<float> e =
+      solver->node_equity({uint32_t(sub), 0}, trav, sub_of(opp_reach, to_full[size_t(1 - trav)]));
   if (e.empty()) return {};
   return full_of(e, to_full[size_t(trav)], full_hands[size_t(trav)]);
 }

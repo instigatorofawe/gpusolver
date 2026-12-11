@@ -397,7 +397,8 @@ std::string to_json(const EngineInfo& e) {
 // PL6w (pl6.md §10): hand tables (HandTablePage, its rows and HandSpace), field by field.
 namespace {
 void put(W& w, const HandTableRow& r) {
-  w.open().key("key").str(r.key).key("label").str(r.label).key("hands").num(r.hands).key("combos").num(r.combos);
+  w.open().key("key").str(r.key).key("label").str(r.label).key("hands").num(r.hands);
+  w.key("combos").num(r.combos);
   w.key("reach").num(r.reach).key("freq").arr(r.freq).key("action_ev").arr(r.action_ev).key("ev").num(r.ev);
   w.key("equity").num(r.equity).key("eqr").num(r.eqr).key("bucket").num(r.bucket).key("leaf").boolean(r.leaf);
   w.key("order").num(double(r.order)).close();
@@ -416,8 +417,8 @@ std::string to_json(const HandTablePage& p) {
   }
   w.raw("]").key("actions").strs(p.actions).key("space");
   w.first = true;
-  w.open().key("variant").str(p.space.variant).key("cards").num(p.space.cards).key("count").num(p.space.count);
-  w.key("order").str(p.space.order).close();
+  w.open().key("variant").str(p.space.variant).key("cards").num(p.space.cards);
+  w.key("count").num(p.space.count).key("order").str(p.space.order).close();
   w.key("totals");
   w.first = true;
   put(w, p.totals);

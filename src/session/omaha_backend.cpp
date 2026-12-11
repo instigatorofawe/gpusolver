@@ -54,7 +54,8 @@ struct OmahaBackend::NodeData {
   api::StringVec actions;
   std::vector<float> strategy;  // actor: actions x hands
   double pot = 0;
-  // Opened files' river nodes: the line's river root (its decision, board instance, reach, re-solved subgame).
+  // Opened files' river nodes: the line's river root (its decision, board instance, reach, re-solved
+  // subgame).
   uint32_t river_root = UINT32_MAX;
   std::array<std::vector<float>, 2> root_reach;
   std::shared_ptr<const RiverSubgame> sub;
@@ -549,7 +550,6 @@ api::ChanceView OmahaBackend::chance(const std::string& path) { return nav_->cha
 // PL6w: query_hands (docs/design/pl6.md §10)
 // ---------------------------------------------------------------------------------------------------------
 
-
 std::shared_ptr<OmahaBackend::NodeData> OmahaBackend::node_data(const nav::Walk& w, api::Status& out) {
   std::vector<uint32_t> key(w.nodes.begin(), w.nodes.end());
   for (const auto& st : w.steps)
@@ -616,8 +616,8 @@ std::shared_ptr<RiverEval> OmahaBackend::river_eval_for(const NodeData& d) {
     if (sub) return sub->strategy(*tree_, node, nh);
     return solver_->average_strategy({node, d.at.board});
   };
-  std::shared_ptr<RiverEval> e =
-      river_eval(*solver_, *tree_, d.river_root, d.board, d.root_reach, strategy, open_opts_.threads, open_opts_.qos);
+  std::shared_ptr<RiverEval> e = river_eval(*solver_, *tree_, d.river_root, d.board, d.root_reach, strategy,
+                                            open_opts_.threads, open_opts_.qos);
   std::lock_guard lk(qh_mu_);
   reval_ = {key, e};
   return e;
@@ -629,8 +629,8 @@ void OmahaBackend::fill_values(NodeData& d, bool want_ev, bool want_eq) {
   bool ev_done = d.ev_done, eq_done = d.eq_done;
   const bool decision = d.kind == NodeKind::kDecision;
   if (!loaded_) {
-    // A live solver walks the node's subtree (EVs at every node) and holds the rank tables (equity at river and
-    // turn nodes; flop nodes: not served, pl6.md §10.6).
+    // A live solver walks the node's subtree (EVs at every node) and holds the rank tables (equity at river
+    // and turn nodes; flop nodes: not served, pl6.md §10.6).
     if (want_ev && !ev_done) {
       OmahaNodeValues v = solver_->node_values(d.at, d.reach, decision);
       ev = std::move(v.ev);
@@ -665,15 +665,16 @@ void OmahaBackend::fill_values(NodeData& d, bool want_ev, bool want_eq) {
     const CardMask bm = mask_of(d.board);
     for (int t = 0; t < 2; ++t) {
       mu[size_t(t)].assign(size_t(solver_->num_hands(t)), 0.f);
-      k_fold(solver_->subsets(), solver_->hands(t), solver_->hands(1 - t), t, bm, d.reach[size_t(1 - t)].data(), 1.0,
-             mu[size_t(t)].data(), ts);
+      k_fold(solver_->subsets(), solver_->hands(t), solver_->hands(1 - t), t, bm,
+             d.reach[size_t(1 - t)].data(), 1.0, mu[size_t(t)].data(), ts);
     }
   }
   std::lock_guard lk(qh_mu_);
   for (int t = 0; t < 2; ++t) {
     if (!ev[size_t(t)].empty()) d.ev[size_t(t)] = std::move(ev[size_t(t)]);
     if (!eq[size_t(t)].empty()) d.equity[size_t(t)] = std::move(eq[size_t(t)]);
-    if (!mu[size_t(t)].empty() && d.matchups[size_t(t)].empty()) d.matchups[size_t(t)] = std::move(mu[size_t(t)]);
+    if (!mu[size_t(t)].empty() && d.matchups[size_t(t)].empty())
+      d.matchups[size_t(t)] = std::move(mu[size_t(t)]);
   }
   if (!aev.empty()) d.action_ev = std::move(aev);
   d.ev_done = ev_done;
@@ -687,7 +688,8 @@ api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
     return page;
   };
   if (!nav_ || !solver_) return fail(api::Code::kStale, "no solution", "");
-  if (q.seat < -1 || q.seat > 1) return fail(api::Code::kInvalidArgument, "seat must be -1 (the actor), 0 or 1", "seat");
+  if (q.seat < -1 || q.seat > 1)
+    return fail(api::Code::kInvalidArgument, "seat must be -1 (the actor), 0 or 1", "seat");
   api::Status st;
   const auto w = nav_->walk(q.path, st);
   if (!w) {

@@ -1,7 +1,9 @@
-// PL6w (docs/design/pl6.md §10): Solution::query_hands wired to the exact PLO engine. W1 routing (a live job's pages
-// equal PL6's query_hands over omaha_query_data of the same solve; range invariants; refusals), W4 opened files
-// (Standard and No rivers: rows as the live solve's within the u16 quantization, river values from a transient solver,
-// none above the river), W5 the C7 fixtures (regenerated within a tolerance).
+// PL6w (docs/design/pl6.md §10): Solution::query_hands wired to the exact PLO engine. W1 routing (a live
+// job's pages equal PL6's query_hands over omaha_query_data of the same solve; range invariants; refusals),
+// W4 opened files (Standard and No rivers: rows as the live solve's within the u16 quantization, river values
+// from a transient solver, none above the river), W5 the C7 fixtures (regenerated within a tolerance).
+
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -12,7 +14,6 @@
 #include <set>
 #include <string>
 #include <thread>
-#include <unistd.h>
 
 #include "../test_framework.hpp"
 #include "api_json.hpp"
@@ -49,8 +50,9 @@ using SolRef = Ref<Solution, gs_api_solution_release>;
 std::string tmp(const std::string& name) {
   static const fs::path dir = [] {
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
-    fs::path d = fs::temp_directory_path() /
-                 ("gpusolver_pl6w_" + std::to_string(static_cast<long long>(getpid())) + "_" + std::to_string(ts));
+    fs::path d =
+        fs::temp_directory_path() /
+        ("gpusolver_pl6w_" + std::to_string(static_cast<long long>(getpid())) + "_" + std::to_string(ts));
     fs::create_directories(d);
     return d;
   }();
@@ -58,12 +60,12 @@ std::string tmp(const std::string& name) {
 }
 
 nj plo_spot(const char* street, const char* board, const char* r0, const char* r1, const char* bet = "50,pot",
-              const char* raise = "pot") {
-  nj s = nj::parse(
-      R"({"schema":"gs.spot/2","game":{"variant":"plo4","bb":2,"chip_unit":1},"start":{"pot":100},)"
-      R"("seats":[{"id":"BB","stack":300},{"id":"BTN","stack":300}],)"
-      R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)"
-      R"("raise_cap":[1,1,1],"cap_mode":"limit"}})");
+            const char* raise = "pot") {
+  nj s =
+      nj::parse(R"({"schema":"gs.spot/2","game":{"variant":"plo4","bb":2,"chip_unit":1},"start":{"pot":100},)"
+                R"("seats":[{"id":"BB","stack":300},{"id":"BTN","stack":300}],)"
+                R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)"
+                R"("raise_cap":[1,1,1],"cap_mode":"limit"}})");
   s["start"]["street"] = street;
   s["start"]["board"] = board;
   s["seats"][0]["range"] = r0;
@@ -73,7 +75,7 @@ nj plo_spot(const char* street, const char* board, const char* r0, const char* r
   const char* names[] = {"flop", "turn", "river"};
   for (int st = first; st < 3; ++st)
     sizes[names[st]] = nj::array({{{"seat", "BB"}, {"bet", bet}, {"raise", raise}},
-                                    {{"seat", "BTN"}, {"bet", bet}, {"raise", raise}}});
+                                  {{"seat", "BTN"}, {"bet", bet}, {"raise", raise}}});
   s["tree"]["sizes"] = sizes;
   return s;
 }
@@ -102,7 +104,8 @@ bool solve(Job& job, const nj& spot, uint32_t iterations) {
   t.target_metric = 0;
   t.max_iterations = iterations;
   if (!job.go(t).ok()) return false;
-  return wait_for(job, {JobState::kFinished, JobState::kFailed, JobState::kStopped}).state == JobState::kFinished;
+  return wait_for(job, {JobState::kFinished, JobState::kFailed, JobState::kStopped}).state ==
+         JobState::kFinished;
 }
 
 // The same solve on the engine (bitwise the job's for every thread count, pl4.md P1).
@@ -116,7 +119,8 @@ struct Direct {
     tree = std::make_unique<gs::ActionTree>(spot.tree);
     gs::OmahaSolverOptions o;
     o.num_threads = 1;
-    solver = std::make_unique<gs::OmahaSolver>(*tree, spot.board, gs::spot::omaha_hand_sets(spot), spot.variant, o);
+    solver = std::make_unique<gs::OmahaSolver>(*tree, spot.board, gs::spot::omaha_hand_sets(spot),
+                                               spot.variant, o);
     solver->iterate(iterations);
   }
 };
@@ -135,9 +139,12 @@ HandTableQuery hq(const std::string& path, StringVec group_by, int seat = -1, ui
   return q;
 }
 
-bool rel(double a, double b, double tol) { return std::fabs(a - b) <= tol * std::max(1.0, std::max(std::fabs(a), std::fabs(b))); }
+bool rel(double a, double b, double tol) {
+  return std::fabs(a - b) <= tol * std::max(1.0, std::max(std::fabs(a), std::fabs(b)));
+}
 
-// Rows of two pages: keys, hands, combos, reach and frequencies exactly; EVs within `ev_tol` (chips), equity exactly.
+// Rows of two pages: keys, hands, combos, reach and frequencies exactly; EVs within `ev_tol` (chips), equity
+// exactly.
 bool same_rows(const HandTablePage& a, const HandTablePage& b, double ev_tol, double freq_tol = 0) {
   if (a.rows.size() != b.rows.size() || a.total_rows != b.total_rows) return false;
   for (size_t i = 0; i < a.rows.size(); ++i) {
@@ -145,12 +152,14 @@ bool same_rows(const HandTablePage& a, const HandTablePage& b, double ev_tol, do
     bool ok = x.key == y.key && x.hands == y.hands && x.combos == y.combos && x.freq.size() == y.freq.size();
     ok = ok && (freq_tol == 0 ? x.reach == y.reach : rel(x.reach, y.reach, 1e-6));
     for (size_t f = 0; ok && f < x.freq.size(); ++f) ok = std::fabs(x.freq[f] - y.freq[f]) <= freq_tol;
-    ok = ok && std::fabs(x.ev - y.ev) <= ev_tol && std::fabs(x.equity - y.equity) <= (freq_tol == 0 ? 1e-12 : 1e-4);
+    ok = ok && std::fabs(x.ev - y.ev) <= ev_tol &&
+         std::fabs(x.equity - y.equity) <= (freq_tol == 0 ? 1e-12 : 1e-4);
     for (size_t f = 0; ok && f < x.action_ev.size() && f < y.action_ev.size(); ++f)
       ok = std::fabs(x.action_ev[f] - y.action_ev[f]) <= ev_tol;
     if (!ok) {
-      std::printf("  row %zu: %s %u %.9g %.9g ev %.9g eq %.9g vs %s %u %.9g %.9g ev %.9g eq %.9g\n", i, x.key.c_str(),
-                  x.hands, x.combos, x.reach, x.ev, x.equity, y.key.c_str(), y.hands, y.combos, y.reach, y.ev, y.equity);
+      std::printf("  row %zu: %s %u %.9g %.9g ev %.9g eq %.9g vs %s %u %.9g %.9g ev %.9g eq %.9g\n", i,
+                  x.key.c_str(), x.hands, x.combos, x.reach, x.ev, x.equity, y.key.c_str(), y.hands, y.combos,
+                  y.reach, y.ev, y.equity);
       return false;
     }
   }
@@ -170,8 +179,9 @@ double ev_sum(Solution& sol, const std::string& path) {
 
 }  // namespace
 
-// W1: a live river job against PL6's query_hands over omaha_query_data of the same solve (rows bit for bit except
-// EVs, which come from node_values instead of root_values), the range invariants, a deeper node and a terminal.
+// W1: a live river job against PL6's query_hands over omaha_query_data of the same solve (rows bit for bit
+// except EVs, which come from node_values instead of root_values), the range invariants, a deeper node and a
+// terminal.
 TEST(api_pl6w_live_river) {
   Status st;
   JobRef job(job_create(gs::spot::kOmahaEngineId, st));
@@ -216,7 +226,8 @@ TEST(api_pl6w_live_river) {
   const std::string child = root.header.actions[0].token;
   const uint32_t child_node = d.tree->children(0)[0];
   for (int seat = 0; seat < 2; ++seat) {
-    const HandTableQuery cq = hq(child, {"suits"}, seat, uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEquity));
+    const HandTableQuery cq =
+        hq(child, {"suits"}, seat, uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEquity));
     const HandTablePage cp = sol->query_hands(cq);
     gs::OmahaQueryOptions o;
     o.root_ev = false;
@@ -276,13 +287,15 @@ TEST(api_pl6w_refusals) {
       CHECK(hs->query_hands(hq("-", {"made"})).status.code == Code::kUnsupported);
     }
   }
-  CHECK(gs::mccfr_engine::make_variant_backend()->query_hands(hq("-", {"iso"})).status.code == Code::kUnsupported);
+  CHECK(gs::mccfr_engine::make_variant_backend()->query_hands(hq("-", {"iso"})).status.code ==
+        Code::kUnsupported);
 }
 
 // W4: opened Standard river and turn files, and a No rivers turn file.
 TEST(api_pl6w_opened) {
   Status st;
-  // River root, Standard: rows as the live solution's within the u16 quantization; values from the transient solver.
+  // River root, Standard: rows as the live solution's within the u16 quantization; values from the transient
+  // solver.
   {
     JobRef job(job_create(gs::spot::kOmahaEngineId, st));
     CHECK(bool(job) && solve(*job.p, river_spot(), 40));
@@ -316,7 +329,8 @@ TEST(api_pl6w_opened) {
   const std::string std_file = tmp("turn.isol"), nr_file = tmp("turn_nr.isol");
   CHECK(job->save(std_file, SaveMode::kStandard).status.ok());
   CHECK(job->save(nr_file, SaveMode::kNoRivers).status.ok());
-  SolRef live(job->solution()), sf(solution_open(std_file, kLoadDefault, st)), nr(solution_open(nr_file, kLoadDefault, st));
+  SolRef live(job->solution()), sf(solution_open(std_file, kLoadDefault, st)),
+      nr(solution_open(nr_file, kLoadDefault, st));
   CHECK(bool(live) && bool(sf) && bool(nr));
   if (!live || !sf || !nr) return;
   for (Solution* s : {sf.p, nr.p}) {
@@ -346,19 +360,21 @@ TEST(api_pl6w_opened) {
     const HandTablePage a = sf->query_hands(q), b = live->query_hands(q), c = nr->query_hands(q);
     CHECK(a.status.ok() && b.status.ok() && c.status.ok());
     // OOP (seat 0) acts first on the river.
-    const uint32_t want = seat == 0 ? kAll : kAll & ~(uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kActionEv));
+    const uint32_t want =
+        seat == 0 ? kAll : kAll & ~(uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kActionEv));
     CHECK_EQ(a.available, want);
     CHECK_EQ(c.available, want);
     CHECK(rel(a.totals.reach, b.totals.reach, 1e-3));
     CHECK(std::fabs(a.totals.ev - b.totals.ev) <= 0.05);
-    std::printf("  river node %s seat %d: totals ev live %.6f, Standard %.6f, No rivers (re-solved) %.6f\n", rp.c_str(),
-                seat, b.totals.ev, a.totals.ev, c.totals.ev);
+    std::printf("  river node %s seat %d: totals ev live %.6f, Standard %.6f, No rivers (re-solved) %.6f\n",
+                rp.c_str(), seat, b.totals.ev, a.totals.ev, c.totals.ev);
   }
   for (Solution* s : {sf.p, nr.p, live.p}) CHECK(rel(ev_sum(*s, rp), 100.0, 1e-5));
   // The chance node X / X (turn street): a seat must be named; live equity over the 48 rivers.
   CHECK(live->query_hands(hq("X/X", {"made"})).status.location == "seat");
   const HandTablePage ch = live->query_hands(hq("X/X", {"made"}, 0));
-  CHECK(ch.status.ok() && ch.available == (kAll & ~uint32_t(HandTableField::kFreq) & ~uint32_t(HandTableField::kActionEv)));
+  CHECK(ch.status.ok() &&
+        ch.available == (kAll & ~uint32_t(HandTableField::kFreq) & ~uint32_t(HandTableField::kActionEv)));
 }
 
 // W5: the committed fixtures regenerate within a tolerance (strings, booleans and counts exactly).
@@ -370,8 +386,8 @@ TEST(api_pl6w_fixtures) {
     std::printf("  %s\n", error.c_str());
     return;
   }
-  const std::set<std::string> exact = {"hands", "total_rows", "order", "available", "values_iteration", "bucket",
-                                       "cards", "count"};
+  const std::set<std::string> exact = {"hands",  "total_rows", "order", "available", "values_iteration",
+                                       "bucket", "cards",      "count"};
   for (const auto& p : pages) {
     const std::string path = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/plo/api/" + p.file;
     std::ifstream f(path, std::ios::binary);
@@ -383,10 +399,11 @@ TEST(api_pl6w_fixtures) {
     const nj want = nj::parse(f), got = nj::parse(gs::api::json::to_json(p.page));
     std::string where;
     std::function<bool(const nj&, const nj&, const std::string&)> eq = [&](const nj& a, const nj& b,
-                                                                              const std::string& key) {
+                                                                           const std::string& key) {
       if (a.is_number() && b.is_number()) {
         const double x = a.get<double>(), y = b.get<double>();
-        if (exact.count(key) ? x == y : std::fabs(x - y) <= 1e-5 * std::max(1.0, std::max(std::fabs(x), std::fabs(y))))
+        if (exact.count(key) ? x == y
+                             : std::fabs(x - y) <= 1e-5 * std::max(1.0, std::max(std::fabs(x), std::fabs(y))))
           return true;
         where = key + ": " + a.dump() + " vs " + b.dump();
         return false;
@@ -411,7 +428,9 @@ TEST(api_pl6w_fixtures) {
     };
     const bool same = eq(got, want, "");
     CHECK(same);
-    if (!same) std::printf("  %s differs at %s (regenerate: dump_fixtures --plo tests/fixtures/plo/api)\n", p.file.c_str(), where.c_str());
+    if (!same)
+      std::printf("  %s differs at %s (regenerate: dump_fixtures --plo tests/fixtures/plo/api)\n",
+                  p.file.c_str(), where.c_str());
     CHECK(got["status"]["code"] == "ok");
   }
 }

@@ -70,8 +70,9 @@ struct OmahaRootValues {
 
 // PL6w (docs/design/pl6.md §10.3): per-hand values of the average profile at one node instance.
 struct OmahaNodeValues {
-  // ev[s][i]: chips hand i of seat s expects to win from the pot as it stands at the node (nodeview.md §5; after
-  // rake), 0 where no compatible opponent hand has reach. matchups[s][i]: that compatible opponent reach.
+  // ev[s][i]: chips hand i of seat s expects to win from the pot as it stands at the node (nodeview.md §5;
+  // after rake), 0 where no compatible opponent hand has reach. matchups[s][i]: that compatible opponent
+  // reach.
   std::array<std::vector<float>, 2> ev, matchups;
   std::vector<float> action_ev;  // the actor's, actions x hands (action-major); empty unless asked
 };
@@ -101,18 +102,21 @@ class OmahaSolver {
   double exploitability();
   double exploitability_pct();
   OmahaRootValues root_values();
-  // PL6w (pl6.md §10.3): values at node instance `at` (a decision, chance or terminal node; `at.board` an instance
-  // of the node's street) for both seats' reach there (over this solver's hands; 0 for hands touching the board):
-  // one average-profile walk of the node's subtree per seat (each child separately for the actor when
-  // `action_ev`). At the root with the initial weights this is root_values(). Same rules as root_values() (not
-  // concurrently with iterate(); throws std::logic_error on a browse-only solver).
-  OmahaNodeValues node_values(NodeRef at, const std::array<std::vector<float>, 2>& reach, bool action_ev = false);
-  // PL6w: showdown equity of seat `trav`'s hands at node instance `at` against the opponent's reach there, over every
-  // distinct river board below it, all equally likely, ties half: (sum_b (win - lose)_b + all_b) / (2 sum_b all_b)
-  // in f64, 0 where no compatible opponent hand has reach (and for hands touching the node's board). The same bits
-  // for every thread count. Empty when the solver has no rank tables (browse-only, or a tree without showdowns).
+  // PL6w (pl6.md §10.3): values at node instance `at` (a decision, chance or terminal node; `at.board` an
+  // instance of the node's street) for both seats' reach there (over this solver's hands; 0 for hands
+  // touching the board): one average-profile walk of the node's subtree per seat (each child separately for
+  // the actor when `action_ev`). At the root with the initial weights this is root_values(). Same rules as
+  // root_values() (not concurrently with iterate(); throws std::logic_error on a browse-only solver).
+  OmahaNodeValues node_values(NodeRef at, const std::array<std::vector<float>, 2>& reach,
+                              bool action_ev = false);
+  // PL6w: showdown equity of seat `trav`'s hands at node instance `at` against the opponent's reach there,
+  // over every distinct river board below it, all equally likely, ties half: (sum_b (win - lose)_b + all_b) /
+  // (2 sum_b all_b) in f64, 0 where no compatible opponent hand has reach (and for hands touching the node's
+  // board). The same bits for every thread count. Empty when the solver has no rank tables (browse-only, or a
+  // tree without showdowns).
   std::vector<float> node_equity(NodeRef at, int trav, const std::vector<float>& opp_reach);
-  // The distinct river boards below node instance (s, b) (rank-table ids), ascending; empty without rank tables.
+  // The distinct river boards below node instance (s, b) (rank-table ids), ascending; empty without rank
+  // tables.
   std::vector<int> rivers_below(Street s, int b) const;
 
   // ---- Spot ----
