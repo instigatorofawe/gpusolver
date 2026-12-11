@@ -1,0 +1,522 @@
+// UA7 (docs/design/unified_app.md §3.10, docs/design/ua7.md §4.1, gui_contracts.md §4.24): the "Card abstractions"
+// sheet over a document window. Two pages:
+//  * Library: the abstractions (the seven presets, the cache's files, the ones the app built and named), the selected
+//    one's details, its name (Rename), Delete (asks first), Reveal, Import…, Build (not built, settings known), Use
+//    (a preflop document: writes it into the engine options, one undo step).
+//  * New abstraction: start from a preset, buckets per street, Lloyd updates, seed, threads, the estimates (time,
+//    memory, file, this spot's blueprint store), Build; in a preflop document "Use in this document when built" and
+//    "Solve when built".
+// The build strip (the running or last build) is under both pages: its name, phase, a bar, the percentage, elapsed
+// time and time left in LiveTexts, Cancel. Escape or Close closes the sheet; a build goes on.
+//
+// The C++ side (apps/isolver/abstraction_controller.cpp) owns the state (gs::app::AbstractionSheetModel over the
+// app's library and builds): it pushes new texts only by moving `text-rev`. Buttons, rows and fields report where they
+// are (window coordinates) for the gate's pointer clicks.
+import { LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Space, Size, Stroke, Radius, Type, Body, Caption, Title, Emphasis, Tone,
+    PkButton, ButtonVariant
+} from "../tokens/tokens.slint";
+import { LiveText } from "../components/live_text.slint";
+
+export struct AbstractionRowData {
+    title: string,
+    detail: string,
+    state: string,
+    preset: bool,
+    problem: bool,
+}
+
+export struct AbstractionPairData {
+    label: string,
+    value: string,
+    warn: bool,
+}
+
+export global AbstractionSheetState {
+    in property <bool> open;
+    in property <int> page;              // 0 Library, 1 New abstraction
+    in property <string> message;        // the last action that failed
+    // ---- Library.
+    in property <[AbstractionRowData]> rows;
+    in property <int> selected: -1;
+    in property <[AbstractionPairData]> details;
+    in property <int> text-rev;          // moved when the texts below are new (not while typing)
+    in property <string> name;           // the selected entry's name (Rename)
+    in property <bool> can-rename;
+    in property <bool> can-delete;
+    in property <string> delete-label: "Delete File";
+    in property <string> confirm;        // the delete question while it is asked, else ""
+    in property <bool> can-reveal;
+    in property <bool> can-import;
+    in property <bool> can-build-selected;
+    in property <bool> show-use;         // a preflop document
+    in property <bool> can-use;
+    in property <string> use-note;       // why Use is off
+    // ---- New abstraction.
+    in property <[string]> texts;        // name, flop, turn, river, Lloyd updates, seed, threads
+    in property <[string]> messages;
+    in property <string> name-placeholder;
+    in property <string> threads-placeholder;
+    in property <[string]> start-items;
+    in property <int> start-choice;
+    in property <[AbstractionPairData]> estimates;
+    in property <string> spec-note;
+    in property <bool> can-build;
+    in property <string> build-note;     // why Build is off
+    in property <bool> use-when-built: true;
+    in property <bool> solve-when-built: true;
+    // ---- The build strip.
+    in property <bool> strip-shown;
+    in property <bool> strip-running;
+    in property <bool> strip-can-cancel;
+    in property <bool> strip-error;
+    in property <string> strip-title;
+    in property <string> strip-phase;
+    in property <string> strip-percent;
+    in property <string> strip-elapsed;
+    in property <string> strip-eta;
+    in property <float> strip-fraction;
+
+    callback page-set(int);
+    callback row-clicked(int);
+    callback name-edited(string);
+    callback rename();
+    callback delete();            // asks (confirm)
+    callback delete-answer(bool); // the answer
+    callback reveal();
+    callback import();
+    callback build-selected();
+    callback use();
+    callback field-edited(int, string);
+    callback start-chosen(int);
+    callback build();
+    callback when-built-set(int /* 0 use, 1 solve */, bool);
+    callback cancel-build();
+    callback close();
+    // Where a library row (index >= 0) or a control (< 0, abs_geo in abstraction_controller.hpp) is.
+    callback geometry(int, length, length, length, length);
+}
+
+component Card inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+}
+
+component Geo inherits Rectangle {
+    in property <int> index;
+    property <length> ax: self.absolute-position.x;
+    property <length> ay: self.absolute-position.y;
+    function report() { AbstractionSheetState.geometry(root.index, self.ax, self.ay, self.width, self.height); }
+    init => { root.report(); }
+    changed ax => { root.report(); }
+    changed ay => { root.report(); }
+    changed width => { root.report(); }
+    changed height => { root.report(); }
+}
+
+component SheetButton inherits Geo {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <ButtonVariant> variant: ButtonVariant.secondary;
+    callback clicked();
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        PkButton {
+            text: root.text;
+            enabled: root.enabled;
+            variant: root.variant;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+component Label inherits Body {
+    tone: Tone.muted;
+    vertical-alignment: center;
+    width: Size.control-h * 4.5;
+}
+
+component Message inherits Caption {
+    color: Status.danger;
+    wrap: word-wrap;
+}
+
+// A tab of the segmented page control.
+component PageTab inherits Geo {
+    in property <string> text;
+    in property <int> page;
+    private property <bool> sel: AbstractionSheetState.page == root.page;
+    min-height: Size.control-h;
+    min-width: t.preferred-width + Space.xl;
+    border-radius: Radius.control;
+    background: sel ? Accent.base : (ta.has-hover ? Surface.control : transparent);
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.text;
+    accessible-item-selected: sel;
+    t := Body {
+        text: root.text;
+        tone: sel ? Tone.on-accent : Tone.primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { AbstractionSheetState.page-set(root.page); }
+    }
+}
+
+// A line edit of the New page (field index into texts / messages).
+component Field inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> field;
+    in property <string> placeholder;
+    in property <length> edit-width: Size.control-h * 4;
+    in property <string> unit;
+    spacing: Space.sm;
+    private property <int> rev: AbstractionSheetState.text-rev;
+    changed rev => { le.text = AbstractionSheetState.texts[root.field]; }
+    Label { text: root.label; }
+    Geo {
+        index: -40 - root.field;
+        min-height: Size.control-h;
+        width: root.edit-width;
+        le := LineEdit {
+            width: parent.width;
+            height: parent.height;
+            font-size: Type.body;
+            text: AbstractionSheetState.texts[root.field];
+            placeholder-text: root.placeholder;
+            edited(t) => { AbstractionSheetState.field-edited(root.field, t); }
+        }
+    }
+    if root.unit != "": Body { text: root.unit; tone: Tone.muted; vertical-alignment: center; }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component Pairs inherits VerticalLayout {
+    in property <[AbstractionPairData]> pairs;
+    spacing: Space.xxs;
+    for d in root.pairs: HorizontalLayout {
+        spacing: Space.sm;
+        Caption { text: d.label; tone: Tone.muted; width: Size.control-h * 4.5; }
+        Caption {
+            text: d.value;
+            color: d.warn ? Status.warning : Ink.primary;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+export component AbstractionSheet inherits Rectangle {
+    public function focus-sheet() { fs.focus(); }
+    background: Surface.scrim;
+    TouchArea {}
+    fs := FocusScope {
+        KeyBinding { keys: @keys(Escape); activated => { AbstractionSheetState.close(); } }
+        Card {
+            x: (root.width - self.width) / 2;
+            y: Math.max(Space.lg, (root.height - self.height) / 3);
+            width: Math.min(root.width - Space.xxxl, Size.control-h * 36);
+            height: Math.min(root.height - Space.xxl, body.preferred-height);
+            drop-shadow-blur: Space.xl;
+            drop-shadow-color: Surface.shadow;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: "Card abstractions";
+            body := VerticalLayout {
+                padding: Space.xl;
+                spacing: Space.md;
+                HorizontalLayout {
+                    spacing: Space.md;
+                    Title { text: "Card abstractions"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    PageTab { index: -1; text: "Library"; page: 0; }
+                    PageTab { index: -2; text: "New abstraction"; page: 1; }
+                }
+                Caption {
+                    text: "A card abstraction groups the flop, turn and river hands into buckets for a blueprint's postflop. Its file is kept in the abstraction cache and named by its fingerprint; documents keep only the fingerprint.";
+                    wrap: word-wrap;
+                }
+                // ---- Library.
+                if AbstractionSheetState.page == 0: HorizontalLayout {
+                    spacing: Space.lg;
+                    VerticalLayout {
+                        width: Size.control-h * 15;
+                        spacing: Space.xs;
+                        ScrollView {
+                            min-height: Size.row-h * 12;
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                for r[i] in AbstractionSheetState.rows: Geo {
+                                    index: i;
+                                    private property <bool> sel: i == AbstractionSheetState.selected;
+                                    min-height: Size.row-h * 1.8;
+                                    border-radius: Radius.chip;
+                                    background: sel ? Accent.base : (ta.has-hover ? Surface.control : transparent);
+                                    accessible-role: AccessibleRole.list-item;
+                                    accessible-label: r.title + ", " + r.state;
+                                    accessible-item-selected: sel;
+                                    ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AbstractionSheetState.row-clicked(i); }
+                                    }
+                                    VerticalLayout {
+                                        padding-left: Space.sm;
+                                        padding-right: Space.sm;
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: Space.sm;
+                                            Body {
+                                                text: r.title;
+                                                tone: sel ? Tone.on-accent : Tone.primary;
+                                                font-italic: r.preset;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            Caption {
+                                                text: r.state;
+                                                color: sel ? Ink.on-accent : r.problem ? Status.danger : Ink.muted;
+                                            }
+                                        }
+                                        Caption {
+                                            text: r.detail;
+                                            color: sel ? Ink.on-accent : Ink.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Caption { text: "Presets are in italics."; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Space.sm;
+                            SheetButton {
+                                index: -10;
+                                text: "Import…";
+                                enabled: AbstractionSheetState.can-import;
+                                clicked => { AbstractionSheetState.import(); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Space.sm;
+                        if AbstractionSheetState.selected < 0: Caption { text: "Choose an abstraction on the left."; }
+                        if AbstractionSheetState.selected >= 0: HorizontalLayout {
+                            spacing: Space.sm;
+                            Label { text: "Name"; width: Size.control-h * 3; }
+                            Geo {
+                                index: -11;
+                                min-height: Size.control-h;
+                                horizontal-stretch: 1;
+                                // New texts only when the C++ side moves text-rev (a selection), not while typing.
+                                property <int> rev: AbstractionSheetState.text-rev;
+                                changed rev => { name-le.text = AbstractionSheetState.name; }
+                                init => { name-le.text = AbstractionSheetState.name; }
+                                name-le := LineEdit {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    font-size: Type.body;
+                                    edited(t) => { AbstractionSheetState.name-edited(t); }
+                                    accepted(t) => { AbstractionSheetState.rename(); }
+                                }
+                            }
+                            SheetButton {
+                                index: -12;
+                                text: "Rename";
+                                enabled: AbstractionSheetState.can-rename;
+                                clicked => { AbstractionSheetState.rename(); }
+                            }
+                        }
+                        Pairs { pairs: AbstractionSheetState.details; }
+                        Rectangle { vertical-stretch: 1; }
+                        if AbstractionSheetState.confirm != "": VerticalLayout {
+                            spacing: Space.sm;
+                            Body { text: AbstractionSheetState.confirm; wrap: word-wrap; }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: Space.sm;
+                                SheetButton { index: -18; text: "Keep"; clicked => { AbstractionSheetState.delete-answer(false); } }
+                                SheetButton {
+                                    index: -19;
+                                    text: AbstractionSheetState.delete-label;
+                                    variant: ButtonVariant.danger;
+                                    clicked => { AbstractionSheetState.delete-answer(true); }
+                                }
+                            }
+                        }
+                        if AbstractionSheetState.confirm == "": HorizontalLayout {
+                            alignment: end;
+                            spacing: Space.sm;
+                            SheetButton {
+                                index: -13;
+                                text: AbstractionSheetState.delete-label;
+                                enabled: AbstractionSheetState.can-delete;
+                                clicked => { AbstractionSheetState.delete(); }
+                            }
+                            SheetButton {
+                                index: -14;
+                                text: "Reveal";
+                                enabled: AbstractionSheetState.can-reveal;
+                                clicked => { AbstractionSheetState.reveal(); }
+                            }
+                            SheetButton {
+                                index: -15;
+                                text: "Build";
+                                enabled: AbstractionSheetState.can-build-selected;
+                                clicked => { AbstractionSheetState.build-selected(); }
+                            }
+                            if AbstractionSheetState.show-use: SheetButton {
+                                index: -16;
+                                text: "Use";
+                                enabled: AbstractionSheetState.can-use;
+                                variant: ButtonVariant.primary;
+                                clicked => { AbstractionSheetState.use(); }
+                            }
+                        }
+                        if AbstractionSheetState.show-use && AbstractionSheetState.use-note != "": Caption {
+                            text: AbstractionSheetState.use-note;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+                // ---- New abstraction.
+                if AbstractionSheetState.page == 1: VerticalLayout {
+                    spacing: Space.sm;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Label { text: "Start from"; }
+                        Geo {
+                            index: -30;
+                            min-height: Size.control-h;
+                            width: Size.control-h * 10;
+                            property <int> rev: AbstractionSheetState.text-rev;
+                            changed rev => { start-box.current-index = AbstractionSheetState.start-choice; }
+                            start-box := ComboBox {
+                                width: parent.width;
+                                height: parent.height;
+                                model: AbstractionSheetState.start-items;
+                                current-index: AbstractionSheetState.start-choice;
+                                selected(v) => { AbstractionSheetState.start-chosen(self.current-index); }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Field { label: "Name"; field: 0; placeholder: AbstractionSheetState.name-placeholder; edit-width: Size.control-h * 12; }
+                    if AbstractionSheetState.messages[0] != "": Message { text: AbstractionSheetState.messages[0]; }
+                    Field { label: "Flop buckets"; field: 1; }
+                    if AbstractionSheetState.messages[1] != "": Message { text: AbstractionSheetState.messages[1]; }
+                    Field { label: "Turn buckets"; field: 2; }
+                    if AbstractionSheetState.messages[2] != "": Message { text: AbstractionSheetState.messages[2]; }
+                    Field { label: "River buckets"; field: 3; }
+                    if AbstractionSheetState.messages[3] != "": Message { text: AbstractionSheetState.messages[3]; }
+                    Field { label: "Lloyd updates"; field: 4; unit: "at most, a street"; }
+                    if AbstractionSheetState.messages[4] != "": Message { text: AbstractionSheetState.messages[4]; }
+                    Field { label: "Seed"; field: 5; }
+                    if AbstractionSheetState.messages[5] != "": Message { text: AbstractionSheetState.messages[5]; }
+                    Field { label: "Threads"; field: 6; placeholder: AbstractionSheetState.threads-placeholder; }
+                    if AbstractionSheetState.messages[6] != "": Message { text: AbstractionSheetState.messages[6]; }
+                    Rectangle { height: Stroke.hairline; background: Border.subtle; }
+                    Pairs { pairs: AbstractionSheetState.estimates; }
+                    if AbstractionSheetState.spec-note != "": Caption { text: AbstractionSheetState.spec-note; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Space.md;
+                        alignment: end;
+                        if AbstractionSheetState.show-use: Geo {
+                            index: -31;
+                            min-height: Size.control-h;
+                            min-width: use-box.preferred-width;
+                            use-box := CheckBox {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Use in this document when built";
+                                checked: AbstractionSheetState.use-when-built;
+                                toggled => { AbstractionSheetState.when-built-set(0, self.checked); }
+                            }
+                        }
+                        if AbstractionSheetState.show-use: Geo {
+                            index: -32;
+                            min-height: Size.control-h;
+                            min-width: solve-box.preferred-width;
+                            solve-box := CheckBox {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Solve when built";
+                                enabled: AbstractionSheetState.use-when-built;
+                                checked: AbstractionSheetState.solve-when-built;
+                                toggled => { AbstractionSheetState.when-built-set(1, self.checked); }
+                            }
+                        }
+                        SheetButton {
+                            index: -33;
+                            text: "Build";
+                            enabled: AbstractionSheetState.can-build;
+                            variant: ButtonVariant.primary;
+                            clicked => { AbstractionSheetState.build(); }
+                        }
+                    }
+                    if !AbstractionSheetState.can-build && AbstractionSheetState.build-note != "": Caption {
+                        text: AbstractionSheetState.build-note;
+                        horizontal-alignment: right;
+                    }
+                }
+                if AbstractionSheetState.message != "": Message { text: AbstractionSheetState.message; }
+                // ---- The build strip.
+                if AbstractionSheetState.strip-shown: Rectangle {
+                    background: Surface.sunken;
+                    border-radius: Radius.control;
+                    accessible-role: AccessibleRole.groupbox;
+                    accessible-label: AbstractionSheetState.strip-title;
+                    VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.xs;
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Body {
+                                text: AbstractionSheetState.strip-title;
+                                color: AbstractionSheetState.strip-error ? Status.danger : Ink.primary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if AbstractionSheetState.strip-running: LiveText { text: AbstractionSheetState.strip-percent; template: "100%"; }
+                            if AbstractionSheetState.strip-running: LiveText { text: AbstractionSheetState.strip-elapsed; template: "88 min 88 s"; }
+                            if AbstractionSheetState.strip-running: LiveText { text: AbstractionSheetState.strip-eta; template: "88 min 88 s left"; }
+                            if AbstractionSheetState.strip-can-cancel: SheetButton {
+                                index: -50;
+                                text: "Cancel";
+                                clicked => { AbstractionSheetState.cancel-build(); }
+                            }
+                        }
+                        if AbstractionSheetState.strip-running: Rectangle {
+                            height: Space.xs;
+                            border-radius: Space.xs / 2;
+                            background: Surface.control;
+                            accessible-role: AccessibleRole.progress-indicator;
+                            accessible-value: AbstractionSheetState.strip-percent;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * Math.clamp(AbstractionSheetState.strip-fraction, 0, 1);
+                                border-radius: parent.border-radius;
+                                background: Accent.base;
+                            }
+                        }
+                        Caption { text: AbstractionSheetState.strip-phase; tone: Tone.muted; overflow: elide; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    SheetButton {
+                        index: -3;
+                        text: "Close";
+                        clicked => { AbstractionSheetState.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -449,6 +449,62 @@ Abstraction Abstraction::from_bytes(std::string_view b, const ReadOptions& opt) 
   }
 }
 
+AbstractionSummary read_summary(const std::filesystem::path& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + path.string());
+  f.seekg(0, std::ios::end);
+  const uint64_t size = uint64_t(f.tellg());
+  f.seekg(0);
+  std::string pre(kPreamble, '\0');
+  if (size < kPreamble || !f.read(pre.data(), std::streamsize(kPreamble)) || std::memcmp(pre.data(), kMagic, 6) != 0)
+    throw FormatError("not a gs.abs file (magic)");
+  const uint32_t version = get<uint32_t>(pre, 6);
+  if (version != kVersion) throw FormatError("gs.abs version " + std::to_string(version) + " is not supported");
+  const uint64_t hlen = get<uint64_t>(pre, 10);
+  if (hlen > kMaxHeader || kPreamble + hlen > size) throw FormatError("gs.abs: bad header length");
+  std::string htext(size_t(hlen), '\0');
+  if (!f.read(htext.data(), std::streamsize(hlen))) throw std::runtime_error("read failed: " + path.string());
+  const json h = json::parse(htext, nullptr, false);
+  if (h.is_discarded() || !h.is_object()) throw FormatError("gs.abs: header is not JSON");
+  if (h.value("schema", "") != kSchema) throw FormatError("gs.abs: schema is not gs.abs/1");
+  AbstractionSummary s;
+  s.file_bytes = size;
+  try {
+    const uint64_t data_start = pad_to(kPreamble + size_t(hlen));
+    for (const json& sec : h.at("sections")) {
+      const uint64_t off = sec.at("offset").get<uint64_t>(), len = sec.at("length").get<uint64_t>();
+      if (off % kAlign != 0 || data_start + off > size || len > size - data_start - off)
+        throw FormatError("gs.abs: section " + sec.at("name").get<std::string>() + " out of bounds (truncated file?)");
+    }
+    const json& id = h.at("identity");
+    const std::string idj = id.dump();
+    s.fingerprint = h.at("fingerprint").get<std::string>();
+    if ("sha256:" + sha256_hex(idj.data(), idj.size()) != s.fingerprint)
+      throw FormatError("gs.abs: fingerprint differs from the identity");
+    const json* cl = h.contains("clustering") && h["clustering"].is_object() ? &h["clustering"] : nullptr;
+    for (const Street st : kStreets) {
+      const size_t i = size_t(slot(st));
+      const json& js = id.at("streets").at(street_name(st));
+      s.buckets[i] = js.at("buckets").get<uint32_t>();
+      s.classes[i] = js.at("classes").get<uint64_t>();
+      if (cl && cl->contains(street_name(st)) && (*cl)[street_name(st)].is_object()) {
+        const json& c = (*cl)[street_name(st)];
+        if (c.contains("max_iters") && c["max_iters"].is_number_unsigned()) s.max_iters[i] = c["max_iters"].get<uint32_t>();
+        if (c.contains("iterations") && c["iterations"].is_number_unsigned())
+          s.iterations[i] = c["iterations"].get<uint32_t>();
+      }
+    }
+    if (cl && cl->contains("preset") && (*cl)["preset"].is_string()) s.preset = (*cl)["preset"].get<std::string>();
+    if (cl && cl->contains("seed") && (*cl)["seed"].is_string()) s.seed = (*cl)["seed"].get<std::string>();
+    if (h.contains("provenance") && h["provenance"].is_object() && h["provenance"].contains("created") &&
+        h["provenance"]["created"].is_string())
+      s.created = h["provenance"]["created"].get<std::string>();
+  } catch (const json::exception& e) {
+    throw FormatError(std::string("gs.abs: malformed header: ") + e.what());
+  }
+  return s;
+}
+
 uint16_t Abstraction::bucket(Hole h, std::span<const Card> board) const {
   const size_t n = board.size();
   if (n < 3 || n > 5) throw std::invalid_argument("bucket: board of 3 to 5 cards");

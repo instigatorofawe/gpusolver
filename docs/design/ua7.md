@@ -225,9 +225,9 @@ macOS the Dock icon bounces once if the app is not active (`NSApp requestUserAtt
 ### 4.4 Gate mode
 
 The GUI gate cannot build real tables (minutes, about 3 GB). `AbstractionBuildSpec::test_tables` builds tiny tables
-(64 classes a street, the requested bucket counts capped at 64, a valid gs.abs/1 file of a few KB that `read_summary`
+(64-entry tables a street with values below min(k, 64), the requested bucket counts kept in the header, a valid gs.abs/1 file of a few KB that `read_summary`
 lists but `Abstraction::load` refuses as not full size) and walks the phases in about 2 s, honouring cancel; the gate
-turns it on (`AppModel::set_abstraction_test_builds`). Every other step of the path (the library, the cache folder,
+turns it on (`AbstractionBuilds::set_test_tables`). Every other step of the path (the library, the cache folder,
 the waiting document, the picker, the options) is the real one.
 
 ## 5. Gates (numeric thresholds)
@@ -245,9 +245,9 @@ the waiting document, the picker, the options) is the real one.
 
 ## 6. Test plan
 
-* `gs_abs_tests` (tests/abs/test_abs.cpp): `abs_ua7_estimate_model` (E1, plus monotonicity in k, iterations and
-  threads); `abs_ua7_cancel_kmeans` (k-means on 30,000 points cancelled from its log callback: BuildCancelled, the
-  pool usable after); `abs_ua7_cancel_build` (E4 on the real pipeline); `abs_ua7_read_summary` (a written test
+* `gs_abs_tests` (tests/abs/test_abs_ua7.cpp): `abs_ua7_estimate_model` (E1, plus monotonicity in k, iterations and
+  threads); `abs_ua7_kmeans_progress_and_cancel` (k-means sub-phases reported in order; cancelled from its progress:
+  BuildCancelled, the pool usable after); `abs_ua7_cancel_build` (E4 on the real pipeline); `abs_ua7_read_summary` (a written test
   abstraction's summary; truncated file, damaged header, a fingerprint that is not the identity's: FormatError);
   `abs_ua7_control_scope` (nesting, other threads unaffected).
 * `gpusolver_tests` (tests/api/test_api_ua7.cpp): specs and presets, estimate validation, a test-tables build

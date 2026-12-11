@@ -51,6 +51,12 @@ export global PreflopState {
     in property <string> abstraction-state;      // "Cached", "Missing", "Building", "Synthetic"
     in property <int> abstraction-state-kind;
     in property <string> abstraction-detail;
+    // UA7 (docs/design/ua7.md §4.2): the section's buttons: Build (Missing, its settings known), Find… (Missing),
+    // Cancel (the app's own build), Manage… (the library); the Browser's "Build abstraction…" (browse, missing file).
+    in property <bool> abstraction-can-build;
+    in property <bool> abstraction-can-find;
+    in property <bool> abstraction-can-cancel;
+    in property <bool> abstraction-can-build-solution;
     in property <bool> seats-enabled: true;
     in property <bool> game-enabled: true;   // false: the window's spot is not one the tab reads (profile, rake, limps off)
     in property <[string]> profile-items;
@@ -97,4 +103,5 @@ export global PreflopState {
     callback spots-toggled();
     callback spot-chosen(int /* spots row */);
     callback flop-action(string /* a window command: nav.choose_card, nav.random_flop, file.find_abstraction */);
+    callback abstraction-action(string /* UA7: abstraction.build, .find, .cancel, .library */);
 }

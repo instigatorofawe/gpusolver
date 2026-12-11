@@ -250,6 +250,7 @@ class App {
   std::optional<slint::ComponentHandle<FavoritesWindow>> favorites_win_;
   std::unique_ptr<LibraryController> library_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
+  bool quit_cancels_build_ = false;  // UA7: the user said Quit while an abstraction build ran
   std::function<void(DialogChoice)> confirm_done_;
   std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;
   int sort_column_ = -1;

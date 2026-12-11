@@ -65,6 +65,7 @@ PreflopTabController::PreflopTabController(App& app, gs::app::Workspace& ws, Doc
     : app_(app), ws_(&ws), window_(window), host_(std::move(host)) {
   model_ = std::make_unique<PreflopTabModel>(ws);
   model_->set_rake_library(&app_.model().rake_library());  // UA5
+  model_->set_abstraction_sources(&app_.model().abstraction_library(), &app_.model().abstraction_builds());  // UA7
   fields_ = vec<TreeFieldData>();
   control_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(tree_slot::kCount)));
   field_probes_ = std::make_shared<slint::VectorModel<TreeProbe>>(std::vector<TreeProbe>(size_t(PreflopTabModel::kFieldCount)));
@@ -144,6 +145,12 @@ void PreflopTabController::bind() {
       if (host_.command) host_.command("rake.editor");
       return;
     }
+    if (id == "pf.abstraction" && index == model_->abstraction_editor_item()) {  // UA7: Custom... opens the sheet
+      push_abstraction_state(true);  // the choice goes back to the document's
+      window_.global<PreflopState>().set_abstraction(model_->choice("pf.abstraction"));
+      if (host_.command) host_.command("abstraction.new");
+      return;
+    }
     model_->set_choice(std::string(id), index);
     refresh();
   });
@@ -170,6 +177,12 @@ void PreflopTabController::bind() {
   });
   p.on_spots_toggled([this, live] {
     if (live()) open_spots(!spots_open_);
+  });
+  p.on_abstraction_action([this, live](slint::SharedString id) {  // UA7: the Postflop section's buttons
+    if (!live() || !host_.command) return;
+    event("pf-abstraction:" + std::string(id));
+    host_.command(std::string(id));
+    push_abstraction_state(true);
   });
   p.on_flop_action([this, live](slint::SharedString id) {  // UA1: the flop root row
     if (!live() || !host_.command) return;
@@ -222,7 +235,9 @@ void PreflopTabController::tick() {
   if (!ws_ || !model_) return;
   window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
   push_job();
-  if (ws_->tab() == gs::app::Tab::kTree) push_abstraction_state(false);  // UA3: a build in a terminal shows up
+  // UA3: a build in a terminal shows up; UA7: the app's own build's progress, and the Browser's link.
+  if (ws_->tab() == gs::app::Tab::kTree || app_.model().abstraction_builds().busy() || ws_->browse_mode())
+    push_abstraction_state(false);
   // The solution the Browser shows changed (a rebuild): the spot list belongs to the old tree.
   const auto& src = ws_->browser().source();
   if (spots_for_ && src.get() != spots_for_ && !walking_) {
@@ -247,13 +262,36 @@ void PreflopTabController::push_rake() {
 // few seconds otherwise (a `gsabs build` in a terminal finishes, or its marker goes stale).
 void PreflopTabController::push_abstraction_state(bool now) {
   const auto t = std::chrono::steady_clock::now();
-  if (!now && t - abs_checked_ < std::chrono::seconds(3)) return;
+  // Every 3 s; 4 times a second while the app builds one (UA7: its percentage).
+  const auto every = app_.model().abstraction_builds().busy() || app_.model().abstraction_builds().revision() != abs_builds_rev_
+                         ? std::chrono::milliseconds(250)
+                         : std::chrono::milliseconds(3000);
+  if (!now && t - abs_checked_ < every) return;
+  abs_builds_rev_ = app_.model().abstraction_builds().revision();
   abs_checked_ = t;
   const auto st = model_->abstraction_state();
   auto& p = window_.global<PreflopState>();
   p.set_abstraction_state(ss(st.label));
   p.set_abstraction_state_kind(st.label == "Cached" ? 1 : st.label == "Building" ? 2 : st.label == "Synthetic" ? 3 : 0);
   p.set_abstraction_detail(ss(st.detail));
+  // UA7: the section's buttons and the Browser's "Build abstraction…".
+  const bool busy = app_.model().abstraction_builds().busy();
+  p.set_abstraction_can_build(st.can_build);
+  p.set_abstraction_can_find(st.state == gs::api::AbstractionFileState::kMissing && !st.label.empty() &&
+                             st.label == "Missing" && !busy && !ws_->browse_mode());
+  p.set_abstraction_can_cancel(st.app_build);
+  p.set_abstraction_can_build_solution(ws_->browse_mode() && !busy && solution_spec_known());
+}
+
+// UA7: the browsed blueprint's abstraction can be built here: a preset's, or one the library has the settings of.
+bool PreflopTabController::solution_spec_known() const {
+  const auto& d = ws_->document().doc();
+  const gs::app::BlueprintAbstraction b =
+      gs::app::blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+  if (b.fingerprint.empty()) return false;
+  if (b.preset >= 0) return true;
+  const auto* e = app_.model().abstraction_library().find(b.fingerprint);
+  return e && e->spec.has_value();
 }
 
 void PreflopTabController::push() {

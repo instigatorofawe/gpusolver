@@ -7,6 +7,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "gpusolver/abs/control.hpp"
 #include "gpusolver/abs/kmeans.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
@@ -25,26 +26,35 @@ double seconds_since(Clock::time_point t0) {
 template <class F>
 void pfor(ThreadPool* pool, size_t n, size_t grain, F&& f) {
   if (n == 0) return;
+  // UA7: a cancelled build skips the remaining chunks and throws here, on the calling thread, after the join.
+  const BuildControl* ctl = current_control();
+  throw_if_cancelled(ctl);
   if (!pool || pool->num_threads() <= 1) {
-    for (size_t b = 0; b < n; b += grain) f(b, std::min(n, b + grain), 0);
-    return;
+    for (size_t b = 0; b < n && !cancel_requested(ctl); b += grain) f(b, std::min(n, b + grain), 0);
+  } else {
+    pool->parallel_for(0, n, grain, [&](size_t b, size_t e, int w) {
+      if (!cancel_requested(ctl)) f(b, e, w);
+    });
   }
-  pool->parallel_for(0, n, grain, [&](size_t b, size_t e, int w) { f(b, e, w); });
+  throw_if_cancelled(ctl);
 }
 
 int workers_of(ThreadPool* pool) { return pool ? std::max(1, pool->num_threads()) : 1; }
 
-// Progress every ~10% of a pass.
+// Progress every ~10% of a pass (the log), and the fraction of the pass for a build control (UA7).
 struct Progress {
   const Log& log;
   std::string what;
   uint64_t total;
   std::atomic<uint64_t> done{0};
   std::atomic<int> next{1};
+  const BuildControl* ctl = current_control();
   Progress(const Log& l, std::string w, uint64_t t) : log(l), what(std::move(w)), total(t) {}
   void add(uint64_t n) {
-    if (!log) return;
+    if (!log && !ctl) return;
     const uint64_t d = done.fetch_add(n) + n;
+    if (ctl && total) report_fraction(ctl, double(d) / double(total));
+    if (!log) return;
     int k = next.load();
     while (k <= 9 && d * 10 >= total * uint64_t(k)) {
       if (next.compare_exchange_weak(k, k + 1)) {

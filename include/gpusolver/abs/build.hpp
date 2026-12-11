@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "gpusolver/abs/abstraction.hpp"
+#include "gpusolver/abs/control.hpp"
 
 namespace gs {
 class ThreadPool;
@@ -90,8 +91,21 @@ struct BuildReport {
 
 using BuildLog = std::function<void(const std::string&)>;
 
+// `control` (UA7, control.hpp): progress by phase and cancel (BuildCancelled) for a caller on another thread.
 Abstraction build_abstraction(const BuildConfig& cfg, ThreadPool* pool, const BuildLog& log = {},
-                              BuildReport* report = nullptr);
+                              BuildReport* report = nullptr, const BuildControl* control = nullptr);
+
+// UA7 (docs/design/ua7.md §3.1): the build's estimated wall time per phase (BuildPhase order, kWrite included) and in
+// all, its peak memory and its file size, from a cost model fitted on the box's ladder builds (Ryzen 9700X, 16
+// threads, 2026-12-08/09), scaled by `threads`. Lloyd is counted at max_iters updates (the river never converged in
+// 100; the flop and turn sometimes stop earlier, so the estimate is an upper bound there).
+struct BuildEstimate {
+  std::array<double, kBuildPhaseCount> phase_seconds{};
+  double seconds = 0;
+  uint64_t peak_bytes = 0;
+  uint64_t file_bytes = 0;
+};
+BuildEstimate estimate_build(const BuildConfig& cfg, int threads);
 
 // Peak resident set size of this process so far (getrusage), bytes.
 uint64_t peak_rss_bytes();

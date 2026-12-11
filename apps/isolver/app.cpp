@@ -988,6 +988,27 @@ void App::request_quit() {
     return;
   }
   if (quitting_) return;
+  // UA7 (ua7.md §3.3): a card abstraction build runs in the app; quitting cancels it, so ask first.
+  if (model_.abstraction_builds().busy() && !quit_cancels_build_) {
+    ConfirmSpec s;
+    s.message = "Quit and cancel the card abstraction build?";
+    s.detail = "\"" + model_.abstraction_builds().snapshot().name +
+               "\" is being built. Nothing of it is kept; it can be built again later.";
+    s.accept = "Quit";
+    s.destructive = "";
+    s.cancel = "Keep Building";
+    std::weak_ptr<bool> alive = alive_;
+    confirm(s, [this, alive](DialogChoice c) {
+      if (alive.expired()) return;
+      if (c != DialogChoice::kAccept) {
+        event("quit-cancelled");
+        return;
+      }
+      quit_cancels_build_ = true;
+      request_quit();
+    });
+    return;
+  }
   quitting_ = true;
   // The session to restore: every document open now (before the close guard closes them one by one).
   if (!model_.save_state())
@@ -1011,6 +1032,7 @@ void App::quit_next(std::vector<int> serials) {
       if (alive.expired()) return;
       if (!closed) {
         quitting_ = false;  // the user cancelled (or a save failed): stop quitting
+        quit_cancels_build_ = false;  // UA7: ask again next time
         event("quit-cancelled");
         return;
       }

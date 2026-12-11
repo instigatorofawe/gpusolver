@@ -226,6 +226,10 @@ void reveal_in_file_manager(const std::filesystem::path& p) {
 
 void activate_app() { [NSApp activateIgnoringOtherApps:YES]; }
 
+void request_attention() {  // UA7
+  if (NSApp && !NSApp.active) [NSApp requestUserAttention:NSInformationalRequest];
+}
+
 int native_menu_key_equivalent(std::string_view key, bool primary, bool shift, bool alt, bool control) {
   @autoreleasepool {
     const unsigned short code = key_code(key);

@@ -657,8 +657,10 @@ void add_ua3_steps(const GateHooks& hooks) {
     fs::create_directories(cache);
     u->set_abs_dir(cache);
     const auto items = u->ps(d).get_abstraction_items();
-    u->need(items && items->row_count() == gs::api::abstraction_presets().size() &&
-                std::string(*items->row_data(0)).starts_with("Bring-up"),
+    // UA7: the presets, then Custom... (the card-abstraction sheet).
+    u->need(items && items->row_count() == gs::api::abstraction_presets().size() + 1 &&
+                std::string(*items->row_data(0)).starts_with("Bring-up") &&
+                std::string(*items->row_data(items->row_count() - 1)) == "Custom...",
             "the abstraction presets");
     u->ts(d).invoke_choice_set("pf.abstraction", 0);
     const json o = json::parse(d->workspace()->document().doc().engine->options_json, nullptr, false);

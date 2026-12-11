@@ -121,6 +121,12 @@ export component SpotSelector inherits Rectangle {
             slot: 396;
             clicked => { PreflopState.flop-action("file.find_abstraction"); }
         }
+        if PreflopState.flop-kind == 3 && PreflopState.abstraction-can-build-solution: LinkButton {
+            text: "Build abstraction…";
+            tip: "Build this solution's card abstraction here (its settings are known); the solution reopens with it";
+            slot: 398;
+            clicked => { PreflopState.flop-action("abstraction.build_for_solution"); }
+        }
         Rectangle { horizontal-stretch: 1; }
     }
     }

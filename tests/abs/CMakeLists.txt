@@ -2,7 +2,8 @@
 # abstraction, and the opt-in full generation.
 add_executable(gs_abs_tests
   ${PROJECT_SOURCE_DIR}/tests/test_main.cpp
-  test_abs.cpp)
+  test_abs.cpp
+  test_abs_ua7.cpp)
 target_include_directories(gs_abs_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(gs_abs_tests PRIVATE gs_abs gpusolver_options)
 add_test(NAME gs_abs_tests COMMAND gs_abs_tests)

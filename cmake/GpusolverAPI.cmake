@@ -102,6 +102,7 @@ endif()
 include(GpusolverMccfr)
 
 add_library(gpusolver_api STATIC
+  src/api/abstraction_build.cpp  # UA7: abstraction builds, files, import, delete
   src/api/abstraction_cache.cpp  # UA3: abstraction presets and their cache state
   src/api/bridge.cpp
   src/api/categories.cpp
@@ -129,7 +130,7 @@ target_link_libraries(gpusolver_api
 # Hygiene checks (gui.md §3.9)
 # ---------------------------------------------------------------------------------------------------------
 if(GPUSOLVER_BUILD_TESTS)
-  foreach(_h types engine poker threads)
+  foreach(_h types engine poker threads abstractions)
     add_test(NAME gpusolver_api_header_check_${_h}
       COMMAND ${CMAKE_COMMAND}
         -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include

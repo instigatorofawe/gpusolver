@@ -151,6 +151,22 @@ class Abstraction {
   std::string header_json_;  // the file's header: set by from_bytes only
 };
 
+// UA7 (docs/design/ua7.md §2.1): what a gs.abs/1 file is, from its preamble and header only (a few KB read): the
+// magic, version and schema, every section inside the file, and the fingerprint = sha256 of the identity are
+// checked (FormatError otherwise, std::runtime_error when the file cannot be read); the tables are neither read
+// nor hashed (Abstraction::load and `gsabs verify` do that).
+struct AbstractionSummary {
+  std::string fingerprint;                 // "sha256:<64 hex>"
+  std::array<uint32_t, 3> buckets{};       // flop, turn, river
+  std::array<uint64_t, 3> classes{};
+  std::string preset;                      // clustering.preset ("bringup", ..., "custom")
+  std::string seed;                        // clustering.seed (decimal)
+  std::array<uint32_t, 3> max_iters{}, iterations{};
+  std::string created;                     // provenance.created ("" without provenance)
+  uint64_t file_bytes = 0;
+};
+AbstractionSummary read_summary(const std::filesystem::path& path);
+
 // The canonical "sha256:<64 lowercase hex>" form of a fingerprint given as that or as bare hex; throws
 // std::invalid_argument for anything else.
 std::string normalize_fingerprint(std::string_view fingerprint);

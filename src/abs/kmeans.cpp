@@ -2,12 +2,15 @@
 // §3).
 #include "gpusolver/abs/kmeans.hpp"
 
+#include <atomic>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
+#include "gpusolver/abs/control.hpp"
 #include "gpusolver/thread_pool.hpp"
 
 namespace gs::cardabs {
@@ -57,11 +60,17 @@ inline float round_down(double x) {
 template <class F>
 void pfor(ThreadPool* pool, size_t n, size_t grain, F&& f) {
   if (n == 0) return;
+  // UA7: a cancelled build skips the remaining chunks and throws here, on the calling thread, after the join.
+  const BuildControl* ctl = current_control();
+  throw_if_cancelled(ctl);
   if (!pool || pool->num_threads() <= 1) {
-    for (size_t b = 0; b < n; b += grain) f(b, std::min(n, b + grain), 0);
-    return;
+    for (size_t b = 0; b < n && !cancel_requested(ctl); b += grain) f(b, std::min(n, b + grain), 0);
+  } else {
+    pool->parallel_for(0, n, grain, [&](size_t b, size_t e, int w) {
+      if (!cancel_requested(ctl)) f(b, e, w);
+    });
   }
-  pool->parallel_for(0, n, grain, [&](size_t b, size_t e, int w) { f(b, e, w); });
+  throw_if_cancelled(ctl);
 }
 
 int workers_of(ThreadPool* pool) { return pool ? std::max(1, pool->num_threads()) : 1; }
@@ -80,12 +89,23 @@ class Runner {
         log_(log),
         nw_(workers_of(pool)) {}
 
+  // UA7: the sub-phase this k-means reports (control.hpp: base + 0 k-means++, + 1 Lloyd, + 2 final assignment).
+  void report(int sub, double fraction) const {
+    if (!ctl_ || base_ < 0) return;
+    if (sub != sub_) {
+      sub_ = sub;
+      report_phase(ctl_, BuildPhase(base_ + sub));
+    }
+    report_fraction(ctl_, fraction);
+  }
+
   KMeansResult run() {
     KMeansResult r;
     r.k = k_;
     r.dim = D;
     centres_.assign(size_t(k_) * D, 0);
     const auto t0 = Clock::now();
+    report(0, 0.0);
     init_plus_plus();
     r.init_seconds = seconds_since(t0);
     const auto t1 = Clock::now();
@@ -173,6 +193,7 @@ class Runner {
       pfor(pool_, S, kChunk, [&](size_t b, size_t e, int) {
         for (size_t j = b; j < e; ++j) md[j] = std::min(md[j], mval<D, M>(pt(idx[j]), ct(c)));
       });
+      report(0, double(c + 1) / double(k_));
     }
   }
 
@@ -344,6 +365,7 @@ class Runner {
     asg_.assign(n_, 0);
     u_.assign(n_, std::numeric_limits<float>::infinity());
     l_.assign(n_, 0.0f);
+    report(1, 0.0);
     for (bool first = true;; first = false) {
       const KMeansIter it = assign(first);
       r.trace.push_back(it);
@@ -356,6 +378,7 @@ class Runner {
       if (r.iterations >= cfg_.max_iters) break;
       update(r);
       ++r.iterations;
+      report(1, cfg_.max_iters ? double(r.iterations) / double(cfg_.max_iters) : 1.0);
     }
   }
 
@@ -380,6 +403,9 @@ class Runner {
   ThreadPool* pool_;
   const KMeansLog& log_;
   int nw_;
+  const BuildControl* ctl_ = current_control();
+  int32_t base_ = current_kmeans_base();
+  mutable int sub_ = -1;
   std::vector<uint16_t> centres_;
   std::vector<uint16_t> asg_;
   std::vector<float> u_, l_, s_;
@@ -411,7 +437,13 @@ KMeansResult run_sampled(std::span<const uint16_t> pts, std::span<const uint8_t>
   r.assignment.assign(n, 0);
   std::vector<uint64_t> mass(size_t(nw) * k, 0);
   std::vector<u128> inert(size_t(nw), 0);
+  // UA7: the final assignment's progress (control.hpp), counted in chunks.
+  const BuildControl* ctl = current_control();
+  const int32_t base = current_kmeans_base();
+  std::atomic<uint64_t> assigned{0};
+  if (ctl && base >= 0) report_phase(ctl, BuildPhase(base + 2));
   pfor(pool, n, 4096, [&](size_t b, size_t e, int wk) {
+    if (ctl && base >= 0) report_fraction(ctl, double(assigned.fetch_add(e - b) + (e - b)) / double(n));
     uint64_t* m = mass.data() + size_t(wk) * k;
     u128 in = 0;
     for (size_t i = b; i < e; ++i) {

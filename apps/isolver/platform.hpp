@@ -45,6 +45,10 @@ void reveal_in_file_manager(const std::filesystem::path& p);
 // Bring the app to the front (macOS: activate; the gate's native-menu audit needs the key window).
 void activate_app();
 
+// UA7: a background task ended (an abstraction build): macOS bounces the Dock icon once when the app is not active
+// (NSApp requestUserAttention: NSInformationalRequest); a no-op elsewhere.
+void request_attention();
+
 // Native menu audit (macOS): a synthetic key-down with the given Slint key name and modifiers sent to
 // NSApp.mainMenu's performKeyEquivalent:, the path AppKit takes for a real key press before any view sees
 // it. Returns 1 when a native menu item took it, 0 when none did, -1 when unsupported (other platforms,
