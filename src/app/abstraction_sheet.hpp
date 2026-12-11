@@ -113,6 +113,9 @@ class AbstractionSheetModel {
 
  private:
   void set_texts_from(const gs::api::AbstractionBuildSpec& s);
+  // The app's running build makes this entry (its settings).
+  static bool app_building(const AbstractionEntry& e, const AbstractionTaskSnapshot& snap);
+  bool app_building(const AbstractionEntry& e) const;
   std::string field_message(int field, const std::string& text) const;
 
   AbstractionLibrary& lib_;

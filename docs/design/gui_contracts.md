@@ -1542,4 +1542,8 @@ the sheet reports geometry ids (`abs_geo`, abstraction_controller.hpp).
 
 **Commands.** `solver.abstractions` (Solve ▸ Card Abstractions…, shell extra) and the window commands
 `abstraction.library`, `.new`, `.build`, `.cancel`, `.find`, `.build_for_solution` (AbstractionController). Quit while
-a build runs asks first. `platform::request_attention()` (macOS: the Dock icon once, when inactive).
+a build runs asks first, and so does closing the last document window (`App::close_asks_quit`, `App::last_open`).
+`platform::request_attention()` (macOS: the Dock icon once, when inactive). `build_abstraction` returns `kBusy` for a
+preset whose marker is fresh (gsabs builds it now). `PreflopTabModel::apply_abstraction` clears the pending build (a
+choice made while a "Use when built" build runs wins). Test-tables entries are offered in the picker and for Use only
+while the app builds test tables (the gate).

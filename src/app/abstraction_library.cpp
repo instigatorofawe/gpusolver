@@ -19,7 +19,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kSchema = "isolver.abstractions/1";
-const char* const kStreets[] = {"flop", "turn", "river"};
 
 const json* member_of(const json& o, const char* k) {
   if (!o.is_object()) return nullptr;

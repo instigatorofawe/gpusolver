@@ -158,15 +158,20 @@ std::vector<AbstractionSheetModel::Row> AbstractionSheetModel::rows() const {
         d = e.file ? e.file->error : std::string();
         break;
     }
-    if (snap.running() && snap.kind == AbstractionTaskKind::kBuild && e.spec &&
-        e.state != AbstractionEntryState::kBuilt && e.spec->buckets == snap.spec.buckets &&
-        e.spec->lloyd_updates == snap.spec.lloyd_updates && e.spec->seed == snap.spec.seed)
-      r.state = "Building " + std::to_string(int(snap.fraction * 100)) + "%";
+    if (app_building(e, snap)) r.state = "Building " + std::to_string(int(snap.fraction * 100)) + "%";
     r.detail = d;
     v.push_back(std::move(r));
   }
   return v;
 }
+
+bool AbstractionSheetModel::app_building(const AbstractionEntry& e, const AbstractionTaskSnapshot& snap) {
+  return snap.running() && snap.kind == AbstractionTaskKind::kBuild && e.spec &&
+         e.state != AbstractionEntryState::kBuilt && e.spec->buckets == snap.spec.buckets &&
+         e.spec->lloyd_updates == snap.spec.lloyd_updates && e.spec->seed == snap.spec.seed;
+}
+
+bool AbstractionSheetModel::app_building(const AbstractionEntry& e) const { return app_building(e, builds_.snapshot()); }
 
 const AbstractionEntry* AbstractionSheetModel::selected_entry() const {
   if (selected_fp_.empty()) return nullptr;
@@ -231,7 +236,10 @@ std::vector<AbstractionSheetModel::Detail> AbstractionSheetModel::details() cons
     case AbstractionEntryState::kNotBuilt:
       d.push_back({"State", e->spec ? "Not built: Build makes it from its settings" : "Not built"});
       break;
-    case AbstractionEntryState::kBuilding: d.push_back({"State", "A gsabs build is writing it"}); break;
+    case AbstractionEntryState::kBuilding:
+      // The marker is gsabs's; the app's own preset build keeps it too.
+      d.push_back({"State", app_building(*e) ? "Building here" : "A gsabs build is writing it"});
+      break;
     case AbstractionEntryState::kDamaged: d.push_back({"State", "Damaged: " + e->file->error}); break;
   }
   return d;
@@ -331,6 +339,7 @@ std::string AbstractionSheetModel::use_blocked() const {
   const AbstractionEntry* e = selected_entry();
   if (!e) return "Choose an abstraction.";
   if (!e->usable() || e->state == AbstractionEntryState::kDamaged) return "A damaged file cannot be used.";
+  if (e->test_tables() && !builds_.test_tables()) return "Test tables: an engine cannot solve with them.";
   return {};
 }
 
@@ -493,6 +502,7 @@ std::string AbstractionSheetModel::build_blocked() const {
   if (builds_.busy()) return "A build is running: one at a time.";
   const AbstractionEntry* e = lib_.find_spec(*s);
   if (e && e->state == AbstractionEntryState::kBuilt) return "Already built.";
+  if (e && e->state == AbstractionEntryState::kBuilding) return "gsabs is building it in another process.";
   if (!messages_[kName].empty()) return messages_[kName];
   return {};
 }

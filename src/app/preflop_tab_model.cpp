@@ -917,9 +917,11 @@ std::vector<PreflopTabModel::AbstractionItem> PreflopTabModel::abstraction_items
   const auto presets = gs::api::abstraction_presets();
   for (const auto& p : presets)
     v.push_back({abstraction_preset_title(p), p.fingerprint, {p.buckets, p.buckets, p.buckets}, AbstractionItem::kPreset});
+  // Test tables are listed only when the app builds nothing else (the GUI gate): an engine cannot load them.
+  const bool test_ok = abs_builds_ && abs_builds_->test_tables();
   if (abs_lib_)
     for (const AbstractionEntry& e : abs_lib_->entries())
-      if (e.preset < 0 && e.usable() && e.state != AbstractionEntryState::kDamaged)
+      if (e.preset < 0 && e.usable() && e.state != AbstractionEntryState::kDamaged && (test_ok || !e.test_tables()))
         v.push_back({e.name + ": " + abstraction_buckets_text(e.buckets()), e.fingerprint, e.buckets(),
                      AbstractionItem::kLibrary});
   const SpotDocument& d = ws_.document().doc();
@@ -954,6 +956,8 @@ bool PreflopTabModel::apply_abstraction(const std::string& fingerprint, const st
     e.options_json = with_abstraction(e.options_json, fingerprint, buckets);
     d.engine = e;
   });
+  // A choice made here while a build was pending supersedes it: the build's end leaves the document as it is.
+  pending_build_ = 0;
   sync();
   return true;
 }

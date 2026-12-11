@@ -1231,6 +1231,7 @@ void Document::request_close(std::function<void(bool)> done) {
   // A close in progress (its question, its save): this request joins it; asking again would replace the
   // Workspace's pending answer.
   if (in_progress) return;
+  if (!asking_ && close_quits_with_build()) return;
   if (asking_) {
     // Another question of this window is open (a save dialog, the rebuild question): the close guard runs
     // once it is answered (settle_close).
@@ -1240,11 +1241,23 @@ void Document::request_close(std::function<void(bool)> done) {
   handle(ws_->request_close());
 }
 
+bool Document::close_quits_with_build() {
+  // UA7: the last window's close quits the app and so cancels a running abstraction build: the app's Quit question
+  // asks instead (Quit closes this window through the quit; Keep Building keeps it).
+  if (!app_.close_asks_quit(*this)) return false;
+  auto done = std::move(close_done_);
+  close_done_ = nullptr;
+  close_deferred_ = false;
+  if (done) done(false);
+  return true;
+}
+
 void Document::settle_close() {
   if (!close_done_ || closing_ || asking_ || !ws_) return;
   if (ws_->awaiting_save() || ws_->has_pending()) return;  // a save continues the close in tick()
   if (close_deferred_) {  // the question that was open when the close came is answered: close now
     close_deferred_ = false;
+    if (close_quits_with_build()) return;
     handle(ws_->request_close());
     return;
   }

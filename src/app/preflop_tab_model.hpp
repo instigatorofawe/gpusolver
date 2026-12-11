@@ -117,7 +117,8 @@ class PreflopTabModel {
   void set_pending_build(uint64_t id) { pending_build_ = id; }
   uint64_t pending_build() const { return pending_build_; }
   // Writes the abstraction into the engine options (fingerprint, file_hint, buckets): one undo step "Change Card
-  // Abstraction"; false when nothing changed (or browse mode).
+  // Abstraction"; false when nothing changed (or browse mode). A change clears the pending build (the user's later
+  // choice wins over "Use in this document when built").
   bool apply_abstraction(const std::string& fingerprint, const std::array<uint32_t, 3>& buckets);
 
   // ---- The calculation column, capability-gated.

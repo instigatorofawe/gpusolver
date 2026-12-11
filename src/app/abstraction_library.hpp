@@ -39,6 +39,8 @@ struct AbstractionEntry {
   double build_seconds = 0;  // how long the app's build took (0: unknown)
   std::array<uint32_t, 3> buckets() const;
   bool usable() const { return !fingerprint.empty(); }  // a document can name it
+  // Its file is complete but not full size (an import of a test build): no engine solves with it.
+  bool test_tables() const { return file && file->complete && !file->full_size; }
 };
 
 // "1,000 a street" / "1,000 / 1,000 / 3,000".

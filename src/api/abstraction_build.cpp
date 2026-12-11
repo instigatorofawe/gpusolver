@@ -20,6 +20,7 @@
 #include "gpusolver/abs/control.hpp"
 #include "gpusolver/abs/features.hpp"
 #include "gpusolver/api/abstractions.hpp"
+#include "gpusolver/api/engine.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/thread_pool.hpp"
 
@@ -250,6 +251,14 @@ Status build_abstraction(const AbstractionBuildSpec& spec, AbstractionBuildContr
     const ca::BuildConfig cfg = config_of(spec);
     const ca::BuildControl bc{&control.cancel, &control.phase, &control.fraction};
     ca::throw_if_cancelled(&bc);
+    // A fresh marker of this preset: `gsabs build --preset` (or another app) is building it into this folder now.
+    // A second build would double the memory and remove that build's marker when it ends.
+    if (!cfg.preset.empty() && cfg.preset != "custom") {
+      const fs::path m = ca::build_marker_path(cfg.preset, dir);
+      const auto t = fs::last_write_time(m, ec);
+      if (!ec && fs::file_time_type::clock::now() - t < std::chrono::seconds(kAbstractionBuildFreshSeconds))
+        return {Code::kBusy, "gsabs build --preset " + cfg.preset + " is building it already", m.string()};
+    }
     // A preset keeps `gsabs build`'s marker while it runs (UA3: the setup tab shows it as building); its destructor
     // removes it however this ends.
     const ca::BuildMarker marker(cfg.preset, dir);

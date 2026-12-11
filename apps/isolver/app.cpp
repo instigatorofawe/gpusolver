@@ -6,6 +6,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <thread>
+#include <utility>
 
 #include "about_info.hpp"
 #include "adapters.hpp"
@@ -981,7 +982,23 @@ void App::answer_confirm(DialogChoice a) {
 
 // ---- Quit ------------------------------------------------------------------------------------------------
 
+bool App::last_open(const Document& d, const std::vector<Document*>& docs) {
+  for (const Document* x : docs)
+    if (x != &d && !x->closing()) return false;
+  return true;
+}
+
+bool App::close_asks_quit(const Document& d) {
+  if (quitting_ || quit_cancels_build_ || !model_.abstraction_builds().busy() || !last_open(d, documents()))
+    return false;
+  event("close-asks-quit");
+  quit_from_close_ = true;
+  request_quit();
+  return true;
+}
+
 void App::request_quit() {
+  const bool from_close = std::exchange(quit_from_close_, false);
   if (confirm_done_ && confirm_) {  // a question is open: answer it first
     (*confirm_)->show();
     event("quit-deferred");
@@ -992,7 +1009,8 @@ void App::request_quit() {
   if (model_.abstraction_builds().busy() && !quit_cancels_build_) {
     ConfirmSpec s;
     s.message = "Quit and cancel the card abstraction build?";
-    s.detail = "\"" + model_.abstraction_builds().snapshot().name +
+    s.detail = std::string(from_close ? "Closing the last window quits iSolver. " : "") + "\"" +
+               model_.abstraction_builds().snapshot().name +
                "\" is being built. Nothing of it is kept; it can be built again later.";
     s.accept = "Quit";
     s.destructive = "";

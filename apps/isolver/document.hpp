@@ -171,6 +171,7 @@ class Document {
   void ask_path(gs::app::SaveKind kind, const std::filesystem::path& proposed);
   void close_confirmed();  // after Outcome::kClose
   void settle_close();     // a close in progress that can no longer complete reports done(false)
+  bool close_quits_with_build();  // UA7: the last window, a build running: the app asks Quit instead (true)
   void sync_status();      // the Workspace's status line into the status bar and the log
   // Views.
   void apply_view();

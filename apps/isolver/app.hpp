@@ -179,6 +179,12 @@ class App {
   void request_quit();
   void quit_now(int exit_code = 0);
   bool quitting() const { return quitting_; }
+  // UA7: the app quits with its last document window, and quitting cancels a running card abstraction build. A
+  // close of `d` that would do both goes through request_quit instead (its question; Keep Building keeps the
+  // window). True when it did (the caller does not close the window).
+  bool close_asks_quit(const Document& d);
+  // Whether `d` is the last open document of `docs` (the others closing or none).
+  static bool last_open(const Document& d, const std::vector<Document*>& docs);
 
   // ---- Shared state (the app core's AppModel).
   gs::app::AppModel& model() { return model_; }
@@ -251,6 +257,7 @@ class App {
   std::unique_ptr<LibraryController> library_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
   bool quit_cancels_build_ = false;  // UA7: the user said Quit while an abstraction build ran
+  bool quit_from_close_ = false;     // UA7: the next request_quit comes from closing the last window
   std::function<void(DialogChoice)> confirm_done_;
   std::vector<std::pair<ConfirmSpec, std::function<void(DialogChoice)>>> confirm_queue_;
   int sort_column_ = -1;

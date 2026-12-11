@@ -14,6 +14,9 @@
 // * Import… of a .gsabs file (the scripted dialog) puts it back in the cache.
 // * The Postflop section's Build and Cancel build; Solve ▸ Card Abstractions… opens the library; Quit while a build
 //   runs asks first (Keep Building keeps it).
+// * A choice made while a "Use when built" build runs wins (no switch, no solve). A window that starts a build and
+//   closes beside others closes without a question; the build goes on and the library records it.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -63,7 +66,10 @@ struct UA7 {
   std::string why;
   int phase = 0;
   double last_fraction = 0;
-  bool monotone = true, building_seen = false;
+  int32_t last_phase = -1;
+  bool monotone = true, ordered = true, building_seen = false;
+  Document* pf2 = nullptr;  // ua7-window-close: the window that starts a build, then closes
+  uint64_t build_id = 0;
   std::string phases;
   std::string fp;  // the gate build's fingerprint
   fs::path cache;
@@ -283,6 +289,9 @@ void add_ua7_steps(const GateHooks& hooks) {
       const double f = g.get_strip_fraction();
       u->monotone = u->monotone && f + 1e-9 >= u->last_fraction;
       u->last_fraction = f;
+      // The phase as reported (not clamped like the percentage): never goes back.
+      u->ordered = u->ordered && snap.phase >= u->last_phase;
+      u->last_phase = std::max(u->last_phase, snap.phase);
       const std::string ph(g.get_strip_phase());
       if (!ph.empty() && u->phases.find(ph) == std::string::npos) u->phases += ph + "|";
       if (std::string(u->ps(d).get_abstraction_state()) == "Building" && u->ps(d).get_abstraction_can_cancel()) {
@@ -295,6 +304,7 @@ void add_ua7_steps(const GateHooks& hooks) {
     u->start();
     u->need(snap.state == gs::app::AbstractionTaskState::kDone, "the build ended done (" + snap.status.message + ")");
     u->need(u->monotone && u->last_fraction > 0, "the strip's percentage never went back");
+    u->need(u->ordered && u->last_phase >= 3, "the phases came in order");
     u->need(u->building_seen, "the Postflop section showed Building with Cancel");
     u->need(u->h.saw("abstractions:ended:done:own"), "this window saw its build end");
     u->fp = snap.result.fingerprint;
@@ -532,6 +542,118 @@ void add_ua7_steps(const GateHooks& hooks) {
     u->phase = 0;
     return true;
   }, 160);
+  // ---- Review of UA7. "Use in this document when built" yields to a choice made while the build runs: no switch,
+  // no solve. A window that starts a build and closes (others open) closes without a question; the build goes on
+  // and the library records it. The last window's close asks the Quit question instead (App::last_open decides).
+  add("ua7-superseded", [u] {
+    Document* d = u->pf;
+    if (!u->alive(d)) return true;
+    auto& g = u->as(d);
+    if (u->phase == 0) {
+      if (d->workspace()->job().state() == gs::api::JobState::kRunning) d->command("solver.stop");
+      d->command("abstraction.new");
+      g.invoke_field_edited(M::kName, slint::SharedString("Gate superseded"));
+      g.invoke_field_edited(M::kFlop, slint::SharedString("120"));
+      g.invoke_field_edited(M::kTurn, slint::SharedString("120"));
+      g.invoke_field_edited(M::kRiver, slint::SharedString("120"));
+      g.invoke_field_edited(M::kUpdates, slint::SharedString("20"));
+      g.invoke_when_built_set(0, true);
+      g.invoke_when_built_set(1, true);
+      u->h.clear_events();
+      g.invoke_build();
+      u->build_id = u->model().abstraction_builds().snapshot().id;
+      u->phase = 1;
+      return false;
+    }
+    if (u->phase == 1) {
+      u->start();
+      u->need(u->model().abstraction_builds().busy() && d->preflop_tab()->model().pending_build() == u->build_id,
+              "the build runs, the document waits on it");
+      d->abstractions()->close();
+      // The user picks Bring-up while it builds.
+      d->window()->global<TreeState>().invoke_choice_set("pf.abstraction", UA7::preset("bringup"));
+      u->need(d->preflop_tab()->model().pending_build() == 0 &&
+                  u->doc_fp(d) == gs::api::abstraction_presets()[0].fingerprint,
+              "the choice supersedes the pending build");
+      u->phase = 2;
+      return false;
+    }
+    if (!u->h.saw_prefix("abstractions:ended:") && u->h.waited() < 200) return false;
+    u->need(u->h.saw("abstractions:used:superseded") && !u->h.saw("abstractions:solve") &&
+                !u->h.saw("command:tree.build"),
+            "the end left the document alone and did not solve");
+    u->need(u->doc_fp(d) == gs::api::abstraction_presets()[0].fingerprint && u->ps(d).get_abstraction() == 0,
+            "the document keeps Bring-up");
+    const auto s = u->model().abstraction_builds().snapshot();
+    const auto* e = u->model().abstraction_library().find(s.result.fingerprint);
+    u->need(s.state == gs::app::AbstractionTaskState::kDone && e && e->name == "Gate superseded",
+            "the library has the new one");
+    u->h.record("ua7-superseded", u->ok, u->verdict(gs::app::short_fingerprint(s.result.fingerprint)));
+    u->phase = 0;
+    return true;
+  }, 300);
+  add("ua7-window-close", [u] {
+    Document* d = u->pf;
+    if (!u->alive(d)) return true;
+    if (u->phase == 0) {
+      u->pf2 = u->h.app->new_game(GameKind::kPreflop, false);
+      u->phase = 1;
+      return false;
+    }
+    Document* d2 = u->pf2;
+    if (u->phase == 1) {
+      if (!u->alive(d2) || !d2->abstractions()) {
+        u->h.record("ua7-window-close", false, "no second preflop window");
+        return true;
+      }
+      u->start();
+      // The predicate: the last open document (the others closing or none).
+      u->need(App::last_open(*d2, {d2}) && !App::last_open(*d2, u->h.app->documents()),
+              "last_open: alone yes, beside the others no");
+      d2->command("abstraction.new");
+      auto& g = u->as(d2);
+      g.invoke_field_edited(M::kName, slint::SharedString("Gate closed window"));
+      g.invoke_field_edited(M::kFlop, slint::SharedString("130"));
+      g.invoke_field_edited(M::kTurn, slint::SharedString("130"));
+      g.invoke_field_edited(M::kRiver, slint::SharedString("130"));
+      g.invoke_when_built_set(0, false);
+      u->h.clear_events();
+      g.invoke_build();
+      u->build_id = u->model().abstraction_builds().snapshot().id;
+      u->phase = 2;
+      return false;
+    }
+    if (u->phase == 2) {
+      u->need(u->model().abstraction_builds().busy(), "the second window's build runs");
+      d2->command("file.close");
+      u->phase = 3;
+      return false;
+    }
+    if (u->phase == 3) {
+      // An unsaved new document may ask to save: Don't Save. Never the Quit question (other windows are open).
+      if (u->h.app->confirm_open() && !u->h.saw("confirm:Quit and cancel the card abstraction build?"))
+        u->h.app->answer_confirm(DialogChoice::kDestructive);
+      if (u->alive(d2) && u->h.waited() < 30) return false;
+      u->need(!u->alive(d2), "the window closed");
+      u->need(!u->h.saw("confirm:Quit and cancel the card abstraction build?") && !u->h.saw("close-asks-quit"),
+              "no Quit question while other windows are open");
+      u->need(u->model().abstraction_builds().busy() || u->model().abstraction_builds().finished(u->build_id),
+              "the build goes on");
+      u->pf2 = nullptr;
+      u->phase = 4;
+      return false;
+    }
+    // The remaining window's poll records it (AppModel::poll_abstractions).
+    const auto f = u->model().abstraction_builds().finished(u->build_id);
+    const auto* e = f ? u->model().abstraction_library().find(f->result.fingerprint) : nullptr;
+    if (!(e && e->recorded) && u->h.waited() < 250) return false;
+    u->need(f && f->state == gs::app::AbstractionTaskState::kDone, "the build ended done");
+    u->need(e && e->name == "Gate closed window" && e->state == AbstractionEntryState::kBuilt,
+            "the remaining window's poll recorded it in the library");
+    u->h.record("ua7-window-close", u->ok, u->verdict(f ? gs::app::short_fingerprint(f->result.fingerprint) : "-"));
+    u->phase = 0;
+    return true;
+  }, 300);
   add("ua7-close", [u] {
     Document* d = u->pf;
     if (u->alive(d) && d->abstractions()->is_open() && u->h.waited() < 10) return false;

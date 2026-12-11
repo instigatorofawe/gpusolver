@@ -1,8 +1,10 @@
 // UA7 (docs/design/ua7.md §2.2, §6): the facade's abstraction builds, files, import and delete. The builds here use
-// test tables (a valid gs.abs/1 file of a few KB, the phases walked in about two seconds); the real pipeline's
-// cancel and progress are tested in tests/abs/test_abs_ua7.cpp.
+// test tables (a valid gs.abs/1 file of a few KB, the phases walked in about two seconds), but for
+// api_ua7_real_cancel_leaves_nothing (a real bring-up build cancelled early); the real pipeline's progress and the
+// other cancel points are tested in tests/abs/test_abs_ua7.cpp.
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -207,4 +209,68 @@ TEST(api_ua7_test_build_list_import_delete) {
     ::setenv("GPUSOLVER_ABS_DIR", keep.c_str(), 1);
   else
     ::unsetenv("GPUSOLVER_ABS_DIR");
+}
+
+// A preset whose marker is fresh (gsabs builds it into the folder now) is refused with kBusy and its marker left
+// alone; a stale marker (a killed build) is not in the way (review of UA7).
+TEST(api_ua7_fresh_marker_refused) {
+  gs::test::ScopedTempDir tmp("api_ua7_marker");
+  const fs::path dir = tmp.path() / "cache";
+  fs::create_directories(dir);
+  const fs::path marker = dir / "bringup.gsabs-building";
+  std::ofstream(marker) << "gsabs build --preset bringup\n";
+  AbstractionBuildSpec pre;
+  CHECK(abstraction_spec_of_preset("bringup", pre));
+  pre.dir = dir.string();
+  pre.test_tables = true;
+  AbstractionBuildControl ctl;
+  AbstractionFileInfo info;
+  const Status st = build_abstraction(pre, ctl, info);
+  CHECK(st.code == Code::kBusy && st.message.find("bringup") != std::string::npos);
+  CHECK(fs::exists(marker) && names_in(dir).size() == 1 && ctl.phase.load() == -1);
+  // A custom spec has no marker: not affected.
+  AbstractionBuildSpec custom = pre;
+  custom.buckets = {300, 300, 300};
+  AbstractionBuildControl ctl2;
+  CHECK(build_abstraction(custom, ctl2, info).ok());
+  // Stale (older than kAbstractionBuildFreshSeconds): the build runs and removes it.
+  fs::last_write_time(marker, fs::file_time_type::clock::now() - std::chrono::seconds(kAbstractionBuildFreshSeconds + 60));
+  AbstractionBuildControl ctl3;
+  CHECK(build_abstraction(pre, ctl3, info).ok() && info.preset == "bringup");
+  CHECK(!fs::exists(marker) && names_in(dir).size() == 2);
+}
+
+// E4 on the real pipeline (review of UA7): a bring-up build through the facade, cancelled during river hand
+// strength, returns kCancelled; the preset's marker is there while it runs, and the folder is empty afterwards (no
+// .gsabs, no temporary file, no marker). About 0.4 GB and under a second.
+TEST(api_ua7_real_cancel_leaves_nothing) {
+  gs::test::ScopedTempDir tmp("api_ua7_real_cancel");
+  const fs::path dir = tmp.path() / "cache";
+  AbstractionBuildSpec s;
+  CHECK(abstraction_spec_of_preset("bringup", s));
+  s.dir = dir.string();
+  s.threads = 4;
+  AbstractionBuildControl ctl;
+  std::atomic<bool> done{false}, marker_seen{false};
+  std::chrono::steady_clock::time_point cancelled_at{};
+  std::thread watcher([&] {
+    while (!done.load()) {
+      if (ctl.phase.load() == 0 && ctl.fraction.load() > 0) {
+        marker_seen = fs::exists(dir / "bringup.gsabs-building");
+        cancelled_at = std::chrono::steady_clock::now();
+        ctl.cancel = true;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  });
+  AbstractionFileInfo info;
+  const Status st = build_abstraction(s, ctl, info);
+  done = true;
+  watcher.join();
+  const double latency = std::chrono::duration<double>(std::chrono::steady_clock::now() - cancelled_at).count();
+  std::printf("  real bring-up cancelled in river hand strength: kCancelled %.3f s after the cancel\n", latency);
+  CHECK(st.code == Code::kCancelled && marker_seen.load());
+  CHECK(latency < 3.0);
+  CHECK(names_in(dir).empty());
 }

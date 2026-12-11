@@ -84,8 +84,9 @@ std::vector<AbstractionFileInfo> list_abstraction_files(const std::string& dir) 
 
 // Blocking (minutes to hours: run it on a worker). Writes <dir>/<hex>.gsabs atomically (not again when that file
 // is there), and `out` describes it. A preset's spec keeps `gsabs build`'s marker (<preset>.gsabs-building) while it
-// runs, so abstraction_cache_entry() shows it as building. kCancelled when control.cancel was set: nothing written,
-// no marker or temporary file left. kOutOfMemory, kIo, kInternal with the reason otherwise.
+// runs, so abstraction_cache_entry() shows it as building; kBusy (nothing done) when that marker is there and fresh
+// (another process builds the preset into `dir`). kCancelled when control.cancel was set: nothing written, no
+// marker or temporary file left. kOutOfMemory, kIo, kInternal with the reason otherwise.
 Status build_abstraction(const AbstractionBuildSpec& spec, AbstractionBuildControl& control,
                          AbstractionFileInfo& out) noexcept;
 

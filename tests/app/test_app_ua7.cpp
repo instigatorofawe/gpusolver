@@ -6,8 +6,12 @@
 //  * AbstractionSheetModel: the fields, the spec, the estimates, start from a preset, build, the strip, delete.
 //  * PreflopTabModel: the library's entries in the picker, Custom..., the Build state, the pending build.
 //  * AppModel: abstractions.json, poll_abstractions records what ended.
-//  * E6 (opt-in, GPUSOLVER_ABS_FULL_TESTS=1): a real bring-up build through AbstractionBuilds, the UI's poll < 50 ms.
+//  * E6 (opt-in, GPUSOLVER_ABS_FULL_TESTS=1): a real bring-up build through AbstractionBuilds, the UI thread's poll
+//    work (snapshot, strip, rows, library refresh, the estimates with the store row) < 50 ms, the phases in order.
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "app/abstraction_builds.hpp"
 #include "app/abstraction_library.hpp"
@@ -132,7 +137,7 @@ TEST(app_ua7_builds_one_at_a_time_and_cancel) {
       c.phase = ph;
       for (int k = 0; k <= 4; ++k) {
         c.fraction = k / 4.0;
-        if (c.cancel) return api::Status{api::Code::kCancelled, "cancelled"};
+        if (c.cancel) return api::Status{api::Code::kCancelled, "cancelled", ""};
         if (ph == 3 && k == 2)
           while (!release && !c.cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
@@ -190,7 +195,7 @@ TEST(app_ua7_builds_one_at_a_time_and_cancel) {
   bool saw_test = false;
   b.set_runner([&](const api::AbstractionBuildSpec& s, api::AbstractionBuildControl&, api::AbstractionFileInfo&) {
     saw_test = s.test_tables;
-    return api::Status{api::Code::kInternal, "boom"};
+    return api::Status{api::Code::kInternal, "boom", ""};
   });
   CHECK(b.start(spec_of(100, 100, 100), "T") != 0);
   b.wait();
@@ -198,7 +203,7 @@ TEST(app_ua7_builds_one_at_a_time_and_cancel) {
 
   // Imports through the injected importer (a failure is kFailed).
   b.set_importer([](const std::string& p, const std::string&, api::AbstractionFileInfo& o) {
-    if (p == "bad") return api::Status{api::Code::kFormat, "not a gs.abs/1 file"};
+    if (p == "bad") return api::Status{api::Code::kFormat, "not a gs.abs/1 file", ""};
     o.fingerprint = "sha256:" + std::string(64, 'b');
     return api::Status();
   });
@@ -211,6 +216,34 @@ TEST(app_ua7_builds_one_at_a_time_and_cancel) {
   CHECK(b.finished(i2)->state == AbstractionTaskState::kFailed);
 }
 
+// The overall fraction shown never goes back even when the reported progress does (a late fraction from a pool
+// thread after the next phase began, or phases out of order): snapshot() clamps it. `phase` is reported as is, so a
+// test of the pipeline's order reads that (app_ua7_real_build_e6, the gate's ua7-build).
+TEST(app_ua7_progress_clamp) {
+  AbstractionBuilds b;
+  std::atomic<int> step{0};
+  b.set_runner([&](const api::AbstractionBuildSpec&, api::AbstractionBuildControl& c, api::AbstractionFileInfo&) {
+    c.phase = 5;
+    c.fraction = 0.5;
+    step = 1;
+    while (step.load() != 2) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    c.phase = 3;  // back
+    c.fraction = 0.1;
+    step = 3;
+    while (step.load() != 4) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return api::Status{api::Code::kCancelled, "cancelled", ""};
+  });
+  CHECK(b.start(spec_of(100, 100, 100), "x") != 0);
+  CHECK(wait_until([&] { return step.load() == 1; }));
+  const AbstractionTaskSnapshot a = b.snapshot();
+  step = 2;
+  CHECK(wait_until([&] { return step.load() == 3; }));
+  const AbstractionTaskSnapshot c = b.snapshot();
+  step = 4;
+  b.wait();
+  CHECK(a.phase == 5 && c.phase == 3 && a.fraction > 0 && c.fraction == a.fraction);
+}
+
 TEST(app_ua7_builds_destructor_cancels) {
   // A build still running when the app quits: the destructor cancels and joins (no thread left behind).
   std::atomic<bool> cancelled{false};
@@ -219,7 +252,7 @@ TEST(app_ua7_builds_destructor_cancels) {
     b.set_runner([&](const api::AbstractionBuildSpec&, api::AbstractionBuildControl& c, api::AbstractionFileInfo&) {
       while (!c.cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));
       cancelled = true;
-      return api::Status{api::Code::kCancelled, "cancelled"};
+      return api::Status{api::Code::kCancelled, "cancelled", ""};
     });
     CHECK(b.start(spec_of(100, 100, 100), "x") != 0);
   }
@@ -423,6 +456,10 @@ TEST(app_ua7_sheet) {
     file_row = file_row || (d.label == "File" && d.value == done.result.path);
   }
   CHECK(fp_row && file_row && m.can_use() && m.can_reveal() && m.reveal_path() == done.result.path);
+  // Test tables are offered for Use only while the app builds test tables (the gate): an engine cannot load them.
+  builds.set_test_tables(false);
+  CHECK(!m.can_use() && m.use_blocked().starts_with("Test tables"));
+  builds.set_test_tables(true);
   CHECK(!m.can_rename());
   m.edit_name("Zeta");
   CHECK(m.can_rename() && m.rename() && lib.find(done.result.fingerprint)->name == "Zeta");
@@ -441,6 +478,21 @@ TEST(app_ua7_sheet) {
   // Presets cannot be removed when not built; a preset row is a preset.
   m.select(int(preset_index("b20000")));
   CHECK(!m.can_delete() && m.rows()[preset_index("b20000")].preset && m.can_build_selected());
+  // A preset that gsabs builds in a terminal now (its fresh marker): not built here too, from either page (review
+  // of UA7: two builds of one preset, and the app's would remove the terminal build's marker).
+  std::ofstream(cache / "b20000.gsabs-building") << "gsabs build --preset b20000\n";
+  lib.refresh();
+  CHECK(m.selected_entry()->state == AbstractionEntryState::kBuilding && !m.can_build_selected());
+  bool gsabs_state = false;
+  for (const auto& d : m.details()) gsabs_state = gsabs_state || (d.label == "State" && d.value == "A gsabs build is writing it");
+  CHECK(gsabs_state);
+  m.set_page(M::Page::kNew);
+  m.start_from(int(preset_index("b20000")));
+  CHECK(!m.can_build() && m.build_blocked() == "gsabs is building it in another process.");
+  fs::remove(cache / "b20000.gsabs-building");
+  lib.refresh();
+  CHECK(m.can_build());
+  m.set_page(M::Page::kLibrary);
   m.select(-1);
   CHECK(!m.selected_entry() && m.use_blocked() == "Choose an abstraction." && m.reveal_path() == cache.string());
   CHECK(short_fingerprint("sha256:" + std::string(60, '1') + "abcd") == "11111111…abcd");
@@ -478,6 +530,11 @@ TEST(app_ua7_preflop_picker) {
   lib.record(a, spec_of(100, 100, 300), "Small river", 3);
   items = m.choice_items("pf.abstraction");
   CHECK(items.size() == np + 2 && items[np] == "Small river: 100 / 100 / 300" && items.back() == "Custom...");
+  // Its file is test tables: listed only while the app builds test tables (the gate), else an engine could not load
+  // what the picker offers.
+  builds.set_test_tables(false);
+  CHECK(m.choice_items("pf.abstraction").size() == np + 1);
+  builds.set_test_tables(true);
   m.set_choice("pf.abstraction", int(np));
   json o = json::parse(w.document().doc().engine->options_json);
   CHECK(o["abstraction"]["fingerprint"] == a.fingerprint && o["buckets"]["river"] == 300);
@@ -504,21 +561,31 @@ TEST(app_ua7_preflop_picker) {
     c.phase = 2;
     c.fraction = 0.5;
     while (!go && !c.cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    return api::Status{api::Code::kCancelled, "cancelled"};
+    return api::Status{api::Code::kCancelled, "cancelled", ""};
   });
   const uint64_t id = builds.start(*st.spec, "Small river");
   CHECK(id != 0);
   CHECK(wait_until([&] { return builds.snapshot().phase == 2; }));
   st = m.abstraction_state();
   CHECK(st.label == "Building" && st.app_build && !st.can_build && st.detail.find("%") != std::string::npos);
-  // A pending build (a custom one whose fingerprint is not known yet) shows Building whatever the document names.
+  // A pending build (a custom one whose fingerprint is not known yet) shows Building with its name.
   m.set_pending_build(id);
-  CHECK(m.apply_abstraction(api::abstraction_presets()[1].fingerprint, {1000, 1000, 1000}));
   st = m.abstraction_state();
   CHECK(st.label == "Building" && st.detail.starts_with("Small river: "));
+  // Another abstraction chosen while it builds supersedes it (review of UA7): no longer pending, the document's own
+  // choice shows (Default, Missing; Build off while the build runs). The same choice again changes nothing.
+  CHECK(m.apply_abstraction(api::abstraction_presets()[1].fingerprint, {1000, 1000, 1000}));
+  CHECK(m.pending_build() == 0);
+  st = m.abstraction_state();
+  CHECK(st.label == "Missing" && !st.can_build && !st.app_build);
+  m.set_pending_build(id);
+  CHECK(!m.apply_abstraction(api::abstraction_presets()[1].fingerprint, {1000, 1000, 1000}) && m.pending_build() == id);
+  // The picker's choice is a manual choice too.
+  m.set_choice("pf.abstraction", 0);
+  CHECK(m.pending_build() == 0 && m.choice("pf.abstraction") == 0);
   go = true;
   builds.wait();
-  CHECK(m.abstraction_state().label == "Missing");
+  CHECK(m.abstraction_state().label == "Missing");  // Bring-up, not in this cache
   // Browse mode / postflop off: nothing.
   m.set_flag("pf.postflop", false);
   CHECK(m.abstraction_state().label.empty());
@@ -556,7 +623,7 @@ TEST(app_ua7_app_model) {
     app.abstraction_builds().set_runner(
         [](const api::AbstractionBuildSpec&, api::AbstractionBuildControl& c, api::AbstractionFileInfo&) {
           while (!c.cancel) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-          return api::Status{api::Code::kCancelled, "cancelled"};
+          return api::Status{api::Code::kCancelled, "cancelled", ""};
         });
     CHECK(app.abstraction_builds().start(spec_of(100, 100, 100), "Long") != 0);
   }
@@ -567,36 +634,76 @@ TEST(app_ua7_app_model) {
   CHECK(app.abstraction_library().find(fp) && app.abstraction_library().find(fp)->name == "Named");
 }
 
-// E6 (ua7.md §5): a real bring-up build through the app's builds; the UI thread's snapshot() stays under 50 ms while
-// the build's 16 phases run on all but one core. Opt-in: about 25-60 s.
+// E6 (ua7.md §5): a real bring-up build through the app's builds while a UI thread polls it every 16 ms and does
+// what a window's timer does while a build runs: snapshot() and the sheet's strip and rows every poll, a library
+// refresh once a second, and the New page's estimates after an edit (the blueprint store of the 6-max spot with
+// postflop on). Each poll's UI work stays under 50 ms. E3 on the same run: the bring-up fingerprint, the phases
+// reported in the pipeline's order (bring-up samples no flop, so no flop assignment), done at 1. Opt-in: 25-60 s.
 TEST(app_ua7_real_build_e6) {
   const char* full = std::getenv("GPUSOLVER_ABS_FULL_TESTS");
   if (!full || std::string(full) != "1") return;
   test::TempDir tmp("ua7e6");
   ScopedAbsDir env(tmp / "abs");
+  AbstractionLibrary lib(tmp / "abstractions.json");
+  lib.load();
   AbstractionBuilds b;
+  AbstractionSheetModel sheet(lib, b);
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, preflop_document(find_preflop_preset("6max_100bb")->setup));
+  PreflopTabModel pm(w);
+  pm.set_flag("pf.postflop", true);
+  const std::string spot = w.document().doc().spot_json;
+  const api::EngineOptions opts = w.build_options();
+  sheet.set_store_estimator([&](const std::array<uint32_t, 3>& bk) { return blueprint_store_estimate(spot, opts, bk); });
+  sheet.open(AbstractionSheetModel::Page::kNew, true);
   api::AbstractionBuildSpec s;
   CHECK(api::abstraction_spec_of_preset("bringup", s));
   s.threads = std::max(1, api::abstraction_build_threads(0) - 1);
   const uint64_t id = b.start(s, "Bring-up");
   CHECK(id != 0);
-  double worst = 0, last = 0;
-  int polls = 0, phases_seen = 0, prev_phase = -2;
-  bool monotone = true;
+  double worst_snapshot = 0, worst_ui = 0, last = 0;
+  int polls = 0, edits = 0;
+  std::vector<int32_t> phases;
+  bool monotone = true, ordered = true, store_row = false;
+  auto last_refresh = std::chrono::steady_clock::now();
   while (b.busy()) {
     const auto t0 = std::chrono::steady_clock::now();
     const AbstractionTaskSnapshot x = b.snapshot();
-    worst = std::max(worst, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    const auto t1 = std::chrono::steady_clock::now();
+    worst_snapshot = std::max(worst_snapshot, std::chrono::duration<double>(t1 - t0).count());
+    if (t1 - last_refresh > std::chrono::seconds(1)) {
+      last_refresh = t1;
+      lib.refresh();
+      // A keystroke in the river field: new estimates (the store row included).
+      sheet.edit_field(AbstractionSheetModel::kRiver, std::to_string(300 + 10 * (++edits % 7)));
+      for (const auto& r : sheet.estimate_rows()) store_row = store_row || r.label == "Blueprint store";
+    }
+    (void)sheet.rows();
+    (void)sheet.strip();
+    worst_ui = std::max(worst_ui, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     monotone = monotone && x.fraction >= last;
     last = x.fraction;
-    if (x.phase != prev_phase) ++phases_seen, prev_phase = x.phase;
+    if (phases.empty() || phases.back() != x.phase) {
+      ordered = ordered && (phases.empty() || x.phase > phases.back());
+      phases.push_back(x.phase);
+    }
     ++polls;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
   b.wait();
   const AbstractionTaskSnapshot r = b.snapshot();
-  std::printf("[e6] bringup in %.1f s (estimate %.1f s), %d polls, worst poll %.3f ms, %d phases seen, %s\n",
-              r.elapsed_s, r.estimate_s, polls, worst * 1e3, phases_seen, r.result.fingerprint.c_str());
+  std::string seen;
+  for (int32_t p : phases) seen += std::to_string(p) + " ";
+  std::printf("[e6] bringup in %.1f s (estimate %.1f s), %d polls, worst snapshot %.3f ms, worst UI poll %.3f ms "
+              "(%d estimate edits), phases seen %s, %s\n",
+              r.elapsed_s, r.estimate_s, polls, worst_snapshot * 1e3, worst_ui * 1e3, edits, seen.c_str(),
+              r.result.fingerprint.c_str());
   CHECK(r.state == AbstractionTaskState::kDone && r.result.fingerprint == api::abstraction_presets()[0].fingerprint);
-  CHECK(worst < 0.05 && monotone && phases_seen >= 10);
+  CHECK(r.fraction == 1 && monotone);
+  CHECK(worst_snapshot < 0.05 && worst_ui < 0.05 && edits > 0 && store_row);
+  // The phases in order: raw (not clamped), each seen once, increasing; no flop assignment; most of them seen.
+  const int32_t flop_assign = 14;
+  bool no_flop_assign = true;
+  for (int32_t p : phases) no_flop_assign = no_flop_assign && p != flop_assign;
+  CHECK(ordered && no_flop_assign && phases.size() >= 10 && phases.back() >= 13);
 }

@@ -500,7 +500,9 @@ void AbstractionController::ended(const AbstractionTaskSnapshot& s) {
                                                        : "failed") +
         (own ? ":own" : ""));
   gs::app::PreflopTabModel* p = preflop();
-  if (p && p->pending_build() == s.id) p->set_pending_build(0);
+  // Still pending: no other abstraction was chosen in this document since the build started (apply_abstraction).
+  const bool pending = p && p->pending_build() == s.id;
+  if (pending) p->set_pending_build(0);
   if (wit == waits_.end()) {
     if (p) p->sync();
     if (host_.changed) host_.changed();
@@ -526,6 +528,14 @@ void AbstractionController::ended(const AbstractionTaskSnapshot& s) {
   if (s.kind == AbstractionTaskKind::kImport) {
     // Find…: the imported file is the document's abstraction now (when it names that one) or another of the library.
     if (p) p->sync();
+    if (host_.changed) host_.changed();
+    return;
+  }
+  if (w.use && !pending) {
+    // Another abstraction was chosen while it built: keep that choice, and do not solve.
+    event("abstractions:used:superseded");
+    if (own)
+      status("Built “" + s.name + "”: the document keeps the abstraction chosen since (the library has the new one)");
     if (host_.changed) host_.changed();
     return;
   }

@@ -145,7 +145,7 @@ Thread-seconds per phase, divided by the build's threads (parallel efficiency 1:
 | Lloyd per street | max_iters × S × k × c, S = the Lloyd sample (max(4,194,304, 8,192 k), all points when larger) | river 0.64, turn 1.2, flop 1.3 ns |
 | Final assignment (sampled streets only) | points × k × c | 1.4 ns |
 
-Peak memory: max(river phase 2.40 GB + river k-means bytes, turn phase 1.86 GB + turn k-means bytes) + the per-thread
+Peak memory: max(river phase 2.45 GB + river k-means bytes, turn phase 1.92 GB + turn k-means bytes) + the per-thread
 centre sums (threads × k × 49 × 8 B), where k-means bytes = 27 B a sampled river point (sample copy, weight,
 assignment, two bounds) or 10 B a point unsampled, and 107 B a sampled turn point or 10 B unsampled. File size: per
 street, the raw table (u16 a class) times the compression ratio of a uniform build with that bucket count
