@@ -522,6 +522,15 @@ PioExport export_pio_config(const std::string& spot_json) {
     return r;
   }
   const json n = json::parse(c.normalized_json);
+  // The configuration text is hold'em only (PL4b): a PLO spot's ranges and hands have no form in it.
+  if (const json* var = member(n["game"], "variant"); var && *var != "nlhe") {
+    r.status = {api::Code::kInvalidArgument,
+                "the tree configuration text is hold'em only: a " + var->get<std::string>() +
+                    " spot cannot be exported",
+                "/game/variant"};
+    r.diagnostics.push_back({2, "/game/variant", r.status.message, 0});
+    return r;
+  }
   // The configuration text has no pot-limit betting (PL3): refuse rather than write a no-limit tree.
   if (const json* lim = member(n["game"], "limit"); lim && *lim != "nl") {
     r.status = {api::Code::kInvalidArgument,

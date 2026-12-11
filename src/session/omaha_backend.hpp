@@ -71,6 +71,9 @@ class OmahaBackend final : public SolveBackend {
   void fill_range_fields(const nav::Walk& w, const PathState& ps, const api::NodeQuery& q, api::NodeView& v) const;
   void refresh_values(const api::NodeQuery& q);
   void fill_line_freqs(const nav::Walk& w, const PathState& ps, std::vector<api::NodeHeader>& line) const;
+  // The thread count set_performance applies: `threads` (0 = all cores), or with memory_check the largest count
+  // between the current one and it whose extra workers and river-pass rows fit in the available memory.
+  int threads_that_fit(int32_t threads) const;
 
   spot::HuSpot spot_;
   std::string spot_json_, spot_key_;
@@ -79,6 +82,7 @@ class OmahaBackend final : public SolveBackend {
   std::unique_ptr<OmahaSolver> solver_;
   std::unique_ptr<nav::Navigator> nav_;
   api::Performance perf_ = api::Performance::kBalanced;
+  LogFn log_;  // the build's log (JobCore's; it outlives the backend): set_performance's warnings
   uint32_t measured_it_ = UINT32_MAX;
   std::array<double, 2> br_{};
   double expl_chips_ = 0;

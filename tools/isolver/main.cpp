@@ -28,10 +28,12 @@ namespace {
 const char* const kUsage =
     "usage: isolver <command> [options]\n"
     "\n"
-    "NLHE solver (gpusolver): heads-up postflop, and preflop for 2-10 seats (nlhe_mccfr, pushfold_exact).\n"
+    "Poker solver (gpusolver): heads-up postflop NLHE and PLO (hu_postflop, hu_postflop_omaha), and NLHE\n"
+    "preflop for 2-10 seats (nlhe_mccfr, pushfold_exact).\n"
     "\n"
     "Commands:\n"
     "  solve SPOT -o OUT.isol    solve a gs.spot/2 file (or an .ispot document) and save the solution\n"
+    "  solve SPOT --no-save      solve and print the results only (PLO spots: their saves are not available yet)\n"
     "  check SPOT                validate a spot and estimate the memory a solve needs\n"
     "  info  FILE.isol           show a solution's header: spot, settings, exploitability\n"
     "  chart FILE                preflop charts of a preflop solution (gs.sol/2) or a push/fold .pfref\n"

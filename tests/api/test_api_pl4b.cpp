@@ -363,3 +363,122 @@ TEST(api_pl4b_solve_end_to_end) {
     CHECK(sr.status.code == Code::kUnsupported);
   }
 }
+
+// Review fixes (pl4.md §11.11): the API entry points that read hold'em spots or solutions refuse PLO at
+// /game/variant or with kUnsupported, a PLO document's engine options are checked with the PLO engine's parser,
+// and a thread-count raise after the build keeps to the memory check.
+TEST(api_pl4b_review_fixes) {
+  const std::string spot = river_spot().dump();
+  // spot_outline needs the hold'em template tree: refused at /game/variant; describe_tree serves PLO spots.
+  const TreeOutline so = spot_outline(spot, "-", 2);
+  CHECK(so.status.code == Code::kInvalidArgument && so.status.location == "/game/variant");
+  const TreeDescription td = describe_tree(spot);
+  CHECK(td.status.ok() && td.total_nodes > 0);
+  // The tree configuration text is hold'em only, also for a no-limit PLO spot.
+  json nl = river_spot();
+  nl["game"]["limit"] = "nl";
+  const PioConfigText px = export_pio_config(nl.dump());
+  CHECK(px.status.code == Code::kInvalidArgument && px.status.location == "/game/variant" && px.text.empty());
+  // spot::compile is the hold'em engines' input.
+  bool threw = false;
+  try {
+    gs::spot::compile(spot);
+  } catch (const gs::spot::SpotError& e) {
+    threw = e.pointer == "/game/variant";
+  }
+  CHECK(threw);
+  // A gs.spotdoc/2 without engine_id: the options of the spot's engine (no warning for memory_check).
+  auto doc = [&](const json& options, const char* engine_id) {
+    json d = {{"schema", "gs.spotdoc/2"}, {"spot", river_spot()}, {"engine", {{"options", options}}}};
+    if (engine_id) d["engine"]["engine_id"] = engine_id;
+    return check_spot(d.dump());
+  };
+  auto warns_at_options = [](const SpotCheck& c) {
+    for (const Diagnostic& d : c.diagnostics)
+      if (d.severity == 1 && d.pointer == "/engine/options") return true;
+    return false;
+  };
+  CHECK(!warns_at_options(doc({{"memory_check", false}}, nullptr)));
+  CHECK(!warns_at_options(doc({{"memory_check", false}}, gs::spot::kOmahaEngineId)));
+  CHECK(warns_at_options(doc({{"memory_check", "yes"}}, nullptr)));
+  CHECK(warns_at_options(doc({{"memory_check", "yes"}}, gs::spot::kOmahaEngineId)));
+  CHECK(warns_at_options(doc({{"memory_check", false}}, "hu_postflop")));  // the hold'em engine's parser
+  // Bad engine options: the estimate's error at /engine/options.
+  const Estimate be = estimate(spot, omaha_opts(1, R"({"memory_check":"yes"})"));
+  CHECK(be.status.code == Code::kInvalidArgument && be.status.location == "/engine/options");
+
+  // A hold'em pot-limit solution reports its own limit.
+  {
+    json hs = json::parse(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","limit":"pl","bb":2,"chip_unit":1},)"
+                          R"("start":{"street":"river","board":"Th8h4s3c2d","pot":100},)"
+                          R"("seats":[{"id":"BB","stack":300,"range":"AA,KK,T9s"},{"id":"BTN","stack":300,"range":"AA,QQ,98s"}],)"
+                          R"("tree":{"kind":"sizes","syntax":"pio","raise_cap":[1,1,1],"cap_mode":"limit",)"
+                          R"("sizes":{"river":[{"seat":"BB","bet":"pot"},{"seat":"BTN","bet":"pot"}]}}})");
+    Status st;
+    JobRef job(job_create("hu_postflop", st));
+    EngineOptions o;
+    o.engine_id = "hu_postflop";
+    o.threads = 1;
+    o.engine_json = R"({"backend":"cpu"})";
+    CHECK(job->build(hs.dump(), o).ok());
+    const Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
+    CHECK(p.state == JobState::kReady);
+    if (p.state != JobState::kReady) std::printf("  hold'em pl build: %s\n", p.error.message.c_str());
+    SolRef sol(job->solution());
+    CHECK(bool(sol) && sol->capabilities().limits == StringVec{"pl"} && sol->capabilities().runouts);
+  }
+
+  // runouts() on a PLO solution: kUnsupported (its node views have no 1,326-combo arrays).
+  Status st;
+  const json turn = plo_spot("plo4", "turn", "Jc8d5d2s", "AA**", "QQ**", "pot", "");
+  {
+    JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+    CHECK(job->build(turn.dump(), omaha_opts(2)).ok());
+    Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
+    CHECK(p.state == JobState::kReady);
+    SolRef sol(job->solution());
+    CHECK(bool(sol));
+    const RunoutReport rr = sol->runouts("X/X/D*", kStrategy);
+    CHECK(rr.status.code == Code::kUnsupported && rr.rows.empty());
+    CHECK(sol->capabilities().limits == StringVec{"pl"});
+  }
+
+  // Raising the thread count after the build: with memory_check, only as many threads as the available memory
+  // allows (here the build's own estimate); without it, all of them.
+  const Estimate e1 = estimate(spot, omaha_opts(1));
+  CHECK(e1.status.ok());
+  const gs::spot::CheckResult cr = gs::spot::check(spot);
+  const gs::ActionTree tree(cr.hu->tree);
+  gs::OmahaSolverOptions so1;
+  so1.num_threads = 1;
+  const gs::OmahaSolver ref(tree, cr.hu->board, gs::spot::omaha_hand_sets(*cr.hu), cr.hu->variant, so1);
+  const uint64_t now = ref.memory_bytes();
+  int fit = 1;
+  for (int t = 16; t > 1 && fit == 1; --t)
+    if (ref.memory_at_threads(t).total() - now <= e1.bytes) fit = t;
+  std::printf("  thread raise: build %llu bytes, available %llu, 16 threads need %llu more; %d fit\n",
+              (unsigned long long)now, (unsigned long long)e1.bytes,
+              (unsigned long long)(ref.memory_at_threads(16).total() - now), fit);
+  CHECK(fit > 1 && fit < 16);  // the case exercises the clamp
+  for (const bool check_on : {true, false}) {
+    const std::string ej = "{\"_test_available_bytes\":" + std::to_string(e1.bytes) +
+                           (check_on ? "}" : ",\"memory_check\":false}");
+    JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+    CHECK(job->build(spot, omaha_opts(1, ej)).ok());
+    Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
+    CHECK(p.state == JobState::kReady && p.threads == 1);
+    CHECK(job->set_performance(Performance::kBalanced, 16).ok());
+    const auto t0 = std::chrono::steady_clock::now();
+    while (p.threads == 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      p = job->progress(UINT64_MAX);
+    }
+    CHECK_EQ(p.threads, check_on ? fit : 16);
+    if (check_on) {
+      p = job->progress(0);
+      bool warned = false;
+      for (const std::string& l : p.log) warned = warned || l.find("threads instead of 16") != std::string::npos;
+      CHECK(warned);
+    }
+  }
+}

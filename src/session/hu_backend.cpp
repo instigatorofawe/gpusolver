@@ -11,6 +11,7 @@
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_hybrid.hpp"  // GPUSOLVER_HAS_GPU_DEVICE
 #include "gpusolver/thread_pool.hpp"
+#include "gpusolver/variant.hpp"
 #include "gsol/hu_solution.hpp"
 #include "gsol/summaries.hpp"
 #include "session/json_lite.hpp"
@@ -271,6 +272,7 @@ api::Capabilities HuBackend::capabilities() const {
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
   c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull));
+  c.limits = {std::string(limit_name(spot_.config.limit))};  // PL4b: the solution's own limit (pl4.md §11.3)
   return c;
 }
 

@@ -37,6 +37,7 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
   nav_.reset();
   solver_.reset();
   tree_.reset();
+  log_ = log;
   set_phase("tree");
   eopt_ = spot::parse_omaha_engine_json(req.options.engine_json);
   const spot::CheckResult r = spot::check(req.spot_json);
@@ -140,7 +141,28 @@ std::string OmahaBackend::provenance_json() const {
 void OmahaBackend::set_performance(api::Performance perf, int32_t threads) {
   perf_ = perf;
   set_current_thread_qos(qos_of(perf));
-  if (solver_) solver_->set_num_threads(threads);  // 0 = all cores
+  if (solver_) solver_->set_num_threads(eopt_.memory_check ? threads_that_fit(threads) : threads);  // 0 = all cores
+}
+
+int OmahaBackend::threads_that_fit(int32_t threads) const {
+  // The build checked its own thread count (pl4.md §11.5); more threads add workspaces, terminal scratch and (river
+  // roots) the river-pass rows, so a raise checks the extra bytes against the memory available now.
+  const int cur = solver_->num_threads();
+  const int want = threads > 0 ? threads : default_thread_count();
+  if (want <= cur) return want;  // fewer threads never need more memory
+  const uint64_t now = solver_->memory_bytes(), avail = spot::omaha_available_bytes(eopt_);
+  for (int t = want; t > cur; --t) {
+    const uint64_t need = solver_->memory_at_threads(t).total();
+    if (need > now && need - now > avail) continue;
+    if (t < want && log_)
+      log_("Warning: " + std::to_string(t) + " threads instead of " + std::to_string(want) +
+           ": more would need more than the available " + gb(avail));
+    return t;
+  }
+  if (log_)
+    log_("Warning: kept " + std::to_string(cur) + " threads: " + std::to_string(want) + " would need " +
+         gb(solver_->memory_at_threads(want).total() - now) + " more, " + gb(avail) + " is available");
+  return cur;
 }
 
 int32_t OmahaBackend::threads() const { return solver_ ? solver_->num_threads() : 0; }

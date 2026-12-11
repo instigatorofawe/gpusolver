@@ -648,6 +648,34 @@ elseif(CASE STREQUAL "plo")
   expect_contains("${OUT}" "22 hands" "range count nlhe")
   run(2 range count)
   run(2 range list "AA")
+  # PL4b: a heads-up postflop PLO spot solves on hu_postflop_omaha (pl4.md §11): check, solve --no-save, refusals.
+  set(plo [=[{"schema":"gs.spot/2","game":{"variant":"plo4","bb":2},"start":{"street":"river","board":"Th8h4s3c2h","pot":100},
+    "seats":[{"id":"BB","stack":300,"range":"AA**,KK**,JT98"},{"id":"BTN","stack":300,"range":"AA**,KK**,AKQJ,9876"}],
+    "tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,"raise_cap":[1,1,1],
+    "cap_mode":"limit","sizes":{"river":[{"seat":"BB","bet":"50,pot","raise":"pot"},{"seat":"BTN","bet":"50,pot","raise":"pot"}]}}}]=])
+  file(WRITE "${W}/plo_river.json" "${plo}")
+  run(0 check plo_river.json)
+  expect_contains("${OUT}" "valid gs.spot/2" "plo check")
+  expect_contains("${OUT}" "engine hu_postflop_omaha" "plo check engine")
+  # Every hand of BB's range touches the board: check_spot does not evaluate PLO ranges, the estimate's error fails check.
+  string(REPLACE "AA**,KK**,JT98" "ThTd**" dead "${plo}")
+  file(WRITE "${W}/plo_dead.json" "${dead}")
+  run(1 check plo_dead.json)
+  expect_contains("${ERR}${OUT}" "no hand of the range is left on this board" "plo check: a dead range")
+  run(1 check --json plo_dead.json)
+  run(1 check plo_river.json --engine hu_postflop)  # the hold'em engine refuses the variant
+  run(0 solve plo_river.json --no-save --max-iters 20)
+  expect_contains("${ERR}" "Not saved (--no-save)" "plo solve --no-save")
+  run(1 solve plo_river.json -o plo.isol)
+  expect_contains("${ERR}" "--no-save" "plo solve -o")
+  run(2 solve plo_river.json --no-save --save full)
+  run(0 solve plo_river.json --no-save --max-iters 2 --backend cpu --no-isomorphism)
+  expect_contains("${ERR}" "do not apply to hu_postflop_omaha" "plo solve: hold'em flags")
+  # The tree configuration text is hold'em only, also for a no-limit PLO spot.
+  string(REPLACE [=["variant":"plo4"]=] [=["variant":"plo4","limit":"nl"]=] plonl "${plo}")
+  file(WRITE "${W}/plo_nl.json" "${plonl}")
+  run(1 pio export plo_nl.json)
+  expect_contains("${ERR}" "hold'em only" "plo pio export")
 
 elseif(CASE STREQUAL "includes")
   # isolver uses the public facade only: no engine headers from src/ (multiplatform.md §6).

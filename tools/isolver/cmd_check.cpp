@@ -88,8 +88,12 @@ int cmd_check(int argc, char** argv, int first) {
   const bool preflop = s.engine_id == "nlhe_mccfr" || s.engine_id == "pushfold_exact";
   const bool plo = s.engine_id == "hu_postflop_omaha";  // PL4b: no backend or isomorphism options
   if (valid) est = gs::api::estimate(text, engine_options(s));
-  if (valid && preflop && est.status.code == gs::api::Code::kInvalidArgument &&
-      est.status.location.rfind("/engine", 0) == 0) {  // engine options solve would refuse: an error here too
+  // Engine options solve would refuse: an error here too. PL4b: so is every hu_postflop_omaha refusal (check_spot
+  // does not evaluate PLO ranges: a range with no hand left on the board is the estimate's error), and an engine
+  // that does not solve the spot's variant.
+  if (valid && est.status.code == gs::api::Code::kInvalidArgument &&
+      (plo || est.status.location == "/game/variant" ||
+       (preflop && est.status.location.rfind("/engine", 0) == 0))) {
     c.diagnostics.push_back({2, est.status.location, est.status.message, 0});
     ++errors;
     valid = false;

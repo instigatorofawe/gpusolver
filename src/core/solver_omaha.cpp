@@ -393,6 +393,11 @@ OmahaMemory OmahaSolver::memory() const {
 
 size_t OmahaSolver::memory_bytes() const { return memory().total(); }
 
+OmahaMemory OmahaSolver::memory_at_threads(int threads) const {
+  return estimate_memory(*tree_, {hands_[0].size(), hands_[1].size()}, hole_cards(variant_),
+                         threads > 0 ? threads : default_thread_count(), subsets_->num_bins());
+}
+
 OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
                                          uint32_t num_bins) {
   if (k < 2 || k > 6) throw std::invalid_argument("OmahaSolver::estimate_memory: k must be 2..6");

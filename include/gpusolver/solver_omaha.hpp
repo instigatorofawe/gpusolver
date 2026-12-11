@@ -120,6 +120,8 @@ class OmahaSolver {
   // min(sum over 1 <= s < K of C(52 - board, s), M x (n0 + n1)) + 1 (the solver numbers only subsets that occur).
   static OmahaMemory estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
                                      uint32_t num_bins = 0);
+  // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins: exact).
+  OmahaMemory memory_at_threads(int threads) const;
   // Whether a traversal runs the river pass (a river root with more than one thread).
   bool river_pass() const;
 

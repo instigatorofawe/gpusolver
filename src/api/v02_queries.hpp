@@ -21,7 +21,11 @@ namespace gs::api::detail {
 // The runout report of q.path_template from the backend's v0.1 queries: one chance() and one node() at the
 // chance node, then one navigate() per available card (gui_contracts.md §4.3). `cancelled` is polled between
 // cards (the facade's watermark check): when it turns true the answer is kCancelled.
+// A backend whose capabilities do not list "nlhe" (a PLO solution, pl4.md §11.3) answers kUnsupported: the
+// report reads 1,326-combo node views.
 RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const std::function<bool()>& cancelled);
+// Whether capabilities list the hold'em variant (PL4b: runout reports are hold'em only).
+bool holdem_variant(const Capabilities& c);
 
 // Fills NodeHeader::line_freq on `r` (every line header, and the node's header) from node() reach queries,
 // for a backend that left them at -1 although the query asked kLineFreq. `path` is the query's path.
@@ -38,7 +42,8 @@ struct SpotTree {
   std::unique_ptr<nav::Navigator> nav;
 };
 // Checks and compiles gs.spot/2 text (check_spot's rules). nullptr with `out` = the first error
-// (kInvalidArgument, or kFormat for a gs.spot/1; location = its JSON pointer) when the spot is not valid. When `tree_provenance_json` is
+// (kInvalidArgument, or kFormat for a gs.spot/1; location = its JSON pointer) when the spot is not valid; a PLO
+// spot is refused at /game/variant (describe_tree serves PLO spots: it needs no compiled hold'em spot). When `tree_provenance_json` is
 // non-empty (gs.tree_provenance/1 from a live build), attaches it to the tree so entered size texts match.
 std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& out,
                                           const std::string& tree_provenance_json = {});

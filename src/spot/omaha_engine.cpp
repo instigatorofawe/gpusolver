@@ -155,7 +155,7 @@ api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOpti
   try {
     eo = parse_omaha_engine_json(opts.engine_json);
   } catch (const std::invalid_argument& e) {
-    est.status = {api::Code::kInvalidArgument, e.what(), ""};
+    est.status = {api::Code::kInvalidArgument, e.what(), "/engine/options"};  // as the preflop engines'
     return est;
   }
   CheckResult r = check(spot_json);

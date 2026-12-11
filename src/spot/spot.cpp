@@ -484,9 +484,20 @@ CheckResult check(const std::string& text) {
             c.warn("/engine/" + pointer_token(it.key()), "unknown member \"" + it.key() + "\" (ignored)");
         const json* id = member(*en, "engine_id");
         const json* op = member(*en, "options");
-        if (op && (!id || (id->is_string() && *id == kHuEngineId))) {
+        // The options of the engine the document names, else of the engine its spot solves on (PL4b: a PLO
+        // variant's is hu_postflop_omaha).
+        const json* sg = member(*spotp, "game");
+        const json* sv = sg && sg->is_object() ? member(*sg, "variant") : nullptr;
+        const bool plo_spot = sv && sv->is_string() && parse_variant(sv->get_ref<const std::string&>()) &&
+                              *sv != "nlhe";
+        const bool omaha = id ? id->is_string() && *id == kOmahaEngineId : plo_spot;
+        const bool holdem = id ? id->is_string() && *id == kHuEngineId : !plo_spot;
+        if (op && (omaha || holdem)) {
           try {
-            parse_engine_json(op->dump());
+            if (omaha)
+              parse_omaha_engine_json(op->dump());
+            else
+              parse_engine_json(op->dump());
           } catch (const std::invalid_argument& e) {
             c.warn("/engine/options", e.what());
           }
@@ -1855,6 +1866,7 @@ HuSpot compile(const std::string& json_text) {
   CheckResult r = check(json_text);
   if (const api::Diagnostic* e = r.first_error()) throw SpotError(e->pointer, e->message);
   if (!r.hu) throw SpotError("/seats", "the HU postflop engine needs exactly 2 seats");
+  if (r.hu->variant != Variant::kNlhe) throw SpotError("/game/variant", hu_variant_message(r.hu->variant));  // PL4b
   return std::move(*r.hu);
 }
 
