@@ -166,6 +166,9 @@ std::array<double, kMaxSeats> eqr_factors_at(const PreflopTree& tree, int32_t fl
 // flop root is a kind-4 leaf, decisions carry the first-value index of `strategy/preflop` (169 x (k - 1) per
 // decision). Little-endian. Amounts must fit i32 (validate() guarantees it).
 std::vector<uint8_t> tree_v2_bytes(const PreflopTree& tree);
+// PL8 (docs/design/pl8.md §10.2): the same with the variant's preflop class count (16,432 for PLO4): the first-value
+// index advances by classes x (k - 1). tree_v2_bytes(t) == tree_v2_bytes(t, 169).
+std::vector<uint8_t> tree_v2_bytes(const PreflopTree& tree, uint32_t classes);
 // FNV-1a 64 over bytes (gs.sol's tree fingerprint, "fnv1a64:<hex>").
 uint64_t fnv1a64(std::span<const uint8_t> bytes);
 
