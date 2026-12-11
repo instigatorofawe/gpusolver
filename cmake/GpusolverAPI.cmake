@@ -30,6 +30,7 @@ add_library(gpusolver_spot STATIC
   src/spot/canonical.cpp
   src/spot/engine.cpp
   src/spot/multiway_tree.cpp
+  src/spot/omaha_engine.cpp  # PL4b: hu_postflop_omaha's registry entry, options, memory model, estimate
   src/spot/pio_config.cpp
   src/spot/rich_tree.cpp  # MC11's T2 translation, shared with MC12a's LBR
   src/spot/sizes.cpp
@@ -83,7 +84,8 @@ add_library(gpusolver_hu STATIC
   src/session/hu_backend.cpp
   src/session/hu_locks.cpp
   src/session/hu_queries.cpp
-  src/session/hu_spot.cpp)
+  src/session/hu_spot.cpp
+  src/session/omaha_backend.cpp)  # PL4b: hu_postflop_omaha (OmahaSolver behind JobCore)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 

@@ -41,6 +41,9 @@ const char* const kHelp =
     "solves on nlhe_mccfr too (abstracted: engine option abstraction.fingerprint is required); its --target is\n"
     "a sampled exploitability estimate in % of the starting pot.\n"
     "\n"
+    "A heads-up postflop PLO spot (game.variant plo4, plo5 or plo6) solves on hu_postflop_omaha (exact, CPU).\n"
+    "Its solutions cannot be saved yet: solve it with --no-save (the results are printed).\n"
+    "\n"
     "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
     "(default 1800) and when the run ends; --continue resumes it after a crash. A checkpoint_file in the\n"
     "engine options names another file; --no-autosave turns it off. pushfold_exact and postflop solves do\n"
@@ -49,7 +52,9 @@ const char* const kHelp =
     "Options:\n"
     "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
     "                        the build, and a save that still fails goes to the temporary directory)\n"
-    "  --engine ID           hu_postflop, nlhe_mccfr or pushfold_exact (default: from the spot)\n"
+    "  --no-save             solve and print the results without writing a solution (instead of -o)\n"
+    "  --engine ID           hu_postflop, hu_postflop_omaha, nlhe_mccfr or pushfold_exact (default: from\n"
+    "                        the spot)\n"
     "  --engine-json JSON    engine options (a JSON object, or @FILE); its members replace the document's\n"
     "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
     "                        engine falls back to cpu and says so) or cpu\n"
@@ -70,7 +75,7 @@ const char* const kHelp =
     "  -v, --verbose         the engine's full log, including every exploitability measurement\n"
     "  -h, --help            show this help\n"
     "\n"
-    "Exit codes: 0 saved (also after Ctrl-C), 1 error, 2 usage error.\n";
+    "Exit codes: 0 saved (also after Ctrl-C; with --no-save: solved), 1 error, 2 usage error.\n";
 
 // Signals received while solving. The first asks for a stop; the handler answers any later one, SIGINT or
 // SIGTERM, with that signal's default action (the process ends, nothing is saved). Counting instead of
@@ -163,6 +168,7 @@ int cmd_solve(int argc, char** argv, int first) {
                              {"continue", true},
                              {"no-isomorphism", false},
                              {"no-autosave", false},
+                             {"no-save", false},
                              {"quiet", false, "-q"},
                              {"verbose", false, "-v"}});
   if (a.help) {
@@ -173,9 +179,12 @@ int cmd_solve(int argc, char** argv, int first) {
   if (cont && !a.positional.empty()) throw UsageError("solve", "--continue replaces the spot file");
   if (!cont && a.positional.size() != 1)
     throw UsageError("solve", a.positional.empty() ? "missing the spot file" : "expected one spot file");
-  const auto out = a.get("output");
-  if (!out || out->empty()) throw UsageError("solve", "missing -o OUT.isol");
-  if (*out == "-") throw UsageError("solve", "-o: a solution needs a file, not stdout");
+  const bool no_save = a.flag("no-save");  // PL4b
+  const auto out_arg = a.get("output");
+  if (no_save && out_arg) throw UsageError("solve", "-o and --no-save exclude each other");
+  if (!no_save && (!out_arg || out_arg->empty())) throw UsageError("solve", "missing -o OUT.isol (or --no-save)");
+  if (out_arg && *out_arg == "-") throw UsageError("solve", "-o: a solution needs a file, not stdout");
+  const std::optional<std::string> out = no_save ? std::optional<std::string>(std::string()) : out_arg;
   const bool quiet = a.flag("quiet"), verbose = a.flag("verbose") && !quiet;
 
   // Settings: defaults < .ispot document < flags. Flags are validated before any work.
@@ -225,7 +234,7 @@ int cmd_solve(int argc, char** argv, int first) {
   if (target) s.target_given = true;
   if (backend) s.backend = *backend;
   if (a.flag("no-isomorphism")) s.isomorphism = false;
-  s.autosave_default = *out + ".autosave";  // used by nlhe_mccfr only (engine_options)
+  if (!no_save) s.autosave_default = *out + ".autosave";  // used by nlhe_mccfr only (engine_options)
   s.no_autosave = a.flag("no-autosave");
   if (target) s.targets.target_metric = *target;
   if (max_iters) s.targets.max_iterations = *max_iters;
@@ -260,8 +269,14 @@ int cmd_solve(int argc, char** argv, int first) {
     primary_unit = "% pot";
   }
 
+  // PL4b: an engine without save modes (hu_postflop_omaha) solves only with --no-save; say so before the build.
+  if (!no_save)
+    for (const EngineInfo& e : engines())
+      if (e.id == s.engine_id && e.caps.save_modes == 0)
+        throw Failure(s.engine_id + " cannot save solutions yet: solve with --no-save (the results are printed)");
+
   if (cont) {
-    check_writable(*out);
+    if (!no_save) check_writable(*out);
   } else {
     // Check first: diagnostics with their JSON pointers, before anything is allocated.
     const SpotCheck chk = check_spot(text);
@@ -280,7 +295,7 @@ int cmd_solve(int argc, char** argv, int first) {
   if (!est.fits_ram) print_note("warning: the estimate exceeds the memory budget; the build may fail");
 
   // The output path, before anything is built: a typo in the directory must not cost a long solve.
-  check_writable(*out);
+  if (!no_save) check_writable(*out);
   }
 
   Status st;
@@ -310,13 +325,13 @@ int cmd_solve(int argc, char** argv, int first) {
     if (g_signals) throw Failure("interrupted while building; nothing to save");
   }
   if (p.state == JobState::kFailed) throw Failure("build failed: " + status_text(p.error));
-  if (!preflop && s.backend == "hybrid" && p.backend != "hybrid")
+  if (s.engine_id == "hu_postflop" && s.backend == "hybrid" && p.backend != "hybrid")
     print_note("note: the hybrid backend is not available here (see the log); solving on " + p.backend);
   {
     Solution* live = job.solution();
     const uint32_t modes = live ? live->capabilities().save_modes : 0;
     if (live) gs_api_solution_release(live);
-    if (!(modes & (1u << uint32_t(s.save_mode))))
+    if (!no_save && !(modes & (1u << uint32_t(s.save_mode))))
       throw Failure(std::string("save mode ") + save_mode_name(s.save_mode) +
                     " is not supported by this engine (use --save standard)");
   }
@@ -408,6 +423,10 @@ int cmd_solve(int argc, char** argv, int first) {
     }
   }
 
+  if (no_save) {
+    if (!quiet) std::fprintf(stderr, "Not saved (--no-save)\n");
+    return kExitOk;
+  }
   // ---- Save (atomic: temporary file, fsync, rename; on the job's worker).
   SaveResult r = job.save(*out, s.save_mode);
   if (!r.status.ok()) {

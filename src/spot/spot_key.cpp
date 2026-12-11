@@ -53,6 +53,14 @@ Range permute_range(const Range& range, const std::array<uint8_t, 4>& perm) {
 
 SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json) {
   SpotKeyResult out;
+  if (hu.variant != Variant::kNlhe) {
+    // PL4b (pl4.md §11.3): a PLO spot's key is its normalized text hashed as is (the preflop / three-way rule);
+    // the suit canonicalization of K-card ranges is PL5's.
+    out.canonical_json = normalized_json;
+    out.spot_key = std::to_string(kSpotKeyVersion) + ":" + sha256_hex(normalized_json).substr(0, 32);
+    out.canonical_board = hu.board;
+    return out;
+  }
   // Drop combos blocked by the board before canonicalization & stabilizer tie-breaking so that
   // dead combos never affect the canonical range or the key.
   const CardMask board_mask = mask_of(hu.board);

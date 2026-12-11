@@ -1,0 +1,222 @@
+// PL4b: the exact K-card engine hu_postflop_omaha before anything is built: registry entry, engine options, hand
+// counts and hand sets of a checked PLO spot, the memory model and estimate() (docs/design/pl4.md §11.3, §11.5).
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <stdexcept>
+
+#include "gpusolver/hand_space.hpp"
+#include "gpusolver/plo_range.hpp"
+#include "gpusolver/platform.hpp"
+#include "spot/json.hpp"
+#include "spot/spot.hpp"
+
+namespace gs::spot {
+
+OmahaEngineOptions parse_omaha_engine_json(const std::string& engine_json) {
+  OmahaEngineOptions o;
+  bool blank = true;
+  for (char ch : engine_json) blank = blank && std::isspace(static_cast<unsigned char>(ch));
+  if (blank) return o;
+  json j;
+  try {
+    j = json::parse(engine_json);
+  } catch (const json::exception& e) {
+    throw std::invalid_argument(std::string("engine options: not JSON: ") + e.what());
+  }
+  if (!j.is_object()) throw std::invalid_argument("engine options: not a JSON object");
+  for (auto it = j.begin(); it != j.end(); ++it) {
+    if (it.value().is_null()) continue;
+    if (it.key() == "memory_check") {
+      if (!it->is_boolean()) throw std::invalid_argument("engine options: memory_check must be true or false");
+      o.memory_check = *it;
+    } else if (it.key() == "_test_available_bytes") {
+      if (!it->is_number() || !(it->get<double>() > 0))
+        throw std::invalid_argument("engine options: _test_available_bytes must be a number > 0");
+      o.test_available_bytes = uint64_t(it->get<double>());
+    } else {
+      throw std::invalid_argument("engine options: unknown member \"" + it.key() + "\"");
+    }
+  }
+  return o;
+}
+
+api::EngineInfo omaha_engine_info() {
+  api::EngineInfo e;
+  e.id = kOmahaEngineId;
+  e.name = "Heads-up postflop PLO (exact CFR)";
+  e.version = "0.1.0";
+  e.caps.exact_values = true;
+  e.caps.exploitability = true;
+  e.caps.resumable = false;  // saves are PL5
+  e.caps.isomorphism = false;
+  e.caps.save_modes = 0;
+  e.caps.variants = {"plo4", "plo5", "plo6"};
+  e.caps.limits = {"nl", "pl"};
+  e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
+               {"exploitability_chips", "Exploitability", "chips", true},
+               {"ev_seat0", "EV seat 0", "chips", false},
+               {"ev_seat1", "EV seat 1", "chips", false},
+               {"mes_seat0", "MES seat 0", "chips", false},
+               {"mes_seat1", "MES seat 1", "chips", false}};
+  e.primary_metric = "exploitability_pct";
+  e.options_schema_json =
+      R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{)"
+      R"("memory_check":{"type":"boolean","default":true}},)"
+      R"("additionalProperties":false})";
+  return e;
+}
+
+std::string omaha_variant_message() {
+  return "the PLO engine (hu_postflop_omaha) solves \"plo4\", \"plo5\" and \"plo6\"; a hold'em spot solves on "
+         "hu_postflop";
+}
+
+namespace {
+
+std::string range_ptr(const HuSpot& s, int p) { return "/seats/" + std::to_string(s.seat[size_t(p)]) + "/range"; }
+
+PloRangeExpr parse_range(const HuSpot& s, int p) {
+  try {
+    return PloRangeExpr::parse(s.plo_ranges[size_t(p)], hole_cards(s.variant));
+  } catch (const PloRangeError& e) {  // check() accepted the text: not expected
+    throw SpotError(range_ptr(s, p), e.what());
+  }
+}
+
+void require_plo(const HuSpot& s) {
+  if (s.variant == Variant::kNlhe) throw SpotError("/game/variant", omaha_variant_message());
+}
+
+[[noreturn]] void no_hands(const HuSpot& s, int p, bool matched) {
+  throw SpotError(range_ptr(s, p), matched ? "no hand of the range is left on this board (every hand touches it)"
+                                           : "the range matches no hands");
+}
+
+}  // namespace
+
+std::array<int, 2> omaha_hand_counts(const HuSpot& s) {
+  require_plo(s);
+  const CardMask dead = mask_of(s.board);
+  std::array<int, 2> n{};
+  for (int p = 0; p < 2; ++p) {
+    const PloRangeExpr e = parse_range(s, p);
+    int64_t live = 0, any = 0;
+    e.for_each([&](HandIndex, const HoleCards& h, float) {
+      ++any;
+      live += (h.mask() & dead) == 0;
+    });
+    if (live == 0) no_hands(s, p, any > 0);
+    n[size_t(p)] = int(live);
+  }
+  return n;
+}
+
+std::array<HandSet, 2> omaha_hand_sets(const HuSpot& s) {
+  require_plo(s);
+  const int k = hole_cards(s.variant);
+  const CardMask dead = mask_of(s.board);
+  std::array<HandSet, 2> out;
+  for (int p = 0; p < 2; ++p) {
+    const PloRangeExpr e = parse_range(s, p);
+    std::vector<HoleCards> hands;
+    std::vector<float> weights;
+    int64_t any = 0;
+    e.for_each([&](HandIndex, const HoleCards& h, float w) {
+      ++any;
+      if (h.mask() & dead) return;
+      hands.push_back(h);
+      weights.push_back(w);
+    });
+    if (hands.empty()) no_hands(s, p, any > 0);
+    out[size_t(p)] = make_hand_set(k, hands, weights);
+  }
+  return out;
+}
+
+OmahaMemoryPlan omaha_memory(const ActionTree& tree, Variant v, std::array<int, 2> num_hands, int threads,
+                             uint32_t num_bins) {
+  OmahaMemoryPlan m;
+  m.solver = OmahaSolver::estimate_memory(tree, num_hands, hole_cards(v), threads, num_bins);
+  // HandSet: id 4 + cards 8 + mask 8 + weight 4 bytes; built from vectors of the hands and weights (12 B) and the
+  // solver's copy: 3 x 24 B per hand is the peak.
+  m.inputs = uint64_t(num_hands[0] + num_hands[1]) * 72;
+  return m;
+}
+
+uint64_t omaha_available_bytes(const OmahaEngineOptions& o) {
+  return o.test_available_bytes > 0 ? o.test_available_bytes : platform::available_memory_bytes();
+}
+
+api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOptions& opts) {
+  api::Estimate est;
+  OmahaEngineOptions eo;
+  try {
+    eo = parse_omaha_engine_json(opts.engine_json);
+  } catch (const std::invalid_argument& e) {
+    est.status = {api::Code::kInvalidArgument, e.what(), ""};
+    return est;
+  }
+  CheckResult r = check(spot_json);
+  if (const api::Diagnostic* e = r.first_error()) {
+    est.status = {r.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, e->message, e->pointer};
+    if (r.tree_too_large) {
+      est.bytes_available = omaha_available_bytes(eo);
+      est.warnings.push_back(e->message);
+    }
+    return est;
+  }
+  const HuSpot& s = *r.hu;
+  std::array<int, 2> n{};
+  try {
+    n = omaha_hand_counts(s);
+  } catch (const SpotError& e) {
+    est.status = {api::Code::kInvalidArgument, e.what(), e.pointer};
+    return est;
+  }
+  const ActionTree tree(s.tree);
+  // Boards without isomorphism: every card (as OmahaSolver instantiates them).
+  const int s0 = street_index(s.tree.initial_street);
+  int64_t boards = 1;
+  for (int st = s0; st < kNumStreets; ++st) {
+    if (st > s0) boards *= int64_t(kNumCards - (3 + st - 1));
+    est.streets.push_back({api::Street(st + 1), tree.count(Street(st), NodeKind::kDecision), boards});
+  }
+  const OmahaMemoryPlan m = omaha_memory(tree, s.variant, n, opts.threads);
+  est.bytes = m.total();
+  est.bytes_available = omaha_available_bytes(eo);
+  est.fits_ram = double(est.bytes) <= 0.7 * double(est.bytes_available);  // the hold'em engine's rule (gui.md §2.3)
+  auto gib = [](uint64_t b) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f GB", double(b) / 1e9);
+    return std::string(buf);
+  };
+  if (est.bytes > est.bytes_available)
+    est.warnings.push_back("memory " + gib(est.bytes) + " is more than the available " + gib(est.bytes_available) +
+                           (eo.memory_check ? ": the build will refuse this spot" : ""));
+  else if (!est.fits_ram)
+    est.warnings.push_back("memory " + gib(est.bytes) + " is more than 70% of the available " +
+                           gib(est.bytes_available));
+  const int threads = std::clamp(opts.threads > 0 ? opts.threads : default_thread_count(), 1,
+                                 tree.count(NodeKind::kChance) > 0 ? kNumCards - (3 + s0)
+                                                                   : OmahaSolver::kRiverMaxThreads);
+  json d = {{"variant", std::string(variant_name(s.variant))},
+            {"hands", json::array({n[0], n[1]})},
+            {"threads", threads},
+            {"memory",
+             {{"strategies", m.solver.strategies},
+              {"workspace", m.solver.workspace},
+              {"river_pass", m.solver.river_pass},
+              {"scratch", m.solver.scratch},
+              {"subsets", m.solver.subsets},
+              {"ranks", m.solver.ranks},
+              {"inputs", m.inputs}}},
+            {"memory_check", eo.memory_check},
+            {"template_nodes", tree.size()},
+            {"spot_key", r.spot_key}};
+  est.details_json = canonical(d);
+  return est;
+}
+
+}  // namespace gs::spot

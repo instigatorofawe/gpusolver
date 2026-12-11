@@ -19,11 +19,14 @@
 #include "gpusolver/api/poker.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/cards.hpp"
+#include "gpusolver/hand_set.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"  // RakeRule (UA5)
+#include "gpusolver/solver_omaha.hpp"  // OmahaMemory (PL4b)
 #include "gpusolver/tree_config.hpp"
 #include "gpusolver/tree_layout.hpp"
+#include "gpusolver/variant.hpp"
 #include "spot/multiway_tree.hpp"
 
 namespace gs::spot {
@@ -92,6 +95,11 @@ struct HuSpot {
   // players who saw the flop; by players dealt in is refused) rake_cap is the cap the tiers give two players.
   double rake_pct = 0;
   std::optional<double> rake_cap;
+  // PL4b (pl4.md §11.3): game.variant. For a PLO variant (K-card hands) the seats' ranges are `plo_ranges` (normalized
+  // PloRangeExpr text, per engine player) and `ranges` / `hands` stay empty; hu_postflop refuses such a spot,
+  // hu_postflop_omaha solves it.
+  Variant variant = Variant::kNlhe;
+  std::array<std::string, 2> plo_ranges;
 };
 
 // MC14: a postflop-rooted spot of three seats (docs/design/mc14.md §3), for nlhe_mccfr: the seats in postflop
@@ -218,6 +226,8 @@ struct HuEngineOptions {
 // Parses EngineOptions::engine_json (empty = defaults). Throws std::invalid_argument naming the bad member.
 HuEngineOptions parse_engine_json(const std::string& engine_json);
 api::EngineInfo hu_engine_info();
+// PL4b: hu_postflop's error at /game/variant for a spot of another variant (its build and estimate).
+std::string hu_variant_message(Variant v);
 api::Estimate estimate(const std::string& spot_json, const api::EngineOptions& opts);
 // Exact board counts per street {flop, turn, river} for a compiled spot (with or without isomorphism).
 std::array<int64_t, kNumStreets> board_counts(const HuSpot& s, bool isomorphism);
@@ -231,6 +241,39 @@ uint64_t arena_bytes(const ActionTree& tree, const std::vector<Card>& board,
 uint64_t available_memory_bytes();  // platform::available_memory_bytes (gpusolver/platform.hpp)
 // The CPU / hybrid engines' arena layout options (CpuEngine's).
 LayoutOptions engine_layout(bool isomorphism);
+
+// ---------------------------------------------------------------------------------------------------------
+// PL4b: the exact K-card engine hu_postflop_omaha (src/spot/omaha_engine.cpp; docs/design/pl4.md §11)
+// ---------------------------------------------------------------------------------------------------------
+inline constexpr const char* kOmahaEngineId = "hu_postflop_omaha";
+struct OmahaEngineOptions {
+  bool memory_check = true;           // refuse a build whose estimate exceeds the available memory (§11.5)
+  uint64_t test_available_bytes = 0;  // "_test_available_bytes" (tests): the available memory the check assumes
+};
+// Parses EngineOptions::engine_json (empty = defaults). Throws std::invalid_argument naming the bad member.
+OmahaEngineOptions parse_omaha_engine_json(const std::string& engine_json);
+api::EngineInfo omaha_engine_info();
+// The engine's error at /game/variant for a hold'em spot.
+std::string omaha_variant_message();
+// Live hands (weight > 0, not touching the board) per engine player of a checked PLO spot, without building the
+// hand sets. Throws SpotError at /seats/<i>/range when a seat has none (the range matches no hand, or none is
+// left on the board). PLO6 full ranges take seconds (every hand is matched).
+std::array<int, 2> omaha_hand_counts(const HuSpot& s);
+// The hand sets (OmahaSolver's input) of a checked PLO spot; errors as omaha_hand_counts.
+std::array<HandSet, 2> omaha_hand_sets(const HuSpot& s);
+// Memory of a build (pl4.md §11.5): the solver's parts (OmahaSolver::estimate_memory; num_bins 0 = the bound)
+// plus the inputs (hand sets and their construction, about 72 B per hand).
+struct OmahaMemoryPlan {
+  OmahaMemory solver;
+  uint64_t inputs = 0;
+  uint64_t total() const { return uint64_t(solver.total()) + inputs; }
+};
+OmahaMemoryPlan omaha_memory(const ActionTree& tree, Variant v, std::array<int, 2> num_hands, int threads,
+                             uint32_t num_bins = 0);
+// The available memory the build's check compares with (the option's test value, or the platform's).
+uint64_t omaha_available_bytes(const OmahaEngineOptions& o);
+// estimate() for kOmahaEngineId (registry.cpp routes on the engine id).
+api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOptions& opts);
 
 // ---------------------------------------------------------------------------------------------------------
 // The hybrid backend before anything is built: GPU limits, the device-memory prediction, the automatic

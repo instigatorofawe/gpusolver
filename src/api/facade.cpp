@@ -1,6 +1,7 @@
 // gs::api facade: Job and Solution over session::JobCore (C1 over C8; Store: store_api.cpp). Every entry point is noexcept
 // and catches everything. The backend factory (registry.cpp) decides which engine runs behind a job: the HU
 // engine for "hu_postflop", the synthetic stub (src/api/stub) for the test ids.
+#include <algorithm>
 #include <atomic>
 #include <fstream>
 #include <mutex>
@@ -283,7 +284,9 @@ Capabilities Solution::capabilities() const noexcept {
   // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
   // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do standalone
   // three-way postflop spots (MC14: max_seats 3, runout reports are heads-up).
-  if (!c.preflop && c.max_seats <= 2) c.runouts = true;
+  // PL4b: hold'em only (the runout report reads 1,326-combo node views; a PLO solution's variants do not list nlhe).
+  const bool holdem = std::find(c.variants.begin(), c.variants.end(), "nlhe") != c.variants.end();
+  if (!c.preflop && c.max_seats <= 2 && holdem) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
