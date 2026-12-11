@@ -280,3 +280,223 @@ TEST(plo_kernels_estimate_memory) {
       }
     }
 }
+
+// Review fixes (pl4k.md §7.4).
+
+// More than 64 tasks in one k_terminals call (split into calls of 64) and the u16-id requirement for k <= 4.
+TEST(plo_kernels_large_batch_and_ids16) {
+  std::mt19937_64 rng(77);
+  const auto board = random_board(rng);
+  const CardMask bm = mask_of(std::vector<Card>(board.begin(), board.end()));
+  const auto pool = live_pool(4, bm, 600, rng);
+  const HandSet h0 = pick(4, pool, 400, rng), h1 = pick(4, pool, 380, rng);
+  const SubsetIndex ix(h0, h1);
+  const OmahaRiverRanks rk(true, h0, h1, {board});
+  std::uniform_real_distribution<float> u(0.f, 1.f);
+  std::vector<std::vector<float>> rows(9, std::vector<float>(size_t(h1.size())));
+  for (auto& r : rows)
+    for (float& x : r) x = u(rng) < 0.2f ? 0.f : u(rng);
+  constexpr int kTasks = 150;
+  std::vector<std::vector<float>> outs(kTasks, std::vector<float>(size_t(h0.size()), -3.f));
+  std::vector<TerminalTask> tasks;
+  for (int q = 0; q < kTasks; ++q)
+    tasks.push_back({rows[size_t(q) % rows.size()].data(), outs[size_t(q)].data(), 0.1 + 0.01 * q,
+                     q % 5 == 0 ? -0.02 : 0.0, q % 3 != 0});
+  for (TerminalTask& t : tasks)
+    if (!t.showdown) t.rake_pay = 0;
+  TerminalScratch s, ref_s;
+  k_terminals(ix, h0, h1, &rk, 0, 0, bm, tasks, s);
+  int equal = 0;
+  for (int q = 0; q < kTasks; ++q) {
+    const TerminalTask& t = tasks[size_t(q)];
+    std::vector<float> ref(size_t(h0.size()), -9.f);
+    if (t.showdown) k_showdown(ix, rk, 0, 0, t.reach, t.payoff, t.rake_pay, ref.data(), ref_s);
+    else k_fold(ix, h0, h1, 0, bm, t.reach, t.payoff, ref.data(), ref_s);
+    equal += same_bits(ref, outs[size_t(q)]) ? 1 : 0;
+  }
+  CHECK_EQ(equal, kTasks);
+  // Without u16 ids (OmahaSolver's index with batch_terminals = false) a k = 4 batch is refused.
+  const SubsetIndex ix32(h0, h1, false);
+  CHECK(!ix32.has_ids16());
+  CHECK(ix32.ids16(0, 0) == nullptr);
+  CHECK_EQ(ix32.memory_bytes() + (size_t(h0.size()) + size_t(h1.size())) * 14 * 2, ix.memory_bytes());
+  bool threw = false;
+  try {
+    k_terminals(ix32, h0, h1, &rk, 0, 0, bm, std::span<const TerminalTask>(tasks.data(), 1), s);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+namespace {
+
+// memory() equals memory_at_threads() and the exact estimate, before and after iterating (nothing grows inside a
+// traversal).
+void check_memory_exact(OmahaSolver& s, const std::array<HandSet, 2>& hs, bool batch, const char* what) {
+  const OmahaMemory before = s.memory();
+  const OmahaMemory est = OmahaSolver::estimate_memory(s.tree(), {hs[0].size(), hs[1].size()}, hole_cards(s.variant()),
+                                                       s.num_threads(), SubsetIndex::count_bins(hs[0], hs[1]), batch);
+  s.iterate(2);
+  (void)s.exploitability();
+  const OmahaMemory after = s.memory();
+  const OmahaMemory at = s.memory_at_threads(s.num_threads());
+  bool ok = true;
+  for (const auto& [a, b] : {std::pair{before.strategies, est.strategies}, std::pair{before.workspace, est.workspace},
+                             std::pair{before.river_pass, est.river_pass}, std::pair{before.scratch, est.scratch},
+                             std::pair{before.subsets, est.subsets}, std::pair{before.ranks, est.ranks}})
+    ok = ok && a == b;
+  ok = ok && after.total() == before.total() && at.total() == before.total() && after.scratch == before.scratch;
+  CHECK(ok);
+  if (!ok)
+    std::fprintf(stderr,
+                 "  %s threads=%d batch=%d: scratch %zu / %zu / est %zu, river_pass %zu / est %zu, workspace %zu / est "
+                 "%zu, subsets %zu / est %zu, total %zu / %zu / at %zu\n",
+                 what, s.num_threads(), batch ? 1 : 0, before.scratch, after.scratch, est.scratch, before.river_pass,
+                 est.river_pass, before.workspace, est.workspace, before.subsets, est.subsets, before.total(),
+                 after.total(), at.total());
+}
+
+std::array<HandSet, 2> hands_for(int k, const std::vector<Card>& board, std::array<int, 2> n, uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  const auto pool = live_pool(k, mask_of(board), size_t(std::max(n[0], n[1])) * 3 / 2, rng);
+  return {pick(k, pool, n[0], rng), pick(k, pool, n[1], rng)};
+}
+
+}  // namespace
+
+// All-in runouts (a chance node's showdown child) on turn and flop roots go through the batched path, so the scratch
+// never grows inside iterate() and memory() stays the estimate; the plans' tables are counted (linear in the tree).
+TEST(plo_kernels_runout_and_plan_memory) {
+  struct Spot {
+    Street st;
+    const char* board;
+    int pot, stack;
+    const char* bet;
+    const char* raise;
+    std::array<int, 2> n;
+  };
+  const Spot spots[] = {{Street::kTurn, "Jc8d5d2s", 60, 120, "pot", "pot", {400, 300}},
+                        {Street::kFlop, "Jc8d5d", 60, 120, "pot", "", {40, 30}},
+                        {Street::kRiver, "Th8h4s3c2h", 100, 1000, "50%,pot", "pot", {500, 450}}};
+  for (const Spot& sp : spots) {
+    const ActionTree tree(pl_cfg(sp.st, sp.pot, sp.stack, sp.bet, sp.raise));
+    const auto board = *parse_cards(sp.board);
+    const auto hs = hands_for(4, board, sp.n, 11);
+    bool runout = false;
+    for (uint32_t i = 0; i < tree.size(); ++i)
+      if (tree.node(i).kind == NodeKind::kChance)
+        for (uint32_t c : tree.children(i)) runout = runout || tree.node(c).kind == NodeKind::kShowdown;
+    CHECK(runout == (sp.st != Street::kRiver));
+    for (const bool batch : {true, false})
+      for (const int threads : {1, 3}) {
+        OmahaSolverOptions o;
+        o.num_threads = threads;
+        o.batch_terminals = batch;
+        OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+        check_memory_exact(s, hs, batch, sp.board);
+        if (batch) {
+          const OmahaMemory m = s.memory();
+          // Plan tables: 4 B per node for the position map (+ 4 B for the subtree map), then per plan node and
+          // terminal a few int32: linear in the tree, unlike one tree-sized table per river subtree.
+          CHECK(m.river_pass >= size_t(tree.size()) * 4);
+          const size_t row = size_t((std::max(sp.n[0], sp.n[1]) + 15) / 16 * 16) * 4;
+          const size_t rows = sp.st == Street::kRiver ? 0 : size_t(threads) * 200 * row;
+          CHECK(m.river_pass <= size_t(tree.size()) * 48 + rows + (sp.st == Street::kRiver ? 64 * 1024 * 1024 : 0));
+        }
+      }
+  }
+}
+
+// The batched paths actually run (K2 compares batched and unbatched results, which would also agree if batching were
+// silently off): counts of k_terminals calls, single-terminal calls, river passes and river subtree passes.
+TEST(plo_kernels_paths_taken) {
+  {
+    const auto board = *parse_cards("Th8h4s3c2h");
+    const ActionTree tree(pl_cfg(Street::kRiver, 100, 1000, "50%,pot", "pot"));
+    const auto hs = hands_for(4, board, {300, 280}, 21);
+    for (const int threads : {1, 4})
+      for (const bool batch : {true, false}) {
+        OmahaSolverOptions o;
+        o.num_threads = threads;
+        o.batch_terminals = batch;
+        OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+        s.iterate(3);
+        const OmahaTerminalCounts c = s.terminal_counts();
+        CHECK_EQ(s.river_pass(), batch || threads > 1);
+        CHECK_EQ(c.river_passes, s.river_pass() ? uint64_t(6) : uint64_t(0));
+        CHECK_EQ(c.subtree_passes, uint64_t(0));
+        if (batch) {
+          CHECK_EQ(c.single, uint64_t(0));
+          CHECK(c.batches > 0);
+          // Tree-wide batches: every terminal of a traversal in a few calls (fewer calls than terminals).
+          CHECK(c.batched == uint64_t(6) * uint64_t(tree.count(NodeKind::kFold) + tree.count(NodeKind::kShowdown)));
+          CHECK(c.batches < c.batched);
+          // No depth rows on a river root that always runs the river pass: only the denominators.
+          CHECK_EQ(s.memory().workspace, size_t(s.num_threads()) * size_t((300 + 15) / 16 * 16) * 4);
+        } else {
+          CHECK_EQ(c.batches, uint64_t(0));
+          CHECK(c.single > 0);
+        }
+      }
+  }
+  {
+    const auto board = *parse_cards("Jc8d5d2s");
+    const ActionTree tree(pl_cfg(Street::kTurn, 60, 120, "pot", "pot"));
+    const auto hs = hands_for(4, board, {200, 180}, 22);
+    for (const bool batch : {true, false}) {
+      OmahaSolverOptions o;
+      o.num_threads = 3;
+      o.batch_terminals = batch;
+      OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+      s.iterate(1);
+      const OmahaTerminalCounts c = s.terminal_counts();
+      CHECK_EQ(c.river_passes, uint64_t(0));
+      if (batch) {
+        CHECK_EQ(c.single, uint64_t(0));
+        CHECK(c.subtree_passes > 0);
+        CHECK(c.batches > 0);
+        CHECK(s.memory().river_pass > 0);
+      } else {
+        CHECK_EQ(c.batches, uint64_t(0));
+        CHECK_EQ(c.subtree_passes, uint64_t(0));
+        CHECK(c.single > 0);
+      }
+    }
+  }
+}
+
+// Thread changes re-size every worker's lanes to the new thread count's batches (a river root's batches shrink with
+// more threads): memory stays the estimate both ways, results stay bitwise, and batch_terminals = false and
+// browse-only solvers carry no u16 ids (PL4's memory).
+TEST(plo_kernels_thread_change_memory) {
+  const auto board = *parse_cards("Kh9h4c2d7h");
+  const ActionTree tree(pl_cfg(Street::kRiver, 60, 600, "33%,pot", "pot"));
+  const auto hs = hands_for(4, board, {700, 650}, 31);
+  OmahaSolverOptions o;
+  o.num_threads = 1;
+  OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
+  const size_t scratch1 = s.memory().scratch;
+  check_memory_exact(s, hs, true, "1 thread");
+  s.set_num_threads(12);
+  check_memory_exact(s, hs, true, "12 threads");
+  // 12 threads: one reach row per batch, so each worker's scratch has one lane (less than a twelfth of 12 x 4 lanes).
+  CHECK(s.memory().scratch < size_t(s.num_threads()) * scratch1);
+  s.set_num_threads(1);
+  check_memory_exact(s, hs, true, "back to 1 thread");
+  CHECK_EQ(s.memory().scratch, scratch1);
+  OmahaSolverOptions ref_o;
+  ref_o.num_threads = 1;
+  ref_o.batch_terminals = false;
+  OmahaSolver ref(tree, board, hs, Variant::kPlo4, ref_o);
+  ref.iterate(s.iterations());
+  CHECK_EQ(hash_state(ref), hash_state(s));
+  // PL4's index: u32 ids only.
+  const size_t hands = size_t(hs[0].size() + hs[1].size());
+  const uint32_t bins = SubsetIndex::count_bins(hs[0], hs[1]);
+  CHECK_EQ(ref.memory().subsets, hands * 14 * 4 + hands * 4 + size_t(bins) * 8);
+  OmahaSolverOptions bo;
+  bo.browse_only = true;
+  const OmahaSolver browse(tree, board, hs, Variant::kPlo4, bo);
+  CHECK_EQ(browse.memory().subsets, ref.memory().subsets);
+}

@@ -34,8 +34,9 @@ class ThreadPool;
 // Bin ids of the proper non-empty card subsets of both players' hands, shared by the two lists (pl4.md §2.2).
 class SubsetIndex {
  public:
-  // Both sets must have the same k (2..6). Throws std::invalid_argument otherwise.
-  SubsetIndex(const HandSet& h0, const HandSet& h1);
+  // Both sets must have the same k (2..6). Throws std::invalid_argument otherwise. `with_ids16`: also build the u16
+  // ids for k <= 4 (k_terminals needs them; OmahaSolver builds them only with batched terminals).
+  SubsetIndex(const HandSet& h0, const HandSet& h1, bool with_ids16 = true);
 
   int k() const { return k_; }
   int per_hand() const { return m_; }               // M = 2^K - 2 ids per hand
@@ -44,7 +45,7 @@ class SubsetIndex {
   // subsets of one size in lexicographic order of their positions in the hand. Entry m has sign (-1)^|S|.
   const uint32_t* ids(int p, int i) const { return ids_[p].data() + size_t(i) * size_t(m_); }
   // PL4k (docs/design/pl4k.md §2.2): the same ids as u16 for k <= 4 (every subset of up to 3 of 52 cards has a
-  // bin below 23,479), else null. ids() stays the u32 list.
+  // bin below 23,479) when built with_ids16, else null. ids() stays the u32 list.
   bool has_ids16() const { return has16_; }
   const uint16_t* ids16(int p, int i) const { return has16_ ? ids16_[p].data() + size_t(i) * size_t(m_) : nullptr; }
   // Opponent position of the same hand as traverser hand i, or -1.
@@ -164,7 +165,8 @@ struct TerminalTask {
 // showdowns on river board `b` of `ranks` (whose mask is `board`; ranks may be null for a batch of folds). Every
 // task's output is bitwise what k_fold / k_showdown write for that task alone (pl4k.md §2.1): tasks sharing a
 // reach row share their passes, distinct rows run side by side in lanes of f64 bins, and showdowns sweep the
-// board's cached showdown order. Throws std::invalid_argument on a showdown without ranks.
+// board's cached showdown order. Throws std::invalid_argument on a showdown without ranks, and for k <= 4 on an
+// index without u16 ids. More than 64 tasks run as consecutive calls of at most 64.
 void k_terminals(const SubsetIndex& ix, const HandSet& trav_hands, const HandSet& opp_hands,
                  const OmahaRiverRanks* ranks, int trav, int b, CardMask board, std::span<const TerminalTask> tasks,
                  TerminalScratch& scratch);

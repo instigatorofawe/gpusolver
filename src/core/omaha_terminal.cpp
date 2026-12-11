@@ -70,7 +70,7 @@ std::vector<std::vector<int>> subset_positions(int k) {
 // SubsetIndex
 // ---------------------------------------------------------------------------
 
-SubsetIndex::SubsetIndex(const HandSet& h0, const HandSet& h1) {
+SubsetIndex::SubsetIndex(const HandSet& h0, const HandSet& h1, bool with_ids16) {
   if (h0.k != h1.k || h0.k < 2 || h0.k > kMaxHandCards)
     throw std::invalid_argument("SubsetIndex: both hand sets need the same k in 2..6");
   serial_ = next_serial();
@@ -105,8 +105,8 @@ SubsetIndex::SubsetIndex(const HandSet& h0, const HandSet& h1) {
       }
     }
   }
-  // PL4k: u16 copies for k <= 4 (at most 52 + 1,326 + 22,100 bins + the zero bin).
-  has16_ = k_ <= 4;
+  // PL4k: u16 copies for k <= 4 (at most 52 + 1,326 + 22,100 bins + the zero bin), when asked for (k_terminals).
+  has16_ = with_ids16 && k_ <= 4;
   if (has16_)
     for (int p = 0; p < 2; ++p) ids16_[p].assign(ids_[p].begin(), ids_[p].end());
   for (int p = 0; p < 2; ++p) {
@@ -782,6 +782,8 @@ void terminals_impl(const SubsetIndex& ix, const HandSet& th, const HandSet& oh,
     any_sd = any_sd || tasks[t].showdown;
     lane_of[t] = r;
   }
+  if constexpr (K <= 4)
+    if (!ix.has_ids16()) throw std::invalid_argument("k_terminals: k <= 4 needs a SubsetIndex with u16 ids");
   if (any_sd) {
     if (!rk || b < 0 || b >= rk->num_boards()) throw std::invalid_argument("k_terminals: a showdown needs river ranks");
     if (rk->board_mask(b) != board) throw std::invalid_argument("k_terminals: board mask is not the river board's");

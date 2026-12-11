@@ -459,10 +459,13 @@ TEST(api_pl4b_review_fixes) {
   }
 
   // Raising the thread count after the build: with memory_check, only as many threads as the available memory
-  // allows (here the build's own estimate); without it, all of them.
-  const Estimate e1 = estimate(spot, omaha_opts(1));
+  // allows (here the build's own estimate); without it, all of them. A one-size river (few rows per traversal, so
+  // the 1-thread build is small next to 15 more workers' rows; PL4k sizes each worker's lanes to its batches).
+  const std::string raise_spot =
+      plo_spot("plo4", "river", "Th8h4s3c2h", "AA**,KK**,QQ**,JJ**", "AA**,KK**,QQ**,99**", "", "").dump();
+  const Estimate e1 = estimate(raise_spot, omaha_opts(1));
   CHECK(e1.status.ok());
-  const gs::spot::CheckResult cr = gs::spot::check(spot);
+  const gs::spot::CheckResult cr = gs::spot::check(raise_spot);
   const gs::ActionTree tree(cr.hu->tree);
   gs::OmahaSolverOptions so1;
   so1.num_threads = 1;
@@ -479,7 +482,7 @@ TEST(api_pl4b_review_fixes) {
     const std::string ej = "{\"_test_available_bytes\":" + std::to_string(e1.bytes) +
                            (check_on ? "}" : ",\"memory_check\":false}");
     JobRef job(job_create(gs::spot::kOmahaEngineId, st));
-    CHECK(job->build(spot, omaha_opts(1, ej)).ok());
+    CHECK(job->build(raise_spot, omaha_opts(1, ej)).ok());
     Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
     CHECK(p.state == JobState::kReady && p.threads == 1);
     CHECK(job->set_performance(Performance::kBalanced, 16).ok());
