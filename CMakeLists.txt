@@ -174,6 +174,7 @@ set(GS_POKER_HEADERS
   include/gpusolver/hand_eval.hpp
   include/gpusolver/hand_indexer.hpp
   include/gpusolver/hand_space.hpp
+  include/gpusolver/merged_index.hpp
   include/gpusolver/omaha_eval.hpp
   include/gpusolver/plo_equity.hpp
   include/gpusolver/plo_range.hpp
@@ -186,6 +187,7 @@ set(GS_POKER_SOURCES
   src/core/hand_eval.cpp
   src/core/hand_indexer.cpp
   src/core/hand_space.cpp
+  src/core/merged_index.cpp
   src/core/omaha_eval.cpp
   src/core/plo_equity.cpp
   src/core/plo_range.cpp

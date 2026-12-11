@@ -13,6 +13,7 @@
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/hand_space.hpp"
+#include "gpusolver/merged_index.hpp"
 #include "gpusolver/omaha_eval.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/plo_equity.hpp"
@@ -87,6 +88,9 @@ int main() {
     const auto eq = gs::exact_equity(gs::Variant::kPlo4, hs, std::vector<gs::Card>(flop->begin(), flop->end()));
     expect(eq.boards == 820 && eq.share[0] + eq.share[1] == eq.denominator, "exact equity over 820 runouts");
   }
+
+  // gs_poker (PL1m): merged_index.cpp.
+  expect(gs::merged_indexer(4, 3).total_classes() == 150111949, "150,111,949 merged PLO4 flop classes");
 
   // gs_platform: thread_pool.cpp, arena.cpp, build_info.cpp, platform_<os>.cpp.
   gs::ThreadPoolOptions opts;

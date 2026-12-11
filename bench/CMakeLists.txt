@@ -49,6 +49,15 @@ if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_eval_bench_check_smoke COMMAND plo_eval_bench --check --boards 2 --pairs 20000 --threads 2)
 endif()
 
+# PL1m flush-dead merged index (docs/design/pl1m.md §6, §8): lookup timing (the plo_scope.md §9.2 risk) and the
+# long exhaustive checks (--counts brute force against tests/merged_oracle.hpp, --roundtrip).
+add_executable(plo_merged_bench plo_merged_bench.cpp)
+target_link_libraries(plo_merged_bench PRIVATE gs_poker gpusolver_options Threads::Threads)
+target_include_directories(plo_merged_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME plo_merged_bench_smoke COMMAND plo_merged_bench --smoke)
+endif()
+
 # PL2 equity, ranges and categories (docs/design/pl2.md §5, §6): throughput report, the long PV0 equity check
 # against the tests' oracle (--check), and the top-% ranking generator (--ranking, a new name only).
 add_executable(plo_equity_bench plo_equity_bench.cpp)
