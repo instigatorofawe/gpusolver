@@ -125,8 +125,11 @@ neither, so their spots are byte-identical. New profiles (bb = 100 chips, blinds
 * `plo_menu`: a sized menu that exercises the clamp: open 2.5bb or max, SB 3bb / complete / max, BB over a limp
   3x or max, 3-bet 3x or max, 4-bet 4x (above the pot: clamped, merged with max), then fold / call / max.
 
-Cases (game `limit: "pl"`, variant `nlhe`: the rule layer has no cards, so these are the PLO4 trees too; a unit
-test checks that `variant: "plo4"` without a limit compiles the same tree):
+Cases (game `limit: "pl"`, variant `nlhe`: the rule layer has no cards, so their node counts (decisions,
+actions, terminals, flop roots) are the PLO4 trees' too; a unit test checks that `variant: "plo4"` without a
+limit compiles the same tree). Their `infosets` / `infoset_actions` are not: like every case in the file they
+are decision nodes / actions × 169 hold'em classes (the fixture's description); a PLO4 table has × 16,432
+(plo_scope.md §5.5), which is PL8's to count:
 
 | Case | Check | Unit |
 |---|---|---|
@@ -157,7 +160,10 @@ Unit tests (C++, `gpusolver_tests pl3r`):
 | `pl3r_cap_offers_the_max` | rule 1 and rule 7 offer `R<pl_max>` (not the all-in) at 100bb, the all-in at 10bb |
 | `pl3r_limit_and_variant_parse` | default by variant, `fl` / unknown refused, unknown variant refused, PLO5 / PLO6 seat limits, the `allin` info under `pl` and none under `nl` |
 | `pl3r_nl_equivalence` | PV1 for the preflop: every no-limit golden case and 2,000 fuzz spots compiled under `pl`; whenever no edge of the no-limit tree exceeds the pot-limit maximum, the pot-limit tree is the same tree node for node (and otherwise it differs) |
-| `pl3r_check_preflop_refuses` | `check_preflop` refuses `pl` at `/game/limit` and `plo4` at `/game/variant`, after the compile diagnostics; `nl` still checks |
+| `pl3r_fuzz_properties` | the property fuzz in-process: 1,000 pot-limit spots (2-6 seats, caps 2-3) pass `check_properties`; `pot_limit_pct` 0 leaves the no-limit stream unchanged |
+
+The engine refusal is in `spot_pl3_refusals` (`tests/api/test_spot_pl3.cpp`, extended): `check_preflop`
+refuses `pl` at `/game/limit` and `plo4` at `/game/variant`, after the compile diagnostics; `nl` still checks.
 
 ## 7. Fuzz and diff
 
@@ -179,7 +185,7 @@ Unit tests (C++, `gpusolver_tests pl3r`):
 | No-limit unchanged | all 39 existing golden cases and 8 path vectors pass unchanged in the interpreter, the compiler and the stub; the 6-max v1 tree/v2 fingerprint stays `e915a633469c2ef3`; `mccfr_rules --batch` on 20,000 no-limit fuzz spots (both generators) gives byte-identical output to the base commit's binary |
 | Pot-limit goldens | every new case equal in interpreter, compiler and stub; the hand-counted cases equal the hand counts |
 | Properties | C++ fuzz 0 failures on 5,000 pot-limit spots (CTest) and on 200,000 in one longer run (≤ 15 min) |
-| Compiler = interpreter | 0 mismatches on 2,000 pot-limit spots (CTest) and on 3 × 10,000 in one longer run |
+| Compiler = interpreter | 0 mismatches on 1,500 pot-limit spots (CTest) and on 3 × 10,000 in one longer run |
 | PV1 (preflop) | `pl3r_nl_equivalence`: 0 differences where the no-limit tree stays within the maximum |
 | Suite | full ctest on the box (linux-clang) passes; no GUI or Metal source changes, so the Mac runs the rule tests only |
 
@@ -253,3 +259,21 @@ The ladder (`pl3r_ladder_6max`, 10 chips per bb): UTG `R35`; the SB folded to `R
 * `tree_v2_bytes` hard-codes 169 classes; the PLO preflop table needs the variant's class count.
 * An `R<to>` edge can now be the largest action of a decision (the maximum below the all-in); code that treats
   the last action as "the all-in" must look at the kind, not the position.
+* The golden cases' `infosets` / `infoset_actions` count 169 classes (§6); a variant-aware count belongs with
+  the variant's class count, not in these node goldens.
+* The GUI's preflop setup (`preflop_spot_json`, src/app/preflop.cpp) writes `game` as `nlhe` without a limit;
+  a pot-limit or Omaha preflop tab needs it to keep `game.variant` and `game.limit`.
+
+### 9.6 Review fixes
+
+An independent review found no blocking issue; its five findings were all confirmed and fixed, and the fix
+pass's own ASan run found a sixth:
+
+| Finding | Fix |
+|---|---|
+| Use-after-free in `pl3r_nl_equivalence` (found by the fix pass under ASan+UBSan on the Mac): `golden()` returned the fixture by value, so `for (… : golden()["cases"])` walked a destroyed temporary (C++20 does not extend its lifetime); Release passed by luck | `golden()` returns `const json&` to its static |
+| The new CTest and case were slow for the sanitizer fast subset and not in `tools/sanitizers/fast_skip.txt`; the CMake comment said "about 4 s each" | measured under ASan+UBSan on the Mac (M4 Pro): `gpusolver_mccfr_rules_fuzz_cpp_pl` 38 s, `pl3r_nl_equivalence` 16 s, `gpusolver_mccfr_compiler_diff_pl` 13 s, the other `pl3r_*` cases ≤ 1 s; the first two are in `fast_skip.txt` (they run nightly), the comment gives the Release times |
+| §6's test table listed a `pl3r_check_preflop_refuses` that does not exist and missed `pl3r_fuzz_properties`; §8 said 2,000 diff spots for the CTest's 1,500 | tables corrected |
+| The plo goldens' `infosets` are × 169, while §6 called them "the PLO4 trees too" | §6 and the fixtures README say which counts are variant-free and that `infosets` count 169 classes; the fixture is unchanged |
+| The interpreter took any `plo*` variant (and crashed on a non-string one) and had no seat limit | `rules_tree.py` refuses what the compiler's `validate()` refuses (unknown or non-string variant, more seats than one deck deals); `--fuzz … --pl` (CTest `gpusolver_mccfr_rules_fuzz_pl`) checks 11 variant / seat / limit cases first; a mutation without the seat limit fails 2 of them |
+| The GUI preflop tab showed `max` raw but `allin` as "all-in" | `max` reads as "all-in" (the tab writes no-limit spots only); `app_preflop_tab_model` checks that respelling every `allin` as `max` gives the same rule lines |

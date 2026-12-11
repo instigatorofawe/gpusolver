@@ -20,7 +20,8 @@ namespace {
 
 std::string src(const std::string& rel) { return std::string(GPUSOLVER_SOURCE_DIR) + "/" + rel; }
 
-json golden() {
+// A reference to the static: a range-for over golden()["cases"] must not walk a destroyed temporary.
+const json& golden() {
   static const json g = [] {
     std::ifstream f(src("tests/fixtures/mccfr/tree_counts.json"));
     std::stringstream ss;
