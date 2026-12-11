@@ -8,6 +8,7 @@ add_executable(gpusolver_cuda_tests
   test_cuda_river.cpp
   test_cuda_hybrid.cpp
   test_cuda_resident.cpp
+  test_cuda_omaha.cpp  # PL4g
   ${PROJECT_SOURCE_DIR}/tests/alloc_counter.cpp)
 target_include_directories(gpusolver_cuda_tests PRIVATE
   ${PROJECT_SOURCE_DIR}/tests

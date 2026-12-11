@@ -1,5 +1,7 @@
 #include "gpusolver/solver_omaha.hpp"
 
+#include "solver_omaha_offload.hpp"  // PL4g
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -255,6 +257,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
   for (int p = 0; p < 2; ++p) root_cfv_[p].assign(size_t(hands_[p].size()), 0.f);
 
   if (!opts_.browse_only) make_workers(pool_->num_threads());
+  if (opts_.terminals && !opts_.browse_only) make_offload();  // PL4g: river and turn roots
 }
 
 OmahaSolver::~OmahaSolver() = default;
@@ -382,6 +385,10 @@ void OmahaSolver::set_num_threads(int n) {
   pool_ = std::make_unique<ThreadPool>(po);
   workers_.resize(std::min(workers_.size(), size_t(threads)));
   make_workers(threads);
+  if (offload_) {  // PL4g: the backend runs on the new pool; a river root never uses the river pass rows
+    offload_->set_pool(pool_.get());
+    if (first_chance_depth_ < 0) std::vector<float>().swap(rp_buf_);
+  }
 }
 
 std::pair<int, int> OmahaSolver::child_boards(Street s, int b) const {
@@ -424,6 +431,7 @@ OmahaMemory OmahaSolver::memory() const {
   m.river_pass = rp_buf_.size() * 4;
   m.subsets = subsets_->memory_bytes();
   m.ranks = ranks_ ? ranks_->memory_bytes() : 0;
+  m.offload = offload_bytes();
   return m;
 }
 
@@ -694,7 +702,9 @@ void OmahaSolver::chance(uint32_t node, int board, int trav, const float* reach,
   const auto [b0, b1] = child_boards(s, board);
   const size_t row = size_t(row_);
 
-  if (top && pool_->num_threads() > 1) {
+  if (top && offload_) {
+    offload_chance<M>(node, board, trav, cr, acc);  // PL4g: the batched river pass
+  } else if (top && pool_->num_threads() > 1) {
     pool_->parallel_for(size_t(b0), size_t(b1), 1, [&](size_t cb, int wi) {
       walk<M>(child, int(cb), trav, cr, slots_.data() + (cb - size_t(b0)) * row, *workers_[size_t(wi)], false);
     });
@@ -713,6 +723,7 @@ void OmahaSolver::chance(uint32_t node, int board, int trav, const float* reach,
 }
 
 void OmahaSolver::terminal(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w) {
+  if (offload_) return offload_terminal(node, board, trav, reach, out);  // PL4g: turn-street folds
   const TreeNode& n = tree_->node(node);
   if (n.kind == NodeKind::kShowdown) {
     k_showdown(*subsets_, *ranks_, trav, river_unique_[size_t(board)], reach, payoff_[trav][node], rake_pay_[node],
@@ -836,6 +847,16 @@ void OmahaSolver::run_river_pass(int trav) {
 
 void OmahaSolver::run(Mode m, int trav) {
   if (opts_.browse_only) throw std::logic_error("OmahaSolver: a browse-only solver cannot traverse the tree");
+  if (offload_ && first_chance_depth_ < 0) {  // PL4g: a river root through the terminal backend
+    switch (m) {
+      case Mode::kTrain:
+        return offload_river_root<Mode::kTrain>(trav);
+      case Mode::kAverage:
+        return offload_river_root<Mode::kAverage>(trav);
+      case Mode::kBestResponse:
+        return offload_river_root<Mode::kBestResponse>(trav);
+    }
+  }
   if (river_pass()) {
     switch (m) {
       case Mode::kTrain:
