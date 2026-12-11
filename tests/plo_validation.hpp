@@ -1,10 +1,11 @@
 // PL4v: references for validating the exact PLO engine (docs/design/pl4v.md): a small dense LP solver and the
-// sequence-form LP of a river root (PV2b), an f64 evaluator of a river-root profile (PV3), the clairvoyance game
-// with its closed form (PV2a), and suit-permutation helpers (§3.5). Header-only; shared by gpusolver_tests
-// (tests/test_plo_validation.cpp) and bench/plo_validate.cpp. Test and tool code: nothing here is library API.
+// sequence-form LP of a river root (PV2b), an f64 evaluator of a river-root profile (PV3), the clairvoyance
+// game with its closed form (PV2a), and suit-permutation helpers (§3.5). Header-only; shared by
+// gpusolver_tests (tests/test_plo_validation.cpp) and bench/plo_validate.cpp. Test and tool code: nothing
+// here is library API.
 //
-// Units are the engine's (solver.hpp): values in chips relative to having put in half the starting pot, terminal
-// payoffs divided by N = sum of w0(i) w1(j) over compatible hand pairs.
+// Units are the engine's (solver.hpp): values in chips relative to having put in half the starting pot,
+// terminal payoffs divided by N = sum of w0(i) w1(j) over compatible hand pairs.
 #pragma once
 
 #include <algorithm>
@@ -52,12 +53,12 @@ struct LpResult {
 
 // Two-phase tableau simplex with a perturbed right-hand side against degeneracy (pl4v.md §3.2).
 //
-// `basis_hint[r]` is a column that is the unit vector e_r (a slack with coefficient +1) to start in the basis, or -1:
-// the row gets an artificial variable. `b_pert` (empty: b) is the right-hand side the pivoting follows: the caller
-// perturbs b by small amounts that keep the LP feasible, so that no pivot is degenerate and Dantzig's rule cannot
-// cycle; the tableau carries B^-1 b alongside, and the solution returned is the final basis's for the original b
-// (an error if that basis is not feasible for it). Bland's rule takes over for good after 50 consecutive
-// degenerate pivots.
+// `basis_hint[r]` is a column that is the unit vector e_r (a slack with coefficient +1) to start in the
+// basis, or -1: the row gets an artificial variable. `b_pert` (empty: b) is the right-hand side the pivoting
+// follows: the caller perturbs b by small amounts that keep the LP feasible, so that no pivot is degenerate
+// and Dantzig's rule cannot cycle; the tableau carries B^-1 b alongside, and the solution returned is the
+// final basis's for the original b (an error if that basis is not feasible for it). Bland's rule takes over
+// for good after 50 consecutive degenerate pivots.
 inline LpResult solve_lp(const DenseMatrix& A, const std::vector<double>& b, const std::vector<double>& c,
                          std::vector<int> basis_hint, std::vector<double> b_pert = {}) {
   constexpr double kPivTol = 1e-9, kOptTol = 1e-10, kFeasTol = 1e-9;
@@ -138,7 +139,8 @@ inline LpResult solve_lp(const DenseMatrix& A, const std::vector<double>& b, con
     }
     basis[size_t(pr)] = pc;
   };
-  // Runs the simplex on the current d; columns >= limit never enter. Returns false on unboundedness / pivot cap.
+  // Runs the simplex on the current d; columns >= limit never enter. Returns false on unboundedness / pivot
+  // cap.
   auto run = [&](int limit) -> bool {
     int degenerate = 0;
     bool bland = false;
@@ -169,8 +171,9 @@ inline LpResult solve_lp(const DenseMatrix& A, const std::vector<double>& b, con
         double mx = -1e300;
         for (int r = 0; r < m; ++r) mx = std::max(mx, row(r)[pc]);
         char buf[160];
-        std::snprintf(buf, sizeof buf, "unbounded (column %d of %d, reduced cost %.3g, largest entry %.3g, %d pivots, %s)",
-                      pc, n, d[size_t(pc)], mx, res.pivots, limit > n ? "phase 1" : "phase 2");
+        std::snprintf(buf, sizeof buf,
+                      "unbounded (column %d of %d, reduced cost %.3g, largest entry %.3g, %d pivots, %s)", pc,
+                      n, d[size_t(pc)], mx, res.pivots, limit > n ? "phase 1" : "phase 2");
         res.error = buf;
         return false;
       }
@@ -234,7 +237,8 @@ inline LpResult solve_lp(const DenseMatrix& A, const std::vector<double>& b, con
     }
     if (v < -kFeasTol) {
       char buf[128];
-      std::snprintf(buf, sizeof buf, "the perturbed optimal basis is infeasible for the original rhs (%.3g)", v);
+      std::snprintf(buf, sizeof buf, "the perturbed optimal basis is infeasible for the original rhs (%.3g)",
+                    v);
       res.error = buf;
       return res;
     }
@@ -267,7 +271,8 @@ inline HoleCards permute(const HoleCards& h, const SuitPerm& pi) {
   return *make_hole_cards(c);
 }
 
-// The image of a hand set under pi (sorted into colex order); to_new[i] = position of pi(hand i) in the result.
+// The image of a hand set under pi (sorted into colex order); to_new[i] = position of pi(hand i) in the
+// result.
 inline HandSet permute(const HandSet& hs, const SuitPerm& pi, std::vector<int>* to_new = nullptr) {
   std::vector<HoleCards> hc;
   for (const HoleCards& h : hs.cards) hc.push_back(permute(h, pi));
@@ -315,9 +320,9 @@ inline std::vector<int> nut_hands(const OmahaSolver& s, int p, std::span<const C
 // ---------------------------------------------------------------------------
 
 struct SeqForm {
-  std::array<int, 2> nseq{1, 1};                // per player, template sequences including the empty one (0)
-  std::vector<int> parent_seq, first_seq;       // [node] decisions: the actor's parent sequence, seq of action 0
-  std::array<std::vector<int>, 2> last_seq;     // [node] each player's last sequence on the path to the node
+  std::array<int, 2> nseq{1, 1};             // per player, template sequences including the empty one (0)
+  std::vector<int> parent_seq, first_seq;    // [node] decisions: the actor's parent sequence, seq of action 0
+  std::array<std::vector<int>, 2> last_seq;  // [node] each player's last sequence on the path to the node
   std::array<std::vector<uint32_t>, 2> infosets;  // decision nodes of each player, pre-order
 };
 
@@ -356,16 +361,16 @@ inline SeqForm make_seq_form(const ActionTree& t) {
 }
 
 struct RiverLp {
-  std::array<double, 2> value{};                // game value per player (chips relative to half the pot)
-  std::vector<std::vector<float>> strategy;     // [node] decisions: num_actions x num_hands(actor), action-major
+  std::array<double, 2> value{};             // game value per player (chips relative to half the pot)
+  std::vector<std::vector<float>> strategy;  // [node] decisions: num_actions x num_hands(actor), action-major
   std::array<int, 2> pivots{};
   std::array<int, 2> rows{}, cols{};
   double seconds = 0;
-  std::string error;                            // empty on success
+  std::string error;  // empty on success
 };
 
-// Exact equilibrium of an unraked river-root spot, from the solver's tree, board, hand sets and variant (one LP per
-// player; the LP never reads the solver's strategies or values).
+// Exact equilibrium of an unraked river-root spot, from the solver's tree, board, hand sets and variant (one
+// LP per player; the LP never reads the solver's strategies or values).
 inline RiverLp solve_river_lp(const OmahaSolver& s) {
   const auto t0 = std::chrono::steady_clock::now();
   RiverLp out;
@@ -379,7 +384,8 @@ inline RiverLp solve_river_lp(const OmahaSolver& s) {
   const std::array<int, 2> H = {hs[0]->size(), hs[1]->size()};
   std::array<std::vector<HandRank>, 2> rank;
   for (int p = 0; p < 2; ++p)
-    for (int i = 0; i < H[size_t(p)]; ++i) rank[size_t(p)].push_back(hand_rank(s.variant(), hs[p]->cards[size_t(i)], board));
+    for (int i = 0; i < H[size_t(p)]; ++i)
+      rank[size_t(p)].push_back(hand_rank(s.variant(), hs[p]->cards[size_t(i)], board));
   double N = 0;
   for (int i = 0; i < H[0]; ++i)
     for (int j = 0; j < H[1]; ++j)
@@ -400,7 +406,8 @@ inline RiverLp solve_river_lp(const OmahaSolver& s) {
       for (int i = 0; i < Hp; ++i)
         for (int j = 0; j < Ho; ++j) {
           if (hs[size_t(p)]->masks[size_t(i)] & hs[size_t(o)]->masks[size_t(j)]) continue;
-          const double ww = double(hs[size_t(p)]->weights[size_t(i)]) * double(hs[size_t(o)]->weights[size_t(j)]) / N;
+          const double ww =
+              double(hs[size_t(p)]->weights[size_t(i)]) * double(hs[size_t(o)]->weights[size_t(j)]) / N;
           double u = pay;
           if (n.kind == NodeKind::kShowdown) {
             const HandRank a = rank[size_t(p)][size_t(i)], b = rank[size_t(o)][size_t(j)];
@@ -451,11 +458,11 @@ inline RiverLp solve_river_lp(const OmahaSolver& s) {
         add_q(j, int(k) + 1, f.parent_seq[node], 1.0);
         for (int a = 0; a < t.node(node).num_children; ++a) add_q(j, int(k) + 1, f.first_seq[node] + a, -1.0);
       }
-      c[size_t(nx + j * Ro)] = -1.0;       // maximize sum_j q(j, root)
+      c[size_t(nx + j * Ro)] = -1.0;  // maximize sum_j q(j, root)
       c[size_t(nx + nq + j * Ro)] = 1.0;
     }
-    // Perturbation that keeps the LP feasible (pl4v.md §3.2): realization-plan rows sum(children) - parent = delta,
-    // value rows relaxed by delta; delta in [1e-9, 1e-8], deterministic.
+    // Perturbation that keeps the LP feasible (pl4v.md §3.2): realization-plan rows sum(children) - parent =
+    // delta, value rows relaxed by delta; delta in [1e-9, 1e-8], deterministic.
     std::vector<double> bp = b;
     {
       uint64_t x = 0x9E3779B97F4A7C15ull ^ uint64_t(p);
@@ -496,10 +503,12 @@ inline RiverLp solve_river_lp(const OmahaSolver& s) {
   return out;
 }
 
-// Loads a per-node profile (as RiverLp::strategy: board 0, i.e. a river root) as the solver's average strategy.
+// Loads a per-node profile (as RiverLp::strategy: board 0, i.e. a river root) as the solver's average
+// strategy.
 inline void load_profile(OmahaSolver& s, const std::vector<std::vector<float>>& strategy) {
   for (uint32_t n = 0; n < s.tree().size(); ++n)
-    if (s.tree().node(n).kind == NodeKind::kDecision) s.set_average_strategy(NodeRef{n, 0}, strategy[n].data());
+    if (s.tree().node(n).kind == NodeKind::kDecision)
+      s.set_average_strategy(NodeRef{n, 0}, strategy[n].data());
 }
 
 // ---------------------------------------------------------------------------
@@ -507,8 +516,8 @@ inline void load_profile(OmahaSolver& s, const std::vector<std::vector<float>>& 
 // ---------------------------------------------------------------------------
 
 struct F64Values {
-  std::array<double, 2> br{}, cur{};             // as OmahaSolver::best_response_values / current_values
-  std::array<std::vector<double>, 2> ev;         // per hand, as OmahaRootValues::ev (chips, share of the pot)
+  std::array<double, 2> br{}, cur{};      // as OmahaSolver::best_response_values / current_values
+  std::array<std::vector<double>, 2> ev;  // per hand, as OmahaRootValues::ev (chips, share of the pot)
   std::array<double, 2> game_value{};
 };
 
@@ -542,8 +551,9 @@ class F64River {
       }
       order_[size_t(p)].resize(size_t(s.num_hands(p)));
       for (int i = 0; i < s.num_hands(p); ++i) order_[size_t(p)][size_t(i)] = i;
-      std::stable_sort(order_[size_t(p)].begin(), order_[size_t(p)].end(),
-                       [&](int a, int b) { return rank_[size_t(p)][size_t(a)] < rank_[size_t(p)][size_t(b)]; });
+      std::stable_sort(order_[size_t(p)].begin(), order_[size_t(p)].end(), [&](int a, int b) {
+        return rank_[size_t(p)][size_t(a)] < rank_[size_t(p)][size_t(b)];
+      });
     }
     strat_.assign(t_.size(), {});
     for (uint32_t n = 0; n < t_.size(); ++n)
@@ -551,12 +561,10 @@ class F64River {
         const auto v = s.average_strategy(NodeRef{n, 0});
         strat_[n].assign(v.begin(), v.end());
       }
-    N_ = 0;
-    for (int p = 0; p < 1; ++p) {
-      const std::vector<double> w1(s.hands(1).weights.begin(), s.hands(1).weights.end());
-      const auto cw = compat(0, w1);
-      for (int i = 0; i < s.num_hands(0); ++i) N_ += double(s.hands(0).weights[size_t(i)]) * cw[size_t(i)];
-    }
+    N_ = 0;  // sum of w0(i) w1(j) over compatible pairs
+    const std::vector<double> w1(s.hands(1).weights.begin(), s.hands(1).weights.end());
+    const auto cw = compat(0, w1);
+    for (int i = 0; i < s.num_hands(0); ++i) N_ += double(s.hands(0).weights[size_t(i)]) * cw[size_t(i)];
   }
 
   F64Values values() {
@@ -731,13 +739,13 @@ struct Clairvoyance {
   std::vector<Card> board;
   std::array<HandSet, 2> hands;
   int bettor = 0;
-  double s = 1, v = 0.5;               // bet / pot; the bettor's nut fraction (by weight)
-  bool mixed = true;                   // v < (1 + s) / (1 + 2s)
-  double bluff_freq = 0;               // per air hand
-  double call_freq = 0;                // per caller hand
-  double value_bettor = 0;             // bettor's game value, share of the pot (chips)
+  double s = 1, v = 0.5;                         // bet / pot; the bettor's nut fraction (by weight)
+  bool mixed = true;                             // v < (1 + s) / (1 + 2s)
+  double bluff_freq = 0;                         // per air hand
+  double call_freq = 0;                          // per caller hand
+  double value_bettor = 0;                       // bettor's game value, share of the pot (chips)
   double ev_nut = 0, ev_air = 0, ev_caller = 0;  // per-hand EVs, share of the pot (chips)
-  std::vector<uint8_t> nut;            // [bettor hand] 1 = nut hand
+  std::vector<uint8_t> nut;                      // [bettor hand] 1 = nut hand
 };
 
 namespace detail {
@@ -809,7 +817,8 @@ inline Clairvoyance make_clairvoyance(Variant var, int bettor, int bet_pct, doub
   c.starting_pot = 100;
   c.effective_stack = 1000;
   c.limit = BetLimit::kPotLimit;
-  c.sizes[street_index(Street::kRiver)][size_t(bettor)] = BetSizeOptions::parse(std::to_string(bet_pct) + "%", "");
+  c.sizes[street_index(Street::kRiver)][size_t(bettor)] =
+      BetSizeOptions::parse(std::to_string(bet_pct) + "%", "");
   c.sizes[street_index(Street::kRiver)][size_t(1 - bettor)] = BetSizeOptions::parse("", "");
   c.add_allin_threshold = 0;
   c.force_allin_threshold = 0;
@@ -835,14 +844,17 @@ inline Clairvoyance make_clairvoyance(Variant var, int bettor, int bet_pct, doub
   // The fixture's premise: nut > every caller hand > every air hand, no card shared between X and Y.
   for (int i = 0; i < X.size(); ++i) {
     const HandRank r = hand_rank(var, X.cards[size_t(i)], g.board);
-    if (g.nut[size_t(i)] ? r <= r_y : r >= r_y) throw std::logic_error("clairvoyance: ranking premise broken");
+    if (g.nut[size_t(i)] ? r <= r_y : r >= r_y)
+      throw std::logic_error("clairvoyance: ranking premise broken");
   }
   for (const HoleCards& h : g.hands[size_t(1 - bettor)].cards)
-    if (hand_rank(var, h, g.board) != r_y) throw std::logic_error("clairvoyance: caller hands differ in rank");
+    if (hand_rank(var, h, g.board) != r_y)
+      throw std::logic_error("clairvoyance: caller hands differ in rank");
   return g;
 }
 
-// The closed-form profile as the solver's average strategy (the solver must be built on g's tree, board, hands).
+// The closed-form profile as the solver's average strategy (the solver must be built on g's tree, board,
+// hands).
 inline void load_closed_form(OmahaSolver& s, const Clairvoyance& g) {
   const ActionTree& t = s.tree();
   for (uint32_t n = 0; n < t.size(); ++n) {
@@ -871,9 +883,9 @@ inline void load_closed_form(OmahaSolver& s, const Clairvoyance& g) {
 
 namespace gs::plo_valid {
 
-// FNV-1a over the raw bits of every decision instance's regret and cumulative-strategy rows and the best-response
-// values: equal hashes for bitwise equal solver states (thread-count determinism at full range, where storing
-// the rows would double the memory).
+// FNV-1a over the raw bits of every decision instance's regret and cumulative-strategy rows and the
+// best-response values: equal hashes for bitwise equal solver states (thread-count determinism at full range,
+// where storing the rows would double the memory).
 inline uint64_t state_hash(OmahaSolver& s) {
   uint64_t h = 1469598103934665603ull;
   auto mix = [&](uint64_t x) {
@@ -894,9 +906,10 @@ inline uint64_t state_hash(OmahaSolver& s) {
   return h;
 }
 
-// The average strategy of solver `a` mapped into solver `b`, whose spot is `a`'s under the suit permutation pi
-// (board and hands; same tree): b's row at (node, pi(board)) for hand to_new[p][i] = a's row for hand i.
-inline void map_profile(OmahaSolver& a, OmahaSolver& b, const SuitPerm& pi, const std::array<std::vector<int>, 2>& to_new) {
+// The average strategy of solver `a` mapped into solver `b`, whose spot is `a`'s under the suit permutation
+// pi (board and hands; same tree): b's row at (node, pi(board)) for hand to_new[p][i] = a's row for hand i.
+inline void map_profile(OmahaSolver& a, OmahaSolver& b, const SuitPerm& pi,
+                        const std::array<std::vector<int>, 2>& to_new) {
   // Board instances of b by their card mask.
   std::array<std::unordered_map<CardMask, int>, kNumStreets> b_index;
   for (int st = 0; st < kNumStreets; ++st)
@@ -917,7 +930,8 @@ inline void map_profile(OmahaSolver& a, OmahaSolver& b, const SuitPerm& pi, cons
     std::vector<float> out(size_t(k) * size_t(nb), 0.0f);
     for (int act = 0; act < k; ++act)
       for (int i = 0; i < na; ++i)
-        out[size_t(act) * size_t(nb) + size_t(to_new[size_t(p)][size_t(i)])] = row[size_t(act) * size_t(na) + size_t(i)];
+        out[size_t(act) * size_t(nb) + size_t(to_new[size_t(p)][size_t(i)])] =
+            row[size_t(act) * size_t(na) + size_t(i)];
     b.set_average_strategy(NodeRef{r.node, bb}, out.data());
   }
 }

@@ -7,16 +7,19 @@
 //                   [--check-every N] [--seed S]
 //       Random river spot with N hands per side (<= 50): the sequence-form LP's value and profile (its
 //       exploitability in the engine), then a DCFR curve with the best-response bracket around the LP value.
-//   plo_validate river [--k 4] [--board B] [--hands 0] [--bet ..] [--raise ..] [--pot P] [--stack S] [--iters N]
+//   plo_validate river [--k 4] [--board B] [--hands 0] [--bet ..] [--raise ..] [--pot P] [--stack S] [--iters
+//   N]
 //                      [--check-every N] [--threads T] [--seed S] [--f64-ref] [--suit-perm] [--self-sym]
 //       PV3: a river root (0 hands = every live hand): curve, zero-sum, nuts never fold; --f64-ref the f64
-//       reference on the final profile; --suit-perm a second solve of the suit-permuted spot (exploitability and
-//       per-hand EVs); --self-sym hand h against its image under the clubs <-> spades swap (boards without
-//       clubs and spades, hand sets closed under the swap).
-//   plo_validate turn [--k 4] [--board B] [--hands 0] [--bet ..] [--raise ..] [--pot P] [--stack S] [--iters N]
-//                     [--check-every N] [--threads T] [--seed S] [--determinism T2] [--det-iters N] [--estimate-only]
-//       PV4: a turn root: estimate vs build vs peak RSS, curve; --determinism T2 also runs --det-iters iterations
-//       at --threads and at T2 threads (one solver after the other) and compares state hashes.
+//       reference on the final profile; --suit-perm a second solve of the suit-permuted spot (exploitability
+//       and per-hand EVs); --self-sym hand h against its image under the clubs <-> spades swap (boards
+//       without clubs and spades, hand sets closed under the swap).
+//   plo_validate turn [--k 4] [--board B] [--hands 0] [--bet ..] [--raise ..] [--pot P] [--stack S] [--iters
+//   N]
+//                     [--check-every N] [--threads T] [--seed S] [--determinism T2] [--det-iters N]
+//                     [--estimate-only]
+//       PV4: a turn root: estimate vs build vs peak RSS, curve; --determinism T2 also runs --det-iters
+//       iterations at --threads and at T2 threads (one solver after the other) and compares state hashes.
 //   plo_validate --smoke   every subcommand at toy size (CTest).
 //
 // Every run prints the load average at its start and end and the peak RSS; one line "RESULT ..." per check.
@@ -73,7 +76,8 @@ TreeConfig pl_config(Street st, int pot, int stack, const std::string& bet, cons
   c.starting_pot = pot;
   c.effective_stack = stack;
   c.limit = BetLimit::kPotLimit;
-  for (int s = street_index(st); s < kNumStreets; ++s) c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
+  for (int s = street_index(st); s < kNumStreets; ++s)
+    c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
   c.add_allin_threshold = 0;
   c.force_allin_threshold = 0;
   c.merging_threshold = 0;
@@ -115,7 +119,8 @@ HandSet close_under(const HandSet& h, const SuitPerm& pi) {
 }
 
 struct Opts {
-  int k = 4, n = -1, pot = 100, stack = -1, iters = -1, check_every = -1, threads = 0, bettor = 0, bet_pct = 100;
+  int k = 4, n = -1, pot = 100, stack = -1, iters = -1, check_every = -1, threads = 0, bettor = 0,
+      bet_pct = 100;
   int det_threads = 0, det_iters = 2;
   double v = 0.5;
   uint64_t seed = 1;
@@ -133,8 +138,8 @@ double curve(OmahaSolver& s, int iters, int check_every, const char* tag) {
     solve_s += secs(a, Clock::now());
     const auto b = Clock::now();
     e = s.exploitability_pct();
-    std::printf("  %s it %u: exploitability %.6f%% pot, %.1f ms/it, eval %.2f s, load %s\n", tag, s.iterations(), e,
-                1e3 * solve_s / s.iterations(), secs(b, Clock::now()), load_avg().c_str());
+    std::printf("  %s it %u: exploitability %.6f%% pot, %.1f ms/it, eval %.2f s, load %s\n", tag,
+                s.iterations(), e, 1e3 * solve_s / s.iterations(), secs(b, Clock::now()), load_avg().c_str());
     std::fflush(stdout);
   }
   std::printf("RESULT %s_curve iters=%u expl_pct=%.6f ms_per_it=%.2f threads=%d\n", tag, s.iterations(), e,
@@ -160,17 +165,20 @@ int run_clairvoyance(const Opts& o) {
     load_closed_form(s, g);
     const double expl = s.exploitability();
     const OmahaRootValues rv = s.root_values();
-    std::printf("closed form: s=%.3f v=%.6f %s, bluff %.6f call %.6f value %.6f; engine: expl %.3g pot, value %.9f\n",
-                g.s, g.v, g.mixed ? "mixed" : "pure", g.bluff_freq, g.call_freq, g.value_bettor, expl / P,
-                rv.game_value[size_t(g.bettor)]);
-    rc |= fail(std::fabs(expl) <= 1e-6 * P && std::fabs(rv.game_value[size_t(g.bettor)] - g.value_bettor) <= 1e-6 * P,
+    std::printf(
+        "closed form: s=%.3f v=%.6f %s, bluff %.6f call %.6f value %.6f; engine: expl %.3g pot, value %.9f\n",
+        g.s, g.v, g.mixed ? "mixed" : "pure", g.bluff_freq, g.call_freq, g.value_bettor, expl / P,
+        rv.game_value[size_t(g.bettor)]);
+    rc |= fail(std::fabs(expl) <= 1e-6 * P &&
+                   std::fabs(rv.game_value[size_t(g.bettor)] - g.value_bettor) <= 1e-6 * P,
                "clairvoyance_closed_form");
   }
   OmahaSolver s(tree, g.board, g.hands, var);
   curve(s, o.iters, o.check_every, "clairvoyance");
   const OmahaRootValues rv = s.root_values();
-  std::printf("RESULT clairvoyance value=%.9f closed_form=%.9f diff_pot=%.3g\n", rv.game_value[size_t(g.bettor)],
-              g.value_bettor, (rv.game_value[size_t(g.bettor)] - g.value_bettor) / P);
+  std::printf("RESULT clairvoyance value=%.9f closed_form=%.9f diff_pot=%.3g\n",
+              rv.game_value[size_t(g.bettor)], g.value_bettor,
+              (rv.game_value[size_t(g.bettor)] - g.value_bettor) / P);
   return rc;
 }
 
@@ -201,13 +209,15 @@ int run_lp(const Opts& o) {
   load_profile(s, lp.strategy);
   const double expl_lp = s.exploitability();
   const auto cur_lp = s.current_values();
-  std::printf("RESULT lp nodes=%zu hands=%d/%d rows=%d/%d cols=%d/%d pivots=%d/%d seconds=%.2f v0=%.12f v1=%.12f "
-              "duality_pot=%.3g lp_profile_expl_pot=%.3g cur0_minus_v0_pot=%.3g\n",
-              tree.size(), s.num_hands(0), s.num_hands(1), lp.rows[0], lp.rows[1], lp.cols[0], lp.cols[1],
-              lp.pivots[0], lp.pivots[1], lp.seconds, lp.value[0], lp.value[1], (lp.value[0] + lp.value[1]) / P,
-              expl_lp / P, (cur_lp[0] - lp.value[0]) / P);
+  std::printf(
+      "RESULT lp nodes=%zu hands=%d/%d rows=%d/%d cols=%d/%d pivots=%d/%d seconds=%.2f v0=%.12f v1=%.12f "
+      "duality_pot=%.3g lp_profile_expl_pot=%.3g cur0_minus_v0_pot=%.3g\n",
+      tree.size(), s.num_hands(0), s.num_hands(1), lp.rows[0], lp.rows[1], lp.cols[0], lp.cols[1],
+      lp.pivots[0], lp.pivots[1], lp.seconds, lp.value[0], lp.value[1], (lp.value[0] + lp.value[1]) / P,
+      expl_lp / P, (cur_lp[0] - lp.value[0]) / P);
   int rc = fail(std::fabs(lp.value[0] + lp.value[1]) <= 1e-9 * P, "lp_duality");
-  rc |= fail(std::fabs(expl_lp) <= 1e-6 * P && std::fabs(cur_lp[0] - lp.value[0]) <= 1e-6 * P, "lp_profile_in_engine");
+  rc |= fail(std::fabs(expl_lp) <= 1e-6 * P && std::fabs(cur_lp[0] - lp.value[0]) <= 1e-6 * P,
+             "lp_profile_in_engine");
   OmahaSolver c(tree, *board, hs, var);
   bool inside = true;
   while (int(c.iterations()) < o.iters) {
@@ -245,9 +255,9 @@ int run_river(const Opts& o) {
   const auto t0 = Clock::now();
   OmahaSolver s(tree, *board, hs, var, so);
   const double P = o.pot;
-  std::printf("river %s: k=%d hands=%d/%d nodes=%zu threads=%d memory_MB=%.1f setup_s=%.2f load %s\n", o.board.c_str(),
-              o.k, s.num_hands(0), s.num_hands(1), tree.size(), s.num_threads(), double(s.memory_bytes()) / 1e6,
-              secs(t0, Clock::now()), load_avg().c_str());
+  std::printf("river %s: k=%d hands=%d/%d nodes=%zu threads=%d memory_MB=%.1f setup_s=%.2f load %s\n",
+              o.board.c_str(), o.k, s.num_hands(0), s.num_hands(1), tree.size(), s.num_threads(),
+              double(s.memory_bytes()) / 1e6, secs(t0, Clock::now()), load_avg().c_str());
   curve(s, o.iters, o.check_every, "river");
   int rc = 0;
   const auto cur = s.current_values();
@@ -283,10 +293,11 @@ int run_river(const Opts& o) {
         ev = std::max(ev, std::fabs(double(rv.ev[size_t(p)][size_t(i)]) - f.ev[size_t(p)][size_t(i)]));
     double d = 0;
     for (int p = 0; p < 2; ++p) d = std::max({d, std::fabs(br[p] - f.br[p]), std::fabs(cur[p] - f.cur[p])});
-    std::printf("RESULT f64_ref br_diff_pot=%.3g/%.3g cur_diff_pot=%.3g/%.3g ev_max_diff_pot=%.3g f64_expl_pct=%.6f "
-                "seconds=%.1f\n",
-                (br[0] - f.br[0]) / P, (br[1] - f.br[1]) / P, (cur[0] - f.cur[0]) / P, (cur[1] - f.cur[1]) / P, ev / P,
-                100 * 0.5 * (f.br[0] + f.br[1]) / P, secs(a, Clock::now()));
+    std::printf(
+        "RESULT f64_ref br_diff_pot=%.3g/%.3g cur_diff_pot=%.3g/%.3g ev_max_diff_pot=%.3g f64_expl_pct=%.6f "
+        "seconds=%.1f\n",
+        (br[0] - f.br[0]) / P, (br[1] - f.br[1]) / P, (cur[0] - f.cur[0]) / P, (cur[1] - f.cur[1]) / P,
+        ev / P, 100 * 0.5 * (f.br[0] + f.br[1]) / P, secs(a, Clock::now()));
     rc |= fail(d <= 1e-6 * P && ev <= 1e-5 * P, "f64_reference");
   }
   if (o.self_sym) {
@@ -299,8 +310,9 @@ int run_river(const Opts& o) {
       const int nh = s.num_hands(nd.player);
       for (int i = 0; i < nh; ++i)
         for (int a = 0; a < nd.num_children; ++a)
-          worst = std::max(worst, double(std::fabs(st[size_t(a) * size_t(nh) + size_t(i)] -
-                                                   st[size_t(a) * size_t(nh) + size_t(img[nd.player][size_t(i)])])));
+          worst = std::max(worst,
+                           double(std::fabs(st[size_t(a) * size_t(nh) + size_t(i)] -
+                                            st[size_t(a) * size_t(nh) + size_t(img[nd.player][size_t(i)])])));
     }
     const OmahaRootValues rv = s.root_values();
     for (int p = 0; p < 2; ++p)
@@ -352,11 +364,12 @@ int run_turn(const Opts& o) {
     OmahaSolverOptions so;
     so.num_threads = o.threads;
     const OmahaMemory est = OmahaSolver::estimate_memory(tree, {hs[0].size(), hs[1].size()}, o.k, o.threads);
-    std::printf("RESULT estimate nodes=%zu hands=%d/%d strategies_MB=%.1f workspace_MB=%.1f scratch_MB=%.1f "
-                "subsets_MB=%.1f ranks_MB=%.1f total_MB=%.1f\n",
-                tree.size(), hs[0].size(), hs[1].size(), double(est.strategies) / 1e6, double(est.workspace) / 1e6,
-                double(est.scratch) / 1e6, double(est.subsets) / 1e6, double(est.ranks) / 1e6,
-                double(est.total()) / 1e6);
+    std::printf(
+        "RESULT estimate nodes=%zu hands=%d/%d strategies_MB=%.1f workspace_MB=%.1f scratch_MB=%.1f "
+        "subsets_MB=%.1f ranks_MB=%.1f total_MB=%.1f\n",
+        tree.size(), hs[0].size(), hs[1].size(), double(est.strategies) / 1e6, double(est.workspace) / 1e6,
+        double(est.scratch) / 1e6, double(est.subsets) / 1e6, double(est.ranks) / 1e6,
+        double(est.total()) / 1e6);
     std::fflush(stdout);
     if (o.estimate_only) return 0;
     const auto t0 = Clock::now();
@@ -366,9 +379,11 @@ int run_turn(const Opts& o) {
     std::printf("turn %s: k=%d hands=%d/%d nodes=%zu threads=%d setup_s=%.1f load %s\n", o.board.c_str(), o.k,
                 s.num_hands(0), s.num_hands(1), tree.size(), s.num_threads(), secs(t0, Clock::now()),
                 load_avg().c_str());
-    std::printf("RESULT memory estimate_MB=%.1f (bound) exact_MB=%.1f built_MB=%.1f strategies_MB=%.1f inputs_MB=%.1f "
-                "rss_after_build_MB=%.1f\n",
-                double(est.total()) / 1e6, exact, built, double(s.strategy_bytes()) / 1e6, inputs_mb, peak_rss_mb());
+    std::printf(
+        "RESULT memory estimate_MB=%.1f (bound) exact_MB=%.1f built_MB=%.1f strategies_MB=%.1f "
+        "inputs_MB=%.1f "
+        "rss_after_build_MB=%.1f\n",
+        double(est.total()) / 1e6, exact, built, double(s.strategy_bytes()) / 1e6, inputs_mb, peak_rss_mb());
     rc |= fail(std::fabs(exact - built) <= 1e-6 * built, "estimate_exact_equals_build");
     if (o.det_threads > 0) {
       s.iterate(o.det_iters);
@@ -378,8 +393,8 @@ int run_turn(const Opts& o) {
     }
     curve(s, o.iters, o.check_every, "turn");
     const double rss = peak_rss_mb();
-    std::printf("RESULT turn_memory peak_rss_MB=%.1f built_plus_inputs_MB=%.1f ratio=%.3f\n", rss, built + inputs_mb,
-                rss / (built + inputs_mb));
+    std::printf("RESULT turn_memory peak_rss_MB=%.1f built_plus_inputs_MB=%.1f ratio=%.3f\n", rss,
+                built + inputs_mb, rss / (built + inputs_mb));
     if (built >= 500)  // below that the process's own footprint dominates
       rc |= fail(std::fabs(rss / (built + inputs_mb) - 1) <= 0.10, "rss_within_10pct");
   }
@@ -415,26 +430,46 @@ int main(int argc, char** argv) {
       }
       return argv[++i];
     };
-    if (a == "--k") o.k = std::atoi(next().c_str());
-    else if (a == "--hands") o.n = std::atoi(next().c_str());
-    else if (a == "--board") o.board = next();
-    else if (a == "--pot") o.pot = std::atoi(next().c_str());
-    else if (a == "--stack") o.stack = std::atoi(next().c_str());
-    else if (a == "--bet") o.bet = next();
-    else if (a == "--raise") o.raise = next();
-    else if (a == "--iters") o.iters = std::atoi(next().c_str());
-    else if (a == "--check-every") o.check_every = std::atoi(next().c_str());
-    else if (a == "--threads") o.threads = std::atoi(next().c_str());
-    else if (a == "--seed") o.seed = std::strtoull(next().c_str(), nullptr, 10);
-    else if (a == "--bettor") o.bettor = std::atoi(next().c_str());
-    else if (a == "--bet-pct") o.bet_pct = std::atoi(next().c_str());
-    else if (a == "--v") o.v = std::atof(next().c_str());
-    else if (a == "--determinism") o.det_threads = std::atoi(next().c_str());
-    else if (a == "--det-iters") o.det_iters = std::atoi(next().c_str());
-    else if (a == "--f64-ref") o.f64_ref = true;
-    else if (a == "--suit-perm") o.suit_perm = true;
-    else if (a == "--self-sym") o.self_sym = true;
-    else if (a == "--estimate-only") o.estimate_only = true;
+    if (a == "--k")
+      o.k = std::atoi(next().c_str());
+    else if (a == "--hands")
+      o.n = std::atoi(next().c_str());
+    else if (a == "--board")
+      o.board = next();
+    else if (a == "--pot")
+      o.pot = std::atoi(next().c_str());
+    else if (a == "--stack")
+      o.stack = std::atoi(next().c_str());
+    else if (a == "--bet")
+      o.bet = next();
+    else if (a == "--raise")
+      o.raise = next();
+    else if (a == "--iters")
+      o.iters = std::atoi(next().c_str());
+    else if (a == "--check-every")
+      o.check_every = std::atoi(next().c_str());
+    else if (a == "--threads")
+      o.threads = std::atoi(next().c_str());
+    else if (a == "--seed")
+      o.seed = std::strtoull(next().c_str(), nullptr, 10);
+    else if (a == "--bettor")
+      o.bettor = std::atoi(next().c_str());
+    else if (a == "--bet-pct")
+      o.bet_pct = std::atoi(next().c_str());
+    else if (a == "--v")
+      o.v = std::atof(next().c_str());
+    else if (a == "--determinism")
+      o.det_threads = std::atoi(next().c_str());
+    else if (a == "--det-iters")
+      o.det_iters = std::atoi(next().c_str());
+    else if (a == "--f64-ref")
+      o.f64_ref = true;
+    else if (a == "--suit-perm")
+      o.suit_perm = true;
+    else if (a == "--self-sym")
+      o.self_sym = true;
+    else if (a == "--estimate-only")
+      o.estimate_only = true;
     else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());
       return 2;
@@ -456,14 +491,16 @@ int main(int argc, char** argv) {
     c.iters = 200, c.check_every = 100;
     rc |= run_clairvoyance(c);
     Opts l;
-    l.board = "Th8h4s3c2h", l.n = 8, l.stack = 300, l.bet = "pot", l.raise = "pot", l.iters = 400, l.check_every = 200;
+    l.board = "Th8h4s3c2h", l.n = 8, l.stack = 300, l.bet = "pot", l.raise = "pot", l.iters = 400,
+    l.check_every = 200;
     rc |= run_lp(l);
     Opts r;
     r.board = "AhKh7h4d2d", r.n = 300, r.stack = 400, r.bet = "50%,pot", r.raise = "pot", r.iters = 100;
     r.check_every = 50, r.threads = 2, r.f64_ref = r.suit_perm = r.self_sym = true;
     rc |= run_river(r);
     Opts t;
-    t.board = "Jc8d5d2s", t.n = 60, t.stack = 300, t.bet = "pot", t.raise = "", t.iters = 4, t.check_every = 2;
+    t.board = "Jc8d5d2s", t.n = 60, t.stack = 300, t.bet = "pot", t.raise = "", t.iters = 4,
+    t.check_every = 2;
     t.threads = 2, t.det_threads = 3;
     rc |= run_turn(t);
     return rc;

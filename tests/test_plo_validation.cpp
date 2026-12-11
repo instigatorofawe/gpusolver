@@ -1,7 +1,7 @@
-// PL4v (docs/design/pl4v.md): validation of the exact PLO engine at CI size. PV2a clairvoyance fixtures against
-// their closed form (V1, V2), PV2b the sequence-form LP against the CFR engine (V3-V5), PV3 at CI size with the
-// f64 reference evaluator, zero-sum and nuts-never-fold (V6), suit symmetry across solves (V7) and inside one
-// solve (V8). The full-range runs (V10, V11) are bench/plo_validate's.
+// PL4v (docs/design/pl4v.md): validation of the exact PLO engine at CI size. PV2a clairvoyance fixtures
+// against their closed form (V1, V2), PV2b the sequence-form LP against the CFR engine (V3-V5), PV3 at CI
+// size with the f64 reference evaluator, zero-sum and nuts-never-fold (V6), suit symmetry across solves (V7)
+// and inside one solve (V8). The full-range runs (V10, V11) are bench/plo_validate's.
 
 #include <algorithm>
 #include <cmath>
@@ -27,7 +27,8 @@ TreeConfig pv_config(Street st, int pot, int stack, const char* bet, const char*
   c.starting_pot = pot;
   c.effective_stack = stack;
   c.limit = BetLimit::kPotLimit;
-  for (int s = street_index(st); s < kNumStreets; ++s) c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
+  for (int s = street_index(st); s < kNumStreets; ++s)
+    c.set_sizes(Street(s), BetSizeOptions::parse(bet, raise));
   c.add_allin_threshold = 0;
   c.force_allin_threshold = 0;
   c.merging_threshold = 0;
@@ -71,9 +72,10 @@ CardMask mask_of_board(const std::vector<Card>& b) { return mask_of(b); }
 
 double pot_of(const OmahaSolver& s) { return s.tree().config().starting_pot; }
 
-// Range-level frequency of `action` at a river-root decision node, reach-weighted by the hands' weights over the
-// hands with sel[i] (all if sel is empty).
-double range_freq(const OmahaSolver& s, uint32_t node, int action, const std::vector<uint8_t>& sel, bool want) {
+// Range-level frequency of `action` at a river-root decision node, reach-weighted by the hands' weights over
+// the hands with sel[i] (all if sel is empty).
+double range_freq(const OmahaSolver& s, uint32_t node, int action, const std::vector<uint8_t>& sel,
+                  bool want) {
   const TreeNode& n = s.tree().node(node);
   const auto st = s.average_strategy(NodeRef{node, 0});
   const int nh = s.num_hands(n.player);
@@ -138,7 +140,8 @@ std::vector<ClairvoyanceCase> clairvoyance_cases() {
 // PV2a: clairvoyance game
 // ---------------------------------------------------------------------------
 
-// V1: the closed-form profile loaded into the engine is an equilibrium to 1e-6 pot, with the closed-form values.
+// V1: the closed-form profile loaded into the engine is an equilibrium to 1e-6 pot, with the closed-form
+// values.
 TEST(plo_valid_clairvoyance_closed_form) {
   for (const ClairvoyanceCase& cc : clairvoyance_cases()) {
     const Clairvoyance g = make_clairvoyance(cc.var, cc.bettor, cc.pct, cc.v);
@@ -151,11 +154,15 @@ TEST(plo_valid_clairvoyance_closed_form) {
     const int X = g.bettor, Y = 1 - g.bettor;
     double worst = 0;
     for (int i = 0; i < s.num_hands(X); ++i)
-      worst = std::max(worst, std::fabs(rv.ev[size_t(X)][size_t(i)] - (g.nut[size_t(i)] ? g.ev_nut : g.ev_air)));
-    for (int j = 0; j < s.num_hands(Y); ++j) worst = std::max(worst, std::fabs(rv.ev[size_t(Y)][size_t(j)] - g.ev_caller));
-    std::printf("  %s bettor %d s=%.2f v=%.3f (%s, %d/%d hands): expl %.3g pot, value %.9f vs %.9f, per-hand max |d| %.3g pot\n",
-                std::string(variant_name(cc.var)).c_str(), X, g.s, g.v, g.mixed ? "mixed" : "pure", s.num_hands(X),
-                s.num_hands(Y), expl / P, rv.game_value[size_t(X)], g.value_bettor, worst / P);
+      worst =
+          std::max(worst, std::fabs(rv.ev[size_t(X)][size_t(i)] - (g.nut[size_t(i)] ? g.ev_nut : g.ev_air)));
+    for (int j = 0; j < s.num_hands(Y); ++j)
+      worst = std::max(worst, std::fabs(rv.ev[size_t(Y)][size_t(j)] - g.ev_caller));
+    std::printf(
+        "  %s bettor %d s=%.2f v=%.3f (%s, %d/%d hands): expl %.3g pot, value %.9f vs %.9f, per-hand max |d| "
+        "%.3g pot\n",
+        std::string(variant_name(cc.var)).c_str(), X, g.s, g.v, g.mixed ? "mixed" : "pure", s.num_hands(X),
+        s.num_hands(Y), expl / P, rv.game_value[size_t(X)], g.value_bettor, worst / P);
     CHECK(std::fabs(expl) <= 1e-6 * P);
     CHECK(std::fabs(rv.game_value[size_t(X)] - g.value_bettor) <= 1e-6 * P);
     CHECK(std::fabs(rv.game_value[size_t(Y)] - (P - g.value_bettor)) <= 1e-6 * P);
@@ -163,8 +170,8 @@ TEST(plo_valid_clairvoyance_closed_form) {
   }
 }
 
-// V2: DCFR from scratch converges to the closed form (4,000 iterations: 0.004-0.010% pot when calibrated; DCFR's
-// average restarts at powers of 4, so the curve is not monotone).
+// V2: DCFR from scratch converges to the closed form (4,000 iterations: 0.004-0.010% pot when calibrated;
+// DCFR's average restarts at powers of 4, so the curve is not monotone).
 TEST(plo_valid_clairvoyance_cfr) {
   for (const ClairvoyanceCase& cc : clairvoyance_cases()) {
     const Clairvoyance g = make_clairvoyance(cc.var, cc.bettor, cc.pct, cc.v);
@@ -184,12 +191,14 @@ TEST(plo_valid_clairvoyance_cfr) {
       const auto st = s.average_strategy(NodeRef{nd.bet_node, 0});
       const int nh = s.num_hands(g.bettor);
       for (int i = 0; i < nh; ++i)
-        if (!g.nut[size_t(i)]) spread = std::max(spread, std::fabs(st[size_t(nd.bet_action) * size_t(nh) + size_t(i)] - bluff));
+        if (!g.nut[size_t(i)])
+          spread = std::max(spread, std::fabs(st[size_t(nd.bet_action) * size_t(nh) + size_t(i)] - bluff));
     }
-    std::printf("  %s bettor %d s=%.2f v=%.3f: expl %.3g%% pot, bluff %.6f vs %.6f (spread %.2g), value bets %.6f, "
-                "call %.6f vs %.6f, value %.6f vs %.6f\n",
-                std::string(variant_name(cc.var)).c_str(), g.bettor, g.s, g.v, expl, bluff, g.bluff_freq, spread,
-                value_bet, call, g.call_freq, rv.game_value[size_t(g.bettor)], g.value_bettor);
+    std::printf(
+        "  %s bettor %d s=%.2f v=%.3f: expl %.3g%% pot, bluff %.6f vs %.6f (spread %.2g), value bets %.6f, "
+        "call %.6f vs %.6f, value %.6f vs %.6f\n",
+        std::string(variant_name(cc.var)).c_str(), g.bettor, g.s, g.v, expl, bluff, g.bluff_freq, spread,
+        value_bet, call, g.call_freq, rv.game_value[size_t(g.bettor)], g.value_bettor);
     CHECK(expl <= 0.02);
     CHECK(std::fabs(bluff - g.bluff_freq) <= 5e-3);
     CHECK(spread <= 1e-6);
@@ -246,29 +255,28 @@ void check_lp_case(const LpCase& lc, int iters) {
   CHECK(lp.value[0] >= -br[1] - 1e-6 * P);
   CHECK(std::fabs(cur[0] - lp.value[0]) <= 2 * expl + 1e-6 * P);
   CHECK(expl <= 1e-4 * P);
-  std::printf("  %s %s %dx%d stack %d (%zu nodes): LP %dx%d / %dx%d, %d+%d pivots, %.2f s; v0* %.9f (v0*+v1* %.2g); "
-              "LP profile expl %.3g pot, cur0 - v0* %.3g; DCFR %d it: expl %.3g pot, bracket [%.9f, %.9f]\n",
-              std::string(variant_name(lc.var)).c_str(), lc.board, s.num_hands(0), s.num_hands(1), lc.stack,
-              tree.size(), lp.rows[0], lp.cols[0], lp.rows[1], lp.cols[1], lp.pivots[0], lp.pivots[1], lp.seconds,
-              lp.value[0], lp.value[0] + lp.value[1], expl_lp / P, (cur_lp[0] - lp.value[0]) / P, iters, expl / P,
-              -br[1], br[0]);
+  std::printf(
+      "  %s %s %dx%d stack %d (%zu nodes): LP %dx%d / %dx%d, %d+%d pivots, %.2f s; v0* %.9f (v0*+v1* %.2g); "
+      "LP profile expl %.3g pot, cur0 - v0* %.3g; DCFR %d it: expl %.3g pot, bracket [%.9f, %.9f]\n",
+      std::string(variant_name(lc.var)).c_str(), lc.board, s.num_hands(0), s.num_hands(1), lc.stack,
+      tree.size(), lp.rows[0], lp.cols[0], lp.rows[1], lp.cols[1], lp.pivots[0], lp.pivots[1], lp.seconds,
+      lp.value[0], lp.value[0] + lp.value[1], expl_lp / P, (cur_lp[0] - lp.value[0]) / P, iters, expl / P,
+      -br[1], br[0]);
 }
 
 }  // namespace
 
 TEST(plo_valid_lp_vs_cfr) {
   const LpCase cases[] = {
-      {Variant::kPlo4, "Th8h4s3c2h", 12, 1000, 1},
-      {Variant::kPlo4, "KsKd9c5h2s", 16, 400, 2},
-      {Variant::kPlo4, "AhJh7h6c2d", 20, 300, 3},
-      {Variant::kPlo5, "Qc9d6s4h3c", 12, 400, 4},
+      {Variant::kPlo4, "Th8h4s3c2h", 12, 1000, 1}, {Variant::kPlo4, "KsKd9c5h2s", 16, 400, 2},
+      {Variant::kPlo4, "AhJh7h6c2d", 20, 300, 3},  {Variant::kPlo5, "Qc9d6s4h3c", 12, 400, 4},
       {Variant::kNlhe, "Kh9h4c2d7h", 16, 1000, 5},
   };
   for (const LpCase& lc : cases) check_lp_case(lc, 2000);
 }
 
-// The LP on the clairvoyance fixtures: its game value is the closed form (a check of the LP code that does not use
-// the engine), and its profile has the closed-form range-level frequencies.
+// The LP on the clairvoyance fixtures: its game value is the closed form (a check of the LP code that does
+// not use the engine), and its profile has the closed-form range-level frequencies.
 TEST(plo_valid_lp_clairvoyance) {
   for (const ClairvoyanceCase& cc : clairvoyance_cases()) {
     const Clairvoyance g = make_clairvoyance(cc.var, cc.bettor, cc.pct, cc.v);
@@ -283,9 +291,10 @@ TEST(plo_valid_lp_clairvoyance) {
     const ClairvoyanceNodes nd = find_nodes(tree, g.bettor);
     const double bluff = range_freq(s, nd.bet_node, nd.bet_action, g.nut, false);
     const double call = range_freq(s, nd.call_node, nd.call_action, {}, true);
-    std::printf("  LP %s bettor %d s=%.2f v=%.3f: value %.12f vs %.12f, bluff %.9f vs %.9f, call %.9f vs %.9f\n",
-                std::string(variant_name(cc.var)).c_str(), g.bettor, g.s, g.v, share, g.value_bettor, bluff,
-                g.bluff_freq, call, g.call_freq);
+    std::printf(
+        "  LP %s bettor %d s=%.2f v=%.3f: value %.12f vs %.12f, bluff %.9f vs %.9f, call %.9f vs %.9f\n",
+        std::string(variant_name(cc.var)).c_str(), g.bettor, g.s, g.v, share, g.value_bettor, bluff,
+        g.bluff_freq, call, g.call_freq);
     CHECK(std::fabs(share - g.value_bettor) <= 1e-9 * P);
     if (g.mixed) {  // range-level frequencies are unique in the mixed regime
       CHECK(std::fabs(bluff - g.bluff_freq) <= 1e-6);
@@ -336,11 +345,13 @@ TEST(plo_valid_river_f64_reference) {
   double ev_worst = 0;
   for (int p = 0; p < 2; ++p)
     for (int i = 0; i < s.num_hands(p); ++i)
-      ev_worst = std::max(ev_worst, std::fabs(double(rv.ev[size_t(p)][size_t(i)]) - f.ev[size_t(p)][size_t(i)]));
-  std::printf("  PLO4 river 3000x3000, 300 it: expl %.5f%% pot; f64 reference: br %.3g / %.3g, cur %.3g / %.3g pot, "
-              "per-hand EV max |d| %.3g pot; zero-sum %.3g pot\n",
-              expl, (br[0] - f.br[0]) / P, (br[1] - f.br[1]) / P, (cur[0] - f.cur[0]) / P, (cur[1] - f.cur[1]) / P,
-              ev_worst / P, (cur[0] + cur[1]) / P);
+      ev_worst =
+          std::max(ev_worst, std::fabs(double(rv.ev[size_t(p)][size_t(i)]) - f.ev[size_t(p)][size_t(i)]));
+  std::printf(
+      "  PLO4 river 3000x3000, 300 it: expl %.5f%% pot; f64 reference: br %.3g / %.3g, cur %.3g / %.3g pot, "
+      "per-hand EV max |d| %.3g pot; zero-sum %.3g pot\n",
+      expl, (br[0] - f.br[0]) / P, (br[1] - f.br[1]) / P, (cur[0] - f.cur[0]) / P, (cur[1] - f.cur[1]) / P,
+      ev_worst / P, (cur[0] + cur[1]) / P);
   CHECK(expl <= 0.5);
   for (int p = 0; p < 2; ++p) {
     CHECK(std::fabs(br[p] - f.br[p]) <= 1e-7 * P);
@@ -365,7 +376,8 @@ TEST(plo_valid_river_f64_reference) {
     for (int i : nuts) worst_fold = std::max(worst_fold, double(st[size_t(fold) * size_t(nh) + size_t(i)]));
     nut_nodes += nuts.empty() ? 0 : 1;
   }
-  std::printf("  nuts never fold: %d nodes facing a bet, max nut fold frequency %.3g\n", nut_nodes, worst_fold);
+  std::printf("  nuts never fold: %d nodes facing a bet, max nut fold frequency %.3g\n", nut_nodes,
+              worst_fold);
   CHECK(nut_nodes > 0);
   CHECK(worst_fold <= 1e-5);
 }
@@ -376,8 +388,8 @@ TEST(plo_valid_river_f64_reference) {
 
 namespace {
 
-void check_cross_permutation(Street st, const char* board_text, int n, int iters, const SuitPerm& pi, uint64_t seed,
-                             const char* bet, const char* raise, int stack) {
+void check_cross_permutation(Street st, const char* board_text, int n, int iters, const SuitPerm& pi,
+                             uint64_t seed, const char* bet, const char* raise, int stack) {
   const ActionTree tree(pv_config(st, 100, stack, bet, raise));
   const auto board = *parse_cards(board_text);
   std::mt19937_64 rng(seed);
@@ -398,8 +410,9 @@ void check_cross_permutation(Street st, const char* board_text, int n, int iters
   double ev_fixed = 0;
   for (int p = 0; p < 2; ++p)
     for (int i = 0; i < a.num_hands(p); ++i)
-      ev_fixed = std::max(ev_fixed, std::fabs(double(rva.ev[size_t(p)][size_t(i)]) -
-                                              double(rvb.ev[size_t(p)][size_t(to_new[size_t(p)][size_t(i)])])));
+      ev_fixed =
+          std::max(ev_fixed, std::fabs(double(rva.ev[size_t(p)][size_t(i)]) -
+                                       double(rvb.ev[size_t(p)][size_t(to_new[size_t(p)][size_t(i)])])));
   for (int p = 0; p < 2; ++p) {
     CHECK(std::fabs(bra[p] - brb[p]) <= 1e-6 * P);
     CHECK(std::fabs(cua[p] - cub[p]) <= 1e-6 * P);
@@ -413,12 +426,15 @@ void check_cross_permutation(Street st, const char* board_text, int n, int iters
   double ev_trained = 0;
   for (int p = 0; p < 2; ++p)
     for (int i = 0; i < a.num_hands(p); ++i)
-      ev_trained = std::max(ev_trained, std::fabs(double(rva.ev[size_t(p)][size_t(i)]) -
-                                                  double(rvc.ev[size_t(p)][size_t(to_new[size_t(p)][size_t(i)])])));
-  std::printf("  %s %s -> permuted, %d hands, %d it: fixed profile br %.3g / %.3g, cur %.3g pot, per-hand EV %.3g pot; "
-              "trained: expl %.8f%% vs %.8f%% pot, per-hand EV max |d| %.3g pot\n",
-              st == Street::kRiver ? "river" : "turn", board_text, n, iters, (bra[0] - brb[0]) / P,
-              (bra[1] - brb[1]) / P, (cua[0] - cub[0]) / P, ev_fixed / P, ea, ec, ev_trained / P);
+      ev_trained =
+          std::max(ev_trained, std::fabs(double(rva.ev[size_t(p)][size_t(i)]) -
+                                         double(rvc.ev[size_t(p)][size_t(to_new[size_t(p)][size_t(i)])])));
+  std::printf(
+      "  %s %s -> permuted, %d hands, %d it: fixed profile br %.3g / %.3g, cur %.3g pot, per-hand EV %.3g "
+      "pot; "
+      "trained: expl %.8f%% vs %.8f%% pot, per-hand EV max |d| %.3g pot\n",
+      st == Street::kRiver ? "river" : "turn", board_text, n, iters, (bra[0] - brb[0]) / P,
+      (bra[1] - brb[1]) / P, (cua[0] - cub[0]) / P, ev_fixed / P, ea, ec, ev_trained / P);
   // Observed bitwise equal (the kernels' f64 sums of f32 terms are exact in any order); gated with a margin.
   CHECK(std::fabs(ea - ec) <= 1e-6 * ea + 1e-9);
   CHECK(ev_trained <= 1e-5 * P);
@@ -481,7 +497,8 @@ void check_self_symmetry(Street st, const char* board_text, int n, int iters, ui
       if (j < 0 || (j == i && rb == r.board)) continue;
       ++pairs;
       for (int a = 0; a < nd.num_children; ++a)
-        worst = std::max(worst, double(std::fabs(x[size_t(a) * size_t(nh) + size_t(i)] - y[size_t(a) * size_t(nh) + size_t(j)])));
+        worst = std::max(worst, double(std::fabs(x[size_t(a) * size_t(nh) + size_t(i)] -
+                                                 y[size_t(a) * size_t(nh) + size_t(j)])));
     }
   }
   const OmahaRootValues rv = s.root_values();
@@ -490,10 +507,11 @@ void check_self_symmetry(Street st, const char* board_text, int n, int iters, ui
     for (int i = 0; i < s.num_hands(p); ++i)
       ev_worst = std::max(ev_worst, std::fabs(double(rv.ev[size_t(p)][size_t(i)]) -
                                               double(rv.ev[size_t(p)][size_t(img[size_t(p)][size_t(i)])])));
-  std::printf("  self symmetry %s %s (%d / %d hands, %d it, expl %.4f%% pot): %d (hand, instance) pairs, strategy "
-              "max |d| %.3g, root EV max |d| %.3g pot\n",
-              st == Street::kRiver ? "river" : "turn", board_text, s.num_hands(0), s.num_hands(1), iters,
-              s.exploitability_pct(), pairs, worst, ev_worst / P);
+  std::printf(
+      "  self symmetry %s %s (%d / %d hands, %d it, expl %.4f%% pot): %d (hand, instance) pairs, strategy "
+      "max |d| %.3g, root EV max |d| %.3g pot\n",
+      st == Street::kRiver ? "river" : "turn", board_text, s.num_hands(0), s.num_hands(1), iters,
+      s.exploitability_pct(), pairs, worst, ev_worst / P);
   CHECK(pairs > 0);
   CHECK(worst <= strat_tol);
   CHECK(ev_worst <= ev_tol * P);

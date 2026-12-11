@@ -1,6 +1,7 @@
-// PL4v V9 (docs/design/pl4v.md §4): the clairvoyance fixture through the API engine hu_postflop_omaha. The spot
-// JSON lists the fixture's hands explicitly; the job's exploitability equals OmahaSolver's on the fixture's own hand
-// sets bit for bit, and the closed-form game value lies inside the job's best-response bracket.
+// PL4v V9 (docs/design/pl4v.md §4): the clairvoyance fixture through the API engine hu_postflop_omaha. The
+// spot JSON lists the fixture's hands explicitly; the job's exploitability equals OmahaSolver's on the
+// fixture's own hand sets bit for bit, and the closed-form game value lies inside the job's best-response
+// bracket.
 
 #include <bit>
 #include <chrono>
@@ -111,12 +112,14 @@ TEST(api_pl4v_clairvoyance_through_api) {
   direct.iterate(int(pct->at_iteration));
   const double want = direct.exploitability_pct();
   const double P = 100;
-  std::printf("  API clairvoyance: %u iterations, exploitability %.8f%% pot (direct %.8f); closed-form value %.6f in "
-              "[%.6f, %.6f]\n",
-              pct->at_iteration, pct->value, want, g.value_bettor, P - mes1->value, mes0->value);
+  std::printf(
+      "  API clairvoyance: %u iterations, exploitability %.8f%% pot (direct %.8f); closed-form value %.6f in "
+      "[%.6f, %.6f]\n",
+      pct->at_iteration, pct->value, want, g.value_bettor, P - mes1->value, mes0->value);
   CHECK(std::bit_cast<uint64_t>(pct->value) == std::bit_cast<uint64_t>(want));
   CHECK(pct->value <= 0.02);
   CHECK(g.value_bettor <= mes0->value + 1e-6 * P);
   CHECK(g.value_bettor >= P - mes1->value - 1e-6 * P);
-  if (const Metric* ev0 = find(pr.metrics, "ev_seat0")) CHECK(std::fabs(ev0->value - g.value_bettor) <= 1e-4 * P);
+  if (const Metric* ev0 = find(pr.metrics, "ev_seat0"))
+    CHECK(std::fabs(ev0->value - g.value_bettor) <= 1e-4 * P);
 }
