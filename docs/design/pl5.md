@@ -140,6 +140,10 @@ subgame is identified by (river root node, river board instance). Construction:
    strategies, `seat_combos` 0 (as the live engine shows unreachable nodes). All-in runouts reach river showdowns
    only (no river decisions): nothing to solve.
 6. **Cache**: the last 4 subgames (LRU), guarded by a mutex (queries of an opened solution run inline).
+7. **Only strategy queries re-solve** (added in implementation): `node` / `navigate` with `kStrategy`, `line`, and
+   the test hook. Header and reach-only queries (`outline`, which walks every line of the tree, and `kReach` views)
+   use cached subgames only: below a river decision whose subgame is not solved yet they return the header
+   without range fields. Without this an outline of a flop root would re-solve every river line.
 
 The re-solved river is an equilibrium of the river subgame given the ranges, not the original solve's river
 (equilibria are not unique; plo_scope.md §7.2 "river re-solve on demand"). NodeView has no field to say so in C1;
@@ -209,4 +213,50 @@ GUI or Metal source changes).
 
 ## 8. Results
 
-(filled in at the end of the package)
+Done on branch `pl/pl5` (2026-12-11), not merged. Code: `src/gsol/omaha_sol.{hpp,cpp}` (writer, reader),
+`src/session/omaha_resolve.{hpp,cpp}` (re-rooted river subtree, re-solve), `OmahaBackend` loaded mode and saves,
+`OmahaSolver` browse-only mode with optional river rows, the estimate's `save_bytes`, registry / facade routing,
+CLI defaults. Tests: `tests/api/test_api_pl5.cpp` (8 tests), the CLI `plo` case, `api_pl4b` updated (it checked
+the refusal PL5 lifts).
+
+### 8.1 Gates
+
+| Id | Result |
+|---|---|
+| G1 | River root (narrowed ranges, 60 its): max \|Δ\| 1.01e-5 over every instance (tol 1.63e-5); root `action_freq` within 2e-5; exploitability, MES and EVs bitwise. **Pass** |
+| G2 | Turn root (48 rivers, 40 its): max \|Δ\| 7.69e-6. **Pass** |
+| G3 | Flop root No rivers: no `strategy/river`; flop / turn max \|Δ\| 7.63e-6; the river re-solve (43 / 229 hands, 50 its, 0.297% of the river pot) equals a direct `OmahaSolver` on the extracted subgame bitwise at every river decision; its ranges equal an independent walk of the reach over the opened strategies; the re-rooted subtree's `tree` section equals that of a river spot with the same pot and stacks. **Pass** |
+| G4 | The same re-solve opened at 1 and 4 threads: bitwise equal strategies and iteration counts. **Pass** |
+| G5 | Flop root Standard (small ranges, 20 its): max \|Δ\| 7.69e-6. **Pass** |
+| G6 | `omaha_file_bytes` twice: equal; Save As (Standard) of an opened file: `tree`, `hands`, `boards`, `strategy/*`, `summary/root` sections byte-identical, `parent_solution_id` set; No rivers Save As opens with flop / turn strategies identical; a No rivers file refuses Standard. **Pass** |
+| G7 | Full, No turns, No rivers on a river root, a record above the cap (test hook 1,000 B): `kUnsupported` with §2.2's messages, no file left. **Pass** |
+| G8 | 16 truncations refused; 200 byte flips: 90 refused, the rest opened, no crash; a changed hand weight → `kFormat` "hands section"; `hand_space` naming plo5 → `kFormat`; the hold'em `read_info` names the engine. **Pass** |
+| G9 | `probe_solution().open_bytes` vs `memory_bytes()`: river 4.6 / 2.8 MB, turn 58.4 / 56.6 MB, flop 97.7 / 97.6 MB, flop No rivers 1.33 / 1.25 MB (re-solves not counted: they add on use). **Pass** |
+| G10 | Mac: `gpusolver_tests api_ plo_ spot_ gsol` 303 / 303 (E7a / E7b / E7c goldens and round trips unchanged, no golden regenerated); box (linux-clang) full `ctest` 137 / 137. **Pass** |
+| G11 | CLI `plo`: `solve -o` saves Standard, `info --json` shows the game and `hand_space`, `info --open` prints the root, `--save full` and No rivers on a river root exit 1, a flop spot saves no-rivers by default. **Pass** |
+
+Oversize records: a full-range PLO4 river with 4 root actions has a 1,070,190 B root record (178,365 × 3 × 2 B),
+which forms its own chunk; the file opens (`api_pl5_oversize_record`).
+
+### 8.2 M1: sizes and times (box, 8 threads, one run each under the measure lock, 2026-12-11)
+
+| Spot | Solve | Raw strategy (estimate) | File | Save + build overhead | Open (`info --open`) |
+|---|---|---|---|---|---|
+| PLO4 river Th8h4s3c2h, full ranges (178,365 hands each), 50% / pot, raise pot | 100 its, 4.8 s, 0.079% pot | 5.7 MB | 3.0 MiB | 0.2 s | 0.08 s, 64 MB RSS (probe 62.7 MiB) |
+| PLO4 turn Th8h4s3c, full ranges (194,580), pot bets, cap 1, Standard | 10 its, 17.5 s, 5.37% pot | 207.0 MB | 17.5 MiB | 3.0 s | 0.60 s, 911 MB RSS (probe 910 MiB) |
+| same, No rivers | 10 its (20.6 s wall in all) | 1.56 MB | 3.1 MiB | not split out | 0.07 s, 28 MiB (scratch program) |
+
+zstd compresses the turn's river records about 12× here because a 10-iteration solve's strategies are close to
+uniform for most hands; a converged solve compresses less (plo_scope.md §7.2's 0.5-1.8 GB raw is the planning
+bound). Re-solve latency on the No rivers turn file (scratch program over the public API): the first strategy
+query of a river (X/X/D2c, full ranges) 1.14 s, of B100/C/D2c 1.05 s, cached 1-2 ms; memory 28 → 189 → 350 MiB
+with two subgames cached (each ≈ 160 MiB at full ranges; four cached ≈ 0.65 GB).
+
+### 8.3 Open items
+
+- PLO spot-key canonicalization (decision 5) and suit isomorphism (PL4v): files keep `isomorphism` false.
+- Store / library indexing of PLO files (decision 6) and the GUI's marking of re-solved rivers: PL7.
+- `query_hands` (PL6) on opened files: per-hand values need a value pass the browse-only solver cannot run.
+- Re-solve memory is not in the probe's `open_bytes` (it grows with use, bounded by 4 cached subgames).
+- A long full-range turn save (converged, hundreds of iterations) to measure the real compression ratio: a
+  follow-up longer than this package's 15-minute run limit.
