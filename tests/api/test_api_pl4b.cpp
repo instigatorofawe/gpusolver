@@ -1,6 +1,7 @@
-// PL4b (docs/design/pl4.md §11): the exact heads-up postflop PLO engine hu_postflop_omaha through the API: the spot
-// layer's variant routing (B1), each engine's variant check (B2), estimate vs build (B3), the memory check before
-// building (B4) and a solve end to end with navigation, range-level node fields and the refused save (B5).
+// PL4b (docs/design/pl4.md §11): the exact heads-up postflop PLO engine hu_postflop_omaha through the API:
+// the spot layer's variant routing (B1), each engine's variant check (B2), estimate vs build (B3), the memory
+// check before building (B4) and a solve end to end with navigation, range-level node fields and the refused
+// save (B5).
 
 #include <algorithm>
 #include <bit>
@@ -39,10 +40,11 @@ using SolRef = Ref<Solution, gs_api_solution_release>;
 
 json plo_spot(const char* variant, const char* street, const char* board, const char* r0, const char* r1,
               const char* bet = "50,pot", const char* raise = "pot") {
-  json s = json::parse(R"({"schema":"gs.spot/2","game":{"bb":2,"chip_unit":1},"start":{"pot":100},)"
-                       R"("seats":[{"id":"BB","stack":300},{"id":"BTN","stack":300}],)"
-                       R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)"
-                       R"("raise_cap":[1,1,1],"cap_mode":"limit"}})");
+  json s = json::parse(
+      R"({"schema":"gs.spot/2","game":{"bb":2,"chip_unit":1},"start":{"pot":100},)"
+      R"("seats":[{"id":"BB","stack":300},{"id":"BTN","stack":300}],)"
+      R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)"
+      R"("raise_cap":[1,1,1],"cap_mode":"limit"}})");
   s["game"]["variant"] = variant;
   s["start"]["street"] = street;
   s["start"]["board"] = board;
@@ -58,7 +60,9 @@ json plo_spot(const char* variant, const char* street, const char* board, const 
   return s;
 }
 
-json river_spot() { return plo_spot("plo4", "river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876"); }
+json river_spot() {
+  return plo_spot("plo4", "river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876");
+}
 
 bool has_error_at(const DiagnosticVec& ds, const std::string& ptr) {
   for (const Diagnostic& d : ds)
@@ -94,8 +98,8 @@ const Metric* metric(const MetricVec& m, const char* id) {
 
 }  // namespace
 
-// B1: check_spot routes on the variant; PLO spots normalize (variant, limit "pl", normalized range text) and key
-// stably; hold'em spots keep their normal form; errors land at their pointers.
+// B1: check_spot routes on the variant; PLO spots normalize (variant, limit "pl", normalized range text) and
+// key stably; hold'em spots keep their normal form; errors land at their pointers.
 TEST(api_pl4b_spot_layer) {
   const json s = river_spot();
   const SpotCheck c = check_spot(s.dump());
@@ -116,7 +120,8 @@ TEST(api_pl4b_spot_layer) {
   json nl = s;
   nl["game"]["limit"] = "nl";
   const SpotCheck cn = check_spot(nl.dump());
-  CHECK(cn.status.ok() && json::parse(cn.normalized_json)["game"]["limit"] == "nl" && cn.spot_key != c.spot_key);
+  CHECK(cn.status.ok() && json::parse(cn.normalized_json)["game"]["limit"] == "nl" &&
+        cn.spot_key != c.spot_key);
   CHECK(check_spot(plo_spot("plo5", "turn", "Jc8d5d2s", "AA***", "KK***").dump()).status.ok());
   CHECK(check_spot(plo_spot("plo6", "flop", "Jc8d5d", "AA****", "******").dump()).status.ok());
   // Errors: a hold'em token in a PLO range, an unknown variant, a five-card pattern for PLO4.
@@ -130,8 +135,8 @@ TEST(api_pl4b_spot_layer) {
   bad = s;
   bad["seats"][0]["range"] = "AAKKQ";
   CHECK(has_error_at(check_spot(bad.dump()).diagnostics, "/seats/0/range"));
-  // Hold'em: variant nlhe, no limit written for no-limit (keys unchanged by PL4b; the golden keys are tested in
-  // test_spot.cpp).
+  // Hold'em: variant nlhe, no limit written for no-limit (keys unchanged by PL4b; the golden keys are tested
+  // in test_spot.cpp).
   json h = s;
   h["game"]["variant"] = "nlhe";
   h["seats"][0]["range"] = "AA,KK";
@@ -177,7 +182,8 @@ TEST(api_pl4b_engine_routing) {
     const Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
     CHECK(p.state == JobState::kFailed && p.error.message.find("/game/variant") != std::string::npos);
   }
-  // Every hand of seat 0's range touches the board (the Th): an error at /seats/0/range, from estimate and build.
+  // Every hand of seat 0's range touches the board (the Th): an error at /seats/0/range, from estimate and
+  // build.
   json dead = river_spot();
   dead["seats"][0]["range"] = "ThTd**";
   const Estimate e3 = estimate(dead.dump(), omaha_opts(1));
@@ -194,19 +200,19 @@ TEST(api_pl4b_engine_routing) {
   CHECK(!es[3].caps.resumable && !es[3].caps.node_locking && !es[3].caps.isomorphism);
 }
 
-// B3: the estimate's solver bytes against the built engine's memory: equal on a full-range river (every subset bin
-// occurs, so the bound is exact), an upper bound on narrowed ranges; streets and boards as the solver builds them.
+// B3: the estimate's solver bytes against the built engine's memory: equal on a full-range river (every
+// subset bin occurs, so the bound is exact), an upper bound on narrowed ranges; streets and boards as the
+// solver builds them.
 TEST(api_pl4b_estimate_vs_build) {
   struct Case {
     json spot;
     int threads;
     bool exact;
   };
-  const Case cases[] = {
-      {plo_spot("plo4", "river", "Th8h4s3c2h", "****", "****", "pot", ""), 1, true},
-      {plo_spot("plo4", "river", "Th8h4s3c2h", "****", "****", "pot", ""), 3, true},
-      {plo_spot("plo4", "turn", "Jc8d5d2s", "AA**,KK**", "QQ**,JT98", "pot", ""), 4, false},
-      {plo_spot("plo4", "flop", "Jc8d5d", "AAKK,AAQQ", "KKQQ,JJT9", "pot", ""), 3, false}};
+  const Case cases[] = {{plo_spot("plo4", "river", "Th8h4s3c2h", "****", "****", "pot", ""), 1, true},
+                        {plo_spot("plo4", "river", "Th8h4s3c2h", "****", "****", "pot", ""), 3, true},
+                        {plo_spot("plo4", "turn", "Jc8d5d2s", "AA**,KK**", "QQ**,JT98", "pot", ""), 4, false},
+                        {plo_spot("plo4", "flop", "Jc8d5d", "AAKK,AAQQ", "KKQQ,JJT9", "pot", ""), 3, false}};
   for (const Case& c : cases) {
     const Estimate est = estimate(c.spot.dump(), omaha_opts(c.threads));
     CHECK(est.status.ok());
@@ -223,8 +229,9 @@ TEST(api_pl4b_estimate_vs_build) {
     const Progress p = wait_for(*job.p, {JobState::kReady, JobState::kFailed});
     CHECK(p.state == JobState::kReady);
     std::printf("  %s %s, %d threads: estimate %llu (+ inputs %llu), built %llu bytes\n",
-                c.spot["start"]["street"].get<std::string>().c_str(), c.spot["start"]["board"].get<std::string>().c_str(),
-                c.threads, (unsigned long long)solver_bytes, (unsigned long long)inputs,
+                c.spot["start"]["street"].get<std::string>().c_str(),
+                c.spot["start"]["board"].get<std::string>().c_str(), c.threads,
+                (unsigned long long)solver_bytes, (unsigned long long)inputs,
                 (unsigned long long)p.memory_bytes);
     if (c.exact) CHECK_EQ(solver_bytes, p.memory_bytes);
     CHECK(solver_bytes >= p.memory_bytes);
@@ -258,8 +265,9 @@ TEST(api_pl4b_memory_check) {
   CHECK(e.status.ok() && !e.fits_ram && !e.warnings.empty());
 }
 
-// B5: a solve end to end on a river and a turn spot: the reported exploitability is bitwise the engine's run directly
-// on the same inputs, navigation works over the tree and boards, and the range-level fields match the strategies.
+// B5: a solve end to end on a river and a turn spot: the reported exploitability is bitwise the engine's run
+// directly on the same inputs, navigation works over the tree and boards, and the range-level fields match
+// the strategies.
 TEST(api_pl4b_solve_end_to_end) {
   const json spots[] = {river_spot(),
                         plo_spot("plo4", "turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", "")};
@@ -330,7 +338,8 @@ TEST(api_pl4b_solve_end_to_end) {
     CHECK(v1.status.ok());
     CHECK(v1.header.actor == 1 && !v1.action_freq.empty());
     const LineResult ln = sol->line(path);
-    CHECK(ln.status.ok() && ln.nodes.size() == 2 && ln.nodes[0].action_freq.size() == v.header.actions.size());
+    CHECK(ln.status.ok() && ln.nodes.size() == 2 &&
+          ln.nodes[0].action_freq.size() == v.header.actions.size());
     if (spot["start"]["street"] == "turn") {
       path += "/" + v1.header.actions[0].token;  // IP checks back: the river card
       const ChanceView cv = sol->chance(path);
@@ -365,8 +374,8 @@ TEST(api_pl4b_solve_end_to_end) {
 }
 
 // Review fixes (pl4.md §11.11): the API entry points that read hold'em spots or solutions refuse PLO at
-// /game/variant or with kUnsupported, a PLO document's engine options are checked with the PLO engine's parser,
-// and a thread-count raise after the build keeps to the memory check.
+// /game/variant or with kUnsupported, a PLO document's engine options are checked with the PLO engine's
+// parser, and a thread-count raise after the build keeps to the memory check.
 TEST(api_pl4b_review_fixes) {
   const std::string spot = river_spot().dump();
   // spot_outline needs the hold'em template tree: refused at /game/variant; describe_tree serves PLO spots.
@@ -409,11 +418,12 @@ TEST(api_pl4b_review_fixes) {
 
   // A hold'em pot-limit solution reports its own limit.
   {
-    json hs = json::parse(R"({"schema":"gs.spot/2","game":{"variant":"nlhe","limit":"pl","bb":2,"chip_unit":1},)"
-                          R"("start":{"street":"river","board":"Th8h4s3c2d","pot":100},)"
-                          R"("seats":[{"id":"BB","stack":300,"range":"AA,KK,T9s"},{"id":"BTN","stack":300,"range":"AA,QQ,98s"}],)"
-                          R"("tree":{"kind":"sizes","syntax":"pio","raise_cap":[1,1,1],"cap_mode":"limit",)"
-                          R"("sizes":{"river":[{"seat":"BB","bet":"pot"},{"seat":"BTN","bet":"pot"}]}}})");
+    json hs = json::parse(
+        R"({"schema":"gs.spot/2","game":{"variant":"nlhe","limit":"pl","bb":2,"chip_unit":1},)"
+        R"("start":{"street":"river","board":"Th8h4s3c2d","pot":100},)"
+        R"("seats":[{"id":"BB","stack":300,"range":"AA,KK,T9s"},{"id":"BTN","stack":300,"range":"AA,QQ,98s"}],)"
+        R"("tree":{"kind":"sizes","syntax":"pio","raise_cap":[1,1,1],"cap_mode":"limit",)"
+        R"("sizes":{"river":[{"seat":"BB","bet":"pot"},{"seat":"BTN","bet":"pot"}]}}})");
     Status st;
     JobRef job(job_create("hu_postflop", st));
     EngineOptions o;
@@ -477,7 +487,8 @@ TEST(api_pl4b_review_fixes) {
     if (check_on) {
       p = job->progress(0);
       bool warned = false;
-      for (const std::string& l : p.log) warned = warned || l.find("threads instead of 16") != std::string::npos;
+      for (const std::string& l : p.log)
+        warned = warned || l.find("threads instead of 16") != std::string::npos;
       CHECK(warned);
     }
   }

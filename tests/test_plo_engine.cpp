@@ -937,10 +937,10 @@ Fingerprint fingerprint_all(OmahaSolver& s) {
   return f;
 }
 
-// P1 for one spot: 1 thread (the depth-first walk) against 2, 3, 8 and 16 threads (the river pass), and a solver
-// switched 1 -> 4 -> 1 thread between iterations.
-void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, std::array<int, 2> n, uint64_t seed,
-                      int iters) {
+// P1 for one spot: 1 thread (the depth-first walk) against 2, 3, 8 and 16 threads (the river pass), and a
+// solver switched 1 -> 4 -> 1 thread between iterations.
+void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, std::array<int, 2> n,
+                      uint64_t seed, int iters) {
   const ActionTree tree(cfg);
   const auto board = cards_of(board_text);
   std::mt19937_64 rng(seed);
@@ -961,7 +961,9 @@ void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, 
     CHECK(s.river_pass());
     s.iterate(iters);
     const bool same = fingerprint_all(s) == f1;
-    if (!same) std::printf("  river pass differs at %d threads (%s, %d / %d hands)\n", threads, board_text, n[0], n[1]);
+    if (!same)
+      std::printf("  river pass differs at %d threads (%s, %d / %d hands)\n", threads, board_text, n[0],
+                  n[1]);
     CHECK(same);
   }
   OmahaSolver sw(tree, board, hs, v, o1);
@@ -979,16 +981,16 @@ void check_river_pass(const TreeConfig& cfg, const char* board_text, Variant v, 
 
 TEST(plo_engine_river_pass_bitwise) {
   // PLO4, several hand tiles (2,048 hands each), unraked and raked; PLO5; hold'em rule at K = 2.
-  check_river_pass(pl_config(Street::kRiver, 100, 1000, "50%,pot", "pot"), "Th8h4s3c2h", Variant::kPlo4, {5000, 4300},
-                   7, 12);
+  check_river_pass(pl_config(Street::kRiver, 100, 1000, "50%,pot", "pot"), "Th8h4s3c2h", Variant::kPlo4,
+                   {5000, 4300}, 7, 12);
   TreeConfig raked = pl_config(Street::kRiver, 40, 200, "33%,pot", "pot");
   raked.rake_rate = 0.05;
   raked.rake_cap = 3;
   check_river_pass(raked, "Kh9h4c2d7h", Variant::kPlo4, {2500, 2100}, 11, 10);
-  check_river_pass(pl_config(Street::kRiver, 100, 300, "pot", "pot"), "As7d7c3h2s", Variant::kPlo5, {1500, 1700}, 13,
-                   8);
-  check_river_pass(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"), "Qs9d6c3h2h", Variant::kNlhe, {700, 650},
-                   17, 20);
+  check_river_pass(pl_config(Street::kRiver, 100, 300, "pot", "pot"), "As7d7c3h2s", Variant::kPlo5,
+                   {1500, 1700}, 13, 8);
+  check_river_pass(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"), "Qs9d6c3h2h", Variant::kNlhe,
+                   {700, 650}, 17, 20);
 }
 
 TEST(plo_engine_estimate_memory) {
@@ -997,8 +999,10 @@ TEST(plo_engine_estimate_memory) {
     const char* board;
     int n0, n1, threads;
   };
-  const Case cases[] = {{Street::kRiver, "Th8h4s3c2h", 3000, 2500, 1}, {Street::kRiver, "Th8h4s3c2h", 3000, 2500, 6},
-                        {Street::kTurn, "Jc8d5d2s", 300, 250, 1},     {Street::kTurn, "Jc8d5d2s", 300, 250, 5},
+  const Case cases[] = {{Street::kRiver, "Th8h4s3c2h", 3000, 2500, 1},
+                        {Street::kRiver, "Th8h4s3c2h", 3000, 2500, 6},
+                        {Street::kTurn, "Jc8d5d2s", 300, 250, 1},
+                        {Street::kTurn, "Jc8d5d2s", 300, 250, 5},
                         {Street::kFlop, "Jc8d5d", 40, 30, 3}};
   std::mt19937_64 rng(5);
   for (const Case& c : cases) {
@@ -1011,8 +1015,8 @@ TEST(plo_engine_estimate_memory) {
     const OmahaSolver s(tree, board, hs, Variant::kPlo4, o);
     const OmahaMemory got = s.memory();
     // With the exact bin count every part is exact; with the bound (no hand sets yet) an upper bound.
-    const OmahaMemory est = OmahaSolver::estimate_memory(tree, {c.n0, c.n1}, 4, c.threads,
-                                                         SubsetIndex::count_bins(hs[0], hs[1]));
+    const OmahaMemory est =
+        OmahaSolver::estimate_memory(tree, {c.n0, c.n1}, 4, c.threads, SubsetIndex::count_bins(hs[0], hs[1]));
     const OmahaMemory bound = OmahaSolver::estimate_memory(tree, {c.n0, c.n1}, 4, c.threads);
     CHECK_EQ(got.total(), s.memory_bytes());
     CHECK_EQ(est.strategies, got.strategies);
@@ -1022,7 +1026,7 @@ TEST(plo_engine_estimate_memory) {
     CHECK_EQ(est.subsets, got.subsets);
     CHECK_EQ(est.scratch, got.scratch);
     CHECK(bound.total() >= got.total());
-    std::printf("  %s, %d threads: built %zu bytes (river pass %zu), estimate %zu, bound %zu\n", c.board, c.threads,
-                got.total(), got.river_pass, est.total(), bound.total());
+    std::printf("  %s, %d threads: built %zu bytes (river pass %zu), estimate %zu, bound %zu\n", c.board,
+                c.threads, got.total(), got.river_pass, est.total(), bound.total());
   }
 }

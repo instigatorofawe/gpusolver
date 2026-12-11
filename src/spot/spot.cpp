@@ -488,8 +488,8 @@ CheckResult check(const std::string& text) {
         // variant's is hu_postflop_omaha).
         const json* sg = member(*spotp, "game");
         const json* sv = sg && sg->is_object() ? member(*sg, "variant") : nullptr;
-        const bool plo_spot = sv && sv->is_string() && parse_variant(sv->get_ref<const std::string&>()) &&
-                              *sv != "nlhe";
+        const bool plo_spot =
+            sv && sv->is_string() && parse_variant(sv->get_ref<const std::string&>()) && *sv != "nlhe";
         const bool omaha = id ? id->is_string() && *id == kOmahaEngineId : plo_spot;
         const bool holdem = id ? id->is_string() && *id == kHuEngineId : !plo_spot;
         if (op && (omaha || holdem)) {
@@ -549,7 +549,8 @@ CheckResult check(const std::string& text) {
   std::optional<CapTiersIn> cap_tiers;  // UA5
   std::optional<double> tier_cap;      // the cap the tiers give this spot (rake_cap without tiers)
   BetLimit limit = BetLimit::kNoLimit;  // PL3: pot-limit hold'em solves on the HU engine too
-  Variant variant = Variant::kNlhe;     // PL4b: check_spot routes on the variant; each engine checks its own (plo.md §2.3)
+  // PL4b: check_spot routes on the variant; each engine checks its own (plo.md §2.3).
+  Variant variant = Variant::kNlhe;
   const json* game = member(s, "game");
   if (!game || !game->is_object()) {
     c.err("/game", "missing or not an object");
@@ -563,7 +564,8 @@ CheckResult check(const std::string& text) {
     else
       variant = *pv;
     limit = parse_game_limit(c, *game);
-    if (!member(*game, "limit")) limit = variant_info(variant).default_limit;  // plo*: pot-limit (plo.md §2.1)
+    if (!member(*game, "limit"))
+      limit = variant_info(variant).default_limit;  // plo*: pot-limit (plo.md §2.1)
     if (!member(*game, "bb")) c.err("/game/bb", "missing");
     bb = number(c, *game, "bb", "/game/bb", 1, 0, true);
     chip_unit = number(c, *game, "chip_unit", "/game/chip_unit", 1, 0, true);
@@ -770,8 +772,8 @@ CheckResult check(const std::string& text) {
         continue;
       }
       if (variant != Variant::kNlhe) {
-        // The PLO grammar (PL2, plo.md §4). Not evaluated here (a PLO6 range takes seconds): the engine's build and
-        // estimate report a range with no hand left on the board (pl4.md §11.3).
+        // The PLO grammar (PL2, plo.md §4). Not evaluated here (a PLO6 range takes seconds): the engine's
+        // build and estimate report a range with no hand left on the board (pl4.md §11.3).
         try {
           const PloRangeExpr e = PloRangeExpr::parse(r->get_ref<const std::string&>(), hole_cards(variant));
           for (const PloRangeDiagnostic& w : e.parse_warnings())
@@ -1358,7 +1360,8 @@ CheckResult check(const std::string& text) {
   // ---- normalized form (schemas/README.md §4) ----
   json n;
   n["schema"] = "gs.spot/2";
-  n["game"] = {{"variant", std::string(variant_name(variant))}, {"bb", bb}, {"sb", sb}, {"chip_unit", chip_unit}};
+  n["game"] = {
+      {"variant", std::string(variant_name(variant))}, {"bb", bb}, {"sb", sb}, {"chip_unit", chip_unit}};
   // game.limit is written for every spot except hold'em no-limit, whose keys stay as before (plo.md §2.1, PL0).
   if (variant != Variant::kNlhe || limit != BetLimit::kNoLimit) n["game"]["limit"] = limit_name(limit);
   n["game"]["ante"] = {{"mode", ante_mode}};
@@ -1368,10 +1371,11 @@ CheckResult check(const std::string& text) {
   if (cap_tiers) n["game"]["rake"]["cap_tiers"] = cap_tiers->to_json();  // UA5: keys change only with tiers
   n["seats"] = json::array();
   for (int i = 0; i < 2; ++i)
-    n["seats"].push_back({{"id", seats[i].id},
-                          {"stack", seats[i].stack},
-                          {"committed", committed_of(i)},
-                          {"range", variant == Variant::kNlhe ? ranges[i].to_string() : plo_ranges[size_t(i)]}});
+    n["seats"].push_back(
+        {{"id", seats[i].id},
+         {"stack", seats[i].stack},
+         {"committed", committed_of(i)},
+         {"range", variant == Variant::kNlhe ? ranges[i].to_string() : plo_ranges[size_t(i)]}});
   std::string bstr;
   for (Card cd : board) bstr += card_string(cd);
   n["start"] = {{"street", kStreetNames[street]}, {"board", bstr}, {"pot", pot}};
@@ -1866,7 +1870,8 @@ HuSpot compile(const std::string& json_text) {
   CheckResult r = check(json_text);
   if (const api::Diagnostic* e = r.first_error()) throw SpotError(e->pointer, e->message);
   if (!r.hu) throw SpotError("/seats", "the HU postflop engine needs exactly 2 seats");
-  if (r.hu->variant != Variant::kNlhe) throw SpotError("/game/variant", hu_variant_message(r.hu->variant));  // PL4b
+  if (r.hu->variant != Variant::kNlhe)
+    throw SpotError("/game/variant", hu_variant_message(r.hu->variant));  // PL4b
   return std::move(*r.hu);
 }
 

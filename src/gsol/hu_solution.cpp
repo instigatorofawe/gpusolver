@@ -142,7 +142,8 @@ class LoadedSolution final : public session::SolveBackend {
     // Save As (Solution::save, E7c): Standard always, Full when the opened file is Full (its state is copied).
     c.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
     if (save_mode_ == "full") c.save_modes |= 1u << uint32_t(api::SaveMode::kFull);
-    c.limits = {std::string(limit_name(spot_.config.limit))};  // PL4b: the solution's own limit (pl4.md §11.3)
+    c.limits = {
+        std::string(limit_name(spot_.config.limit))};  // PL4b: the solution's own limit (pl4.md §11.3)
     return c;
   }
   std::string spot_json() const override { return spot_.canonical_json; }

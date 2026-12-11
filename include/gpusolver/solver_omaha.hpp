@@ -1,23 +1,23 @@
 // OmahaSolver: Engine B made K-generic, the exact heads-up postflop engine for K-card hands (PLO package PL4,
 // docs/design/pl4.md; plo_scope.md §4.2-§4.3).
 //
-// Semantics are RefSolver's (docs/design/m3.md §2, solver.hpp): postflop-solver's discounted CFR with alternating
-// updates, best responses, exploitability (the mean best-response gain with rake), values. Units: chips; a
-// terminal pays (starting_pot / 2 + commit) / N per unit of joint reach, N = sum of w0(i) w1(j) over compatible
-// hand pairs, and a chance node scales the opponent reach by 1 / (52 - board cards - 2K) (hold'em's 45 / 44 at
-// K = 2). The variant picks K and the showdown rule (Variant::kNlhe: hold'em at K = 2, the PV1 regression;
-// kPlo4 / kPlo5 / kPlo6: the Omaha rule).
+// Semantics are RefSolver's (docs/design/m3.md §2, solver.hpp): postflop-solver's discounted CFR with
+// alternating updates, best responses, exploitability (the mean best-response gain with rake), values. Units:
+// chips; a terminal pays (starting_pot / 2 + commit) / N per unit of joint reach, N = sum of w0(i) w1(j) over
+// compatible hand pairs, and a chance node scales the opponent reach by 1 / (52 - board cards - 2K)
+// (hold'em's 45 / 44 at K = 2). The variant picks K and the showdown rule (Variant::kNlhe: hold'em at K = 2,
+// the PV1 regression; kPlo4 / kPlo5 / kPlo6: the Omaha rule).
 //
-// Hands come as HandSets (ascending colex ids; hand_set.hpp), and every per-hand array uses that order. Boards
-// are instantiated like TreeLayout's default provider (every card, ascending; a flop root's rivers turn-major),
-// so NodeRef board indices match the hold'em engines without isomorphism.
+// Hands come as HandSets (ascending colex ids; hand_set.hpp), and every per-hand array uses that order.
+// Boards are instantiated like TreeLayout's default provider (every card, ascending; a flop root's rivers
+// turn-major), so NodeRef board indices match the hold'em engines without isomorphism.
 //
-// Traversal: depth first with per-depth rows (pl4.md §3.2). The children of the first chance node on each path
-// run as thread-pool tasks, each summed into the parent in child order in f64, so results are bitwise identical
-// for every thread count. A river root with more than one thread runs the level-synchronous river pass instead
-// (pl4.md §11.4: reach top-down and values bottom-up tiled over hands, terminals in parallel), whose results are
-// bitwise those of the one-thread walk. Terminals: k_fold / k_showdown (omaha_terminal.hpp). iterate(),
-// best_response_values() and current_values() do not allocate.
+// Traversal: depth first with per-depth rows (pl4.md §3.2). The children of the first chance node on each
+// path run as thread-pool tasks, each summed into the parent in child order in f64, so results are bitwise
+// identical for every thread count. A river root with more than one thread runs the level-synchronous river
+// pass instead (pl4.md §11.4: reach top-down and values bottom-up tiled over hands, terminals in parallel),
+// whose results are bitwise those of the one-thread walk. Terminals: k_fold / k_showdown
+// (omaha_terminal.hpp). iterate(), best_response_values() and current_values() do not allocate.
 #pragma once
 
 #include <array>
@@ -116,11 +116,13 @@ class OmahaSolver {
   // Strategy bytes of a spot before building it (8 B x sum of action instances x padded hands; no isomorphism).
   static size_t estimate_strategy_bytes(const ActionTree& tree, std::array<int, 2> num_hands);
   // memory() of a spot before building it (pl4.md §11.5), with `threads` as OmahaSolverOptions::num_threads.
-  // `num_bins`: SubsetIndex::count_bins of the hand sets (then the estimate is exact), or 0 for the upper bound
-  // min(sum over 1 <= s < K of C(52 - board, s), M x (n0 + n1)) + 1 (the solver numbers only subsets that occur).
+  // `num_bins`: SubsetIndex::count_bins of the hand sets (then the estimate is exact), or 0 for the upper
+  // bound min(sum over 1 <= s < K of C(52 - board, s), M x (n0 + n1)) + 1 (the solver numbers only subsets
+  // that occur).
   static OmahaMemory estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
                                      uint32_t num_bins = 0);
-  // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins: exact).
+  // memory() after set_num_threads(threads) (estimate_memory with this solver's hands and subset bins:
+  // exact).
   OmahaMemory memory_at_threads(int threads) const;
   // Whether a traversal runs the river pass (a river root with more than one thread).
   bool river_pass() const;
@@ -178,13 +180,14 @@ class OmahaSolver {
   std::unique_ptr<ThreadPool> pool_;
   std::vector<float> slots_;  // per-child cfv rows of a parallel chance node
 
-  // The river pass (pl4.md §11.4): node order, row slots, terminals; rows allocated with more than one thread.
+  // The river pass (pl4.md §11.4): node order, row slots, terminals; rows allocated with more than one
+  // thread.
   struct RiverPlan {
-    std::vector<uint32_t> order;                    // decision and terminal nodes in pre-order
-    std::array<std::vector<int32_t>, 2> reach;      // [trav][node]: reach row (opponent hands)
-    std::vector<int32_t> out;                       // [node]: output row (-1 for the root: root_cfv_)
-    std::vector<uint32_t> terminals;                // showdowns first, then folds
-    int reach_rows = 0, out_rows = 0, max_k = 1;    // rows: max over trav / non-root nodes / max actions
+    std::vector<uint32_t> order;                  // decision and terminal nodes in pre-order
+    std::array<std::vector<int32_t>, 2> reach;    // [trav][node]: reach row (opponent hands)
+    std::vector<int32_t> out;                     // [node]: output row (-1 for the root: root_cfv_)
+    std::vector<uint32_t> terminals;              // showdowns first, then folds
+    int reach_rows = 0, out_rows = 0, max_k = 1;  // rows: max over trav / non-root nodes / max actions
     size_t rows() const { return size_t(reach_rows + out_rows + max_k + 1); }  // + sigma rows + denominators
   };
   static RiverPlan make_river_plan(const ActionTree& tree);

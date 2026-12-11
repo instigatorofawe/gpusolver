@@ -72,8 +72,8 @@ int clamp_threads(int requested, const Shape& s) {
   return std::clamp(t, 1, s.par_width);
 }
 
-// First depth with rows for worker w: participant 0 walks from the root; the others run chance children (below
-// the first chance depth) or, at a river root, only terminals of the river pass (no rows).
+// First depth with rows for worker w: participant 0 walks from the root; the others run chance children
+// (below the first chance depth) or, at a river root, only terminals of the river pass (no rows).
 size_t first_row_depth(const Shape& s, size_t w) {
   if (w == 0) return 0;
   return s.first_chance_depth >= 0 ? size_t(s.first_chance_depth + 1) : s.depth_actions.size();
@@ -321,7 +321,8 @@ OmahaSolver::RiverPlan OmahaSolver::make_river_plan(const ActionTree& tree) {
       if (nd.kind != NodeKind::kDecision) continue;
       const auto kids = tree.children(n);
       rp.max_k = std::max(rp.max_k, int(nd.num_children));
-      for (size_t a = 0; a < kids.size(); ++a) r[kids[a]] = nd.player == trav ? r[n] : next + int(a);  // consecutive
+      for (size_t a = 0; a < kids.size(); ++a)
+        r[kids[a]] = nd.player == trav ? r[n] : next + int(a);  // consecutive
       if (nd.player != trav) next += int(kids.size());
     }
     rp.reach_rows = std::max(rp.reach_rows, next);
@@ -398,8 +399,8 @@ OmahaMemory OmahaSolver::memory_at_threads(int threads) const {
                          threads > 0 ? threads : default_thread_count(), subsets_->num_bins());
 }
 
-OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k, int threads,
-                                         uint32_t num_bins) {
+OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int, 2> num_hands, int k,
+                                         int threads, uint32_t num_bins) {
   if (k < 2 || k > 6) throw std::invalid_argument("OmahaSolver::estimate_memory: k must be 2..6");
   OmahaMemory m;
   m.strategies = estimate_strategy_bytes(tree, num_hands);
@@ -418,15 +419,17 @@ OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int,
     all_subsets += c;
   }
   const uint64_t bins =
-      num_bins > 0 ? num_bins : 1 + std::min<uint64_t>(all_subsets, uint64_t(M) * uint64_t(num_hands[0] + num_hands[1]));
+      num_bins > 0 ? num_bins
+                   : 1 + std::min<uint64_t>(all_subsets, uint64_t(M) * uint64_t(num_hands[0] + num_hands[1]));
   for (int w = 0; w < t; ++w) {
     size_t f = 0, d64 = 0;
     for (size_t d = first_row_depth(sh, size_t(w)); d < depths; ++d) {
       f += (2 * size_t(sh.depth_actions[d]) + 1) * row;
       if (sh.chance_at[d]) d64 += row;
     }
-    m.workspace += f * 4 + d64 * 8 + row * 4 + (w == 0 ? row * 4 : 0);  // rows, accumulators, denom, root reach
-    m.scratch += size_t(bins) * 16 + size_t(max_hands) * (16 + 8);    // TerminalScratch::reserve
+    // Rows, accumulators, denominator, root reach.
+    m.workspace += f * 4 + d64 * 8 + row * 4 + (w == 0 ? row * 4 : 0);
+    m.scratch += size_t(bins) * 16 + size_t(max_hands) * (16 + 8);  // TerminalScratch::reserve
   }
   if (t > 1 && sh.first_chance_depth >= 0) m.workspace += size_t(sh.par_width) * row * 4;
   if (t > 1 && sh.first_chance_depth < 0) m.river_pass = make_river_plan(tree).rows() * row * 4;
@@ -637,8 +640,9 @@ void OmahaSolver::terminal(uint32_t node, int board, int trav, const float* reac
   }
 }
 
-// The level-synchronous river pass (pl4.md §11.4): the depth-first walk's per-node arithmetic in three phases, so
-// every value is bitwise the walk's. Buffers indexed by hand are shared across tiles: tiles partition the hands.
+// The level-synchronous river pass (pl4.md §11.4): the depth-first walk's per-node arithmetic in three
+// phases, so every value is bitwise the walk's. Buffers indexed by hand are shared across tiles: tiles
+// partition the hands.
 template <OmahaSolver::Mode M>
 void OmahaSolver::run_river_pass(int trav) {
   constexpr int kTile = 2048;
@@ -649,13 +653,15 @@ void OmahaSolver::run_river_pass(int trav) {
   float* denom = sigma + size_t(rp_.max_k) * row;
   const std::vector<int32_t>& rslot = rp_.reach[size_t(trav)];
   auto reach_of = [&](uint32_t n) { return reach_rows + size_t(rslot[n]) * row; };
-  auto out_of = [&](uint32_t n) { return rp_.out[n] < 0 ? root_cfv_[trav].data() : out_rows + size_t(rp_.out[n]) * row; };
+  auto out_of = [&](uint32_t n) {
+    return rp_.out[n] < 0 ? root_cfv_[trav].data() : out_rows + size_t(rp_.out[n]) * row;
+  };
   const int nt = num_hands(trav), no = num_hands(1 - trav);
   const HandSet& o = hands_[1 - trav];
   std::copy(o.weights.begin(), o.weights.end(), reach_of(0));
 
-  // 1. Opponent reach, top-down: each opponent decision's strategy into its children's (consecutive) reach rows,
-  // then times its own reach (the walk's cr[j] = s[j] * reach[j]).
+  // 1. Opponent reach, top-down: each opponent decision's strategy into its children's (consecutive) reach
+  // rows, then times its own reach (the walk's cr[j] = s[j] * reach[j]).
   pool_->parallel_for(0, size_t((no + kTile - 1) / kTile), 1, [&](size_t t, int) {
     const int j0 = int(t) * kTile, n = std::min(kTile, no - j0);
     for (uint32_t node : rp_.order) {
@@ -665,8 +671,10 @@ void OmahaSolver::run_river_pass(int trav) {
       const size_t st = size_t(stride_[nd.player]);
       const size_t off = offset(node, 0) + size_t(j0);
       float* dst = reach_of(tree_->children(node)[0]);
-      if constexpr (M == Mode::kTrain) normalize(regret_.data() + off, st, k, n, true, dst + j0, row, denom + j0);
-      else normalize(cum_.data() + off, st, k, n, false, dst + j0, row, denom + j0);
+      if constexpr (M == Mode::kTrain)
+        normalize(regret_.data() + off, st, k, n, true, dst + j0, row, denom + j0);
+      else
+        normalize(cum_.data() + off, st, k, n, false, dst + j0, row, denom + j0);
       const float* __restrict r = reach_of(node);
       for (int a = 0; a < k; ++a) {
         float* __restrict c = dst + size_t(a) * row;
@@ -746,9 +754,15 @@ void OmahaSolver::run_river_pass(int trav) {
 void OmahaSolver::run(Mode m, int trav) {
   if (river_pass()) {
     switch (m) {
-      case Mode::kTrain: run_river_pass<Mode::kTrain>(trav); return;
-      case Mode::kAverage: run_river_pass<Mode::kAverage>(trav); return;
-      case Mode::kBestResponse: run_river_pass<Mode::kBestResponse>(trav); return;
+      case Mode::kTrain:
+        run_river_pass<Mode::kTrain>(trav);
+        return;
+      case Mode::kAverage:
+        run_river_pass<Mode::kAverage>(trav);
+        return;
+      case Mode::kBestResponse:
+        run_river_pass<Mode::kBestResponse>(trav);
+        return;
     }
   }
   Worker& w = *workers_[0];

@@ -280,10 +280,10 @@ Capabilities Solution::capabilities() const noexcept {
     std::lock_guard<std::mutex> lk(impl_->meta_mu);
     c = impl_->caps;
   }
-  // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their own
-  // value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do standalone
-  // three-way postflop spots (MC14: max_seats 3, runout reports are heads-up).
-  // PL4b: hold'em only (the runout report reads 1,326-combo node views; a PLO solution's variants do not list nlhe).
+  // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their
+  // own value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do
+  // standalone three-way postflop spots (MC14: max_seats 3, runout reports are heads-up). PL4b: hold'em only
+  // (the runout report reads 1,326-combo node views; a PLO solution's variants do not list nlhe).
   if (!c.preflop && c.max_seats <= 2 && detail::holdem_variant(c)) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;

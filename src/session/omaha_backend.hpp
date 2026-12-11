@@ -1,15 +1,16 @@
 // OmahaBackend: the exact heads-up postflop PLO engine hu_postflop_omaha behind JobCore (contract C8's
 // SolveBackend; docs/design/pl4.md §11).
 //
-// An adapter over OmahaSolver (pl4.md §11.2: no common interface with gs::Solver). Build: check the spot (a PLO
-// variant; hold'em spots are refused at /game/variant), build the tree, count each seat's live hands, compare the
-// memory estimate with the available memory (pl4.md §11.5; kOutOfMemory before anything large is allocated unless
-// the engine option memory_check is false), build the hand sets and the solver. Metrics as the hold'em engine's
-// (HuBackend): exploitability_pct / _chips from one best response (plus one average-profile traversal with rake),
-// mes_seat0/1, ev_seat0/1 from the last value pass (root values). Queries: nav::Navigator in tree-only mode (paths,
-// Pio ids, line headers, chance views; boards are every card, as the solver instantiates them) plus the range-level
-// fields of NodeView (seat_combos, action_combos, action_freq; seat_ev at the root) computed from the solver's
-// average strategies; no per-hand arrays (PL6's query_hands), no saves (PL5), no node locking.
+// An adapter over OmahaSolver (pl4.md §11.2: no common interface with gs::Solver). Build: check the spot (a
+// PLO variant; hold'em spots are refused at /game/variant), build the tree, count each seat's live hands,
+// compare the memory estimate with the available memory (pl4.md §11.5; kOutOfMemory before anything large is
+// allocated unless the engine option memory_check is false), build the hand sets and the solver. Metrics as
+// the hold'em engine's (HuBackend): exploitability_pct / _chips from one best response (plus one
+// average-profile traversal with rake), mes_seat0/1, ev_seat0/1 from the last value pass (root values).
+// Queries: nav::Navigator in tree-only mode (paths, Pio ids, line headers, chance views; boards are every
+// card, as the solver instantiates them) plus the range-level fields of NodeView (seat_combos, action_combos,
+// action_freq; seat_ev at the root) computed from the solver's average strategies; no per-hand arrays (PL6's
+// query_hands), no saves (PL5), no node locking.
 #pragma once
 
 #include <array>
@@ -61,18 +62,19 @@ class OmahaBackend final : public SolveBackend {
   const spot::HuSpot& spot() const { return spot_; }
 
  private:
-  // Along a walk: the solver's board instance and both seats' reach (initial weight x own average strategy, 0 for
-  // hands touching the state's board) at every state.
+  // Along a walk: the solver's board instance and both seats' reach (initial weight x own average strategy, 0
+  // for hands touching the state's board) at every state.
   struct PathState {
     std::vector<int> boards;
     std::vector<std::array<std::vector<float>, 2>> reach;
   };
   PathState path_state(const nav::Walk& w) const;
-  void fill_range_fields(const nav::Walk& w, const PathState& ps, const api::NodeQuery& q, api::NodeView& v) const;
+  void fill_range_fields(const nav::Walk& w, const PathState& ps, const api::NodeQuery& q,
+                         api::NodeView& v) const;
   void refresh_values(const api::NodeQuery& q);
   void fill_line_freqs(const nav::Walk& w, const PathState& ps, std::vector<api::NodeHeader>& line) const;
-  // The thread count set_performance applies: `threads` (0 = all cores), or with memory_check the largest count
-  // between the current one and it whose extra workers and river-pass rows fit in the available memory.
+  // The thread count set_performance applies: `threads` (0 = all cores), or with memory_check the largest
+  // count between the current one and it whose extra workers and river-pass rows fit in the available memory.
   int threads_that_fit(int32_t threads) const;
 
   spot::HuSpot spot_;

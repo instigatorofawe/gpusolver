@@ -203,9 +203,10 @@ EngineInfoVec engines() noexcept {
     e.caps.node_locking = true;
     e.metrics.push_back({"gain_pct_seat0", "Best-response gain seat 0", "% pot", true});
     e.metrics.push_back({"gain_pct_seat1", "Best-response gain seat 1", "% pot", true});
-    // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines; PL4b: the exact
-    // heads-up PLO engine last (pl4.md §11.3).
-    return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info(), spot::omaha_engine_info()};
+    // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines; PL4b:
+    // the exact heads-up PLO engine last (pl4.md §11.3).
+    return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info(),
+            spot::omaha_engine_info()};
   } catch (...) {
     return {};
   }

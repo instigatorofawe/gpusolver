@@ -95,9 +95,9 @@ struct HuSpot {
   // players who saw the flop; by players dealt in is refused) rake_cap is the cap the tiers give two players.
   double rake_pct = 0;
   std::optional<double> rake_cap;
-  // PL4b (pl4.md §11.3): game.variant. For a PLO variant (K-card hands) the seats' ranges are `plo_ranges` (normalized
-  // PloRangeExpr text, per engine player) and `ranges` / `hands` stay empty; hu_postflop refuses such a spot,
-  // hu_postflop_omaha solves it.
+  // PL4b (pl4.md §11.3): game.variant. For a PLO variant (K-card hands) the seats' ranges are `plo_ranges`
+  // (normalized PloRangeExpr text, per engine player) and `ranges` / `hands` stay empty; hu_postflop refuses
+  // such a spot, hu_postflop_omaha solves it.
   Variant variant = Variant::kNlhe;
   std::array<std::string, 2> plo_ranges;
 };
@@ -247,17 +247,18 @@ LayoutOptions engine_layout(bool isomorphism);
 // ---------------------------------------------------------------------------------------------------------
 inline constexpr const char* kOmahaEngineId = "hu_postflop_omaha";
 struct OmahaEngineOptions {
-  bool memory_check = true;           // refuse a build whose estimate exceeds the available memory (§11.5)
-  uint64_t test_available_bytes = 0;  // "_test_available_bytes" (tests): the available memory the check assumes
+  bool memory_check = true;  // refuse a build whose estimate exceeds the available memory (§11.5)
+  // "_test_available_bytes" (tests): the available memory the check assumes.
+  uint64_t test_available_bytes = 0;
 };
 // Parses EngineOptions::engine_json (empty = defaults). Throws std::invalid_argument naming the bad member.
 OmahaEngineOptions parse_omaha_engine_json(const std::string& engine_json);
 api::EngineInfo omaha_engine_info();
 // The engine's error at /game/variant for a hold'em spot.
 std::string omaha_variant_message();
-// Live hands (weight > 0, not touching the board) per engine player of a checked PLO spot, without building the
-// hand sets. Throws SpotError at /seats/<i>/range when a seat has none (the range matches no hand, or none is
-// left on the board). PLO6 full ranges take seconds (every hand is matched).
+// Live hands (weight > 0, not touching the board) per engine player of a checked PLO spot, without building
+// the hand sets. Throws SpotError at /seats/<i>/range when a seat has none (the range matches no hand, or
+// none is left on the board). PLO6 full ranges take seconds (every hand is matched).
 std::array<int, 2> omaha_hand_counts(const HuSpot& s);
 // The hand sets (OmahaSolver's input) of a checked PLO spot; errors as omaha_hand_counts.
 std::array<HandSet, 2> omaha_hand_sets(const HuSpot& s);

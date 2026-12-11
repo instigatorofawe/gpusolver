@@ -1,5 +1,6 @@
-// PL4b: the exact K-card engine hu_postflop_omaha before anything is built: registry entry, engine options, hand
-// counts and hand sets of a checked PLO spot, the memory model and estimate() (docs/design/pl4.md §11.3, §11.5).
+// PL4b: the exact K-card engine hu_postflop_omaha before anything is built: registry entry, engine options,
+// hand counts and hand sets of a checked PLO spot, the memory model and estimate() (docs/design/pl4.md §11.3,
+// §11.5).
 
 #include <algorithm>
 #include <cctype>
@@ -7,8 +8,8 @@
 #include <stdexcept>
 
 #include "gpusolver/hand_space.hpp"
-#include "gpusolver/plo_range.hpp"
 #include "gpusolver/platform.hpp"
+#include "gpusolver/plo_range.hpp"
 #include "spot/json.hpp"
 #include "spot/spot.hpp"
 
@@ -29,7 +30,8 @@ OmahaEngineOptions parse_omaha_engine_json(const std::string& engine_json) {
   for (auto it = j.begin(); it != j.end(); ++it) {
     if (it.value().is_null()) continue;
     if (it.key() == "memory_check") {
-      if (!it->is_boolean()) throw std::invalid_argument("engine options: memory_check must be true or false");
+      if (!it->is_boolean())
+        throw std::invalid_argument("engine options: memory_check must be true or false");
       o.memory_check = *it;
     } else if (it.key() == "_test_available_bytes") {
       if (!it->is_number() || !(it->get<double>() > 0))
@@ -69,13 +71,16 @@ api::EngineInfo omaha_engine_info() {
 }
 
 std::string omaha_variant_message() {
-  return "the PLO engine (hu_postflop_omaha) solves \"plo4\", \"plo5\" and \"plo6\"; a hold'em spot solves on "
+  return "the PLO engine (hu_postflop_omaha) solves \"plo4\", \"plo5\" and \"plo6\"; a hold'em spot solves "
+         "on "
          "hu_postflop";
 }
 
 namespace {
 
-std::string range_ptr(const HuSpot& s, int p) { return "/seats/" + std::to_string(s.seat[size_t(p)]) + "/range"; }
+std::string range_ptr(const HuSpot& s, int p) {
+  return "/seats/" + std::to_string(s.seat[size_t(p)]) + "/range";
+}
 
 PloRangeExpr parse_range(const HuSpot& s, int p) {
   try {
@@ -90,8 +95,9 @@ void require_plo(const HuSpot& s) {
 }
 
 [[noreturn]] void no_hands(const HuSpot& s, int p, bool matched) {
-  throw SpotError(range_ptr(s, p), matched ? "no hand of the range is left on this board (every hand touches it)"
-                                           : "the range matches no hands");
+  throw SpotError(range_ptr(s, p), matched
+                                       ? "no hand of the range is left on this board (every hand touches it)"
+                                       : "the range matches no hands");
 }
 
 }  // namespace
@@ -139,8 +145,8 @@ OmahaMemoryPlan omaha_memory(const ActionTree& tree, Variant v, std::array<int, 
                              uint32_t num_bins) {
   OmahaMemoryPlan m;
   m.solver = OmahaSolver::estimate_memory(tree, num_hands, hole_cards(v), threads, num_bins);
-  // HandSet: id 4 + cards 8 + mask 8 + weight 4 bytes; built from vectors of the hands and weights (12 B) and the
-  // solver's copy: 3 x 24 B per hand is the peak.
+  // HandSet: id 4 + cards 8 + mask 8 + weight 4 bytes; built from vectors of the hands and weights (12 B) and
+  // the solver's copy: 3 x 24 B per hand is the peak.
   m.inputs = uint64_t(num_hands[0] + num_hands[1]) * 72;
   return m;
 }
@@ -186,21 +192,23 @@ api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOpti
   const OmahaMemoryPlan m = omaha_memory(tree, s.variant, n, opts.threads);
   est.bytes = m.total();
   est.bytes_available = omaha_available_bytes(eo);
-  est.fits_ram = double(est.bytes) <= 0.7 * double(est.bytes_available);  // the hold'em engine's rule (gui.md §2.3)
+  // The hold'em engine's rule (gui.md §2.3).
+  est.fits_ram = double(est.bytes) <= 0.7 * double(est.bytes_available);
   auto gib = [](uint64_t b) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.2f GB", double(b) / 1e9);
     return std::string(buf);
   };
   if (est.bytes > est.bytes_available)
-    est.warnings.push_back("memory " + gib(est.bytes) + " is more than the available " + gib(est.bytes_available) +
+    est.warnings.push_back("memory " + gib(est.bytes) + " is more than the available " +
+                           gib(est.bytes_available) +
                            (eo.memory_check ? ": the build will refuse this spot" : ""));
   else if (!est.fits_ram)
     est.warnings.push_back("memory " + gib(est.bytes) + " is more than 70% of the available " +
                            gib(est.bytes_available));
-  const int threads = std::clamp(opts.threads > 0 ? opts.threads : default_thread_count(), 1,
-                                 tree.count(NodeKind::kChance) > 0 ? kNumCards - (3 + s0)
-                                                                   : OmahaSolver::kRiverMaxThreads);
+  const int threads =
+      std::clamp(opts.threads > 0 ? opts.threads : default_thread_count(), 1,
+                 tree.count(NodeKind::kChance) > 0 ? kNumCards - (3 + s0) : OmahaSolver::kRiverMaxThreads);
   json d = {{"variant", std::string(variant_name(s.variant))},
             {"hands", json::array({n[0], n[1]})},
             {"threads", threads},

@@ -10,8 +10,8 @@
 namespace gs::app {
 
 std::string estimate_engine_id(const std::string& engine_id) {
-  // The heads-up engine's test ids ("hu_postflop_stub*", "hu_postflop_fixtures") estimate as hu_postflop; a real
-  // engine whose id extends it (PL4b: hu_postflop_omaha) is its own.
+  // The heads-up engine's test ids ("hu_postflop_stub*", "hu_postflop_fixtures") estimate as hu_postflop; a
+  // real engine whose id extends it (PL4b: hu_postflop_omaha) is its own.
   const bool hu_test_id = engine_id.starts_with("hu_postflop_stub") || engine_id == "hu_postflop_fixtures";
   return hu_test_id ? std::string("hu_postflop") : engine_id;
 }

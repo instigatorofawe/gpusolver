@@ -46,7 +46,8 @@ class SubsetIndex {
   int32_t same_hand(int trav, int i) const { return same_[trav][size_t(i)]; }
   CardMask bin_mask(uint32_t bin) const { return bin_mask_[bin]; }  // the subset of a bin (0 for bin 0)
   size_t memory_bytes() const;
-  // num_bins() of SubsetIndex(h0, h1) without building it (a bitmap over the global subset slots; pl4.md §11.5).
+  // num_bins() of SubsetIndex(h0, h1) without building it (a bitmap over the global subset slots; pl4.md
+  // §11.5).
   static uint32_t count_bins(const HandSet& h0, const HandSet& h1);
 
  private:

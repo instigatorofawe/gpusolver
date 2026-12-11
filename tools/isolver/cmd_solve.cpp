@@ -39,10 +39,12 @@ const char* const kHelp =
     "(--max-iters, the document's targets.max_iterations) is a round: traversals_per_iteration MCCFR\n"
     "iterations, each one traversal per seat (nlhe_mccfr), or one DCFR iteration (pushfold_exact); --target\n"
     "is in the engine's primary metric (mbb/hand), and a limit is required. A postflop spot of three seats\n"
-    "solves on nlhe_mccfr too (abstracted: engine option abstraction.fingerprint is required); its --target is\n"
+    "solves on nlhe_mccfr too (abstracted: engine option abstraction.fingerprint is required); its --target "
+    "is\n"
     "a sampled exploitability estimate in % of the starting pot.\n"
     "\n"
-    "A heads-up postflop PLO spot (game.variant plo4, plo5 or plo6) solves on hu_postflop_omaha (exact, CPU).\n"
+    "A heads-up postflop PLO spot (game.variant plo4, plo5 or plo6) solves on hu_postflop_omaha (exact, "
+    "CPU).\n"
     "Its solutions cannot be saved yet: solve it with --no-save (the results are printed).\n"
     "\n"
     "Autosave: an nlhe_mccfr solve writes a Full save to OUT.isol.autosave every checkpoint_every_s seconds\n"
@@ -184,7 +186,8 @@ int cmd_solve(int argc, char** argv, int first) {
   const auto out_arg = a.get("output");
   if (no_save && out_arg) throw UsageError("solve", "-o and --no-save exclude each other");
   if (no_save && a.get("save")) throw UsageError("solve", "--save and --no-save exclude each other");
-  if (!no_save && (!out_arg || out_arg->empty())) throw UsageError("solve", "missing -o OUT.isol (or --no-save)");
+  if (!no_save && (!out_arg || out_arg->empty()))
+    throw UsageError("solve", "missing -o OUT.isol (or --no-save)");
   if (out_arg && *out_arg == "-") throw UsageError("solve", "-o: a solution needs a file, not stdout");
   const std::optional<std::string> out = no_save ? std::optional<std::string>(std::string()) : out_arg;
   const bool quiet = a.flag("quiet"), verbose = a.flag("verbose") && !quiet;
@@ -271,14 +274,19 @@ int cmd_solve(int argc, char** argv, int first) {
     primary_unit = "% pot";
   }
 
-  // PL4b: hu_postflop_omaha is exact and CPU only: the hold'em engine's backend and isomorphism flags do nothing.
+  // PL4b: hu_postflop_omaha is exact and CPU only: the hold'em engine's backend and isomorphism flags do
+  // nothing.
   if (s.engine_id == "hu_postflop_omaha" && (backend || a.flag("no-isomorphism")))
-    print_note("note: --backend and --no-isomorphism do not apply to hu_postflop_omaha (CPU, no isomorphism); ignored");
-  // PL4b: an engine without save modes (hu_postflop_omaha) solves only with --no-save; say so before the build.
+    print_note(
+        "note: --backend and --no-isomorphism do not apply to hu_postflop_omaha (CPU, no isomorphism); "
+        "ignored");
+  // PL4b: an engine without save modes (hu_postflop_omaha) solves only with --no-save; say so before the
+  // build.
   if (!no_save)
     for (const EngineInfo& e : engines())
       if (e.id == s.engine_id && e.caps.save_modes == 0)
-        throw Failure(s.engine_id + " cannot save solutions yet: solve with --no-save (the results are printed)");
+        throw Failure(s.engine_id +
+                      " cannot save solutions yet: solve with --no-save (the results are printed)");
 
   if (cont) {
     if (!no_save) check_writable(*out);

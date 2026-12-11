@@ -107,7 +107,8 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
   const std::string prefix = join_steps(steps, 0, at);
   const std::vector<std::string> suffix(steps.begin() + std::ptrdiff_t(at) + 1, steps.end());
   if (!holdem_variant(b.capabilities()))  // PL4b: a PLO solution's node views have no 1,326-combo arrays
-    return failed(t, {Code::kUnsupported, "runout reports are available for hold'em solutions only", steps[at]});
+    return failed(t,
+                  {Code::kUnsupported, "runout reports are available for hold'em solutions only", steps[at]});
 
   const ChanceView cv = b.chance(prefix);  // kNotFound (token), kInvalidArgument (not a chance node)
   if (!cv.status.ok()) return failed(t, cv.status);

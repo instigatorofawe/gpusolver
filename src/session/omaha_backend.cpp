@@ -15,9 +15,12 @@ namespace {
 
 ThreadQos qos_of(api::Performance perf) {  // HuBackend::qos_for (gui.md §3.6)
   switch (perf) {
-    case api::Performance::kBackground: return ThreadQos::kUtility;
-    case api::Performance::kMax: return ThreadQos::kUserInteractive;
-    case api::Performance::kBalanced: break;
+    case api::Performance::kBackground:
+      return ThreadQos::kUtility;
+    case api::Performance::kMax:
+      return ThreadQos::kUserInteractive;
+    case api::Performance::kBalanced:
+      break;
   }
   return ThreadQos::kUserInitiated;
 }
@@ -41,19 +44,21 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
   set_phase("tree");
   eopt_ = spot::parse_omaha_engine_json(req.options.engine_json);
   const spot::CheckResult r = spot::check(req.spot_json);
-  if (const api::Diagnostic* e = r.first_error(); e && r.legacy) throw BuildError(api::Code::kFormat, e->pointer + ": " + e->message);
+  if (const api::Diagnostic* e = r.first_error(); e && r.legacy)
+    throw BuildError(api::Code::kFormat, e->pointer + ": " + e->message);
   if (const api::Diagnostic* e = r.first_error())
     throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
   spot_ = *r.hu;
   spot_json_ = r.normalized_json;
   spot_key_ = r.spot_key;
-  if (spot_.variant == Variant::kNlhe) throw std::invalid_argument("/game/variant: " + spot::omaha_variant_message());
+  if (spot_.variant == Variant::kNlhe)
+    throw std::invalid_argument("/game/variant: " + spot::omaha_variant_message());
   for (const api::Diagnostic& d : r.diagnostics)
     if (d.severity == 1) log("Warning: " + d.pointer + ": " + d.message);
   tree_ = std::make_unique<ActionTree>(spot_.tree);
 
-  // The memory check before anything large is allocated (pl4.md §11.5): hand counts, then the estimate with the
-  // subset-bin bound.
+  // The memory check before anything large is allocated (pl4.md §11.5): hand counts, then the estimate with
+  // the subset-bin bound.
   std::array<int, 2> n{};
   try {
     n = spot::omaha_hand_counts(spot_);
@@ -65,17 +70,20 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
   const uint64_t avail = spot::omaha_available_bytes(eopt_);
   {
     char buf[240];
-    std::snprintf(buf, sizeof buf, "Building tree... %s, %d flop / %d turn / %d river decisions; %d / %d hands; %s",
-                  std::string(variant_name(spot_.variant)).c_str(), tree_->count(Street::kFlop, NodeKind::kDecision),
-                  tree_->count(Street::kTurn, NodeKind::kDecision), tree_->count(Street::kRiver, NodeKind::kDecision),
-                  n[0], n[1], gb(plan.total()).c_str());
+    std::snprintf(
+        buf, sizeof buf, "Building tree... %s, %d flop / %d turn / %d river decisions; %d / %d hands; %s",
+        std::string(variant_name(spot_.variant)).c_str(), tree_->count(Street::kFlop, NodeKind::kDecision),
+        tree_->count(Street::kTurn, NodeKind::kDecision), tree_->count(Street::kRiver, NodeKind::kDecision),
+        n[0], n[1], gb(plan.total()).c_str());
     log(buf);
   }
   if (plan.total() > avail) {
-    const std::string m = "this spot needs " + gb(plan.total()) + " of memory, " + gb(avail) + " is available";
+    const std::string m =
+        "this spot needs " + gb(plan.total()) + " of memory, " + gb(avail) + " is available";
     if (eopt_.memory_check)
-      throw BuildError(api::Code::kOutOfMemory, m + " (narrow the ranges or the tree; engine option memory_check: "
-                                                    "false builds anyway)");
+      throw BuildError(api::Code::kOutOfMemory,
+                       m + " (narrow the ranges or the tree; engine option memory_check: "
+                           "false builds anyway)");
     log("Warning: " + m + "; memory_check is off");
   }
 
@@ -95,9 +103,9 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
   solver_ = std::make_unique<OmahaSolver>(*tree_, spot_.board, std::move(hands), spot_.variant, o);
   {
     char buf[200];
-    std::snprintf(buf, sizeof buf, "Allocated %s (strategies %s), %d threads%s", gb(solver_->memory_bytes()).c_str(),
-                  gb(solver_->strategy_bytes()).c_str(), solver_->num_threads(),
-                  solver_->river_pass() ? ", river pass" : "");
+    std::snprintf(buf, sizeof buf, "Allocated %s (strategies %s), %d threads%s",
+                  gb(solver_->memory_bytes()).c_str(), gb(solver_->strategy_bytes()).c_str(),
+                  solver_->num_threads(), solver_->river_pass() ? ", river pass" : "");
     log(buf);
   }
   nav::SpotMeta meta;
@@ -106,7 +114,8 @@ void OmahaBackend::build(const BuildRequest& req, const PhaseFn& set_phase, cons
     m.id = spot_.seat_id[size_t(s)];
     m.role = s == 0 ? "OOP" : "IP";
     m.stack = tree_->config().effective_stack;
-    m.start_committed = spot_.start_committed[size_t(s)] / spot_.chip_unit;  // engine chips (as compile_hu_spot)
+    // Engine chips (as compile_hu_spot).
+    m.start_committed = spot_.start_committed[size_t(s)] / spot_.chip_unit;
   }
   // Tree-only mode: no hold'em hands, no isomorphism; the solver's boards are every card in the same order.
   nav_ = std::make_unique<nav::Navigator>(*tree_, spot_.board, std::array<std::vector<Hole>, 2>{},
@@ -132,8 +141,9 @@ api::Capabilities OmahaBackend::capabilities() const {
 }
 
 std::string OmahaBackend::provenance_json() const {
-  std::string s = "{\"engine\":\"hu_postflop_omaha\",\"version\":" + json::quote(build_info()) +
-                  ",\"backend\":\"cpu\",\"options\":{\"memory_check\":" + (eopt_.memory_check ? "true" : "false") + "}";
+  std::string s =
+      "{\"engine\":\"hu_postflop_omaha\",\"version\":" + json::quote(build_info()) +
+      ",\"backend\":\"cpu\",\"options\":{\"memory_check\":" + (eopt_.memory_check ? "true" : "false") + "}";
   if (solver_) s += ",\"iterations\":" + std::to_string(solver_->iterations());
   return s + "}";
 }
@@ -141,12 +151,13 @@ std::string OmahaBackend::provenance_json() const {
 void OmahaBackend::set_performance(api::Performance perf, int32_t threads) {
   perf_ = perf;
   set_current_thread_qos(qos_of(perf));
-  if (solver_) solver_->set_num_threads(eopt_.memory_check ? threads_that_fit(threads) : threads);  // 0 = all cores
+  if (solver_)
+    solver_->set_num_threads(eopt_.memory_check ? threads_that_fit(threads) : threads);  // 0 = all cores
 }
 
 int OmahaBackend::threads_that_fit(int32_t threads) const {
-  // The build checked its own thread count (pl4.md §11.5); more threads add workspaces, terminal scratch and (river
-  // roots) the river-pass rows, so a raise checks the extra bytes against the memory available now.
+  // The build checked its own thread count (pl4.md §11.5); more threads add workspaces, terminal scratch and
+  // (river roots) the river-pass rows, so a raise checks the extra bytes against the memory available now.
   const int cur = solver_->num_threads();
   const int want = threads > 0 ? threads : default_thread_count();
   if (want <= cur) return want;  // fewer threads never need more memory
@@ -216,7 +227,8 @@ OmahaBackend::PathState OmahaBackend::path_state(const nav::Walk& w) const {
     ps.reach[i + 1] = ps.reach[i];
     ps.boards[i + 1] = ps.boards[i];
     if (w.steps[i].deal) {
-      // The child instance dealing this card (boards ascend by card within a parent, as OmahaSolver builds them).
+      // The child instance dealing this card (boards ascend by card within a parent, as OmahaSolver builds
+      // them).
       const Street next = tree_->node(w.nodes[i + 1]).street;
       const auto [b0, b1] = solver_->child_boards(n.street, ps.boards[i]);
       int found = -1;
@@ -274,7 +286,8 @@ void OmahaBackend::fill_range_fields(const nav::Walk& w, const PathState& ps, co
   }
 }
 
-void OmahaBackend::fill_line_freqs(const nav::Walk& w, const PathState& ps, std::vector<api::NodeHeader>& line) const {
+void OmahaBackend::fill_line_freqs(const nav::Walk& w, const PathState& ps,
+                                   std::vector<api::NodeHeader>& line) const {
   for (size_t i = 0; i < line.size() && i < w.size(); ++i) {
     const TreeNode& n = tree_->node(w.nodes[i]);
     if (n.kind != NodeKind::kDecision) continue;
@@ -286,7 +299,8 @@ void OmahaBackend::fill_line_freqs(const nav::Walk& w, const PathState& ps, std:
     for (int h = 0; h < nh; ++h) {
       if (r[size_t(h)] <= 0.f) continue;
       tot += r[size_t(h)];
-      for (int a = 0; a < n.num_children; ++a) f[size_t(a)] += double(r[size_t(h)]) * st[size_t(a) * size_t(nh) + size_t(h)];
+      for (int a = 0; a < n.num_children; ++a)
+        f[size_t(a)] += double(r[size_t(h)]) * st[size_t(a) * size_t(nh) + size_t(h)];
     }
     for (double& x : f) x = tot > 0 ? x / tot : 0;
     line[i].action_freq = std::move(f);
@@ -310,8 +324,8 @@ api::LineResult OmahaBackend::line(const std::string& path) {
   return r;
 }
 
-// Root values on request (the hold'em engine's rule, nodeview.md §6): a query that does not allow stale values runs
-// a value pass first when the last one is older than the solve.
+// Root values on request (the hold'em engine's rule, nodeview.md §6): a query that does not allow stale
+// values runs a value pass first when the last one is older than the solve.
 void OmahaBackend::refresh_values(const api::NodeQuery& q) {
   if ((q.fields & api::kValues) && !q.allow_stale_values && (!have_ev_ || ev_it_ != solver_->iterations()))
     value_pass();
