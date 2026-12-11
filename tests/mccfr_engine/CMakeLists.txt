@@ -125,3 +125,8 @@ add_test(NAME gpusolver_mccfr_mc12b_multiway_smoke
   COMMAND mc12a_lbr train --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/6max_100bb_blueprint.ispot
           --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,2 --deals 64 --lbr-threads 2 --samples 64
           --boards 8 --paper --h2h-prev --h2h-deals 200 --json ${CMAKE_CURRENT_BINARY_DIR}/mc12b_multiway_smoke.json)
+
+# PL8 (docs/design/pl8.md §5): the deal-and-bucket microbenchmark runs (a few ms per row) and the brute-force class
+# check for PLO4 (G1; PLO6 is a manual run, about 6 s on 4 threads).
+add_test(NAME gpusolver_pl8_bench_smoke COMMAND pl8_plo bench --smoke --threads 2)
+add_test(NAME gpusolver_pl8_classes_plo4 COMMAND pl8_plo classes --cards 4 --threads 2)

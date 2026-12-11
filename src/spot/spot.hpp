@@ -150,6 +150,12 @@ CheckResult check(const std::string& json_text);
 // library index and the gs.sol/2 writer of the MCCFR engines use too. Never throws for bad input.
 // `legacy` and `preflop_rooted` are set as by check(); `hu` stays empty.
 CheckResult check_preflop(const std::string& json_text);
+// PL8 (docs/design/pl8.md §2.4): check_preflop without the preflop engines' refusals of Omaha variants and pot-limit
+// (PL3r), for the MCCFR core's variant game. The normalized spot writes game.variant, game.limit for every spot but
+// hold'em no-limit (plo.md §2.1), the `allow` all-in bit as "max" under pot-limit (pl3r.md §3.1) and Omaha ranges in
+// the PLO grammar's normalized form (plo.md §4). For hold'em no-limit spots the result is check_preflop's. The API
+// path (check_spot, the backends, the library) keeps check_preflop until the backend takes the variant's classes.
+CheckResult check_preflop_variant(const std::string& json_text);
 // MC10: the heads-up postflop spot of a blueprint's flop root (the projection of preflop_scope.md §5.6; spot_v2.md
 // §5.6): seats [OOP, IP] = the root's two live seats in seat order (postflop action order), each with the
 // effective stack behind (the smaller of the two: chips beyond it are never at risk) and `committed` = its

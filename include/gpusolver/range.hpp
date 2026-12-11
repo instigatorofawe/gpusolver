@@ -79,5 +79,10 @@ enum class Dealable : uint8_t { kYes, kNo, kUnknown };
 inline constexpr uint64_t kDealableBudget = uint64_t(1) << 20;
 Dealable ranges_dealable(std::span<const std::array<float, kNumCombos>> weights,
                          uint64_t budget = kDealableBudget);
+// PL8: the same search over any hand size (Omaha's K-card hands): per seat the card masks of the hands with
+// weight > 0 (a full K-card range need not be listed: it always deals when the seats fit the deck). An empty list is
+// kNo. A counting bound answers kNo first when the seats' hands need more of one card, rank or suit than the deck
+// has (three seats of "AA**"), which the search could not exhaust within its budget.
+Dealable hands_dealable(std::span<const std::vector<CardMask>> support, uint64_t budget = kDealableBudget);
 
 }  // namespace gs

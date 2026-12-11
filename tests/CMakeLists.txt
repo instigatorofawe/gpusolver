@@ -194,7 +194,8 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread")
     -mc12b_mwlbr_hu_pushfold_br -mc12b_mwlbr_seat_reduction -mc12b_mwlbr_hu_blueprint_vs_mc12a
     -mc14_flop_sampled_best_response -mc14_river_exact_best_response -mc14_api_three_way_flop_solve_save_open
     -mc19_values_hu_equity_leaves_exact -mc19_values_3way_pushfold_vs_brute_force -mc8_class_game_leaves_match_es_game
-    -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown)
+    -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown
+    -pl8_classes_plo5_orbits)  # PL8: a single-threaded brute force over 2.6M hands x 24 suit permutations
   # The app core: JobModel, the query worker, loaders, the registry, workspaces; not the real-engine exact solve.
   add_test(NAME tsan_gpusolver_app_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_app_tests> COMMAND gpusolver_app_tests -app_ua2_real_engine)
   # The ES trainer's deterministic mode at 6 seats on several threads, against the same game relabeled.

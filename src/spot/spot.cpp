@@ -14,8 +14,11 @@
 #include <tuple>
 
 #include "gpusolver/action_tree.hpp"
+#include "gpusolver/hand_space.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
+#include "gpusolver/plo_range.hpp"
 #include "gpusolver/range.hpp"
+#include "gpusolver/variant.hpp"
 #include "spot/json.hpp"
 #include "spot/spot_key.hpp"
 
@@ -1471,7 +1474,8 @@ static json canonical_when(const mccfr::rules::When& w) {
   return o;
 }
 
-CheckResult check_preflop(const std::string& text) {
+// MC6 / PL8: check_preflop (engines: the two PL3r refusals of the preflop engines) and check_preflop_variant (none).
+static CheckResult check_preflop_impl(const std::string& text, bool engines) {
   CheckResult res;
   Ctx c{res.diagnostics, ""};
   json root;
@@ -1513,11 +1517,11 @@ CheckResult check_preflop(const std::string& text) {
   // PL3r: the rule layer compiles Omaha and pot-limit trees (its diagnostics are above), but the preflop engines
   // (nlhe_mccfr, pushfold_exact) solve hold'em no-limit only until their postflop projection and tables carry
   // the variant and the limit (PL8; docs/design/pl3r.md §5).
-  if (cr.ok && cr.tree.spot().variant != "nlhe") {
+  if (engines && cr.ok && cr.tree.spot().variant != "nlhe") {
     c.err(base + "/game/variant", "the preflop engines support \"nlhe\" only");
     return res;
   }
-  if (cr.ok && cr.tree.spot().limit == mccfr::rules::Limit::kPotLimit) {
+  if (engines && cr.ok && cr.tree.spot().limit == mccfr::rules::Limit::kPotLimit) {
     c.err(base + "/game/limit", "pot-limit preflop spots compile, but no preflop engine solves them yet");
     return res;
   }
@@ -1536,7 +1540,13 @@ CheckResult check_preflop(const std::string& text) {
   // ---- normalized form (spot_v2.md §7)
   json n;
   n["schema"] = "gs.spot/2";
-  n["game"] = {{"variant", "nlhe"}, {"bb", r.bb}, {"sb", r.sb}, {"chip_unit", r.chip_unit}};
+  // PL8: the variant as the rule layer read it ("nlhe" whenever `engines`), and game.limit for every spot except
+  // hold'em no-limit (plo.md §2.1), so no hold'em no-limit key changes.
+  const bool pot_limit = r.limit == mccfr::rules::Limit::kPotLimit;
+  const std::optional<Variant> var = parse_variant(r.variant);
+  const bool omaha = var && *var != Variant::kNlhe;
+  n["game"] = {{"variant", r.variant}, {"bb", r.bb}, {"sb", r.sb}, {"chip_unit", r.chip_unit}};
+  if (r.variant != "nlhe" || pot_limit) n["game"]["limit"] = pot_limit ? "pl" : "nl";
   n["game"]["ante"] = {{"mode", r.ante_mode == mccfr::rules::AnteMode::kEach ? "each"
                                 : r.ante_mode == mccfr::rules::AnteMode::kBb ? "bb" : "none"}};
   if (r.ante_mode != mccfr::rules::AnteMode::kNone) n["game"]["ante"]["amount"] = r.ante;
@@ -1569,6 +1579,7 @@ CheckResult check_preflop(const std::string& text) {
   const json* seats = member(s, "seats");
   std::vector<std::array<float, kNumCombos>> weights(size_t(r.seats()), Range::full().weights());
   bool ranges_ok = true;
+  std::vector<std::vector<CardMask>> omaha_support;  // PL8: the non-full Omaha seats' hands
   for (int i = 0; i < r.seats(); ++i) {
     json e = {{"id", r.ids[size_t(i)]}, {"stack", r.stacks[size_t(i)]}};
     const json* sj = seats && seats->is_array() && size_t(i) < seats->size() ? &(*seats)[size_t(i)] : nullptr;
@@ -1576,6 +1587,41 @@ CheckResult check_preflop(const std::string& text) {
       if (!rg->is_string()) {
         c.err(base + "/seats/" + std::to_string(i) + "/range", "a range is a string");
         ranges_ok = false;
+      } else if (omaha) {
+        // PL8: an Omaha range in the PLO grammar (plo.md §4), normalized; a full range stays absent. The support (the
+        // card masks of the hands with weight > 0) of every non-full seat goes to the dealability search below.
+        const std::string ptr = base + "/seats/" + std::to_string(i) + "/range";
+        const int k = hole_cards(*var);
+        try {
+          const PloRangeExpr ex = PloRangeExpr::parse(rg->get<std::string>(), k);
+          for (const PloRangeDiagnostic& w : ex.parse_warnings()) c.warn(ptr, w.message);
+          if (*var == Variant::kPlo6) {
+            // The variant game deals PLO6 from full ranges only (pl8.md §7 decision 4): no 20M-hand evaluation here.
+            if (ex.normalized() != PloRangeExpr::parse(std::string(size_t(k), '*'), k).normalized()) {
+              c.err(ptr, "PLO6 preflop spots take full ranges only: leave the range out");
+              ranges_ok = false;
+            }
+          } else {
+            std::vector<CardMask> support;
+            bool all_one = true;
+            const PloRangeStats st = ex.for_each([&](HandIndex, const HoleCards& h, float w) {
+              support.push_back(h.mask());
+              all_one = all_one && w == 1.0f;
+            });
+            for (const PloRangeDiagnostic& w : st.warnings) c.warn(ptr, w.message);
+            const bool full_support = st.hands == binom52(52, k);
+            if (st.hands == 0) {
+              c.err(ptr, ex.empty_range_error().message);
+              ranges_ok = false;
+            } else {
+              if (!full_support || !all_one) e["range"] = ex.normalized();
+              if (!full_support) omaha_support.push_back(std::move(support));
+            }
+          }
+        } catch (const PloRangeError& ex) {
+          c.err(ptr, ex.what());
+          ranges_ok = false;
+        }
       } else {
         try {
           const Range parsed = Range::parse(rg->get<std::string>());
@@ -1594,7 +1640,8 @@ CheckResult check_preflop(const std::string& text) {
   }
   // Every seat is dealt from one deck (true card removal): the ranges must have a deal without a shared card.
   if (ranges_ok) {
-    const Dealable dealable = ranges_dealable(weights);
+    // PL8: Omaha seats by the K-card search (a full seat always deals: the rule layer keeps the seats within the deck).
+    const Dealable dealable = omaha ? hands_dealable(omaha_support) : ranges_dealable(weights);
     if (dealable == Dealable::kNo)
       c.err(base + "/seats",
             "the seats' ranges cannot be dealt together: every choice of one hand per seat shares "
@@ -1622,7 +1669,7 @@ CheckResult check_preflop(const std::string& text) {
       }
       json allow = json::array();
       for (int b = 0; b < 5; ++b)
-        if (r.preflop[i].allow & (1u << b)) allow.push_back(kAllow[b]);
+        if (r.preflop[i].allow & (1u << b)) allow.push_back(b == 4 && pot_limit ? "max" : kAllow[b]);  // pl3r.md §3.1
       e["allow"] = allow;
       if (!r.preflop[i].raise.empty()) {
         json rs = json::array();
@@ -1733,6 +1780,9 @@ CheckResult check_preflop(const std::string& text) {
   return res;
 }
 
+CheckResult check_preflop(const std::string& text) { return check_preflop_impl(text, true); }
+CheckResult check_preflop_variant(const std::string& text) { return check_preflop_impl(text, false); }
+
 // UA5: game.rake of a projected flop root: a flat rake whose cap is the one cap_tiers give this pot (`dealt` players
 // dealt in, `saw` of them at the flop), so the projected spot settles as the blueprint's root does.
 static json projected_rake(const json& game, int dealt, int saw) {
@@ -1810,6 +1860,9 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
   sp["schema"] = "gs.spot/2";
   const json& g = n.at("game");
   sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
+  // PL8: the betting limit (absent for hold'em no-limit, so those projections are unchanged). The projection stays a
+  // hold'em spot: its tree is a betting tree and its cards never matter (an Omaha root projects to its tree too).
+  if (const json* lim = member(g, "limit")) sp["game"]["limit"] = *lim;
   sp["game"]["rake"] = projected_rake(g, tree.seats(), 2);  // UA5: the tiers' cap for this pot
   const json& seats = n.at("seats");
   sp["seats"] = json::array();
@@ -1861,6 +1914,7 @@ std::string postflop_root_spot_n(const std::string& normalized_spot_json, const 
   sp["schema"] = "gs.spot/2";
   const json& g = n.at("game");
   sp["game"] = {{"variant", "nlhe"}, {"bb", g.at("bb")}, {"sb", g.at("sb")}, {"chip_unit", g.at("chip_unit")}};
+  if (const json* lim = member(g, "limit")) sp["game"]["limit"] = *lim;  // PL8, as postflop_root_spot
   sp["game"]["rake"] = projected_rake(g, tree.seats(), int(live.size()));  // UA5: the tiers' cap for this pot
   const json& seats = n.at("seats");
   sp["seats"] = json::array();

@@ -41,6 +41,11 @@ target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_
 add_executable(mc14_threeway tools/mccfr/mc14_threeway.cpp)
 target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
 
+# PL8 (docs/design/pl8.md §5): the PLO deal-and-bucket microbenchmark and the brute-force preflop class check.
+add_executable(pl8_plo tools/mccfr/pl8_plo.cpp)
+target_include_directories(pl8_plo SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(pl8_plo PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+
 # MC19 (docs/design/mc19.md): per-class preflop EVs against the strategy of a live job or a saved solution.
 add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
 target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
