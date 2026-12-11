@@ -118,3 +118,8 @@ add_test(NAME gpusolver_mccfr_mc12a_lbr_smoke
           --abstraction synthetic:mod:8,8,8 --threads 2 --T 1024 --report 1,4 --deals 100 --lbr-threads 2
           --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --extra 25,150 --paper
           --json ${CMAKE_CURRENT_BINARY_DIR}/mc12a_lbr_smoke.json)
+
+# PL8 (docs/design/pl8.md §5): the deal-and-bucket microbenchmark runs (a few ms per row) and the brute-force class
+# check for PLO4 (G1; PLO6 is a manual run, about a minute).
+add_test(NAME gpusolver_pl8_bench_smoke COMMAND pl8_plo bench --smoke --threads 2)
+add_test(NAME gpusolver_pl8_classes_plo4 COMMAND pl8_plo classes --cards 4 --threads 2)
