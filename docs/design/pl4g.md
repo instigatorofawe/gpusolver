@@ -263,13 +263,14 @@ this is left to the merge (§8.5).
 
 | Gate | Result |
 |---|---|
-| K1 | GPU equals the host fixed-point model bit for bit on every output: K = 2 (hold'em rule), 3, 4, 5, 6, folds on flop / turn / river boards, raked and unraked showdowns, zero rows, single-hand rows, reach spanning 1e-30..1, a paired board, three launch shapes (automatic; 64 threads × 5 blocks, split 3, a few shared bins; 1,024 threads × 1 block, only the zero bin shared, so nearly every bin is global) (`cuda_omaha_kernel_vs_model_and_cpu`) |
-| K2, CI size | 68,185 outputs, 100% bitwise equal to the CPU kernels, worst ratio to the bound 0 |
+| K1 | GPU equals the host fixed-point model bit for bit on every output: K = 2 (hold'em rule), 3, 4, 5, 6, folds on flop / turn / river boards, raked and unraked showdowns, zero rows, single-hand rows, reach spanning 1e-30..1, subnormal-only rows, rows spanning 1e-30..1e37 with -0.0 entries (added after the review; with the sign bit not masked in `quant`, 92 of 1,040 outputs of one case differ, so the shape guards that fix), a paired board, three launch shapes (automatic; 64 threads × 5 blocks, split 3, a few shared bins; 1,024 threads × 1 block, only the zero bin shared, so nearly every bin is global) (`cuda_omaha_kernel_vs_model_and_cpu`) |
+| K2, CI size | 68,185 outputs, 99.89% bitwise equal to the CPU kernels, worst ratio to the bound 0.0017 (100% and 0 before the review's subnormal and 1e37 reach shapes were added) |
 | K2, full-range PLO4 river | `plo_solve --gpu-check`, Th8h4s3c2h, 178,365 hands each, 20 iterations at 16 threads: 1,276 terminal evaluations, 227.6 M outputs, **99.986% bitwise equal** to `k_fold` / `k_showdown`, worst \|gpu − cpu\| / bound 0.000995, worst relative difference 1.2e-12 |
 | K2, full-range PLO4 turn | Jc8d5d2s, 194,580 hands each, pot 75, stack 965, bet 75%, raise pot (pl4v's PV4 menu), 4 iterations at 16 threads, every river board: 35,120 evaluations, 6.83 G outputs, **100.0000% bitwise** (rounded), worst ratio 0.212, worst relative 3.5e-10 |
-| E1 | CPU backend bitwise equal to the engine without a backend: PLO4 river unraked and raked, PLO5 river, K = 2 river and turn, PLO4 turn roots with batches of 1, 5 and 48 boards, a shallow raked all-in turn, 1 and several threads (`plo_offload_cpu_backend_river_bitwise`, `plo_offload_cpu_backend_turn_bitwise`) |
+| E1 | CPU backend bitwise equal to the engine without a backend: PLO4 river unraked and raked, PLO5 river, K = 2 river and turn, PLO4 turn roots with batches of 1, 5 and 48 boards, a shallow raked all-in turn, 1, 3 and 16 threads, and a switch from 1 to 4 threads mid-solve (`plo_offload_cpu_backend_river_bitwise`, `plo_offload_cpu_backend_turn_bitwise`) |
 | E2 | Exploitability of the CUDA hybrid equal to the CPU engine's at every checkpoint to all printed digits (relative difference 0): CI-size rivers (PLO4, raked PLO4, PLO5) and turns in `cuda_omaha_solver_river` / `_turn`; full-range river 5.55097% pot at 20 iterations both ways, full-range turn 200.78488% pot at 3 iterations both ways (the gate allows 1e-3 relative) |
-| E3 | Two CUDA runs with different kernel shapes, batch sizes (16 vs 48 boards) and thread counts (16 vs 1) give equal bits (`cuda_omaha_solver_turn`) |
+| E3 | A CUDA run at 16 threads, batches of 16 boards and the automatic kernel shape, and one at 1 thread, batches of 48 boards and 128 threads × 3 blocks, split 2, 211 shared bins, give equal bits on the three CI rivers and two CI turns (`cuda_omaha_solver_river`, `cuda_omaha_solver_turn`; before the review the first run used 4 threads and batches of 5) |
+| Memory | `memory()` equals `estimate_offload_memory` part for part on river and turn roots at 1, 2, 3 and 16 threads, before and after iterating; no river-pass rows, no chance slots (`plo_offload_memory_estimate`); full-range turn: 9,644.2 MB both (560.4 MB of offload rows), full-range river 253.9 MB both (51.4 MB) |
 | N1 | No hold'em source changed (`git diff 7853eb31` touches only new files, `solver_omaha.{hpp,cpp}`, the bench and four build lists, each by additive lines); hold'em CUDA tests pass |
 
 ### 8.2 Kernel times (`plo_solve --kernels --gpu`, full PLO4 river Th8h4s3c2h, 178,365 hands each, transfers included)
@@ -296,6 +297,14 @@ need administrator rights on the box (not changed).
 | PLO4 river, 2,000 random hands each, 50 iterations | 0.36 ms/it | 0.99 ms/it | **0.36× (the GPU loses)** |
 | PLO4 turn, 5,000 random hands each, 5 iterations | 108.7 ms/it | 56.5 ms/it | 1.9× |
 
+Rerun after the review fixes (2026-12-11 09:33, one run each under the lock, box load average 4-6, the other
+packages idle or between builds): full river CPU 33.05 ms/it, hybrid 15.32 ms/it (**2.2×**); full turn CPU
+4,750 ms/it, hybrid 1,495 ms/it (**3.2×**); exploitability unchanged (5.55097% and 200.78488% pot). On the full
+turn, `plo_solve --gpu` times the backend calls over the 3 iterations and the exploitability check: 216 batches,
+2,267 ms; 64 single-task calls (the turn-street folds, §3.2, about 8 per traversal), 82 ms at 1.28 ms each, so
+3.5% of the backend time and about 1.5% of the wall time. The 37 MB of chance slots the hybrid no longer allocates
+take its full-turn memory from 9.68 GB to 9.64 GB (CPU engine 9.12 GB).
+
 Where the GPU loses: small rows. A launch, its synchronization and two copies cost tens of microseconds, and a
 river root's traversal is one batch, so below a few thousand hands per side the CPU kernels (which take
 microseconds) win; the crossover on a river root is between 2,000 and 20,000 hands. The load on the box during
@@ -307,9 +316,9 @@ row blocks on the host (full turn root 9.68 GB against 9.12 GB) and 163 MB (rive
 
 | Build | Result |
 |---|---|
-| Box CPU-only (`linux-clang`) | builds; full ctest 140 / 140 passed (data-dependent tests skipped as on main) |
-| Box CUDA (`linux-clang-cuda`, `-G Ninja -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto` as the CI cuda-compile job: architectures 80, 86, 89, 90, 120) | builds with no warnings; full ctest 142 / 142 passed, `gpusolver_cuda_tests` (hold'em and the four `cuda_omaha_` tests) on the RTX 5070 |
-| Mac (`macos` preset) | `gpusolver_tests` and `plo_solve` build; `gpusolver_tests plo_` 88 / 88 passed (including the `plo_offload_` tests) |
+| Box CPU-only (`linux-clang`) | builds; full ctest 140 / 140 passed (data-dependent tests skipped as on main); again after the review fixes, 140 / 140 |
+| Box CUDA (`linux-clang-cuda`, `-G Ninja -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto` as the CI cuda-compile job: architectures 80, 86, 89, 90, 120) | builds with no warnings; full ctest 142 / 142 passed, `gpusolver_cuda_tests` (hold'em and the `cuda_omaha_` tests) on the RTX 5070; again after the review fixes, 142 / 142 with five `cuda_omaha_` tests |
+| Mac (`macos` preset) | `gpusolver_tests` and `plo_solve` build; `gpusolver_tests plo_` 88 / 88 passed (including the `plo_offload_` tests); after the review fixes 89 / 89 |
 
 ### 8.5 Not done (follow-ups)
 
@@ -326,3 +335,30 @@ row blocks on the host (full turn root 9.68 GB against 9.12 GB) and 163 MB (rive
 5. **PL14 reuse**: the kernel interface (§2.2) takes hand lists and flat tasks; PL14 needs its own row layout and a
    factory for bucketed reach, nothing in the kernel.
 6. **Quiet-box E4 rerun** (one run per configuration, load below 1) before merge, and E4 on PLO5.
+7. **Turn-street folds in batches**: a turn root's turn-street folds are single-task calls (§3.2; 1.5% of the full
+   turn's wall time at the PV4 menu, more on wider turn menus). After the PL4k merge, PL4k's per-decision-node
+   terminal batch is the natural place to send all terminal children of a turn node to the backend in one call.
+8. **Worker rows on offloaded turn roots**: participants other than the first keep their river-depth rows although
+   the batched pass does not use them (counted by the estimate); PL4k's turn-root layout drops those rows, so the
+   merge settles it (§6.4).
+9. **The PL4k merge** itself: conflicts and checks listed in §6.4.
+
+### 8.6 Review fixes (2026-12-11)
+
+The independent review found no blocking defect; its findings were checked and handled as follows.
+
+| Finding | Verdict | Change |
+|---|---|---|
+| E3 did not test 16 threads (4 vs 1 threads, batches of 5 vs 48) | confirmed | the CUDA E3 run is now 16 threads with batches of 16; E1 runs 1, 3 and 16 threads |
+| Merge with PL4k: `rp_buf_` freed after `make_workers`, duplicated `normalize` | confirmed | the backend is built before the workers and `make_workers` never allocates the river-pass rows or the chance slots with one; `normalize` is one header (`omaha_normalize.hpp`); merge notes in §6.4 |
+| Hybrid memory not in the estimates; unused `slots_` on turn roots | confirmed | `estimate_offload_memory`, used by `memory_at_threads`; rows allocated at construction at their largest; no slots (§3.4) |
+| Turn-street folds: one task per launch | confirmed, measured | 1.5% of the full turn's wall time (§8.3); documented (§3.2), follow-up 7 |
+| `quant` reads -0.0 as 2^23 × 2^(106+S) | confirmed (garbage when S < -65, i.e. a largest reach above about 2^(127-L), not S < -42 as the review said: for 41 ≤ 106+S < 64 the shift wraps 2^23 to 0) | the sign bit is masked; a K1 reach shape with -0.0 next to 1e36..1e37 reach fails without the mask |
+| K1/K2 lacked subnormal and very large reach | confirmed | two reach shapes added (subnormal only; 1e-30..1e30 with three hands at 1e36..1e37) |
+| Tautological `offload == 0 \|\| offload > 0` check | confirmed | replaced: rows exist at construction and never grow |
+| §3.1 scratch formula out of date | confirmed | corrected |
+| Backend constructor leaks the stream on a later throw; `invalid_argument` vs the header | confirmed | stream created last; the header documents both exception types; `cuda_omaha_backend_errors` checks them |
+| Bench includes a test header | confirmed | the scale and the K2 bound moved to `src/cuda/omaha_k2_bound.hpp`; `plo_solve` no longer adds `tests/cuda` to its include path |
+
+`plo_solve --gpu` now also prints the offload rows next to `memory()` and its estimate, and the backend time of
+batch and single-task calls (`RESULT gpu_time`).
