@@ -384,7 +384,9 @@ class Runner {
     const double m = std::min(x_me, x_ot);
     const double total = double(root.pot - 2 * root.c_pre) + 2 * m;
     const RakeRule& rk = s_.g.settings().rake;
-    const double rake = rk.raked() && total > 0 ? std::min(rk.rate * total, rk.cap_for(2, 2)) : 0.0;
+    // Cap tier by seats dealt, as the game settles it (nlhe_game.cpp post_cap_); run() refuses all but 2 seats today.
+    const double rake =
+        rk.raked() && total > 0 ? std::min(rk.rate * total, rk.cap_for(s_.g.num_players(), 2)) : 0.0;
     const double paid = x_me + double(s_.rt.dead()[size_t(L_)]);
     return {(x_me - m) + total - rake - paid, -paid};
   }
