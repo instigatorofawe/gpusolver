@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
@@ -415,7 +416,7 @@ TEST(plo_engine_kernels_vs_brute_force) {
   }
 }
 
-TEST(plo_engine_rank_groups_136) {
+TEST(plo_engine_rank_groups) {
   const auto river = cards_of("2c2d3c3d4c");
   const HandSet f = full_set(4, mask_of_cards(river));
   const OmahaRiverRanks rk(true, f, f, {board5("2c2d3c3d4c")});
@@ -551,6 +552,47 @@ TEST(plo_engine_pv1_k2_vs_ref_turn) {
   pv1_compare(c, "Ks9h4c2d", "AA-TT,AKs-AQs,KQs,AKo", "QQ-77,AQs-ATs,KQs-KTs,QJs,JTs,AQo-ATo,KQo", 60, 0.05);
 }
 
+// PV1 (plo_scope.md §6, deferred by PL3 to PL4): pot-limit hold'em equals no-limit with the same explicit sizes of
+// at most the pot and the all-in rules off. Same engine (K = 2), same tree: the solutions are bitwise equal.
+TEST(plo_engine_pv1_plhe_equals_nl) {
+  struct Spot {
+    Street st;
+    const char* board;
+    int pot, stack;
+  };
+  for (const Spot sp : {Spot{Street::kRiver, "QsJh2d8c3s", 100, 2000}, Spot{Street::kTurn, "Ks9h4c2d", 100, 2000}}) {
+    TreeConfig nl = pl_config(sp.st, sp.pot, sp.stack, "50%,100%", "100%");
+    nl.limit = BetLimit::kNoLimit;
+    TreeConfig pl = nl;
+    pl.limit = BetLimit::kPotLimit;
+    const ActionTree tn(nl), tp(pl);
+    CHECK_EQ(tn.size(), tp.size());
+    const auto board = cards_of(sp.board);
+    const CardMask bm = mask_of_cards(board);
+    const PrivateHands h0 = private_hands(Range::parse("AA-99,AKs-AJs,KQs,AKo"), bm);
+    const PrivateHands h1 = private_hands(Range::parse("QQ-66,AQs-ATs,KQs-KTs,QJs,JTs,AQo-AJo"), bm);
+    std::array<HandSet, 2> hs = {hand_set_from_holes(h0), hand_set_from_holes(h1)};
+    OmahaSolverOptions o;
+    o.num_threads = 2;
+    OmahaSolver a(tn, board, hs, Variant::kNlhe, o), b(tp, board, hs, Variant::kNlhe, o);
+    a.iterate(12);
+    b.iterate(12);
+    bool same = true;
+    for (const NodeRef r : a.decision_instances()) {
+      const TreeNode& n = tn.node(r.node);
+      const size_t len = size_t(n.num_children) * size_t(a.row_stride(n.player));
+      same = same && std::equal(a.cum_row(r), a.cum_row(r) + len, b.cum_row(r), [](float x, float y) {
+               return std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y);
+             });
+      same = same && std::equal(a.regret_row(r), a.regret_row(r) + len, b.regret_row(r), [](float x, float y) {
+               return std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y);
+             });
+    }
+    CHECK(same);
+    CHECK(std::bit_cast<uint64_t>(a.exploitability()) == std::bit_cast<uint64_t>(b.exploitability()));
+  }
+}
+
 TEST(plo_engine_brute_force_best_response_river) {
   const ActionTree tree(pl_config(Street::kRiver, 100, 500, "50%,pot", "pot"));
   const auto board = cards_of("Kh9h4c2d7h");
@@ -571,6 +613,29 @@ TEST(plo_engine_brute_force_best_response_river) {
       if (round == 1) std::printf("  river brute force p%d: br %.9g vs %.9g, cur %.9g vs %.9g\n", p, br[p], bb, cv[p], bc);
     }
     s.iterate(40);  // round 2: a trained profile
+  }
+}
+
+TEST(plo_engine_brute_force_plo5_plo6_river) {
+  const ActionTree tree(pl_config(Street::kRiver, 100, 400, "pot", "pot"));
+  const auto board = cards_of("9c8c7d2s2h");
+  const CardMask bm = mask_of_cards(board);
+  std::mt19937_64 rng(6);
+  for (const Variant v : {Variant::kPlo5, Variant::kPlo6}) {
+    const int k = hole_cards(v);
+    std::array<HandSet, 2> hs = {random_set(k, bm, 70, rng), random_set(k, bm, 60, rng)};
+    OmahaSolver s(tree, board, hs, v);
+    s.iterate(5);
+    const Brute b(s);
+    const auto br = s.best_response_values();
+    const auto cv = s.current_values();
+    for (int p = 0; p < 2; ++p) {
+      const double bb = b.total(p, true), bc = b.total(p, false);
+      CHECK(rel_close(br[p], bb, 1e-5));
+      CHECK(std::fabs(cv[p] - bc) <= 1e-5 * std::max(std::fabs(bc), 1e-3 * tree.config().starting_pot));
+    }
+    std::printf("  %s river brute force: br %.9g / %.9g vs %.9g / %.9g\n", std::string(variant_name(v)).c_str(), br[0],
+                br[1], b.total(0, true), b.total(1, true));
   }
 }
 

@@ -144,7 +144,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
 
   // ---- Card-removal bins, rank groups, N ----
   subsets_ = std::make_unique<SubsetIndex>(hands_[0], hands_[1]);
-  if (tree.count(NodeKind::kShowdown) > 0 || !unique.empty())
+  if (tree.count(NodeKind::kShowdown) > 0)
     ranks_ = std::make_unique<OmahaRiverRanks>(variant_info(variant).exactly_two, hands_[0], hands_[1],
                                                std::move(unique), pool_.get());
   for (int p = 0; p < 2; ++p) {
