@@ -25,6 +25,8 @@
 //     e.g. gsabs lookup f.gsabs AsKd Qh7c2s5d
 // gsabs cache-dir
 //     Prints the default cache directory.
+// gsabs plo-build / plo-info / plo-verify / plo-lookup
+//     The Omaha abstraction (PL9): see tools/gsabs/plo.cpp.
 // Any command: --only-if-env VAR exits 77 (skipped) unless VAR is set (opt-in CTest entries).
 // clang-format on
 #include <stdio.h>
@@ -538,6 +540,8 @@ int cmd_lookup(int argc, char** argv) {
 
 }  // namespace
 
+int plo_command(const std::string& cmd, int argc, char** argv);  // tools/gsabs/plo.cpp (PL9)
+
 int main(int argc, char** argv) {
   // --only-if-env VAR (any command): exit 77 (skipped) unless VAR is set and not "0" (opt-in CTest entries).
   std::vector<char*> args;
@@ -557,6 +561,7 @@ int main(int argc, char** argv) {
   if (argc < 2) usage("missing command");
   const std::string cmd = argv[1];
   try {
+    if (cmd.rfind("plo-", 0) == 0) return plo_command(cmd, argc - 2, argv + 2);  // PL9: tools/gsabs/plo.cpp
     if (cmd == "build") return cmd_build(argc - 2, argv + 2);
     if (cmd == "info" && argc == 3) return cmd_info(argv[2]);
     if (cmd == "verify") return cmd_verify(argc - 2, argv + 2);
