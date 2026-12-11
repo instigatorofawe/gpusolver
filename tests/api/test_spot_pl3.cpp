@@ -226,7 +226,18 @@ TEST(spot_pl3_refusals) {
   CHECK(!rv.ok() && at_variant);
   sp["game"]["variant"] = "nlhe";
   sp["game"]["limit"] = "nl";
-  CHECK(gs::spot::check_preflop(pre.dump()).ok());
+  const auto ok = gs::spot::check_preflop(pre.dump());
+  CHECK(ok.ok());
+  // PL3r: "max" is the same action as "allin"; a no-limit spot spelled with it normalizes and keys as before.
+  json with_max = pre;
+  json& wm = with_max.contains("spot") ? with_max["spot"] : with_max;
+  for (json& rule : wm["tree"]["preflop"])
+    for (json& a : rule["allow"])
+      if (a == "allin") a = "max";
+  const auto rm = gs::spot::check_preflop(with_max.dump());
+  CHECK(rm.ok());
+  CHECK(rm.normalized_json == ok.normalized_json);
+  CHECK(rm.spot_key == ok.spot_key && !ok.spot_key.empty());
 }
 
 // The three-seat spot (nlhe_mccfr): game.limit and cap_mode as heads-up; the tree is the pot-limit one.
