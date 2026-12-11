@@ -88,6 +88,8 @@ struct ResidentSolver::Impl {
   size_t n_items = 0;
   uint32_t iteration = 0;
   bool host_newer = false;  // state_arena() handed out the host arena: copy it to the device before use
+  bool table_valid = false;  // the device factor table holds [table_base, table_base + kTableIterations)
+  uint32_t table_base = 0;
 
   // Device buffers.
   DevMem arena, out, ws, counter, table, cur, ctr, board_index, items, grp_begin, grp_list;
@@ -548,27 +550,37 @@ void ResidentSolver::iterate(int n) {
   m.upload_if_host_newer();
   if (m.opts.cuda_graph) m.ensure_graph();
   while (n > 0) {
-    const uint32_t c = uint32_t(std::min<int64_t>(n, kTableIterations));
-    m.host_table.assign(size_t(c) * 4, 0.f);
-    for (uint32_t k = 0; k < c; ++k) {
-      const DiscountFactors d = discount_factors(m.opts.dcfr, m.iteration + k);
-      m.host_table[4 * k] = d.alpha;
-      m.host_table[4 * k + 1] = d.beta;
-      m.host_table[4 * k + 2] = d.gamma;
+    // The factor table holds iterations [table_base, table_base + kTableIterations); the device counter is
+    // iteration - table_base. A new window is uploaded (on the stream, after every queued iteration) when the
+    // next iteration falls outside it: once per 1024 iterations, so iterate(1) costs one graph launch and one
+    // synchronization.
+    if (!m.table_valid || m.iteration < m.table_base || m.iteration >= m.table_base + kTableIterations) {
+      check(cudaStreamSynchronize(m.stream), "running iterations");  // queued iterations read the old window
+      m.table_base = m.iteration;
+      m.host_table.assign(size_t(kTableIterations) * 4, 0.f);
+      for (uint32_t k = 0; k < kTableIterations; ++k) {
+        const DiscountFactors d = discount_factors(m.opts.dcfr, m.table_base + k);
+        m.host_table[4 * k] = d.alpha;
+        m.host_table[4 * k + 1] = d.beta;
+        m.host_table[4 * k + 2] = d.gamma;
+      }
+      check(cudaMemcpyAsync(m.table.p, m.host_table.data(), m.host_table.size() * sizeof(float),
+                            cudaMemcpyHostToDevice, m.stream),
+            "uploading the discount factors");
+      check(cudaMemsetAsync(m.ctr.p, 0, sizeof(uint32_t), m.stream), "resetting the iteration counter");
+      m.table_valid = true;
     }
-    check(cudaMemcpy(m.table.p, m.host_table.data(), m.host_table.size() * sizeof(float), cudaMemcpyHostToDevice),
-          "uploading the discount factors");
-    check(cudaMemset(m.ctr.p, 0, sizeof(uint32_t)), "resetting the iteration counter");
+    const uint32_t c = std::min<uint32_t>(uint32_t(n), m.table_base + kTableIterations - m.iteration);
     for (uint32_t k = 0; k < c; ++k) {
       if (m.exec)
         check(cudaGraphLaunch(m.exec, m.stream), "launching the iteration graph");
       else
         m.enqueue_iteration();
     }
-    check(cudaStreamSynchronize(m.stream), "running iterations");
     m.iteration += c;
     n -= int(c);
   }
+  check(cudaStreamSynchronize(m.stream), "running iterations");
 }
 
 uint32_t ResidentSolver::iterations() const { return impl_->iteration; }
@@ -681,7 +693,10 @@ Arena& ResidentSolver::state_arena() {
   impl_->host_newer = true;
   return impl_->eng.arena;
 }
-void ResidentSolver::set_iterations(uint32_t t) { impl_->iteration = t; }
+void ResidentSolver::set_iterations(uint32_t t) {
+  impl_->iteration = t;
+  impl_->table_valid = false;  // the device counter follows the window it was set for
+}
 
 std::string ResidentSolver::gpu_device() const { return impl_->info.name; }
 size_t ResidentSolver::gpu_buffer_bytes() const { return impl_->bytes; }

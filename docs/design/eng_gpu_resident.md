@@ -127,11 +127,14 @@ traversals of players 0 and 1. Launches per iteration: 1 + Σ_p (1 copy + top le
 ### 3.4 CUDA Graph replay
 
 * The training iteration (§3.2) is captured once on the solver's stream (`cudaStreamBeginCapture`, thread-local
-  mode) at the first `iterate()` and instantiated; `iterate(n)` then uploads the DCFR factors of iterations
-  `[t, t + n)` (in chunks of 1024; `discount_factors()` on the host, so the factors are CpuEngine's floats),
-  resets the counter and calls `cudaGraphLaunch` n times back to back, then synchronizes once. Nothing in the
-  graph depends on the iteration number except `cur`, which `begin_iteration` reads from the table on the
-  device, so the same graph replays every iteration.
+  mode) at the first `iterate()` and instantiated; `iterate(n)` then calls `cudaGraphLaunch` n times back to
+  back and synchronizes once. Nothing in the graph depends on the iteration number except `cur`, which
+  `begin_iteration` reads from the factor table on the device, so the same graph replays every iteration.
+* The factor table is a window of 1024 iterations `[base, base + 1024)` (`discount_factors()` on the host, so
+  the factors are CpuEngine's floats); the device counter is `iteration − base`. A new window is uploaded on the
+  stream (after a synchronization: queued iterations read the old one) only when the next iteration leaves the
+  window, or after `set_iterations`; so `iterate(1)`, as bench/solve and the session layer call it, costs one
+  graph launch and one stream synchronization.
 * `cuda_graph = false` issues the same launches directly each iteration (A/B measurements; identical bits,
   tested).
 * The river kernel's dynamic shared memory limit is raised before capture (by the occupancy query of the
@@ -213,7 +216,51 @@ under `GPUSOLVER_HAS_CUDA`.
 
 ## 8. Follow-ups
 
-(pending)
+### 8.1 Toward a product backend
+
+(pending: after the measurements)
+
+### 8.2 Batching several trees per graph (designed, not built)
+
+Small trees leave the GPU mostly idle: one turn tree's river kernel has a few hundred to a few thousand
+items for one wave of ~200 blocks, and each upper level is a handful of blocks. Several trees of one job
+(the GUI's runouts and multi-flop studies, MC11's flop roots, a batch of turn spots) can share one iteration:
+
+* **Step 1, streams (no kernel change).** K ResidentSolvers, each with its own stream and graph, launched
+  round-robin by one host thread (`cudaGraphLaunch` is ~2-3 µs of host time). The GPU overlaps their kernels;
+  the launch count per tree is unchanged. Cheap to build; gains while the trees' kernels are latency-bound.
+* **Step 2, one graph over a batch.** One device arena that concatenates the K arenas (each tree's offsets
+  rebased by its arena base: every op, DecOp and SubtreeProg offset is an arena byte offset already, so
+  rebasing is an addition at build time). Level ℓ of the batch is the union of every tree's level ℓ (trees
+  shorter than the deepest contribute nothing), so a batch iteration has as many launches as its deepest tree,
+  not K times as many. River items concatenated; per-item tables: `GsRiverItem::slot` stays the storage slot,
+  the program index `root` indexes the concatenated programs, and the terminal tables are concatenated with a
+  common `concat_stride` and `n_trav` padded to the batch's maximum (hands beyond a tree's own count have zero
+  weight and blocked lookups, so they contribute exact zeros). Per-level `n_trav` / `n_opp` become per-op fields
+  (the level kernels already loop per op). The f64 sums stay per tree (each chance op belongs to one tree), so
+  each tree's values are bitwise those of its solo run with the same kernel shape: the batch is testable
+  against K solo runs exactly.
+* **What it needs.** All trees in a batch share the iteration count and DCFR parameters (one factor table);
+  evaluation and strategy reads address a tree by its arena base; the fits check sums the batch. Trees with
+  different hand counts pay the padding in the river kernel (at most the larger range's cost).
+* **Expected gain.** Launch overhead per tree drops by K; occupancy rises until the river kernel saturates the
+  GPU (S3-sized trees already do, so batching targets trees below ~100 MB of arena).
+
+### 8.3 Kernel-level work left
+
+(pending: after the measurements)
+
+### 8.4 Metal analogue (out of scope)
+
+Metal has no graph capture, but it has the pieces: **indirect command buffers** (`MTLIndirectCommandBuffer`)
+encode a fixed sequence of compute dispatches once and replay it with one `executeCommandsInBuffer` per
+iteration, and on unified memory the "resident" arena is simply the shared arena (no copies at all). The same
+level programs (`UpOp`) and the existing `river_solve.metal` would run unchanged in structure; the f64 sums are
+the obstacle: Apple GPUs have no f64, so the chance sums and folds would need an exact alternative (e.g. two-
+float or integer fixed-point accumulation in a fixed order) or would stay on the CPU, which on unified memory
+reads the device's rows without a copy (today's hybrid already does that). Metal's per-traversal cost today is
+dominated by the CPU's upper streets and the SoC sharing (m6.md §6), not by submission, so the gain would be
+smaller than on CUDA.
 
 ## 9. Risks
 
