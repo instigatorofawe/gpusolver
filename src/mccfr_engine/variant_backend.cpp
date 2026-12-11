@@ -198,7 +198,9 @@ class VariantBackend final : public session::SolveBackend {
   std::vector<int32_t> walk(const std::string& path, Status& err) const;
   api::PostflopState flop_state(int32_t pre) const;
   // Per seat and class, the reach to line node `upto` (initial class weight x own strategy along the line).
-  std::vector<std::vector<double>> class_reach(const std::vector<int32_t>& w, size_t upto);
+  // With `line_freq`: also each line action's frequency at its decision (the actor's reach-weighted rows).
+  std::vector<std::vector<double>> class_reach(const std::vector<int32_t>& w, size_t upto,
+                                               std::vector<double>* line_freq = nullptr);
   const double* row(int32_t id, uint32_t cls);  // the class row at a decision (k entries)
   std::vector<double> action_freq(int32_t id, const std::vector<double>& reach);
   NodeHeader header(const std::vector<int32_t>& w, size_t i, bool line_freq);
@@ -216,6 +218,7 @@ class VariantBackend final : public session::SolveBackend {
   std::unique_ptr<v::VariantGame> value_game_;     // opened files
   std::shared_ptr<const nlhe::Blueprint> bp_;
   std::shared_ptr<const v::CardBucketing> bk_;
+  uint64_t table_bytes_ = 0;  // a gs.abs/1 table's memory (0 for the synthetic placeholders)
   std::string abs_json_;
   std::vector<double> profile_;
   uint64_t profile_key_ = UINT64_MAX;
@@ -304,7 +307,8 @@ void VariantBackend::build(const BuildRequest& req, const PhaseFn& set_phase, co
     gs.prune_c = opts_.prune_c;
   }
   engine_ = std::make_unique<v::Engine>(rules::PreflopTree(t), std::move(gs), opts_.trainer, threads, qos_for(perf_));
-  memory_ = engine_->store_bytes() + (spot_.full_ranges ? 0 : uint64_t(t.seats()) * v::hand_count(spot_.variant) * 4);
+  memory_ = engine_->store_bytes() + table_bytes_ +
+            (spot_.full_ranges ? 0 : uint64_t(t.seats()) * v::hand_count(spot_.variant) * 4);
   const auto& o = opts_.trainer;
   std::snprintf(buf, sizeof buf,
                 "nlhe_mccfr (%s): %s, seed %llu, T %llu, batch %u, epoch %llu, pass every %llu, store %.2f MB, "
@@ -354,16 +358,11 @@ void VariantBackend::setup_blueprint(const LogFn& log) {
       cardabs::ReadOptions ro;
       ro.require_full_size = false;  // refused below with a clearer message
       const std::string want = cardabs::normalize_fingerprint(fp);
-      const std::string hint = opts_.abs_file_hint;
-      if (!hint.empty() && std::filesystem::is_regular_file(hint)) {
-        abs = std::make_shared<cardabs::OmahaAbstraction>(cardabs::OmahaAbstraction::read_file(hint, ro));
-        if (abs->fingerprint() != want)
-          throw cardabs::FormatError("gs.abs: " + hint + " holds " + abs->fingerprint() + ", not " + want);
-      } else {
-        std::filesystem::path dir;
-        if (!hint.empty() && std::filesystem::is_directory(hint)) dir = hint;
-        abs = std::make_shared<cardabs::OmahaAbstraction>(cardabs::OmahaAbstraction::load(want, dir, ro));
-      }
+      const std::filesystem::path file = v::table_file(want, opts_.abs_file_hint);  // as the estimate finds it
+      if (!std::filesystem::exists(file)) throw std::runtime_error("abstraction " + want + " not found: " + file.string());
+      abs = std::make_shared<cardabs::OmahaAbstraction>(cardabs::OmahaAbstraction::read_file(file, ro));
+      if (abs->fingerprint() != want)
+        throw cardabs::FormatError("gs.abs: " + file.string() + " holds " + abs->fingerprint() + ", not " + want);
     } catch (const std::exception& e) {
       throw BuildError(Code::kUnsupported, std::string("abstraction file not found or unreadable: ") + e.what());
     }
@@ -375,6 +374,7 @@ void VariantBackend::setup_blueprint(const LogFn& log) {
       throw BuildError(Code::kUnsupported,
                        "the Omaha abstraction covers only some boards (a reduced build): a blueprint deals every "
                        "board, so it needs a full-size table");
+    table_bytes_ = tb->table_bytes();
     bk_ = std::move(tb);
   }
   if (opts_.buckets_given && opts_.buckets != bk_->counts())
@@ -568,7 +568,8 @@ const double* VariantBackend::row(int32_t id, uint32_t cls) {
          size_t(cls) * rn.num_edges;
 }
 
-std::vector<std::vector<double>> VariantBackend::class_reach(const std::vector<int32_t>& w, size_t upto) {
+std::vector<std::vector<double>> VariantBackend::class_reach(const std::vector<int32_t>& w, size_t upto,
+                                                             std::vector<double>* line_freq) {
   std::vector<std::vector<double>> r = spot_.class_weight;
   const uint32_t C = classes();
   for (size_t i = 0; i < upto && i + 1 < w.size(); ++i) {
@@ -576,6 +577,7 @@ std::vector<std::vector<double>> VariantBackend::class_reach(const std::vector<i
     if (nd.kind != McKind::kDecision) continue;
     const size_t a = size_t(spot_.view->node(w[i + 1]).index_in_parent);
     std::vector<double>& rs = r[size_t(nd.actor)];
+    if (line_freq) line_freq->push_back(action_freq(w[i], rs)[a]);
     for (uint32_t c = 0; c < C; ++c)
       if (rs[c] > 0) rs[c] *= row(w[i], c)[a];
   }
@@ -611,18 +613,19 @@ NodeHeader VariantBackend::header(const std::vector<int32_t>& w, size_t i, bool 
     h.stacks.push_back(nd.behind[s]);
     h.committed.push_back(nd.commit[s] + nd.dead[s]);
   }
+  if (nd.kind != McKind::kDecision && !line_freq) return h;
+  // One pass along the line (one reach copy, not one per earlier decision): the reach to node i and, on the way,
+  // the frequency of each action the line takes.
+  std::vector<double> taken_freq;
+  const auto reach = class_reach(w, i, line_freq ? &taken_freq : nullptr);
   if (nd.kind == McKind::kDecision) {
     h.actions = nd.actions;
-    h.action_freq = action_freq(w[i], class_reach(w, i)[size_t(nd.actor)]);
+    h.action_freq = action_freq(w[i], reach[size_t(nd.actor)]);
     if (i + 1 < w.size()) h.taken = spot_.view->node(w[i + 1]).index_in_parent;
   }
   if (line_freq) {
     double f = 1;
-    for (size_t k = 0; k < i; ++k) {
-      const McNode& x = spot_.view->node(w[k]);
-      if (x.kind != McKind::kDecision) continue;
-      f *= action_freq(w[k], class_reach(w, k)[size_t(x.actor)])[size_t(spot_.view->node(w[k + 1]).index_in_parent)];
-    }
+    for (double x : taken_freq) f *= x;
     h.line_freq = f;
   }
   return h;
@@ -776,24 +779,19 @@ ClassRows VariantBackend::class_rows(const std::string& path, Status& out) {
 
 std::string VariantBackend::summary_preflop(const std::vector<double>& prof) {
   const McTree& t = *spot_.view;
-  const int n = t.spot().n;
   const uint32_t C = classes();
-  struct Item {
-    int32_t id;
-    std::vector<std::vector<double>> reach;
-  };
-  std::vector<Item> stack;
-  stack.push_back({0, spot_.class_weight});
+  // Depth-first with one reach vector per seat, updated in place: a child changes only the actor's vector, so each
+  // level keeps a copy of that one vector to restore (depth x classes doubles, not seats x classes per open node:
+  // 7.7 MB per seat at PLO6; pl8.md §10.10). The same products in the same order as a copy per child.
+  std::vector<std::vector<double>> reach = spot_.class_weight;
   std::vector<std::pair<int32_t, json>> out;
-  while (!stack.empty()) {
-    Item it = std::move(stack.back());
-    stack.pop_back();
-    const McNode& nd = t.node(it.id);
-    if (nd.kind != McKind::kDecision) continue;
-    const rules::Node& rn = spot_.tree->node(it.id);
+  auto visit = [&](auto&& self, int32_t id) -> void {
+    const McNode& nd = t.node(id);
+    if (nd.kind != McKind::kDecision) return;
+    const rules::Node& rn = spot_.tree->node(id);
     const size_t k = nd.actions.size();
     const double* base = prof.data() + size_t(C) * size_t(spot_.tree->action_offset(rn.decision));
-    const std::vector<double>& ra = it.reach[size_t(nd.actor)];
+    std::vector<double>& ra = reach[size_t(nd.actor)];
     std::vector<double> f(k, 0.0);
     double tot = 0;
     for (uint32_t c = 0; c < C; ++c) {
@@ -806,20 +804,25 @@ std::string VariantBackend::summary_preflop(const std::vector<double>& prof) {
       acts.push_back(nd.actions[a].token);
       freq.push_back(tot > 0 ? f[a] / tot : 0.0);
     }
-    out.emplace_back(it.id, json{{"path", nd.path},
-                                 {"actor", t.spot().ids[size_t(nd.actor)]},
-                                 {"actions", acts},
-                                 {"action_freq", freq},
-                                 {"seat_combos", tot}});
-    for (size_t a = k; a-- > 0;) {
-      Item child{nd.children[a], it.reach};
-      std::vector<double>& rc = child.reach[size_t(nd.actor)];
+    out.emplace_back(id, json{{"path", nd.path},
+                              {"actor", t.spot().ids[size_t(nd.actor)]},
+                              {"actions", acts},
+                              {"action_freq", freq},
+                              {"seat_combos", tot}});
+    bool has_decision_child = false;
+    for (size_t a = 0; a < k; ++a) has_decision_child = has_decision_child || t.node(nd.children[a]).kind == McKind::kDecision;
+    if (!has_decision_child) return;
+    const std::vector<double> saved = ra;
+    for (size_t a = 0; a < k; ++a) {
+      if (t.node(nd.children[a]).kind != McKind::kDecision) continue;
+      std::vector<double>& rc = reach[size_t(nd.actor)];
       for (uint32_t c = 0; c < C; ++c)
-        if (rc[c] > 0) rc[c] *= base[size_t(c) * k + a];
-      stack.push_back(std::move(child));
+        if (saved[c] > 0) rc[c] = saved[c] * base[size_t(c) * k + a];
+      self(self, nd.children[a]);
+      rc = saved;
     }
-  }
-  (void)n;
+  };
+  visit(visit, 0);
   std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   json nodes = json::array();
   for (auto& x : out) nodes.push_back(std::move(x.second));

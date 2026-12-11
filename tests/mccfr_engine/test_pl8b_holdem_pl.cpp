@@ -17,8 +17,11 @@
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/combos.hpp"
 #include "gpusolver/mccfr/preflop_tree.hpp"
+#include "mccfr_engine/nlhe_game.hpp"
+#include "mccfr_engine/play_common.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "pl8_testing.hpp"
+#include "temp_dir.hpp"
 #include "test_framework.hpp"
 
 namespace fs = std::filesystem;
@@ -65,10 +68,10 @@ Progress run(Job& job, const std::string& spot, const std::string& opts, uint32_
   return wait_for(job, JobState::kFinished);
 }
 
+// A scratch file in this process's own directory (parallel ctest runs never share it), removed at exit.
 fs::path scratch(const std::string& name) {
-  const fs::path d = fs::temp_directory_path() / "gpusolver_pl8b_tests";
-  fs::create_directories(d);
-  return d / name;
+  static const gs::test::ScopedTempDir dir("gpusolver_pl8b_tests");
+  return dir / name;
 }
 
 const Metric* metric(const MetricVec& m, const std::string& id) {
@@ -95,17 +98,30 @@ const std::string kOpts =
 // The audit (pl3r.md §9.5): every reader of a preflop edge's kind goes through the compiled edge or McTree's action;
 // they agree on every decision of pot-limit hold'em and PLO4 trees at several depths, and pot-limit maxima short of
 // the stack are raises (a reader taking "last action = all-in" would mislabel them).
+// Also checked per edge: gs.sol/2's tree bytes (incoming kind 7 exactly for an all-in edge, 6 for a raise) and, on
+// hold'em trees, the hold'em game's play::action_code (fold / check / call / aggressive by the edge's kind).
 TEST(pl8b_allin_audit) {
-  int64_t decisions = 0, raise_last = 0, allin = 0, mismatches = 0;
+  namespace rules = gs::mccfr::rules;
+  int64_t decisions = 0, raise_last = 0, allin = 0, mismatches = 0, codes = 0;
   for (const char* variant : {"nlhe", "plo4"})
     for (int stack : {1000, 2000, 10000})
-      for (const json& rules : {pl8test::pot_rules(), pl8test::menu_rules()}) {
-        const pl8test::Built b = pl8test::build(pl8test::spot(variant, "pl", {stack, stack, stack}, rules, 0, false,
+      for (const json& rj : {pl8test::pot_rules(), pl8test::menu_rules()}) {
+        const pl8test::Built b = pl8test::build(pl8test::spot(variant, "pl", {stack, stack, stack}, rj, 0, false,
                                                               json::array(), 3));
         const stub::McTree view(stub::parse_mc_spot(b.normalized));
         CHECK_EQ(view.nodes().size(), b.tree->size());
+        const bool holdem = std::string(variant) == "nlhe";
+        const std::vector<uint8_t> tb = rules::tree_v2_bytes(*b.tree, holdem ? 169 : 16432);
+        const uint32_t record = 32 + 4 * uint32_t(b.tree->seats());
+        std::unique_ptr<gs::mccfr::nlhe::PreflopGame> game;
+        if (holdem) game = std::make_unique<gs::mccfr::nlhe::PreflopGame>(*b.tree, gs::mccfr::nlhe::GameSettings{});
         for (int32_t id = 0; id < int32_t(b.tree->size()); ++id) {
-          if (b.tree->node(id).kind != gs::mccfr::rules::NodeKind::kDecision) continue;
+          if (b.tree->node(id).parent >= 0) {  // tree/v2 record: parent u32, kind, street, actor, incoming kind
+            const rules::ActKind k = b.tree->edge_into(id).kind;
+            const uint8_t in_kind = tb[12 + size_t(id) * record + 7];
+            mismatches += (in_kind == 7) != (k == rules::ActKind::kAllIn) || (in_kind == 6) != (k == rules::ActKind::kRaise);
+          }
+          if (b.tree->node(id).kind != rules::NodeKind::kDecision) continue;
           ++decisions;
           const auto edges = b.tree->edges(id);
           const stub::McNode& nd = view.node(id);
@@ -114,18 +130,42 @@ TEST(pl8b_allin_audit) {
             continue;
           }
           for (size_t a = 0; a < edges.size(); ++a) {
-            const bool ea = edges[a].kind == gs::mccfr::rules::ActKind::kAllIn;
+            const bool ea = edges[a].kind == rules::ActKind::kAllIn;
             const bool va = nd.actions[a].kind == ActionKind::kAllIn;
             mismatches += ea != va || nd.children[a] != edges[a].child;
             allin += ea;
+            if (game) {
+              const int want = edges[a].kind == rules::ActKind::kFold    ? 0
+                               : edges[a].kind == rules::ActKind::kCheck ? 1
+                               : edges[a].kind == rules::ActKind::kCall  ? 2
+                                                                         : 3;
+              mismatches += gs::mccfr::nlhe::play::action_code(*game, uint32_t(id), int(a)) != want;
+              ++codes;
+            }
           }
-          raise_last += edges.back().kind == gs::mccfr::rules::ActKind::kRaise;
+          raise_last += edges.back().kind == rules::ActKind::kRaise;
         }
       }
-  std::printf("  %lld decisions, %lld all-in edges, %lld decisions end in a raise, %lld mismatches\n",
-              (long long)decisions, (long long)allin, (long long)raise_last, (long long)mismatches);
+  std::printf("  %lld decisions, %lld all-in edges, %lld decisions end in a raise, %lld action codes, %lld mismatches\n",
+              (long long)decisions, (long long)allin, (long long)raise_last, (long long)codes, (long long)mismatches);
   CHECK_EQ(mismatches, int64_t(0));
-  CHECK(raise_last > 0 && allin > 0);
+  CHECK(raise_last > 0 && allin > 0 && codes > 0);
+}
+
+// pl8.md §10.10: check_preflop accepts Omaha spots now, so the hold'em game refuses an Omaha tree itself (dev tools
+// that build nlhe::PreflopGame / nlhe::Engine from check_preflop would otherwise train hold'em on it).
+TEST(pl8b_holdem_game_refuses_omaha_tree) {
+  const pl8test::Built b = pl8test::build(pl8test::spot("plo4", "pl", {2000, 2000}, pl8test::pot_rules()), true);
+  std::string why;
+  try {
+    gs::mccfr::nlhe::PreflopGame g(*b.tree, gs::mccfr::nlhe::GameSettings{});
+  } catch (const std::invalid_argument& e) {
+    why = e.what();
+  }
+  CHECK(why.find("/game/variant") != std::string::npos);
+  const pl8test::Built h = pl8test::build(pl8test::spot("nlhe", "pl", {2000, 2000}, pl8test::pot_rules()), true);
+  gs::mccfr::nlhe::PreflopGame g(*h.tree, gs::mccfr::nlhe::GameSettings{});  // pot-limit hold'em is hold'em
+  CHECK_EQ(int(g.preflop_nodes()), int(h.tree->size()));
 }
 
 // G15: a pot-limit hold'em job on the hold'em backend: capabilities name nlhe / pl, root values, locks at a preflop
@@ -211,12 +251,20 @@ TEST(pl8b_holdem_pot_limit_job) {
     CHECK(gs::mccfr_engine::raw_section(fc, sec) == gs::mccfr_engine::raw_section(fr, sec));
 }
 
-// G14: the 169-class tree bytes are the old function's (hold'em files keep their tree section byte for byte).
+// G14: the 169-class tree bytes are the old function's (hold'em files keep their tree section byte for byte): the
+// FNV-1a 64 of each tree's bytes is pinned to main's tree_v2_bytes (8013fb98, before the class-count parameter;
+// pl8.md §10.10), as are the gs.sol goldens of the other suites.
 TEST(pl8b_holdem_tree_bytes_unchanged) {
-  for (const char* limit : {"nl", "pl"}) {
+  namespace rules = gs::mccfr::rules;
+  const std::pair<const char*, uint64_t> pinned[] = {{"nl", 0xec396952b14eac49ull}, {"pl", 0xba7c3e3f865e507bull}};
+  for (const auto& [limit, want] : pinned) {
     const pl8test::Built b = pl8test::build(pl8test::spot("nlhe", limit, {2000, 2000, 2000}, pl8test::menu_rules(), 0,
                                                           false, json::array(), 3));
-    CHECK(gs::mccfr::rules::tree_v2_bytes(*b.tree) == gs::mccfr::rules::tree_v2_bytes(*b.tree, 169));
-    CHECK(gs::mccfr::rules::tree_v2_bytes(*b.tree) != gs::mccfr::rules::tree_v2_bytes(*b.tree, 16432));
+    const std::vector<uint8_t> bytes = rules::tree_v2_bytes(*b.tree, 169);
+    const uint64_t h = rules::fnv1a64(bytes);
+    std::printf("  %s: %zu tree bytes, fnv1a64 %016llx\n", limit, bytes.size(), (unsigned long long)h);
+    CHECK_EQ(h, want);
+    CHECK(rules::tree_v2_bytes(*b.tree) == bytes);
+    CHECK(rules::tree_v2_bytes(*b.tree, 16432) != bytes);
   }
 }

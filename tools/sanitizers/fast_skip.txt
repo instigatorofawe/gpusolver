@@ -22,6 +22,7 @@ case  api_pl4b_solve_end_to_end                                        88  # box
 case  pl8b_adapter_equals_street_buckets                                23  # box, linux-clang-asan (pl8b): builds the reduced table
 case  pl8b_adapter_reduced_table_blueprint                            21  # box, linux-clang-asan (pl8b)
 case  pl8b_adapter_reduced_table_refused_by_api                       19  # box, linux-clang-asan (pl8b)
+case  pl8b_adapter_table_header_info                                 20  # box, linux-clang-asan (pl8b review): builds the reduced table
 case  mc11_evaluate_flop_tiny                                          81
 case  mc11_evaluate_flop_iso_needs_invariant_buckets                   80
 case  mc11c_flops_eval_full_ranges_and_threads                         63

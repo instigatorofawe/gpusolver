@@ -14,6 +14,9 @@
 // abstraction must outlive nothing: the adapter shares ownership. Const and thread-safe.
 #pragma once
 
+#include <array>
+#include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -38,13 +41,31 @@ class TableBucketing final : public CardBucketing {
   bool covers_all() const { return all_; }
   const cardabs::OmahaAbstraction& abstraction() const { return *abs_; }
   const std::shared_ptr<const cardabs::OmahaAbstraction>& shared() const { return abs_; }
+  // Memory of the loaded table (bucket tables, centroids, cells, stats, coverage lists): the backend's memory figure.
+  uint64_t table_bytes() const { return bytes_; }
 
  private:
   std::shared_ptr<const cardabs::OmahaAbstraction> abs_;
   std::array<uint32_t, 3> dense_{};
   bool all_ = false;
+  uint64_t bytes_ = 0;
 };
 
 std::shared_ptr<const TableBucketing> table_bucketing(std::shared_ptr<const cardabs::OmahaAbstraction> abs);
+
+// What nlhe_mccfr's estimate needs of a gs.abs/1 Omaha table without loading it (pl8.md §10.10): read from the
+// header alone (cardabs::OmahaAbstraction::read_header_json; a full-size PLO4 table is gigabytes).
+struct TableHeaderInfo {
+  std::string fingerprint;
+  int hole_cards = 0;
+  std::array<uint32_t, 3> dense{};  // TableBucketing::buckets per street: the blueprint's postflop bucket counts
+  bool covers_all = false;          // TableBucketing::covers_all
+  uint64_t table_bytes = 0;         // TableBucketing::table_bytes once loaded
+};
+// std::invalid_argument for a header that is not an Omaha gs.abs/1 one.
+TableHeaderInfo table_header_info(const std::string& header_json);
+// The file the backend reads for `fingerprint`: `file_hint` when it names a file, else the fingerprint's cache path in
+// the hint's directory (or the default cache directory). The file may not exist.
+std::filesystem::path table_file(const std::string& fingerprint, const std::string& file_hint);
 
 }  // namespace gs::mccfr::variant

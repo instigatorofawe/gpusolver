@@ -21,6 +21,7 @@
 #include "mccfr_engine/variant_backend.hpp"
 #include "mccfr_engine/variant_game.hpp"
 #include "pl8_testing.hpp"
+#include "temp_dir.hpp"
 #include "test_framework.hpp"
 
 namespace fs = std::filesystem;
@@ -69,10 +70,10 @@ Progress run(Job& job, const std::string& spot, const std::string& engine, const
   return wait_for(job, JobState::kFinished);
 }
 
+// A scratch file in this process's own directory (parallel ctest runs never share it), removed at exit.
 fs::path scratch(const std::string& name) {
-  const fs::path d = fs::temp_directory_path() / "gpusolver_pl8b_tests";
-  fs::create_directories(d);
-  return d / name;
+  static const gs::test::ScopedTempDir dir("gpusolver_pl8b_tests");
+  return dir / name;
 }
 
 const Metric* metric(const MetricVec& m, const std::string& id) {
@@ -360,4 +361,109 @@ TEST(pl8b_backend_refusals_and_estimate) {
     }
     if (e.id == "pushfold_exact") CHECK(e.caps.variants == StringVec{"nlhe"} && e.caps.limits == (StringVec{"nl", "pl"}));
   }
+}
+
+// pl8.md §10.10: a weighted PLO4 range (the dense-weight and class-weight path of the spot loader); the summary rows
+// of a save and the line frequencies of a query (both walk the reach along the tree in place) equal the class rows'
+// weighted sums node by node.
+TEST(pl8b_backend_weighted_range_and_reach_views) {
+  json sj = pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules());
+  sj["seats"][0]["range"] = "AA**";
+  const std::string spot = sj.dump();
+  auto b = direct(spot, kDet, 2, 2);
+  const NodeView root = b->node({"-", kStrategy});
+  CHECK(root.status.ok());
+  CHECK_EQ(root.seat_combos.size(), size_t(2));
+  // AA**: two aces 6 x C(48, 2), three 4 x 48, four 1.
+  if (root.seat_combos.size() == 2) {
+    CHECK_EQ(root.seat_combos[0], 6961.0);
+    CHECK_EQ(root.seat_combos[1], 270725.0);
+  }
+  const fs::path pre = scratch("plo4_weighted_pre.gsol");
+  CHECK(b->save(pre.string(), SaveMode::kPreflopOnly, gs::session::SaveContext{}).status.ok());
+  const json sum = json::parse(me::read_preflop_header(pre.string()).summary_preflop_json);
+  CHECK(sum["nodes"].size() == 12);
+  int checked = 0, deep = 0;
+  for (const json& nd : sum["nodes"]) {
+    const std::string path = nd["path"].get<std::string>();
+    Status s;
+    const me::ClassRows cr = me::variant_class_rows(*b, path, s);
+    CHECK(s.ok());
+    if (!s.ok()) continue;
+    double tot = 0;
+    std::vector<double> f(size_t(cr.actions), 0.0);
+    for (uint32_t c = 0; c < cr.classes; ++c) {
+      if (!(cr.weight[c] > 0)) continue;
+      tot += cr.weight[c];
+      for (int a = 0; a < cr.actions; ++a) f[size_t(a)] += cr.weight[c] * cr.rows[size_t(c) * size_t(cr.actions) + size_t(a)];
+    }
+    CHECK_NEAR(nd["seat_combos"].get<double>(), tot, 1e-9 * std::max(tot, 1.0));
+    for (int a = 0; a < cr.actions; ++a)
+      CHECK_NEAR(nd["action_freq"][size_t(a)].get<double>(), tot > 0 ? f[size_t(a)] / tot : 0.0, 1e-12);
+    // The line frequency: the product of the taken actions' frequencies along the line.
+    const LineResult ln = b->line(path);
+    CHECK(ln.status.ok());
+    double want = 1;
+    for (size_t i = 0; i + 1 < ln.nodes.size(); ++i)
+      if (ln.nodes[i].taken >= 0) want *= ln.nodes[i].action_freq[size_t(ln.nodes[i].taken)];
+    const NodeView nv = b->node({path, kStrategy | kLineFreq});
+    CHECK_NEAR(nv.header.line_freq, want, 1e-12);
+    deep += ln.nodes.size() >= 4;
+    ++checked;
+  }
+  CHECK_EQ(checked, 12);
+  CHECK(deep > 0);
+}
+
+// pl8.md §10.10: a PLO5 job (134,459 classes) trains, saves Full with game plo5_preflop, and reopens.
+TEST(pl8b_backend_plo5_save_and_open) {
+  const std::string spot = pl8test::spot("plo5", "pl", {10000, 10000}, pl8test::pot_rules()).dump();
+  Status st;
+  JobRef j(job_create("nlhe_mccfr", st));
+  const Progress p = run(*j.p, spot, "nlhe_mccfr", kDet, 1);
+  if (p.state != JobState::kFinished) std::printf("  plo5: %s\n", p.error.message.c_str());
+  CHECK(p.state == JobState::kFinished);
+  SolRef s(j->solution());
+  CHECK(bool(s));
+  if (!s) return;
+  CHECK(s->capabilities().variants == StringVec{"plo5"});
+  const fs::path full = scratch("plo5_full.gsol");
+  CHECK(j->save(full.string(), SaveMode::kFull).status.ok());
+  const me::PreflopFile f = me::read_preflop_header(full.string());
+  CHECK(f.game == "plo5_preflop");
+  CHECK_EQ(f.classes, 134459u);
+  CHECK(json::parse(f.hand_space_json)["variant"] == "plo5");
+  SolRef o(solution_open(full.string(), kLoadDefault, st));
+  CHECK(bool(o) && st.ok());
+  if (!o) return;
+  CHECK(o->capabilities().variants == StringVec{"plo5"});
+  CHECK(o->capabilities().resumable);
+  const NavResult x = s->navigate({"-", kStrategy}), y = o->navigate({"-", kStrategy});
+  CHECK(x.status.ok() && y.status.ok());
+  CHECK(!y.node.seat_combos.empty() && y.node.seat_combos[0] == 2598960.0);  // C(52, 5)
+  CHECK(x.node.action_freq.size() == y.node.action_freq.size());
+  for (size_t i = 0; i < x.node.action_freq.size() && i < y.node.action_freq.size(); ++i)
+    CHECK_NEAR(x.node.action_freq[i], y.node.action_freq[i], 1e-6);
+}
+
+// pl8.md §10.10: pushfold_exact lists pot-limit and solves a heads-up pot-limit hold'em spot (flop roots as leaves).
+TEST(pl8b_backend_pushfold_pot_limit) {
+  const std::string spot = pl8test::spot("nlhe", "pl", {1000, 1000}, pl8test::pot_rules()).dump();
+  const EngineOptions pf{"pushfold_exact", 1, Performance::kBalanced, ""};
+  const Estimate e = estimate(spot, pf);
+  CHECK(e.status.ok());
+  Status st;
+  JobRef j(job_create("pushfold_exact", st));
+  const Progress p = run(*j.p, spot, "pushfold_exact", "", 20, 1);
+  if (p.state != JobState::kFinished) std::printf("  pushfold pl: %s\n", p.error.message.c_str());
+  CHECK(p.state == JobState::kFinished);
+  const Metric* nc = metric(p.metrics, "nashconv_mbb");
+  const Metric* e0 = metric(p.metrics, "ev_seat0");
+  const Metric* e1 = metric(p.metrics, "ev_seat1");
+  CHECK(nc && std::isfinite(nc->value) && nc->value >= 0);
+  CHECK(e0 && e1 && std::abs(e0->value + e1->value) < 1e-3);  // mbb: a zero-sum game, no rake
+  if (nc) std::printf("  pushfold_exact, 10 bb pot-limit, 20 iterations: nashconv %.2f mbb\n", nc->value);
+  SolRef s(j->solution());
+  CHECK(bool(s));
+  if (s) CHECK(s->capabilities().variants == StringVec{"nlhe"} && s->capabilities().limits == StringVec{"pl"});
 }

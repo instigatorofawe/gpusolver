@@ -76,6 +76,11 @@ EqrNeeds eqr_needs(const rules::PreflopTree& tree, const Blueprint* bp) {
 
 PreflopGame::PreflopGame(const rules::PreflopTree& tree, GameSettings settings)
     : tree_(&tree), settings_(std::move(settings)), n_(tree.seats()) {
+  // PL8b (pl8.md §10.10): check_preflop accepts Omaha spots since the variant backend solves them; this game deals
+  // 2-card hands over 169 classes, so an Omaha tree here (a dev tool's spot, say) is refused, not solved as hold'em.
+  if (tree.spot().variant != "nlhe")
+    throw std::invalid_argument("/game/variant: the hold'em preflop game deals 2-card hands; \"" + tree.spot().variant +
+                                "\" spots solve on the variant game (nlhe_mccfr routes them there)");
   const int n = n_;
   n_pre_ = uint32_t(tree.size());
   if (bool(settings_.blueprint) != bool(settings_.buckets))
