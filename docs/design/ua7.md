@@ -269,4 +269,63 @@ the waiting document, the picker, the options) is the real one.
 
 ## 8. Results
 
-(filled in when built)
+Done on branch `wf/ua7` (not merged), 2026-12-10. Every part of §1 is built: the library, custom buckets per street with
+estimates, in-app background builds with progress, ETA, cancel and a notification, and the setup tab's Postflop
+section (picker, Build, Find…, Cancel build, Manage…), plus the Browser's "Build abstraction…" and Solve ▸ Card
+Abstractions….
+
+### 8.1 Gates
+
+| # | Result |
+|---|---|
+| E1 | `abs_ua7_estimate_model` passes against the box's seven preset builds (bring-up 23.6 s ... b20000 20,955 s; RSS, file sizes): time within ±25 %, RSS and file within ±10 %, monotone in k, Lloyd updates and threads |
+| E2 | Box, after the change, one run under the measure lock (load 51 from other packages, so the 118.7 s wall time is not a timing result): `gsabs build --preset bringup --threads 16 --no-provenance` gives `sha256:1a81b40e…945f`; `check-golden tests/fixtures/abs/bringup.golden --file` OK (fingerprint, 3 table hashes, 600 entries). Peak RSS 2.43 GiB |
+| E3 | Covered by E6's run (through `AbstractionBuilds` → `gs::api::build_abstraction`, 15 threads, box): the same fingerprint `sha256:1a81b40e…945f`, all 16 phases reported in order, the overall fraction monotone and 1 at the end |
+| E4 | `abs_ua7_cancel_build` (kRiverStrength by default; kRiverInit / kRiverLloyd with GPUSOLVER_ABS_FULL_TESTS): kCancelled 0.018 s after the cancel; no `.gsabs`, `.tmp-*` or marker left. The API test cancels a test-tables build in under 2 s with an empty folder |
+| E5 | `gpusolver_app_tests` app_ua7_* (8 tests) and the updated app_ua3_postflop_section pass: box 318/318, Mac 318/318 |
+| E6 | Box, opt-in, under the measure lock: bring-up built in 38.0 s at load 44 (model 24.7 s for an idle box), 2,334 UI polls, worst `snapshot()` 0.015 ms (threshold 50 ms) |
+| E7 | GUI gate ua7-* (picker, new, build, cancel, library, import, section-build, close): 0 failures on macOS and on Linux (Xvfb, box), whole gate |
+| E8 | Full ctest: box linux-clang 127/127, Mac 128/128 (the usual opt-in skips) |
+
+### 8.2 Decisions taken by default (also in the hand-off)
+
+* One sheet holds the library and the New page; opened from Custom..., Manage…, the menu and the Browser.
+* Builds run in the app's process on a thread of their own at utility QoS (no child process); one task at a time,
+  a second is refused, not queued. Default threads: hardware threads − 1.
+* A build started from a preflop document's sheet writes its fingerprint into the document when it ends, and starts
+  the solve ("Use in this document when built" and "Solve when built", both on by default; Solve builds the tree
+  then goes).
+* Delete removes the file; a custom entry stays as Not built with its settings (Build makes the same file again);
+  Remove then forgets it. Presets always stay listed.
+* Buckets 2 to 65,535 a street; Lloyd updates 1 to 1,000; seed any whole number.
+* Estimates are calibrated on the box (16 threads, Zen 5); the ETA corrects itself from the measured pace after 10 s
+  and 2 %. Beyond 20,000 buckets the sheet says the estimate is an extrapolation; a peak above 70 % of the
+  available memory is flagged.
+* Names and settings live in `abstractions.json` next to the settings; files stay content-addressed in the cache.
+* Quit while a build runs asks ("Quit and cancel the card abstraction build?", Quit / Keep Building).
+* Import accepts files that are not full size (test tables); the library marks them "Test tables".
+* The blueprint store estimate uses `nlhe_mccfr`'s static count when the document's engine does not report one (the
+  gate's stub).
+
+### 8.3 Runs
+
+* Box (linux-clang, GUI on): `gs_abs_tests` 21/21; `gpusolver_tests api_ua7` 2/2; `gpusolver_app_tests` 318/318;
+  full ctest 127/127 (412.9 s, load 35-55 from other packages); GUI gate under Xvfb: 327 PASS, 0 failures.
+* Mac (macos preset, GUI on, Ninja): `gpusolver_app_tests` 318/318, `isolver_shell_tests` 11/11; full ctest
+  128/128; GUI gate (iSolver.app, `--engine hu_postflop_stub`): 0 failures. The first Mac run found the sheet's
+  blueprint-store row missing under the gate's stub engine (fixed: `blueprint_store_estimate` falls back to
+  `nlhe_mccfr`'s count); the second run passed.
+* The gate's estimates on the box for 100 / 100 / 300 buckets, 20 Lloyd updates: about 15 s with 15 threads, 2.56 GB,
+  51.1 MB; the 6-max default spot's blueprint store 206.0 MB (whole job 485.1 MB). Default preset: about 2 min 23 s,
+  2.80 GB with 15 threads.
+
+### 8.4 Deviations and what remains
+
+* The controller is `AbstractionController` (apps/isolver/abstraction_controller.*), not "AbstractionSheetController".
+* §7's "the sheet says when a solve runs" is not built: the default thread count leaves one hardware thread, and a
+  solve and a build share the machine without a note.
+* The notification is the status line of the window that started the build (or that waits on it), the sheet's strip
+  in every open sheet, and the Dock bounce on macOS; a build whose window closed is recorded in the library and
+  bounces the Dock, without a status line.
+* Real (full-size) builds in the GUI were not run in the gate (test tables, §4.4); E6 runs the real pipeline through
+  the app core.
