@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <random>
 #include <string>
 #include <vector>
@@ -62,7 +63,7 @@ double peak_rss_mb() {
 #ifdef __APPLE__
   return double(ru.ru_maxrss) / 1e6;  // bytes
 #else
-  return double(ru.ru_maxrss) / 1e3;  // KiB
+  return double(ru.ru_maxrss) * 1024.0 / 1e6;  // KiB (1024 bytes)
 #endif
 }
 
@@ -247,6 +248,14 @@ int run_river(const Opts& o) {
   std::mt19937_64 rng(o.seed);
   const CardMask bm = mask_of(*board);
   const SuitPerm swap_cs = {3, 1, 2, 0};
+  if (o.self_sym) {
+    std::vector<Card> swapped;
+    for (Card c : *board) swapped.push_back(permute(c, swap_cs));
+    if (mask_of(swapped) != bm) {
+      std::fprintf(stderr, "river: --self-sym needs a board without clubs and spades (e.g. AhKh7h4d2d)\n");
+      return 2;
+    }
+  }
   std::array<HandSet, 2> hs = {make_set(o.k, bm, o.n, rng), make_set(o.k, bm, o.n, rng)};
   if (o.self_sym)
     for (auto& h : hs) h = close_under(h, swap_cs);
@@ -414,7 +423,7 @@ int run_turn(const Opts& o) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int run_main(int argc, char** argv) {
   if (argc < 2) {
     std::fprintf(stderr, "usage: plo_validate clairvoyance|lp|river|turn [options] | --smoke\n");
     return 2;
@@ -526,4 +535,13 @@ int main(int argc, char** argv) {
   }
   std::fprintf(stderr, "unknown subcommand %s\n", cmd.c_str());
   return 2;
+}
+
+int main(int argc, char** argv) {
+  try {
+    return run_main(argc, argv);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "plo_validate: %s\n", e.what());
+    return 2;
+  }
 }

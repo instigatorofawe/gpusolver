@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
@@ -220,15 +221,35 @@ struct LpCase {
   int hands;
   int stack;
   uint64_t seed;
+  int shared = 0;  // player 1 holds this many of player 0's hands (identical hands: the same-hand term)
 };
+
+// n distinct hands: the first `shared` hands of `a` (new weights), the rest drawn at random.
+HandSet overlapping_hands(const HandSet& a, int shared, CardMask dead, int n, std::mt19937_64& rng) {
+  std::vector<HoleCards> hc(a.cards.begin(), a.cards.begin() + std::min(shared, a.size()));
+  std::unordered_set<CardMask> seen;
+  for (const HoleCards& h : hc) seen.insert(h.mask());
+  const HandSet extra = random_hands(a.k, dead, n + a.size(), rng);
+  for (int i = 0; i < extra.size() && int(hc.size()) < n; ++i)
+    if (seen.insert(extra.masks[size_t(i)]).second) hc.push_back(extra.cards[size_t(i)]);
+  std::uniform_real_distribution<float> u(0.05f, 1.0f);
+  std::vector<float> w(hc.size());
+  for (float& x : w) x = u(rng);
+  return make_hand_set(a.k, hc, w);
+}
 
 void check_lp_case(const LpCase& lc, int iters) {
   const ActionTree tree(pv_config(Street::kRiver, 100, lc.stack, "50%,pot", "pot"));
   const auto board = *parse_cards(lc.board);
   const int k = hole_cards(lc.var);
   std::mt19937_64 rng(lc.seed);
-  std::array<HandSet, 2> hs = {random_hands(k, mask_of_board(board), lc.hands, rng),
-                               random_hands(k, mask_of_board(board), lc.hands, rng)};
+  std::array<HandSet, 2> hs;
+  hs[0] = random_hands(k, mask_of_board(board), lc.hands, rng);
+  hs[1] = lc.shared > 0 ? overlapping_hands(hs[0], lc.shared, mask_of_board(board), lc.hands, rng)
+                        : random_hands(k, mask_of_board(board), lc.hands, rng);
+  int common = 0;
+  for (const CardMask m : hs[1].masks) common += std::count(hs[0].masks.begin(), hs[0].masks.end(), m) > 0;
+  CHECK(common >= lc.shared);
   OmahaSolver s(tree, board, hs, lc.var);
   const RiverLp lp = solve_river_lp(s);
   CHECK(lp.error.empty());
@@ -256,9 +277,10 @@ void check_lp_case(const LpCase& lc, int iters) {
   CHECK(std::fabs(cur[0] - lp.value[0]) <= 2 * expl + 1e-6 * P);
   CHECK(expl <= 1e-4 * P);
   std::printf(
-      "  %s %s %dx%d stack %d (%zu nodes): LP %dx%d / %dx%d, %d+%d pivots, %.2f s; v0* %.9f (v0*+v1* %.2g); "
+      "  %s %s %dx%d (%d shared) stack %d (%zu nodes): LP %dx%d / %dx%d, %d+%d pivots, %.2f s; v0* %.9f "
+      "(v0*+v1* %.2g); "
       "LP profile expl %.3g pot, cur0 - v0* %.3g; DCFR %d it: expl %.3g pot, bracket [%.9f, %.9f]\n",
-      std::string(variant_name(lc.var)).c_str(), lc.board, s.num_hands(0), s.num_hands(1), lc.stack,
+      std::string(variant_name(lc.var)).c_str(), lc.board, s.num_hands(0), s.num_hands(1), common, lc.stack,
       tree.size(), lp.rows[0], lp.cols[0], lp.rows[1], lp.cols[1], lp.pivots[0], lp.pivots[1], lp.seconds,
       lp.value[0], lp.value[0] + lp.value[1], expl_lp / P, (cur_lp[0] - lp.value[0]) / P, iters, expl / P,
       -br[1], br[0]);
@@ -268,9 +290,15 @@ void check_lp_case(const LpCase& lc, int iters) {
 
 TEST(plo_valid_lp_vs_cfr) {
   const LpCase cases[] = {
-      {Variant::kPlo4, "Th8h4s3c2h", 12, 1000, 1}, {Variant::kPlo4, "KsKd9c5h2s", 16, 400, 2},
-      {Variant::kPlo4, "AhJh7h6c2d", 20, 300, 3},  {Variant::kPlo5, "Qc9d6s4h3c", 12, 400, 4},
+      {Variant::kPlo4, "Th8h4s3c2h", 12, 1000, 1},
+      {Variant::kPlo4, "KsKd9c5h2s", 16, 400, 2},
+      {Variant::kPlo4, "AhJh7h6c2d", 20, 300, 3},
+      {Variant::kPlo5, "Qc9d6s4h3c", 12, 400, 4},
       {Variant::kNlhe, "Kh9h4c2d7h", 16, 1000, 5},
+      // Hands held by both players (the fold terminals' identical-hand correction; at showdown they tie).
+      {Variant::kPlo4, "Th8h4s3c2h", 16, 1000, 6, 16},
+      {Variant::kPlo5, "Qc9d6s4h3c", 12, 400, 7, 8},
+      {Variant::kNlhe, "Kh9h4c2d7h", 16, 1000, 8, 10},
   };
   for (const LpCase& lc : cases) check_lp_case(lc, 2000);
 }

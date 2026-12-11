@@ -33,33 +33,44 @@ Shared by `gpusolver_tests` and `bench/plo_validate`:
 
 ```cpp
 // Dense LP: minimize c.z subject to A z = b, z >= 0 (two-phase tableau simplex, §3.2).
+struct DenseMatrix { int rows, cols; std::vector<double> a; double& at(int r, int c); };
 struct LpResult { bool ok; std::string error; double objective; std::vector<double> z; int pivots; };
-LpResult solve_lp(const DenseMatrix& A, std::vector<double> b, const std::vector<double>& c,
-                  const std::vector<int>& basis_hint);      // per row: a unit slack column, or -1 (artificial)
+LpResult solve_lp(const DenseMatrix& A, const std::vector<double>& b, const std::vector<double>& c,
+                  std::vector<int> basis_hint,              // per row: a unit slack column, or -1 (artificial)
+                  std::vector<double> b_pert = {});         // the perturbed rhs the pivoting follows (empty: b)
 
-// Exact equilibrium of a river-root OmahaSolver spot (unraked) by the sequence-form LP (§3.1), one LP per player.
+// Exact equilibrium of an unraked river-root spot by the sequence-form LP (§3.1), one LP per player; the tree,
+// board, hand sets and variant are read from the solver (never its strategies or values).
 struct RiverLp {
-  double value[2];                                   // game value per player, chips relative to half the pot
+  std::array<double, 2> value;                       // game value per player, chips relative to half the pot
   std::vector<std::vector<float>> strategy;          // [decision node] num_actions x num_hands(actor), action-major
-  int pivots[2]; double seconds; size_t rows, cols;  // diagnostics
+  std::array<int, 2> pivots, rows, cols; double seconds; std::string error;  // diagnostics; error empty on success
 };
-RiverLp solve_river_lp(const ActionTree&, const std::vector<Card>& board, const std::array<HandSet, 2>&, Variant);
+RiverLp solve_river_lp(const OmahaSolver&);
 void load_profile(OmahaSolver&, const std::vector<std::vector<float>>& strategy);  // set_average_strategy per node
 
 // f64 reference evaluation of a river-root profile (§3.3).
-struct F64Values { std::array<double, 2> br, cur; std::array<std::vector<double>, 2> ev; };
+struct F64Values { std::array<double, 2> br, cur, game_value; std::array<std::vector<double>, 2> ev; };
 F64Values f64_river_values(const OmahaSolver&);   // the solver's average strategy, evaluated in f64
 
 // Clairvoyance game (§3.4).
 struct Clairvoyance { TreeConfig cfg; std::vector<Card> board; std::array<HandSet, 2> hands;
-                      int bettor; double s, v; /* closed form: */ double bluff_freq, call_freq, value_bettor;
+                      int bettor; double s, v; bool mixed;
+                      /* closed form: */ double bluff_freq, call_freq, value_bettor, ev_nut, ev_air, ev_caller;
                       std::vector<uint8_t> nut; /* bettor hand i is a nut hand */ };
 Clairvoyance make_clairvoyance(Variant, int bettor, int bet_pct, double v);
 void load_closed_form(OmahaSolver&, const Clairvoyance&);
 
-// Suit permutations (§3.5).
-Card permute(Card, const std::array<uint8_t, 4>& pi);
-HandSet permute(const HandSet&, const std::array<uint8_t, 4>& pi, std::vector<int>* to_new);
+// Suit permutations (§3.5) and other helpers.
+using SuitPerm = std::array<uint8_t, 4>;           // suit s -> pi[s] (c, d, h, s = 0..3)
+Card permute(Card, const SuitPerm& pi);
+HoleCards permute(const HoleCards&, const SuitPerm& pi);
+HandSet permute(const HandSet&, const SuitPerm& pi, std::vector<int>* to_new = nullptr);
+std::vector<int> hand_map(const HandSet&, const SuitPerm& pi);      // position of pi(hand i) in the set, or -1
+void map_profile(OmahaSolver& a, OmahaSolver& b, const SuitPerm& pi,
+                 const std::array<std::vector<int>, 2>& to_new);    // a's average strategy into b's permuted spot
+std::vector<int> nut_hands(const OmahaSolver&, int p, std::span<const Card> board);
+uint64_t state_hash(OmahaSolver&);  // FNV-1a over regret and cumulative rows and the BR values (determinism)
 ```
 
 Units throughout are the engine's (solver.hpp): values in chips relative to having put in half the starting
@@ -185,7 +196,7 @@ plo_scope.md §6's 20-seed rule applies to sampled engines).
 |---|---|---|
 | V1 | Clairvoyance, closed form loaded into the engine (PLO4, PLO5; bettor OOP / IP; s = 1 with v = 1/2, s = 1/2 with v = 0.6, s = 1 with v = 0.8 pure): exploitability, game values, per-hand EVs | exploitability ≤ 1e-6 pot; values and per-hand EVs within 1e-6 pot of the closed form |
 | V2 | Clairvoyance, DCFR from scratch (same fixtures): exploitability, range-level and per-hand bluff and call frequencies, game value | ≤ 0.02% pot after 4,000 iterations (calibrated, §7.1; planned: 1e-3 % pot after 2,000); range-level frequencies within 5e-3, per-hand spread ≤ 1e-6; value within 1e-4 pot; nuts never check (frequency ≤ 1e-4) |
-| V3 | LP self-check on random PLO4 / PLO5 / hold'em (K = 2) river spots, 12-20 hands per side with card removal, pot-limit "50%,pot" / "pot" trees (33-45 nodes); and the LP on the V1 clairvoyance fixtures | v0* + v1* within 1e-9 pot; clairvoyance: LP value within 1e-9 pot of the closed form, range-level frequencies within 1e-6 (mixed regime) |
+| V3 | LP self-check on random PLO4 / PLO5 / hold'em (K = 2) river spots, 12-20 hands per side with card removal, three of the eight spots with hands held by both players (the identical-hand term), pot-limit "50%,pot" / "pot" trees (33-45 nodes); and the LP on the V1 clairvoyance fixtures | v0* + v1* within 1e-9 pot; clairvoyance: LP value within 1e-9 pot of the closed form, range-level frequencies within 1e-6 (mixed regime) |
 | V4 | LP profile in the engine | exploitability ≤ 1e-6 pot; current value within 1e-6 pot of v0* |
 | V5 | DCFR vs LP (same spots, 2,000 iterations) | v0* inside the engine's best-response bracket [−br1, br0] ± 1e-6 pot; \|cur0 − v0*\| ≤ 2 × exploitability + 1e-6 pot; exploitability ≤ 0.01% pot (calibrated) |
 | V6 | PV3 CI size: PLO4 river 3,000 random hands per side, 300 iterations: f64 reference vs engine on the trained profile | BR and current values within 1e-7 pot; per-hand EVs within 2e-6 pot (tightened from 1e-6 / 1e-5 after §7.1); exploitability ≤ 0.5% pot; zero-sum \|cur0 + cur1\| ≤ 1e-6 pot; nut hands' fold frequency ≤ 1e-5 at every node facing a bet |
@@ -230,7 +241,7 @@ this record.
 |---|---|
 | V1 | `plo_valid_clairvoyance_closed_form`, 12 fixtures (PLO4 30 / 6 hands, PLO5 26 / 4; bettor OOP and IP; s = 1 v = 1/2, s = 1/2 v = 0.6, s = 1 v = 0.8): exploitability of the closed-form profile ≤ 1.7e-8 pot, game values within 2.4e-8 pot of the closed form, per-hand EVs within 1.0e-7 pot. **Pass** |
 | V2 | `plo_valid_clairvoyance_cfr`, 4,000 iterations: exploitability 0.0043-0.0100% pot (mixed), 1.7e-6% (pure); bluff and call frequencies within 3.1e-4 of 1/2, 1/2 (s = 1) and 1/2, 2/3 (s = 1/2); per-hand spread 0 (identical hands get bitwise identical strategies); value bets 1.000000; values within 3e-8 pot. Calibration: 2,000 iterations gave 0.008-0.026% pot, so the planned 1e-3 % pot after 2,000 was not met: DCFR's average restarts at powers of 4 (curve 4,000: 0.0100, 8,000: 0.0075, 16,000: 0.0027, 20,000: 0.0090, 32,000: 0.0019% pot on PLO4 s = 1), so the gate is 0.02% pot at 4,000. The tight check of the closed form is V1. **Pass** |
-| V3 | `plo_valid_lp_vs_cfr`: v0* + v1* within 1.4e-12 chips (pot 100) on PLO4 12 / 16 / 20 hands, PLO5 12, hold'em 16 hands per side; `plo_valid_lp_clairvoyance`: LP value equal to the closed form to 1e-12 on all 12 fixtures, bluff and call frequencies within 4e-9 of the closed form. **Pass** |
+| V3 | `plo_valid_lp_vs_cfr`: v0* + v1* within 1.4e-12 chips (pot 100) on PLO4 12 / 16 / 20 hands, PLO5 12, hold'em 16 hands per side, and on three spots where the players share hands (PLO4 16 of 16, PLO5 8 of 12, hold'em 10 of 16; §7.5); `plo_valid_lp_clairvoyance`: LP value equal to the closed form to 1e-12 on all 12 fixtures, bluff and call frequencies within 4e-9 of the closed form. **Pass** |
 | V4 | LP profile in the engine: exploitability 3.2e-9 to 1.3e-8 pot, current value within 1.1e-8 pot of v0*. **Pass** |
 | V5 | DCFR 2,000 iterations: v0* inside [−br1, br0] on every spot; exploitability 7e-8 to 1.4e-5 pot (gate 1e-4 pot = 0.01%). **Pass** |
 | V6 | `plo_valid_river_f64_reference` (PLO4 Th8h4s3c2h, 3,000 × 3,000, 300 iterations, 0.015-0.021% pot): engine vs f64 reference BR values within 6.8e-10 pot, current values within 7.9e-10 pot, per-hand EVs within 1.9e-7 pot; zero-sum 1.3e-9 pot; nut fold frequency 0 at all 14 nodes facing a bet. **Pass** |
@@ -238,7 +249,7 @@ this record.
 | V8 | `plo_valid_suit_symmetry_within_solve`: river AhKh7h4d2d (about 2,900 hands per side, 200 iterations, 17,000 hand pairs) and turn AhKh7d2d (about 290 per side, 60 iterations, 176,000-181,000 (hand, instance) pairs): strategies and root EVs of h and σ(h) **bitwise equal**. **Pass** |
 | V9 | `api_pl4v_clairvoyance_through_api`: the spot JSON's hand lists give the fixture's colex ids; after 4,000 iterations the job's `exploitability_pct` 0.00996852% equals OmahaSolver's bit for bit; closed-form 75.0 inside [74.991590, 75.011528]. **Pass** |
 | V10 | §7.3: ≤ 0.3% pot between iterations 50 and 75; f64 reference, zero-sum, nuts never fold, suit permutation all pass. **Pass** |
-| V11 | §7.3: ≤ 0.5% pot between iterations 62 and 72 (0.176% at 100); estimate = build = 9,121.1 MB; peak RSS 8,946.9 MB = 0.978 × (build + inputs); 16 and 7 threads give equal state hashes after 2 iterations. **Pass** |
+| V11 | §7.3: ≤ 0.5% pot between iterations 62 and 72 (0.176% at 100); estimate = build = 9,121.1 MB; peak RSS 9,161.6 MB = 1.001 × (build + inputs) (corrected in the fix pass, §7.5); 16 and 7 threads give equal state hashes after 2 iterations. **Pass** |
 | N1 | `git diff --stat 8013fb98..HEAD`: only `tests/`, `bench/`, `docs/` (6 files, all new but `bench/CMakeLists.txt`, +9 lines there). **Pass** |
 
 Reading. Two engine properties showed up that the plan had not counted on: (1) suit symmetry holds **bit for bit**
@@ -274,7 +285,7 @@ Ryzen 7 9700X, linux-clang Release. **PV3 river** (`plo_validate river --threads
 frequency at most 4.7e-14 (the first iteration's uniform strategy, discounted away); **f64 reference** on the final
 profile: BR values within 2.5e-10 pot, current values within 2.3e-10 pot, per-hand EVs within 2.4e-7 pot, 1.2 s;
 **suit permutation** (c→h, d→c, h→s, s→d): the permuted solve's curve is identical at every checkpoint and the
-per-hand EVs are equal (max difference 0). Peak RSS 549 MB (two solvers).
+per-hand EVs are equal (max difference 0). Peak RSS 562 MB (two solvers; printed as 549 before the unit fix of §7.5).
 
 Self-symmetry river, full range (`plo_validate river --board AhKh7h4d2d --threads 8 --iters 300 --check-every 100
 --self-sym --f64-ref`, niced, no lock, load 12-13): 0.0846 / 0.0252 / 0.0117% pot at 100 / 200 / 300; h vs σ(h)
@@ -292,7 +303,7 @@ nut fold 5.2e-15.
 5.73 s per iteration at 16 threads (load 18-20; plo_scope.md §4.2.3 planned 0.60-1.5 s per iteration with optimized
 kernels: PL4k), 4.7-6.2 s per exploitability evaluation. Memory: `estimate_memory` (bins bound) = exact = built =
 9,121.1 MB (strategies 8,260.0 MB: plo_scope.md priced PL1 at 6.6 GB from 4,244 action instances, this tree has more
-pot-limit raise lines), inputs 28 MB, peak RSS 8,946.9 MB (ratio 0.978). Determinism: state hash 85bdd8ebd9ed9ac8 at
+pot-limit raise lines), inputs 28 MB, peak RSS 9,161.6 MB (ratio 1.001; the run printed 8,946.9 MB and 0.978 before the unit fix of §7.5). Determinism: state hash 85bdd8ebd9ed9ac8 at
 16 and at 7 threads after 2 iterations (regrets, cumulative strategies and best-response values of 8.3 GB of rows).
 
 **LP tool at its size limit** (`plo_validate lp`, niced, 4,000 DCFR iterations): PLO4 50 × 50 (1,600 × 3,200 per
@@ -321,6 +332,31 @@ right-hand side of §3.2 (with tolerances 1e-9 / 1e-10) solves 10-50 hands per s
 original-rhs solution of its final basis was feasible on every spot. This was a tool bug, not an engine one; the
 checks that caught it are V3's (the run reported an error instead of a value).
 
+### 7.5 Fix pass (review findings)
+
+1. **Peak RSS unit (Linux).** `peak_rss_mb()` divided `ru_maxrss` by 1e3, but Linux reports KiB (1,024 bytes), so
+   the printed figure was in units of 1.024 MB while every other figure is bytes / 1e6. Now `ru_maxrss × 1024 / 1e6`
+   on Linux (macOS reports bytes, unchanged). The two full-range figures above are corrected by that factor rather
+   than rerun (one run per configuration): turn 8,946.9 → 9,161.6 MB, ratio 0.978 → 1.001 (the process held
+   slightly more than the built size plus inputs, well inside V11's ±10%); river 549 → 562 MB. A short box run
+   checked the fixed function against `/usr/bin/time -v` (below).
+2. **LP fixtures with shared hands.** The five V3 spots drew both players' hands independently from about 178k
+   (PLO4) or 1M+ (PLO5) combos, so no hand was ever held by both players and the LP, the only reference
+   independent of the engine's inclusion-exclusion design, never saw the identical-hand term. `plo_valid_lp_vs_cfr`
+   gains three spots where player 1 holds player 0's hands with new weights: PLO4 Th8h4s3c2h 16 of 16 (identical
+   lists), PLO5 Qc9d6s4h3c 8 of 12, hold'em Kh9h4c2d7h 10 of 16. Results: duality within 1.3e-12 chips, LP profile
+   exploitability ≤ 1.4e-8 pot, DCFR (2,000 iterations) 2.5e-6 to 3.1e-5 pot with v0* inside the bracket; the test
+   takes 1.0 s on the Mac. **Mutation check** (scratch edit, reverted): with the fold terminal's identical-hand
+   term (`kSameSign<K> * reach[sj]` in `fold_impl`) removed, all three new spots fail V4 and V5 (LP profile
+   exploitability 0.018-0.045 pot), and the five old spots still pass. Removing the rake path's identical-hand
+   term is not caught by the LP (unraked only, §8 item 6).
+3. **`plo_validate river --self-sym`** now rejects a board that is not invariant under the clubs ↔ spades swap
+   with a usage error (exit 2) instead of an uncaught `std::invalid_argument` from the solver; `main` also turns
+   any other exception into a message and exit 2.
+4. **§2.1** lists the header's actual signatures (`solve_river_lp(const OmahaSolver&)`, `solve_lp`'s `b_pert`,
+   `std::array` diagnostics, `F64Values::game_value`, and the helpers `hand_map`, `map_profile`, `nut_hands`,
+   `state_hash`).
+
 ## 8. Decisions taken by default
 
 1. **LP solver: a small dense simplex in C++** instead of plo_scope.md's offline Python tool on scipy / HiGHS (none
@@ -334,7 +370,8 @@ checks that caught it are V3's (the run reported an error instead of a value).
 4. **Thresholds tightened where the engine is exact** (V6-V8) but kept above zero; V2 loosened to what DCFR
    delivers at 4,000 iterations (the closed form itself is checked to 1e-6 pot by V1).
 5. **The clairvoyance fixtures use explicit hands without card removal** (disjoint card sets), so the closed form
-   applies exactly; card removal is the LP fixtures' job.
+   applies exactly; card removal is the LP fixtures' job, including hands held by both players (the identical-hand
+   term of the fold terminals, §7.5). The rake path's identical-hand term is outside the LP (item 6).
 6. **Raked spots are not in the LP** (not zero-sum); rake stays covered by PV1's K = 2 comparison (pl4.md G4).
 
 ## 9. Not done here (follow-ups)
