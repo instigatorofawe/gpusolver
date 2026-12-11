@@ -6,7 +6,7 @@ in PL1m's flush-dead merged class space (docs/design/pl1m.md), a hierarchical cl
 plo_scope.md §5.4, and bucket tables keyed by the merged index, with a lookup API for PL8's ES traversal, the
 browser and PL10's streaming best response.
 
-Status: **design** (this section is replaced by the results line once the package is built; results in §8).
+Status: **done on branch `pl/pl9`, not merged** (2026-12-11). Features, hierarchical clustering, merged-index gs.abs/1 tables and the lookup API are built and tested (G1-G7 pass, §8.1); the all-hand lookup takes 2.4-4.0 ms per board on a full-size PLO4 table (gate 200 ms); hold'em files and fingerprints are unchanged. The full-size PLO4 build did not fit the 30-minute budget on the shared box and is a documented follow-up (§8.1, §8.4).
 
 ## 1. Scope
 
@@ -221,6 +221,8 @@ ab.num_buckets(ca::Street::kFlop);              // bucket ids of a street (u32):
 ca::OmahaBoard pb = ab.prepare(board);          // 3-5 cards; std::out_of_range if not covered
 uint32_t b = ab.bucket(pb, hole);               // ES: one MergedBoard::local + one table read
 std::array<uint32_t, 3> s = ab.street_buckets(hole, board5);
+ca::OmahaDeal d = ab.prepare_deal(board5);      // the 3 prepared streets of one dealt board
+std::array<uint32_t, 3> t = ab.street_buckets(d, hole_cards);  // per seat: 3 table reads
 ab.board_buckets(board, out);                   // every live hand, ascending colex order (C(52-n, K) entries)
 ab.covers(board); ab.mean_equity(street, bucket);
 ```
@@ -232,9 +234,9 @@ the board's table slice and the bucket base); prepare once per street of a deal 
 
 | Preset | Flop | Turn | River | Runouts | Coverage | Estimate (box, 16 threads) |
 |---|---|---|---|---|---|---|
-| `plo4-v1` | board-local 64 | 2,000 | 2,000 | all | all | §8 (features about 4-5 core-hours, plo_scope.md §5.3) |
-| `plo4-bringup` | board-local 32 | 500 | 500 | flop 128 sampled, turn all | all | §8 |
-| `plo4-flop` | as v1 | as v1 | as v1 | all | `--flops` closure (§7.1) | seconds per flop |
+| `plo4-v1` | board-local 64 | 2,000 | 2,000 | all | all | roughly 1-2 h on the whole box (estimate, §8.1) |
+| `plo4-bringup` | board-local 32 | 500 | 500 | flop 128 sampled, turn all | all | roughly 30-60 min on the whole box (estimate, §8.1) |
+| `plo4-flop` | as v1 | as v1 | as v1 | all | `--flops` closure (§7.1) | about 2 min for 2 flops (Mac, 8 threads) |
 
 `gsabs plo-build --preset P [--flops F1,F2,...] [--cards K] [--buckets F,T,R] [--iters N] [--seed S]
 [--flop-runouts R] [--fit-per-bucket N] [--threads N] [--out FILE | --dir DIR] [--no-provenance]`, then
@@ -257,6 +259,93 @@ fixed flop) then finds every board it deals. The tests use explicit per-street b
 | G5 invariance | bucket of (σH, σB) = bucket of (H, B) for random suit permutations σ on covered boards; `board_buckets` = per-hand lookups | 0 mismatches |
 | G6 format | round trip, reproducible bytes, provenance outside the fingerprint, damage refused, hold'em ↔ Omaha refusals | pass |
 | G7 suite | full ctest on the box (linux-clang) and the Mac (Metal) | no existing test changes or fails |
+
+### 8.1 Results (2026-12-11, branch `pl/pl9`)
+
+Machines: the box (Ryzen 9700X, 8 cores / 16 threads, `linux-clang`, Release; shared with other packages, load
+5-16 during the runs) and the Mac (M4 Pro, `macos` preset).
+
+| Gate | Result |
+|---|---|
+| G1 lookup | **pass**. Box, one thread, measure lock, one run, synthetic full-size PLO4 table (2.64 GB, built in 9.1 s), 64 random raw boards per street: `board_buckets` mean / max **3.60 / 4.01 ms** (flop, 211,876 live hands), **2.71 / 3.37 ms** (turn, 194,580), **2.35 / 2.73 ms** (river, 178,365): 50× under the 200 ms gate and under the 20 ms target. Cold `prepare` 108-165 ns, prepared lookup 33-41 ns. ES traversal on fresh deals (`prepare_deal` = 3 cold prepares, then 3 lookups per seat): **1.13 µs** HU (6 lookups), **2.22 µs** 6-max (18 lookups). Mac (one run, not under a lock): 4.0 / 3.0 / 2.4 ms, ES 0.66 / 1.29 µs. |
+| G2 hold'em unchanged | **pass**. `gs_abs_tests` in both full suites, `gs_abs_golden_cached` on the Mac (skipped on the box: no cached file there); on the box `GPUSOLVER_ABS_FULL_TESTS=1 ctest -L abs_full`: `gs_abs_full_build` (a fresh `gsabs build --preset bringup`, 4 threads) + `gs_abs_full_golden` (`check-golden` against `tests/fixtures/abs/bringup.golden`) passed, 47 s. The only change to the hold'em code is the reader's refusal of `"merged"` files, before any hold'em parsing. |
+| G3 features | **pass**, 0 mismatches: the river kernel against an enumeration of every opponent (PLO4 on monotone, paired, rainbow and random boards; PLO5 on one board: hs2, lt, le, nut, top / num / blk for the four top sets), the turn and flop runout histograms against a per-runout brute-force equity, class aggregation against a brute-force grouping by merged id; every build also self-checks sampled hands against brute force (`checks` in the header). |
+| G4 determinism | **pass**: the reduced build of `small_build_threads_and_lookups` is identical with 1 and 3 threads, and its fingerprint `sha256:66338f6b…9e8b9a` is pinned and equal on the Mac (arm64) and the box (x86-64). |
+| G5 invariance | **pass**: random suit permutations of (hand, board) on covered boards give the same bucket; `board_buckets` equals the per-hand lookups; `gsabs plo-verify` repeats both on a built file (CTest `gs_abs_omaha_tool_verify`). |
+| G6 format | **pass**: round trip, reproducible bytes, provenance outside the fingerprint, damaged bytes and bad headers refused, a hold'em file refused by `OmahaAbstraction` and an Omaha file refused by `Abstraction`, each naming the other class. |
+| G7 suite | **pass**: box `linux-clang` ctest 131/131 (opt-in tests skipped as on main); Mac `macos` ctest 132/132 (the same opt-in skips); no warning from the new files. New tests: `gs_abs_omaha_tests` (11 cases, about 4 s), `gs_abs_omaha_tool_build` + `gs_abs_omaha_tool_verify`, `plo_abs_bench_smoke`. |
+
+**Feature kernel** (box, one thread, measure lock, `plo_abs_bench --kernel --boards 32 --flop-runouts 64`):
+river kernel 5.97 ms per board in full mode (178,365 hands, the four top-set snapshots), 3.08 ms lean; river
+features 9.8 ms per board, a turn board 198 ms (48 runouts), a flop board 306 ms for 64 runouts (so about 5.6 s
+with all 1,176). One-thread estimate of the full PLO4 feature pass: river 0.37 + turn 0.90 + flop 2.7 (all
+runouts; 0.3 with the bring-up's 128) core-hours. The kernel optimizations of this slice (ranks of the whole
+hand space by `rank_all` instead of a list, subset ids written once in sweep order, compile-time signs) took the
+full kernel from 14.7 to 7.3 ms on the Mac with identical outputs (the pinned fingerprint did not move). PLO5
+(Mac): 328 ms per river board (1,533,939 hands), about 54 core-hours for full-size features: reduced coverage
+only, as designed.
+
+**Reduced builds**: the CTest reduced build (1 flop with 24 runouts, 3 turns, 8 rivers) takes about 1 s; a
+two-flop closure (`--preset plo4-flop --flops AhKd7c,9s8s4h`: 2 flops, 85 turns, 1,849 rivers, v1 bucket counts,
+Mac, 8 threads) 105 s (river k-means 49 s, flop features 5 s, checks 21 s), file 3.7 MB, peak RSS 1.0 GB.
+
+**Full-size build: not completed (over the 30-minute budget).** One attempt on the box:
+`gsabs plo-build --preset plo4-bringup --threads 6 --out out/plo4-bringup.gsabs` (nice 10, load 5-16). The river
+(134,459 boards: features of a 319-board fit sample, k-means per cell, then streaming features + assignment of
+831,758,499 classes) finished in 351 s; the turn's assignment pass (16,432 boards) was still running at 26:40 and
+was stopped (user CPU 2.66 core-hours, peak RSS 2.8 GB). Six threads on the shared box ran about 2× slower per
+thread than the one-thread kernel timing (likely memory bandwidth: the runout kernel streams about 10 MB of
+subset ids per runout per thread). Rough estimates on the whole box, unshared: bring-up 30-60 min, `plo4-v1`
+(all flop runouts, 2,000 turn and river buckets) 1-2 h. Commands for the follow-up run:
+
+```
+gsabs plo-build --preset plo4-bringup --threads 16 --dir ~/gpusolver/abs_cache   # 30-60 min, about 3 GB peak
+gsabs plo-build --preset plo4-v1      --threads 16 --dir ~/gpusolver/abs_cache   # 1-2 h
+gsabs plo-verify <file> --samples 100000; plo_abs_bench --file <file>            # G5 and G1 on real values
+```
+
+### 8.2 Decisions taken by default (for the user to revisit)
+
+1. **River features**: equity against the uniform river range, nut rank class, and equities against / blocked
+   shares of the top 50 / 20 / 5 / 1 % of the river range (dim 8, L2), instead of OCHS-8 over preflop opponent
+   clusters (needs PL8's preflop clustering first; a follow-up feature set for PL10's Q1).
+2. **Turn and flop features**: the CDF of 40 equity bins plus the CDF of 8 river nut classes over the runouts
+   (dim 48, EMD as L1 between CDFs); not potential-aware (next-street-cluster) histograms.
+3. **Cells** = 4 nut classes × the nut-flush-card blocker flag, thresholds of §4.1 (ours, untuned).
+4. **Class features are mixtures** over the raw member hands (weight = raw hands × board multiplicity), so the
+   bucket map is a function of the merged id.
+5. **Flop runouts**: v1 uses all 1,176; the bring-up preset samples 128 (counter-based, sorted). With a small
+   sample a class whose hands touch every sampled runout takes the board's pooled histogram (counted as
+   `unsampled_classes` in the header's clustering report).
+6. **A separate class** `OmahaAbstraction` in the same gs.abs/1 framing and cache rather than extending
+   `Abstraction`; each refuses the other kind. MC9's I/O helpers are duplicated in `omaha_abstraction.cpp`, not
+   refactored out of `abstraction.cpp` (keeps the hold'em file untouched apart from the refusal).
+7. **Bucket ids**: board-local flop ids are global (`flop class × B_f + local`, 112,320 for v1); turn and river
+   global (≤ 2,000).
+8. **Own k-means** (`omaha_kmeans`, u32 weights, no Hamerly bounds), separate from MC9's `kmeans.cpp` (u8
+   weights; UA7 edits that file). Global streets fit on a seeded board sample of about 4,096 × B classes and
+   assign the rest by a streaming pass.
+9. **PLO5** builds only on reduced coverage (the kernel is tested); **PLO6** refused (`hole_cards` 4..5 in the
+   builder; the reader accepts 4..6 for later run-time features).
+10. `gsabs` grows `plo-build`, `plo-info`, `plo-verify`, `plo-lookup`; the hold'em commands are unchanged.
+
+### 8.3 Shared files touched (merge notes)
+
+`cmake/GsAbs.cmake` (3 headers and 3 sources appended, `tools/gsabs/plo.cpp` added to `gsabs`),
+`tests/abs/CMakeLists.txt` (appended), `bench/CMakeLists.txt` (one block before the PL2 block),
+`tools/gsabs/main.cpp` (a `plo-` dispatch and a usage line), `src/abs/abstraction.cpp` (the merged-file refusal,
+4 lines), `docs/design/gsabs_format.md` (§7 appended), `docs/design/plo_scope.md` (the PL9 row). Everything
+else is new: `include/gpusolver/abs/omaha_{features,abstraction,build}.hpp`, `src/abs/omaha_*.cpp`,
+`tools/gsabs/plo.cpp`, `tests/abs/test_omaha_abs.cpp`, `bench/plo_abs_bench.cpp`.
+
+### 8.4 Remaining (follow-ups)
+
+- The full-size `plo4-bringup` and `plo4-v1` builds (commands above) on an unshared box, then `plo-verify` and
+  `plo_abs_bench --file` on the real tables.
+- Build speed: compute the PLO4 subset ids on the fly in the runout sweep (no 10 MB stream per runout), and
+  bound-based pruning (Hamerly / Elkan) in the global assignment.
+- OCHS-8 river features and potential-aware turn / flop features for PL10's Q1 ladder; feature quality is
+  unmeasured here (PL10's Q1-Q5).
 
 ## 9. Test plan
 
