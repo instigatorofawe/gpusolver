@@ -227,14 +227,27 @@ struct MergedSig {
 
 }  // namespace detail
 
+namespace {
+[[noreturn, gnu::noinline, gnu::cold]] void bad_hand(const char* what) {
+  throw std::invalid_argument(std::string("MergedBoard: ") + what);
+}
+}  // namespace
+
 uint32_t MergedBoard::local(const HoleCards& h) const {
-  assert(h.k == k_ && (h.mask() & board_mask_) == 0);
+  // Checked in every build (pl1m.md §8.7: a compare per card): a hand of the wrong variant or one that overlaps
+  // the board would otherwise index past the configuration table or return another hand's id.
+  if (sig_ == nullptr) [[unlikely]] bad_hand("not prepared (default-constructed)");
+  if (h.k != k_) [[unlikely]] bad_hand("hand has the wrong number of hole cards for this indexer");
   const detail::MergedSig& sg = *sig_;
   std::array<uint32_t, kMaxSlots> hm{};
   std::array<uint8_t, kRanks> dc{};
   int d = 0;
+  CardMask seen = 0;
   for (int i = 0; i < h.k; ++i) {
-    const uint8_t code = code_[h.c[size_t(i)]];
+    const Card card = h.c[size_t(i)];
+    if (card >= kNumCards) [[unlikely]] bad_hand("bad card in the hand");
+    seen |= card_bit(card);
+    const uint8_t code = code_[card];
     if (code & 0x80u) {
       ++dc[code & 15u];
       ++d;
@@ -242,6 +255,8 @@ uint32_t MergedBoard::local(const HoleCards& h) const {
       hm[(code >> 4) & 3u] |= 1u << (code & 15u);
     }
   }
+  if (std::popcount(seen) != h.k || (seen & board_mask_)) [[unlikely]]
+    bad_hand("hand has duplicate cards or overlaps the board");
   const int m = sg.m;
   std::array<uint32_t, kMaxSlots> ks{}, idx{};
   for (int s = 0; s < m; ++s) {
@@ -288,6 +303,7 @@ uint32_t MergedBoard::local(const HoleCards& h) const {
 }
 
 void MergedBoard::rank_live(std::span<uint32_t> out) const {
+  if (sig_ == nullptr) bad_hand("not prepared (default-constructed)");
   const HandSpace hs(k_);
   if (out.size() != hs.live_count(board_mask_))
     throw std::invalid_argument("MergedBoard::rank_live: output size is not C(52 - n, K)");

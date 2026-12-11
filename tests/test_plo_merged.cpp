@@ -139,12 +139,17 @@ TEST(plo_merged_round_trip) {
   for (const char* b : kTurns) check_board_round_trip(merged_indexer(4, 4), cards_of(b));
   for (const char* b : kRivers) check_board_round_trip(merged_indexer(4, 5), cards_of(b));
   check_board_round_trip(merged_indexer(6, 3), cards_of("AsAhAd"));
+}
+
+TEST(plo_merged_round_trip_random) {
+  // G2's unit-test part (pl1m.md §6): 200,000 random global ids per (K, n), the only round-trip coverage of the
+  // streets without an exhaustive check (PLO5 turn / river, PLO6).
   std::mt19937_64 rng(5);
   for (int K = 4; K <= 6; ++K)
     for (int n = 3; n <= 5; ++n) {
       const MergedIndexer& mi = merged_indexer(K, n);
       size_t bad = 0;
-      for (int t = 0; t < 30000; ++t) {
+      for (int t = 0; t < 200000; ++t) {
         const uint64_t id = t < 2 ? (t == 0 ? 0 : mi.total_classes() - 1) : rng() % mi.total_classes();
         const MergedClass mc = mi.unindex(id);
         if (mi.index(mc.hole.cards(), mc.board) != id || mc.hole.k != K) ++bad;
@@ -255,6 +260,30 @@ TEST(plo_merged_examples_and_validation) {
   CHECK(throws([] { (void)MergedIndexer(2, 3); }));  // hold'em: the flush-dead rule assumes two hole cards play
   CHECK(throws([] { (void)MergedIndexer(4, 2); }));
   CHECK(throws([] { (void)merged_indexer(7, 3); }));
+
+  // MergedBoard::local checks its precondition in every build: before, a PLO5 hand on a PLO4 board read past the
+  // configuration table in Release, and a hand overlapping the board returned another hand's id.
+  const auto hand = [](const char* text) {
+    const auto h = parse_hole_cards(text);
+    CHECK(h.has_value());
+    return h ? *h : HoleCards{};
+  };
+  const MergedBoard b4 = f4.prepare(cards_of("AsKh7d"));
+  CHECK(b4.local(hand("AdQs2c3c")) < b4.size());
+  CHECK(throws([&] { (void)b4.local(hand("2d3d4d5d6d")); }));  // PLO5 hand, PLO4 board
+  CHECK(throws([&] { (void)b4.index(hand("2d3d4d")); }));
+  CHECK(throws([&] { (void)b4.local(hand("AsQs2c3c")); }));    // As is on the board
+  CHECK(throws([&] { (void)merged_indexer(5, 3).prepare(cards_of("AsKh7d")).local(hand("AdQs2c3c")); }));
+  HoleCards dup = hand("2c3c4c5c");
+  dup.c[1] = dup.c[0];
+  CHECK(throws([&] { (void)b4.local(dup); }));
+  HoleCards no_card = hand("2c3c4c5c");
+  no_card.c[3] = kNoCard;
+  CHECK(throws([&] { (void)b4.local(no_card); }));
+  const MergedBoard unprepared;
+  CHECK(throws([&] { (void)unprepared.local(hand("2c3c4c5c")); }));
+  std::vector<uint32_t> none;
+  CHECK(throws([&] { unprepared.rank_live(none); }));
 }
 
 TEST(plo_merged_numbering_pinned) {

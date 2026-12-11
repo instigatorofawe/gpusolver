@@ -2,10 +2,15 @@
 // risk) and its long exhaustive checks.
 //
 //   plo_merged_bench [--boards N] [--seed S] [--cards K]
-//       Timing, one thread, per street, for PLO4 / PLO5 / PLO6 (or only K): construction; prepare(board);
-//       MergedBoard::local over a hand list in random order; rank_live (every live hand of a board, colex
-//       order: ms per board); index(hole, board) from scratch on random deals (the ES path); unindex. Prints
-//       G5's verdicts for PLO4 (prepared <= 100 ns per hand, whole board <= 200 ms, from scratch <= 1 us).
+//       Timing, one thread, per street, for PLO4 / PLO5 / PLO6 (or only K): construction; prepare(board) warm
+//       (N boards cycled) and cold (a fresh board per call); MergedBoard::local over a hand list in random order;
+//       rank_live (every live hand of a board, colex order: ms per board); index(hole, board) from scratch on
+//       random deals; unindex. Then the index computations of one ES traversal on fresh deals (3 cold prepares
+//       + 3 x seats lookups, HU and 6-max). Prints G5's verdicts for PLO4 (prepared <= 100 ns per hand, whole
+//       board <= 200 ms, HU ES traversal <= 750 ns).
+//   plo_merged_bench --memory [--cards K]
+//       The RSS growth of building each uncached MergedIndexer, first thing in the process (so no build reuses
+//       pages freed earlier); an upper bound on what the indexer keeps (construction's transient map included).
 //   plo_merged_bench --counts --cards K --street flop|turn|river [--threads T]
 //       G1 / G3: every board class, every live hand: the naive key of tests/merged_oracle.hpp against the local
 //       id must be a bijection onto [0, classes_on_board); the sum of distinct keys must equal total_classes().
@@ -21,12 +26,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#endif
 
 #include "gpusolver/cards.hpp"
 #include "gpusolver/hand_indexer.hpp"
@@ -59,7 +72,7 @@ std::vector<Card> deal(std::mt19937_64& rng, int n, CardMask& used) {
 }
 
 struct Args {
-  bool counts = false, roundtrip = false, smoke = false;
+  bool counts = false, roundtrip = false, smoke = false, memory = false;
   int cards = 0;  // 0: all of 4..6 (timing)
   int street = -1;
   int boards = 32;
@@ -169,12 +182,21 @@ bool time_row(int K, int n, int boards, uint64_t seed) {
   }
   const gs::HandSpace hs(K);
 
-  // prepare(board): repeated over the boards.
+  // prepare(board): warm (the same `boards` boards cycled) and cold (a fresh random board every call, as ES sees).
   const int prep_reps = 20000;
   auto t0 = Clock::now();
   uint64_t sink = 0;
   for (int r = 0; r < prep_reps; ++r) sink += mi.prepare(bs[size_t(r % boards)]).offset();
   const double prep_ns = secs(t0) * 1e9 / prep_reps;
+  std::vector<std::array<Card, 5>> cold(200000);
+  for (auto& b : cold) {
+    CardMask used = 0;
+    const auto d = deal(rng, n, used);
+    std::copy(d.begin(), d.end(), b.begin());
+  }
+  t0 = Clock::now();
+  for (const auto& b : cold) sink += mi.prepare(std::span<const Card>(b.data(), size_t(n))).offset();
+  const double cold_ns = secs(t0) * 1e9 / double(cold.size());
 
   // rank_live: every live hand of each board (colex order).
   std::vector<uint32_t> out(hs.live_count(gs::mask_of(bs[0])));
@@ -226,20 +248,90 @@ bool time_row(int K, int n, int boards, uint64_t seed) {
   const double unindex_ns = secs(t0) * 1e9 / un;
   g_sink = g_sink + sink;
 
-  std::printf("| PLO%d %-5s | %14llu | %5zu | %6.2f | %7.0f | %6.1f | %7.2f | %8.2f | %7.0f | %7.0f |\n", K,
-              kStreet[n - 3], (unsigned long long)mi.total_classes(), mi.num_signatures(), build_s, prep_ns, rnd_ns,
-              live_ns, live_ms, scratch_ns, unindex_ns);
+  std::printf("| PLO%d %-5s | %14llu | %5zu | %6.2f | %7.0f | %7.0f | %6.1f | %7.2f | %8.2f | %7.0f | %7.0f |\n", K,
+              kStreet[n - 3], (unsigned long long)mi.total_classes(), mi.num_signatures(), build_s, prep_ns, cold_ns,
+              rnd_ns, live_ns, live_ms, scratch_ns, unindex_ns);
   if (K != 4) return true;
-  const bool pass = rnd_ns <= 100 && live_ns <= 100 && live_ms <= 200 && scratch_ns <= 1000;
+  const bool pass = rnd_ns <= 100 && live_ns <= 100 && live_ms <= 200;
   if (!pass) std::printf("  G5 FAIL for PLO4 %s\n", kStreet[n - 3]);
   return pass;
+}
+
+// The index computations of one ES traversal (plo_scope.md §4.1.3: per traversal, the deal, two evaluations and
+// the bucket computations): on fresh random deals (each used once, so every board is cold), prepare the flop,
+// turn and river from scratch and look up every seat on each: 3 prepares + 3 x seats locals. Returns ns per
+// traversal.
+double es_traversal_ns(int K, int seats, uint64_t seed) {
+  const gs::MergedIndexer* mis[3] = {&gs::merged_indexer(K, 3), &gs::merged_indexer(K, 4), &gs::merged_indexer(K, 5)};
+  std::mt19937_64 rng(seed);
+  struct Deal {
+    std::array<Card, 5> board;
+    std::array<HoleCards, 6> hands;
+  };
+  std::vector<Deal> deals(200000);
+  for (auto& d : deals) {
+    CardMask used = 0;
+    const auto b = deal(rng, 5, used);
+    std::copy(b.begin(), b.end(), d.board.begin());
+    for (int s = 0; s < seats; ++s) d.hands[size_t(s)] = *gs::make_hole_cards(deal(rng, K, used));
+  }
+  uint64_t sink = 0;
+  const auto t0 = Clock::now();
+  for (const auto& d : deals)
+    for (int n = 3; n <= 5; ++n) {
+      const gs::MergedBoard mb = mis[n - 3]->prepare(std::span<const Card>(d.board.data(), size_t(n)));
+      for (int s = 0; s < seats; ++s) sink += mb.index(d.hands[size_t(s)]);
+    }
+  const double ns = secs(t0) * 1e9 / double(deals.size());
+  g_sink = g_sink + sink;
+  return ns;
+}
+
+// Resident memory now (bytes; 0 where unsupported). For the indexer memory row: the RSS growth of building one
+// uncached MergedIndexer after board_indexer(n) is built.
+uint64_t rss_bytes() {
+#if defined(__linux__)
+  if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+    unsigned long long pages = 0, resident = 0;
+    const int got = std::fscanf(f, "%llu %llu", &pages, &resident);
+    std::fclose(f);
+    if (got == 2) return resident * uint64_t(sysconf(_SC_PAGESIZE));
+  }
+  return 0;
+#elif defined(__APPLE__)
+  mach_task_basic_info info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, task_info_t(&info), &count) != KERN_SUCCESS) return 0;
+  return info.resident_size;
+#else
+  return 0;
+#endif
+}
+
+void memory_rows(int cards) {
+  std::printf("| Indexer | Board classes | Signatures | RSS growth MB |\n|---|---:|---:|---:|\n");
+  // All kept alive to the end, so no build reuses pages an earlier one freed.
+  std::vector<std::unique_ptr<gs::MergedIndexer>> keep;
+  for (int K = 4; K <= 6; ++K) {
+    if (cards && K != cards) continue;
+    for (int n = 3; n <= 5; ++n) {
+      (void)gs::board_indexer(n).total_classes();
+      const uint64_t before = rss_bytes();
+      keep.push_back(std::make_unique<gs::MergedIndexer>(K, n));
+      const gs::MergedIndexer* mi = keep.back().get();
+      const uint64_t after = rss_bytes();
+      std::printf("| PLO%d %-5s | %llu | %zu | %.1f |\n", K, kStreet[n - 3], (unsigned long long)mi->board_classes(),
+                  mi->num_signatures(), after > before ? double(after - before) / 1e6 : 0.0);
+    }
+  }
 }
 
 bool run_timing(const Args& a) {
   std::printf("plo_merged_bench: one thread, %d random boards per row, seed %llu\n\n", a.boards,
               (unsigned long long)a.seed);
-  std::printf("| Row | Classes | Sigs | Build s | prepare ns | local ns (random) | rank_live ns/hand | ms/board | "
-              "index() ns | unindex ns |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+  std::printf("| Row | Classes | Sigs | Build s | prepare ns (warm) | prepare ns (cold) | local ns (random) | "
+              "rank_live ns/hand | ms/board | index() ns | unindex ns |\n"
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
   bool ok = true;
   for (int K = 4; K <= 6; ++K) {
     if (a.cards && K != a.cards) continue;
@@ -249,9 +341,21 @@ bool run_timing(const Args& a) {
       ok &= time_row(K, n, K == 6 ? std::max(1, a.boards / 8) : a.boards, a.seed);
     }
   }
-  std::printf("\nG5 (PLO4: local <= 100 ns per hand, whole board <= 200 ms, from scratch <= 1 us): %s\n",
-              ok ? "PASS" : "FAIL");
-  return ok;
+  std::printf("\nES traversal (fresh deal each; 3 cold prepares + 3 x seats lookups), ns per traversal:\n\n"
+              "| Variant | 3 prepares only | HU (2 seats, 6 lookups) | 6-max (6 seats, 18 lookups) |\n"
+              "|---|---:|---:|---:|\n");
+  bool es_ok = true;
+  for (int K = 4; K <= 6; ++K) {
+    if (a.cards && K != a.cards) continue;
+    const double boards_only = es_traversal_ns(K, 0, a.seed), hu = es_traversal_ns(K, 2, a.seed),
+                 six = es_traversal_ns(K, 6, a.seed);
+    std::printf("| PLO%d | %.0f | %.0f | %.0f |\n", K, boards_only, hu, six);
+    if (K == 4) es_ok = hu <= 750;
+  }
+  std::printf("\nG5 (PLO4: local <= 100 ns per hand, whole board <= 200 ms; HU ES traversal <= 750 ns, half of the "
+              "1.5 us per traversal budget): %s\n",
+              ok && es_ok ? "PASS" : "FAIL");
+  return ok && es_ok;
 }
 
 }  // namespace
@@ -270,6 +374,7 @@ int main(int argc, char** argv) {
     if (s == "--counts") a.counts = true;
     else if (s == "--roundtrip") a.roundtrip = true;
     else if (s == "--smoke") a.smoke = true;
+    else if (s == "--memory") a.memory = true;
     else if (s == "--cards") a.cards = std::atoi(next());
     else if (s == "--street") {
       const std::string v = next();
@@ -298,6 +403,10 @@ int main(int argc, char** argv) {
     std::printf("\n");
     run_timing(t);  // smoke: timings are printed, the gate is not enforced on CI machines
     return ok ? 0 : 1;
+  }
+  if (a.memory) {
+    memory_rows(a.cards);
+    return 0;
   }
   if (a.counts || a.roundtrip) {
     if (!a.cards || a.street < 0) {

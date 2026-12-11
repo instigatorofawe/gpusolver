@@ -55,12 +55,13 @@ class MergedBoard {
   CardMask board_mask() const { return board_mask_; }
   int hole_cards() const { return k_; }
 
-  // Local id of a hand of hole_cards() cards disjoint from the board (asserted in debug builds only).
+  // Local id of a hand of hole_cards() distinct cards (< 52) disjoint from the board. Checked in every build
+  // (a compare per card): std::invalid_argument otherwise, and on a default-constructed MergedBoard.
   uint32_t local(const HoleCards& h) const;
   uint64_t index(const HoleCards& h) const { return offset_ + local(h); }
 
   // Local ids of every hand disjoint from the board, in ascending colex hand order (HandSpace::for_each_live);
-  // out.size() must be C(52 - n, K) (throws std::invalid_argument otherwise).
+  // out.size() must be C(52 - n, K) (throws std::invalid_argument otherwise, and on a default-constructed board).
   void rank_live(std::span<uint32_t> out) const;
 
  private:
