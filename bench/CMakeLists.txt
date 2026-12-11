@@ -156,6 +156,12 @@ if(GPUSOLVER_BUILD_API)
   if(GPUSOLVER_BUILD_TESTS)
     add_test(NAME plo_query_bench_smoke COMMAND plo_query_bench --smoke)
   endif()
+  # PL6w (pl6.md §10.4 W6): Solution::query_hands end to end on a solved full-range PLO4 river.
+  add_executable(plo_query_e2e plo_query_e2e.cpp)
+  target_link_libraries(plo_query_e2e PRIVATE gpusolver_api gpusolver_options)
+  if(GPUSOLVER_BUILD_TESTS)
+    add_test(NAME plo_query_e2e_smoke COMMAND plo_query_e2e --smoke)
+  endif()
 endif()
 
 # PL4v validation runs of the exact PLO engine (docs/design/pl4v.md §2.2): clairvoyance, sequence-form LP, full-range

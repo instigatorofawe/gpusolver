@@ -39,6 +39,7 @@ struct HandTableQuery {
   bool descending = true;
   uint32_t offset = 0, limit = 200;  // limit 1..5,000
   uint32_t fields = 0;               // HandTableField bits
+  uint64_t epoch = 0;                // PL6w: cancellation epoch, as NodeQuery::epoch (0 = never cancelled)
 };
 
 struct HandTableRow {
@@ -66,6 +67,10 @@ struct HandTablePage {
   // PL6 additions
   HandTableRow totals;     // the aggregate of every hand the query selects (filter and `within` applied)
   uint32_t available = 0;  // HandTableField bits that carry data (asked for and provided by the engine)
+  // PL6w (pl6.md §10.2): the iteration of the EV columns (0: the page carries no EV; at least 1 when it does,
+  // also on a job built but not yet run, as NodeView's). Solution::query_hands computes a node's values when
+  // asked, so they are never stale.
+  uint32_t values_iteration = 0;
 };
 
 // Parse-only check of a filter for the filter field (diagnostics on every keystroke; plo_ui.md §6.2). The

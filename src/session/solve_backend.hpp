@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
 #include "gpusolver/cards.hpp"
 
@@ -150,6 +151,15 @@ class SolveBackend {
   virtual api::NodeView node(const api::NodeQuery& q) = 0;
   virtual api::ChanceView chance(const std::string& path) = 0;
   virtual std::string canonical_path(const std::string& any_form, api::Status& out) = 0;
+  // PL6w (pl6.md §10): hand tables of one seat at one node (K-card engines; plo.md §6.3). Default:
+  // kUnsupported.
+  virtual api::HandTablePage query_hands(const api::HandTableQuery& q) {
+    (void)q;
+    api::HandTablePage r;
+    r.status = {api::Code::kUnsupported,
+                "this solution has no hand tables (query_hands serves PLO postflop solutions)", ""};
+    return r;
+  }
 
   // ---- Save hook (E7a). Stopped / Finished only; on the worker; blocking.
   virtual api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) = 0;

@@ -928,4 +928,139 @@ OmahaRootValues OmahaSolver::root_values() {
   return rv;
 }
 
+// ---------------------------------------------------------------------------
+// PL6w: values and equity below the root (docs/design/pl6.md §10.3)
+// ---------------------------------------------------------------------------
+
+OmahaNodeValues OmahaSolver::node_values(NodeRef at, const std::array<std::vector<float>, 2>& reach,
+                                         bool action_ev) {
+  if (opts_.browse_only) throw std::logic_error("OmahaSolver: a browse-only solver cannot traverse the tree");
+  if (at.node >= tree_->size()) bad("node_values: no such node");
+  const TreeNode& n = tree_->node(at.node);
+  if (at.board < 0 || at.board >= num_boards(n.street)) bad("node_values: no such board");
+  for (int p = 0; p < 2; ++p)
+    if (int(reach[size_t(p)].size()) != num_hands(p)) bad("node_values: reach size");
+  const bool actor_rows = action_ev && n.kind == NodeKind::kDecision;
+  const auto kids = tree_->children(at.node);
+  const int k = n.kind == NodeKind::kDecision ? int(n.num_children) : 0;
+  const size_t row = size_t(row_);
+  const CardMask bm = board_mask(n.street, at.board);
+  const double half = 0.5 * double(tree_->config().starting_pot), big_n = num_combinations_;
+  Worker& w = *workers_[0];
+  // Opponent reach padded to a full row (the kernels read only the opponent's hands).
+  std::vector<float> opp(row, 0.f), out(row, 0.f), cfv;
+  OmahaNodeValues v;
+  for (int t = 0; t < 2; ++t) {
+    const int nt = num_hands(t);
+    std::copy(reach[size_t(1 - t)].begin(), reach[size_t(1 - t)].end(), opp.begin());
+    std::fill(opp.begin() + num_hands(1 - t), opp.end(), 0.f);
+    const bool split = actor_rows && n.player == t;
+    if (split) {
+      // The actor's children one by one, combined as decision() combines them (same float operations, same
+      // order).
+      cfv.assign(size_t(k) * row, 0.f);
+      for (int a = 0; a < k; ++a)
+        walk<Mode::kAverage>(kids[size_t(a)], at.board, t, opp.data(), cfv.data() + size_t(a) * row, w, true);
+      std::vector<float> sigma(size_t(k) * row, 0.f);
+      normalize(cum_.data() + offset(at.node, at.board), size_t(stride_[t]), k, nt, false, sigma.data(), row,
+                w.denom.data());
+      for (int a = 0; a < k; ++a) {
+        const float* __restrict sg = sigma.data() + size_t(a) * row;
+        const float* __restrict c = cfv.data() + size_t(a) * row;
+        if (a == 0) {
+          for (int i = 0; i < nt; ++i) out[size_t(i)] = sg[i] * c[i];
+        } else {
+          for (int i = 0; i < nt; ++i) out[size_t(i)] += sg[i] * c[i];
+        }
+      }
+    } else {
+      walk<Mode::kAverage>(at.node, at.board, t, opp.data(), out.data(), w, true);
+    }
+    std::vector<float>& m = v.matchups[size_t(t)];
+    m.assign(size_t(nt), 0.f);
+    k_fold(*subsets_, hands_[t], hands_[1 - t], t, bm, reach[size_t(1 - t)].data(), 1.0, m.data(), w.ts);
+    const double base = half + double(n.commit[t]);
+    auto to_ev = [&](float c, float mi) -> float {
+      return mi > 0.f ? float(double(c) * big_n / double(mi) + base) : 0.f;
+    };
+    std::vector<float>& e = v.ev[size_t(t)];
+    e.resize(size_t(nt));
+    for (int i = 0; i < nt; ++i) e[size_t(i)] = to_ev(out[size_t(i)], m[size_t(i)]);
+    if (split) {
+      v.action_ev.resize(size_t(k) * size_t(nt));
+      for (int a = 0; a < k; ++a)
+        for (int i = 0; i < nt; ++i)
+          v.action_ev[size_t(a) * size_t(nt) + size_t(i)] =
+              to_ev(cfv[size_t(a) * row + size_t(i)], m[size_t(i)]);
+    }
+  }
+  return v;
+}
+
+std::vector<int> OmahaSolver::rivers_below(Street s, int b) const {
+  std::vector<int> out;
+  if (!ranks_) return out;
+  if (s == Street::kRiver) {
+    out.push_back(river_unique_[size_t(b)]);
+    return out;
+  }
+  const auto [b0, b1] = child_boards(s, b);
+  const Street next = Street(street_index(s) + 1);
+  for (int cb = b0; cb < b1; ++cb) {
+    const std::vector<int> sub = rivers_below(next, cb);
+    out.insert(out.end(), sub.begin(), sub.end());
+  }
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
+std::vector<float> OmahaSolver::node_equity(NodeRef at, int trav, const std::vector<float>& opp_reach) {
+  if (opts_.browse_only || !ranks_ || workers_.empty()) return {};
+  if (at.node >= tree_->size()) bad("node_equity: no such node");
+  const TreeNode& n = tree_->node(at.node);
+  if (at.board < 0 || at.board >= num_boards(n.street)) bad("node_equity: no such board");
+  if (trav < 0 || trav > 1 || int(opp_reach.size()) != num_hands(1 - trav)) bad("node_equity: reach size");
+  const std::vector<int> rivers = rivers_below(n.street, at.board);
+  const int nt = num_hands(trav);
+  const size_t row = size_t(row_);
+  std::vector<float> opp(row, 0.f);
+  std::copy(opp_reach.begin(), opp_reach.end(), opp.begin());
+  // Boards in batches, each into its own slot pair (all, win - lose), summed in board order: thread-count
+  // independent.
+  constexpr size_t kBatch = 16;
+  std::vector<float> slots(kBatch * 2 * row, 0.f);
+  std::vector<double> all(size_t(nt), 0.0), wl(size_t(nt), 0.0);
+  for (size_t b0 = 0; b0 < rivers.size(); b0 += kBatch) {
+    const size_t b1 = std::min(rivers.size(), b0 + kBatch);
+    auto one = [&](size_t j, int wi) {
+      Worker& w = *workers_[size_t(wi)];
+      const int ub = rivers[j];
+      float* a = slots.data() + (j - b0) * 2 * row;
+      float* d = a + row;
+      k_fold(*subsets_, hands_[trav], hands_[1 - trav], trav, ranks_->board_mask(ub), opp.data(), 1.0, a,
+             w.ts);
+      k_showdown(*subsets_, *ranks_, trav, ub, opp.data(), 1.0, 0.0, d, w.ts);
+    };
+    if (pool_->num_threads() > 1 && b1 - b0 > 1)
+      pool_->parallel_for(b0, b1, 1, one);
+    else
+      for (size_t j = b0; j < b1; ++j) one(j, 0);
+    for (size_t j = b0; j < b1; ++j) {
+      const float* a = slots.data() + (j - b0) * 2 * row;
+      const float* d = a + row;
+      for (int i = 0; i < nt; ++i) {
+        all[size_t(i)] += double(a[i]);
+        wl[size_t(i)] += double(d[i]);
+      }
+    }
+  }
+  std::vector<float> eq(size_t(nt), 0.f);
+  const CardMask bm = board_mask(n.street, at.board);
+  for (int i = 0; i < nt; ++i)
+    if (all[size_t(i)] > 0 && !(hands_[trav].masks[size_t(i)] & bm))
+      eq[size_t(i)] = float((wl[size_t(i)] + all[size_t(i)]) / (2 * all[size_t(i)]));
+  return eq;
+}
+
 }  // namespace gs

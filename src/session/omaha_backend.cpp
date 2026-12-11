@@ -40,6 +40,40 @@ std::string gb(uint64_t b) {
 
 }  // namespace
 
+// PL6w: one node instance's data for query_hands (pl6.md §10.3).
+struct OmahaBackend::NodeData {
+  // Key: the walk's nodes and dealt cards, and the strategies' iteration.
+  std::vector<uint32_t> key;
+  uint32_t iteration = 0;
+  NodeRef at;
+  NodeKind kind = NodeKind::kDecision;
+  int actor = -1;
+  Street street = Street::kFlop;
+  std::vector<Card> board;
+  std::array<std::vector<float>, 2> reach;
+  api::StringVec actions;
+  std::vector<float> strategy;  // actor: actions x hands
+  double pot = 0;
+  // Opened files' river nodes: the line's river root (its decision, board instance, reach, re-solved
+  // subgame).
+  uint32_t river_root = UINT32_MAX;
+  std::array<std::vector<float>, 2> root_reach;
+  std::shared_ptr<const RiverSubgame> sub;
+  // Values, filled on demand (fill_values).
+  bool ev_done = false, eq_done = false;
+  std::array<std::vector<float>, 2> matchups, ev, equity;
+  std::vector<float> action_ev;
+
+  size_t bytes() const {
+    size_t b = sizeof(NodeData) + key.size() * 4 + board.size() + strategy.size() * 4 + action_ev.size() * 4;
+    for (int p = 0; p < 2; ++p)
+      b += (reach[size_t(p)].size() + root_reach[size_t(p)].size() + matchups[size_t(p)].size() +
+            ev[size_t(p)].size() + equity[size_t(p)].size()) *
+           4;
+    return b;
+  }
+};
+
 OmahaBackend::OmahaBackend() = default;
 OmahaBackend::~OmahaBackend() = default;
 
@@ -143,8 +177,15 @@ uint32_t OmahaBackend::cur_iteration() const {
 
 uint64_t OmahaBackend::memory_bytes() const {
   uint64_t b = solver_ ? uint64_t(solver_->memory_bytes()) : 0;
-  std::lock_guard lk(sub_mu_);
-  for (const auto& e : subs_) b += e.second->memory_bytes();
+  {
+    std::lock_guard lk(sub_mu_);
+    for (const auto& e : subs_) b += e.second->memory_bytes();
+  }
+  std::lock_guard lk(qh_mu_);  // PL6w: query_hands caches
+  for (const auto& d : node_cache_) b += d->bytes();
+  if (hq_cache_) b += hq_cache_->bytes();
+  if (reval_.second) b += reval_.second->memory_bytes();
+  if (ranks_.second) b += ranks_.second->memory_bytes();
   return b;
 }
 
@@ -167,6 +208,7 @@ api::Capabilities OmahaBackend::capabilities() const {
   }
   c.variants = {std::string(variant_name(spot_.variant))};
   c.limits = {std::string(limit_name(spot_.tree.limit))};
+  c.hand_tables = true;  // PL6w (pl6.md §10)
   return c;
 }
 
@@ -504,6 +546,232 @@ api::NavResult OmahaBackend::navigate(const api::NodeQuery& q) {
 }
 
 api::ChanceView OmahaBackend::chance(const std::string& path) { return nav_->chance(path); }
+
+// ---------------------------------------------------------------------------------------------------------
+// PL6w: query_hands (docs/design/pl6.md §10)
+// ---------------------------------------------------------------------------------------------------------
+
+std::shared_ptr<OmahaBackend::NodeData> OmahaBackend::node_data(const nav::Walk& w, api::Status& out) {
+  std::vector<uint32_t> key(w.nodes.begin(), w.nodes.end());
+  for (const auto& st : w.steps)
+    if (st.deal) key.push_back(0x10000u + st.solved);
+  const uint32_t it = cur_iteration();
+  {
+    std::lock_guard lk(qh_mu_);
+    for (auto e = node_cache_.begin(); e != node_cache_.end(); ++e)
+      if ((*e)->key == key && (*e)->iteration == it) {
+        node_cache_.splice(node_cache_.begin(), node_cache_, e);
+        return node_cache_.front();
+      }
+  }
+  // Strategies of a No rivers file's river are re-solved here, as node(kStrategy) does.
+  const PathState ps = path_state(w, true);
+  const size_t last = w.size() - 1;
+  if (last > ps.last_valid) {
+    out = {api::Code::kUnsupported, "the strategies above this node are not available", ""};
+    return nullptr;
+  }
+  auto d = std::make_shared<NodeData>();
+  d->key = std::move(key);
+  d->iteration = it;
+  const TreeNode& n = tree_->node(w.nodes[last]);
+  d->at = {w.nodes[last], ps.boards[last]};
+  d->kind = n.kind;
+  d->street = n.street;
+  const BoardInstance& bi = solver_->board(n.street, ps.boards[last]);
+  d->board.assign(bi.cards.begin(), bi.cards.begin() + bi.num_cards);
+  d->reach = ps.reach[last];
+  d->pot = double(tree_->pot(w.nodes[last]));
+  if (n.kind == NodeKind::kDecision) {
+    d->actor = n.player;
+    for (int a = 0; a < n.num_children; ++a) d->actions.push_back(to_string(tree_->action(w.nodes[last], a)));
+    d->strategy = strategy_at(w, ps, last);
+  }
+  if (loaded_ && n.street == Street::kRiver) {
+    // The line's first river decision roots the river subtree a transient solver evaluates (pl6.md §10.3).
+    for (size_t i = 0; i <= last; ++i) {
+      const TreeNode& m = tree_->node(w.nodes[i]);
+      if (m.street == Street::kRiver && m.kind == NodeKind::kDecision) {
+        d->river_root = w.nodes[i];
+        d->root_reach = ps.reach[i];
+        d->sub = ps.sub[i];
+        break;
+      }
+    }
+  }
+  std::lock_guard lk(qh_mu_);
+  node_cache_.push_front(d);
+  while (node_cache_.size() > kNodeCache) node_cache_.pop_back();
+  return d;
+}
+
+std::shared_ptr<RiverEval> OmahaBackend::river_eval_for(const NodeData& d) {
+  const std::pair<uint32_t, int> key{d.river_root, d.at.board};
+  {
+    std::lock_guard lk(qh_mu_);
+    if (reval_.second && reval_.first == key) return reval_.second;
+  }
+  const std::shared_ptr<const RiverSubgame> sub = d.sub;
+  auto strategy = [&](uint32_t node) -> std::vector<float> {
+    const int nh = solver_->num_hands(tree_->node(node).player);
+    if (sub) return sub->strategy(*tree_, node, nh);
+    return solver_->average_strategy({node, d.at.board});
+  };
+  std::shared_ptr<RiverEval> e = river_eval(*solver_, *tree_, d.river_root, d.board, d.root_reach, strategy,
+                                            open_opts_.threads, open_opts_.qos);
+  std::lock_guard lk(qh_mu_);
+  reval_ = {key, e};
+  return e;
+}
+
+std::shared_ptr<const OmahaRiverRanks> OmahaBackend::river_ranks_for(const std::vector<Card>& board) {
+  {
+    std::lock_guard lk(qh_mu_);
+    if (ranks_.second && ranks_.first == board) return ranks_.second;
+  }
+  std::shared_ptr<const OmahaRiverRanks> r = river_ranks(*solver_, board);
+  std::lock_guard lk(qh_mu_);
+  ranks_ = {board, r};
+  return r;
+}
+
+void OmahaBackend::fill_values(NodeData& d, bool want_ev, bool want_eq) {
+  std::array<std::vector<float>, 2> ev, eq, mu;
+  std::vector<float> aev;
+  bool ev_done = d.ev_done, eq_done = d.eq_done;
+  const bool decision = d.kind == NodeKind::kDecision;
+  if (!loaded_) {
+    // A live solver walks the node's subtree (EVs at every node) and holds the rank tables (equity at river
+    // and turn nodes; flop nodes: not served, pl6.md §10.6).
+    if (want_ev && !ev_done) {
+      OmahaNodeValues v = solver_->node_values(d.at, d.reach, decision);
+      ev = std::move(v.ev);
+      mu = std::move(v.matchups);
+      aev = std::move(v.action_ev);
+      ev_done = true;
+    }
+    if (want_eq && !eq_done) {
+      if (d.street != Street::kFlop)
+        for (int t = 0; t < 2; ++t) eq[size_t(t)] = solver_->node_equity(d.at, t, d.reach[size_t(1 - t)]);
+      eq_done = true;
+    }
+  } else if ((want_ev && !ev_done) || (want_eq && !eq_done)) {
+    // An opened file, river nodes only (pl6.md §10.3). Equity from the board's rank table (no solver); EVs
+    // from a transient solver over the line's river subtree, or, at a showdown no river decision leads to (an
+    // all-in before the river), from the showdown kernels directly.
+    if (d.street == Street::kRiver) {
+      if (want_eq && !eq_done) {
+        const std::shared_ptr<const OmahaRiverRanks> rk = river_ranks_for(d.board);
+        for (int t = 0; t < 2; ++t) eq[size_t(t)] = river_equity(*solver_, *rk, t, d.reach[size_t(1 - t)]);
+      }
+      if (want_ev && !ev_done) {
+        OmahaNodeValues v;
+        if (d.river_root != UINT32_MAX)
+          v = river_eval_for(d)->values(d.at.node, d.reach, decision);
+        else if (d.kind == NodeKind::kShowdown)
+          v = showdown_values(*solver_, *tree_, d.at.node, *river_ranks_for(d.board), d.reach);
+        ev = std::move(v.ev);
+        mu = std::move(v.matchups);
+        aev = std::move(v.action_ev);
+      }
+    }
+    ev_done = ev_done || want_ev;
+    eq_done = eq_done || want_eq;
+  }
+  // Matchups weight every value column; the kernels need no rank tables.
+  if ((want_ev || want_eq) && mu[0].empty() && d.matchups[0].empty()) {
+    TerminalScratch ts;
+    const CardMask bm = mask_of(d.board);
+    for (int t = 0; t < 2; ++t) {
+      mu[size_t(t)].assign(size_t(solver_->num_hands(t)), 0.f);
+      k_fold(solver_->subsets(), solver_->hands(t), solver_->hands(1 - t), t, bm,
+             d.reach[size_t(1 - t)].data(), 1.0, mu[size_t(t)].data(), ts);
+    }
+  }
+  std::lock_guard lk(qh_mu_);
+  for (int t = 0; t < 2; ++t) {
+    if (!ev[size_t(t)].empty()) d.ev[size_t(t)] = std::move(ev[size_t(t)]);
+    if (!eq[size_t(t)].empty()) d.equity[size_t(t)] = std::move(eq[size_t(t)]);
+    if (!mu[size_t(t)].empty() && d.matchups[size_t(t)].empty())
+      d.matchups[size_t(t)] = std::move(mu[size_t(t)]);
+  }
+  if (!aev.empty()) d.action_ev = std::move(aev);
+  d.ev_done = ev_done;
+  d.eq_done = eq_done;
+}
+
+api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
+  api::HandTablePage page;
+  auto fail = [&](api::Code c, std::string msg, std::string loc) {
+    page.status = {c, std::move(msg), std::move(loc)};
+    return page;
+  };
+  if (!nav_ || !solver_) return fail(api::Code::kStale, "no solution", "");
+  if (q.seat < -1 || q.seat > 1)
+    return fail(api::Code::kInvalidArgument, "seat must be -1 (the actor), 0 or 1", "seat");
+  api::Status st;
+  const auto w = nav_->walk(q.path, st);
+  if (!w) {
+    page.status = st;
+    return page;
+  }
+  const TreeNode& n = tree_->node(w->nodes.back());
+  int seat = q.seat;
+  if (seat < 0) {
+    if (n.kind != NodeKind::kDecision)
+      return fail(api::Code::kInvalidArgument, "no seat acts at this node: name a seat (0 or 1)", "seat");
+    seat = n.player;
+  }
+  // What the query reads (a filter that does not parse reads nothing; query_hands reports it).
+  const int k = hole_cards(spot_.variant);
+  const uint32_t reads = q.filter.empty() ? 0u : check_hand_filter(k, q.filter).reads;
+  using F = api::HandTableField;
+  auto asks = [&](F f) { return (q.fields & uint32_t(f)) != 0; };
+  const std::string& sk = q.sort_key;
+  const bool sort_ev = sk == "ev" || sk == "eqr" || sk.rfind("action_ev:", 0) == 0;
+  const bool sort_eq = sk == "equity" || sk == "eqr";
+  const bool want_ev = asks(F::kEv) || asks(F::kActionEv) || asks(F::kEqr) || sort_ev || (reads & 4u);
+  const bool want_eq = asks(F::kEquity) || asks(F::kEqr) || sort_eq || (reads & 2u);
+
+  const std::shared_ptr<NodeData> d = node_data(*w, st);
+  if (!d) {
+    st.location = q.path;
+    page.status = st;
+    return page;
+  }
+  if (want_ev || want_eq) fill_values(*d, want_ev, want_eq);
+
+  if (hands_key_[size_t(seat)] == 0) {  // PL6's list key (hashed once per seat)
+    const HandSet& hs = solver_->hands(seat);
+    uint64_t h = 1469598103934665603ull ^ uint64_t(hs.k);
+    for (const HandIndex id : hs.ids) h = (h ^ id) * 1099511628211ull;
+    hands_key_[size_t(seat)] = h ? h : 1;
+  }
+  HandQueryView v;
+  v.variant = spot_.variant;
+  v.board = d->board;
+  v.hands = &solver_->hands(seat);
+  v.hands_key = hands_key_[size_t(seat)];
+  v.reach = d->reach[size_t(seat)];
+  if (want_ev || want_eq) v.matchups = d->matchups[size_t(seat)];
+  if (d->kind == NodeKind::kDecision && seat == d->actor) {
+    v.actions = d->actions;
+    v.strategy = d->strategy;
+    if (want_ev) v.action_ev = d->action_ev;
+  }
+  if (want_ev) v.ev = d->ev[size_t(seat)];
+  if (want_eq) v.equity = d->equity[size_t(seat)];
+  v.pot = d->pot;
+  {
+    std::lock_guard lk(qh_mu_);
+    if (!hq_cache_) hq_cache_ = std::make_unique<HandQueryCache>();
+  }
+  page = gs::query_hands(v, q, *hq_cache_);
+  // At least 1 with EVs (a job built but not run serves the uniform profile's; NodeView's convention).
+  if (page.status.ok() && !v.ev.empty())
+    page.values_iteration = std::max<uint32_t>(1, loaded_ ? ev_it_ : d->iteration);
+  return page;
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // PL5: saves (pl5.md §2.2, §3.1)

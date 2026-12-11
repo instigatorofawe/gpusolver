@@ -58,6 +58,7 @@ api::EngineInfo omaha_engine_info() {
   e.caps.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kNoRivers));
   e.caps.variants = {"plo4", "plo5", "plo6"};
   e.caps.limits = {"nl", "pl"};
+  e.caps.hand_tables = true;  // PL6w: Solution::query_hands
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
                {"exploitability_chips", "Exploitability", "chips", true},
                {"ev_seat0", "EV seat 0", "chips", false},

@@ -87,7 +87,8 @@ add_library(gpusolver_hu STATIC
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp
   src/session/omaha_backend.cpp  # PL4b: hu_postflop_omaha (OmahaSolver behind JobCore)
-  src/session/omaha_resolve.cpp)  # PL5: river re-solves of No rivers files
+  src/session/omaha_resolve.cpp  # PL5: river re-solves of No rivers files
+  src/api/hand_query.cpp)  # PL6: query_hands, caches, the PLO filter (pl6.md); here since PL6w: OmahaBackend calls it
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 
@@ -112,7 +113,6 @@ add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
   src/api/flop_eval.cpp
-  src/api/hand_query.cpp  # PL6: query_hands, per-board caches, the PLO filter (docs/design/pl6.md)
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp
@@ -207,7 +207,7 @@ endif()
 
 # C7 fixture dumper (tools/dump_fixtures): W0 runs it on the stub, E5 on the real engine.
 add_executable(dump_fixtures tools/dump_fixtures/main.cpp tools/dump_fixtures/api_json.cpp
-  tools/dump_fixtures/compose_v02.cpp)
+  tools/dump_fixtures/compose_v02.cpp tools/dump_fixtures/plo_fixtures.cpp)  # PL6w: --plo
 target_link_libraries(dump_fixtures PRIVATE gpusolver_api gpusolver_options)
 if(GPUSOLVER_BUILD_TESTS)
   # MC0: the nlhe_mccfr_stub seeds (tests/fixtures/mccfr/api) are byte-reproducible: dump into the build tree
