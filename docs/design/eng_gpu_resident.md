@@ -37,7 +37,23 @@ built), trees larger than VRAM (they stay on the hybrid).
 
 ## 2. Profile of today's hybrid (step 1)
 
-Filled in §6.1 (measured with `nsys` on the box before the engine was timed).
+Measured with `nsys` on the box (§6.1 has the method and the tables). Share of the training window in which
+the GPU runs anything (kernels, copies, memsets):
+
+| Spot | arena | hybrid: GPU busy | GPU idle (host upper streets, f64 sums, launch and sync gaps) | launching thread outside CUDA calls |
+|---|---:|---:|---:|---:|
+| S2 QsJh2h8d (turn) | 10 MB | 7.0% | 93.0% | 99.6% |
+| T1 QsJh2h8d, 33/75/150% (turn) | 137 MB | 28.5% | 71.5% | 99.3% |
+| S3 QsJh2d (flop) | 2.75 GiB | 52.2% | 47.8% | 99.5% |
+| S4 QsJh2h (large flop, f = 0.865) | 11.7 GiB | 45.0% | 55.0% | 99.9% |
+
+The hybrid's launch calls themselves are negligible (< 1% of the window: 2-4 launches per traversal); what
+leaves the GPU idle is the host's own work between the device parts: the upper streets on the CPU pool,
+gathering reach rows and summing the device's rows in f64, during which the GPU has nothing queued. On the
+turn spots the GPU is idle 70-93% of the time. Profiled while the box carried other packages' work (load
+18-22, niced); the hybrid's host part is the side that load slows, so the idle shares are upper bounds for an
+idle box (on S2 idle: 0.355 ms/iteration against 2.04 under nsys and load), but the structure is the same.
+The engine (§3) removes exactly that host part.
 
 ## 3. Design
 
@@ -93,18 +109,24 @@ A training traversal of player p is this fixed launch sequence on one stream:
    `acc_g += double(out[..][perm_g[i]])` over the boards whose group list names g; then
    `row[i] = float(acc + Σ_g acc_g)`. This is exactly the hybrid's sum at fraction 1 (one partial slot per
    turn, `offload_task` then `reduce_item` then `finalize_chance`).
-5. **Bottom-up levels**, deepest first. Fold: the block stages the reach row in shared memory, then f64 sums
-   in the CPU's order: per card c, Σ over the opponent hands holding c in index order (52 threads), the total
-   over every hand in index order (one thread), blocked or zero reach skipped; then out[i] =
-   float(payoff × (total + same − csum[c1] − csum[c2])) (`detail::fold_f64`). Traverser decision node: σ from
+5. **Folds, beside the river kernel.** A fold reads only its reach row (complete after step 2; an owner's row
+   is overwritten only later, by the owner's own bottom-up op) and writes only its own row, read only by its
+   parent. So every fold of the traversal (all depths, both streets) is one launch on a side stream, forked
+   before the river kernel and joined after it (in the graph: a parallel branch). Each fold is one block:
+   it stages the reach row in shared memory with blocked hands zeroed, then f64 sums in the CPU's order: per
+   card c, Σ over the opponent hands holding c in index order (52 threads), the total over every hand in index
+   order (one thread); then out[i] = float(payoff × (total + same − csum[c1] − csum[c2]))
+   (`detail::fold_f64`). The CPU skips blocked and zero-reach hands; adding +0.0 to a sum of non-negative terms
+   leaves it unchanged, so the branch-free chains give its bits.
+6. **Bottom-up levels**, deepest first (folds excluded). Traverser decision node: σ from
    max(regret, 0) (average: the cumulative strategy; best response: max over actions in order), cfv = Σ σ_a
    cfv_a in action order, then (training) cum = keep ? cum × γ + σ : σ and regret = (r × (signbit r ? β : α)
    + cfv_a) − cfv (`trav_k`). Opponent node: Σ_a cfv_a in action order. Flop chance node: as step 4 over the
    turn boards' cfv rows (`bot_item`).
 
 A training **iteration** is `begin_iteration` (one thread: `cur = table[counter]; ++counter`) then the
-traversals of players 0 and 1. Launches per iteration: 1 + Σ_p (1 copy + top levels + 1 memset + 1 river +
-1 chance + bottom levels): 26 on the S2-like test turn, 40 on the small test flop.
+traversals of players 0 and 1. Launches per iteration: 1 + Σ_p (1 copy + top levels + 1 memset + 1 folds +
+1 river + 1 chance + other bottom levels): 26 on S2, 32 on T1, 47 on S3 QsJh2d.
 
 ### 3.3 Numerics: what agrees with what, bitwise or within a tolerance
 
@@ -170,7 +192,9 @@ back.
   tests only; HuBackend, the `"backend"` engine option, `estimate()`, isolver and the GUI are unchanged. Making
   it the automatic choice for trees that fit is a follow-up once it wins on the spots that matter (§8.1).
 * **D2. Serial f64 sums in the CPU's order** (folds over ~1300 hands, chance sums over 44-49 boards) instead of
-  parallel tree reductions: exactly the CPU's (and the hybrid's) values, at a latency cost per fold level.
+  parallel tree reductions: exactly the CPU's (and the hybrid's) values. The fold's one-thread total is a chain
+  of ~1300 dependent f64 adds (~25-30 µs on the RTX 5070, whose f64 rate is 1/64); one fold launch per
+  traversal beside the river kernel hides it (§6.2).
 * **D3. Refusals instead of partial support**: river roots, locks, sampling, tied training, browse-only.
 * **D4. Fallback = the hybrid**, decided by the caller (bench prints it), not inside the solver.
 
@@ -198,27 +222,109 @@ under `GPUSOLVER_HAS_CUDA`.
 
 ## 6. Results
 
-### 6.1 Profile of the hybrid (nsys)
+Box: RTX 5070 (48 SMs, 12 GiB), Ryzen 7 9700X (8 cores / 16 threads), CUDA 13.0, clang 18, Release,
+`-DCMAKE_CUDA_ARCHITECTURES=120`, branch `eng/gpu-resident`. Every run under `~/gpusolver/.measure.lock`, one
+run per configuration. The box was shared with other packages' builds and solvers throughout (load 18-27,
+their processes niced to 10, the GPU otherwise idle): the GPU-only resident engine is barely affected, while
+`cpu` and the hybrid's host part are, a lot on small trees (level-synchronous pools stall on any preempted
+thread). Idle-box figures for `cpu` and the hybrid are therefore quoted from mp_p4b_tuning.md §1 (S2) and
+pfs_box.md §4.3 (S3, S4), same box and same hybrid defaults.
 
-(pending)
+Spots: S2 = `bench/data/pfs_ref/S2.pfsref` (turn QsJh2h8d, pot 120, stack 940); T1 = turn QsJh2h8d, pot 55,
+stack 975, turn and river bets 33/75/150% + raise 3x, SRP ranges (a 137 MB turn tree); S3 QsJh2d =
+`tests/data/pfs_ref/S3.pfsref`; S3 QsJh2h = the same sizes on QsJh2h; S4 = QsJh2h, flop 33/75% + 3x, turn /
+river 50/100% + 3x. Isomorphism on.
 
-### 6.2 Measurements
+### 6.1 Profiles (nsys)
 
-(pending)
+`nsys profile -t cuda,osrt --cuda-graph-trace=node` of `bench/solve` (one check at the end, so the window
+holds only training), exported to SQLite and summarized by a script over the window from the first to the
+last training river kernel: the union of GPU activity, per-kernel sums, and the CUDA calls of the launching
+thread. Hybrid: §2. Resident engine (final version):
+
+| Spot | GPU busy | river kernel | level kernels | launching thread | ms/iteration under nsys |
+|---|---:|---:|---:|---|---:|
+| S2 | 92.9% | 69.5% | 43.2% (the folds overlap the river kernel) | 87.8% waiting in `cudaStreamSynchronize`, 11.3% in `cudaGraphLaunch` (25 µs per call, overlapped) | 0.216 |
+| T1 | 99.0% | 94.2% | 7.2% | 97.5% waiting | 1.95 |
+| S3 QsJh2d | 99.9% | 97.4% | 2.6% | 90.3% waiting | 39.5 |
+
+One S2 iteration (210 µs): per traversal two top-down levels (2 µs each), the fold launch (24-30 µs, beside
+the river kernel), the river kernel (71-80 µs), the chance sums (4 µs), 5-9 bottom-up levels of 1-3 µs, with
+~1-3 µs gaps between dependent launches; 7% of the window idle. The first version ran each fold in its depth's
+bottom-up level, so a traversal paid four 27-34 µs serial f64 chains in a row (0.498 ms/iteration); branch-free
+staging of the blocked hands took it to 0.404, the side-stream fold launch to 0.214.
+
+### 6.2 Measurements (ms/iteration)
+
+Steady ms/iteration = solve time between the first and the last check / iterations between them (best
+responses excluded). S2 1000 iterations, T1 400, S3 40; checks every 200 / 100 / 10. Loaded box (load 19-25).
+
+| Spot | resident, graph | resident, direct launches | hybrid, fraction 1 | hybrid, defaults | `cpu`, 16 threads | idle box: `cpu` / hybrid |
+|---|---:|---:|---:|---:|---:|---:|
+| S2 (10 MB) | **0.208** | 0.233 | 3.48 | 0.994 | 1.80 | 0.191 / 0.355 |
+| T1 (137 MB) | **1.93** | 1.96 | 5.52 | 2.95 | 14.2 | – |
+| S3 QsJh2d (2.75 GiB) | **38.9** | 39.0 | 45.8 | 81.1 | 382 | 153.8 / 33.0 |
+| S3 QsJh2h (1.68 GiB) | **23.2** | – | – | 54.0 | 199 | 95.5 / 21.4 |
+| S4 QsJh2h (11.7 GiB) | does not fit: `resident: fallback to hybrid` (218 under load) | | | | | 649.1 / 144.7 |
+
+* **Same values**: every check and both root values of the resident runs equal the hybrid's at fraction 1
+  bit for bit (S2, T1, S3 QsJh2d), as G1 requires.
+* **Against the hybrid at the same split** (fraction 1: all river boards on the GPU), residency is 16.7× on
+  S2, 2.9× on T1 and 1.18× on S3 QsJh2d under this load. Against the hybrid's defaults (fraction ~0.9, the
+  CPU solves ~10% of the boards): 4.8× / 1.5× / 2.1× under load; on an idle box S2 is **1.7×** (0.208 vs
+  0.355), while on the large flops the hybrid is faster: 0.85× (S3 QsJh2d, 38.9 vs 33.0) and 0.92× (S3 QsJh2h,
+  23.2 vs 21.4) — there the river kernel is 97% of the resident iteration, and the hybrid adds the CPU's
+  throughput (its ~10% of boards) to the same kernel.
+* **Against `cpu`**: under load 8.7× (S2), 7.3× (T1), 9.8× (S3 QsJh2d), 8.6× (S3 QsJh2h); idle-box `cpu`
+  figures give 0.92× on S2 (0.208 vs 0.191: the tiny tree does not fill the GPU), 4.0× on S3 QsJh2d and 4.1× on
+  S3 QsJh2h.
+* **CUDA Graph vs direct launches**: 11% on S2 (0.208 vs 0.233; 26 launches of ~1 µs host cost each per
+  iteration), 1% on T1, nil on S3. The bulk of the gain is residency (no host work between device parts), not
+  the graph.
+* **Kernel shape** (S2, one run each): threads per block 128 / 256 / 512 / 1024 = 0.264 / **0.208** / 0.214 /
+  0.266 ms; lanes 1 / 2 / 4 = 0.235 / 0.216 / **0.208**; T1 at 512 threads 2.01, 2 lanes 2.09. The defaults
+  (256 threads, the most lanes that fit, one wave of blocks) stay.
+* **Memory**: device total = `gpu_buffers`: S2 20 MB, T1 171 MB, S3 QsJh2d 2.90 GiB, S3 QsJh2h 2.83 GiB (arena
+  + river outputs + workspaces + tables); host: the engine's arena copy (as `cpu`), touched only by state reads.
 
 ### 6.3 Test runs
 
-(pending)
+* `gpusolver_cuda_tests` on the box (CUDA build): **67/67** with the shared river-kernel change (the 51
+  pre-existing CUDA tests unchanged, bitwise as before); the 16 `cuda_resident_*` tests pass on the final
+  version (G1-G7). Measured inside them: iteration-1 regrets within 3.1e-6 relative of CpuSolver, cumulative
+  strategies exact; fixed-profile best response within 2e-7 × pot, root EVs within 3.8e-6 × pot; S2 at 1000
+  iterations 0.00644% pot against postflop-solver's 0.00656%; convergence factor vs `cpu` worst 1.019 (S2-like
+  turn), 1.219 (narrow flop), 1.104 (wide flop) over iterations 5-200.
+* CPU-only build on the box (linux-clang, no CUDA): builds, `ctest` **122/122**.
+* macOS (Metal build): builds, `ctest` **123/123** (none of the new code compiles there).
 
 ## 7. Flop roots
 
-(pending)
+Flop roots run in the same code (the upper programs cover both streets: turn chance pulls in the top-down
+levels, turn folds in the fold launch, flop chance sums over the turn boards' rows with their isomorphism
+groups in the bottom-up levels). Tested (G1-G6 on two small flops, one with suit isomorphism) and measured
+(§6.2): S3 QsJh2d and QsJh2h fit (2.9 GiB of device memory) and run at 38.9 / 23.2 ms/iteration, 99.9% of
+the GPU busy, 97% of it in the river kernel; S4 (11.7 GiB arena) does not fit the 12 GiB card and falls back
+to the hybrid. On an idle box the hybrid stays ahead on these flops (§6.2), because it adds the CPU's share.
 
 ## 8. Follow-ups
 
 ### 8.1 Toward a product backend
 
-(pending: after the measurements)
+1. **Idle-box timings** of `cpu` and the hybrid on T1 and a sweep of turn trees (10 MB - 1 GB), one run each,
+   to place the crossovers; this prototype's `cpu` / hybrid columns were measured under load.
+2. **Where it wins today**: turn trees from tens of MB up (T1: 1.93 ms against the hybrid's 2.95 under load),
+   any spot while the host is busy (the GUI's own threads, other solves), and every evaluation (best
+   response 0.27 ms on S2 against 1.1-1.5 for hybrid / cpu under load; 23 ms on S3 QsJh2d against 48 / 150).
+   Where it loses: the tiny S2-class turn on an idle box (≈ `cpu`) and large flops (0.85-0.92× of the hybrid).
+3. **Wiring** (after 1): a `"backend": "resident"` engine option in HuBackend (CUDA builds), `estimate()`
+   reporting `gpu_bytes_needed()`, an automatic choice "resident if it fits and the tree is a turn or a
+   flop below N GB, hybrid otherwise" with N from the sweep, and the session layer's pause / continue /
+   state paths (already supported by the solver: `state_arena`, `set_iterations`).
+4. **Resident + CPU share** for large flops: run the hybrid's CPU slice of river boards on the host while the
+   device runs the rest from the resident iteration (the host part then only sums those boards' rows), so the
+   large-flop case gets both throughputs without the per-traversal host barrier. Needs a graph with a host
+   node or an event-gated device wait; larger change.
 
 ### 8.2 Batching several trees per graph (designed, not built)
 
@@ -248,7 +354,16 @@ items for one wave of ~200 blocks, and each upper level is a handful of blocks. 
 
 ### 8.3 Kernel-level work left
 
-(pending: after the measurements)
+* **S2-sized trees**: 28% of the iteration is outside the river kernel: ~10 small level launches per
+  traversal of 1-4 µs each plus their dependency gaps. Merging consecutive levels into one persistent kernel
+  with grid-wide barriers (cooperative launch) or fusing the top-down push into the pull of the next level
+  would cut the gaps; the fold chain (24-30 µs) is already hidden behind the river kernel but bounds the
+  river kernel's shortest useful time.
+* **River kernel on small trees**: S2 has a few hundred (subtree root, river board) items for 192 persistent
+  blocks, so the kernel takes a couple of item latencies; splitting items finer (by hand ranges of the terminal scans) would
+  balance it. On large trees the kernel is bandwidth-bound and shared with the hybrid (mp_p4b_tuning.md).
+* **Evaluations in a graph**: best response and average-strategy traversals are launched directly (5 per
+  check); capturing them too saves ~25 µs per check, negligible next to training.
 
 ### 8.4 Metal analogue (out of scope)
 
