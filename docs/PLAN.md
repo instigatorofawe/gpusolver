@@ -738,6 +738,7 @@ Next items and user decisions (2026-12-06/07):
      device-resident exact CUDA engine (`gs::cuda::ResidentSolver`, `bench/solve --backend resident`; whole arena
      on the GPU, every street and the f64 chance sums on device, each iteration replayed as one CUDA Graph;
      turn and flop roots), bitwise the CUDA hybrid at fraction 1. Box: S2 0.208 ms/iteration (idle-box hybrid
-     0.355, `cpu` 0.191), 137 MB turn 1.93 vs hybrid 2.95 (loaded box), S3 QsJh2d 38.9 vs idle-box hybrid 33.0;
+     0.355, `cpu` 0.191), 137 MB turn 1.93 vs hybrid 2.95 (both under load; idle-box crossover not yet
+     measured), S3 QsJh2d 38.9 vs idle-box hybrid 33.0;
      S4 does not fit and falls back. Follow-ups (idle-box sweep, wiring into HuBackend, resident + CPU share
      for large flops, batching several trees per graph) in its §8; not a default.

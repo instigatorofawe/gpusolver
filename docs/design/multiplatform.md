@@ -218,8 +218,9 @@ therefore never need to be on the host during training.
       best response 569 → **89 ms**, 0.3% pot with checks 120.4 → **51.6 s** (2.33×), peak RSS 7.57 → 2.68 GiB.
       The predicted schedule applies on Metal too (~48 of 87 checks skipped on S3).
   * **CUDA Graph replay: done on branch `eng/gpu-resident`, not merged** (eng_gpu_resident.md): a device-resident
-    engine replaying each iteration as one graph runs S2 at 0.208 ms/iteration (1.7× the idle-box hybrid, ≈
-    `cpu`) and a 137 MB turn 1.5× faster than the hybrid (loaded box); large flops stay faster on the hybrid. The original
+    engine replaying each iteration as one graph runs S2 at 0.208 ms/iteration (1.7× the idle-box hybrid, 0.92×
+    idle `cpu`); on a 137 MB turn it led the hybrid 1.93 vs 2.95 ms with both under load (not established on an
+    idle box); large flops stay faster on the hybrid. The original
     note: **possible later follow-up: CUDA Graph replay** of an iteration's kernel sequence (Li & Huang 2026,
     "GPU-CFR: 80x Faster Counterfactual Regret Minimization by Compiling the Game to Static Dataflow and CUDA
     Graph Replay", arXiv:2609.11923), not attempted in `eng_gpu_br.md`. Intended to cut launch and

@@ -175,6 +175,13 @@ traversals of players 0 and 1. Launches per iteration: 1 + Σ_p (1 copy + top le
   on the host and copies it to the device.
 * **State**: `arena()` copies the whole device arena back; `state_arena()` also marks the host copy as newer
   (the next device use uploads it); `set_iterations(t)` continues DCFR at t. Continuation is bitwise (tested).
+* **Copy ordering**: the solver's two streams are non-blocking, so they do not wait for the legacy default
+  stream, and a `cudaMemcpy` from pageable memory may return before its DMA has landed. Every arena copy (state
+  loads, strategy rows, the root cfv row) therefore runs as `cudaMemcpyAsync` on the working stream followed by
+  a stream synchronization, and setup's table uploads and memsets (legacy stream) end with a
+  `cudaDeviceSynchronize` before any kernel can run (as CudaDevice's locked-row upload; review fix, §6.4).
+* The strategy reads are `const` but write the host arena, so they are not safe to call concurrently
+  (single-threaded use only, as bench and the tests; matters once the engine is wired into the GUI).
 
 ### 3.6 Fits-in-VRAM check and fallback
 
@@ -206,9 +213,9 @@ back.
 |---|---|---|---|
 | G1 | Bitwise equal to the CUDA hybrid at `gpu_fraction = 1` (same lanes / threads): regret and cumulative regions, exploitability, root values, current values, `average_cfv` rows, after 1, 3, 10 iterations | exact (`memcmp`, `==`) | `cuda_resident_equals_hybrid_at_fraction_1` (turn narrow / iso / raked, S2-like wide turn, flop, flop iso) |
 | G2 | Iteration 1 vs CpuSolver | regrets and cumulative strategies within 1e-4 relative; exploitability within 1e-4 relative; root EVs within 1e-4 × pot; iteration 2 within 1e-4 (1e-2 on the tie-heavy flop) | `cuda_resident_first_iterations_match_cpu` (hybrid suite), `..._rake_first_iteration_matches_cpu` |
-| G3 | Convergence curve vs CpuSolver at 5 ... 200 iterations | factor ≤ 1.05 (S2-like turn), ≤ 1.3 (tie-heavy narrow flop), ≤ 1.15 (wide flop), or within 1e-3% pot; game values within 1e-3 × pot | `cuda_resident_convergence_curve_matches_cpu` |
+| G3 | Convergence curve vs CpuSolver at 5 ... 200 iterations (coarse: bounds set just above the measured worst), and bitwise the CUDA hybrid at fraction 1 at every checkpoint through 250 (exact) | factor ≤ 1.05 (S2-like turn), ≤ 1.3 (tie-heavy narrow flop), ≤ 1.15 (wide flop), or within 1e-3% pot; hybrid `==`; game values at 250 within 1e-3 × pot | `cuda_resident_convergence_curve_matches_cpu` |
 | G4 | Converged values and references | 400 it: < 0.5% pot, game values within 0.005 × pot of cpu; S2 and R2 traces within 2× of postflop-solver's, game values within 0.005 × pot | `..._converged_values_match_cpu`, `..._matches_pfs_S2_turn`, `..._rake_*` |
-| G5 | Deterministic | bitwise across runs, block counts, threads, graph vs direct, chunked calls, continuation | `..._deterministic`, `..._reproducible_wide_ranges`, `..._graph_equals_direct_launches`, `..._long_runs_chunk_the_factor_table`, `..._continuation_and_state_arena` |
+| G5 | Deterministic | bitwise across runs, block counts, threads, graph vs direct, chunked calls, continuation; across the factor-table window crossing at 1024: bitwise the hybrid at fraction 1 at 1030 and a solver continued from 1000 (window base 1000) at 1500; repeated upload-then-kernel paths bitwise one reference | `..._deterministic`, `..._reproducible_wide_ranges`, `..._graph_equals_direct_launches`, `..._long_runs_chunk_the_factor_table`, `..._uploads_land_before_kernels`, `..._continuation_and_state_arena` |
 | G6 | Fixed profiles | best response within 1e-5 × pot of cpu and bitwise the hybrid's device evaluation; per-hand root EVs within 5e-5 × pot | `..._strategies_and_fixed_profiles` |
 | G7 | Fit check and refusals | a budget of `gpu_bytes_needed() − 1` throws `runtime_error`, `gpu_bytes_needed()` fits; device memory held ≤ the figure; river root throws `invalid_argument` | `..._refusals_and_fit_check` |
 | G8 | Existing engines unchanged | the full CUDA test binary and ctest on the box (CUDA and CPU-only builds), macOS ctest | §6.3 |
@@ -382,6 +389,14 @@ float or integer fixed-point accumulation in a fixed order) or would stay on the
 reads the device's rows without a copy (today's hybrid already does that). Metal's per-traversal cost today is
 dominated by the CPU's upper streets and the SoC sharing (m6.md §6), not by submission, so the gain would be
 smaller than on CUDA.
+
+### 8.5 Measurements left from the review
+
+1. **Hybrid speed with the changed river kernel**: one idle-box hybrid run of main against this branch on S3
+   QsJh2d (defaults, under the measure lock). The kernel's register counts moved by 1-2 in some variants
+   (§9); values are bitwise unchanged, speed was not compared.
+2. **T1 on an idle box** (part of §8.1 item 1): the resident engine's lead over the hybrid there (1.93 vs 2.95)
+   was measured with both under load 19-25 and is not established.
 
 ## 9. Risks
 

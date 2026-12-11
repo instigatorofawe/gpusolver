@@ -144,9 +144,10 @@ TEST(cuda_resident_convergence_curve_matches_cpu) {
   // [1.104] (or within 1e-3% of the pot). The bounds were set just above the measured worst, so this is a coarse
   // guard (a shared-kernel change that moves a curve by a few percent passes it); the exact check is that the
   // CUDA hybrid at fraction 1 follows the same curve bit for bit at every checkpoint, here through 250. The
-  // factor bound stops at 200: after DCFR's average restart at iteration 256 the narrow flop's curve wobbles
-  // against the CPU's (factor ~1.9 at 250, printed), and the hybrid at fraction 1 shows the same values. Root
-  // game values within 1e-3 x pot.
+  // factor bound stops at 200: late in DCFR's averaging window [64, 256) (gamma's weight restarts at powers of
+  // 4) the tie-heavy narrow flop's curve drifts from the CPU's (factor 1.93 at 250, printed; the other two
+  // spots stay within 1.02 / 1.11), and the hybrid at fraction 1 shows the same values. Root game values within
+  // 1e-3 x pot.
   struct Spot {
     TreeConfig cfg;
     const char* board;
