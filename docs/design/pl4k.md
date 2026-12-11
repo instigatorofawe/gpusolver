@@ -410,6 +410,36 @@ echo "load end $(cut -d" " -f1-3 /proc/loadavg)"
 Gates: K4 L = 1 showdown ≤ 17.8 ns (2× of 35.63); K5 river 1 thread ≤ 107 ms/it, turn ≤ 3,617 ms/it; N1 S3
 within ±5% of the base run and BITS equal.
 
+### 8.4 Quiet-box results (2026-12-11 09:36, box idle at the start: load 0.95; the 16-thread runs raise it themselves)
+
+One run each under the measure lock, branch head bb4ad8cf against main 7853eb31 in `base/`.
+
+| Gate | Threshold | Branch | Main | Verdict |
+|---|---|---|---|---|
+| K4 L = 1 showdown | ≤ 17.8 ns (2×) | 22.05 ns | 35.58 ns | **missed: 1.61×** |
+| K5 full river, 1 thread | ≤ 107 ms/it | 61.08 ms/it | 160.5 ms/it (§8.2) | pass, 2.63× |
+| K5 PV4 full turn, 16 threads | ≤ 3,617 ms/it | 3,995 ms/it (9,535 MB) | 4,710.8 ms/it (9,121 MB, this run) | **missed: 1.18×** |
+| N1 hold'em S3 | ±5%, BITS equal | 152.47 ms/it | 152.52 ms/it | pass, −0.03%, BITS equal |
+
+Other rows: 4 lanes 3.02 ns fold / 7.87 ns showdown per (hand, terminal) (7.09 with `--copy-ids`); full river
+16 threads 22.81 ms/it batched vs 31.95 unbatched (1.40×); 50k-hand turn 1 thread 2,057.6 vs 4,700.4 ms/it
+(2.28×); PLO5 2 lanes 10.42 / 60.68 ns. Hashes: river 4f9969e5bc357f13 batched and unbatched; turn determinism
+af44afc83d8c40da from both binaries; exploitability equal to main's everywhere. The two missed gates are speed
+targets only; every result is exact. Merged anyway (no regression anywhere, results unchanged).
+
+### 8.5 Merge with PL4g (2026-12-11)
+
+Resolved as §2.6 says: `batching()` is `batch_terminals && !browse_only && !offloads_`, where `offloads_` (from
+the options, before `make_offload()`) is true for a river or turn root with a `terminals` backend; with a backend
+the solver keeps PL4g's layout (no subtree plans, `rbuf`, u16 ids or lane scratch) and `estimate_offload_memory`
+uses the unbatched estimate. One integration bug with PL6w was fixed at the merge: `node_values` walked on
+worker 0's depth rows, which batching leaves empty on river roots and at the river depths of turn / flop roots
+(segfault in the api_pl6w cases); such walks now use a temporary worker with rows from the node's depth down, and
+`node_values` / `node_equity` give the single kernels query-local scratch so `memory()` stays the estimate. The
+temporary rows, about (2k + 1) × row floats per remaining depth, are not counted in `memory()`. Checked on the
+Mac only (full ctest 142/142, hashes as §8.4); the box was not available, so the CUDA build and the `--gpu`
+checks of the merged tree are CI's cuda compile job plus a later box run.
+
 ## 9. Not in this package (follow-ups)
 
 1. **Quiet-box gate rerun** (§8.3): every branch number in §8.2 was taken on a loaded box (load 5-23 from other
