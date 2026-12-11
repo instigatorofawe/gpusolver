@@ -343,6 +343,11 @@ std::array<uint32_t, 3> OmahaAbstraction::street_buckets(std::span<const Card> h
   return {bucket(prepare(board5.first(3)), *h), bucket(prepare(board5.first(4)), *h), bucket(prepare(board5), *h)};
 }
 
+OmahaDeal OmahaAbstraction::prepare_deal(std::span<const Card> board5) const {
+  if (board5.size() != 5) throw std::invalid_argument("prepare_deal: 5 board cards");
+  return {{prepare(board5.first(3)), prepare(board5.first(4)), prepare(board5)}};
+}
+
 void OmahaAbstraction::board_buckets(std::span<const Card> board, std::span<uint32_t> out) const {
   board_buckets(prepare(board), out);
 }

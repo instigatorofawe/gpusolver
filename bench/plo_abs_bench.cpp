@@ -165,11 +165,15 @@ int run_lookup(int boards, uint64_t seed, const std::string& file) {
     std::vector<std::vector<Card>> d(deals);
     for (auto& v : d) v = random_cards(5 + 4 * seats, 0, rng);
     t0 = Clock::now();
-    for (const auto& v : d) {
-      for (int n = 3; n <= 5; ++n) {
-        const OmahaBoard ob = a.prepare(std::span<const Card>(v.data(), size_t(n)));
-        for (int p = 0; p < seats; ++p)
-          g_sink += a.bucket(ob, *make_hole_cards(std::span<const Card>(v.data() + 5 + 4 * p, 4)));
+    std::vector<std::array<HoleCards, 6>> holes(deals);
+    for (int i = 0; i < deals; ++i)
+      for (int p = 0; p < seats; ++p) holes[size_t(i)][size_t(p)] = *make_hole_cards(std::span<const Card>(d[size_t(i)].data() + 5 + 4 * p, 4));
+    t0 = Clock::now();
+    for (int i = 0; i < deals; ++i) {
+      const OmahaDeal od = a.prepare_deal(std::span<const Card>(d[size_t(i)].data(), 5));
+      for (int p = 0; p < seats; ++p) {
+        const auto b = a.street_buckets(od, holes[size_t(i)][size_t(p)]);
+        g_sink += b[0] + b[1] + b[2];
       }
     }
     std::printf("ES traversal, %d seats (%d bucket lookups): %.0f ns\n", seats, 3 * seats, secs(t0) * 1e9 / deals);

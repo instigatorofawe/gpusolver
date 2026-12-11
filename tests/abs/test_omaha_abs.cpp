@@ -530,6 +530,7 @@ TEST(omaha_abs_small_build_threads_and_lookups) {
       // Prepared lookups equal the one-shot form.
       const OmahaBoard ob = a.prepare(std::span<const Card>(b5.data(), 4));
       bad += a.bucket(ob, *make_hole_cards(h)) != sb[1];
+      bad += a.street_buckets(a.prepare_deal(b5), *make_hole_cards(h)) != sb;
     }
   }
   CHECK_EQ(bad, 0);

@@ -71,6 +71,12 @@ struct OmahaBoard {
   Street street = Street::kFlop;
 };
 
+// The three prepared boards of one dealt 5-card board (flop, turn, river): prepare once per deal, then
+// street_buckets(deal, hole) per seat (PL8's ES traversal).
+struct OmahaDeal {
+  std::array<OmahaBoard, 3> streets;
+};
+
 class OmahaAbstraction {
  public:
   OmahaAbstraction() = default;
@@ -119,6 +125,10 @@ class OmahaAbstraction {
   }
   uint32_t bucket(std::span<const Card> hole, std::span<const Card> board) const;
   std::array<uint32_t, 3> street_buckets(std::span<const Card> hole, std::span<const Card> board5) const;
+  OmahaDeal prepare_deal(std::span<const Card> board5) const;  // 5 cards; std::out_of_range if a street is not covered
+  std::array<uint32_t, 3> street_buckets(const OmahaDeal& d, const HoleCards& hole) const {
+    return {bucket(d.streets[0], hole), bucket(d.streets[1], hole), bucket(d.streets[2], hole)};
+  }
   // Every live hand of the board (C(52 - n, K), ascending colex order: HandSpace::for_each_live).
   void board_buckets(std::span<const Card> board, std::span<uint32_t> out) const;
   void board_buckets(const OmahaBoard& b, std::span<uint32_t> out) const;
