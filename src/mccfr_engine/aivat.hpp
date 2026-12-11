@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -35,11 +36,20 @@ struct H2hSide {
   Policy policy;
 };
 
+// The cap on H2hOptions::preflop_boards (each worker keeps that many boards with every seat's rank).
+inline constexpr int kH2hMaxPreflopBoards = 4096;
+
+// head_to_head's refusal of two games that are not the same game (a kind of std::invalid_argument): the API
+// reports it as unsupported rather than as a bad argument.
+struct DifferentGame : std::invalid_argument {
+  using std::invalid_argument::invalid_argument;
+};
+
 struct H2hOptions {
   int64_t deals = 100000;  // deals sampled; each is played once per hero seat
   uint64_t seed = 1;
   double max_seconds = 0;  // 0: no cap (deterministic)
-  int preflop_boards = 64;  // boards per deal for the preflop check-down values (>= 1)
+  int preflop_boards = 64;  // boards per deal for the preflop check-down values (1 to kH2hMaxPreflopBoards)
   std::vector<int> hero_seats;  // the seats side A plays in turn; empty = every seat
 };
 
@@ -60,8 +70,9 @@ struct H2hResult {
   bool raked = false;
 };
 
-// Throws std::invalid_argument: games that differ (the first difference named), a profile of the wrong size, a
-// blueprint without its postflop policy, a restricted flop set, bad hero seats, deals < 1, preflop_boards < 1.
+// Throws DifferentGame for games that differ (the first difference named); std::invalid_argument for a profile of
+// the wrong size, a blueprint without its postflop policy, a restricted flop set, bad hero seats, deals < 1,
+// preflop_boards outside 1 to kH2hMaxPreflopBoards.
 H2hResult head_to_head(const H2hSide& a, const H2hSide& b, const H2hOptions& options, ThreadPool* pool);
 
 // A copy of a postflop policy's rows (every decision node and bucket, f32), independent of its source (a live

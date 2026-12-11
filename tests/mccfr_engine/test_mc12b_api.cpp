@@ -145,6 +145,9 @@ TEST(mc12b_api_head_to_head) {
   H2hQuery bad = q;
   bad.deals = 0;
   CHECK(la->head_to_head(*lb.p, bad).status.code == Code::kInvalidArgument);
+  bad = q;
+  bad.preflop_boards = 4097;  // capped: each worker keeps that many boards
+  CHECK(la->head_to_head(*lb.p, bad).status.code == Code::kInvalidArgument);
 
   // Opened files: the same bits twice, within the errors of the live result.
   const fs::path fa = scratch("a.gsol"), fb = scratch("b.gsol");

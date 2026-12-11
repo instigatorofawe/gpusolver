@@ -5,50 +5,6 @@ namespace gs::mccfr_engine {
 
 namespace preflop_impl {
 
-namespace {
-
-// ---------------------------------------------------------------------------------------------------------
-// MC12a: the LBR evaluator's copy of a solution
-
-// Every postflop decision's rows (each bucket, f32), copied from a policy so that an LBR evaluation runs off the
-// backend's thread while a live job trains on.
-class RowsPolicy final : public nlhe::PostflopPolicy {
- public:
-  RowsPolicy(const nlhe::PreflopGame& g, const nlhe::PostflopPolicy& src) : n_pre_(g.preflop_nodes()) {
-    const mccfr::PublicTree& pt = g.tree();
-    first_.assign(pt.size() - n_pre_, 0);
-    k_.assign(pt.size() - n_pre_, 0);
-    size_t total = 0;
-    for (uint32_t i = n_pre_; i < pt.size(); ++i)
-      if (pt.node(i).kind == mccfr::NodeKind::kDecision) total += size_t(pt.node(i).num_classes) * pt.node(i).num_children;
-    rows_.reserve(total);
-    std::vector<double> row(mccfr::kMaxActions);
-    for (uint32_t i = n_pre_; i < pt.size(); ++i) {
-      const mccfr::PublicNode& n = pt.node(i);
-      if (n.kind != mccfr::NodeKind::kDecision) continue;
-      first_[i - n_pre_] = rows_.size();
-      k_[i - n_pre_] = uint8_t(n.num_children);
-      for (uint32_t b = 0; b < n.num_classes; ++b) {
-        src.row(i, b, row.data());
-        for (uint32_t a = 0; a < n.num_children; ++a) rows_.push_back(float(row[a]));
-      }
-    }
-  }
-  void row(uint32_t node, uint32_t bucket, double* out) const override {
-    const size_t i = node - n_pre_;
-    const float* p = rows_.data() + first_[i] + size_t(bucket) * k_[i];
-    for (int a = 0; a < k_[i]; ++a) out[a] = double(p[a]);
-  }
-
- private:
-  uint32_t n_pre_ = 0;
-  std::vector<size_t> first_;
-  std::vector<uint8_t> k_;
-  std::vector<float> rows_;
-};
-
-}  // namespace
-
 // Everything an LBR evaluation (MC12a) or a head-to-head match (MC12b) needs, owned (the backend may be rebuilt or
 // closed while it runs).
 struct LbrSnapshot {
@@ -253,7 +209,9 @@ std::vector<int> parse_hero_seats(const std::string& text, const json& ids, int 
 api::H2hReport run_h2h(const LbrSnapshot& a, const LbrSnapshot& b, const api::H2hQuery& q) {
   api::H2hReport out;
   if (q.deals < 1) throw std::invalid_argument("head-to-head: deals must be at least 1");
-  if (q.preflop_boards < 1) throw std::invalid_argument("head-to-head: preflop_boards must be at least 1");
+  if (q.preflop_boards < 1 || q.preflop_boards > nlhe::kH2hMaxPreflopBoards)
+    throw std::invalid_argument("head-to-head: preflop_boards must be 1 to " +
+                                std::to_string(nlhe::kH2hMaxPreflopBoards));
   const nlhe::PreflopGame ga(*a.tree, a.settings), gb(*b.tree, b.settings);
   nlhe::H2hOptions o;
   o.deals = q.deals;
@@ -265,8 +223,7 @@ api::H2hReport run_h2h(const LbrSnapshot& a, const LbrSnapshot& b, const api::H2
   nlhe::H2hResult r;
   try {
     r = nlhe::head_to_head({&ga, {a.profile, a.post.get()}}, {&gb, {b.profile, b.post.get()}}, o, &pool);
-  } catch (const std::invalid_argument& e) {
-    if (std::string(e.what()).rfind("head-to-head: the two solutions", 0) != 0) throw;
+  } catch (const nlhe::DifferentGame& e) {
     out.status = {Code::kUnsupported, e.what(), ""};
     return out;
   }
@@ -568,8 +525,12 @@ PreflopBackend::LbrRunner PreflopBackend::lbr_runner(const api::LbrQuery& q, Sta
                                      (subgame ? "subgame path" : "extra sizes") + ")", q.path};
       return {};
     }
-    if (q.samples < 1 || q.boards < 1 || q.boards > 4096) {
-      out = {Code::kInvalidArgument, "lbr: samples must be at least 1 and boards 1 to 4096", ""};
+    if (q.samples < 1 || q.boards < 1 || q.boards > 4096 ||
+        int64_t(q.samples) * q.boards > nlhe::kMwLbrMaxTupleBoards) {
+      out = {Code::kInvalidArgument,
+             "lbr: samples must be at least 1, boards 1 to 4096 and samples x boards at most " +
+                 std::to_string(nlhe::kMwLbrMaxTupleBoards),
+             ""};
       return {};
     }
   }
@@ -607,7 +568,9 @@ std::shared_ptr<LbrSnapshot> PreflopBackend::make_snapshot(Status& out) {
   snap->settings.tables = snap->tables.get();
   snap->settings.hu_combo = snap->hu_combo.get();
   snap->profile = profile();
-  if (g->has_postflop()) snap->post = std::make_unique<RowsPolicy>(*g, *post_policy());
+  // Every postflop decision's rows (f32), copied so that the evaluation runs off the backend's thread while a live
+  // job trains on.
+  if (g->has_postflop()) snap->post = nlhe::copy_postflop_policy(*g, *post_policy());
   json src = {{"engine", engine_id()}, {"iteration", iteration()}, {"spot_key", spot_.key}};
   src["solution_id"] = kind_ == Kind::kLoaded ? loaded_id_ : std::string();
   if (bk_) src["abstraction"] = bk_->fingerprint();

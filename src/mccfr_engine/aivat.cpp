@@ -27,7 +27,7 @@ std::string node_str(uint32_t i) { return "node " + std::to_string(i); }
 // Both games are the same game: tree, chips, rake, ranges, terminal model. Abstractions may differ.
 void check_same_game(const PreflopGame& a, const PreflopGame& b) {
   auto fail = [](const std::string& what) {
-    throw std::invalid_argument("head-to-head: the two solutions are not the same game: " + what);
+    throw DifferentGame("head-to-head: the two solutions are not the same game: " + what);
   };
   const int n = a.num_players();
   if (n != b.num_players())
@@ -120,7 +120,7 @@ class Runner {
       const int a = play::sample_row(row, k, rng);
       double f_a = 0, ef = 0;
       for (int b = 0; b < k; ++b) {
-        const double p = z > 0 ? row[b] / z : 1.0 / k;
+        const double p = z > 0 ? std::max(0.0, row[b]) / z : 1.0 / k;
         if (!(p > 0) && b != a) continue;
         const double f = lookahead(pt.child(node, uint32_t(b)), *cur);
         ef += p * f;
@@ -212,7 +212,8 @@ H2hResult head_to_head(const H2hSide& a, const H2hSide& b, const H2hOptions& opt
   if (a.game->restricted_flops() || b.game->restricted_flops())
     throw std::invalid_argument("head-to-head: a restricted flop set is not the game's deal");
   if (options.deals < 1) throw std::invalid_argument("head-to-head: deals must be at least 1");
-  if (options.preflop_boards < 1) throw std::invalid_argument("head-to-head: preflop_boards must be at least 1");
+  if (options.preflop_boards < 1 || options.preflop_boards > kH2hMaxPreflopBoards)
+    throw std::invalid_argument("head-to-head: preflop_boards must be 1 to " + std::to_string(kH2hMaxPreflopBoards));
   Ctx c(a, b, options);
   const int n = a.game->num_players();
   if (options.hero_seats.empty())
@@ -326,6 +327,10 @@ class RowsCopy final : public PostflopPolicy {
     const PublicTree& pt = g.tree();
     first_.assign(pt.size() - n_pre_, 0);
     k_.assign(pt.size() - n_pre_, 0);
+    size_t total = 0;
+    for (uint32_t i = n_pre_; i < pt.size(); ++i)
+      if (pt.node(i).kind == NodeKind::kDecision) total += size_t(pt.node(i).num_classes) * pt.node(i).num_children;
+    rows_.reserve(total);
     std::vector<double> row(kMaxActions);
     for (uint32_t i = n_pre_; i < pt.size(); ++i) {
       const PublicNode& n = pt.node(i);

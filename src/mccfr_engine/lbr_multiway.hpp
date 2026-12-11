@@ -28,6 +28,9 @@
 
 namespace gs::mccfr::nlhe {
 
+// The cap on MwLbrOptions::samples x boards: 65536 deals of about 190 bytes, about 12 MB per worker.
+inline constexpr int64_t kMwLbrMaxTupleBoards = 65536;
+
 struct MwLbrOptions {
   int64_t deals = 100000;  // deals sampled; each is played once per responder seat and once in self-play
   uint64_t seed = 1;
@@ -35,6 +38,7 @@ struct MwLbrOptions {
   LbrPreflop preflop = LbrPreflop::kLbr;
   int samples = 256;       // opponent-hand tuples per responder decision (>= 1)
   int boards = 16;         // completions of the board per tuple (1-4096): the showdowns' noise in the values
+  // samples x boards is at most kMwLbrMaxTupleBoards (each worker keeps that many deals, about 190 bytes each).
   std::vector<int> seats;  // responder seats; empty = every seat
 };
 
@@ -57,8 +61,19 @@ struct MwLbrResult {
 };
 
 // Throws std::invalid_argument: fewer than 2 seats, a profile of the wrong size, a blueprint without its postflop
-// policy (or its buckets), bad responder seats, deals < 1, samples < 1, boards outside 1-4096.
+// policy (or its buckets), bad responder seats, deals < 1, samples < 1, boards outside 1-4096, samples x boards
+// above kMwLbrMaxTupleBoards.
 MwLbrResult multiway_local_best_response(const PreflopGame& game, const Policy& policy, const MwLbrOptions& options,
                                          ThreadPool* pool);
+
+// One decision of the responder, for checking its rule against an exact best response (tests, diagnostics): seat
+// `seat` holds deal.hole[seat] and the board cards dealt by the end of `line` (the child index taken at each
+// decision node from the public root; chance nodes are passed through) are deal.board's; the other seats' actions on the line update its beliefs exactly as in
+// multiway_local_best_response, and its sampling draws from the stream (seed, `stream`). The other seats' hole
+// cards are not read. Returns the child index it plays at the node the line ends at, which must be its decision
+// (preflop with LbrPreflop::kCall: the passive child). Throws std::invalid_argument as above, and for a line that
+// is not a path to a decision of `seat`.
+int multiway_lbr_action(const PreflopGame& game, const Policy& policy, const MwLbrOptions& options, int seat,
+                        const Deal& deal, const std::vector<int>& line, uint64_t stream);
 
 }  // namespace gs::mccfr::nlhe

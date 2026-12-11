@@ -1347,7 +1347,7 @@ side of preflop_scope.md §6 V7; the algorithm, its bias and the measurements ar
 |---|---|---|
 | `LbrQuery` | types.hpp | `deals` (100,000; each played twice, the responder in either seat), `seed`, `threads` (0 = all cores), `max_seconds` (0 = no cap), `extra_sizes` (the responder's extra bet sizes, pot percentages, `"25,150"`), `preflop` (`"call"`, the default, or `"lbr"`), `equity` (`"range"`, the default, or `"calling_range"`), `path` (`""`: the whole game; `<flop root>/D<flop>`: that subgame), `tables_dir` (preflop `"lbr"`: the directory of `hu_class.gseq`; `""` = the gs_equity cache) |
 | `LbrReport` | types.hpp | `status`, `report_json` (`gs.lbr/1`), `lbr_mbb`, `se_mbb`, `deals`, `seconds` |
-| `Solution::lbr(q)` | engine.hpp | LBR on a live job or an opened file: an `nlhe_mccfr` blueprint or preflop solution, or a `pushfold_exact` one, heads-up |
+| `Solution::lbr(q)` | engine.hpp | LBR on a live job or an opened file: an `nlhe_mccfr` blueprint or preflop solution, or a `pushfold_exact` one; heads-up here, 3+ seats since MC12b (§4.19b) |
 
 **Threading.** `lbr` blocks the caller's thread: seconds to minutes (mc12a.md §4: 600-1,800 hands a second at 6
 threads on a real blueprint). The backend is held only to copy the strategy (a live job: at its next batch boundary);
@@ -1400,11 +1400,12 @@ algorithms, their bias and the measurements are in mc12b.md.
 thread with `threads` workers, the same bits for any thread count without `max_seconds`.
 
 **Codes.** `lbr` with 3+ seats: kUnsupported for `extra_sizes` or a `path` (the whole game with the solution's sizes
-only), kInvalidArgument for `samples` < 1 or `boards` outside 1-4096; `equity` `"range"` is reported in `warnings`
+only), kInvalidArgument for `samples` < 1, `boards` outside 1-4096 or `samples` x `boards` above 65,536 (each
+worker keeps that many sampled deals); `equity` `"range"` is reported in `warnings`
 (the multiway responder always values a called bet against the hands that continue). `head_to_head`: kUnsupported
 when either side is not an `nlhe_mccfr` or `pushfold_exact` preflop-rooted solution, or the two are not the same
 game (seats, tree, chips at a node, rake, ranges, terminal model: the first difference is named; card abstractions
-may differ); kInvalidArgument for `deals` < 1, `preflop_boards` < 1 or an unknown hero seat.
+may differ); kInvalidArgument for `deals` < 1, `preflop_boards` outside 1-4096 or an unknown hero seat.
 
 **Multiway `gs.lbr/1`.** The keys of §4.19, with `multiway: true`; `seats` has an entry per seat with `value_mbb`,
 `se_mbb`, `self_mbb`, `self_se_mbb` (the solution's own winnings in that seat on the same deals), `gain_mbb`,

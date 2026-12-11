@@ -25,10 +25,13 @@
 //   * 3+ seats (train and file) run the multiway LBR: every seat in turn against the blueprint, with a self-play
 //     baseline on the same deals; per seat value, self and gain, and the sum of the gains (a lower bound on
 //     NashConv). --samples K (opponent-hand tuples per decision, 256), --boards R (completions per tuple, 16).
-//     --equity and --extra do not apply; --paper adds preflop "call".
-//   * train --h2h-prev: from the second report point on, AIVAT head-to-head of the blueprint (A) against the
-//     previous point's (B), A in every seat in turn: mbb/hand with its error, the plain Monte Carlo estimate, the
-//     unbiasedness check and the variance factor. --h2h-deals n (default 20000), --preflop-boards m (64).
+//     --extra and --equity range are refused (train) or do not apply (file: kUnsupported, a warning); --paper adds
+//     preflop "call".
+//   * train --h2h-prev (any seat count): from the second report point on, AIVAT head-to-head of the blueprint (A)
+//     against the previous point's (B), A in every seat in turn: mbb/hand with its error, the plain Monte Carlo
+//     estimate, the unbiasedness check and the variance factor, one extra JSON entry per point ("measure":
+//     "h2h_prev"; heads-up, the LBR entries are MC12a's unchanged). --h2h-deals n (default 20000),
+//     --preflop-boards m (64).
 //   mc12a_lbr h2h A.gsol B.gsol [--abstraction-file-a F] [--abstraction-file-b F] [--deals n] [--lbr-seed s]
 //                   [--lbr-threads t] [--max-seconds x] [--preflop-boards m] [--hero-seats ids] [--json OUT]
 //       AIVAT head-to-head of two saved solutions of the same spot and tree (gs::api Solution::head_to_head):
@@ -198,33 +201,75 @@ void print_warnings(const std::vector<std::string>& w) {
   for (const std::string& x : w) std::fprintf(stderr, "mc12a_lbr: warning: %s\n", x.c_str());
 }
 
-// MC12b: the report points of a training run with the multiway LBR (3+ seats) or MC12a's (heads-up), and with
-// --h2h-prev AIVAT against the previous point's blueprint. One JSON entry per measurement ("measure").
-int train_mc12b(const Args& a, nlhe::Engine& e, const rules::PreflopTree& tree, bool multiway) {
+// MC12b, train --h2h-prev: the blueprint of the point just reached (A) against the previous point's (B), AIVAT, A in
+// every seat in turn; one JSON entry ("measure": "h2h_prev"). Then this point becomes the previous one.
+struct PrevPoint {
+  uint64_t rounds = 0;
+  std::vector<double> profile;
+  std::unique_ptr<nlhe::PostflopPolicy> post;
+};
+void h2h_prev_step(const Args& a, const nlhe::Engine& e, const std::vector<double>& prof, uint64_t target,
+                   std::unique_ptr<PrevPoint>& prev, gs::ThreadPool& pool, double to_mbb, json& out) {
+  const nlhe::Policy pol{prof, e.game().has_postflop() ? &e.postflop_policy() : nullptr};
+  if (prev) {
+    nlhe::H2hOptions o;
+    o.deals = a.h2h_deals;
+    o.seed = a.lbr_seed;
+    o.max_seconds = a.max_seconds;
+    o.preflop_boards = a.preflop_boards;
+    const nlhe::H2hResult r =
+        nlhe::head_to_head({&e.game(), pol}, {&e.game(), {prev->profile, prev->post.get()}}, o, &pool);
+    std::printf("%8llu rounds vs %llu: AIVAT %8.1f +- %6.1f mbb, plain %8.1f +- %6.1f, diff z %+.2f, variance "
+                "factor %.1f (%lld deals, %.1f s)\n",
+                (unsigned long long)target, (unsigned long long)prev->rounds, r.mean * to_mbb, r.mean_se * to_mbb,
+                r.plain_mean * to_mbb, r.plain_mean_se * to_mbb, r.diff_se > 0 ? r.diff / r.diff_se : 0.0,
+                r.variance_factor, (long long)r.deals, r.seconds);
+    json seats = json::array();
+    for (size_t h = 0; h < r.hero_seats.size(); ++h)
+      seats.push_back({{"seat", r.hero_seats[h]},
+                       {"value_mbb", r.value[h] * to_mbb},
+                       {"se_mbb", r.se[h] * to_mbb},
+                       {"plain_mbb", r.plain[h] * to_mbb},
+                       {"plain_se_mbb", r.plain_se[h] * to_mbb},
+                       {"variance_factor", r.variance_factor_seat[h]}});
+    out.push_back({{"measure", "h2h_prev"},
+                   {"rounds", target},
+                   {"previous_rounds", prev->rounds},
+                   {"iterations", e.iteration()},
+                   {"value_mbb", r.mean * to_mbb},
+                   {"se_mbb", r.mean_se * to_mbb},
+                   {"plain_mbb", r.plain_mean * to_mbb},
+                   {"plain_se_mbb", r.plain_mean_se * to_mbb},
+                   {"diff_z", r.diff_se > 0 ? r.diff / r.diff_se : 0.0},
+                   {"variance_factor", r.variance_factor},
+                   {"seats", seats},
+                   {"deals", r.deals},
+                   {"timed_out", r.timed_out},
+                   {"h2h_s", r.seconds}});
+    std::fflush(stdout);
+  }
+  prev = std::make_unique<PrevPoint>();
+  prev->rounds = target;
+  prev->profile = prof;
+  if (e.game().has_postflop()) prev->post = nlhe::copy_postflop_policy(e.game(), e.postflop_policy());
+}
+
+// MC12b: the report points of a training run of 3+ seats with the multiway LBR (and, --h2h-prev, AIVAT against
+// the previous point). Its JSON entries carry "measure": "lbr_multiway" (or "h2h_prev").
+int train_multiway(const Args& a, nlhe::Engine& e, const rules::PreflopTree& tree) {
   const int threads = e.threads();
   const double to_mbb = 1000.0 / double(tree.spot().bb);
   const int n = tree.seats();
-  std::unique_ptr<gs::equity::HuClassTable> table;
-  if (!multiway && a.preflop == "lbr") {
-    const auto f = a.tables_dir.empty() ? gs::equity::ensure_table(gs::equity::TableKind::kHuClass)
-                                        : std::filesystem::path(a.tables_dir) /
-                                              gs::equity::table_file_name(gs::equity::TableKind::kHuClass);
-    table = std::make_unique<gs::equity::HuClassTable>(gs::equity::read_hu_class(f));
-  }
   std::vector<std::string> pre{a.preflop};
   if (a.paper && a.preflop != "call") pre.push_back("call");
-  std::printf("%s: %lld deals x %d seats (+ self-play), preflop %s%s, %d samples x %d boards, seed %llu, %d threads%s\n",
-              multiway ? "multiway LBR" : "LBR", (long long)a.deals, n, pre[0].c_str(), pre.size() > 1 ? " and call" : "",
-              a.samples, a.boards, (unsigned long long)a.lbr_seed, a.lbr_threads > 0 ? a.lbr_threads : threads,
+  std::printf("multiway LBR: %lld deals x %d seats (+ self-play), preflop %s%s, %d samples x %d boards, seed %llu, "
+              "%d threads%s\n",
+              (long long)a.deals, n, pre[0].c_str(), pre.size() > 1 ? " and call" : "", a.samples, a.boards,
+              (unsigned long long)a.lbr_seed, a.lbr_threads > 0 ? a.lbr_threads : threads,
               a.h2h_prev ? "; head-to-head against the previous point (AIVAT)" : "");
   gs::ThreadPool pool(gs::ThreadPoolOptions{a.lbr_threads > 0 ? a.lbr_threads : threads, 0,
                                             gs::ThreadQos::kUserInitiated});
-  struct Prev {
-    uint64_t rounds = 0;
-    std::vector<double> profile;
-    std::unique_ptr<nlhe::PostflopPolicy> post;
-  };
-  std::unique_ptr<Prev> prev;
+  std::unique_ptr<PrevPoint> prev;
   double train_s = 0;
   uint64_t done = 0;
   json out = json::array();
@@ -237,109 +282,49 @@ int train_mc12b(const Args& a, nlhe::Engine& e, const rules::PreflopTree& tree, 
     const auto prof = e.average_profile();
     const nlhe::Policy pol{prof, e.game().has_postflop() ? &e.postflop_policy() : nullptr};
     for (const std::string& p : pre) {
-      json j = {{"rounds", target}, {"iterations", e.iteration()}, {"train_s", train_s}, {"preflop", p}};
-      if (multiway) {
-        nlhe::MwLbrOptions o;
-        o.deals = a.deals;
-        o.seed = a.lbr_seed;
-        o.max_seconds = a.max_seconds;
-        o.samples = a.samples;
-        o.boards = a.boards;
-        o.preflop = p == "lbr" ? nlhe::LbrPreflop::kLbr : nlhe::LbrPreflop::kCall;
-        const nlhe::MwLbrResult r = nlhe::multiway_local_best_response(e.game(), pol, o, &pool);
-        std::printf("%8llu rounds %12llu it %8.1f s  LBR[%s] %8.1f +- %6.1f mbb  gain sum %8.1f +- %6.1f  (%lld deals, "
-                    "%.1f s)\n",
-                    (unsigned long long)target, (unsigned long long)e.iteration(), train_s, p.c_str(), r.lbr * to_mbb,
-                    r.lbr_se * to_mbb, r.gain_sum * to_mbb, r.gain_sum_se * to_mbb, (long long)r.deals, r.seconds);
-        json seats = json::array();
-        for (size_t h = 0; h < r.responder_seats.size(); ++h) {
-          std::printf("      seat %d: value %8.1f +- %6.1f, self %8.1f +- %6.1f, gain %8.1f +- %6.1f mbb\n",
-                      r.responder_seats[h], r.value[h] * to_mbb, r.se[h] * to_mbb, r.self[h] * to_mbb,
-                      r.self_se[h] * to_mbb, r.gain[h] * to_mbb, r.gain_se[h] * to_mbb);
-          seats.push_back({{"seat", r.responder_seats[h]},
-                           {"value_mbb", r.value[h] * to_mbb},
-                           {"se_mbb", r.se[h] * to_mbb},
-                           {"self_mbb", r.self[h] * to_mbb},
-                           {"self_se_mbb", r.self_se[h] * to_mbb},
-                           {"gain_mbb", r.gain[h] * to_mbb},
-                           {"gain_se_mbb", r.gain_se[h] * to_mbb}});
-        }
-        j.update({{"measure", "lbr_multiway"},
-                  {"lbr_mbb", r.lbr * to_mbb},
-                  {"se_mbb", r.lbr_se * to_mbb},
-                  {"gain_sum_mbb", r.gain_sum * to_mbb},
-                  {"gain_sum_se_mbb", r.gain_sum_se * to_mbb},
-                  {"seats", seats},
-                  {"samples", a.samples},
-                  {"boards", a.boards},
-                  {"deals", r.deals},
-                  {"timed_out", r.timed_out},
-                  {"lbr_s", r.seconds}});
-      } else {
-        const Variant v{p, p == a.preflop ? a.equity : "range"};
-        const nlhe::LbrResult r = nlhe::local_best_response(e.game(), pol, lbr_options(a, v, table.get()), &pool);
-        print_warnings(r.warnings);
-        std::printf("%8llu rounds %12llu it %8.1f s  LBR[%s] %8.1f +- %6.1f mbb  seats %8.1f / %8.1f  (%lld deals, "
-                    "%.1f s)\n",
-                    (unsigned long long)target, (unsigned long long)e.iteration(), train_s, v.name().c_str(),
-                    r.lbr * to_mbb, r.lbr_se * to_mbb, r.value[0] * to_mbb, r.value[1] * to_mbb, (long long)r.deals,
-                    r.seconds);
-        j.update({{"measure", "lbr"},
-                  {"equity", v.equity},
-                  {"lbr_mbb", r.lbr * to_mbb},
-                  {"se_mbb", r.lbr_se * to_mbb},
-                  {"seat_mbb", {r.value[0] * to_mbb, r.value[1] * to_mbb}},
-                  {"seat_se_mbb", {r.se[0] * to_mbb, r.se[1] * to_mbb}},
-                  {"deals", r.deals},
-                  {"timed_out", r.timed_out},
-                  {"lbr_s", r.seconds}});
+      nlhe::MwLbrOptions o;
+      o.deals = a.deals;
+      o.seed = a.lbr_seed;
+      o.max_seconds = a.max_seconds;
+      o.samples = a.samples;
+      o.boards = a.boards;
+      o.preflop = p == "lbr" ? nlhe::LbrPreflop::kLbr : nlhe::LbrPreflop::kCall;
+      const nlhe::MwLbrResult r = nlhe::multiway_local_best_response(e.game(), pol, o, &pool);
+      std::printf("%8llu rounds %12llu it %8.1f s  LBR[%s] %8.1f +- %6.1f mbb  gain sum %8.1f +- %6.1f  (%lld deals, "
+                  "%.1f s)\n",
+                  (unsigned long long)target, (unsigned long long)e.iteration(), train_s, p.c_str(), r.lbr * to_mbb,
+                  r.lbr_se * to_mbb, r.gain_sum * to_mbb, r.gain_sum_se * to_mbb, (long long)r.deals, r.seconds);
+      json seats = json::array();
+      for (size_t h = 0; h < r.responder_seats.size(); ++h) {
+        std::printf("      seat %d: value %8.1f +- %6.1f, self %8.1f +- %6.1f, gain %8.1f +- %6.1f mbb\n",
+                    r.responder_seats[h], r.value[h] * to_mbb, r.se[h] * to_mbb, r.self[h] * to_mbb,
+                    r.self_se[h] * to_mbb, r.gain[h] * to_mbb, r.gain_se[h] * to_mbb);
+        seats.push_back({{"seat", r.responder_seats[h]},
+                         {"value_mbb", r.value[h] * to_mbb},
+                         {"se_mbb", r.se[h] * to_mbb},
+                         {"self_mbb", r.self[h] * to_mbb},
+                         {"self_se_mbb", r.self_se[h] * to_mbb},
+                         {"gain_mbb", r.gain[h] * to_mbb},
+                         {"gain_se_mbb", r.gain_se[h] * to_mbb}});
       }
+      out.push_back({{"rounds", target},
+                     {"iterations", e.iteration()},
+                     {"train_s", train_s},
+                     {"preflop", p},
+                     {"measure", "lbr_multiway"},
+                     {"lbr_mbb", r.lbr * to_mbb},
+                     {"se_mbb", r.lbr_se * to_mbb},
+                     {"gain_sum_mbb", r.gain_sum * to_mbb},
+                     {"gain_sum_se_mbb", r.gain_sum_se * to_mbb},
+                     {"seats", seats},
+                     {"samples", a.samples},
+                     {"boards", a.boards},
+                     {"deals", r.deals},
+                     {"timed_out", r.timed_out},
+                     {"lbr_s", r.seconds}});
       std::fflush(stdout);
-      out.push_back(j);
     }
-    if (a.h2h_prev) {
-      if (prev) {
-        nlhe::H2hOptions o;
-        o.deals = a.h2h_deals;
-        o.seed = a.lbr_seed;
-        o.max_seconds = a.max_seconds;
-        o.preflop_boards = a.preflop_boards;
-        const nlhe::H2hResult r = nlhe::head_to_head({&e.game(), pol}, {&e.game(), {prev->profile, prev->post.get()}},
-                                                     o, &pool);
-        std::printf("%8llu rounds vs %llu: AIVAT %8.1f +- %6.1f mbb, plain %8.1f +- %6.1f, diff z %+.2f, variance "
-                    "factor %.1f (%lld deals, %.1f s)\n",
-                    (unsigned long long)target, (unsigned long long)prev->rounds, r.mean * to_mbb, r.mean_se * to_mbb,
-                    r.plain_mean * to_mbb, r.plain_mean_se * to_mbb, r.diff_se > 0 ? r.diff / r.diff_se : 0.0,
-                    r.variance_factor, (long long)r.deals, r.seconds);
-        json seats = json::array();
-        for (size_t h = 0; h < r.hero_seats.size(); ++h)
-          seats.push_back({{"seat", r.hero_seats[h]},
-                           {"value_mbb", r.value[h] * to_mbb},
-                           {"se_mbb", r.se[h] * to_mbb},
-                           {"plain_mbb", r.plain[h] * to_mbb},
-                           {"plain_se_mbb", r.plain_se[h] * to_mbb},
-                           {"variance_factor", r.variance_factor_seat[h]}});
-        out.push_back({{"measure", "h2h_prev"},
-                       {"rounds", target},
-                       {"previous_rounds", prev->rounds},
-                       {"iterations", e.iteration()},
-                       {"value_mbb", r.mean * to_mbb},
-                       {"se_mbb", r.mean_se * to_mbb},
-                       {"plain_mbb", r.plain_mean * to_mbb},
-                       {"plain_se_mbb", r.plain_mean_se * to_mbb},
-                       {"diff_z", r.diff_se > 0 ? r.diff / r.diff_se : 0.0},
-                       {"variance_factor", r.variance_factor},
-                       {"seats", seats},
-                       {"deals", r.deals},
-                       {"timed_out", r.timed_out},
-                       {"h2h_s", r.seconds}});
-        std::fflush(stdout);
-      }
-      prev = std::make_unique<Prev>();
-      prev->rounds = target;
-      prev->profile = prof;
-      if (e.game().has_postflop()) prev->post = nlhe::copy_postflop_policy(e.game(), e.postflop_policy());
-    }
+    if (a.h2h_prev) h2h_prev_step(a, e, prof, target, prev, pool, to_mbb, out);
   }
   std::printf("peak RSS %.0f MB\n", peak_rss_mb());
   if (!a.json_out.empty()) std::ofstream(a.json_out) << out.dump(2) << "\n";
@@ -355,6 +340,11 @@ int cmd_train(const Args& a) {
   if (!comp.ok) throw std::runtime_error("the preflop tree does not compile");
   const rules::PreflopTree tree = std::move(comp.tree);
   const bool multiway = tree.seats() > 2;  // MC12b: the multiway LBR
+  if (multiway && !a.extra.empty())
+    throw std::invalid_argument("--extra: the multiway LBR (3+ seats) plays the blueprint's sizes");
+  if (multiway && a.equity == "range")
+    throw std::invalid_argument("--equity range: the multiway LBR (3+ seats) values a called bet against the sampled "
+                                "hands that continue (calling_range)");
   const json n = json::parse(cr.normalized_json);
   for (const json& s : n["seats"])
     if (s.contains("range")) throw std::runtime_error("mc12a_lbr train: full ranges only");
@@ -383,7 +373,7 @@ int cmd_train(const Args& a) {
               a.spot.c_str(), s.buckets->fingerprint().c_str(), s.buckets->buckets(0), s.buckets->buckets(1),
               s.buckets->buckets(2), double(e.store_bytes()) / 1e9, threads, a.mode.c_str(),
               (unsigned long long)a.T, a.batch);
-  if (multiway || a.h2h_prev) return train_mc12b(a, e, tree, multiway);
+  if (multiway) return train_multiway(a, e, tree);
   const std::vector<Variant> vs = variants(a);
   std::string vnames;
   for (const Variant& v : vs) vnames += (vnames.empty() ? "" : ", ") + v.name();
@@ -396,6 +386,7 @@ int cmd_train(const Args& a) {
   gs::ThreadPool lbr_pool(gs::ThreadPoolOptions{a.lbr_threads > 0 ? a.lbr_threads : threads, 0,
                                                 gs::ThreadQos::kUserInitiated});
   bool warned = false;
+  std::unique_ptr<PrevPoint> prev;  // MC12b: --h2h-prev
   double train_s = 0;
   uint64_t done = 0;
   json out = json::array();
@@ -437,6 +428,7 @@ int cmd_train(const Args& a) {
                      {"unmapped_value_mbb", r.unmapped_value * to_mbb},
                      {"lbr_s", r.seconds}});
     }
+    if (a.h2h_prev) h2h_prev_step(a, e, prof, target, prev, lbr_pool, to_mbb, out);
   }
   std::printf("peak RSS %.0f MB\n", peak_rss_mb());
   if (!a.json_out.empty()) std::ofstream(a.json_out) << out.dump(2) << "\n";

@@ -717,4 +717,11 @@ TEST(mc12a_lbr_three_seats_multiway) {
   x = q;
   x.samples = 0;
   CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
+  x = q;
+  x.samples = 65536;  // samples x boards is capped (each worker keeps that many deals)
+  x.boards = 2;
+  CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
+  x.samples = 1 << 30;
+  x.boards = 4096;  // no overflow in the product
+  CHECK(s->lbr(x).status.code == Code::kInvalidArgument);
 }

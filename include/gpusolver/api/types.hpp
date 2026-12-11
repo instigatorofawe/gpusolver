@@ -649,7 +649,8 @@ struct LbrQuery {
   std::string path;              // "": the whole game; a flop decision "<flop root>/D<flop>": that subgame only
   std::string tables_dir;        // preflop "lbr": the directory of hu_class.gseq ("" = the gs_equity cache)
   // MC12b (docs/design/mc12b.md §3; gui_contracts.md §4.19b): solutions of 3+ seats are measured by the multiway LBR,
-  // which values actions on sampled opponent hands: `samples` tuples per decision, `boards` completions each.
+  // which values actions on sampled opponent hands: `samples` tuples per decision, `boards` completions each
+  // (samples >= 1, boards 1-4096, samples x boards <= 65536; else kInvalidArgument).
   int32_t samples = 256;
   int32_t boards = 16;
 };
@@ -670,7 +671,7 @@ struct H2hQuery {
   uint64_t seed = 1;
   int32_t threads = 0;         // 0 = all cores
   double max_seconds = 0;      // 0 = no cap (the result is then the same bits for any thread count)
-  int32_t preflop_boards = 64; // boards per deal for the preflop check-down values
+  int32_t preflop_boards = 64; // boards per deal for the preflop check-down values (1-4096; else kInvalidArgument)
   std::string hero_seats;      // the seats A plays in turn, seat ids or indexes, comma separated; "" = every seat
 };
 struct H2hReport {

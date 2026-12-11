@@ -4,8 +4,10 @@
 // sampled ones (3-way push/fold, root_values of the merged profile); plain - AIVAT has mean 0 (the unbiasedness
 // check) on push/fold and on blueprints (heads-up, other buckets, three-way postflop); A = B gives 0; the variance
 // falls; determinism over threads; games that differ are refused.
-// Multiway LBR: the exact best response on heads-up push/fold, V8's seat reduction on 3-way push/fold, exact values
-// against an always-fold profile, a three-way blueprint (MC14) end to end.
+// Multiway LBR: the responder's realized push/fold policy (every combo's decision) evaluated exactly against the
+// exact best response, heads-up and through V8's seat reduction on 3-way push/fold; sampled values within error of
+// both; exact values against an always-fold profile; a heads-up blueprint against MC12a's LBR (postflop beliefs); a
+// three-way blueprint (MC14) end to end; rake (AIVAT and the multiway LBR).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,12 +19,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include "gpusolver/combos.hpp"
 #include "gpusolver/hand_classes.hpp"
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "mccfr_engine/aivat.hpp"
 #include "mccfr_engine/blueprint.hpp"
 #include "mccfr_engine/buckets.hpp"
+#include "mccfr_engine/lbr.hpp"
 #include "mccfr_engine/lbr_multiway.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
@@ -367,6 +371,52 @@ TEST(mc12b_aivat_refuses) {
   o.hero_seats = {};
   o.deals = 0;
   CHECK(refused([&] { nlhe::head_to_head({a.game.get(), {pa, nullptr}}, {a.game.get(), {pa, nullptr}}, o, nullptr); }));
+  o.deals = 10;
+  o.preflop_boards = nlhe::kH2hMaxPreflopBoards + 1;
+  CHECK(refused([&] { nlhe::head_to_head({a.game.get(), {pa, nullptr}}, {a.game.get(), {pa, nullptr}}, o, nullptr); }));
+  // Different games are their own kind of refusal (the API reports kUnsupported for them, kInvalidArgument else).
+  bool different = false;
+  try {
+    nlhe::head_to_head({a.game.get(), {pa, nullptr}}, {b.game.get(), {pb, nullptr}}, {}, nullptr);
+  } catch (const nlhe::DifferentGame&) {
+    different = true;
+  }
+  CHECK(different);
+  // The multiway LBR's sampling sizes are capped.
+  nlhe::MwLbrOptions m;
+  m.deals = 10;
+  m.samples = int(nlhe::kMwLbrMaxTupleBoards);
+  m.boards = 2;
+  CHECK(refused([&] { nlhe::multiway_local_best_response(*a.game, {pa, nullptr}, m, nullptr); }));
+  m.samples = 1 << 30;
+  m.boards = 4096;
+  CHECK(refused([&] { nlhe::multiway_local_best_response(*a.game, {pa, nullptr}, m, nullptr); }));
+}
+
+// A blueprint game over a restricted flop set (MC11c) is not the game's deal: refused.
+TEST(mc12b_aivat_refuses_restricted_flops) {
+  const HuBp hb;
+  auto e = engine(hb, {4, 4, 4}, 1);
+  e->run_rounds(1);
+  const Snapshot snap(*e);
+  nlhe::GameSettings st;
+  st.blueprint = hb.bp;
+  st.buckets = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({4, 4, 4}));
+  nlhe::GameSettings::Flop f;
+  f.cards = {gs::Card(0), gs::Card(17), gs::Card(34)};
+  st.flops = {f};
+  const nlhe::PreflopGame restricted(*hb.tree, st);
+  CHECK(restricted.restricted_flops());
+  nlhe::H2hOptions o;
+  o.deals = 10;
+  bool threw = false;
+  try {
+    nlhe::head_to_head({&restricted, snap.policy()}, {&restricted, snap.policy()}, o, nullptr);
+  } catch (const std::invalid_argument& x) {
+    std::printf("  refused: %s\n", x.what());
+    threw = std::string(x.what()).find("restricted flop set") != std::string::npos;
+  }
+  CHECK(threw);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -381,11 +431,47 @@ nlhe::MwLbrResult mw(const nlhe::PreflopGame& g, const nlhe::Policy& p, int64_t 
   o.samples = samples;
   return nlhe::multiway_local_best_response(g, p, o, pool);
 }
+
+// The multiway responder's realized policy at push/fold decision `id` (rules tree t of game g; the responder in the
+// decision's seat, the profile `prof` everywhere else, its sampling as in mw()): every combo decides once (its own
+// stream), and each class's row is the share of its combos that plays each action. Written over out's rows there.
+void realize(const nlhe::PreflopGame& g, const rules::PreflopTree& t, const std::vector<double>& prof, int32_t id,
+             std::vector<double>& out, uint64_t seed) {
+  std::vector<int> line;
+  for (int32_t x = id; t.node(x).parent >= 0; x = t.node(x).parent) line.push_back(t.node(x).index_in_parent);
+  std::reverse(line.begin(), line.end());
+  const int seat = t.node(id).actor, k = t.node(id).num_edges;
+  nlhe::MwLbrOptions o;
+  o.seed = seed;
+  std::vector<int> act(size_t(gs::kNumCombos), -1);
+  pool4().parallel_for(0, size_t(gs::kNumCombos), 1, [&](size_t c, int) {
+    nlhe::Deal d{};
+    d.hole[size_t(seat)] = gs::combo_hole(int(c));
+    d.cls[size_t(seat)] = uint8_t(gs::hand_class_of_combo(int(c)));
+    act[c] = nlhe::multiway_lbr_action(g, {prof, nullptr}, o, seat, d, line, uint64_t(c));
+  });
+  std::array<int, 169> n{};
+  for (int h = 0; h < 169; ++h) std::fill_n(row_of(out, t, id, h), k, 0.0);
+  for (int c = 0; c < gs::kNumCombos; ++c) {
+    const int h = gs::hand_class_of_combo(c);
+    row_of(out, t, id, h)[act[size_t(c)]] += 1;
+    ++n[size_t(h)];
+  }
+  for (int h = 0; h < 169; ++h)
+    for (int a = 0; a < k; ++a) row_of(out, t, id, h)[a] /= n[size_t(h)];
+}
+
+// How far the responder's realized push/fold policy may fall short of the exact best response (bb per hand): its
+// estimates are sampled (256 opponent hands x 16 boards), so hands near indifference sometimes take the other action.
+constexpr double kRealizedGapBb = 0.01;
+// The share of MC12a's LBR value the multiway responder keeps on a heads-up blueprint (mc12b_mwlbr_hu_blueprint_vs_mc12a).
+constexpr double kMc12aShare = 0.7;
 }  // namespace
 
 // Heads-up push/fold: the multiway responder (sampled equities, the local rule preflop) against the exact best
-// response: at most BR (up to the error), and close to it (the local rule is the best response here; sampling costs
-// a little near indifference).
+// response. Its realized policy (every combo's decision at both decisions), evaluated exactly, is at most the best
+// response and within kRealizedGapBb of it; the sampled evaluation is within its error of that exact value (so the
+// play does not peek at the opponent's cards), self-play of the profile's exact values.
 TEST(mc12b_mwlbr_hu_pushfold_br) {
   const PushFold pf2(2, 10);
   const double bb = 100;
@@ -400,15 +486,22 @@ TEST(mc12b_mwlbr_hu_pushfold_br) {
   cases.push_back({"mixed", mixed(pf2.tree, 0.1, 0.5)});
   for (const Case& c : cases) {
     const auto ex = pf::evaluate_exact(*pf2.cg, c.prof);
-    const nlhe::MwLbrResult r = mw(*pf2.game, {c.prof, nullptr}, 20000, 13);
-    std::printf("  %-22s BR %+.4f / %+.4f bb; LBR %+.4f +- %.4f / %+.4f +- %.4f; self %+.4f / %+.4f (exact %+.4f / "
-                "%+.4f); gain sum %+.4f +- %.4f (NashConv %.4f)\n",
-                c.name, ex.best_response_bb[0], ex.best_response_bb[1], r.value[0] / bb, r.se[0] / bb, r.value[1] / bb,
-                r.se[1] / bb, r.self[0] / bb, r.self[1] / bb, ex.value_bb[0], ex.value_bb[1], r.gain_sum / bb,
-                r.gain_sum_se / bb, ex.nash_conv_bb);
+    std::vector<double> real = c.prof;
+    for (int32_t id : pf2.tree.decision_nodes()) realize(*pf2.game, pf2.tree, c.prof, id, real, 31);
+    const nlhe::MwLbrResult r = mw(*pf2.game, {c.prof, nullptr}, 8000, 13);
+    std::printf("  %-22s gain sum %+.4f +- %.4f (NashConv %.4f)\n", c.name, r.gain_sum / bb, r.gain_sum_se / bb,
+                ex.nash_conv_bb);
     for (int s = 0; s < 2; ++s) {
-      CHECK(r.value[size_t(s)] / bb <= ex.best_response_bb[size_t(s)] + 4 * r.se[size_t(s)] / bb + 1e-9);
-      CHECK(r.value[size_t(s)] / bb >= ex.best_response_bb[size_t(s)] - 4 * r.se[size_t(s)] / bb - 0.02);
+      const double v = pf::evaluate_exact(*pf2.cg, merged(pf2.tree, real, c.prof, s)).value_bb[size_t(s)];
+      const double br = ex.best_response_bb[size_t(s)];
+      std::printf("    seat %d: BR %+.4f bb; realized policy %+.4f (gap %.4f); sampled %+.4f +- %.4f; self %+.4f "
+                  "(exact %+.4f)\n",
+                  s, br, v, br - v, r.value[size_t(s)] / bb, r.se[size_t(s)] / bb, r.self[size_t(s)] / bb,
+                  ex.value_bb[size_t(s)]);
+      CHECK(v <= br + 1e-9);
+      CHECK(br - v <= kRealizedGapBb);
+      CHECK(std::abs(r.value[size_t(s)] / bb - v) <= 4 * r.se[size_t(s)] / bb + kRealizedGapBb);
+      CHECK(r.value[size_t(s)] / bb <= br + 4 * r.se[size_t(s)] / bb + 1e-9);
       CHECK(std::abs(r.self[size_t(s)] / bb - ex.value_bb[size_t(s)]) <= 4 * r.self_se[size_t(s)] / bb + 1e-9);
     }
     CHECK(r.gain_sum / bb <= ex.nash_conv_bb + 4 * r.gain_sum_se / bb + 1e-9);
@@ -418,14 +511,17 @@ TEST(mc12b_mwlbr_hu_pushfold_br) {
 }
 
 // V8's seat reduction for the LBR: 3-way push/fold where the button always folds and the blinds play a heads-up
-// profile is the heads-up game with two dead cards uniformly random, so the responder in SB / BB matches the heads-up
-// exact best response and self-play the heads-up exact values.
+// profile is the heads-up game with two dead cards uniformly random. The responder's realized policy in SB / BB
+// (every combo's decision, the button's hand in its beliefs), evaluated exactly in the heads-up game, is within
+// kRealizedGapBb of the heads-up best response; the sampled values are within error of it, self-play of the
+// heads-up exact values.
 TEST(mc12b_mwlbr_seat_reduction) {
   const PushFold pf2(2, 10), pf3(3, 10);
   const std::vector<double> hu = mixed(pf2.tree, 0.1, 0.5);
   const auto ex = pf::evaluate_exact(*pf2.cg, hu);
   std::vector<double> p3 = pf::uniform_profile(pf3.tree);
   std::array<int, 3> hu_seat{-1, -1, -1};  // 3-way seat -> heads-up seat
+  std::vector<std::pair<int32_t, int32_t>> nodes;  // (3-way decision, heads-up decision) on the button-folds line
   const int btn = pf3.tree.node(0).actor;
   for (int32_t id : pf3.tree.decision_nodes()) {
     const std::string path = pf3.tree.path(id);
@@ -444,11 +540,19 @@ TEST(mc12b_mwlbr_seat_reduction) {
     CHECK(w.error == rules::PathWalk::kOk);
     const int32_t hid = w.line.back();
     hu_seat[size_t(actor)] = pf2.tree.node(hid).actor;
+    nodes.push_back({id, hid});
     std::vector<double> tmp = hu;
     for (int c = 0; c < 169; ++c)
       std::copy(row_of(tmp, pf2.tree, hid, c), row_of(tmp, pf2.tree, hid, c) + 2, row_of(p3, pf3.tree, id, c));
   }
-  const nlhe::MwLbrResult r = mw(*pf3.game, {p3, nullptr}, 30000, 17);
+  // The realized policy at the 3-way decisions, as a heads-up profile.
+  std::vector<double> real3 = p3, real = hu;
+  for (const auto& [id, hid] : nodes) {
+    realize(*pf3.game, pf3.tree, p3, id, real3, 37);
+    for (int c = 0; c < 169; ++c)
+      std::copy(row_of(real3, pf3.tree, id, c), row_of(real3, pf3.tree, id, c) + 2, row_of(real, pf2.tree, hid, c));
+  }
+  const nlhe::MwLbrResult r = mw(*pf3.game, {p3, nullptr}, 10000, 17);
   const double bb = r.bb;
   for (int s = 0; s < 3; ++s) {
     std::printf("  seat %d%s: LBR %+.4f +- %.4f bb, self %+.4f +- %.4f, gain %+.4f +- %.4f", s, s == btn ? " (button)" : "",
@@ -461,8 +565,13 @@ TEST(mc12b_mwlbr_seat_reduction) {
     const int h = hu_seat[size_t(s)];
     CHECK(h >= 0);
     if (h < 0) continue;
-    std::printf("; heads-up BR %+.4f, value %+.4f\n", ex.best_response_bb[size_t(h)], ex.value_bb[size_t(h)]);
-    CHECK(std::abs(r.value[size_t(s)] / bb - ex.best_response_bb[size_t(h)]) <= 4 * r.se[size_t(s)] / bb + 0.02);
+    const double v = pf::evaluate_exact(*pf2.cg, merged(pf2.tree, real, hu, h)).value_bb[size_t(h)];
+    const double br = ex.best_response_bb[size_t(h)];
+    std::printf("; heads-up BR %+.4f, realized policy %+.4f (gap %.4f), value %+.4f\n", br, v, br - v,
+                ex.value_bb[size_t(h)]);
+    CHECK(v <= br + 1e-9);
+    CHECK(br - v <= kRealizedGapBb);
+    CHECK(std::abs(r.value[size_t(s)] / bb - v) <= 4 * r.se[size_t(s)] / bb + kRealizedGapBb);
     CHECK(std::abs(r.self[size_t(s)] / bb - ex.value_bb[size_t(h)]) <= 4 * r.self_se[size_t(s)] / bb + 1e-9);
   }
 }
@@ -515,4 +624,74 @@ TEST(mc12b_mwlbr_three_way_blueprint) {
   gs::ThreadPool p3(gs::ThreadPoolOptions{3, 0, gs::ThreadQos::kUserInitiated});
   const nlhe::MwLbrResult b = mw(e->game(), snap.policy(), 70, 23, 16, &p3);
   CHECK(a.value == b.value && a.self == b.self && a.gain_sum == b.gain_sum && a.actions == b.actions);
+}
+
+// A heads-up blueprint: the multiway responder against MC12a's LBR on the same blueprint (calling_range, preflop
+// check / call: the same rule with exact equities over every runout instead of sampled hands and boards). Sampling
+// costs the multiway responder a little; postflop beliefs gone wrong (board buckets, observed actions) cost far
+// more, so it must keep most of MC12a's value.
+TEST(mc12b_mwlbr_hu_blueprint_vs_mc12a) {
+  const HuBp hb;
+  auto e = engine(hb, {8, 8, 8}, 5);
+  e->run_rounds(2);
+  const Snapshot snap(*e);
+  nlhe::MwLbrOptions o;
+  o.deals = 3000;
+  o.seed = 41;
+  o.preflop = nlhe::LbrPreflop::kCall;
+  const nlhe::MwLbrResult m = nlhe::multiway_local_best_response(e->game(), snap.policy(), o, &pool4());
+  nlhe::LbrOptions l;
+  l.deals = 3000;
+  l.seed = 41;
+  l.preflop = nlhe::LbrPreflop::kCall;
+  l.equity = nlhe::LbrEquity::kCallingRange;
+  const nlhe::LbrResult x = nlhe::local_best_response(e->game(), snap.policy(), l, &pool4());
+  const double mbb = 1000 / m.bb, se = std::hypot(m.lbr_se, x.lbr_se);
+  int64_t post = 0, bets = 0;
+  for (int st = 1; st < 4; ++st) {
+    for (int k = 0; k < 3; ++k) post += m.actions[size_t(st)][size_t(k)];
+    bets += m.actions[size_t(st)][2];
+  }
+  std::printf("  multiway LBR %.0f +- %.0f mbb (seats %.0f / %.0f), MC12a calling_range %.0f +- %.0f (seats %.0f / "
+              "%.0f); ratio %.3f; postflop decisions %lld (bets %lld); %.1f s + %.1f s\n",
+              m.lbr * mbb, m.lbr_se * mbb, m.value[0] * mbb, m.value[1] * mbb, x.lbr * mbb, x.lbr_se * mbb,
+              x.value[0] * mbb, x.value[1] * mbb, m.lbr / x.lbr, (long long)post, (long long)bets, m.seconds, x.seconds);
+  CHECK(x.lbr > 0);
+  CHECK(post > 0 && bets > 0);
+  CHECK(m.lbr >= kMc12aShare * x.lbr - 4 * se);
+  CHECK(m.lbr <= x.lbr + 4 * se + (1 - kMc12aShare) * x.lbr);
+}
+
+// Rake (5%, cap 3 bb) on the heads-up blueprint. AIVAT stays unbiased (plain - AIVAT within error of 0), and A = B
+// pays the rake: within error of the multiway LBR's self-play mean (each deal's seats sum to minus its rake). The
+// multiway LBR's gains are bounds with rake too, but no longer zero-sum: lbr - gain_sum / 2 is half the self-play
+// sum, exactly.
+TEST(mc12b_raked) {
+  const HuBp hb(20, 5);
+  auto e = engine(hb, {8, 8, 8}, 5, 5);
+  CHECK(e->game().settings().rake.raked());
+  e->run_rounds(1);
+  const Snapshot early(*e);
+  e->run_rounds(2);
+  const Snapshot late(*e);
+  nlhe::H2hOptions o;
+  o.deals = 6000;
+  o.seed = 11;
+  const nlhe::H2hResult r1 = nlhe::head_to_head({&e->game(), late.policy()}, {&e->game(), early.policy()}, o, &pool4());
+  print_h2h("raked: 3 rounds vs 1 round", r1);
+  CHECK(r1.raked);
+  CHECK(std::abs(r1.diff) <= 4 * r1.diff_se);
+  CHECK(r1.variance_factor > 1);
+  const nlhe::H2hResult r2 = nlhe::head_to_head({&e->game(), late.policy()}, {&e->game(), late.policy()}, o, &pool4());
+  print_h2h("raked: self", r2);
+  CHECK(std::abs(r2.diff) <= 4 * r2.diff_se);
+  const nlhe::MwLbrResult m = mw(e->game(), late.policy(), 2000, 43, 64);
+  const double mbb = 1000 / m.bb, self_sum = m.self[0] + m.self[1];
+  std::printf("  raked multiway LBR %.0f +- %.0f mbb, gain sum %.0f +- %.0f, self %.0f / %.0f (sum %.0f)\n", m.lbr * mbb,
+              m.lbr_se * mbb, m.gain_sum * mbb, m.gain_sum_se * mbb, m.self[0] * mbb, m.self[1] * mbb, self_sum * mbb);
+  CHECK(m.raked);
+  CHECK(self_sum < 0);
+  CHECK(std::abs((m.lbr - m.gain_sum / 2) - self_sum / 2) <= 1e-9 * (1 + std::abs(m.lbr) + std::abs(m.gain_sum)));
+  CHECK(m.gain_sum > 0);
+  CHECK(std::abs(r2.mean - self_sum / 2) <= 4 * std::hypot(r2.mean_se, (m.self_se[0] + m.self_se[1]) / 2));
 }

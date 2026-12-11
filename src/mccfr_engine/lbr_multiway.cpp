@@ -22,11 +22,16 @@ namespace {
 constexpr int64_t kChunk = 32;
 constexpr int64_t kBlockItems = 2048;
 constexpr uint16_t kNoBucket = 0xFFFF;
-constexpr int kUniforms = 16;   // fold draws per tuple (one per opponent decision on a rollout)
+// Fold draws per tuple: one per opponent who faces a bet on a rollout. Nobody bets or raises on a rollout, so only
+// the bet in front of the rollout's first node is ever faced, by each opponent at most once: at most kMaxSeats - 1.
+constexpr int kUniforms = 16;
+static_assert(kUniforms >= kMaxSeats - 1, "a rollout faces at most one bet per opponent");
 constexpr int kMaxTries = 256;  // full redraws of a tuple before it is dropped
 // Stream ids: the deal, self-play, the blueprint's actions with the responder in seat k (kRunStream + 2k) and the
-// responder's own sampling (kRunStream + 2k + 1). Distinct from MC12a's (200, 201) and AIVAT's (210-229).
-constexpr uint32_t kDealStream = 300, kSelfStream = 301, kRunStream = 320;
+// responder's own sampling (kRunStream + 2k + 1). Distinct from MC12a's (200, 201) and AIVAT's (210-229), and below
+// 256: RngStream keeps the id in the low byte of a counter word whose next byte is the purpose.
+constexpr uint32_t kDealStream = 230, kSelfStream = 231, kRunStream = 232;
+static_assert(kRunStream + 2 * kMaxSeats <= 256, "stream ids fit in a byte");
 
 struct Ctx {
   const PreflopGame& g;
@@ -81,19 +86,17 @@ class Runner {
     }
   }
 
+  // A given deal (multiway_lbr_action).
+  void set_deal(const Deal& d) {
+    d_ = d;
+    have_bk_.fill(false);
+  }
+
   // The responder in seat L; `act` draws the blueprint's actions, `own` the responder's sampling.
   double play(int L, RngStream& act, RngStream& own) {
     const PreflopGame& g = c_.g;
     const PublicTree& pt = g.tree();
-    L_ = L;
-    zeroed_ = 0;
-    const CardMask hm = d_.hole[size_t(L)].mask();
-    for (int q = 0; q < n_; ++q) {
-      dirty_[size_t(q)] = true;
-      if (q == L) continue;
-      for (int o = 0; o < kNumCombos; ++o)
-        r_[size_t(q)][size_t(o)] = (combo_mask(o) & hm) ? 0.0 : c_.w[size_t(q)][size_t(o)];
-    }
+    begin(L);
     uint32_t node = 0;
     double row[kMaxActions];
     for (;;) {
@@ -119,7 +122,50 @@ class Runner {
     }
   }
 
+  // The responder in seat L at the end of `line` (multiway_lbr_action): the other seats' actions on the line update
+  // its beliefs as in play().
+  int decide(int L, const std::vector<int>& line, RngStream& own) {
+    const PreflopGame& g = c_.g;
+    const PublicTree& pt = g.tree();
+    begin(L);
+    uint32_t node = 0;
+    size_t i = 0;
+    for (;;) {
+      const PublicNode& pn = pt.node(node);
+      if (pn.kind == NodeKind::kChance) {
+        node = pt.child(node, 0);
+        continue;
+      }
+      if (pn.kind != NodeKind::kDecision || ((pn.exited >> L) & 1))
+        throw std::invalid_argument("multiway LBR: the line does not reach a decision of seat " + std::to_string(L));
+      const int slot = g.street_slot(node);
+      if (slot >= 0) remove_board(3 + slot);
+      if (i == line.size()) {
+        if (pn.actor != L)
+          throw std::invalid_argument("multiway LBR: the line ends at another seat's decision");
+        return slot < 0 && c_.o.preflop == LbrPreflop::kCall ? c_.info.passive[node] : choose(node, slot, own);
+      }
+      const int a = line[i++];
+      if (a < 0 || a >= int(pn.num_children)) throw std::invalid_argument("multiway LBR: no such action on the line");
+      if (pn.actor != L) observe(node, slot, pn.actor, a);
+      node = pt.child(node, uint32_t(a));
+    }
+  }
+
  private:
+  // The responder takes seat L: every opponent's belief starts at its initial weights, the responder's cards removed.
+  void begin(int L) {
+    L_ = L;
+    zeroed_ = 0;
+    const CardMask hm = d_.hole[size_t(L)].mask();
+    for (int q = 0; q < n_; ++q) {
+      dirty_[size_t(q)] = true;
+      if (q == L) continue;
+      for (int o = 0; o < kNumCombos; ++o)
+        r_[size_t(q)][size_t(o)] = (combo_mask(o) & hm) ? 0.0 : c_.w[size_t(q)][size_t(o)];
+    }
+  }
+
   // The board's cards leave every belief as they are dealt.
   void remove_board(int nb) {
     if (zeroed_ >= nb) return;
@@ -273,7 +319,7 @@ class Runner {
         double z = 0;
         for (uint32_t b = 0; b < pn.num_children; ++b) z += std::max(0.0, row[b]);
         const double pf = z > 0 ? std::max(0.0, row[f]) / z : 1.0 / double(pn.num_children);
-        if (u[k % kUniforms] < pf) a = f;
+        if (u[std::min(k, kUniforms - 1)] < pf) a = f;  // k < kUniforms (above)
         ++k;
       }
       m = pt.child(m, uint32_t(a));
@@ -379,21 +425,48 @@ struct Acc {
   }
 };
 
+// Checks the game, the policy and the sampling sizes; the beliefs' initial weights and the combos' classes.
+std::unique_ptr<Ctx> make_ctx(const PreflopGame& game, const Policy& policy, const MwLbrOptions& options) {
+  const int n = game.num_players();
+  if (n < 2) throw std::invalid_argument("multiway LBR: needs at least 2 seats");
+  play::check_policy(game, policy);
+  if (options.samples < 1) throw std::invalid_argument("multiway LBR: samples must be at least 1");
+  if (options.boards < 1 || options.boards > 4096) throw std::invalid_argument("multiway LBR: boards must be 1 to 4096");
+  if (int64_t(options.samples) * options.boards > kMwLbrMaxTupleBoards)
+    throw std::invalid_argument("multiway LBR: samples x boards must be at most " +
+                                std::to_string(kMwLbrMaxTupleBoards));
+  if (game.has_postflop() && !game.buckets()) throw std::invalid_argument("multiway LBR: a blueprint needs its buckets");
+  auto ctx = std::make_unique<Ctx>(game, policy, options);
+  const auto& ws = game.settings().weights;
+  for (int p = 0; p < n; ++p)
+    for (int o = 0; o < kNumCombos; ++o)
+      ctx->w[size_t(p)][size_t(o)] = ws.empty() ? 1.0 : double(ws[size_t(p)][size_t(o)]);
+  for (int o = 0; o < kNumCombos; ++o) ctx->cls[size_t(o)] = int16_t(hand_class_of_combo(o));
+  return ctx;
+}
+
 }  // namespace
+
+int multiway_lbr_action(const PreflopGame& game, const Policy& policy, const MwLbrOptions& options, int seat,
+                        const Deal& deal, const std::vector<int>& line, uint64_t stream) {
+  const std::unique_ptr<Ctx> c = make_ctx(game, policy, options);
+  if (seat < 0 || seat >= game.num_players())
+    throw std::invalid_argument("multiway LBR: bad responder seat " + std::to_string(seat));
+  Counts counts;
+  auto runner = std::make_unique<Runner>(*c, counts);
+  runner->set_deal(deal);
+  RngStream own(options.seed, stream, kRunStream + 2 * uint32_t(seat) + 1, RngPurpose::kValuePass);
+  return runner->decide(seat, line, own);
+}
 
 MwLbrResult multiway_local_best_response(const PreflopGame& game, const Policy& policy, const MwLbrOptions& options,
                                          ThreadPool* pool) {
   using clock = std::chrono::steady_clock;
   const auto t0 = clock::now();
   const int n = game.num_players();
-  if (n < 2) throw std::invalid_argument("multiway LBR: needs at least 2 seats");
-  play::check_policy(game, policy);
-  if (options.deals < 1) throw std::invalid_argument("multiway LBR: deals must be at least 1");
-  if (options.samples < 1) throw std::invalid_argument("multiway LBR: samples must be at least 1");
-  if (options.boards < 1 || options.boards > 4096) throw std::invalid_argument("multiway LBR: boards must be 1 to 4096");
-  if (game.has_postflop() && !game.buckets()) throw std::invalid_argument("multiway LBR: a blueprint needs its buckets");
-  auto ctx = std::make_unique<Ctx>(game, policy, options);
+  std::unique_ptr<Ctx> ctx = make_ctx(game, policy, options);
   Ctx& c = *ctx;
+  if (options.deals < 1) throw std::invalid_argument("multiway LBR: deals must be at least 1");
   if (options.seats.empty())
     for (int s = 0; s < n; ++s) c.heroes.push_back(s);
   else
@@ -402,10 +475,6 @@ MwLbrResult multiway_local_best_response(const PreflopGame& game, const Policy& 
         throw std::invalid_argument("multiway LBR: bad or repeated responder seat " + std::to_string(s));
       c.heroes.push_back(s);
     }
-  const auto& ws = game.settings().weights;
-  for (int p = 0; p < n; ++p)
-    for (int o = 0; o < kNumCombos; ++o) c.w[size_t(p)][size_t(o)] = ws.empty() ? 1.0 : double(ws[size_t(p)][size_t(o)]);
-  for (int o = 0; o < kNumCombos; ++o) c.cls[size_t(o)] = int16_t(hand_class_of_combo(o));
   const int H = int(c.heroes.size());
 
   const int64_t deals = options.deals;

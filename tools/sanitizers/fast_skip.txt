@@ -72,3 +72,9 @@ case  mc11c_fw_gpu_host_device_parity                                   9
 case  mc11c_fw_gpu_native_matches_cpu                                   4
 case  mc11c_fw_preflop_reaches_reference                               16
 case  mc11c_fw_coupling_nashconv_falls                                 13
+
+# MC12b (the multiway LBR, mc12b.md §5): not timed under ASan yet; Release seconds on the Linux box (loaded,
+# 2026-12-10). Each samples 256 opponent hands x 16 boards for every combo or decision.
+case  mc12b_mwlbr_hu_blueprint_vs_mc12a                                 5
+case  mc12b_mwlbr_hu_pushfold_br                                        5
+case  mc12b_mwlbr_seat_reduction                                        3

@@ -153,7 +153,9 @@ MC12a's responder, generalized to N seats on the whole public tree (preflop, hea
   probability for its sampled hand (one uniform per tuple and opponent decision, shared across the actions: common
   random numbers) and otherwise checks or calls; the responder checks or calls from its next decision on. The
   tuple's payoff is the game's own utility on the sampled hands, averaged over its R boards. The action's value is
-  the mean over the K tuples; the responder plays the best (ties: the first in tree order).
+  the mean over the K tuples; the responder plays the best (ties: the first in tree order). Nobody bets or raises
+  on a rollout, so only the bet in front of its first node is ever faced, by each opponent at most once: a tuple
+  needs at most N − 1 fold uniforms (16 are drawn).
 * Folds by the sampled hands are correlated with their strength, so the called branch is valued against the hands
   that do not fold: MC12a's `calling_range` (V7's headline). There is no `range` variant.
 * **Preflop**: `lbr` (the local rule, sampled as above; the default) or `call` (check or call, the paper's). No
@@ -197,10 +199,17 @@ for 3+ seats (kUnsupported).
   strategy (as `lbr`).
 * Session layer: `SolveBackend::policy_snapshot(Status&)` returns an opaque `PolicySnapshot` whose
   `head_to_head(other, query)` runs the match (the preflop backend's snapshot is MC12a's `LbrSnapshot`).
+* **Caps** (review fix): `samples` x `boards` ≤ 65,536 (each worker keeps that many sampled deals, about 12 MB) and
+  `preflop_boards` ≤ 4,096, else kInvalidArgument (std::invalid_argument in the library). Two games that differ
+  throw `nlhe::DifferentGame` (a std::invalid_argument), which the API maps to kUnsupported.
+* `nlhe::multiway_lbr_action` (library only): the responder's action at the end of a line for given cards, with
+  the same beliefs and sampling as the evaluation. The tests evaluate its realized push/fold policy exactly (§5).
 * Tool `mc12a_lbr`:
-  * `train --spot F ...`: any seat count. Heads-up runs MC12a's LBR as before; 3+ seats run the multiway LBR
-    (`--samples K`, `--boards R`; `--paper` adds preflop `call`). `--h2h-prev` adds, from the second report point on, AIVAT of the current blueprint (A) against
-    the previous point's (B), and `--h2h-deals n`, `--preflop-boards m`.
+  * `train --spot F ...`: any seat count. Heads-up runs MC12a's LBR as before (its output and JSON entries are
+    unchanged with `--h2h-prev`); 3+ seats run the multiway LBR (`--samples K`, `--boards R`; `--paper` adds
+    preflop `call`; `--extra` and `--equity range` are refused). `--h2h-prev` adds, from the second report point
+    on, AIVAT of the current blueprint (A) against the previous point's (B), one more JSON entry per point
+    (`"measure": "h2h_prev"`), with `--h2h-deals n`, `--preflop-boards m`.
   * `file SOLUTION`: prints the multiway report too.
   * `h2h A.gsol B.gsol [--abstraction-file-a F] [--abstraction-file-b F] --deals n --json OUT`.
 
@@ -215,17 +224,22 @@ recorded results in §9):
 | `mc12b_aivat_three_way` | 3-way push/fold 10 bb (true game, dealt boards): per hero seat against `root_values` of the merged profile on 2^21 independent deals | per seat within 4 combined SE; \|diff_z\| ≤ 4; variance factor > 1 |
 | `mc12b_aivat_blueprints` | The tiny heads-up blueprint (synthetic 8/8/8) after 4 rounds against 1 round, against a blueprint over other buckets (4/4/4, same tree), and against itself (A = B: AIVAT within 4 SE of 0; this replaced a separate self-play test) | \|diff_z\| ≤ 4; variance factor > 1 (measured values recorded); 1 and 4 threads the same bits |
 | `mc12b_aivat_three_way_blueprint` | the MC14-style three-way blueprint (30 bb, 3 seats, three-way flops) after 3 rounds against 1 | \|diff_z\| ≤ 4; variance factor > 1 |
-| `mc12b_aivat_refuses` | different stacks, a restricted flop set, a profile of the wrong size | std::invalid_argument |
-| `mc12b_mwlbr_hu_pushfold_br` | the multiway LBR on heads-up push/fold (four profiles of MC12a's test) against the exact best response | value ≤ BR + 4 SE; value ≥ BR − 4 SE − 0.02 bb (decision noise of K samples) |
-| `mc12b_mwlbr_seat_reduction` | 3-way push/fold 10 bb where the button always folds and SB / BB play a heads-up profile: the responder in SB and BB against the heads-up exact best response, and self-play against the heads-up exact values (V8's seat-reduction identity: the folder's cards are uniform dead cards) | within 4 SE + 0.02 bb |
+| `mc12b_aivat_refuses` | different stacks (a `DifferentGame`), 2 against 3 seats, a profile of the wrong size, a bad hero seat, deals = 0, `preflop_boards` above the cap; the multiway LBR's `samples` x `boards` above the cap (no overflow at 2^30 x 4,096) | std::invalid_argument |
+| `mc12b_aivat_refuses_restricted_flops` | a blueprint game over a restricted flop set (MC11c) | std::invalid_argument naming it |
+| `mc12b_mwlbr_hu_pushfold_br` | the multiway LBR on heads-up push/fold (four profiles of MC12a's test). The responder's **realized policy** (`multiway_lbr_action` for every combo at both decisions, each class's row the share of its combos per action) evaluated exactly against the exact best response; the sampled evaluation (8,000 deals) against that exact value; self-play against the profile's exact values | realized ≤ BR and BR − realized ≤ 0.01 bb; sampled within 4 SE + 0.01 bb of the realized value and ≤ BR + 4 SE; self within 4 SE; gain_sum ≤ NashConv + 4 SE |
+| `mc12b_mwlbr_seat_reduction` | 3-way push/fold 10 bb where the button always folds and SB / BB play a heads-up profile (V8's seat-reduction identity: the folder's cards are uniform dead cards). The realized policy at the 3-way SB and BB decisions (the button's hand in the beliefs), as a heads-up profile, evaluated exactly in the heads-up game; sampled values (10,000 deals) and self-play | realized within 0.01 bb of the heads-up BR; sampled within 4 SE + 0.01 bb of it; self within 4 SE of the heads-up exact values |
 | `mc12b_mwlbr_always_fold` | 3-way push/fold, a profile that always folds: values exactly 1.5 / 1 / 0.5 bb (button, SB, BB), self 0 / −0.5 / +0.5, gains 1.5 / 1.5 / 0, SE 0 | exact |
-| `mc12b_mwlbr_three_way_blueprint` | the MC14 three-way blueprint trained 3 rounds: the responder reaches three-way postflop decisions, gains are finite, no rake: lbr = gain_sum / 3 to 1e-9, 1 and 4 threads the same bits | |
-| `mc12b_api_head_to_head`, `mc12b_api_head_to_head_pushfold`, `mc12a_lbr_three_seats_multiway` | `Solution::lbr` on a 3-seat job (MC12a's refusal test now expects a multiway report; extra sizes refused); `Solution::head_to_head` live and on saved files (the same bits twice; live and opened within 3 combined SE), hero seats by id, A = B gives \|value\| ≤ 4 SE, `pushfold_exact` against `nlhe_mccfr`, 3 seats, refusals (other stacks, 2 against 3 seats, bad queries) | |
+| `mc12b_mwlbr_three_way_blueprint` | the MC14 three-way blueprint trained 3 rounds: the responder reaches three-way postflop decisions, gain_sum > 0, no rake: lbr = gain_sum / 3 to 1e-9 (the zero-sum identity, true for any responder); no pool and 3 threads the same bits | |
+| `mc12b_mwlbr_hu_blueprint_vs_mc12a` | the tiny heads-up blueprint (8/8/8, 2 rounds), preflop check / call: the multiway LBR against MC12a's `calling_range` LBR (the same rule with exact equities over every runout), 3,000 deals each. The postflop check: beliefs from board buckets and observed actions gone wrong would cost far more than sampling does | multiway ≥ 0.7 x MC12a − 4 combined SE and ≤ 1.3 x MC12a + 4 SE; postflop bets made |
+| `mc12b_raked` | the tiny heads-up blueprint with 5% rake (cap 3 bb): AIVAT 3 rounds vs 1 and A = B; the multiway LBR | \|diff_z\| ≤ 4 for both; A = B within 4 SE of the multiway LBR's self-play mean (both minus half the rake per hand); self-play sum < 0; lbr − gain_sum / 2 = half the self-play sum (1e-9); gain_sum > 0 |
+| `mc12b_api_head_to_head`, `mc12b_api_head_to_head_pushfold`, `mc12a_lbr_three_seats_multiway` | `Solution::lbr` on a 3-seat job (MC12a's refusal test now expects a multiway report; extra sizes refused; `samples` < 1 and `samples` x `boards` above the cap kInvalidArgument); `Solution::head_to_head` live and on saved files (the same bits twice; live and opened within 3 combined SE), hero seats by id, A = B gives \|value\| ≤ 4 SE, `pushfold_exact` against `nlhe_mccfr`, 3 seats, refusals (other stacks, 2 against 3 seats, bad queries, `preflop_boards` above the cap) | |
 
 ctest entries (tests/mccfr_engine/CMakeLists.txt): `gpusolver_mccfr_mc12b_multiway_smoke` (`mc12a_lbr train` on
 the 6-max blueprint example over synthetic buckets, 2 report points, multiway LBR and `--h2h-prev`, JSON written)
 (no separate `h2h` smoke: the API test covers saved pairs; the `h2h` command is a thin wrapper over it). TSAN
-skips the two long push/fold multiway tests (`-mc12b_mwlbr_hu_pushfold_br`, `-mc12b_mwlbr_seat_reduction`).
+skips the three slow multiway LBR tests (`mc12b_mwlbr_hu_pushfold_br`, `mc12b_mwlbr_seat_reduction`,
+`mc12b_mwlbr_hu_blueprint_vs_mc12a`), and the ASan fast subset (tools/sanitizers/fast_skip.txt) leaves them to the
+nightly run.
 
 ## 6. Risks
 
@@ -270,11 +284,12 @@ skips the two long push/fold multiway tests (`-mc12b_mwlbr_hu_pushfold_br`, `-mc
 
 ## 9. Results
 
-All on the Linux box (linux-clang, Zen 5, 16 threads), 2026-12-10. Unit tests: 11 in `test_mc12b*.cpp` plus the
-updated `mc12a_lbr_three_seats_multiway`, all passing; full ctest 123/123 (20 skipped by design), including the new
-`gpusolver_mccfr_mc12b_multiway_smoke` (0.7 s). The mc12b unit tests take about 26 s together. Timing below is under
-the measure lock but on a shared box (load average 20-50 from other packages' builds): read the speeds as lower
-bounds.
+All on the Linux box (linux-clang, Zen 5, 16 threads), 2026-12-10, after the review fixes (§9a). Unit tests: 14 in
+`test_mc12b*.cpp` plus the updated `mc12a_lbr_three_seats_multiway`, all passing; full ctest passing, including the
+new `gpusolver_mccfr_mc12b_multiway_smoke`. The mc12b unit tests take about 18 s together (the slowest: the MC12a
+comparison 5.5 s, the heads-up push/fold LBR 4.7 s, the seat reduction 2.8 s). Every number below is printed by the
+committed tests (deterministic) unless marked as a tool run. Timing is under the measure lock but on a shared box
+(load average 20-30 from other packages' builds): read the speeds as lower bounds.
 
 **AIVAT unbiasedness and variance factor** (every row: AIVAT within error of the reference or of plain Monte Carlo;
 \|diff_z\| is the plain - AIVAT z-score):
@@ -291,29 +306,69 @@ bounds.
 | API: tiny HU blueprints, 4 rounds 8/8/8 vs 1 round 4/4/4 (3,000 deals; opened files: the same bits) | +361 ± 58 | +445 ± 122 | 0.73 | 4.40 |
 | API: `pushfold_exact` vs 2 ES iterations, 10 bb (20,000 deals) | +347.0 ± 4.7 | +387.2 ± 21.0 | < 4 | 19.6 |
 | API: 3-way push/fold, 3 iterations vs 1 (3,000 deals) | +31.5 ± 8.3 | | (not gated) | 55.4 |
-| **6-max 100 bb blueprint example** (synthetic 8/8/8, 8 rounds of T 4,096 vs 2 rounds; 20,000 deals x 6 rotations) | **+1,473 ± 51** | +1,399 ± 193 | 0.38 | **14.2** (per seat 10.2-12.7) |
+| Tiny HU blueprint with 5% rake (cap 3 bb), 3 rounds vs 1 (6,000 deals) | −82.5 ± 31.0 | −144.4 ± 73.8 | 0.87 | 5.67 |
+| Same, A = B (both pay the rake: the multiway LBR's self-play gives −311 mbb per seat) | −339.1 ± 27.8 | −323.9 ± 67.1 | 0.23 | 5.83 |
+| **6-max 100 bb blueprint example** (tool run; synthetic 8/8/8, 8 rounds of T 4,096 vs 2 rounds, Hogwild training; 20,000 deals x 6 rotations) | **+1,355 ± 51** | +1,191 ± 190 | 0.84 | **14.2** |
 
 The tool's `h2h` command on the API test's saved pair gives the API's numbers bit for bit (+361.2 ± 58.4,
 factor 4.4). The 6-max match costs 0.3 s for 20,000 deals x 6 rotations (8 threads; about 400k hands a second), so a
 100,000-deal match between two production blueprints is seconds, with the error of about 1.4 million plain deals.
 
-**Multiway LBR against exact best responses** (heads-up push/fold through the multiway code, K = 256, R = 16):
+**Multiway LBR against exact best responses** (heads-up push/fold through the multiway code, K = 256, R = 16). The
+realized policy is every combo's decision at both decisions (`multiway_lbr_action`), each class's row the share of
+its combos per action, evaluated exactly; the sampled value is the evaluation's own (8,000 deals, so ± 0.06-0.09 bb):
 
-| Profile | LBR SB / BB (bb) | BR SB / BB (bb) |
-|---|---|---|
-| uniform | 0.412 / 0.549 | 0.439 / 0.559 |
-| always shove and call | 0.377 / 0.563 | 0.378 / 0.568 |
-| mixed | 0.245 / 0.356 | 0.253 / 0.346 |
+| Profile | BR SB / BB (bb) | Realized policy SB / BB | Gap | Sampled SB / BB |
+|---|---|---|---|---|
+| uniform | 0.4389 / 0.5590 | 0.4363 / 0.5543 | 0.0025 / 0.0047 | 0.517 ± 0.062 / 0.471 ± 0.071 |
+| always fold | 0.5 / 1.0 | 0.5 / 1.0 | 0 / 0 | exact |
+| always shove and call | 0.3777 / 0.5682 | 0.3727 / 0.5648 | 0.0050 / 0.0034 | 0.496 ± 0.089 / 0.630 ± 0.082 |
+| mixed | 0.2533 / 0.3463 | 0.2497 / 0.3420 | 0.0035 / 0.0043 | 0.302 ± 0.064 / 0.345 ± 0.071 |
 
-Mixed: gain_sum 0.601 against NashConv 0.600 (within error). Seat reduction (3-way, the button always folds): SB
-0.345 against the heads-up BR 0.346, BB 0.235 against 0.253. Always-fold: exact. With R = 1 (the first version) the
-uniform profile's LBR was up to 0.058 bb below the BR; R = 16 removed that gap.
+Sampling costs the responder 0.003-0.005 bb against the best response on these profiles. gain_sum (mixed) 0.647 ±
+0.071 against NashConv 0.600: within error, a bound up to its error. Seat reduction (3-way, the button always
+folds, the blinds playing the mixed profile): the realized policy in SB gives 0.3404 against the heads-up BR 0.3463
+(gap 0.0058), in BB 0.2508 against 0.2533 (gap 0.0025); sampled 0.288 ± 0.063 and 0.273 ± 0.058. Always-fold:
+exact. (The first version, R = 1, sampled one board per tuple and its sampled LBR came out up to 0.06 bb below the
+BR on the uniform profile; with R = 16 the realized policy is within 0.006 bb everywhere above.)
 
-**6-max multiway LBR** (the same blueprint example, 2,000 deals x 6 seats plus self-play, K = 256, R = 16, preflop
-`lbr`, 8 threads): 1.5-1.6 s per report point (about 1,300 deals a second, 9,000 responder and self-play runs a
-second); gain_sum 41,842 ± 4,111 mbb after 2 rounds, 34,152 ± 3,584 after 8 (per-seat gains 3.2-8.5 bb, each about
-± 2 bb). These blueprints are a few seconds of training over synthetic buckets, so the numbers only show the
-measurement working and falling with training. Peak RSS 48 MB.
+**Multiway against MC12a on a heads-up blueprint** (the tiny blueprint, 2 rounds, preflop check / call, 3,000 deals
+each): multiway 1,583 ± 121 mbb, MC12a `calling_range` 1,947 ± 122: the multiway responder keeps 0.81 of MC12a's
+value (about 2 combined SE lower; both are valid bounds, the multiway one samples its equities). Its cost: 0.6 s
+against MC12a's 5.5 s for the same deals.
+
+**6-max multiway LBR** (tool run, the same blueprint example, 2,000 deals x 6 seats plus self-play, K = 256, R = 16,
+preflop `lbr`, 8 threads; `mc12a_lbr train --spot schemas/examples/v2/6max_100bb_blueprint.ispot --abstraction
+synthetic:mod:8,8,8 --threads 8 --T 4096 --report 2,8 --deals 2000 --lbr-threads 8 --h2h-prev --h2h-deals 20000`):
+1.5-2.1 s per report point (about 1,000-1,300 deals a second, 7,000-9,000 responder and self-play runs a second);
+gain_sum 40,931 ± 4,076 mbb after 2 rounds, 32,619 ± 3,534 after 8 (per-seat gains 2.5-9.6 bb, each about ± 2 bb).
+These blueprints are a few seconds of training over synthetic buckets, so the numbers only show the measurement
+working and falling with training. Peak RSS 48 MB, 4.1 s for the whole run.
+
+## 9a. Review fixes (2026-12-10)
+
+An independent review found the multiway LBR's gates too loose and some loose ends; all fixed on the branch:
+
+* **Gates.** The push/fold gates took plain winnings with ± 0.04 bb errors and accepted a responder up to about
+  0.18 bb below the best response. Now the responder's realized policy is evaluated exactly (§5): it must be within
+  0.01 bb of the best response (measured 0.002-0.006). The sampled evaluations stay as play-path checks. The
+  postflop path (board-bucket beliefs, observed actions, folds in the rollout) gained a reference: the heads-up
+  blueprint against MC12a's LBR (`mc12b_mwlbr_hu_blueprint_vs_mc12a`). Its resolving power is limited by the two
+  runs' errors (about ± 170 mbb combined at 3,000 deals each): it catches gross failures, not a 10% weaker
+  responder.
+* **§9's multiway numbers** were from an earlier build and did not reproduce from the committed tests; the tables
+  above are the committed tests' output, with their errors.
+* **Caps** on `samples` x `boards` (65,536) and `preflop_boards` (4,096), library and API (§4).
+* **Sanitizers.** The three slow multiway LBR cases are in the ASan fast-skip list and skipped under TSAN.
+* **Tool.** `train --h2h-prev` on heads-up keeps MC12a's loop and JSON entries (it had switched to a reduced
+  loop); 3+ seats refuse `--extra` and `--equity range` instead of ignoring them.
+* **Tests** for the restricted-flop refusal and for rake (AIVAT and the multiway LBR); the §5 table matches the
+  tests.
+* **Code.** `DifferentGame` replaces matching the error text; the AIVAT decision expectation clamps negative row
+  entries as the sampling does; the bridge's copy of the postflop rows is `copy_postflop_policy` (one
+  implementation); the multiway LBR's stream ids moved below 256 (RngStream keeps the id in one byte: 300 and up
+  spilled into the purpose byte; the draws changed, not their distribution); the fold uniforms' wrap at 16 could
+  not happen (at most N − 1 per rollout, §3.1) and is now a static bound.
 
 ## 10. Deferred long runs
 
