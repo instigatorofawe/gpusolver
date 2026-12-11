@@ -133,3 +133,10 @@ if(GPUSOLVER_BUILD_TESTS)
     COMMAND t0_ladder --flops 3 --abs rank --flops-per-iter 1 --resident 1 --threads 2 --max-iters 3
             --turn-bet "" --river-bet "")
 endif()
+
+# PL4 K-card exact engine (docs/design/pl4.md §8): kernel throughput and OmahaSolver runs.
+add_executable(plo_solve plo_solve.cpp)
+target_link_libraries(plo_solve PRIVATE gpusolver_core gpusolver_options)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME plo_solve_smoke COMMAND plo_solve --smoke)
+endif()

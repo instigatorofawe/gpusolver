@@ -1,0 +1,157 @@
+// OmahaSolver: Engine B made K-generic, the exact heads-up postflop engine for K-card hands (PLO package PL4,
+// docs/design/pl4.md; plo_scope.md §4.2-§4.3).
+//
+// Semantics are RefSolver's (docs/design/m3.md §2, solver.hpp): postflop-solver's discounted CFR with alternating
+// updates, best responses, exploitability (the mean best-response gain with rake), values. Units: chips; a
+// terminal pays (starting_pot / 2 + commit) / N per unit of joint reach, N = sum of w0(i) w1(j) over compatible
+// hand pairs, and a chance node scales the opponent reach by 1 / (52 - board cards - 2K) (hold'em's 45 / 44 at
+// K = 2). The variant picks K and the showdown rule (Variant::kNlhe: hold'em at K = 2, the PV1 regression;
+// kPlo4 / kPlo5 / kPlo6: the Omaha rule).
+//
+// Hands come as HandSets (ascending colex ids; hand_set.hpp), and every per-hand array uses that order. Boards
+// are instantiated like TreeLayout's default provider (every card, ascending; a flop root's rivers turn-major),
+// so NodeRef board indices match the hold'em engines without isomorphism.
+//
+// Traversal: depth first with per-depth rows (pl4.md §3.2). The children of the first chance node on each path
+// run as thread-pool tasks, each summed into the parent in child order in f64, so results are bitwise identical
+// for every thread count. Terminals: k_fold / k_showdown (omaha_terminal.hpp). iterate(), best_response_values()
+// and current_values() do not allocate.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "gpusolver/action_tree.hpp"
+#include "gpusolver/cards.hpp"
+#include "gpusolver/hand_set.hpp"
+#include "gpusolver/omaha_terminal.hpp"
+#include "gpusolver/solver.hpp"
+#include "gpusolver/thread_pool.hpp"
+#include "gpusolver/tree_layout.hpp"
+#include "gpusolver/variant.hpp"
+
+namespace gs {
+
+struct OmahaSolverOptions {
+  DcfrParams dcfr;
+  // Pool participants including the caller; <= 0: default_thread_count(). Capped by the spot's parallel width
+  // (the children of its first chance node; 1 for a river root).
+  int num_threads = 0;
+  ThreadQos qos = ThreadQos::kUserInteractive;
+};
+
+// Per-hand root values (as RootValues without equities).
+struct OmahaRootValues {
+  std::array<std::vector<float>, 2> ev;  // per hand, chips (0 for hands with no compatible opponent hand)
+  std::array<double, 2> game_value{};    // weighted average EV per player
+};
+
+class OmahaSolver {
+ public:
+  // `tree` must outlive the solver. `board`: the initial street's cards (3, 4 or 5). `hands[p]`: player p's hands
+  // (k = hole_cards(variant)), none touching the board. Throws std::invalid_argument on inconsistent inputs.
+  OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::array<HandSet, 2> hands, Variant variant,
+              OmahaSolverOptions opts = {});
+  OmahaSolver(ActionTree&&, std::vector<Card>, std::array<HandSet, 2>, Variant, OmahaSolverOptions = {}) = delete;
+  ~OmahaSolver();
+  OmahaSolver(const OmahaSolver&) = delete;
+  OmahaSolver& operator=(const OmahaSolver&) = delete;
+
+  // ---- Solving ----
+  void iterate(int n = 1);
+  uint32_t iterations() const { return iteration_; }
+
+  // ---- Evaluation of the average strategy profile (Solver's definitions) ----
+  std::array<double, 2> best_response_values();
+  std::array<double, 2> current_values();
+  double exploitability();
+  double exploitability_pct();
+  OmahaRootValues root_values();
+
+  // ---- Spot ----
+  const ActionTree& tree() const { return *tree_; }
+  Variant variant() const { return variant_; }
+  const HandSet& hands(int p) const { return hands_[p]; }
+  int num_hands(int p) const { return hands_[p].size(); }
+  double num_combinations() const { return num_combinations_; }
+  const std::vector<Card>& root_board() const { return root_board_; }
+  int num_boards(Street s) const { return int(boards_[street_index(s)].size()); }
+  const BoardInstance& board(Street s, int b) const { return boards_[street_index(s)][size_t(b)]; }
+  std::pair<int, int> child_boards(Street s, int b) const;
+  // Every decision node instance, in node-id then board order.
+  std::vector<NodeRef> decision_instances() const;
+
+  // ---- Strategies (num_actions x num_hands(actor), action-major; Solver's semantics) ----
+  void average_strategy(NodeRef at, float* out) const;
+  std::vector<float> average_strategy(NodeRef at) const;
+  void current_strategy(NodeRef at, float* out) const;
+  void set_average_strategy(NodeRef at, const float* strategy);
+
+  // ---- Memory and threads ----
+  size_t strategy_bytes() const;  // regrets + cumulative strategy
+  size_t memory_bytes() const;    // everything of note: strategies, workspaces, terminal tables
+  int num_threads() const;
+  void set_num_threads(int n);
+  // Strategy bytes of a spot before building it (8 B x sum of action instances x padded hands; no isomorphism).
+  static size_t estimate_strategy_bytes(const ActionTree& tree, std::array<int, 2> num_hands);
+
+  // Tests: the raw rows (num_actions x row_stride(actor) floats) and the stride.
+  const float* regret_row(NodeRef at) const;
+  const float* cum_row(NodeRef at) const;
+  int row_stride(int p) const { return stride_[p]; }
+
+ private:
+  enum class Mode { kTrain, kAverage, kBestResponse };
+  struct Worker;
+  template <Mode M>
+  void walk(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w, bool top);
+  template <Mode M>
+  void decision(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w, bool top);
+  template <Mode M>
+  void chance(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w, bool top);
+  void terminal(uint32_t node, int board, int trav, const float* reach, float* out, Worker& w);
+  void run(Mode m, int trav);
+  size_t offset(uint32_t node, int board) const;
+  CardMask board_mask(Street s, int b) const;
+  void make_workers(int threads);
+
+  const ActionTree* tree_;
+  Variant variant_;
+  OmahaSolverOptions opts_;
+  std::vector<Card> root_board_;
+  std::array<HandSet, 2> hands_;
+  std::array<int, 2> stride_{};
+  int max_hands_ = 0, row_ = 0;  // row_: floats per workspace row (padded max hands)
+
+  std::array<std::vector<BoardInstance>, kNumStreets> boards_;
+  std::array<std::vector<uint32_t>, kNumStreets> child_begin_;
+  std::vector<int32_t> river_unique_;  // river instance -> board of ranks_
+  std::unique_ptr<SubsetIndex> subsets_;
+  std::unique_ptr<OmahaRiverRanks> ranks_;
+
+  std::vector<size_t> node_offset_;  // decision node -> float offset of its board 0 in regret_ / cum_
+  std::vector<float> regret_, cum_;
+
+  // Payoffs per terminal (SpotData's): payoff_[trav][node] / N, rake_pay_[node] (showdowns, raked trees).
+  std::array<std::vector<double>, 2> payoff_;
+  std::vector<double> rake_pay_;
+  double num_combinations_ = 0;
+  std::array<std::vector<double>, 2> compat_;  // [p][i]: compatible opponent initial weight
+
+  // Depth layout of the workspace (rows per depth) and the first chance depth.
+  std::vector<int> depth_actions_;  // max children at each depth (decisions), 1 at chance depths
+  int first_chance_depth_ = -1;
+  int par_width_ = 1;
+  std::vector<std::unique_ptr<Worker>> workers_;
+  std::unique_ptr<ThreadPool> pool_;
+  std::vector<float> slots_;  // per-child cfv rows of a parallel chance node
+
+  DiscountFactors df_;
+  uint32_t iteration_ = 0;
+  std::array<std::vector<float>, 2> root_cfv_;
+};
+
+}  // namespace gs

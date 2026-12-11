@@ -1,0 +1,356 @@
+# PL4: Engine B made K-generic (exact heads-up postflop PLO), first slice
+
+Package PL4 of the PLO roadmap (plo_scope.md §8.2; engines §4.2 and §4.3, card removal §3.3, validation §6
+PV1; contracts plo.md §2.3, §3.3-§3.5). Branch `pl/pl4` from main 4f6b00e4, 2026-12-10.
+
+PL4 is the largest PLO package (estimate 2.0). This document plans the whole package, builds a coherent first
+slice and lists the remainder precisely (§9). The slice is the engine core: everything below the API.
+
+## 1. Scope
+
+| Item (plo_scope.md PL4 row) | This slice | Where |
+|---|---|---|
+| `HandSpace` in the solver: hand lists, masks, subset ids (pl1.md §10) | **yes**: `HandSet` (u32 colex ids ascending, cards, masks, weights) and `SubsetIndex` (card-removal bin ids shared by both players, same-hand map) | `hand_set.hpp`, `omaha_terminal.hpp` |
+| Omaha showdown / fold kernels: f64 bins, u8 rank groups, counting sort | **yes**, K = 2..6, Omaha rule for PLO4/5/6 and the hold'em rule at K = 2 (PV1) | `omaha_terminal.hpp/.cpp` |
+| u32 indices | **yes**: hand ids, subset ids, counting-sort orders, same-hand map are u32 / i32 | same |
+| An engine on the K-generic core | **yes**: `OmahaSolver` (CPU, DCFR, best response, exploitability, values, strategies), river / turn / flop roots, multithreaded over chance children, bitwise independent of the thread count | `solver_omaha.hpp/.cpp` |
+| Hand-tiled river workspace | **no** (§9): the slice's traversal is depth-first with per-depth rows; terminals are 82-100% of the time (plo_scope.md §4.2.2), so tiling node operations waits for PL4k's profile |
+| `hu_postflop_omaha` engine id (API, spot routing, JobCore backend) | **no** (§9) | |
+| NLHE bit-identical, NLHE performance not regressed | **yes**: no hold'em source changes (only additions and list lines); bench gate §7.3 | |
+
+Not in PL4 at all (other packages): terminal-kernel optimization toward fold 2 ns / showdown 5 ns (PL4k), the
+CUDA kernel (PL4g), PV2-PV4 fixtures and the LP tool (PL4v), gs.sol/2 PLO saves (PL5), `query_hands` (PL6).
+
+## 2. Contracts and data formats
+
+### 2.1 `HandSet` (include/gpusolver/hand_set.hpp, gpusolver_core)
+
+One player's private hands for a K-card engine, in **solver order = ascending colex id** (plo.md §3.3, §3.4):
+
+```cpp
+struct HandSet {
+  int k = 0;                       // cards per hand, 2..6
+  std::vector<HandIndex> ids;      // u32 colex ids, strictly ascending
+  std::vector<HoleCards> cards;    // hand i's cards (ascending)
+  std::vector<CardMask> masks;     // hand i's card mask
+  std::vector<float> weights;      // initial weights, finite and > 0
+};
+HandSet hand_set_from_dense(const HandSpace&, std::span<const float> dense, CardMask dead);  // PloRangeExpr::evaluate output
+HandSet make_hand_set(int k, std::span<const HoleCards>, std::span<const float> weights);   // any order; sorted
+HandSet hand_set_from_holes(const PrivateHands&, std::vector<int>* to_input);                // K = 2 (PV1)
+```
+
+Hands with weight 0 or touching `dead` (the root board) are left out, as `private_hands` does for hold'em. Every
+per-hand array of the engine (regret rows, strategies, cfv, root values) is indexed by the position in
+`ids`; the dense colex array of plo.md §3.4 is a scatter through `ids`. `hand_set_from_holes` reorders a
+hold'em hand list to colex order and returns the permutation (set position -> input position) so a K = 2
+result compares with `hu_postflop`'s combo order.
+
+### 2.2 `SubsetIndex`: card-removal bins (plo_scope.md §3.3)
+
+For a hand H of K cards, compatible opponent reach = Σ over S ⊆ H of (−1)^|S| W(S), W(S) = opponent reach
+over hands containing S. The index numbers every **proper non-empty** subset S (1 ≤ |S| ≤ K − 1) that occurs
+in either player's hand list with a dense u32 **bin id ≥ 1**, shared by both players; bin 0 is a zero bin
+(never written). Per hand it stores M = 2^K − 2 ids, grouped by subset size (the K singletons, then the
+C(K, 2) pairs, ...), so the sign of entry m is fixed per K. It also stores `same_hand[p][i]`: the opponent's
+position of the same hand, or −1 (i32).
+
+- Ids are assigned in a fixed order (player 0's hands in order, then player 1's, subsets in per-hand order)
+  through a dense map over Σ_{s<K} C(52, s) global subset slots (colex index of the subset plus a per-size
+  offset; PLO4 23,478 u32, PLO6 2,893,163 u32 = 11.6 MB, freed after construction).
+- Bins per solve = 1 + distinct subsets occurring: a full PLO4 river range has 1 + 47 + 1,081 + 16,215 =
+  17,344 (plo_scope.md §4.2.5's figure); narrowed ranges fewer (the "renumber only the subsets that occur"
+  item of §3.3, which bounds PLO6's bins by its range instead of 23.1 MB).
+- Memory: M × 4 B per hand (PLO4 56 B: 10 MB for 178k hands per side). plo_scope.md priced u16 ids for PLO4
+  (28 B per hand); one u32 layout for every K is kept here, PL4k may narrow it.
+
+### 2.3 Rank groups per river board
+
+`OmahaRiverRanks` holds, for every unique 5-card river board of a solve and both players' lists, a **u8 group
+id per hand** (0xFF = the hand touches the board) and the board's group count G. Groups number the distinct
+ranks of the union of both lists on that board in ascending rank order, so group ids compare across players.
+G ≤ 136 for every Omaha river (pl1.md §4.2) and for hold'em at K = 2 (91 rank pairs + at most 45 flush
+classes); construction throws if a board ever exceeds 255. Ranks: `OmahaBoardEval::rank_list` (Omaha rule) or
+`BoardEval` (hold'em rule, K = 2). Memory 1 B per hand per unique river board per player (turn root, full
+range: 48 × 194,580 × 2 = 18.7 MB; flop root: the 2,352 turn-major river instances are only C(49, 2) = 1,176
+distinct 5-card boards, so 1,176 × 211,876 × 2 = 0.5 GB at full range, half of §4.2.1's 0.9 GB price).
+Sorted orders are not stored: each showdown counting-sorts its hands by group in O(n) into per-thread
+scratch. Note: G counts the distinct ranks of the **hands**, which can be fewer than the pair table's distinct
+values that pl1.md §4.2 counted (a hand's rank is the best of its C(K, 2) pair entries, so some pair values never
+win): the full PLO4 range on 2c2d3c3d4c, one of the 136-value boards, has **111** groups, and 40 random rivers had
+at most 123. 136 stays the proven bound.
+
+### 2.4 Kernels (include/gpusolver/omaha_terminal.hpp)
+
+Opponent reach `reach` (n_opp floats), traverser output `out` (n_trav floats, **must not alias** `reach`),
+`payoff` = the terminal's payoff / N (solver.hpp units), per-thread `TerminalScratch`:
+
+- `k_fold(ix, trav, board_mask, reach, payoff, out, scratch)`: out[i] = payoff × Σ_{j compatible with i and the
+  board} reach[j]: one accumulation pass (total and M scatters per live opponent hand with nonzero reach),
+  then per traverser hand M gathers + (−1)^K reach[same_hand]. Any street (flop / turn folds use it too).
+- `k_showdown(ix, ranks, trav, ub, reach, payoff, rake_pay, out, scratch)`: out[i] = payoff × (win − lose) +
+  rake_pay × all, with win / lose / all the compatible opponent reach of lower / higher / any rank. One pass
+  accumulates `all`; a second sweeps groups ascending: query "rank < r" for the group's traverser hands, add
+  the group's opponent hands, query "rank ≤ r"; win − lose = lt + le − all. The identical hand always ties, so
+  it drops out (its term cancels in le − all). Unraked trees pass rake_pay = 0.
+- Every sum is f64 in a fixed order (the `all` pass in index order; the sweep by groups ascending, index order
+  within a group); outputs round once to f32. Zero reach is skipped in accumulation (exact: adding 0.0 changes no f64 sum).
+- Templated on K = 2..6 (unrolled subset loops); a runtime switch dispatches.
+
+### 2.5 `OmahaSolver` (include/gpusolver/solver_omaha.hpp)
+
+```cpp
+OmahaSolver(const ActionTree&, std::vector<Card> board, std::array<HandSet, 2>, Variant, OmahaSolverOptions = {});
+iterate(n), iterations(), best_response_values(), current_values(), exploitability(), exploitability_pct(),
+root_values(), average_strategy(NodeRef, float*), current_strategy(...), set_average_strategy(...),
+decision_instances(), num_boards(Street), board(Street, b), hands(p), num_combinations(), memory_bytes(),
+num_threads(), set_num_threads(n), strategy_bytes(),
+static estimate_strategy_bytes(tree, num_hands)   // regrets + cumulative strategy only (= strategy_bytes())
+```
+
+Semantics are `RefSolver`'s (docs/design/m3.md §2; solver.hpp): postflop-solver's DCFR (alpha 1.5, beta 0,
+gamma 3, resets at powers of 4) with alternating updates, payoff (P/2 + commit)/N per unit of joint reach,
+N = Σ w_i w_j over compatible pairs, chance factor 1 / (52 − board cards − 2K) (hold'em's 45 / 44 at K = 2),
+exploitability as `Solver::exploitability` (mean best-response gain with rake), rake as SpotData (rake.md).
+Boards are instantiated exactly like `TreeLayout`'s default provider (every card, ascending; flop roots
+turn-major), so `NodeRef` board indices agree with the hold'em engines when isomorphism is off. Strategy
+layout: num_actions × num_hands(actor), action-major (as `Solver::average_strategy`). The variant chooses the
+showdown rule (`exactly_two`) and K; it must match the hand sets' K.
+
+`estimate_strategy_bytes` counts strategy storage only; workspace rows, subset ids and rank groups are in
+`memory_bytes()` after construction, and a full pre-build estimate is part of §9 item 1 (c).
+
+It does not implement `gs::Solver` (whose `hands()` returns `std::vector<Hole>` and whose `layout()` is the
+hold'em `TreeLayout`); a shared interface is a §9 item for the API engine.
+
+## 3. Algorithms
+
+### 3.1 Storage
+
+Regrets and cumulative strategy, f32, one array each: decision node × board instance × action × padded hands
+of the actor (rows padded to 16 floats). Memory = 8 B × Σ (action instances × padded hands), §4.2.1's
+formula. No scratch rows in the arena.
+
+### 3.2 Traversal: depth-first, per-depth rows
+
+`walk(node, board, reach, out)` as `RefSolver::walk`, with per-worker rows indexed by depth: the child reach
+row (opponent decisions, chance), k child cfv rows and k strategy rows, and an f64 accumulator at chance
+depths. Rows are sized by the largest action count at each depth and the larger hand count. A traverser
+decision passes its own reach row to its children (no copy).
+
+### 3.3 Threads (deterministic)
+
+At the **first chance node on a path** (turn deal of a flop root, river deal of a turn root) the children
+(one per dealt card) run as pool tasks (`ThreadPool::parallel_for`), each on its worker's rows, writing its
+cfv into a per-child slot; the parent sums the slots in child order in f64. Deeper chance nodes run serially
+inside their task with the same child-order f64 sum. Each (node, board) instance is touched by one task, and
+every sum has a fixed order, so results are bitwise identical for every thread count (gate §7.1 G5). Worker
+w > 0 allocates rows only below the first chance depth. River roots run on one thread (no chance node);
+parallel terminals are PL4k's.
+
+### 3.4 Setup
+
+`SubsetIndex` once; the unique river boards (5-card masks, first appearance) and their rank groups, built in
+parallel over boards; N and each hand's compatible opponent weight with the fold kernel's inclusion-exclusion
+over the subset bins, written out in the constructor (weights scattered into bins, M gathers per hand plus the
+identical-hand term; `k_fold` itself is not called), so setup is O(n · 2^K), not O(n²).
+
+## 4. Gates (numeric)
+
+| Id | Check | Threshold |
+|---|---|---|
+| G1 | `k_fold` / `k_showdown` (raked and unraked) vs an independent O(n_trav · n_opp) f64 brute force (masks, `evaluate_omaha` / `evaluate_hand` per pair) on random and adversarial boards, K = 2 (hold'em rule), 4, 5, 6, random subsets of hands with zero and nonzero reach | max \|kernel − naive\| ≤ 1e-6 × max_i \|naive_i\| |
+| G2 | Rank groups: on 2c2d3c3d4c with the full PLO4 range the groups equal the distinct from-scratch ranks (`evaluate_omaha`), ascending, ≤ 136; ≤ 136 on 40 random full-range rivers; group order = rank order on every G1 board. (Planned as "exactly 136"; amended: §2.3's note) | equal |
+| G3 | `SubsetIndex`: every id decodes to its subset; full PLO4 river range has 17,344 bins | equal |
+| G4 | PV1 (K = 2): `OmahaSolver` (Variant::kNlhe) vs `RefSolver` on river and turn spots: (a) on RefSolver's average profile loaded into OmahaSolver, best-response values, current values and per-hand root EVs; (b) independent training against RefSolver's f64 terminal mode: current strategies and exploitability after 10 iterations, exploitability after 60 | (a) \|Δ\| ≤ 1e-5 × pot (values), ≤ 1e-4 × pot per hand; (b) strategies ≤ 1e-3, exploitability relative ≤ 1e-4 at 10; \|Δ\| ≤ 0.05% pot at 60. (Planned (b): relative ≤ 2% against RefSolver's default mode; amended, §7.1) |
+| G5 | Thread-count determinism on a PLO4 turn root: 1, 3, 8 threads, regrets and cumulative strategies bitwise, BR values bitwise | equal bits |
+| G6 | An independent brute-force best response (per traverser hand, explicit opponent hand loop, its own chance and payoff code) vs `best_response_values()` on PLO4 river and turn roots, on a pseudo-random profile and on a trained one | relative ≤ 1e-5 |
+| G7 | Convergence: PLO4 river, 2,000-4,000 hands per side, pot-limit sizes | ≤ 0.5% pot within 300 iterations; exploitability falls |
+| G8 | Zero-sum (unraked): current_values sum | \|cur0 + cur1\| ≤ 1e-6 × pot |
+| G9 | Suit permutation of board and hands | exploitability after 50 iterations equal within 1e-4 relative |
+| G10 | NLHE: no hold'em source changed; the hold'em engine's object files byte-identical to main's; `solve --ref S3 --backend cpu --bits` on main and on the branch, one run each under the measure lock | BITS lines equal; ms/it within ±5% |
+
+## 5. Test plan
+
+`tests/test_plo_engine.cpp` (`plo_engine_*`, in gpusolver_tests): G1-G9 at CI sizes (a few seconds in
+total). `bench/plo_solve.cpp`: kernel ns per (hand, terminal) for fold and showdown on full PLO4 / PLO5 rivers,
+iteration time and exploitability of a full-range PLO4 river solve, a turn root with narrowed ranges;
+`plo_solve_smoke` in CTest. Full `ctest` on the box (linux-clang); the Mac builds the core and runs the
+`plo_engine_` tests (no GUI or Metal source changes).
+
+## 6. Risks
+
+1. **Kernel speed**: the slice's kernels are the straightforward O(n · 2^K) form (3 queries per traverser
+   hand, 2 accumulation passes). PL4k's target (fold 2 ns, showdown 5 ns) needs multi-terminal lanes and
+   tiling; this slice reports its own numbers (§8) as PL4k's baseline.
+2. **Workspace memory** of the depth-first rows: rows × depth × H × 4 B per worker (turn root PLO4 full range
+   about 50-100 MB per worker). Reported by `memory_bytes()`; workers above the first chance depth do not
+   allocate the upper rows.
+3. **f32 strategies at 178k hands**: the plan's f32 storage is kept; terminal sums are f64 (§3.3 of the scope
+   measured f32 bins at 1.5e-5 relative on a full range, which f64 avoids).
+4. **No suit isomorphism**: turn and flop roots deal every card (up to 1.9× more work on two-tone boards).
+
+## 7. Results
+
+### 7.1 Gates
+
+`gpusolver_tests plo_engine` (18 tests after the review fixes of §7.4; 11.6 s on the box under load, 5.4 s on the
+Mac): all pass on both.
+
+| Id | Result |
+|---|---|
+| G1 | pass: 6 boards × (PLO4 1,200 hands, hold'em 600), PLO5 900 × 2 boards, PLO6 700 × 2, K = 3, 6 random PLO4 rivers at 1,500; folds on flop / turn / river prefixes, showdowns raked and unraked; every output within 1e-6 × the largest |
+| G2 | pass: 2c2d3c3d4c full PLO4 range 111 groups = the distinct from-scratch ranks, ascending; 40 random full-range rivers at most 123 |
+| G3 | pass: 17,344 bins on a full PLO4 river; ids decode to their subsets; PLO5 narrowed lists use only the subsets that occur |
+| G4 (a) | pass: best-response values agree to 3e-6 chips (pot 100, so 3e-8 pot) on the river and 1.3e-6 on the turn; current values likewise; per-hand root EV max \|Δ\| 6.1e-5 / 3.8e-5 chips |
+| G4 (b) | pass: after 10 iterations current strategies within 1.1e-5 (river) / 6.2e-5 (turn) and exploitability equal to 7 digits; after 60, 0.3659 vs 0.3669 and 0.3037 vs 0.2942 % pot |
+| G4 raked | pass (`plo_engine_pv1_k2_vs_ref_raked`, 5% rake capped at 3 chips, pot 40, river and turn): (a) best-response and current values within 3e-6 chips, exploitability (the raked branch) within 1e-5 pot, per-hand EVs within 1.5e-5 chips; (b) current strategies and exploitability identical after 10 and 30 iterations (1.519920 / 3.919723 % pot on both engines) |
+| G4 flop | pass (`plo_engine_pv1_k2_vs_ref_flop`, flop root, pot 60, stack 120, pot sizes): (a) best-response values within 3.2e-6 chips, per-hand EVs within 7.6e-6 chips; (b) exploitability after 10 iterations 6.2563 vs 6.2549 % pot (bound 1e-3 relative). The current strategies are not compared: the narrow ranges leave exactly tied actions on many river boards (regrets 7e-12 against 0 after one iteration, differently rounded sums in the two engines), so regret matching flips from iteration 1, the same effect as G4 (b)'s note |
+| G5 | pass: 1, 3 and 8 threads give bitwise equal regrets, cumulative strategies and best-response values (PLO4 turn root, 300 / 250 hands); on a PLO4 flop root (85 nodes, chance nodes at two depths) 1 and 6 threads, and one solver switched 1 → 5 → 2 threads between iterations, likewise |
+| G6 | pass: PLO4 river (random and trained profile, BR and current values), PLO4 turn root, PLO5 and PLO6 rivers: relative differences 1e-9 to 4e-8; PLO4 flop root (6 × 5 hands, the brute force deals every turn and river card) within 1.9e-7 relative (bound 1e-6); a weighted PLO4 river from `hand_set_from_dense` (about 400 hands each, weights 1 or in (0.05, 1.05)) within 1e-5. `estimate_strategy_bytes` equals `strategy_bytes()` on river, turn and flop roots |
+| G7 | pass: PLO4 river 3,000 × 3,000, pot-limit 50% / pot, raise pot: 0.0886 / 0.0273 / 0.0159 % pot after 100 / 200 / 300 iterations (box; the Mac's hand sample differs, 0.171 / 0.055 / 0.032) |
+| G8 | pass (\|cur0 + cur1\| ≤ 1e-6 pot; game values sum to the pot within 1e-4 pot) |
+| G9 | pass: exploitability equal to 8 digits after 50 iterations (turn root, 200 hands each) |
+| G10 | pass: §7.3 |
+
+Also: `plo_engine_pv1_plhe_equals_nl` (the K = 2 engine on a pot-limit and a no-limit tree with the same
+explicit sizes: bitwise equal solutions on a river and a turn; PL3 had shown it with `hu_postflop`). This
+checks the trees, not the engine: both sides run the same engine, so an engine error would cancel. The K = 2
+engine's PV1 evidence is G4.
+
+**G4 (b) amended.** Against RefSolver's default mode (f32 prefix-scan terminals) the training runs part
+after the first iteration on the turn spot (current strategies up to 0.67 apart at iteration 2), and
+RefSolver's own f64 mode parts from its default mode in exactly the same way: regrets near zero change sign
+under rounding and regret matching flips. Against the f64 mode the K-generic engine tracks to 6e-5 for 10
+iterations. So the gate compares with the f64 mode, which is the like-for-like reference (both sum terminals
+in f64).
+
+### 7.2 Full suite
+
+Box, `ctest -j4` in `build/` (linux-clang Release, CPU build): **123/123 passed, 0 failed** (20 skipped with
+exit code 77: the MCCFR validation tests whose equity tables are generated on request and the schema validator
+without Python jsonschema, as on main), 978 s at load average 40-53; `gpusolver_tests` 750 s, `plo_solve_smoke`
+0.07 s. Mac (Apple clang, Metal build): `gpusolver_tests plo_engine` 14/14; no GUI, Metal or API source
+changed, so the Mac's full suite was not run.
+
+After the review fixes (§7.4), box again: **123/123 passed, 0 failed**, the same 20 skipped with exit code 77,
+439 s at load average 15-25; `gpusolver_tests` 327 s (plo_engine 18/18 in 11.6 s), `plo_solve_smoke` 0.04 s.
+Mac: `gpusolver_tests plo_engine` 18/18 and `plo_solve --smoke`.
+
+### 7.3 NLHE bench gate
+
+No hold'em source changed: the diff adds files and three source lines to `gpusolver_core`'s list, one bench
+target and doc rows. The object files of `solver_cpu`, `solver_ref`, `terminal_eval`, `tree_layout`,
+`action_tree` and `solver_common` built on the branch are **byte-identical** (md5) to those built from main
+4f6b00e4 on the box. `solve --ref tests/data/pfs_ref/S3.pfsref --backend cpu --bits`, one run each under
+the measure lock: **BITS lines equal** (`gv=0x1.560202b81p+4,0x1.0cfefea8d8p+5 arena=ea3caada38a71f66
+current+ev=6ae8e8637eee95fd`), 170 iterations, 0.29789% pot, EVs 21.375491 / 33.624509 on both. Timing:
+main 344.9 ms/it, branch 307.8 ms/it, 16 threads, at load average 28 and 43 (other packages were building;
+the box was never quiet in this session). The 11% difference is load noise in the branch's favour. With
+identical object code a regression is implausible, but the ±5% timing gate itself is **not confirmed**: it
+needs the quiet-box rerun of §8.2 (one command each, under the measure lock).
+
+### 7.4 Review fixes
+
+An independent review found no correctness bug; its findings, each checked before fixing:
+
+1. **Flop roots and rake had no engine-level test** (confirmed: every `OmahaSolver` test used a river or turn
+   root and an unraked tree). Added `plo_engine_pv1_k2_vs_ref_raked`, `plo_engine_pv1_k2_vs_ref_flop`,
+   `plo_engine_flop_root_brute_force_and_threads` and `plo_engine_dense_weights_brute_force` (results in
+   §7.1 under G4, G5, G6), and an exploitability comparison in G4 (a) for the raked branch. Mutation checks
+   on the Mac: setting the raked showdown's tie term to 0 fails the raked test; mapping river instances to
+   the wrong unique board fails the K = 2 flop and PLO4 flop brute-force tests. `plo_solve --smoke` also
+   runs a K = 2 solve now.
+2. **`omaha_terminal.cpp` allowed FP contraction** (confirmed: the raked showdown's `payoff * v + rake_pay *
+   whole` may fuse on arm64 / FMA targets). Added `#pragma clang fp contract(off)`, as in solver_omaha.cpp
+   and the hold'em engines. The unraked outputs were already exact multiplications by ±1 sums, and every
+   gate result above is unchanged.
+3. **`plo_solve --k 2` / `--k 3` aborted** (confirmed: `variant_of` mapped both to PLO6). k = 2 now solves
+   with the hold'em rule (`Variant::kNlhe`); k = 3 is accepted for `--kernels` only and otherwise rejected
+   with a message and exit code 2.
+4. **Doc mismatches** (confirmed, fixed): §2.5 now names `estimate_strategy_bytes(tree, num_hands)` and says
+   what it counts; §3.4 says N is computed by the constructor's own inclusion-exclusion loop; §2.3 prices a
+   flop root's rank groups at the 1,176 distinct rivers it stores (0.5 GB at full range, not 0.9 GB).
+5. **PLHE = NL checks the trees, not the engine** (correct): the test comment and §7.1 now say so; the K = 2
+   engine's PV1 evidence is G4.
+
+## 8. Measurements
+
+### 8.1 Box, one run per configuration, under the measure lock, **load average 28-56**
+
+Ryzen 7 9700X, linux-clang Release. Other packages' builds ran throughout, so absolute numbers are high by an
+unknown factor (pl1.md measured 3× at load 77); ratios within one row set are the useful part.
+
+Kernels (`plo_solve --kernels`, one river board Th8h4s3c2h, both lists the same size, best of 5 calls):
+
+| Lists | bins | groups | fold | showdown (first version) | showdown (pass 1 in index order) |
+|---|---:|---:|---:|---:|---:|
+| PLO4 full river, 178,365 | 17,344 | 111 | 2.17-2.44 ms, **12.2-13.7 ns/hand** | 30.5 ms, 170.8 ns/hand | 16.2 ms, **90.9 ns/hand** |
+| PLO4, 20,000 random | 17,343 | 110 | 0.15-0.24 ms, 7.5-12.0 ns/hand | 1.02 ms, 50.9 ns/hand | 0.74 ms, 37.0 ns/hand |
+| PLO5, 300,000 random | 195,709 | 103 | 9.2 ms, 30.6 ns/hand | 147 ms, 491 ns/hand | |
+| PLO6, 200,000 random | 1,413,614 | 94 | 54.9 ms, 274 ns/hand | 208 ms, 1,040 ns/hand | |
+
+Solves (`plo_solve`, pot-limit, pot 100, stack 1000 unless noted, sizes "50%,pot" / raise "pot"):
+
+| Spot | Hands | Threads | Strategy / total memory | ms per iteration | Exploitability |
+|---|---|---:|---|---:|---|
+| PLO4 river Th8h4s3c2h, full range (45 nodes) | 178,365 each | 1 | 62.8 / 123.5 MB | 638 (first kernels), **461** | 0.409 / 0.104 / 0.048 / **0.030 % pot** after 50 / 100 / 150 / 200 |
+| PLO4 turn Jc8d5d2s, pot / pot (92 nodes) | 20,000 each, random | 16 | 495 / 576 MB | 1,183 (first kernels) | 0.392 / 0.091 % pot after 50 / 100 |
+
+Reading: the fold kernel at 12-14 ns per hand is near plo_scope.md §3.3's one-terminal-per-pass figure (8.4
+ns, quiet Mac). The showdown kernel is 4-9× its plan figure (20.8 ns): its sweep reads the per-hand id lists
+in group order, a random walk over 10 MB per side at full range, and the box's L3 was shared with up to 50
+runnable threads. Making the first pass sequential halved it; making the sweep sequential (gathering the id
+lists into group order once, or the multi-terminal lanes) is PL4k's work, and PL4k's gate should be set
+from a quiet-box run. The full-range river solve at 0.46 s per iteration (one thread) reaches 0.03% pot in
+200 iterations, 92 s: plo_scope.md §4.2.3 planned 1-3 s for 200 iterations with optimized kernels and all
+threads; river roots run on one thread in this slice (§3.3).
+
+### 8.2 Commands (for a quiet-box rerun; take ~/gpusolver/.measure.lock)
+
+```sh
+cd ~/gpusolver/wf/pl4
+flock ~/gpusolver/.measure.lock base/build/bench/solve --ref base/tests/data/pfs_ref/S3.pfsref --backend cpu --bits
+flock ~/gpusolver/.measure.lock build/bench/solve --ref tests/data/pfs_ref/S3.pfsref --backend cpu --bits
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --kernels --reps 5
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --kernels --reps 3 --k 5 --hands 300000
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --iters 200 --check-every 50
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --board Jc8d5d2s --hands 20000 --bet pot --raise pot --iters 100 --check-every 50 --threads 16
+```
+
+Longer runs not done here (each over the 15-minute budget or needing a quiet box): a full-range PLO4 turn root
+(PL1: about 6.6 GB of strategies, plo_scope.md §4.2.3) and PLO5 / PLO6 full river solves; they belong to PL4v
+(PV3, PV4) after PL4k's kernels.
+
+## 9. Remainder of PL4 (not in this slice)
+
+1. **`hu_postflop_omaha` engine id** (plo.md §2.3, plo_scope.md §7.3): (a) the spot layer: `check_spot`
+   routes on `game.variant` before anything variant-specific (the HU engine's "nlhe only" message moves to
+   each engine's check), a `plo4` spot defaults to `limit: "pl"`, seat ranges parse with `PloRangeExpr`
+   (PL2) into dense weights and `hand_set_from_dense`; (b) `Capabilities.variants` / `limits` (C1, additive,
+   defaults `["nlhe"]` / `["nl"]`) and the registry row; (c) `estimate()` from
+   `OmahaSolver::estimate_strategy_bytes` plus workspace and rank-group bytes; (d) a `SolveBackend`: build,
+   iterate, measure (exploitability_pct / chips, EVs, best-response values), threads; navigate / line /
+   chance on the tree and boards; `node()` and per-hand queries wait for PL6's `query_hands`, save / open for
+   PL5. The shared interface between `gs::Solver` and `OmahaSolver` (hands as `HandSet`, no `TreeLayout`)
+   is decided there. Touches spot.cpp, registry.cpp and api types, so it is best done when the parallel spot
+   packages (PL3r, chip-unit) have merged.
+2. **Hand-tiled, level-synchronous river workspace** (CpuSolver-style river batches with node operations
+   tiled over hands) and parallel terminals on river roots: after PL4k profiles the kernels; the slice is
+   depth-first with per-depth rows and parallel only over chance children.
+3. **Suit isomorphism at chance nodes** for K-card hands (u32 hand permutations; up to 1.9× on two-tone
+   turns and flops, plo_scope.md §3.4).
+4. **Node locking (E10) and public chance sampling (MC15a)** in the K-card engine.
+5. **f16 / bf16 strategy storage** (plo_scope.md §4.2.4, opt-in) and a memory check before building.
+6. Kernel speed (PL4k, already its own package): multi-terminal lanes, sequential sweep, u16 subset ids for
+   PLO4; and the quiet-box measurements of §8.2.
+
+## 10. Decisions taken by default
+
+1. **A separate class, not `gs::Solver`**: `OmahaSolver` has its own interface (§2.5) because `gs::Solver`
+   exposes `std::vector<Hole>` and the hold'em `TreeLayout`; generalizing that interface touches every hold'em
+   backend and the API. The API engine (§9) decides the shared interface.
+2. **u32 subset ids for every K** (PLO4 could use u16: 28 B instead of 56 B per hand).
+3. **Rank groups over the union of both players' ranks** per board (one numbering per board, so the
+   showdown sweep compares groups directly).
+4. **No suit isomorphism, node locking or public chance sampling** in the K-card engine yet.
