@@ -132,6 +132,19 @@ void tied_check(const CpuEngine& e, const char* who) {
 
 void tied_traverse(CpuEngine& e, int p) { e.train_traversal(p, DiscountFactors{0.f, 0.f, 0.f}); }
 
+void tied_set_root_reach(CpuEngine& e, int q, std::span<const float> w) {
+  if (q < 0 || q > 1 || w.size() != size_t(e.nh[size_t(q)]))
+    throw std::invalid_argument("set_root_reach: one weight per hand of the player");
+  for (const float x : w)
+    if (!(x >= 0.f) || !std::isfinite(x)) throw std::invalid_argument("set_root_reach: weights must be finite and >= 0");
+  std::copy(w.begin(), w.end(), e.spot.weights[size_t(q)].begin());
+}
+
+std::span<const float> tied_root_cfv(const CpuEngine& e, int p) {
+  if (p < 0 || p > 1) throw std::invalid_argument("root_cfv: player 0 or 1");
+  return std::span<const float>(e.root_cfv[size_t(p)]);
+}
+
 namespace {
 
 // Items (node, board range) of player p's decision nodes, `per` boards each.
@@ -230,6 +243,13 @@ void tied_contract(CpuEngine& e, TiedScratch& s, int p, const TiedTables& t, con
 }
 
 }  // namespace detail
+
+void TiedAccess::set_root_reach(int, std::span<const float>) {
+  throw std::logic_error("TiedAccess: this backend cannot set the root reach");
+}
+std::span<const float> TiedAccess::root_cfv(int) const {
+  throw std::logic_error("TiedAccess: this backend has no root values");
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // TiedTrainer
@@ -438,40 +458,84 @@ struct TiedTrainer::Impl {
     });
   }
 
-  void iterate_once() {
-    const DiscountFactors d = discount_factors(opts.dcfr, t);
-    const auto list = plan();
-    for (int p = 0; p < 2; ++p) {
-      for (const uint32_t n : nodes[size_t(p)])
-        std::fill(acc.begin() + std::ptrdiff_t(tables.base[n]),
-                  acc.begin() + std::ptrdiff_t(tables.base[n] + size_t(tables.buckets[n]) * tables.actions[n]), 0.0);
-      // p = 1 walks the members backwards: with fewer engines resident than members, the last ones of p = 0's
-      // walk are still built.
-      for (size_t j = 0; j < list.size(); ++j) {
-        const auto [f, wt] = list[p == 0 ? j : list.size() - 1 - j];
-        Member& x = acquire(f);
-        auto t0 = std::chrono::steady_clock::now();
-        for (int q = 0; q < 2; ++q)
-          if (x.ver[size_t(q)] != version[size_t(q)]) {
-            x.access->expand(q, tables, R.data(), x.ids);
-            x.ver[size_t(q)] = version[size_t(q)];
-          }
-        stats.expand_s += seconds_since(t0);
-        t0 = std::chrono::steady_clock::now();
-        x.access->traverse(p);
-        x.ver[size_t(p)] = -1;
-        stats.traverse_s += seconds_since(t0);
-        t0 = std::chrono::steady_clock::now();
-        x.access->contract(p, tables, x.ids, wt, acc.data());
-        stats.contract_s += seconds_since(t0);
-        if (p == 0) ++stats.flop_traversals;  // one per flop-iteration (both players' traversals)
-      }
-      const auto t0 = std::chrono::steady_clock::now();
-      apply(p, d);
-      ++version[size_t(p)];
-      stats.apply_s += seconds_since(t0);
+  // The iteration's discount factors and members (begin_iteration .. end_iteration).
+  DiscountFactors cur_d{};
+  std::vector<std::pair<int, double>> cur_list;
+  bool in_iteration = false;
+
+  void begin() {
+    if (in_iteration) throw std::logic_error("TiedTrainer: begin_iteration inside an iteration");
+    cur_d = discount_factors(opts.dcfr, t);
+    cur_list = plan();
+    in_iteration = true;
+  }
+
+  void train_player(int p, const Hooks* hooks) {
+    if (!in_iteration) throw std::logic_error("TiedTrainer: train_player outside an iteration");
+    if (p < 0 || p > 1) throw std::invalid_argument("TiedTrainer: player 0 or 1");
+    const auto& list = cur_list;
+    for (const uint32_t n : nodes[size_t(p)])
+      std::fill(acc.begin() + std::ptrdiff_t(tables.base[n]),
+                acc.begin() + std::ptrdiff_t(tables.base[n] + size_t(tables.buckets[n]) * tables.actions[n]), 0.0);
+    // p = 1 walks the members backwards: with fewer engines resident than members, the last ones of p = 0's
+    // walk are still built.
+    for (size_t j = 0; j < list.size(); ++j) {
+      const auto [f, wt] = list[p == 0 ? j : list.size() - 1 - j];
+      if (hooks && hooks->skip && hooks->skip(f)) continue;  // before acquire: no engine build for it
+      Member& x = acquire(f);
+      if (hooks && hooks->before && !hooks->before(f, *x.access)) continue;
+      auto t0 = std::chrono::steady_clock::now();
+      for (int q = 0; q < 2; ++q)
+        if (x.ver[size_t(q)] != version[size_t(q)]) {
+          x.access->expand(q, tables, R.data(), x.ids);
+          x.ver[size_t(q)] = version[size_t(q)];
+        }
+      stats.expand_s += seconds_since(t0);
+      t0 = std::chrono::steady_clock::now();
+      x.access->traverse(p);
+      x.ver[size_t(p)] = -1;
+      stats.traverse_s += seconds_since(t0);
+      if (hooks && hooks->after) hooks->after(f, wt, *x.access);
+      t0 = std::chrono::steady_clock::now();
+      x.access->contract(p, tables, x.ids, wt, acc.data());
+      stats.contract_s += seconds_since(t0);
+      if (p == 0) ++stats.flop_traversals;  // one per flop-iteration (both players' traversals)
     }
+    const auto t0 = std::chrono::steady_clock::now();
+    apply(p, cur_d);
+    ++version[size_t(p)];
+    stats.apply_s += seconds_since(t0);
+  }
+
+  void evaluate_player(int p, const Hooks& hooks) {
+    if (in_iteration) throw std::logic_error("TiedTrainer: evaluate_player inside an iteration");
+    if (p < 0 || p > 1) throw std::invalid_argument("TiedTrainer: player 0 or 1");
+    for (int f = 0; f < int(m.size()); ++f) {
+      if (!(w[size_t(f)] > 0)) continue;
+      if (hooks.skip && hooks.skip(f)) continue;
+      Member& x = acquire(f);
+      if (hooks.before && !hooks.before(f, *x.access)) continue;
+      for (int q = 0; q < 2; ++q)
+        if (x.ver[size_t(q)] != version[size_t(q)]) {
+          x.access->expand(q, tables, R.data(), x.ids);
+          x.ver[size_t(q)] = version[size_t(q)];
+        }
+      x.access->traverse(p);
+      x.ver[size_t(p)] = -1;
+      if (hooks.after) hooks.after(f, w[size_t(f)], *x.access);
+    }
+  }
+
+  void end() {
+    if (!in_iteration) throw std::logic_error("TiedTrainer: end_iteration outside an iteration");
+    in_iteration = false;
     ++t;
+  }
+
+  void iterate_once() {
+    begin();
+    for (int p = 0; p < 2; ++p) train_player(p, nullptr);
+    end();
   }
 
   double member_expl(Member& x) {
@@ -524,6 +588,10 @@ TiedTrainer::~TiedTrainer() = default;
 void TiedTrainer::iterate(int n) {
   for (int i = 0; i < n; ++i) impl_->iterate_once();
 }
+void TiedTrainer::begin_iteration() { impl_->begin(); }
+void TiedTrainer::train_player(int p, const Hooks& hooks) { impl_->train_player(p, &hooks); }
+void TiedTrainer::end_iteration() { impl_->end(); }
+void TiedTrainer::evaluate_player(int p, const Hooks& hooks) { impl_->evaluate_player(p, hooks); }
 uint32_t TiedTrainer::iterations() const { return impl_->t; }
 int TiedTrainer::num_members() const { return int(impl_->m.size()); }
 double TiedTrainer::weight(int member) const { return impl_->w.at(size_t(member)); }

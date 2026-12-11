@@ -13,11 +13,20 @@
 //             a street, raise cap 1) and --stack BB make it smaller.
 //   full      --spot FILE --abstraction FP: the whole blueprint; distances to --ref and MC19 root values only.
 // Trainer: --trainer es (nlhe_mccfr's ES; --mode hogwild|deterministic --T n --batch b --epoch-rounds e (0 = no
-//   discounting) --discount-until it --pass-every P --average per-node|swa|pass --threads t) or class-cfr
-//   (pushfold / hu-leaf: pushfold_exact's DCFR, --cfr-per-step n iterations a step).
+//   discounting) --discount-until it --pass-every P --average per-node|swa|pass --threads t), class-cfr
+//   (pushfold / hu-leaf: pushfold_exact's DCFR, --cfr-per-step n iterations a step) or fw (MC11c step 2, mc11c.md
+//   §10: the full-width blueprint trainer, every game; --cfr-per-step n iterations a step). fw's class tables: the
+//   full deck's on pushfold, hu-leaf and full, the flop set's on reduced (flop_set_class_tables, built once). fw
+//   options: --fw-preflop dcfr|cfr+ (default dcfr), --backend cpu|hybrid (the flop-root engines; hybrid: the
+//   build's GPU device) with --gpu-fraction f --gpu-memory-gb g (hybrid only; the budget over all engines, split
+//   evenly; default: the device's free memory when the engines are built),
+//   --flops-per-iter m (flops drawn an iteration, the same for every root; 0 = full width over the flop set),
+//   --resident R (engines kept built per root; 0 = all), --fw-threads t (each engine's and T0's pools; default
+//   --threads). --game full needs both --flops-per-iter and --resident (the 1,755 canonical flops at full width do
+//   not fit, mc11c.md §10.5); the flop draw's seed is the run's --seed.
 // Budget, per seed: --seconds S or --iterations I; --snapshots N log-spaced from --first X (seconds or iterations;
 //   default budget / 1000) to the budget, by --schedule time|iterations (default time when --seconds is given). Only
-//   step() is timed. --seeds n runs seeds --seed, --seed + 1, ... one after the other (the seed spread).
+//   step() is timed (fw: not its construction, which builds the engines; printed as build_s). --seeds n runs seeds --seed, --seed + 1, ... one after the other (the seed spread).
 // Reference: pushfold / hu-leaf compute theirs. reduced / full: --ref FILE (a profile written by --save-ref FILE, the
 //   last snapshot of the first seed, from a long run of any trainer); without one only the exact and seed measures.
 // Measures: --ir-sweeps n (reduced: abstract best-response sweeps, default 1; 0 = none), --no-pr (skip the
@@ -27,6 +36,8 @@
 //   kinds), --json FILE (every row and the setup). Every snapshot stands for one schedule point (`point`: the last
 //   one its budget reached); seed pairs compare snapshots at the same point, so a point that one step of a seed
 //   crossed together with the next has no pair row.
+// Gate: --max-nashconv-mbb x exits 1 unless every seed's last snapshot has nashconv_mbb <= x (the exact NashConv on
+//   pushfold and hu-leaf, the perfect-recall bound on reduced; refused on full, which has none).
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -53,6 +64,7 @@
 #include "mccfr_engine/blueprint.hpp"
 #include "mccfr_engine/buckets.hpp"
 #include "mccfr_engine/converge.hpp"
+#include "mccfr_engine/converge_fw.hpp"
 #include "mccfr_engine/hu_flops_eval.hpp"
 #include "mccfr_engine/nlhe_engine.hpp"
 #include "spot/spot.hpp"
@@ -78,10 +90,24 @@ struct Args {
   bool epoch_given = false;
   int64_t cfr_per_step = 10, value_deals = int64_t(1) << 18;
   double value_se = 0, value_seconds = 0;
+  double max_nashconv_mbb = kNaN;  // the gate (NaN: none)
+  cv::FwArgs fw;                   // --trainer fw
+  bool fw_given = false, fw_threads_given = false;
+  cv::FwGame fw_game() const {
+    return game == "reduced" ? cv::FwGame::kFlopSet : game == "full" ? cv::FwGame::kFull : cv::FwGame::kClass;
+  }
 };
 
 [[noreturn]] void usage(const std::string& why) {
   throw std::invalid_argument(why + " (see the header of tools/mccfr/mc11c_converge.cpp)");
+}
+
+// Game (d)'s flops for the full-width trainer: the 1,755 canonical flops weighted by their class sizes (the whole
+// deal: buckets and classes are suit-isomorphism invariant, mc11c.md §10.5).
+std::vector<nlhe::GameSettings::Flop> canonical_flop_set() {
+  std::vector<nlhe::GameSettings::Flop> out;
+  for (const auto& f : gs::bench::canonical_flops()) out.push_back({f.cards, double(f.multiplicity)});
+  return out;
 }
 
 Args parse(int argc, char** argv) {
@@ -135,13 +161,25 @@ Args parse(int argc, char** argv) {
     else if (k == "--csv") a.csv = val();
     else if (k == "--json") a.json_out = val();
     else if (k == "--label") a.label = val();
+    else if (k == "--max-nashconv-mbb") a.max_nashconv_mbb = std::stod(val());
+    else if (k == "--fw-preflop") a.fw.preflop = val(), a.fw_given = true;
+    else if (k == "--backend") a.fw.backend = val(), a.fw_given = true;
+    else if (k == "--gpu-fraction") a.fw.gpu_fraction = std::stod(val()), a.fw_given = true;
+    else if (k == "--gpu-memory-gb") a.fw.gpu_memory_gb = std::stod(val()), a.fw_given = true;
+    else if (k == "--flops-per-iter") a.fw.flops_per_iteration = std::stoi(val()), a.fw_given = true;
+    else if (k == "--resident") a.fw.resident = std::stoi(val()), a.fw_given = true;
+    else if (k == "--fw-threads") a.fw.threads = std::stoi(val()), a.fw_given = a.fw_threads_given = true;
     else usage("unknown option " + k);
   }
   if (a.game != "pushfold" && a.game != "hu-leaf" && a.game != "reduced" && a.game != "full")
     usage("--game pushfold|hu-leaf|reduced|full");
   if (a.game != "pushfold" && a.spot.empty()) usage("--spot FILE is required for --game " + a.game);
   if ((a.game == "reduced" || a.game == "full") && a.abstraction.empty()) usage("--abstraction FP is required");
-  if (a.trainer != "es" && a.trainer != "class-cfr") usage("--trainer es|class-cfr");
+  if (a.trainer != "es" && a.trainer != "class-cfr" && a.trainer != "fw") usage("--trainer es|class-cfr|fw");
+  if (a.fw_given && a.trainer != "fw")
+    usage("--fw-preflop, --backend, --gpu-fraction, --gpu-memory-gb, --flops-per-iter, --resident and --fw-threads "
+          "are --trainer fw options");
+  if (a.game == "full" && std::isfinite(a.max_nashconv_mbb)) usage("--max-nashconv-mbb: --game full has no NashConv");
   if (a.trainer == "class-cfr" && (a.game == "reduced" || a.game == "full"))
     usage("--trainer class-cfr solves the class games (pushfold, hu-leaf) only");
   if ((a.seconds > 0) == (a.iterations > 0)) usage("give one of --seconds or --iterations");
@@ -155,6 +193,10 @@ Args parse(int argc, char** argv) {
   if (a.threads <= 0) a.threads = gs::default_thread_count();
   if (a.eval_threads <= 0) a.eval_threads = a.threads;
   if (a.stack_bb <= 0) a.stack_bb = a.game == "pushfold" ? 10 : 0;
+  if (!a.fw_threads_given) a.fw.threads = a.threads;
+  if (a.trainer == "fw")  // validated here, before any table or abstraction is loaded
+    (void)cv::fw_options(a.fw_game(), a.fw, a.seed,
+                         a.fw_game() == cv::FwGame::kFull ? canonical_flop_set() : std::vector<nlhe::GameSettings::Flop>{});
   return a;
 }
 
@@ -226,11 +268,16 @@ std::string table_dir_file(const Args& a, gs::equity::TableKind k, bool required
   }
 }
 
+// The full deck's heads-up class tables (the class games' terminals; the full-width trainer's on game (d)).
+pf::ClassTables full_deck_tables(const Args& a) {
+  return !a.tables_dir.empty() ? pf::load_equity_tables_from_dir(2, pf::TerminalModel::kTrueGame, a.tables_dir)
+                               : pf::load_equity_tables(2, pf::TerminalModel::kTrueGame, {});
+}
+
 void setup_class_game(const Args& a, Setup& s, const std::string& spot_json) {
   s.tree = std::make_unique<rules::PreflopTree>(compile(spot_json));
   s.bb = double(s.tree->spot().bb);
-  s.tables = !a.tables_dir.empty() ? pf::load_equity_tables_from_dir(2, pf::TerminalModel::kTrueGame, a.tables_dir)
-                                   : pf::load_equity_tables(2, pf::TerminalModel::kTrueGame, {});
+  s.tables = full_deck_tables(a);
   s.cg = std::make_unique<pf::ClassGame>(*s.tree, s.tables, pf::TerminalModel::kTrueGame);
   const nlhe::EqrNeeds need = nlhe::eqr_needs(*s.tree);
   if (need.leaves) {
@@ -607,6 +654,25 @@ int run(const Args& a) {
                 basis.edge_by_values ? "near-indifferent by the reference's values" : "mixed in the reference");
   }
 
+  // The full-width trainer's class tables (once for every seed: on (c) they are an enumeration over the flops).
+  pf::ClassTables fw_tables;
+  std::vector<nlhe::GameSettings::Flop> fw_flops;
+  json fw_info;
+  if (a.trainer == "fw") {
+    const double t0 = now();
+    const cv::FwGame g = a.fw_game();
+    if (g == cv::FwGame::kFull) {
+      s.tables = full_deck_tables(a);
+      fw_flops = canonical_flop_set();
+    }
+    fw_tables = cv::fw_class_tables(g, s.settings, &s.tables, &eval_pool);
+    const double ts = now() - t0;
+    std::printf("# fw: %s game, class tables %s (%.1f s)%s\n", cv::fw_game_name(g),
+                g == cv::FwGame::kFlopSet ? "of the flop set" : "of the full deck", ts,
+                g == cv::FwGame::kFull ? ", 1,755 canonical flops weighted by class size" : "");
+    fw_info = {{"game", cv::fw_game_name(g)}, {"tables_s", ts}, {"seeds", json::array()}};
+  }
+
   // Snapshot schedule.
   const bool by_time = a.schedule == "time";
   const double budget = by_time ? a.seconds : a.iterations;
@@ -624,7 +690,19 @@ int run(const Args& a) {
   for (int si = 0; si < a.seeds; ++si) {
     const uint64_t seed = a.seed + uint64_t(si);
     std::unique_ptr<cv::ConvergeTrainer> tr;
-    if (a.trainer == "class-cfr") {
+    nlhe::FwOptions fwo;
+    if (a.trainer == "fw") {
+      fwo = cv::fw_options(a.fw_game(), a.fw, seed, fw_flops);
+      const double t0 = now();
+      tr = cv::make_fw_trainer(tree, s.settings, fw_tables, fwo, a.cfr_per_step, s.game.get());
+      const double build_s = now() - t0;
+      const nlhe::FullWidthTrainer* fw = cv::full_width_of(*tr);
+      if (si == 0 && fw) std::printf("%s\n", cv::fw_describe(*fw, fwo).c_str());
+      std::printf("# fw seed %llu: built in %.2f s, %lld iterations a step\n", (unsigned long long)seed, build_s,
+                  (long long)std::max<int64_t>(a.cfr_per_step, 1));
+      fw_info["seeds"].push_back({{"seed", seed}, {"build_s", build_s}});
+      if (si == 0 && fw) fw_info["setup"] = cv::fw_describe(*fw, fwo).substr(6);  // without "# fw: "
+    } else if (a.trainer == "class-cfr") {
       pf::SolveOptions so;
       so.pool = &train_pool;
       tr = cv::make_class_cfr_trainer(*s.cg, so, a.cfr_per_step);
@@ -688,6 +766,29 @@ int run(const Args& a) {
       rows[size_t(si)].push_back(std::move(r));
     };
     points[size_t(si)] = cv::run_schedule(sched, progress, step, snapshot);
+    if (const nlhe::FullWidthTrainer* fw = cv::full_width_of(*tr)) {
+      json& js = fw_info["seeds"].back();
+      js["iterations"] = fw->iterations();
+      js["train_s"] = train_s;
+      js["preflop_s"] = fw->preflop_seconds();
+      std::string line = "# fw seed " + std::to_string(seed) + ": " + std::to_string(fw->iterations()) +
+                         " iterations in " + f6(train_s) + " s, preflop " + f6(fw->preflop_seconds()) + " s";
+      if (const nlhe::TiedRootValues* p = fw->postflop()) {
+        const nlhe::FwPostflopStats st = p->stats();
+        line += "; postflop " + f6(st.seconds) + " s (build " + f6(st.build_s) + ", expand " + f6(st.expand_s) +
+                ", traverse " + f6(st.traverse_s) + ", contract " + f6(st.contract_s) + ", apply " + f6(st.apply_s) +
+                "), " + std::to_string(st.engine_builds) + " engine builds, " + std::to_string(st.flop_traversals) +
+                " flop traversals, " + std::to_string(st.skipped) + " skipped; memory " +
+                f6(double(fw->memory_bytes()) / 1e6) + " MB";
+        js["postflop"] = {{"seconds", st.seconds},           {"build_s", st.build_s},
+                          {"expand_s", st.expand_s},         {"traverse_s", st.traverse_s},
+                          {"contract_s", st.contract_s},     {"apply_s", st.apply_s},
+                          {"engine_builds", st.engine_builds}, {"flop_traversals", st.flop_traversals},
+                          {"skipped", st.skipped},           {"table_bytes", p->table_bytes()},
+                          {"memory_bytes", p->memory_bytes()}};
+      }
+      std::printf("%s\n", line.c_str());
+    }
     if (points[size_t(si)].size() < sched.size()) {
       std::string skipped;
       size_t j = 0;
@@ -756,8 +857,23 @@ int run(const Args& a) {
       for (const auto& r : v) rs.push_back(row_json(r));
     j["rows"] = rs;
     j["pairs"] = pairs;
+    if (a.trainer == "fw") j["fw"] = fw_info;
     std::ofstream f(a.json_out);
     f << j.dump(1) << "\n";
+  }
+  // The gate: every seed's last snapshot.
+  if (std::isfinite(a.max_nashconv_mbb)) {
+    bool ok = true;
+    for (const auto& v : rows) {
+      const double nc = v.empty() ? kNaN : v.back().m.nc;
+      const bool pass = std::isfinite(nc) && nc <= a.max_nashconv_mbb;
+      std::printf("# gate: seed %d, %llu iterations: nashconv %s mbb %s %g\n", v.empty() ? -1 : v.back().seed,
+                  v.empty() ? 0ULL : (unsigned long long)v.back().iters, f6(nc).c_str(), pass ? "<=" : "NOT <=",
+                  a.max_nashconv_mbb);
+      ok = ok && pass;
+    }
+    std::printf("# gate %s\n", ok ? "passed" : "FAILED");
+    if (!ok) return 1;
   }
   return 0;
 }

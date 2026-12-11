@@ -19,7 +19,8 @@ target_include_directories(gpusolver_mccfr PUBLIC ${PROJECT_SOURCE_DIR}/include 
 target_include_directories(gpusolver_mccfr SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MIT
 target_link_libraries(gpusolver_mccfr
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gs_pushfold gs_mccfr_rules gs_abs gs_equity gs_poker gs_platform
-  PRIVATE gs_mccfr gpusolver_options)
+  PRIVATE gs_mccfr gpusolver_options
+          gpusolver_gpu)  # MC11c's full-width trainer builds the HU engines (CpuSolver, HybridSolver: fw_engines.cpp)
 
 # M1 validation (docs/design/mc6.md §5): ES on push/fold against the exact references, determinism.
 add_executable(mc6_validate tools/mccfr/mc6_validate.cpp)
@@ -75,3 +76,47 @@ add_test(NAME mc11c_converge_schedule_points_smoke
 set_tests_properties(mc11c_converge_schedule_points_smoke PROPERTIES
                      PASS_REGULAR_EXPRESSION "seed 2: no snapshot at schedule points 0 1 2 3 5 .*pair,run,pushfold,class-cfr,1,2,11,"
                      FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+# MC11c step 2 (mc11c.md §10.11 U4): the full-width blueprint trainer, --trainer fw. Gates on (a) and (b): the last
+# snapshot's exact NashConv at or below the references' 1e-6 bb (pushfold_exact's DCFR, which fw's preflop follows
+# bit for bit, reaches it at 400, 14,600 and 19,000 iterations; measured at 1,000, 15,000 and 20,000: 2.5e-7,
+# 8.1e-7 and 8.7e-7 bb, 0.3, 15 and 19 s on the Mac with the reference solves). Smokes of the blueprint games: the
+# tiny reduced game of the smoke above, and the full deal with 2 flops drawn and 2 engines resident per root;
+# --game full without them is refused.
+add_test(NAME mc11c_converge_fw_pushfold_gate
+         COMMAND mc11c_converge --game pushfold --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw
+                 --cfr-per-step 100 --iterations 1000 --snapshots 2 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_hu_leaf_eqr_gate
+         COMMAND mc11c_converge --game hu-leaf --leaf eqr --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw --cfr-per-step 1000
+                 --iterations 15000 --snapshots 1 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_hu_leaf_equity_gate
+         COMMAND mc11c_converge --game hu-leaf --leaf equity --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity --trainer fw --cfr-per-step 1000
+                 --iterations 20000 --snapshots 1 --threads 2 --max-nashconv-mbb 1e-3)
+add_test(NAME mc11c_converge_fw_reduced_smoke
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --boards Kd7h2c --trainer fw --cfr-per-step 4
+                 --iterations 16 --snapshots 2 --first 4 --threads 2 --eval-threads 2)
+set_tests_properties(mc11c_converge_fw_reduced_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "csv,run,reduced,fw,1,1,1,[^,]*,16,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+add_test(NAME mc11c_converge_fw_full_smoke
+         COMMAND mc11c_converge --game full --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --stack 5 --lean --tables-dir ${PROJECT_SOURCE_DIR}/tests/data/equity
+                 --trainer fw --flops-per-iter 2 --resident 2 --cfr-per-step 2 --iterations 4 --snapshots 1
+                 --value-deals 4096 --threads 2 --eval-threads 2)
+set_tests_properties(mc11c_converge_fw_full_smoke PROPERTIES
+                     PASS_REGULAR_EXPRESSION "csv,run,full,fw,1,0,0,[^,]*,4,"
+                     FAIL_REGULAR_EXPRESSION "mc11c_converge: ")
+add_test(NAME mc11c_converge_fw_full_needs_sampling
+         COMMAND mc11c_converge --game full --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --trainer fw --iterations 4)
+set_tests_properties(mc11c_converge_fw_full_needs_sampling PROPERTIES
+                     PASS_REGULAR_EXPRESSION "--game full needs --flops-per-iter m and --resident R")
+# 32 flops at 100 bb, full width: about 560 GB of engines, refused before any engine is built (no machine it runs on
+# has that much memory).
+add_test(NAME mc11c_converge_fw_memory_refusal
+         COMMAND mc11c_converge --game reduced --spot ${PROJECT_SOURCE_DIR}/schemas/examples/v2/hu_100bb_blueprint.ispot
+                 --abstraction synthetic:mod:4,4,4 --lean --flops 32 --trainer fw --iterations 4 --threads 2)
+set_tests_properties(mc11c_converge_fw_memory_refusal PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the engines need about [0-9.]+ GB of host memory")

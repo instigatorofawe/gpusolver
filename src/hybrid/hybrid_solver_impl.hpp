@@ -464,6 +464,8 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       else
         return false;
     }
+    void set_root_reach(int q, std::span<const float> w) override { gs::detail::tied_set_root_reach(m.eng, q, w); }
+    std::span<const float> root_cfv(int p) const override { return gs::detail::tied_root_cfv(m.eng, p); }
     void check() const override { gs::detail::tied_check(m.eng, "HybridSolver"); }
     // The device's copy of the river buckets of its boards (once per bucket map) and the node list.
     void prepare(const TiedTables& t, const TiedBuckets& ids) {

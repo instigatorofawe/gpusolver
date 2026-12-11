@@ -36,6 +36,11 @@ void tied_contract(CpuEngine& e, TiedScratch& s, int p, const TiedTables& t, con
 void tied_write_average(CpuEngine& e, TiedScratch& s, const TiedTables& t, const double* C, const TiedBuckets& ids,
                         bool skip_device);
 
+// MC11c coupling: the root reach of q (the engine's initial weights, the reach every traversal starts from) and p's
+// root cfvs of the last traversal (host rows: the root is never a device board).
+void tied_set_root_reach(CpuEngine& e, int q, std::span<const float> w);
+std::span<const float> tied_root_cfv(const CpuEngine& e, int p);
+
 // CpuSolver's TiedAccess: everything on the host arena.
 class CpuTiedAccess final : public TiedAccess {
  public:
@@ -51,6 +56,8 @@ class CpuTiedAccess final : public TiedAccess {
   void write_average(const TiedTables& t, const double* C, const TiedBuckets& ids) override {
     tied_write_average(e_, s_, t, C, ids, false);
   }
+  void set_root_reach(int q, std::span<const float> w) override { tied_set_root_reach(e_, q, w); }
+  std::span<const float> root_cfv(int p) const override { return tied_root_cfv(e_, p); }
 
  private:
   CpuEngine& e_;
