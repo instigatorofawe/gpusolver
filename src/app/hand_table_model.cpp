@@ -1,6 +1,7 @@
 #include "app/hand_table_model.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace gs::app {
 
@@ -54,11 +55,19 @@ void HandTableModel::set_values_stamp(uint64_t stamp, bool solving) {
     l.failed.clear();
     if (!l.known) continue;
     if (frozen_) {
-      refresh_queue_.emplace_back(w, true);
+      queue_refresh(w);
     } else {
-      l.loaded.clear();  // pages reload as they are needed; the old rows show until then
+      // Pages reload as they are needed; the old rows show until then.
+      l.stale.insert(l.loaded.begin(), l.loaded.end());
+      l.loaded.clear();
     }
   }
+}
+
+void HandTableModel::queue_refresh(const std::string& within) {
+  for (const auto& [w, f] : refresh_queue_)
+    if (w == within) return;
+  refresh_queue_.emplace_back(within, true);
 }
 
 HandTableModel::Level& HandTableModel::level(const std::string& within, int depth) {
@@ -185,31 +194,89 @@ void HandTableModel::collapse_all() {
   rebuild();
 }
 
+uint64_t HandTableModel::count(const Level& l) const {
+  if (!l.known) return 0;
+  uint64_t n = l.rows.size();
+  for (uint32_t j = 0; j < l.rows.size(); ++j) {
+    if (!can_expand(l, j) || !expanded_.count(l.rows[j]->key)) continue;
+    if (const auto it = levels_.find(l.rows[j]->key); it != levels_.end()) n += count(it->second);
+  }
+  return n;
+}
+
+// Level by level, in row order: a row expands once its child count is known and fits. The rows of the level
+// load first (wanted() asks for every page above the last level while expand-all runs); child counts come
+// from the row (`hand` children: one row per hand) or from a probe of the child's first page. Waits (returns
+// with expand_all_ set) while a row or a count is missing; a later delivery resumes it.
 void HandTableModel::expand_all_step() {
-  bool changed = true;
-  while (changed) {
-    changed = false;
+  if (!expand_all_) return;
+  Level& top = level("", 0);
+  if (!top.known) return;
+  const size_t levels = set_.chain.size();
+  for (size_t d = 0; d + 1 < levels; ++d) {
     std::vector<Flat> now;
-    walk(level("", 0), now);
-    size_t visible = now.size();
+    walk(top, now);
+    uint64_t visible = count(top);
+    bool blocked = false;
+    int probes = 0;
     for (const Flat& f : now) {
-      if (!can_expand(*f.level, f.index)) continue;
-      const std::string& key = f.level->rows[f.index]->key;
-      if (expanded_.count(key)) continue;
-      Level* c = find_level(key);
-      if (!c) c = &level(key, f.level->depth + 1);  // probed: its first page gives the count
-      if (!c->known) continue;
-      std::vector<Flat> sub;
-      walk(*c, sub);
-      if (visible + sub.size() > size_t(kMaxVisible)) {
-        status_ = "Expanded up to the 20,000-row limit; some groups stay collapsed";
+      if (size_t(f.level->depth) != d) continue;
+      const auto& r = f.level->rows[f.index];
+      if (!r) {
+        blocked = true;  // its page is on its way
         continue;
       }
-      expanded_.insert(key);
-      visible += sub.size();
-      changed = true;
+      if (expanded_.count(r->key)) {
+        // Counted in `visible` once its count is known (expanded by hand before: maybe not yet).
+        Level& cl = level(r->key, int(d) + 1);
+        if (!cl.known) {
+          if (set_.chain[d + 1] == "hand") {
+            presize(cl, r->hands);
+            visible += r->hands;
+          } else {
+            blocked = true;
+          }
+        }
+        continue;
+      }
+      std::optional<uint64_t> n;
+      Level* c = find_level(r->key);
+      if (c && c->known) {
+        n = count(*c);
+      } else if (set_.chain[d + 1] == "hand") {
+        n = r->hands;
+      } else if (c) {
+        ++probes;  // in flight
+      } else if (probes < kProbes) {
+        level(r->key, int(d) + 1);  // probed: its first page gives the count
+        ++probes;
+      }
+      if (blocked || !n) {
+        blocked = true;
+        if (probes >= kProbes) break;
+        continue;
+      }
+      if (visible + *n > uint64_t(kMaxVisible)) {
+        status_ = "Expanded up to the 20,000-row limit; some groups stay collapsed";
+        expand_all_ = false;
+        return;
+      }
+      expanded_.insert(r->key);
+      Level& cl = level(r->key, int(d) + 1);
+      if (!cl.known) presize(cl, *n);
+      visible += *n;
     }
+    if (blocked) return;
   }
+  expand_all_ = false;  // done
+}
+
+// A level whose row count is known before its first page (a `hand` level: its parent row's hands): its rows
+// show as placeholders, and pages load as they come into view.
+void HandTableModel::presize(Level& l, uint64_t n) {
+  l.known = true;
+  l.total = n;
+  l.rows.assign(size_t(n), std::nullopt);
 }
 
 std::optional<HandTableRow> HandTableModel::totals() const {
@@ -278,6 +345,10 @@ std::vector<std::pair<std::string, uint32_t>> HandTableModel::wanted() const {
   // Levels without their first page: the top, expanded rows, expand-all probes.
   for (const auto& [w, l] : levels_)
     if (!l.known) want(l, 0);
+  // Expand-all: every page above the last level (the rows it decides on).
+  if (expand_all_)
+    for (const Flat& f : flat_)
+      if (size_t(f.level->depth) + 1 < set_.chain.size()) want(*f.level, f.index / kPageSize);
   // Pages of the viewport plus one page ahead.
   const size_t a = size_t(std::max(0, view_first_));
   const size_t b = std::min(flat_.size(), a + size_t(std::max(0, view_count_)) + kPageSize);
@@ -299,7 +370,7 @@ std::vector<HandTableRequest> HandTableModel::requests() {
     HandTableQuery q = query_for(w, l->depth, 0);
     q.limit = uint32_t(std::min<uint64_t>(5000, uint64_t(*l->loaded.rbegin() + 1) * kPageSize));
     Pending p;
-    p.within = w, p.generation = generation_, p.refresh = true, p.cache_key = cache_key(q);
+    p.within = w, p.generation = generation_, p.stamp = stamp_, p.refresh = true, p.cache_key = cache_key(q);
     const uint64_t id = next_id_++;
     inflight_[id] = p;
     out.push_back({id, std::move(q)});
@@ -320,7 +391,7 @@ std::vector<HandTableRequest> HandTableModel::requests() {
         continue;
       }
       Pending p;
-      p.within = w, p.page = page, p.generation = generation_, p.cache_key = key;
+      p.within = w, p.page = page, p.generation = generation_, p.stamp = stamp_, p.cache_key = key;
       l->pending.insert(page);
       const uint64_t id = next_id_++;
       inflight_[id] = p;
@@ -341,8 +412,28 @@ void HandTableModel::apply_page(Level& l, uint32_t page, const HandTablePage& p,
     l.total = p.total_rows;
     l.rows.assign(size_t(l.total), std::nullopt);
     l.loaded.clear();
+    l.stale.clear();
   }
   if (l.depth == 0 || page == 0) l.totals = p.totals;
+  // A key shows once per level: rows of other pages (another order: an older stamp, or a frozen order) with a
+  // key of this page become placeholders, and their pages reload when in view.
+  std::unordered_set<std::string> keys;
+  for (const auto& r : p.rows) keys.insert(r.key);
+  std::vector<uint32_t> hit;
+  for (const std::set<uint32_t>* pages : {&l.loaded, &l.stale})
+    for (const uint32_t q : *pages) {
+      if (q == page) continue;
+      bool any = false;
+      for (size_t idx = size_t(q) * kPageSize; idx < std::min(l.rows.size(), size_t(q + 1) * kPageSize);
+           ++idx)
+        if (l.rows[idx] && keys.count(l.rows[idx]->key)) {
+          l.rows[idx].reset();
+          dirty.insert({&l, uint32_t(idx)});
+          any = true;
+        }
+      if (any) hit.push_back(q);
+    }
+  for (const uint32_t q : hit) l.loaded.erase(q), l.stale.insert(q);
   for (size_t j = 0; j < p.rows.size(); ++j) {
     const size_t idx = size_t(page) * kPageSize + j;
     if (idx >= l.rows.size()) break;
@@ -350,6 +441,7 @@ void HandTableModel::apply_page(Level& l, uint32_t page, const HandTablePage& p,
     dirty.insert({&l, uint32_t(idx)});
   }
   l.loaded.insert(page);
+  l.stale.erase(page);
 }
 
 void HandTableModel::apply_refresh(Level& l, const HandTablePage& p,
@@ -392,18 +484,34 @@ void HandTableModel::deliver(uint64_t id, const HandTablePage& page) {
     rebuild();
     drop_level(p.within);
     status_ = "Group no longer present";
+    expand_all_ = false;  // the rows it counted on changed
     return;
   }
   if (!page.status.ok()) {
     status_ = page.status.message;
     if (!p.refresh) l->failed.insert(p.page);
+    expand_all_ = false;  // it would wait for this page
     return;
   }
   if (p.refresh) {
+    if (p.stamp != stamp_) return;  // a newer refresh or reload is on its way
     apply_refresh(*l, page, dirty);
   } else {
-    cache_put(p.cache_key, page);
-    apply_page(*l, p.page, page, dirty);
+    cache_put(p.cache_key, page);  // under the stamp it was made for
+    if (p.stamp == stamp_) {
+      apply_page(*l, p.page, page, dirty);
+    } else if (frozen_) {
+      // Asked before the values changed while solving: its rows are in the frozen order; refresh them by key.
+      apply_page(*l, p.page, page, dirty);
+      queue_refresh(p.within);
+    } else if (!l->known) {
+      // The level's first page: show it and ask again.
+      apply_page(*l, p.page, page, dirty);
+      l->loaded.erase(p.page);
+      l->stale.insert(p.page);
+    } else {
+      return;  // asked again under the new stamp when in view
+    }
   }
   if (expand_all_) expand_all_step();
   rebuild(std::move(dirty));

@@ -2,6 +2,7 @@
 // text for query_hands; hold'em behaviour and view-state strings unchanged when hand_expr is empty.
 #include <string>
 
+#include "app/deep_link.hpp"
 #include "app/filter_set.hpp"
 #include "app/hand_math.hpp"
 #include "app/view_state.hpp"
@@ -167,4 +168,25 @@ TEST(app_pl6_filter_plo_picks) {
     CHECK(x.error.empty());
     CHECK(api::check_hand_filter("plo4", x.text).status.ok());
   }
+}
+
+TEST(app_pl6_filter_deep_link_hand_expr) {
+  // Deep links carry hand_expr in the `f=` JSON ("hand"), only when set: other links are unchanged.
+  ViewState v;
+  v.filter.typed = "top_pair";
+  const std::string plain = encode_link_view(v);
+  const auto f = plain.find(";f=");
+  CHECK(f != std::string::npos);
+  if (f != std::string::npos)
+    CHECK_STR(base64url_decode(plain.substr(f + 3)).value_or(""), "{\"expr\":\"top_pair\"}");
+  CHECK(decode_link_view(plain).filter == v.filter);
+  v.filter.hand_expr = "AA**:$ds";
+  CHECK(encode_link_view(v) != plain);
+  CHECK(decode_link_view(encode_link_view(v)).filter == v.filter);
+  // hand_expr as the only clause survives (it used to leave an empty `f=` object).
+  ViewState h;
+  h.filter.hand_expr = "(AA**,KK**):$ds";
+  const ViewState back = decode_link_view(encode_link_view(h));
+  CHECK(back.filter == h.filter && !back.filter.empty());
+  CHECK_STR(back.filter.hand_expr, h.filter.hand_expr);
 }

@@ -159,7 +159,8 @@ int main(int argc, char** argv) {
   q.group_by = {"made"};
   q.filter = "RROO,AxKx**,$0g:$ds";
   run("made, heavy PL2 filter (cold: evaluates it)", q, true);
-  q.filter = "made:top_pair && (flush_draw || wrap) && {$ds}";
+  // (The board is rainbow: a backdoor flush draw or a gutshot, so the filter selects hands.)
+  q.filter = "made:top_pair && (backdoor_flush_draw || gutshot) && {$ds}";
   run("made, category + PL2 filter", q, true);
   q.filter = "eq >= 60 && {AA**,KK**}";
   run("made, equity + PL2 filter (re-evaluated)", q, true);

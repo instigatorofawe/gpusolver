@@ -468,6 +468,26 @@ TEST(plo_query_filters) {
   // Cached filter bits give the same answer the second time.
   check("made:straight",
         [&](size_t i) { return cl.classify(s.hs.cards[i]).made == uint8_t(PloMade::kStraight); });
+  // A value term on a view without those values is refused, not silently false (nor its negation true).
+  HandQueryView nv = v;
+  nv.equity = {};
+  HandTableQuery q;
+  q.group_by = {"pair"};
+  for (const char* f : {"eq > 50", "!(eq > 50)", "made:straight || eq >= 0"}) {
+    q.filter = f;
+    const HandTablePage p = query_hands(nv, q, cache);
+    CHECK(p.status.code == gs::api::Code::kUnsupported && p.status.location == "filter" && p.rows.empty());
+  }
+  q.filter = "ev < 10";
+  CHECK(query_hands(nv, q, cache).status.ok());  // EV is there
+  nv.ev = {};
+  CHECK(query_hands(nv, q, cache).status.code == gs::api::Code::kUnsupported);
+  nv = v;
+  nv.pot = 0;  // ev is in % of the pot
+  CHECK(query_hands(nv, q, cache).status.code == gs::api::Code::kUnsupported);
+  q.filter = "made:straight";
+  nv.ev = {}, nv.equity = {};
+  CHECK(query_hands(nv, q, cache).status.ok());
 }
 
 TEST(plo_query_filter_check) {
@@ -552,6 +572,11 @@ TEST(plo_query_cache_bound) {
   for (int i = 0; i < 2000; ++i) small.insert("y" + std::to_string(i), std::make_shared<E>());
   CHECK(small.find("x1") == nullptr && e1 && e1->bytes() == 600);
   CHECK(small.bytes() <= small.max_bytes());
+  // Hits return the same pointer; a second insert under a key keeps (and returns) the first entry.
+  auto e2 = small.insert("x2", std::make_shared<E>());
+  CHECK(small.find("x2") == e2 && small.find("x2") == e2);
+  auto e3 = std::make_shared<E>();
+  CHECK(small.insert("x2", e3) == e2 && small.find("x2") == e2);
   small.clear();
   CHECK(small.entries() == 0 && small.bytes() == 0);
 }
@@ -631,6 +656,8 @@ TEST(plo_query_omaha_river_invariant) {
   for (int p = 0; p < 2; ++p) {
     const HandSet &me = *d.hands[p], &op = *d.hands[1 - p];
     bool ok = true;
+    std::vector<HandRank> rank(size_t(op.size()));  // each opponent hand evaluated once
+    for (int j = 0; j < op.size(); ++j) rank[size_t(j)] = evaluate_omaha(op.cards[size_t(j)].cards(), board);
     for (int i = 0; i < me.size(); i += 5) {
       double all = 0, score = 0;
       const HandRank ri = evaluate_omaha(me.cards[size_t(i)].cards(), board);
@@ -638,7 +665,7 @@ TEST(plo_query_omaha_river_invariant) {
         if (me.masks[size_t(i)] & op.masks[size_t(j)]) continue;
         const double r = d.reach[1 - p][size_t(j)];
         all += r;
-        const HandRank rj = evaluate_omaha(op.cards[size_t(j)].cards(), board);
+        const HandRank rj = rank[size_t(j)];
         score += r * (ri > rj ? 1.0 : ri == rj ? 0.5 : 0.0);
       }
       ok = ok && rel_close(d.matchups[p][size_t(i)], all, 1e-5);

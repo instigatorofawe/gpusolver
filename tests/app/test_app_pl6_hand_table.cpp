@@ -2,6 +2,7 @@
 // PLO4 node (no engine): pages and placeholders, prefetch, expand / collapse, expand-all cap, stale `within`,
 // refreshes with frozen order, the page cache, stale deliveries.
 #include <algorithm>
+#include <cstdio>
 #include <map>
 #include <random>
 #include <string>
@@ -39,12 +40,13 @@ struct Server {
     hs = gs::hand_set_from_dense(space, dense, bm);
     set_values(1.0);
   }
-  void set_values(double scale) {
+  // `mult` reorders the EVs (another multiplier: another order), `scale` scales them.
+  void set_values(double scale, uint32_t mult = 104729u) {
     const size_t m = size_t(hs.size());
     reach.assign(m, 0), ev.assign(m, 0), equity.assign(m, 0), strategy.assign(2 * m, 0);
     for (size_t i = 0; i < m; ++i) {
       reach[i] = 0.25f + float((hs.ids[i] * 7919u) % 1000) / 1000.f;
-      ev[i] = float(scale * double((hs.ids[i] * 104729u) % 1000));
+      ev[i] = float(scale * double((hs.ids[i] * mult) % 1000));
       equity[i] = float((hs.ids[i] % 997) / 997.0);
       strategy[i] = float(((hs.ids[i] / 3) % 100) / 100.0);
       strategy[m + i] = 1 - strategy[i];
@@ -92,6 +94,36 @@ std::vector<std::string> keys(const HandTableModel& m) {
     out.push_back(r.loaded ? r.row->key : "?");
   }
   return out;
+}
+
+// Every loaded row's key appears once in the flat model.
+bool unique_keys(const HandTableModel& m) {
+  std::vector<std::string> k;
+  for (const auto& x : keys(m))
+    if (x != "?") k.push_back(x);
+  std::sort(k.begin(), k.end());
+  return std::adjacent_find(k.begin(), k.end()) == k.end();
+}
+
+// The top level's rows [first, first + n) (depth 0, in flat order) equal a fresh query's: loaded, same keys
+// and EVs.
+int top_mismatches(const HandTableModel& m, Server& s, int first, int n) {
+  api::HandTableQuery q = m.query_for("", 0, 0);
+  q.offset = uint32_t(first), q.limit = uint32_t(n);
+  const api::HandTablePage fresh = s.serve(q);
+  std::vector<HandTableVisibleRow> top;
+  for (int i = 0; i < m.row_count(); ++i)
+    if (m.row(i).depth == 0) top.push_back(m.row(i));
+  int bad = 0;
+  for (int i = 0; i < n; ++i) {
+    if (size_t(first + i) >= top.size() || size_t(i) >= fresh.rows.size()) {
+      ++bad;
+      continue;
+    }
+    const auto& r = top[size_t(first + i)];
+    if (!r.loaded || r.row->key != fresh.rows[size_t(i)].key || r.row->ev != fresh.rows[size_t(i)].ev) ++bad;
+  }
+  return bad;
 }
 
 }  // namespace
@@ -336,4 +368,138 @@ TEST(app_pl6_hand_table_cache_and_generations) {
   const std::string k1 = m.cache_key(q);
   m.set_values_stamp(9, false);
   CHECK(m.cache_key(q) != k1);
+}
+
+// Pages in flight when the values stamp changes (review finding): not kept with the old values.
+TEST(app_pl6_hand_table_stamp_in_flight) {
+  for (const bool solving : {false, true}) {
+    Server s(30000, 7);
+    HandTableModel m;
+    m.set_context({"sol", "p", 0});
+    m.set_settings(settings({"hand"}));
+    drain(m, s);
+    m.set_viewport(2000, 40);
+    const auto rq = m.requests();
+    CHECK_EQ(rq.size(), size_t(2));  // pages 10 and 11
+    std::vector<api::HandTablePage> old;
+    for (const auto& r : rq) old.push_back(s.serve(r.query));  // answered with the old values
+    s.set_values(2.0);                                         // same order (by reach), new EVs
+    m.set_values_stamp(2, solving);
+    if (solving) {
+      // The refresh goes out first and answers before the old pages.
+      const auto rf = m.requests();
+      CHECK(rf.size() == 1 && rf[0].query.limit == 400);
+      for (const auto& r : rf) m.deliver(r.id, s.serve(r.query));
+    }
+    for (size_t i = 0; i < rq.size(); ++i) m.deliver(rq[i].id, old[i]);
+    drain(m, s);
+    CHECK_EQ(top_mismatches(m, s, 2000, 400), 0);
+    CHECK_EQ(m.in_flight(), size_t(0));
+    m.set_viewport(0, 50);  // not solving: the first pages reload when back in view
+    drain(m, s);
+    CHECK_EQ(top_mismatches(m, s, 0, 400), 0);
+  }
+  // A refresh answered after a newer stamp is ignored (the newer refresh carries the values).
+  Server s(3000, 8);
+  HandTableModel m;
+  m.set_settings(settings({"hand"}));
+  drain(m, s);
+  m.set_values_stamp(2, true);
+  const auto r2 = m.requests();
+  const api::HandTablePage p2 = s.serve(r2.at(0).query);
+  s.set_values(3.0);
+  m.set_values_stamp(3, true);
+  const auto r3 = m.requests();
+  m.deliver(r3.at(0).id, s.serve(r3.at(0).query));
+  m.deliver(r2.at(0).id, p2);
+  CHECK_EQ(top_mismatches(m, s, 0, 400), 0);
+}
+
+// A reload in another order: rows of pages out of view keep the old order until they reload, but a key never
+// shows twice (review finding: expanded keys were walked twice).
+TEST(app_pl6_hand_table_reload_no_duplicates) {
+  Server s(30000, 9);
+  HandTableModel m;
+  m.set_context({"sol", "p", 0});
+  HandTableSettings st = settings({"iso", "hand"});
+  st.sort_key = "ev";
+  m.set_settings(st);
+  drain(m, s);
+  m.set_viewport(3000, 40);  // pages 15 and 16
+  drain(m, s);
+  m.set_viewport(0, 50);
+  for (int i = 0; i < 3; ++i) CHECK(m.expand(i * 7));  // expanded keys that will move
+  drain(m, s);
+  CHECK(unique_keys(m));
+  const int before = m.row_count();
+  s.set_values(1.0, 7907u);  // another EV order
+  m.set_values_stamp(2, false);
+  drain(m, s);
+  CHECK(unique_keys(m));
+  CHECK_EQ(top_mismatches(m, s, 0, 50), 0);  // the viewport is in the new order
+  // The row count is the top level plus the expanded groups' hands, each once.
+  api::HandTableQuery tq = m.query_for("", 0, 0);
+  tq.limit = 1;
+  const int expect = int(s.serve(tq).total_rows);
+  int hands = 0;
+  for (int i = 0; i < m.row_count(); ++i) {
+    const auto r = m.row(i);
+    if (r.expanded) hands += int(r.row->hands);
+  }
+  CHECK_EQ(m.row_count(), expect + hands);
+  CHECK(before > 0);
+  // Scrolling back to the stale pages reloads them in the new order.
+  m.set_viewport(3000, 40);
+  drain(m, s);
+  CHECK(unique_keys(m));
+}
+
+// Expand-all over a large level (review finding): every top row is considered, counts come before the
+// expansion, and it stops exactly at the first row that does not fit.
+TEST(app_pl6_hand_table_expand_all_large) {
+  Server s(30000, 3);
+  for (const auto& chain :
+       {std::vector<std::string>{"iso", "hand"}, std::vector<std::string>{"suits", "iso", "hand"}}) {
+    HandTableModel m;
+    m.set_context({"sol", "p", 1});
+    m.set_settings(settings(chain));
+    drain(m, s);
+    m.expand_all();
+    const int q0 = s.queries;
+    drain(m, s);
+    std::printf("  expand-all %s...: %d queries, %d rows, status \"%s\"\n", chain[0].c_str(), s.queries - q0,
+                m.row_count(), m.status().c_str());
+    CHECK(m.row_count() <= HandTableModel::kMaxVisible);
+    CHECK(!m.status().empty());
+    CHECK(unique_keys(m));
+    // Breadth first, in row order: the first expandable row left collapsed (at the shallowest depth) does not
+    // fit, and no row after it at that depth is expanded.
+    int stop_depth = -1, stop_row = -1;
+    for (int d = 0; d + 1 < int(chain.size()) && stop_row < 0; ++d)
+      for (int i = 0; i < m.row_count(); ++i) {
+        const auto r = m.row(i);
+        if (r.depth != d) continue;
+        CHECK(r.loaded);
+        if (r.loaded && r.expandable && !r.expanded) {
+          stop_depth = d, stop_row = i;
+          break;
+        }
+      }
+    CHECK(stop_row >= 0);
+    if (stop_row < 0) continue;
+    api::HandTableQuery q = m.query_for(m.row(stop_row).row->key, stop_depth + 1, 0);
+    q.limit = 1;
+    const uint64_t kids = s.serve(q).total_rows;
+    CHECK(uint64_t(m.row_count()) + kids > uint64_t(HandTableModel::kMaxVisible));
+    for (int i = stop_row + 1; i < m.row_count(); ++i)
+      if (m.row(i).depth == stop_depth) CHECK(!m.row(i).expanded);
+    // Expanded `hand` groups show one row per hand once their pages load (placeholders until then).
+    int leaf_rows = 0, leaf_expect = 0;
+    for (int i = 0; i < m.row_count(); ++i) {
+      const auto r = m.row(i);
+      if (r.depth + 2 == int(chain.size()) && r.expanded) leaf_expect += int(r.row->hands);
+      leaf_rows += r.depth + 1 == int(chain.size());
+    }
+    CHECK_EQ(leaf_rows, leaf_expect);
+  }
 }

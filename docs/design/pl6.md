@@ -135,7 +135,7 @@ One LRU over all entries, bounded by bytes (default 128 MiB: about 70 PLO4 flop 
 insertion evicts least-recently used entries until the total fits; a single entry larger than the bound is
 returned but not kept. Entries are `shared_ptr<const ...>`: a query holds what it uses, so eviction by another
 thread never frees data in use. A mutex guards the map; building happens outside the lock (two threads may
-build the same entry once each; the second insert wins, both results are equal). The classifier is PL2's
+build the same entry once each; the first insert is kept and returned to both, the results being equal). The classifier is PL2's
 `OmahaBoardClassifier::classify` per listed hand (72 ns per hand with card removal, pl2.md §6), so only the
 hands the engine lists are classified, for every K.
 
@@ -177,7 +177,10 @@ text, PLO accepts a PL2 hand expression:
   `{(AA**,KK**):$ds} && made:top_set` (plo_ui.md's example `{AA**,KK**}:$ds && ...` reads `:$ds` outside the
   braces, which the outer grammar has no operator for; it is an error pointing at the `:`).
 
-Keys are plo/1's (plo_taxonomy.hpp). Quoted custom group names are refused with "custom groups are not
+An `eq` / `ev` term on a node whose view has no equity / no EV (or pot 0) is refused with `kUnsupported` at
+`filter` rather than evaluated as false (its negation would select everything): flop and turn nodes have no
+equity and inner nodes no EV until PL4b's value pass (§3.3). Keys are plo/1's (plo_taxonomy.hpp). Quoted custom
+group names are refused with "custom groups are not
 available for PLO yet" (PL6x). Diagnostics carry byte offsets into the whole text (PL2 offsets shifted by the
 brace), one error at most (PL2 stops at the first), PL2 warnings passed through. A PL2 term matches a hand
 when its weight is above 0 (`AA@0` matches nothing; weights are ignored in filters).
@@ -207,6 +210,17 @@ changed, index, count}` for the view adapter (`take_changes()`). Rules from plo_
 20,000 visible rows and says so in `status()`; a `kNotFound` on a level collapses it into its parent with
 "Group no longer present"; a values refresh (`set_values_stamp`) re-requests the loaded pages with order frozen
 (rows updated in place by key, `changed` only). Chain, sort, filter, seat or path changes reset the model.
+
+Refresh details (review fixes): every request carries the values stamp it was made under. Frozen (solving):
+a page answered after the stamp changed is applied (its rows are in the frozen order) and its level refreshed
+again; a refresh answered after a newer stamp is dropped. Not frozen: loaded pages become *stale* (shown until
+they reload when in view); a page answered under an old stamp is dropped and asked again (or, as a level's
+first page, shown as stale); a page applied at a level turns rows of other pages carrying one of its keys into
+placeholders (their pages go stale), so a key shows at most once per level and an expanded key is never walked
+twice. Expand-all works breadth first in row order: while it runs every page above the last level is
+requested; a row expands only once its child count is known (a `hand` child level: the row's `hands`, shown as
+placeholders until their pages come into view; other levels: their first page, at most 32 probes in flight)
+and fits; it stops at the first row that does not fit, with the status line.
 
 ## 4. Gates (numeric)
 
@@ -250,45 +264,73 @@ changed, index, count}` for the view adapter (`take_changes()`). Rules from plo_
 
 | Gate | Result |
 |---|---|
-| G1 aggregation exact | pass: `plo_query_vs_brute_force`, `plo_query_within_chain`, `plo_query_sort_and_pages`, `plo_query_other_k` (PLO5 / PLO6 lists) |
+| G1 aggregation exact | pass: `plo_query_vs_brute_force`, `plo_query_within_chain`, `plo_query_sort_and_pages`, `plo_query_other_k` (a PLO5 river list and a K = 2 hold'em view; PLO6 is not tested) |
 | G2 invariant | pass: `plo_query_omaha_river_invariant` (PLO4 river root, board Kh9h4c2d7h, narrow ranges: `totals.ev` = game value 68.355097 / 31.644903 chips within 1e-5 relative, looser than the planned 1e-6 because per-hand EVs are f32; combos, reach and action frequencies equal the range-level sums within 1e-9; matchups and equity against a brute-force pairwise oracle), `plo_query_omaha_turn_paths` (turn root, child board paths). These live in `tests/test_plo_query.cpp`, not `tests/api` as §5 planned (they need engine headers). |
-| G3 filters | pass: `plo_query_filters`, `plo_query_filter_check`, `plo_query_errors`, `api_pl6_check_hand_filter`, `app_pl6_filter_*` |
-| G4 cache bound | pass: `plo_query_cache_bound` |
-| G5 latency | **pass, provisional**: worst warm query 12.8 ms (gate 16 ms), table below |
-| G6 hold'em unchanged | pass: full ctest on the box, 131 tests, 0 failed (111 passed, 20 skipped by their own guards as on main); `app_pl6_filter_holdem_unchanged` |
-| G7 model | pass: `app_pl6_hand_table_*` (6 tests; the page server runs the real `query_hands` on a synthetic PLO4 turn node rather than a fixed table) |
+| G3 filters | pass: `plo_query_filters` (also: `eq` / `ev` terms on a view without those values are `kUnsupported`), `plo_query_filter_check`, `plo_query_errors`, `api_pl6_check_hand_filter`, `app_pl6_filter_*` (also: deep links carry `hand_expr`) |
+| G4 cache bound | pass: `plo_query_cache_bound` (bytes within the bound after every insert, evicted entries in use stay valid, hits return the same pointer, a second insert under a key returns the first entry) |
+| G5 latency | pass: worst warm query 5.35 ms (`iso_board`; gate 16 ms) in the review-fix run at load 4.0; 12.8 ms in the first run at load 7.7 (table below) |
+| G6 hold'em unchanged | pass: full ctest on the box, 131 tests, 0 failed (111 passed, 20 skipped by their own guards as on main), before and after the review fixes; `app_pl6_filter_holdem_unchanged` |
+| G7 model | pass: `app_pl6_hand_table_*` (9 tests; the page server runs the real `query_hands` on a synthetic PLO4 turn node rather than a fixed table) |
 
-Test counts: `plo_query_*` 11, `api_pl6_*` 2, `app_pl6_*` 10. New sources pass `clang-format` (ColumnLimit 110), the
+Test counts: `plo_query_*` 11, `api_pl6_*` 2, `app_pl6_*` 14. New sources pass `clang-format` (ColumnLimit 110), the
 API per-header check (`gpusolver_api_header_check_hand_query`), `gpusolver_api_noexcept_check` and
 `gpusolver_app_include_check`. Mac: no Metal or GUI files changed; the new and changed sources were compiled
 (syntax only) with Apple clang 21; no Mac run.
 
-**G5** (`plo_query_bench --reps 7`, under `~/gpusolver/.measure.lock`, load average 7.65 / 8.13 / 6.92 from
-other jobs, so provisional): a synthetic PLO4 flop node (board Kh7d2c, full range 211,876 hands of which 190,668
-present after the board, 4 actions, random strategy / EV / equity), all fields asked. Times are the median of 7
-warm runs; "first" is the first call on an empty or partly filled cache.
+**G5** (`plo_query_bench --reps 7`, under `~/gpusolver/.measure.lock`, one run each): a synthetic PLO4 flop
+node (board Kh7d2c, full range 211,876 hands of which 190,668 present after the board, 4 actions, random
+strategy / EV / equity), all fields asked. Times are the median of 7 warm runs; "first" is the first call on an
+empty or partly filled cache. Run 1: the implementation, load average 7.65 / 8.13 / 6.92 from other jobs. Run 2:
+after the review fixes (no change to the aggregation; the "category + PL2" filter now selects hands, see below),
+load average 3.96 / 5.54 / 4.37.
 
-| Query | First (ms) | Warm (ms) | Rows |
-|---|---:|---:|---:|
-| `made` (cold: classifies the board) | 17.25 | 3.84 | 11 |
-| `draw` | 3.57 | 2.40 | 2 |
-| `draw` within the largest made row | 2.44 | 1.10 | 2 |
-| `pair` (cold: preflop facts) | 11.60 | 3.09 | 5 |
-| `top2` within pair / double-suited | 1.52 | 1.21 | 55 |
-| `iso`, top 200 by reach | 4.71 | 4.02 | 16,420 |
-| `hand`, top 200 by EV | 7.17 | 5.14 | 190,668 |
-| `hand` by EV, page at offset 10,000 | 6.64 | 4.90 | 190,668 |
-| `iso_board` (cold: board classes) | 28.98 | 12.76 | 190,668 |
-| `made`, heavy PL2 filter (cold: evaluates it) | 20.87 | 0.40 | 11 |
-| `made`, category + PL2 filter | 6.72 | 0.28 | 0 |
-| `made`, equity + PL2 filter (re-evaluated) | 7.82 | 2.11 | 5 |
-| tiles: 24 hands within made / draw | 1.12 | 0.63 | 13,754 |
+| Query | Run 1 first | Run 1 warm | Run 2 first | Run 2 warm | Rows |
+|---|---:|---:|---:|---:|---:|
+| `made` (cold: classifies the board) | 17.25 | 3.84 | 18.63 | 2.37 | 11 |
+| `draw` | 3.57 | 2.40 | 2.47 | 2.47 | 2 |
+| `draw` within the largest made row | 2.44 | 1.10 | 1.06 | 1.04 | 2 |
+| `pair` (cold: preflop facts) | 11.60 | 3.09 | 12.77 | 2.48 | 5 |
+| `top2` within pair / double-suited | 1.52 | 1.21 | 0.95 | 0.92 | 55 |
+| `iso`, top 200 by reach | 4.71 | 4.02 | 3.65 | 2.86 | 16,420 |
+| `hand`, top 200 by EV | 7.17 | 5.14 | 2.97 | 2.28 | 190,668 |
+| `hand` by EV, page at offset 10,000 | 6.64 | 4.90 | 3.71 | 3.60 | 190,668 |
+| `iso_board` (cold: board classes) | 28.98 | 12.76 | 23.44 | 5.35 | 190,668 |
+| `made`, heavy PL2 filter (cold: evaluates it) | 20.87 | 0.40 | 19.36 | 0.30 | 11 |
+| `made`, category + PL2 filter | 6.72 | 0.28 | 6.26 | 0.29 | 0 / 1 |
+| `made`, equity + PL2 filter (re-evaluated) | 7.82 | 2.11 | 6.95 | 1.92 | 5 |
+| tiles: 24 hands within made / draw | 1.12 | 0.63 | 0.77 | 0.61 | 13,754 |
 
-Cache after the run: 8 entries, 5.0 MB (bound 128 MiB). The first version (one heap-allocated accumulator per
-row, a full sort, `iso_board` grouped by sorting) failed G5 (`hand` by EV 26.8 ms, offset 10,000 55.1 ms,
-`iso_board` 58.9 ms, load 3.4-3.9); §3.2 describes the columnar rows and `nth_element` selection that replaced
-it. `iso_board` is the slowest warm query and the most load-sensitive (7-18 ms across the tuning runs at load
-8-17); a re-measure on a quiet box is a follow-up.
+Times in ms. Cache after each run: 8 entries, 5.0 MB (bound 128 MiB). The gate covers warm queries; first
+queries on a new board cost 12-24 ms (`made`, `pair`, `iso_board`, a heavy PL2 filter). The "category + PL2"
+row of run 1 was `made:top_pair && (flush_draw || wrap) && {$ds}`, which selects nothing on a rainbow flop; run 2
+uses `made:top_pair && (backdoor_flush_draw || gutshot) && {$ds}` (one made row). The first version (one
+heap-allocated accumulator per row, a full sort, `iso_board` grouped by sorting) failed G5 (`hand` by EV
+26.8 ms, offset 10,000 55.1 ms, `iso_board` 58.9 ms, load 3.4-3.9); §3.2 describes the columnar rows and
+`nth_element` selection that replaced it. `iso_board` is the slowest warm query and the most load-sensitive
+(5-18 ms across runs at load 4-17).
+
+**Review fixes** (2026-12-11, after an independent review; each finding checked against the code first, all
+confirmed):
+
+1. HandTableModel applied a page asked before a values stamp change and never asked for it again (and a frozen
+   refresh could be overwritten by a late page). Requests now carry their stamp (§3.6 refresh details):
+   `app_pl6_hand_table_stamp_in_flight` (a 30,000-hand node, pages 10-11 answered with old values after the
+   stamp, frozen and not; a refresh answered after a newer one).
+2. A non-frozen reload left out-of-view pages in the old order, so a key could show twice and an expanded key
+   was walked twice. Rows of other pages with a reloaded page's keys become placeholders:
+   `app_pl6_hand_table_reload_no_duplicates` (`{iso, hand}` by EV, pages 15-16 loaded, three expanded keys, a
+   new EV order).
+3. Expand-all probed only loaded rows and stopped short without a status. It now works breadth first over every
+   row (§3.6): `app_pl6_hand_table_expand_all_large` (`{iso, hand}` with about 11,000 iso rows: 87 queries,
+   exactly 20,000 rows; `{suits, iso, hand}`: 93 queries, 19,999 rows; both stop at the first row that does not
+   fit).
+4. `eq` / `ev` filter terms on a view without those values are `kUnsupported` (§3.4), not silently false.
+5. Deep links carry `hand_expr` (`"hand"` in the `f=` JSON, only when set): `app_pl6_filter_deep_link_hand_expr`.
+6. The pairwise oracle in `plo_query_omaha_river_invariant` evaluates each opponent hand once (11.7 s under
+   ASan in the review).
+7. This document: §3.1 (the first insert is kept), the G1 row (no PLO6 test), G4 (the pointer and first-insert
+   checks are now in `plo_query_cache_bound`); the header's first-query cost (15-30 ms).
+8. The bench's "category + PL2" filter now selects hands (G5 above).
 
 ## 8. Decisions taken by default (for the user)
 

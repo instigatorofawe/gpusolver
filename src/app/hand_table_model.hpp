@@ -76,6 +76,7 @@ class HandTableModel {
   static constexpr uint32_t kPageSize = 200;
   static constexpr int kMaxVisible = 20000;
   static constexpr size_t kCachePages = 64;
+  static constexpr int kProbes = 32;  // expand-all: child-count probes in flight at most
 
   HandTableModel();
 
@@ -85,7 +86,10 @@ class HandTableModel {
   const HandTableContext& context() const { return ctx_; }
   const HandTableSettings& settings() const { return set_; }
   // The values' iteration (NodeView::values_iteration). A new stamp re-requests the loaded rows; with
-  // `solving` the order is frozen (rows updated in place by key).
+  // `solving` the order is frozen (rows updated in place by key, pages in flight too: they are applied and
+  // refreshed again). Without it pages reload as they come into view: rows of the old order show until then,
+  // pages in flight from the old stamp are asked again, and a key shows at most once per level (a reloaded
+  // page turns rows of other pages with its keys into placeholders).
   void set_values_stamp(uint64_t stamp, bool solving);
   uint64_t values_stamp() const { return stamp_; }
 
@@ -96,8 +100,11 @@ class HandTableModel {
 
   bool expand(int i);    // false when the row cannot expand (placeholder, last level, already expanded)
   bool collapse(int i);  // false when it is not expanded
-  // Expands every row, level by level, while the visible rows stay at most kMaxVisible (child counts are
-  // fetched first, so the cap holds exactly); status() says when it stopped short. collapse_all undoes it.
+  // Expands every row, level by level in row order, while the visible rows stay at most kMaxVisible: the
+  // rows of each level are loaded first and every child count is known before its row expands (a `hand`
+  // child level counts the row's hands and shows them as placeholders until their pages come into view;
+  // other levels are probed by their first page, at most kProbes at a time), so the cap holds exactly. It
+  // stops at the first row that does not fit and says so in status(). collapse_all undoes it.
   void expand_all();
   void collapse_all();
 
@@ -124,7 +131,9 @@ class HandTableModel {
     bool known = false;  // the first page arrived (total known)
     uint64_t total = 0;
     std::vector<std::optional<gs::api::HandTableRow>> rows;
-    std::set<uint32_t> loaded, pending, failed;  // page numbers (failed: not asked again until a refresh)
+    // Page numbers. loaded: rows of the current values stamp; stale: rows of an older stamp, shown until the
+    // page reloads (asked for again when in view); failed: not asked again until a refresh.
+    std::set<uint32_t> loaded, stale, pending, failed;
     std::optional<gs::api::HandTableRow> totals;
   };
   struct Flat {
@@ -135,6 +144,7 @@ class HandTableModel {
     std::string within;
     uint32_t page = 0;
     uint64_t generation = 0;
+    uint64_t stamp = 0;    // the values stamp the query was made under
     bool refresh = false;  // a frozen-order refresh (offset 0, all loaded rows)
     std::string cache_key;
   };
@@ -150,6 +160,9 @@ class HandTableModel {
                      std::set<std::pair<const Level*, uint32_t>>& dirty);
   void drop_level(const std::string& within);
   void expand_all_step();
+  uint64_t count(const Level& l) const;  // visible rows of a level and its expanded descendants
+  void queue_refresh(const std::string& within);
+  void presize(Level& l, uint64_t n);
   bool can_expand(const Level& l, uint32_t i) const;
   const gs::api::HandTablePage* cache_get(const std::string& key);
   void cache_put(const std::string& key, const gs::api::HandTablePage& p);

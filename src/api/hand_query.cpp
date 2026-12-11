@@ -1132,6 +1132,11 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   }
   if (holdem && (filter.reads & 1u))
     return fail(Code::kUnsupported, "hold'em hands have no PLO categories", "filter");
+  // A value term on a node without those values would select nothing (and its negation everything): refuse.
+  if ((filter.reads & 2u) && v.equity.empty())
+    return fail(Code::kUnsupported, "equity is not available at this node (eq filter)", "filter");
+  if ((filter.reads & 4u) && (v.ev.empty() || !(v.pot > 0)))
+    return fail(Code::kUnsupported, "EV is not available at this node (ev filter)", "filter");
 
   // ---- Facts ----
   const uint64_t lk = list_key(v);

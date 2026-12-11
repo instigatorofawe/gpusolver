@@ -4,8 +4,8 @@
 // An engine serves a query by filling a HandQueryView for one seat at one node (spans over its own arrays, no
 // copies) and calling query_hands with a HandQueryCache it keeps on its query worker. The cache holds the
 // per-board facts (made categories, draw classes, suit-isomorphism ids) and compiled filter terms, bounded in
-// bytes (LRU), so the first query on a board pays the classification (about 15 ms for a PLO4 flop) and later
-// ones only aggregate. omaha_query_data adapts an OmahaSolver (pl4.md) to the view.
+// bytes (LRU), so the first query on a board pays the classification (15-30 ms for a PLO4 flop, pl6.md §7)
+// and later ones only aggregate. omaha_query_data adapts an OmahaSolver (pl4.md) to the view.
 //
 // Thread safety: query_hands is reentrant; a HandQueryCache may be shared between threads (a mutex guards the
 // map; entries are immutable and shared, so eviction never frees data a query holds).
@@ -75,7 +75,8 @@ class HandQueryCache {
 };
 
 // Serves one query. Never throws: errors are in the page's status (kInvalidArgument with a location for a bad
-// query, kNotFound for a `within` with no hands left, kUnsupported for category keys on a hold'em view).
+// query, kNotFound for a `within` with no hands left, kUnsupported for category keys on a hold'em view and
+// for an `eq` / `ev` filter term on a view without equity / EV, at "filter").
 api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQuery& q,
                                HandQueryCache& cache) noexcept;
 
