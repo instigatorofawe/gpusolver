@@ -148,3 +148,12 @@ target_link_libraries(plo_solve PRIVATE gpusolver_core gpusolver_options)
 if(GPUSOLVER_BUILD_TESTS)
   add_test(NAME plo_solve_smoke COMMAND plo_solve --smoke)
 endif()
+
+# PL4v validation runs of the exact PLO engine (docs/design/pl4v.md §2.2): clairvoyance, sequence-form LP, full-range
+# river (PV3) and turn (PV4) roots.
+add_executable(plo_validate plo_validate.cpp)
+target_link_libraries(plo_validate PRIVATE gpusolver_core gpusolver_options)
+target_include_directories(plo_validate PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+if(GPUSOLVER_BUILD_TESTS)
+  add_test(NAME plo_validate_smoke COMMAND plo_validate --smoke)
+endif()
