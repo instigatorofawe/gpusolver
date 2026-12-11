@@ -203,7 +203,7 @@ class VariantBackend final : public session::SolveBackend {
   std::vector<double> action_freq(int32_t id, const std::vector<double>& reach);
   NodeHeader header(const std::vector<int32_t>& w, size_t i, bool line_freq);
   void fill(const std::vector<int32_t>& w, const NodeQuery& q, NodeView& v);
-  const std::vector<double>& root_ev();  // chips per hand, Pio convention at the root (u + paid)
+  const std::vector<double>& root_ev();  // chips per hand at the root, counting chips already in the pot (u + paid)
   std::string summary_preflop(const std::vector<double>& prof);
 
   bool loaded_;
@@ -746,7 +746,7 @@ std::string VariantBackend::canonical_path(const std::string& any_form, Status& 
     p = k == std::string::npos ? "-" : p.substr(k + 5, p.find('&', k) - (k + 5));
   }
   if (p.rfind("r:", 0) == 0) {
-    out = {Code::kUnsupported, "Pio node ids do not exist for preflop-rooted spots", p};
+    out = {Code::kUnsupported, "\"r:\" node ids do not exist for preflop-rooted spots", p};
     return {};
   }
   const std::vector<int32_t> w = walk(p, out);
