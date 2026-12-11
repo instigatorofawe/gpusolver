@@ -4,7 +4,7 @@ Package PL8 of the PLO roadmap (plo_scope.md §8.2; engine A §4.1.1-§4.1.3, pr
 plo.md §2, §3.3-§3.6; what PL3r left, pl3r.md §9.5; the merged index, pl1m.md). Branch `pl/pl8` from main
 `eda7c06b`, 2026-12-11. PL9 (PLO abstraction tables) is built in parallel on `pl/pl9`.
 
-Status: **design** (this section and §1-§8); results in §9.
+Status: **done on branch `pl/pl8`, not merged** (2026-12-11): the core slice of §1 is built and every gate of §5 passes; the backend port is the next slice (§8, §9.5). Design §1-§8, results §9.
 
 ## 1. Scope
 
@@ -196,3 +196,115 @@ training check about 10 s on 4 threads (in the sanitizer fast-skip list if it is
 - Projection of PLO blueprints for browsing (`Blueprint::root_spot` writes hold'em spots): PL5 / PL10.
 - 6-max PLO4 stores are GBs (§4): no test trains one; the tool reports sizes.
 - Visits per preflop infoset are 97× fewer than hold'em (plo_scope.md §5.5): convergence is PL11's measurement.
+
+## 9. Results (2026-12-11)
+
+### 9.1 What was built
+
+| Item | Files |
+|---|---|
+| `GameVariant`, `PreflopClasses` (PLO4 u16 / PLO5 u32 colex tables, PLO6 indexer; hold'em grid order), `preflop_classes(v)` | `src/mccfr_engine/game_variant.{hpp,cpp}` |
+| `CardBucketing` (prepare per board and street, bucket per hand; 128-byte `BoardState`), `merged_mod_bucketing`, `iso_mod_bucketing`, `holdem_bucketing` | `src/mccfr_engine/kcard_buckets.{hpp,cpp}` |
+| `VariantGame` (K-card deals, classes, Omaha / hold'em ranks, the NLHE game's terminals, MC10 / MC14 postflop, MC11c flop sets, pruning thresholds) | `src/mccfr_engine/variant_game.{hpp,cpp}` |
+| `check_preflop_variant`; `check_preflop` = it + the PL3r refusals; Omaha ranges (PLO grammar, warnings passed through); `game.limit` in the projections | `src/spot/spot.{hpp,cpp}` |
+| Tests (23 cases, about 3 s in Release on the box) | `tests/mccfr_engine/test_pl8_{classes,game,regression,spot}.cpp`, `pl8_testing.hpp` |
+| `pl8_plo bench` / `classes`; CTests `gpusolver_pl8_bench_smoke`, `gpusolver_pl8_classes_plo4` | `tools/mccfr/pl8_plo.cpp`, `cmake/GpusolverMccfr.cmake`, `tests/mccfr_engine/CMakeLists.txt` |
+
+No hold'em game, trainer, store, backend, GUI or Metal source changed; `spot.cpp` changes only paths that a hold'em
+no-limit spot never takes (pinned by G8).
+
+### 9.2 Gates
+
+| Gate | Result |
+|---|---|
+| G1 classes | Burnside 169 / 16,432 / 134,459 / 962,988. Brute-force orbits: PLO4 270,725 hands and PLO5 2,598,960 hands, orbit count = class count, 0 hands off their orbit's class, 0 classes shared by two orbits, sizes sum to C(52, K), table = indexer on every hand (`pl8_classes_plo4_orbits`, `pl8_classes_plo5_orbits`); PLO6: see §9.4 |
+| G2 settlement | 472,192 terminal settlements (PLO4 and PLO5; 2, 3, 6 seats; antes 0 / 7; pot and menu trees; rake 5% cap 300), 217,344 with side pots: utility = `settle_pots` within 1e-9, sums = minus the rake |
+| G3 ranks | 6,300 seat ranks (PLO4 / PLO5 / PLO6) equal the independent oracle |
+| G4 deal | no shared card, ascending hands, PLO4 / PLO5 / PLO6 at 2 seats and at the deck's limit (10 / 9 / 7); seats beyond the limit refused; HU PLO4 class chi-square 16,485 on 16,431 df (z 0.30) over 2^20 deals; weighted ranges P(As) 0.6801 against 0.6800 ± 0.0015; PLO6 weighted ranges refused, all-equal weights accepted as full |
+| G5 K = 2 regression | 0 mismatches in deals, classes, buckets and utilities, equal store hashes and node-visit counts: push/fold HU (`23696eb59ce38a02`), mixed 3 and 6 seats with antes and rake, weighted ranges, restricted flops, MC10 HU blueprint with pruning, MC14 three-way blueprint, pot-limit hold'em blueprint |
+| G6 PLO training | `plo_pot_2_100bb`: 197,184 infosets, 542,256 infoset-actions, 7,098,624 B; deterministic mode equal at 1 and 3 threads; after 2^21 Hogwild iterations the SB raises 50.4% of the top 5% (plo4_eq_v1) against 19.7% of the bottom 30% (which folds 46.1%); a pot-limit blueprint on `synthetic:merged:4:16,32,32` trains with pruning, every template raise is within the pot-limit maximum and some sit exactly at it (the entry's raise `a` would be an all-in under no-limit) |
+| G7 infoset goldens | all 9 pot-limit cases, PLO4 and PLO5: infosets = decisions × classes, infoset-actions = actions × classes (table below) |
+| G8 NLHE unchanged | `check_preflop_variant` = `check_preflop` (text, key, diagnostics) on every no-limit golden case, no `limit` key; no-limit projections carry no `limit`; full suite in §9.3 |
+| G9 microbenchmark | §9.4 (provisional: shared box) |
+
+G7, PLO4 (store bytes from `StoreLayout`, padding included):
+
+| Case | Infosets | Infoset-actions | Store |
+|---|---:|---:|---:|
+| `plo_pot_2_100bb` | 197,184 | 542,256 | 7.1 MB |
+| `plo_pot_2_30bb` | 164,320 | 443,664 | 5.8 MB |
+| `plo_menu_2_100bb` | 279,344 | 788,736 | 10.3 MB |
+| `plo_pot_6_10bb` | 4,798,144 | 9,908,496 | 0.12 GB |
+| `plo_pot_6_100bb_ante` | 15,495,376 | 33,356,960 | 0.41 GB |
+| `plo_pot_6_100bb` | 15,528,240 | 33,455,552 | 0.41 GB |
+| `plo_pot_6_100bb_cap3` | 47,965,008 | 107,991,104 | 1.34 GB |
+| `plo_menu_6_100bb` | 48,014,304 | 104,852,592 | 1.29 GB |
+| `plo_menu_6_100bb_cap3` | 209,918,800 | 481,621,920 | 6.0 GB |
+
+### 9.3 Suite
+
+- Box (linux-clang, Release, `nice -n 10`, `ctest -j4`): **129/129 passed, 0 failed**, the same 20 skipped by their
+  own guards as on main (generated-on-request MCCFR / equity / gs.abs fixtures, the schema validator), 419 s. After the
+  last source change (PLO range warnings in `check_preflop_variant`): `gpusolver_mccfr_tests pl8_` 23/23,
+  `gpusolver_tests spot` 47/47, the spot / API / PL8 CTests 12/12. The build is clean (no warnings).
+- Mac (Apple clang, `macos-asan`: ASan + UBSan, RelWithDebInfo): `gpusolver_mccfr_tests pl8_` 23/23 in 7.8 s (no case
+  near the fast subset's 8 s cut, so nothing joins `fast_skip.txt`), `pl8_plo classes --cards 4` and `bench --smoke`
+  clean. The deterministic store hashes of G5 are the same on the Mac (arm64) as on the box (x86-64). No GUI or Metal
+  source changed, so no app build.
+- `pl8_plo classes` (box, 4 threads): K = 6 brute force over 20,358,520 hands, 962,988 orbits, 0 off-class, 0 shared,
+  5.6 s; K = 5 0.6 s; K = 2 169 orbits. G1 is now brute-force verified for every K.
+
+### 9.4 Microbenchmark (G9; provisional)
+
+`pl8_plo bench --seconds 2 --threads 4`, box (Ryzen 9700X, linux-clang), under `~/gpusolver/.measure.lock`, one
+run, load average 3.8 at the start and 4.8 at the end (other packages running): **provisional**. ns per operation.
+
+| Row | Hold'em | PLO4 | PLO5 | PLO6 |
+|---|---:|---:|---:|---:|
+| deal, HU (classes included) | 80 | 114 | 217 | 234 |
+| deal, 6 seats | 163 | 273 | 571 | 641 |
+| preflop class: table / indexer | | 2.4 / 26.7 | 3.3 (table, 10.4 MB: cache misses) | 32.0 (indexer) |
+| river rank, `evaluate_omaha` per hand | | 53.7 | 82.9 | 120.0 |
+| `OmahaBoardEval` build per board | | 7,767 | 7,792 | 7,809 |
+
+- HU PLO4 postflop buckets per deal (3 streets × 2 seats): merged index mod B (3 prepares + 6 lookups) **563**,
+  lossless Waugh index mod B 332. The merged figure matches PL1m's quiet-box 509 ns per HU traversal.
+- **Deal + bucket, HU PLO4** (deal with classes, 2 Omaha ranks, 6 merged buckets): **967 ns against the 1.5 µs
+  planning figure** of plo_scope.md §4.1.3: passes (provisional).
+- `evaluate_omaha` per hand is slower than the plan's Mac figure (30 ns) on this box; the pair table pays off above
+  7,767 / (53.7 − about 2.5) ≈ 150 hands per board, so ES keeps the naive path (plo_scope.md §3.2's rule holds).
+- ES (Hogwild), µs per MCCFR iteration (two traversals), 1 thread / 4 threads:
+
+| Game | Infoset-actions | 1 thread | 4 threads |
+|---|---:|---:|---:|
+| HU hold'em, `plo_pot` tree as pot-limit hold'em, equity leaves | 5,577 | 0.378 | 0.106 |
+| HU PLO4, `plo_pot_2_100bb`, equity leaves | 542,256 | 0.912 | 0.200 |
+| HU hold'em blueprint (bet 50%, raise max, cap 1; `synthetic:iso` 64 / 2,000 / 2,000) | 3,540,873 | 5.60 | 1.13 |
+| HU PLO4 blueprint, same tree, `synthetic:merged` 64 / 2,000 / 2,000 | 4,077,552 | 9.55 | 2.14 |
+
+  PLO4 costs 1.7× hold'em per iteration on the same blueprint tree (card work: 4-card deals, Omaha ranks, merged
+  lookups); the plan's line model (6.8 µs per thread-iteration on SRP PL1, plo_scope.md §4.1.3) is the right order.
+  These replace the plan's estimates for this tree only; the PL11 run measures the real blueprint.
+
+### 9.5 Decisions for the user, and what remains
+
+Decisions (conservative defaults taken, §7): (1) the API keeps refusing Omaha and pot-limit preflop spots until the
+backend is ported; (2) the variant game is a copy of the NLHE game's settlement and postflop code, pinned to it by the
+K = 2 regression, not a template of `PreflopGame`; (3) the PLO placeholder postflop is the merged index mod B;
+(4) PLO6 weighted preflop ranges are refused; (5) no EQR leaves for PLO; (6) hold'em classes keep the grid order.
+
+Remaining for PL8's next slice (each item small and independent of PL9's quality work):
+
+1. **PL9 adapter** (after both branches merge): a `CardBucketing` over `cardabs::OmahaAbstraction` (pl/pl9's
+   `omaha_abstraction.hpp`): `prepare` stores its `OmahaBoard` (a `MergedBoard` + slice pointer + base, about 104 B,
+   trivially copyable: fits `BoardState`'s 128 B), `bucket` = `abs.bucket(board, hole)`, `buckets(slot)` =
+   `num_buckets(street)` (u32: board-local flop ids are board classes × B_f, 112,320 for PLO4 at 64). About 40 lines;
+   a test that its buckets equal `street_buckets` on random deals.
+2. **Backend port**: `nlhe_mccfr` (or the renamed `mccfr`) lists `variants` / `limits`; its engine and backend run
+   `VariantGame` for Omaha spots; `tree/v2` with the variant's class count; gs.sol/2 PLO preflop rows (`layout.classes`
+   16,432, plo.md §3.6); queries, values, LBR and locks by class id; then `check_preflop` lifts its refusals (an audit
+   of "last action = all-in" assumptions first, pl3r.md §9.5).
+3. **GUI**: `preflop_spot_json` keeping `game.variant` / `game.limit`, with PL7a's variant selector.
+4. **Projection of PLO blueprints for browsing** (`Blueprint::root_spot` writes hold'em spots with hold'em ranges):
+   PL5 / PL10.
+5. A quiet-box rerun of `pl8_plo bench` for a non-provisional G9.
