@@ -168,7 +168,8 @@ seats) / bb). An absent `when` matches every node.
 1. **Cap rule, built in, first:** if `in_pot_after > max_postflop_players` (default 2), the actor's options
    are fold (facing a bet), check (not facing one) and all-in. So once a third player would enter, only
    fold or all-in remain (preflop_scope.md §2.1; stricter than "once 3+ are in", which would let a third
-   player call to a 3-way flop).
+   player call to a 3-way flop). Under `game.limit: "pl"` the all-in is "the maximum" (§5.4): the pot-limit
+   maximum raise, an all-in only where the stack is at most it (PL3r, docs/design/pl3r.md §3.2).
 2. Otherwise the **first rule whose `when` matches** gives `allow` and `raise`.
 3. No match: fold, check, call only (no raises, no all-in). Profiles end with a catch-all rule.
 
@@ -216,8 +217,8 @@ guarantee that no flop root has more than `max_postflop_players` live seats (§5
    has already matched the current bet keeps chips behind (two would close the betting into a multiway flop
    with a side pot; seats that still owe chips are capped themselves). Example (golden `v1_6_short_co`):
    UTG opens, HJ calls, a 2bb CO may not call all-in.
-7. When rules 4-6 remove a call the actor may fold, and when they remove a check it may go all-in, even if
-   its rule does not list that action (the cap's options). A decision with one legal action is still a node,
+7. When rules 4-6 remove a call the actor may fold, and when they remove a check it may go all-in (under
+   pot-limit: the maximum), even if its rule does not list that action (the cap's options). A decision with one legal action is still a node,
    so paths stay explicit.
 
 ### 5.4 Actions offered
@@ -231,11 +232,17 @@ From `allow`, in this order, each only where legal:
 | call | `C` | to_call > 0; at level 0 the SB completing (or a limp, with `open_limps`; rule 4a). Also produced by an allowed `allin` that does not exceed the current bet, or when the actor may not raise (§5.1 reopening): the all-in *is* the call. A call for less than to_call is an all-in call. Amount: §5.1 |
 | raise | `R<to>` | the actor may raise and its effective all-in exceeds the current bet; one action per size, ascending |
 | allin | `A<to>` | the actor may raise and the effective all-in exceeds the current bet (it may be an incomplete raise) |
+| max | `A<to>` or `R<to>` | the same action as `allin` (PL3r): the largest legal raise. Under no-limit the all-in. Under pot-limit, when the effective all-in is above the pot-limit maximum, a raise to the maximum (`R<to>`, merged with a sized raise of that amount; facing it is `raise`), else the all-in (`A<to>`) |
+
+**Pot-limit** (`game.limit: "pl"`, the default of the `plo*` variants; plo.md §5.1, docs/design/pl3r.md): the
+maximum raise-to is `current_bet + pot + (current_bet − commit[actor])`, with `pot` every commitment and the antes.
 
 **Raise sizes** (`raise`, raise-to amounts): `Nbb` = N big blinds; `Nx` = N × current_bet; `Nc` = N chips (N > 0);
 an optional `+Mbb/caller` adds M bb per caller (e.g. `3x+1bb/caller` iso-raises). Then: round to the nearest
 multiple of `chip_unit` (halves up); below `current_bet + min_raise_inc` → the minimum raise; at or above the
-effective all-in → dropped (the all-in, if allowed, covers it); equal amounts merge. Antes never count.
+effective all-in → dropped (the all-in, if allowed, covers it); equal amounts merge. Antes never count. Under
+pot-limit, where the maximum is below the effective all-in, a size above the maximum plays as the maximum
+(merged with an equal size or `max`) and is never dropped; where the all-in is legal the no-limit rule applies.
 
 ### 5.5 End of the round
 
@@ -364,6 +371,10 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/tree/leaf_model/params/...` | an unknown key, a pot type outside the five, a factor list of the wrong length or a factor outside (0, 10] (MC8) |
 | `/tree/postflop/<r>` | an entry that matches a flop root of three or more players (the postflop engine is heads-up; MC8) |
 | `/tree/preflop/<r>` | info: no decision of this spot uses the rule (MC3's compiler; the rules editor may grey it out) |
+| `/game/variant`, `/game/limit` (rules trees) | an unknown variant; `limit` other than `nl` / `pl` (`fl` reserved). The rule layer compiles every variant and both limits (PL3r); the preflop engines (`check_preflop`) refuse a variant other than `nlhe` and `pl` until PL8 |
+| `/seats` (rules trees) | more seats than one deck deals for the variant (PLO5 9, PLO6 7; plo.md §2.3) |
+| `/tree/preflop/<r>/raise/<j>` | warning (pot-limit): the size is above the pot-limit maximum at N decisions and plays as the maximum there (PL3r) |
+| `/tree/preflop/<r>/allow/<i>` | info (pot-limit): `allin` plays as the pot-limit maximum (`max` says the same) |
 
 ## 9. gs.spotdoc/2
 

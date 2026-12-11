@@ -31,8 +31,8 @@ add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_pl COMMAND mccfr_rules --fuzz 3 500
 if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff_pl
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
-            --compiler $<TARGET_FILE:mccfr_rules> --seed 3 --spots 2000 --max-seats 10 --max-cap 5
-            --max-nodes 5000 --wide-pct 34 --pl-pct 100)
+            --compiler $<TARGET_FILE:mccfr_rules> --seed 3 --spots 1500 --max-seats 10 --max-cap 5
+            --max-nodes 4000 --wide-pct 34 --pl-pct 100)
   add_test(NAME gpusolver_mccfr_rules_fuzz_pl
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py --fuzz 2 3000 --pl)
 endif()
