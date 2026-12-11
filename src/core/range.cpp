@@ -1,6 +1,7 @@
 #include "gpusolver/range.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -327,6 +328,59 @@ Dealable ranges_dealable(std::span<const std::array<float, kNumCombos>> weights,
         return false;
       }
       const CardMask m = combo_mask(support[i][k]);
+      if (overlaps(m, used)) continue;
+      if (self(self, i + 1, used | m, k)) return true;
+      if (out_of_budget) return false;
+    }
+    return false;
+  };
+  if (search(search, 0, CardMask(0), 0)) return Dealable::kYes;
+  return out_of_budget ? Dealable::kUnknown : Dealable::kNo;
+}
+
+Dealable hands_dealable(std::span<const std::vector<CardMask>> support_in, uint64_t budget) {
+  std::vector<std::vector<CardMask>> support(support_in.begin(), support_in.end());
+  // Counting bound first (exact for K-card conflicts the search would take too long to exhaust, "AA**" for three
+  // seats): for a group of cards (one card, a rank's four, a suit's thirteen), every hand of a seat holds at least
+  // that seat's minimum of the group; if the minima over the seats exceed the group's size, no deal exists.
+  std::array<int, 13> rank_need{};
+  std::array<int, 4> suit_need{};
+  CardMask required_all = 0;
+  for (auto& s : support) {
+    if (s.empty()) return Dealable::kNo;
+    std::sort(s.begin(), s.end());
+    CardMask required = ~CardMask(0);
+    std::array<int, 13> rmin;
+    std::array<int, 4> smin;
+    rmin.fill(4);
+    smin.fill(13);
+    for (CardMask m : s) {
+      required &= m;
+      for (int r = 0; r < 13; ++r) rmin[size_t(r)] = std::min(rmin[size_t(r)], std::popcount((m >> (4 * r)) & 0xFu));
+      constexpr CardMask kClubs = 0x1111111111111ull;  // one bit per rank, suit 0
+      for (int u = 0; u < 4; ++u) smin[size_t(u)] = std::min(smin[size_t(u)], std::popcount(m & (kClubs << u)));
+    }
+    if (required & required_all) return Dealable::kNo;
+    required_all |= required;
+    for (int r = 0; r < 13; ++r)
+      if ((rank_need[size_t(r)] += rmin[size_t(r)]) > 4) return Dealable::kNo;
+    for (int u = 0; u < 4; ++u)
+      if ((suit_need[size_t(u)] += smin[size_t(u)]) > 13) return Dealable::kNo;
+  }
+  // As ranges_dealable: smallest first, equal supports adjacent and taken in ascending order.
+  std::sort(support.begin(), support.end(),
+            [](const auto& a, const auto& b) { return a.size() != b.size() ? a.size() < b.size() : a < b; });
+  uint64_t steps = 0;
+  bool out_of_budget = false;
+  auto search = [&](auto& self, size_t i, CardMask used, size_t prev_pos) -> bool {
+    if (i == support.size()) return true;
+    const bool same = i > 0 && support[i] == support[i - 1];
+    for (size_t k = same ? prev_pos + 1 : 0; k < support[i].size(); ++k) {
+      if (++steps > budget) {
+        out_of_budget = true;
+        return false;
+      }
+      const CardMask m = support[i][k];
       if (overlaps(m, used)) continue;
       if (self(self, i + 1, used | m, k)) return true;
       if (out_of_budget) return false;

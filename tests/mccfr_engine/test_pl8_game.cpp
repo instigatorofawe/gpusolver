@@ -218,6 +218,7 @@ TEST(pl8_game_weighted_ranges) {
   CHECK_EQ(n_ks, uint64_t(19600));
   const v::VariantGame g(*b.tree, st);
   CHECK(!g.full_ranges());
+  CHECK(g.settings().weights.empty());  // released after construction (the alias tables deal)
   const int deals = 100000;
   int with_as = 0, bad = 0;
   for (int i = 0; i < deals; ++i) {
@@ -239,16 +240,40 @@ TEST(pl8_game_weighted_ranges) {
   CHECK_EQ(bad, 0);
   CHECK(std::fabs(double(with_as) / deals - p) < 5 * se);
 
-  // PLO6 refuses weighted ranges; full (all equal) weights are fine.
+  // Ranges that cannot be dealt together: the exact K-card search names it (both seats hold only AsAhAdAc), before
+  // any trial deal.
+  {
+    const Built b2 = pl8test::build(pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules()));
+    v::GameSettings sq = plo_settings(gs::Variant::kPlo4, false);
+    sq.weights.assign(2, std::vector<float>(n, 0.0f));
+    uint32_t aces = 0;  // the four aces: cards 48..51
+    for (uint32_t id = 0; id < n; ++id)
+      if (gs::colex_hand(id, 4).mask() == (gs::CardMask(0xF) << 48)) aces = id;
+    sq.weights[0][aces] = sq.weights[1][aces] = 1.0f;
+    std::string why;
+    try {
+      const v::VariantGame bad(*b2.tree, std::move(sq));
+    } catch (const std::invalid_argument& e) {
+      why = e.what();
+    }
+    std::printf("  AsAhAdAc twice: \"%s\"\n", why.c_str());
+    CHECK(why.find("cannot be dealt together") != std::string::npos);
+  }
+
+  // PLO6 refuses weighted ranges; full (all equal) weights are fine. Each game is built from its own moved settings
+  // and releases the 2 x 81 MB of weights after construction.
   const Built b6 = pl8test::build(pl8test::spot("plo6", "pl", {10000, 10000}, pl8test::pot_rules()));
   v::GameSettings s6 = plo_settings(gs::Variant::kPlo6, false);
   s6.weights.assign(2, std::vector<float>(gs::binom52(52, 6), 1.0f));
-  const v::VariantGame g6(*b6.tree, s6);
+  const v::VariantGame g6(*b6.tree, std::move(s6));
   CHECK(g6.full_ranges());
-  s6.weights[1][5] = 0.5f;
+  CHECK(g6.settings().weights.empty());
+  v::GameSettings w6 = plo_settings(gs::Variant::kPlo6, false);
+  w6.weights.assign(2, std::vector<float>(gs::binom52(52, 6), 1.0f));
+  w6.weights[1][5] = 0.5f;
   bool threw = false;
   try {
-    const v::VariantGame bad6(*b6.tree, s6);
+    const v::VariantGame bad6(*b6.tree, std::move(w6));
   } catch (const std::invalid_argument&) {
     threw = true;
   }
@@ -413,9 +438,27 @@ TEST(pl8_game_plo4_blueprint_placeholder) {
   CHECK(t.stats().decision_visits > 0);
 }
 
-// G7: the 16,432-class (PLO4) and 134,459-class (PLO5) infoset counts of every pot-limit golden case of
-// tests/fixtures/mccfr/tree_counts.json (whose own `infosets` count 169 classes), from the game's store layout.
+// G7: the PLO4 / PLO5 infoset counts of every pot-limit golden case of tests/fixtures/mccfr/tree_counts.json (whose own
+// `infosets` count 169 classes). The expected numbers are pinned literals (decision nodes and actions of PL3r's
+// goldens times the Burnside class counts of pl8_classes_burnside_counts), not products the test forms from the game's
+// own numbers; the decision and action counts are recounted on the compiled tree, and every preflop decision of the
+// game's public tree must carry the variant's class count.
 TEST(pl8_game_infoset_goldens) {
+  struct Golden {
+    const char* name;
+    uint64_t plo4_infosets, plo4_actions, plo5_infosets, plo5_actions;
+  };
+  static const Golden kGolden[] = {
+      {"plo_pot_2_100bb", 197184ull, 542256ull, 1613508ull, 4437147ull},
+      {"plo_pot_2_30bb", 164320ull, 443664ull, 1344590ull, 3630393ull},
+      {"plo_pot_6_100bb", 15528240ull, 33455552ull, 127063755ull, 273758524ull},
+      {"plo_pot_6_100bb_cap3", 47965008ull, 107991104ull, 392485821ull, 883664548ull},
+      {"plo_pot_6_10bb", 4798144ull, 9908496ull, 39262028ull, 81078777ull},
+      {"plo_pot_6_100bb_ante", 15495376ull, 33356960ull, 126794837ull, 272951770ull},
+      {"plo_menu_2_100bb", 279344ull, 788736ull, 2285803ull, 6454032ull},
+      {"plo_menu_6_100bb", 48014304ull, 104852592ull, 392889198ull, 857982879ull},
+      {"plo_menu_6_100bb_cap3", 209918800ull, 481621920ull, 1717713725ull, 3940993290ull},
+  };
   std::ifstream f(fs::path(GPUSOLVER_SOURCE_DIR) / "tests" / "fixtures" / "mccfr" / "tree_counts.json");
   std::stringstream ss;
   ss << f.rdbuf();
@@ -423,21 +466,89 @@ TEST(pl8_game_infoset_goldens) {
   int cases = 0;
   for (const json& c : golden["cases"]) {
     if (!c.contains("game") || c["game"].value("limit", "") != "pl") continue;
+    const std::string name = c["name"].get<std::string>();
+    const Golden* gd = nullptr;
+    for (const Golden& x : kGolden)
+      if (name == x.name) gd = &x;
+    CHECK(gd != nullptr);
+    if (!gd) continue;
     for (gs::Variant var : {gs::Variant::kPlo4, gs::Variant::kPlo5}) {
       json sp = pl8test::case_spot(golden, c);
       sp["game"]["variant"] = std::string(gs::variant_name(var));
       const Built b = pl8test::build(sp);
+      // The compiled tree's own decisions and actions (no game involved).
+      uint64_t decisions = 0, actions = 0;
+      for (int32_t id = 0; id < int32_t(b.tree->size()); ++id)
+        if (b.tree->node(id).kind == gs::mccfr::rules::NodeKind::kDecision) {
+          ++decisions;
+          actions += b.tree->edges(id).size();
+        }
+      CHECK_EQ(decisions, c["expect"]["decision_nodes"].get<uint64_t>());
+      CHECK_EQ(actions, c["expect"]["actions"].get<uint64_t>());
       const v::VariantGame g(*b.tree, plo_settings(var, false));
+      const uint32_t want_classes = var == gs::Variant::kPlo4 ? 16432u : 134459u;
+      uint64_t bad_classes = 0;
+      for (const gs::mccfr::PublicNode& nd : g.tree().nodes)
+        if (nd.kind == gs::mccfr::NodeKind::kDecision) bad_classes += nd.num_classes != want_classes;
+      CHECK_EQ(bad_classes, uint64_t(0));
       const gs::mccfr::StoreLayout lay = gs::mccfr::StoreLayout::of(g.tree());
-      const uint64_t cls = v::preflop_class_count(var);
-      CHECK_EQ(lay.infosets, c["expect"]["decision_nodes"].get<uint64_t>() * cls);
-      CHECK_EQ(lay.infoset_actions, c["expect"]["actions"].get<uint64_t>() * cls);
-      if (var == gs::Variant::kPlo4)
-        std::printf("  %-24s PLO4 %12llu infosets %13llu infoset-actions %14llu bytes\n",
-                    c["name"].get<std::string>().c_str(), (unsigned long long)lay.infosets,
-                    (unsigned long long)lay.infoset_actions, (unsigned long long)lay.bytes);
+      const bool p4 = var == gs::Variant::kPlo4;
+      CHECK_EQ(lay.infosets, p4 ? gd->plo4_infosets : gd->plo5_infosets);
+      CHECK_EQ(lay.infoset_actions, p4 ? gd->plo4_actions : gd->plo5_actions);
+      std::printf("  %-24s %s %12llu infosets %13llu infoset-actions %14llu bytes\n", name.c_str(), p4 ? "PLO4" : "PLO5",
+                  (unsigned long long)lay.infosets, (unsigned long long)lay.infoset_actions,
+                  (unsigned long long)lay.bytes);
     }
     ++cases;
   }
   CHECK_EQ(cases, 9);
+}
+
+// Class and bucket ranges on blueprints (heads-up and three-way): every preflop decision has the variant's class
+// count and every postflop decision its street's bucket count (never the preflop count), and on sampled deals every
+// decision's infoset class is below its node's count, for every seat that could act there.
+TEST(pl8_game_class_ranges) {
+  const Built hu = pl8test::build(pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules(), 0, true,
+                                                json::array({pl8test::small_entry("a")})));
+  const Built three = pl8test::build(pl8test::spot("plo4", "pl", {10000, 10000, 10000}, pl8test::pot_rules(), 0, true,
+                                                   json::array({pl8test::small_entry("a"), pl8test::coarse3_entry()}),
+                                                   3));
+  CHECK(three.bp->has_multiway());
+  for (const Built* b : {&hu, &three}) {
+    v::GameSettings st = plo_settings(gs::Variant::kPlo4, true);
+    st.blueprint = b->bp;
+    st.buckets = v::merged_mod_bucketing(4, {16, 32, 48});
+    const v::VariantGame g(*b->tree, st);
+    uint64_t pre = 0, post[3] = {0, 0, 0}, bad_count = 0;
+    for (uint32_t node = 0; node < g.tree().size(); ++node) {
+      const gs::mccfr::PublicNode& nd = g.tree().nodes[node];
+      if (nd.kind != gs::mccfr::NodeKind::kDecision) continue;
+      const int slot = g.street_slot(node);
+      if (slot < 0) {
+        ++pre;
+        bad_count += nd.num_classes != 16432u;
+      } else {
+        ++post[slot];
+        bad_count += nd.num_classes != st.buckets->buckets(slot);
+      }
+    }
+    CHECK_EQ(bad_count, uint64_t(0));
+    CHECK(pre > 0 && post[0] > 0 && post[1] > 0 && post[2] > 0);
+    uint64_t over = 0, checked = 0;
+    for (uint64_t i = 0; i < 64; ++i) {
+      RngStream rng(9, i, 0, RngPurpose::kTraversal);
+      v::Deal d{};
+      g.deal(rng, d);
+      for (uint32_t node = 0; node < g.tree().size(); ++node) {
+        const gs::mccfr::PublicNode& nd = g.tree().nodes[node];
+        if (nd.kind != gs::mccfr::NodeKind::kDecision) continue;
+        over += g.infoset_class(node, d) >= nd.num_classes;
+        ++checked;
+      }
+    }
+    std::printf("  %d seats: %llu preflop / %llu, %llu, %llu postflop decisions, %llu classes checked\n",
+                g.num_players(), (unsigned long long)pre, (unsigned long long)post[0], (unsigned long long)post[1],
+                (unsigned long long)post[2], (unsigned long long)checked);
+    CHECK_EQ(over, uint64_t(0));
+  }
 }

@@ -1,0 +1,310 @@
+{
+ "source": "check_preflop on main eda7c06b (test_pl8_spot_golden.cpp)",
+ "spots": [
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:16e25a87f7d8b52779de63d8aa563631",
+   "name": "pushfold_2_10bb",
+   "normalized_fnv": "5acc54c5c41c493b"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:d8f3b5b15cddeb9392e1ef43cf07ac53",
+   "name": "pushfold_3_10bb",
+   "normalized_fnv": "6844dadf8d6712ab"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:f7a719b015621f214d505b6d5b7eb7fe",
+   "name": "pushfold_4_10bb",
+   "normalized_fnv": "99902d87c60904e9"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:731cc31f07caa0872b0cb365828ad242",
+   "name": "pushfold_5_10bb",
+   "normalized_fnv": "e5c2e93884f244eb"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:4dc9a1321f4ac24bb40d3f5b2b784e5b",
+   "name": "pushfold_6_10bb",
+   "normalized_fnv": "629e5917158260b7"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:2991c08c8707eaff1d630390c6ea09d9",
+   "name": "pushfold_7_10bb",
+   "normalized_fnv": "a3d5afd0c59f84fd"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:8785375d1d3b852978783f9c7a94fcc5",
+   "name": "pushfold_8_10bb",
+   "normalized_fnv": "8e137ca45da5213d"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:c013a7ae3485a2b40b39d47dcaad3ced",
+   "name": "pushfold_9_10bb",
+   "normalized_fnv": "702de008bfb40df6"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:b6a73130cdf37f98a30765789c783d58",
+   "name": "pushfold_10_10bb",
+   "normalized_fnv": "4919622daafa0f74"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:b333ef3bfde6e0a142efb5658b3d699d",
+   "name": "pushfold_3_10bb_ante",
+   "normalized_fnv": "1a18c6b767f08f0a"
+  },
+  {
+   "diagnostics": 2,
+   "diagnostics_fnv": "749efc8dcf8727b4",
+   "key": "3:4f70736ac678e27a708e8eb276c9ac59",
+   "name": "v1_2_100bb",
+   "normalized_fnv": "095507c32e17a72e"
+  },
+  {
+   "diagnostics": 1,
+   "diagnostics_fnv": "a58ee4a1937d1811",
+   "key": "3:cf445a65889aacd37564f990bb6b9fc3",
+   "name": "v1_3_100bb",
+   "normalized_fnv": "fee590ebac93b054"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:0e45e6fee2d17965d126ceebd7cfdf37",
+   "name": "v1_6_100bb",
+   "normalized_fnv": "301c13d4f857a414"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:fede4baa1850b4cccd8c1b32c6142466",
+   "name": "v1_9_100bb",
+   "normalized_fnv": "c00113af7bb096ad"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:fac4dc52a4f17fc31b8d34537e73b15f",
+   "name": "v1_10_100bb",
+   "normalized_fnv": "b189f23d21cab83d"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:5891e4dfa8b52c239f4c40b0eead7f6a",
+   "name": "v1_2sizes_6_100bb",
+   "normalized_fnv": "9717b41da725dd46"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:b6d37a347caa97d2ce5ebf12cdb37129",
+   "name": "v1_2sizes_10_100bb",
+   "normalized_fnv": "3d11c2e84fbac1af"
+  },
+  {
+   "diagnostics": 1,
+   "diagnostics_fnv": "f3b4314d93043b32",
+   "key": "3:9968ec3fcf85ecd5a126124b42fd4210",
+   "name": "alt_2_100bb",
+   "normalized_fnv": "588947f87118a3f7"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:b36370f441d63b8c00073d72c06aab14",
+   "name": "alt_3_100bb",
+   "normalized_fnv": "7cf60cf61b60c889"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:ee2c87d575a2168bcbe840a3caedde4e",
+   "name": "alt_6_100bb",
+   "normalized_fnv": "6e38b3d0f0a11c49"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:cc204b60b8cd4d61d9cb7768cb3559ac",
+   "name": "alt_9_100bb",
+   "normalized_fnv": "c234bc8f79b1bf20"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:0d0553fe98387bda6423f02d849aec2c",
+   "name": "alt_10_100bb",
+   "normalized_fnv": "c277d858355a6e70"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:33c96233d223cfb11973e094f0fa4ea4",
+   "name": "pushfold_3_unequal",
+   "normalized_fnv": "e9b208d017e0ccd2"
+  },
+  {
+   "diagnostics": 2,
+   "diagnostics_fnv": "749efc8dcf8727b4",
+   "key": "3:a982fa9797fa2fa12ff4b6cca6bbe29c",
+   "name": "v1_2_100_40bb",
+   "normalized_fnv": "2de1049575ad8b95"
+  },
+  {
+   "diagnostics": 1,
+   "diagnostics_fnv": "a58ee4a1937d1811",
+   "key": "3:e1d6cc7c0ec6008971f072a38263636c",
+   "name": "v1_3_short_bb",
+   "normalized_fnv": "63be74fca89280bf"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:bcd5ba8a28d35588535c6c04bea7c994",
+   "name": "v1_6_short_utg",
+   "normalized_fnv": "eea1acb36ccf7882"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:3e2a036e8f8e5d7611b245db9f8394bf",
+   "name": "limps_3_100bb",
+   "normalized_fnv": "c957ed31f28add3f"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:245ff5d1ddde39941ed8a7a502af1213",
+   "name": "limps_6_100bb",
+   "normalized_fnv": "5a76bdc9f4402cff"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:847a7dfa64f3c43ee3a78608f62650a4",
+   "name": "limps_3_covering_jam",
+   "normalized_fnv": "f1a83dcbedf69bbe"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:a13c8157bb1945bb4ec97da79cdf7b80",
+   "name": "limps_off_3_100bb",
+   "normalized_fnv": "a7a5a27c264bbfe6"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:c1b0eb7d6bbd2b577afe2e0ea3b882c6",
+   "name": "limps_off_6_100bb",
+   "normalized_fnv": "a10f93f7f85518a6"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:6c945654d6d1ffa2a70666309d9693e0",
+   "name": "limps_off_4_short_co",
+   "normalized_fnv": "d6a7b4bdba004e43"
+  },
+  {
+   "diagnostics": 5,
+   "diagnostics_fnv": "61373659a5f20e0b",
+   "key": "3:8b807103f7d286cd8df9f2a80f11cbc0",
+   "name": "v1_3_bb_1bb",
+   "normalized_fnv": "be02a9642d1dae14"
+  },
+  {
+   "diagnostics": 5,
+   "diagnostics_fnv": "61373659a5f20e0b",
+   "key": "3:6b9a1c2b22dd6f269822ce074a6acc62",
+   "name": "v1_3_bb_short",
+   "normalized_fnv": "95b88b92f744eedb"
+  },
+  {
+   "diagnostics": 6,
+   "diagnostics_fnv": "a03a127ffb9adeee",
+   "key": "3:0066274c9819bb09606efcc80b9b3ee6",
+   "name": "v1_2_bb_short",
+   "normalized_fnv": "946d4ad53827554d"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:e83ab60fc4dff60c52782616a3ac1ca9",
+   "name": "v1_6_short_co",
+   "normalized_fnv": "ef94c2c2d7009d89"
+  },
+  {
+   "diagnostics": 6,
+   "diagnostics_fnv": "a03a127ffb9adeee",
+   "key": "3:11815ed42a64095cd5fe003aeefe5d96",
+   "name": "v1_3_ante_allin",
+   "normalized_fnv": "db959a0fd56c29f4"
+  },
+  {
+   "diagnostics": 6,
+   "diagnostics_fnv": "a6b0a2faa4b6aed3",
+   "key": "3:b8afc3a4c8982fcb27f28f13982276e1",
+   "name": "v1_3_bb_ante_short",
+   "normalized_fnv": "26da7632fe0d1a1c"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:985bd7a82a5c31ff6e4f9e03c637d10b",
+   "name": "pushfold_3_short_sb_btn",
+   "normalized_fnv": "98ec7052a2128feb"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:8ec3773217856e23e252ac533da8533f",
+   "name": "ranges_antes_rake_3",
+   "normalized_fnv": "a4b2edebd8efa196"
+  },
+  {
+   "diagnostics": 1,
+   "diagnostics_fnv": "23cbc155859a37db",
+   "key": "",
+   "name": "range_conflict_3",
+   "normalized_fnv": "cbf29ce484222325"
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:321134d7f91c7cff4d1f21fa850d3c63",
+   "name": "blueprint_hu",
+   "normalized_fnv": "07286fcf03a3fc1e",
+   "projections_fnv": "83efe40d3aa519e3",
+   "roots": 2
+  },
+  {
+   "diagnostics": 0,
+   "diagnostics_fnv": "cbf29ce484222325",
+   "key": "3:0f09f2d0aaffe4553266d8c8d985fcd9",
+   "name": "blueprint_three_way",
+   "normalized_fnv": "def9f0216ba64f1e",
+   "projections_fnv": "585e286b7ed3340e",
+   "roots": 14
+  }
+ ]
+}

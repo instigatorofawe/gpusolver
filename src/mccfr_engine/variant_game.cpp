@@ -111,6 +111,9 @@ VariantGame::VariantGame(const rules::PreflopTree& tree, GameSettings settings)
     }
     if (full_) alias_.clear();
     if (!full_) check_dealable();
+    // The dense weights are needed only here (the alias tables keep what the deal uses): release them (PLO5: 10.4 MB,
+    // PLO6: 81 MB per seat).
+    std::vector<std::vector<float>>().swap(settings_.weights);
   }
 
   if (!settings_.flops.empty()) {
@@ -413,19 +416,30 @@ void VariantGame::deal_fixed(RngStream& rng, Deal& d, std::span<const Card> boar
   }
 }
 
-// Weighted ranges must deal together, and not so rarely that the rejection sampler stalls: hold'em first runs the
-// NLHE game's exact search (gs::ranges_dealable); every variant then needs a deal in kTrialDeals trial deals.
+// Weighted ranges must deal together, and not so rarely that the rejection sampler stalls: first an exact search
+// (hold'em: the NLHE game's gs::ranges_dealable; Omaha: gs::hands_dealable over the alias tables' hands, seats with
+// every hand left out), then a deal in kTrialDeals trial deals.
 void VariantGame::check_dealable() const {
   Dealable dealable = Dealable::kUnknown;
   if (settings_.variant.variant == Variant::kNlhe) {
     std::vector<std::array<float, kNumCombos>> w(static_cast<size_t>(n_));
     for (int s = 0; s < n_; ++s) std::copy(settings_.weights[size_t(s)].begin(), settings_.weights[size_t(s)].end(), w[size_t(s)].begin());
     dealable = ranges_dealable(w);
-    if (dealable == Dealable::kNo)
-      throw std::invalid_argument(
-          "the seats' ranges cannot be dealt together: every choice of one hand per seat "
-          "shares a card (true card removal)");
+  } else {
+    std::vector<std::vector<CardMask>> support;
+    const size_t all = hand_count(settings_.variant.variant);
+    for (const Alias& a : alias_) {
+      if (a.id.size() == all) continue;
+      std::vector<CardMask>& m = support.emplace_back();
+      m.reserve(a.id.size());
+      for (uint32_t id : a.id) m.push_back(colex_hand(id, k_).mask());
+    }
+    dealable = hands_dealable(support);
   }
+  if (dealable == Dealable::kNo)
+    throw std::invalid_argument(
+        "the seats' ranges cannot be dealt together: every choice of one hand per seat "
+        "shares a card (true card removal)");
   RngStream rng(0x6465616cULL, 0, 0, RngPurpose::kTraversal);
   Deal d;
   CardMask used = 0;

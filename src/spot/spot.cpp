@@ -1579,6 +1579,7 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
   const json* seats = member(s, "seats");
   std::vector<std::array<float, kNumCombos>> weights(size_t(r.seats()), Range::full().weights());
   bool ranges_ok = true;
+  std::vector<std::vector<CardMask>> omaha_support;  // PL8: the non-full Omaha seats' hands
   for (int i = 0; i < r.seats(); ++i) {
     json e = {{"id", r.ids[size_t(i)]}, {"stack", r.stacks[size_t(i)]}};
     const json* sj = seats && seats->is_array() && size_t(i) < seats->size() ? &(*seats)[size_t(i)] : nullptr;
@@ -1587,21 +1588,35 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
         c.err(base + "/seats/" + std::to_string(i) + "/range", "a range is a string");
         ranges_ok = false;
       } else if (omaha) {
-        // PL8: an Omaha range in the PLO grammar (plo.md §4), normalized; a full range stays absent. The game checks
-        // that the seats' ranges deal together (trial deals); hold'em's exact search below does not apply.
+        // PL8: an Omaha range in the PLO grammar (plo.md §4), normalized; a full range stays absent. The support (the
+        // card masks of the hands with weight > 0) of every non-full seat goes to the dealability search below.
         const std::string ptr = base + "/seats/" + std::to_string(i) + "/range";
+        const int k = hole_cards(*var);
         try {
-          const PloRangeExpr ex = PloRangeExpr::parse(rg->get<std::string>(), hole_cards(*var));
-          std::vector<float> dense(binom52(52, hole_cards(*var)));
-          const PloRangeStats st = ex.evaluate(dense);
+          const PloRangeExpr ex = PloRangeExpr::parse(rg->get<std::string>(), k);
           for (const PloRangeDiagnostic& w : ex.parse_warnings()) c.warn(ptr, w.message);
-          for (const PloRangeDiagnostic& w : st.warnings) c.warn(ptr, w.message);
-          if (st.hands == 0) {
-            c.err(ptr, ex.empty_range_error().message);
-            ranges_ok = false;
-          } else if (st.hands != dense.size() ||
-                     std::any_of(dense.begin(), dense.end(), [](float w) { return w != 1.0f; })) {
-            e["range"] = ex.normalized();
+          if (*var == Variant::kPlo6) {
+            // The variant game deals PLO6 from full ranges only (pl8.md §7 decision 4): no 20M-hand evaluation here.
+            if (ex.normalized() != PloRangeExpr::parse(std::string(size_t(k), '*'), k).normalized()) {
+              c.err(ptr, "PLO6 preflop spots take full ranges only: leave the range out");
+              ranges_ok = false;
+            }
+          } else {
+            std::vector<CardMask> support;
+            bool all_one = true;
+            const PloRangeStats st = ex.for_each([&](HandIndex, const HoleCards& h, float w) {
+              support.push_back(h.mask());
+              all_one = all_one && w == 1.0f;
+            });
+            for (const PloRangeDiagnostic& w : st.warnings) c.warn(ptr, w.message);
+            const bool full_support = st.hands == binom52(52, k);
+            if (st.hands == 0) {
+              c.err(ptr, ex.empty_range_error().message);
+              ranges_ok = false;
+            } else {
+              if (!full_support || !all_one) e["range"] = ex.normalized();
+              if (!full_support) omaha_support.push_back(std::move(support));
+            }
           }
         } catch (const PloRangeError& ex) {
           c.err(ptr, ex.what());
@@ -1624,8 +1639,9 @@ static CheckResult check_preflop_impl(const std::string& text, bool engines) {
     n["seats"].push_back(std::move(e));
   }
   // Every seat is dealt from one deck (true card removal): the ranges must have a deal without a shared card.
-  if (ranges_ok && !omaha) {
-    const Dealable dealable = ranges_dealable(weights);
+  if (ranges_ok) {
+    // PL8: Omaha seats by the K-card search (a full seat always deals: the rule layer keeps the seats within the deck).
+    const Dealable dealable = omaha ? hands_dealable(omaha_support) : ranges_dealable(weights);
     if (dealable == Dealable::kNo)
       c.err(base + "/seats",
             "the seats' ranges cannot be dealt together: every choice of one hand per seat shares "

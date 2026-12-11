@@ -58,7 +58,8 @@ struct GameSettings {
   GameVariant variant = GameVariant::of(Variant::kPlo4);
   RakeRule rake;
   // Per seat, the initial weight of each hand id (hold'em: 1,326 in combo order; Omaha: C(52, K) in colex order);
-  // empty = every seat's full range. PLO6 takes full ranges only.
+  // empty = every seat's full range. PLO6 takes full ranges only. Read by the constructor and then released: the
+  // game's settings() keep this empty (the alias tables hold the weighted hands).
   std::vector<std::vector<float>> weights;
   // MC10 / MC14 postflop (both or neither; null: flop roots are equity leaves). The bucketing's K must be the
   // variant's.

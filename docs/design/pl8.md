@@ -4,7 +4,7 @@ Package PL8 of the PLO roadmap (plo_scope.md §8.2; engine A §4.1.1-§4.1.3, pr
 plo.md §2, §3.3-§3.6; what PL3r left, pl3r.md §9.5; the merged index, pl1m.md). Branch `pl/pl8` from main
 `eda7c06b`, 2026-12-11. PL9 (PLO abstraction tables) is built in parallel on `pl/pl9`.
 
-Status: **done on branch `pl/pl8`, not merged** (2026-12-11): the core slice of §1 is built and every gate of §5 passes; the backend port is the next slice (§8, §9.5). Design §1-§8, results §9.
+Status: **core slice done on branch `pl/pl8`, not merged** (2026-12-11): the core slice of §1 is built, every gate of §5 passes and the review's findings are fixed (§9.6); the backend port is the next slice (§8, §9.5). Design §1-§8, results §9.
 
 ## 1. Scope
 
@@ -21,7 +21,7 @@ postflop buckets, below the API. The `nlhe_mccfr` backend (JobCore jobs, gs.sol/
 | Omaha showdown (exactly two hole + three board) in ES traversal and in the N-seat showdown / side pots / rake | **yes**: `evaluate_omaha` per live seat (lazily, once per deal), the same `Terminal` records and settlement arithmetic as the NLHE game (main and side pots, uncalled chips, antes, odd chips, rake with cap tiers) | same |
 | Pot-limit trees from PL3r's compiler wired through | **yes, to the engine boundary**: `spot::check_preflop_variant` normalizes pot-limit and Omaha preflop spots (`game.variant`, `game.limit`, `allow` `"max"`, PLO ranges); the postflop projection carries `game.limit`, so MC10 / MC14 templates are pot-limit trees; the game runs on PL3r's compiled tree. `check_preflop` (the API path) keeps its two refusals until the backend is ported (§7, decision 1) | `src/spot/spot.cpp` |
 | Postflop for PLO blueprints until PL9 lands | **yes**: a `CardBucketing` interface keyed by (K hole cards, board) with two placeholders: the flush-dead merged index (PL1m) mod B, the id space PL9's tables use, and the lossless Waugh index mod B | `src/mccfr_engine/kcard_buckets.{hpp,cpp}` |
-| Golden infoset counts for 16,432 classes | **yes**: a test over every pot-limit case of `tree_counts.json` (the fixture's `infosets` stay × 169, pl3r.md §6) | `tests/mccfr_engine/test_pl8_*.cpp` |
+| Golden infoset counts for 16,432 classes | **yes**: pinned PLO4 / PLO5 infoset and infoset-action counts for every pot-limit case of `tree_counts.json` (the fixture's `infosets` stay × 169, pl3r.md §6), plus per-node class and bucket counts on HU and three-way blueprints | `tests/mccfr_engine/test_pl8_*.cpp` |
 | PLO deal-and-bucket microbenchmark | **yes**: `pl8_plo bench` (deal, classes, ranks, buckets, ES iterations), one run per configuration under the measure lock | `tools/mccfr/pl8_plo.cpp` |
 | NLHE bit for bit unchanged | **yes**: no hold'em game, trainer or store source changes; the variant game at K = 2 reproduces the NLHE game's store hashes (§5.4) | |
 | PLO5 / PLO6 | **where cheap**: classes, deals, showdown and placeholders take K = 5, 6; PLO6 weighted ranges refused (dense alias of 20M hands); no PLO5 / PLO6 benchmarks gated | |
@@ -44,7 +44,7 @@ struct GameVariant {
 class PreflopClasses {       // immutable, shared (cached per variant)
   uint32_t count() const;
   uint32_t of(const HoleCards& h) const;          // class id
-  uint64_t members(uint32_t cls) const;            // hands in the class (orbit size)
+  uint32_t members(uint32_t cls) const;            // hands in the class (orbit size)
 };
 const PreflopClasses& preflop_classes(Variant v);
 }
@@ -84,9 +84,12 @@ class CardBucketing {
  public:
   virtual ~CardBucketing();
   virtual int hole_cards() const = 0;
+  struct BoardState { alignas(16) unsigned char bytes[128]; };   // per (deal, street); trivially copyable data
   virtual uint32_t buckets(int slot) const = 0;                  // slot 0 flop, 1 turn, 2 river
-  virtual uint32_t bucket(int slot, const HoleCards& h, const Card* board) const = 0;  // board: 3 + slot cards
   virtual const std::string& fingerprint() const = 0;
+  virtual void prepare(int slot, const Card* board, BoardState& st) const = 0;  // board: 3 + slot cards, once per deal
+  virtual uint32_t bucket(int slot, const HoleCards& h, const BoardState& st) const = 0;  // one hand, < buckets(slot)
+  uint32_t bucket(int slot, const HoleCards& h, const Card* board) const;  // convenience: prepare + bucket
 };
 std::shared_ptr<const CardBucketing> merged_mod_bucketing(int k, std::array<uint32_t, 3> buckets);  // "synthetic:merged:K:F,T,R"
 std::shared_ptr<const CardBucketing> iso_mod_bucketing(int k, std::array<uint32_t, 3> buckets);     // "synthetic:iso:K:F,T,R"
@@ -98,7 +101,8 @@ std::shared_ptr<const CardBucketing> holdem_bucketing(std::shared_ptr<const nlhe
   microbenchmark measures the real index cost. PL9 implements `CardBucketing` over its tables (a subclass in its
   own files); nothing in the game changes. `iso_mod` (lossless Waugh index of (hand, board) mod B) is the NLHE
   synthetic map's K-card twin and the one that reproduces `nlhe::Bucketing::synthetic` at K = 2.
-- The per-deal cache holds one bucket per (seat, street) as in the NLHE game.
+- The per-deal cache holds one prepared `BoardState` per street and one bucket per (seat, street), as the NLHE game
+  caches its buckets.
 
 ### 2.4 Spot layer
 
@@ -106,7 +110,9 @@ std::shared_ptr<const CardBucketing> holdem_bucketing(std::shared_ptr<const nlhe
   `game.variant` (the canonical name), `game.limit` for every spot except `nlhe` + `nl` (plo.md §2.1), the `allow`
   bit as `"max"` under pot-limit (pl3r.md §3.1: no-limit keeps `"allin"`, so no hold'em key changes), and Omaha
   ranges as `PloRangeExpr::normalized()` (full ranges absent). Seat-count limits per deck come from the rule
-  layer. For `nlhe` + `nl` its output equals `check_preflop`'s byte for byte (tested).
+  layer. Omaha ranges the game would refuse are refused here: PLO6 explicit ranges other than the full one (no
+  20M-hand evaluation), and ranges that cannot be dealt together (`gs::hands_dealable`: a counting bound per card,
+  rank and suit, then the exact search of `ranges_dealable` over K-card masks; kUnknown warns as for hold'em). For `nlhe` + `nl` its output equals `check_preflop`'s byte for byte (tested).
 - `check_preflop` = `check_preflop_variant` + the refusals (unchanged messages and pointers).
 - `postflop_root_spot` / `postflop_root_spot_n` copy `game.limit` from the normalized spot when present (absent for
   every hold'em no-limit spot, so their output is byte-identical; tested). The projection keeps `variant: "nlhe"`
@@ -157,20 +163,20 @@ Preflop infoset-actions × 12 B, from PL3r's goldens (plo_scope.md §5.5 with pl
 | G1 classes | Burnside over S4 (fixed-point polynomial, independent of the indexer): 169 / 16,432 / 134,459 / 962,988. Brute-force orbits (min colex id over the 24 suit permutations) for K = 4 (all 270,725 hands) and K = 5 (all 2,598,960): orbit count equal, the class id constant on every orbit and injective across orbits, class sizes sum to C(52, K); the table equals the indexer on every hand. K = 6 by the tool (20M hands), not in CTest |
 | G2 settlement | every terminal of 3 trees × seats {2, 3, 6} × antes {0, 7} × 64 deals, PLO4 and PLO5: `utility` = `gs::settle_pots` with `evaluate_omaha` ranks within 1e-9, payoffs sum to minus the rake |
 | G3 Omaha ranks | the game's ranks equal an independent brute force (tests/omaha_oracle.hpp) on 2,000 deals |
-| G4 deal | no shared card in 10^5 deals (K = 4, 5, 6; 2-10 / 2-9 / 2-7 seats); HU PLO4 class frequencies over 2^20 deals against the orbit sizes: chi-square z-score within ±6; weighted ranges deal only weighted hands, with frequencies within 5 sigma of the weights |
-| G5 K = 2 regression (PV1 for ES) | the variant game with variant `nlhe` gives the NLHE game's store hash after deterministic training: HU push/fold, a 3-seat mixed tree with antes and rake, weighted ranges, a MC10 blueprint with synthetic buckets, a MC14 three-way blueprint; and equal utilities on 10^4 deals of every terminal. 0 differences |
-| G6 PLO training | Trainer on HU `plo_pot_2_100bb` PLO4: store layout 197,184 / 542,256; deterministic mode bitwise equal at 1 and 3 threads; after 2^21 iterations the SB's average raise frequency is higher for AAKK double-suited than for 7-2-3-8 rainbow-ish trash (well-separated classes); a pot-limit blueprint with the merged placeholder trains and its postflop infosets equal decisions × B |
-| G7 infoset goldens | every pot-limit case of `tree_counts.json`: `StoreLayout.infosets` = decision_nodes × 16,432 and infoset_actions = actions × 16,432 (PLO4), × 134,459 (PLO5) |
-| G8 NLHE unchanged | full ctest on the box (linux-clang): every existing store hash, golden, path vector, spot key; `check_preflop_variant` = `check_preflop` on every no-limit golden case; projections of no-limit spots byte-identical |
+| G4 deal | no shared card in 20,000 deals per configuration (K = 4, 5, 6 at 2 seats and at the deck's limit 10 / 9 / 7); HU PLO4 class frequencies over 2^20 deals against the orbit sizes: chi-square z-score within ±6; weighted ranges deal only weighted hands, with frequencies within 5 sigma of the weights |
+| G5 K = 2 regression (PV1 for ES) | the variant game with variant `nlhe` gives the NLHE game's store hash after deterministic training: HU push/fold, a 3-seat mixed tree with antes and rake, weighted ranges, a MC10 blueprint with synthetic buckets, a MC14 three-way blueprint; and equal deals, classes and utilities at every terminal on 1,500 deals per configuration (600 for the HU blueprint, 400 for the three-way one). 0 differences |
+| G6 PLO training | Trainer on HU `plo_pot_2_100bb` PLO4: store layout 197,184 / 542,256; deterministic mode bitwise equal at 1 and 3 threads; after 2^21 iterations the SB's average raise frequency over the top 5% of hands (plo4_eq_v1 bands) exceeds the bottom 30%'s by more than 0.2; a pot-limit blueprint with the merged placeholder trains and its postflop infosets equal decisions × B |
+| G7 infoset goldens | every pot-limit case of `tree_counts.json`: `StoreLayout.infosets` and infoset-actions equal pinned PLO4 and PLO5 literals (decision nodes and actions × 16,432 / × 134,459, written into the test); the decisions and actions recounted on the compiled tree; every preflop decision of the game carries the variant's class count, every postflop decision of HU and three-way blueprints its street's bucket count, and sampled deals give classes below the node's count |
+| G8 NLHE unchanged | full ctest on the box (linux-clang): every existing store hash, golden, path vector, spot key; `check_preflop` pinned to main: spot key and hashes of the normalized JSON, the diagnostics and the blueprint projections on every hold'em no-limit golden case and four more spots, recorded by the same test built on main `eda7c06b` (`tests/fixtures/mccfr/pl8_check_preflop_nl.json`); `check_preflop_variant` = `check_preflop` on those cases |
 | G9 microbenchmark (provisional, reported) | one run per configuration under `~/gpusolver/.measure.lock`, load recorded. Planning figure (plo_scope.md §4.1.3): deal + 2 Omaha ranks + 6 bucket computations of one HU PLO4 iteration ≤ 1.5 µs; reported, not failed, because the box is shared |
 
 ## 6. Test plan
 
 `tests/mccfr_engine/test_pl8_classes.cpp` (G1), `test_pl8_game.cpp` (G2-G4, G6, G7), `test_pl8_regression.cpp`
 (G5), `test_pl8_spot.cpp` (spot layer: variant normalization, `max`, PLO ranges, the projection's limit, the API
-refusals unchanged, hold'em equality). `tools/mccfr/pl8_plo.cpp` (`bench`, `classes --cards 6`, `train`: a
-pot-limit spot through the whole chain with timing). All tests in Release in seconds; the 2^21-iteration
-training check about 10 s on 4 threads (in the sanitizer fast-skip list if it is slow there).
+refusals unchanged, hold'em equality, Omaha ranges the game would refuse), `test_pl8_spot_golden.cpp` (G8's pin
+to main). `tools/mccfr/pl8_plo.cpp` (`bench`, `classes --cards K`). All tests in Release in seconds; the
+2^21-iteration training check about 1.5 s on 3 threads.
 
 ## 7. Decisions (conservative defaults; for the user)
 
@@ -183,7 +189,8 @@ training check about 10 s on 4 threads (in the sanitizer fast-skip list if it is
    regression (G5) pins the copy to the original. Unifying them is a refactor for after the backend port.
 3. **Placeholder postflop = merged index mod B** (not equity buckets): PL9 owns abstraction quality; the
    placeholder only fixes the interface and the lookup cost. Blueprints trained on it are for plumbing tests.
-4. **PLO6 weighted ranges refused** in the game (a dense alias over 20M hands per seat); PLO6 full ranges work.
+4. **PLO6 weighted ranges refused** in the game (a dense alias over 20M hands per seat) and in the spot layer
+   (any range but the full one); PLO6 full ranges work.
 5. **No EQR leaves for PLO** (plo_scope.md §5.5): flop roots without postflop pay the dealt-board showdown.
 6. **Hold'em class numbering stays the 13x13 grid order** inside the variant game (not Waugh's), for G5.
 

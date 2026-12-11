@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "gpusolver/range.hpp"
 #include "pl8_testing.hpp"
 #include "spot/spot.hpp"
 #include "test_framework.hpp"
@@ -96,6 +97,46 @@ TEST(pl8_spot_plo_ranges) {
   bad["seats"][1]["range"] = "AKs";  // a hold'em token
   const gs::spot::CheckResult rb = gs::spot::check_preflop_variant(bad.dump());
   CHECK(rb.first_error() && rb.first_error()->pointer == "/seats/1/range");
+}
+
+// Omaha ranges the variant game would refuse are refused here first: PLO6 explicit ranges (the game deals PLO6 from
+// full ranges only; no 20M-hand evaluation) and ranges that cannot be dealt together (the exact K-card search).
+TEST(pl8_spot_plo_ranges_the_game_refuses) {
+  auto err_at = [](const json& s) {
+    const gs::spot::CheckResult r = gs::spot::check_preflop_variant(s.dump());
+    return r.first_error() ? r.first_error()->pointer : std::string();
+  };
+  json six = pl8test::spot("plo6", "pl", {10000, 10000}, pl8test::pot_rules());
+  six["seats"][0]["range"] = "AA****";
+  CHECK(err_at(six) == std::string("/seats/0/range"));
+  six["seats"][0]["range"] = "******";  // the full range: accepted, normalized away
+  const gs::spot::CheckResult full6 = gs::spot::check_preflop_variant(six.dump());
+  CHECK(first_error(full6) == std::string());
+  CHECK(!json::parse(full6.normalized_json)["seats"][0].contains("range"));
+
+  json quads = pl8test::spot("plo4", "pl", {10000, 10000}, pl8test::pot_rules());
+  quads["seats"][0]["range"] = quads["seats"][1]["range"] = "AsAhAdAc";
+  CHECK(err_at(quads) == std::string("/seats"));
+  json aces3 = pl8test::spot("plo4", "pl", {10000, 10000, 10000}, pl8test::pot_rules());
+  for (int i = 0; i < 3; ++i) aces3["seats"][size_t(i)]["range"] = "AA**";  // three seats, two aces each
+  CHECK(err_at(aces3) == std::string("/seats"));
+  aces3["seats"][2].erase("range");  // two seats with two aces each, one full seat: deals
+  CHECK(err_at(aces3) == std::string());
+  json five = pl8test::spot("plo5", "pl", {10000, 10000}, pl8test::pot_rules());
+  five["seats"][0]["range"] = "AAA**";
+  five["seats"][1]["range"] = "AA***";  // needs 5 aces
+  CHECK(err_at(five) == std::string("/seats"));
+
+  // The search itself: kNo for an empty list, a card both seats need (the counting bound) or an exhausted search, kYes
+  // when one choice per seat is disjoint, kUnknown when the budget runs out first.
+  const gs::CardMask a = 0x3, b = 0x6, c = 0xC;  // 2c2d, 2d2h, 2h2s
+  const std::vector<std::vector<gs::CardMask>> yes = {{a, c}, {b, a}}, shared = {{a}, {b}}, none = {{a}, {}},
+                                               searched = {{a, c}, {b}};
+  CHECK(gs::hands_dealable(yes) == gs::Dealable::kYes);
+  CHECK(gs::hands_dealable(shared) == gs::Dealable::kNo);
+  CHECK(gs::hands_dealable(none) == gs::Dealable::kNo);
+  CHECK(gs::hands_dealable(searched) == gs::Dealable::kNo);
+  CHECK(gs::hands_dealable(searched, 1) == gs::Dealable::kUnknown);
 }
 
 // The projection of a flop root carries game.limit; no-limit projections are unchanged (no limit key).

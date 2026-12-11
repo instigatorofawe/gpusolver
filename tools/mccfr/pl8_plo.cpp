@@ -19,7 +19,7 @@
 //   pl8_plo classes --cards K [--threads T]
 //       G1 by brute force for any K (2..6): every hand's orbit (smallest colex id over the 24 suit permutations), the
 //       orbit count, the class function constant on orbits and injective, sizes summing to C(52, K). K = 6 enumerates
-//       20.4M hands (about a minute on 4 threads).
+//       20.4M hands (about 6 s on 4 threads on the box).
 // Exit 1 on a failed check.
 #include <algorithm>
 #include <array>
@@ -61,11 +61,13 @@ namespace {
 double g_seconds = 1.0;
 volatile uint64_t g_sink = 0;
 
+// 1, 5 and 15 minute load averages (getloadavg: Linux and macOS).
 std::string load_average() {
-  std::ifstream f("/proc/loadavg");
-  std::string s;
-  if (f && std::getline(f, s)) return s;
-  return "n/a";
+  double l[3];
+  if (getloadavg(l, 3) != 3) return "n/a";
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.2f %.2f %.2f", l[0], l[1], l[2]);
+  return buf;
 }
 
 // Runs f(i) in batches until `g_seconds` have passed; ns per call.
