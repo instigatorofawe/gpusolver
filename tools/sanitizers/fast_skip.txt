@@ -19,6 +19,9 @@ ctest gs_equity_hu_regenerate               34
 case  hu_game_exact_values_match_engine                               257
 case  mc12a_lbr_api_and_exact_subgame                                 107
 case  api_pl4b_solve_end_to_end                                        88  # box, linux-clang-asan (PL4b review)
+case  pl8b_adapter_equals_street_buckets                                23  # box, linux-clang-asan (pl8b): builds the reduced table
+case  pl8b_adapter_reduced_table_blueprint                            21  # box, linux-clang-asan (pl8b)
+case  pl8b_adapter_reduced_table_refused_by_api                       19  # box, linux-clang-asan (pl8b)
 case  mc11_evaluate_flop_tiny                                          81
 case  mc11_evaluate_flop_iso_needs_invariant_buckets                   80
 case  mc11c_flops_eval_full_ranges_and_threads                         63
