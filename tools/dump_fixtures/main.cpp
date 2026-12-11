@@ -2,6 +2,7 @@
 // the v0.2 seeds of W1 (category_defs.json, v02_*.json; gui_contracts.md §4.8).
 //   dump_fixtures [--composed] <out_dir> [engine_id]
 //   dump_fixtures --mccfr <out_dir>      MC0: the nlhe_mccfr_stub seeds (tests/fixtures/mccfr/api, mccfr.md §9)
+//   dump_fixtures --plo <out_dir>        PL6w: the PLO4 hand tables (tests/fixtures/plo/api, pl6.md §10)
 // W0 runs it against the synthetic stub backend (src/api/stub); E5 runs it against the real engine and
 // commits the output in place of the seeds. File list and JSON form: tests/fixtures/api/README.md.
 // Reproducible: the default engine id "hu_postflop_fixtures" is the stub with fixed 10-iteration batches and
@@ -17,6 +18,7 @@
 #include "api/stub/mccfr_stub.hpp"  // the stub's EngineInfo (not listed by engines() before MC6)
 #include "api_json.hpp"
 #include "compose_v02.hpp"
+#include "plo_fixtures.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -109,6 +111,17 @@ int dump_mccfr(const std::string& dir) {
   gs_api_job_release(job3);
   return 0;
 }
+// PL6w: the PLO4 query_hands fixtures (real engine; checked within a tolerance by api_pl6w_fixtures).
+int dump_plo(const std::string& dir) {
+  std::string error;
+  const auto pages = gs::api::plo_fixtures::make(error);
+  if (pages.empty()) {
+    std::fprintf(stderr, "dump_fixtures --plo: %s\n", error.c_str());
+    return 1;
+  }
+  for (const auto& p : pages) write(dir, p.file, json::to_json(p.page));
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -117,6 +130,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--composed") composed = true;
     else if (std::string(argv[i]) == "--mccfr" && i + 1 < argc) return dump_mccfr(argv[i + 1]);
+    else if (std::string(argv[i]) == "--plo" && i + 1 < argc) return dump_plo(argv[i + 1]);
     else args.emplace_back(argv[i]);
   }
   if (args.empty()) {

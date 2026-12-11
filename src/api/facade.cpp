@@ -350,6 +350,32 @@ ChanceView Solution::chance(const std::string& path) noexcept {
   return r;
 }
 
+// PL6w (pl6.md §10): hand tables, a query like node().
+HandTablePage Solution::query_hands(const HandTableQuery& q) const noexcept {
+  HandTablePage r;
+  try {
+    const Code c = impl_->run(q.epoch, [&](session::SolveBackend& b) {
+      try {
+        r = b.query_hands(q);
+      } catch (const std::bad_alloc&) {
+        r = HandTablePage{};
+        r.status = {Code::kOutOfMemory, "out of memory", q.path};
+      } catch (const std::exception& e) {
+        r = HandTablePage{};
+        r.status = {Code::kInternal, e.what(), q.path};
+      }
+    });
+    if (c != Code::kOk) {
+      r = HandTablePage{};
+      r.status = {c, code_message(c), q.path};
+    }
+  } catch (...) {
+    r = HandTablePage{};
+    r.status = {Code::kInternal, "query_hands failed", q.path};
+  }
+  return r;
+}
+
 RunoutReport Solution::runouts(const std::string& path_template, uint32_t fields) noexcept {
   RunoutQuery q;
   try {

@@ -15,6 +15,7 @@
 #define SWIFT_UNCHECKED_SENDABLE
 #endif
 
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::api {
@@ -174,6 +175,13 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // outline(from_path, depth): from_path may be a template ("X/B18/C/D*") or a concrete path (its cards
   // read as D*); depth < 0 = the whole subtree; at most kOutlineMaxNodes nodes (TreeOutline::truncated).
   std::string canonical_path(const std::string& any_form, Status& out) noexcept;   // Pio id / path / link
+  // PL6w (plo.md §6.3, pl6.md §10): grouped, filtered, sorted and paged hand rows of one seat at one node (K-card
+  // solutions: capabilities().hand_tables). A query like node(): cancelled below the watermark (q.epoch), served
+  // by the worker at the next batch boundary on a live job, inline on an opened file. Values are computed for the
+  // node when the query asks for them (fields, sort key or an eq / ev filter term), at the solution's iteration;
+  // `available` says which value columns carry data at the node. kUnsupported for solutions without hand tables
+  // (every hold'em engine, PLO preflop solutions).
+  HandTablePage query_hands(const HandTableQuery& q) const noexcept;
   // Cancellation watermark (monotonic: a lower value is ignored). Every query whose epoch < watermark
   // returns kCancelled immediately: one already waiting in the worker queue is woken and answered at once,
   // one submitted later is answered without being queued. epoch 0 = never cancelled. Thread-safe, µs.

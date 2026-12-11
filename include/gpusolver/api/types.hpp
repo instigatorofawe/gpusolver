@@ -89,6 +89,8 @@ struct Capabilities {
   // for a spot when both of the spot's are listed; features stay enabled by capability, never by engine id.
   StringVec variants{"nlhe"};
   StringVec limits{"nl"};
+  // PL6w (pl6.md §10.2): Solution::query_hands serves grouped hand tables (the PLO engines).
+  bool hand_tables = false;
 };
 struct MetricDef {
   std::string id, label, unit;
