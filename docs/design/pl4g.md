@@ -280,7 +280,11 @@ row blocks on the host (full turn root 9.68 GB against 9.12 GB) and 163 MB (rive
 
 ### 8.4 Builds and suites (gate N2)
 
-N2_PLACEHOLDER
+| Build | Result |
+|---|---|
+| Box CPU-only (`linux-clang`) | builds; full ctest 140 / 140 passed (data-dependent tests skipped as on main) |
+| Box CUDA (`linux-clang-cuda`, `-G Ninja -DGPUSOLVER_NATIVE=OFF -DGPUSOLVER_PORTABLE_ARCH=auto` as the CI cuda-compile job: architectures 80, 86, 89, 90, 120) | builds with no warnings; full ctest 142 / 142 passed, `gpusolver_cuda_tests` (hold'em and the four `cuda_omaha_` tests) on the RTX 5070 |
+| Mac (`macos` preset) | `gpusolver_tests` and `plo_solve` build; `gpusolver_tests plo_` 88 / 88 passed (including the `plo_offload_` tests) |
 
 ### 8.5 Not done (follow-ups)
 
