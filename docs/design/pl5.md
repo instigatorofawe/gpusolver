@@ -73,17 +73,28 @@ names (`plo4_preflop`, `plo4_blueprint`); nothing here collides with them.
   `exact_values`, `exploitability`, `resumable` false, `save_modes` Standard (Standard files) | No rivers (turn /
   flop roots). Metrics from `summary/root` at its iteration. Queries as the live engine (pl4.md §11.3): navigate,
   line (with line frequencies), node (`seat_combos`, `action_freq`, `action_combos`; `seat_ev` at the root, from
-  `summary/root`), chance, outline (composed through the backend), canonical paths. `iterate` / `build` throw
+  `summary/root`; `line_freq`, below), chance, outline (composed through the backend), canonical paths. `iterate` / `build` throw
   (JobCore never calls them on an opened solution).
 - `probe_solution(file)`: `open_bytes` = `browse_bytes` = the loaded solver's bytes (§3.3), `resumable` false.
 - Hold'em entry points (`read_info`, `open_solution`, the Store's indexer) keep refusing the game with `kFormat`.
 
 ### 2.3 Estimate
 
-`estimate()` of `hu_postflop_omaha` adds to `details_json`: `"save_bytes": {"no_rivers": B, "standard": B}`, the
-raw `strategy/<street>` payload (u16 values before zstd, the dominant part of the file) of each mode, exact: per
-decision node and board instance, (k − 1) × 2 B × the actor's hands that miss the instance board, counted from
-per-card and per-card-pair hand counts. `no_rivers` is absent for river roots.
+`estimate()` of `hu_postflop_omaha` adds to `details_json`: `"save_bytes": {"hands": B, "no_rivers": B,
+"standard": B}`. `standard` / `no_rivers`: the raw `strategy/<street>` payload (u16 values before zstd) of each
+mode, exact: per decision node and board instance, (k − 1) × 2 B × the actor's hands that miss the instance board,
+counted from per-card and per-card-pair hand counts; `no_rivers` is absent for river roots. `hands` (added in the
+review fix pass): the `hands` section, written uncompressed in every mode: 8 B + 8 B per hand of each seat (u32 id,
+f32 weight). The strategy payload dominates a large converged save (a full-range turn root's rivers), but not a
+small or No rivers file: at full PLO4 river ranges the hands section is 2.85 MB, about 95% of a 3.0 MiB river
+file and nearly all of a No rivers turn file (§8.2). A file-size estimate is `hands` plus the compressed strategy
+payload plus a few KB of header, tree and boards.
+
+`line_freq` (E9; pre-existing PL4b gap fixed in the review pass): the hold'em navigator's definition, M(state) /
+M(root) × the probability of each deal above the state (1 / (52 − board cards − 2K)), with M the joint reach mass
+Σ r0[i] r1[j] over hand pairs without a common card (`OmahaSolver::joint_reach_mass`: inclusion-exclusion over the
+subset index, the constructor's compatible weights). `node` and `navigate` with `kLineFreq` fill it for live and
+opened solutions (before, the facade's hold'em fallback answered 0 for every PLO node).
 
 ## 3. Algorithms
 
@@ -113,11 +124,12 @@ F_FULLFSYNC, rename). Single threaded like the hold'em writer (E7a measured 1.75
 
 ### 3.3 Memory of an open
 
-`OmahaSolver::browse_bytes(tree, hands, stored streets)` = 4 B × Σ over stored decision instances of k × padded(n
-actor) (the cumulative-strategy rows) + the subset index (needed for `num_combinations` only: M × 4 B per hand +
-bins) + 72 B per hand of inputs. `probe_solution` computes it from the header and the `hands` section counts
-(no range evaluation). Re-solve caches (§3.4) add at most 4 river solvers on top (bounded by their own
-estimates, freed oldest first).
+`OmahaSolver::estimate_browse_bytes(tree, hands, k, store_rivers)` = 4 B × Σ over stored decision instances of k ×
+padded(n actor) (the cumulative-strategy rows) + the subset index (needed for `num_combinations` and line
+frequencies: M × 4 B per hand + bins) + 72 B per hand of inputs. `probe_solution` computes it from the header and
+the `hands` section counts (no range evaluation). Re-solve caches (§3.4) add at most 4 river subgames on top, each
+its average strategies (4 B × Σ k × reaching hands of the actor over the river decisions) and ranges (8 B per
+reaching hand), freed oldest first; the training solver of a re-solve exists only while it runs.
 
 ### 3.4 River re-solve on demand (No rivers files)
 
@@ -134,14 +146,21 @@ subgame is identified by (river root node, river board instance). Construction:
 3. **Solve**: `OmahaSolver` on the river board, the open's thread count; iterate in batches of 50 until the
    subgame exploitability is ≤ 0.3% of the river pot or 500 iterations. Deterministic: OmahaSolver's results are
    bitwise independent of the thread count (pl4.md P1), and the stopping test reads its exploitability.
-4. **Use**: a river node's strategy for the loaded hand order is the sub-solver's average strategy scattered
-   through the subsequence map; hands outside the subgame get 1/k (their reach is 0 there).
+4. **Use**: when the solve ends the subgame keeps each river decision's average strategy (unpadded, k × reaching
+   hands of the actor), the subsequence maps and the weights; the training solver (regrets, workspaces, rank
+   tables, its thread pool) is freed. A river node's strategy for the loaded hand order is the stored one
+   scattered through the subsequence map; hands outside the subgame get 1/k (their reach is 0 there).
 5. **Edge cases**: a seat with no reaching hand, or no compatible hand pair → the subgame is unreachable: uniform
    strategies, `seat_combos` 0 (as the live engine shows unreachable nodes). All-in runouts reach river showdowns
    only (no river decisions): nothing to solve.
-6. **Cache**: the last 4 subgames (LRU), guarded by a mutex (queries of an opened solution run inline).
-7. **Only strategy queries re-solve** (added in implementation): `node` / `navigate` with `kStrategy`, `line`, and
-   the test hook. Header and reach-only queries (`outline`, which walks every line of the tree, and `kReach` views)
+6. **Cache**: the last 4 subgames (LRU; a lookup by any query counts as a use), guarded by a mutex (queries of an
+   opened solution run inline). The mutex covers the cache list and an in-flight map only: a re-solve runs outside
+   it (review fix), so `memory_bytes()` (the facade's and the registry's memory polls) and lookups of other rivers
+   do not wait for a 1-80 s solve. A second strategy query of a river being solved waits on that solve's
+   `shared_future` (one solve per river; an exception reaches both); a reach-only query does not wait (no range
+   fields below that river yet).
+7. **Only strategy queries re-solve** (added in implementation): `node` / `navigate` with `kStrategy` or
+   `kLineFreq`, `line`, and the test hook. Header and reach-only queries (`outline`, which walks every line of the tree, and `kReach` views)
    use cached subgames only: below a river decision whose subgame is not solved yet they return the header
    without range fields. Without this an outline of a flop root would re-solve every river line.
 

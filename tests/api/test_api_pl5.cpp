@@ -690,7 +690,7 @@ TEST(api_pl5_resolve_turn_root_cache) {
   for (const auto& a : sol->node({bet, kStrategy}).header.actions)
     if (a.kind == ActionKind::kCall) call = a.token;
   CHECK(!call.empty());
-  for (const std::string line : {std::string("X/X"), bet + "/" + call}) {
+  for (const std::string& line : {std::string("X/X"), bet + "/" + call}) {
     const std::string path = line + "/D7c";
     const NodeView v = sol->node({path, kStrategy});
     CHECK(v.status.ok() && v.header.street == Street::kRiver && v.header.actor == 0);
