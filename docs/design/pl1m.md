@@ -5,7 +5,7 @@ ranking function for plo_scope.md §5.1's flush-dead merged (hand, board) classe
 tables (`gs.abs/1`) are indexed by. plo.md §3.6 names the id space `"merged"`; this document is its contract.
 No existing source changes; hold'em and the PL1 Omaha core are untouched.
 
-Status: **design** (sections 1-7); results are added in section 8 once the code runs.
+Status: **done on branch `pl/pl1m`, not merged** (2026-12-10). Every gate of section 6 passes; results in section 8.
 
 ## 1. Scope
 
@@ -156,17 +156,118 @@ slots' suits of the canonical board, each dead rank given to the lowest dead sui
 
 ## 8. Results
 
-(pending)
+### 8.1 What was built
+
+| Item | Where |
+|---|---|
+| `MergedIndexer` (counts, offsets, `prepare`, `index`, `unindex`), `MergedBoard` (`local`, `index`, `rank_live`), `merged_indexer(K, n)` cache | `include/gpusolver/merged_index.hpp`, `src/core/merged_index.cpp` (gs_poker; `GS_POKER_HEADERS` / `SOURCES`, so the header and link checks cover it) |
+| Independent references: naive key over the 24-permutation stabilizer, Burnside / Pólya count | `tests/merged_oracle.hpp` |
+| Six tests `plo_merged_*` (3.6 s in total on the box) | `tests/test_plo_merged.cpp` |
+| Timing, `--counts`, `--roundtrip`, `--smoke` (CTest `plo_merged_bench_smoke`, 0.8 s) | `bench/plo_merged_bench.cpp` |
+| Link check touches `merged_index.cpp` | `tests/core_link_check.cpp` |
+| plo.md §3.6's `"merged"` line points here | `docs/design/plo.md` |
+
+### 8.2 Counts (G1, G1b)
+
+| | Flop | Turn | River | Total (u16 tables) |
+|---|---:|---:|---:|---:|
+| PLO4 | 150,111,949 | 338,747,110 | 831,758,499 | 1,320,617,558 (2.64 GB) |
+| PLO5 | 1,193,164,583 | 1,990,430,299 | 3,749,037,578 | 6,932,632,460 (13.9 GB) |
+| PLO6 | 7,927,364,302 | 9,988,569,877 | 14,470,208,324 | 32,386,142,503 (64.8 GB) |
+| Signatures (any K) | 7 | 1,927 | 6,280 | |
+
+- PLO4: the ranker's sum, the Burnside closed form (unit test), the brute-force enumeration (`--counts`, every
+  board class and every live hand: 3.72e8 / 3.20e9 / 2.40e10 hands, 0 mismatches) and the scout's counts of
+  plo_scope.md §5.1 are all equal. **G1 pass.**
+- PLO5 and PLO6: ranker = Burnside for every street (unit test); PLO5 flop also by brute force (3.35e9 hands,
+  0 mismatches). **G1b pass.** plo_scope.md §5.1's sampled PLO5 estimates were flop ≈ 1.18e9 (exact 1.19e9),
+  turn ≈ 1.99e9 (exact 1.99e9) and river ≈ 2.94e9: the exact river is **3.75e9, 27% higher**, outside the stated
+  ±10-20%, so PLO5 merged tables are 13.9 GB, not about 12 GB (PL13 sizing).
+- The unit test also pins 75,543 canonical rivers without a three-flush (plo_scope.md §5.1) and 1,815 classes on
+  AsKhQd2c3s (C(16, 4) − 5).
+
+### 8.3 Partition, round trip, coarsening (G2-G4)
+
+Box, `plo_merged_bench --counts --roundtrip --threads 4` (nice 10), 2026-12-10:
+
+| Run | Result | Time |
+|---|---|---:|
+| PLO4 flop: bijection naive key ↔ local id on all 1,755 boards; `index(unindex(id)) == id` for all 150,111,949 ids | PASS, PASS | 5.3 s, 27.3 s |
+| PLO4 turn: 16,432 boards; 338,747,110 ids | PASS, PASS | 39.9 s, 57.6 s |
+| PLO4 river: 134,459 boards; 831,758,499 ids | PASS, PASS | 244.5 s, 126.0 s |
+| PLO5 flop: 1,755 boards; 1,193,164,583 ids | PASS, PASS | 96.5 s, 306.4 s |
+
+Unit tests: the bijection on 31 fixed and 12 random PLO4 boards plus four PLO5 / PLO6 boards; every id of those
+boards and 30,000 random ids per (K, n) round-trip; 1,500 random deals per (K, n) × 24 suit permutations give one
+id, and the lossless `RoundIndexer({K, n})` canonical representative of each deal gets the same id (**G4 pass**,
+0 mismatches). The numbering fingerprints (section 3) are equal on macOS (Apple clang) and Linux (clang).
+
+### 8.4 Lookup cost (G5, plo_scope.md §9.2's risk)
+
+`plo_merged_bench --boards 32 --seed 1`, box (Ryzen 7 9700X, linux-clang Release), one thread, one run under
+~/gpusolver/.measure.lock. **The box was loaded (load average 49-51 on 16 threads, other packages' builds and
+tests)**, so absolute numbers are high; the same code on the Mac (8 boards, no lock, not a gate figure) gave PLO4 local 31-36 ns, rank_live 15-19 ns per hand, 2.6-3.9 ms per board, index() 127-136 ns.
+
+| Row | prepare ns | local ns (random order) | rank_live ns / hand | ms / board | index() from scratch ns | unindex ns |
+|---|---:|---:|---:|---:|---:|---:|
+| PLO4 flop | 148 | 42.8 | 27.1 | 5.7 | 249 | 534 |
+| PLO4 turn | 122 | 39.1 | 22.8 | 4.4 | 244 | 592 |
+| PLO4 river | 115 | 37.9 | 21.3 | 3.8 | 583 | 998 |
+| PLO5 flop | 138 | 49.6 | 30.0 | 57.1 | 407 | 611 |
+| PLO5 turn | 122 | 53.5 | 28.0 | 48.0 | 571 | 815 |
+| PLO5 river | 120 | 41.7 | 27.3 | 41.9 | 724 | 1,128 |
+| PLO6 flop | 110 | 54.7 | 31.1 | 434.9 | 361 | 650 |
+| PLO6 turn | 121 | 50.0 | 28.9 | 354.0 | 447 | 712 |
+| PLO6 river | 128 | 43.4 | 26.6 | 285.2 | 498 | 896 |
+
+**G5 pass for PLO4** (local ≤ 43 ns against 100; whole board ≤ 5.7 ms against 200 ms and the 20 ms target;
+from scratch ≤ 583 ns against 1 µs, under load). The risk of plo_scope.md §9.2 is retired for PLO4: an ES deal
+pays about 0.1-0.6 µs per street for the board and 40 ns per seat, against the 1.5 µs per traversal the time model
+assumes for deal, evaluation and bucket lookups together; the browser's all-hands pass is 4-6 ms per board.
+PLO5 fits the 200 ms browser bound (57 ms); PLO6's whole board (10.7M-14.0M hands) takes 0.3-0.4 s, over it,
+which matches plo_scope.md §5.1 (PLO6 uses run-time features or board-local schemes, not these tables).
+Construction of a cached indexer: 0.06 s for a river (134,459 board classes).
+
+Memory per indexer (from the layout, not measured): offsets and signature ids 12 B per board class (river
+1.6 MB) plus about 2.3 KB per signature (the dead-multiset tables) and its configuration list: about 15 MB for
+a river indexer, about 7 MB for a turn.
+
+### 8.5 Full suite (G6)
+
+Box, `ctest -j4` (linux-clang, Release, nice 10): **123/123 passed, 0 failed** (20 skipped with exit code 77 as on
+main: generated-on-request MCCFR / equity / gs.abs fixtures and the schema validator), 790 s. No existing source,
+test expectation or result changed (the only edits to existing files are the two library-list lines, the bench
+target, one link-check line and plo.md's id-space line). The Mac built and ran the new sources standalone (Apple
+clang, also under ASan + UBSan: 6/6); there is no GUI or Metal change, so no Mac app build was needed.
+
+### 8.6 Long runs (commands)
+
+```sh
+cd ~/gpusolver/wf/pl1m/build/linux-clang
+# G1 / G2 / G3 (ran, section 8.3): per street, PLO4; PLO5 flop.
+./bench/plo_merged_bench --counts --roundtrip --cards 4 --street river --threads 4
+# Not run (follow-ups, each over 15 minutes on 4 threads): PLO5 turn / river brute force (2.8e10 / 2.0e11 hands)
+# and round trips (2.0e9 / 3.7e9 ids).
+./bench/plo_merged_bench --counts --roundtrip --cards 5 --street turn --threads 8
+# Quiet-box timing (section 8.4 ran at load average 50); take the lock.
+flock ~/gpusolver/.measure.lock ./bench/plo_merged_bench --boards 32 --seed 1
+```
 
 ## 9. Decisions for the user
 
-1. Board stays lossless (section 2): the definition that reproduces the plan's counts.
-2. K = 4..6 only: the flush-dead rule assumes exactly two hole cards play; hold'em (K = 2) is refused.
-3. The id numbering is a contract once PL9 writes tables (section 3); it is pinned by a test.
+1. **Board stays lossless** (section 2): the definition that reproduces the plan's counts. Merging dead board
+   suits too would shrink turn and river tables but change the public board key.
+2. **K = 4..6 only:** the flush-dead rule assumes exactly two hole cards play; hold'em (K = 2) is refused.
+3. **The id numbering is a contract** once PL9 writes tables (section 3); pinned by `plo_merged_numbering_pinned`.
+   PL9 should store `id_space = "merged"`, K, n and a numbering version (1) in the `gs.abs/1` header.
 
-## 10. Risks
+## 10. Risks and follow-ups
 
-- Lookup cost (plo_scope.md §9.2): measured by G5.
+- Lookup cost (plo_scope.md §9.2): retired for PLO4 and PLO5 (section 8.4); a quiet-box rerun would replace the
+  loaded figures (one command, section 8.6).
 - Numbering drift: pinned (section 3).
 - The definition is ours (the plan's reading of a commercial solver's documented concession); its strategic loss
   (card removal through dead-suit cards) is measured by PL10's Q5, not here.
+- Not done here: PLO5 turn / river brute force and round trips (section 8.6; the Burnside count and sampled checks
+  cover them); sharing the dead-multiset tables between signatures with equal caps (memory, about 15 MB per river
+  indexer now); PLO6 whole-board speed (not a target).

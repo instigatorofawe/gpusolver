@@ -142,7 +142,9 @@ rivers; pl1.md §4.2), so a u8 group id per hand plus a value table is lossless 
   blueprint rows (gs.sol/2 `layout.classes` becomes 16,432 for PLO4) and of the `iso` group key (§6.3).
 - **Classes on a board** = `RoundIndexer({K, n})` indices of (hand, board); on a fixed board the number of
   classes is the Burnside count over the board's stabilizer (AsAh7d: 114,096, pl1.md §4.2).
-- The flush-dead merged index (PL1m) is a separate id space with its own name (`"merged"`) when it exists.
+- The flush-dead merged index (PL1m) is a separate id space with its own name (`"merged"`), implemented in
+  `include/gpusolver/merged_index.hpp`: board-major, id = offset of the `board_indexer(n)` board class + a local id
+  within the board; PLO4 150,111,949 / 338,747,110 / 831,758,499 classes; the numbering is pinned (pl1m.md §2-§4).
 
 ### 3.7 Range-weight encodings (contract for PL5 / PL6; plo_scope.md §7.2)
 
