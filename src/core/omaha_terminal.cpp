@@ -315,21 +315,24 @@ void showdown_impl(const SubsetIndex& ix, const OmahaRiverRanks& rk, int trav, i
   const uint32_t* oid = ix.ids(1 - trav, 0);
   const uint32_t nbins = ix.num_bins();
 
-  // Pass 1: the whole compatible reach of every live traverser hand.
+  // Pass 1, in index order (sequential reads of the id lists): the whole compatible reach of every live traverser
+  // hand.
   double* bins = s.bins.data();
   std::fill(bins, bins + nbins, 0.0);
   double total = 0;
-  for (uint32_t q = 0; q < bo[size_t(G)]; ++q) {
-    const uint32_t j = oo[q];
+  for (int j = 0; j < no; ++j) {
+    if (go[j] == OmahaRiverRanks::kBlocked) continue;
     const double r = reach[j];
     if (r == 0) continue;
     total += r;
     add_hand<K>(bins, oid + size_t(j) * M, r);
   }
   double* all = s.all.data();
-  std::fill(out, out + nt, 0.f);
-  for (uint32_t q = 0; q < bt[size_t(G)]; ++q) {
-    const uint32_t i = ot[q];
+  for (int i = 0; i < nt; ++i) {
+    if (gt[i] == OmahaRiverRanks::kBlocked) {
+      out[i] = 0.f;
+      continue;
+    }
     all[i] = query<K>(bins, tid + size_t(i) * M, total);
   }
 
