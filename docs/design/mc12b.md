@@ -290,10 +290,11 @@ bounds.
 | 3-way 30 bb blueprint with three-way flops, 3 rounds vs 1 | +598 ± 65 | +568 ± 174 | < 4 | 7.25 |
 | API: tiny HU blueprints, 4 rounds 8/8/8 vs 1 round 4/4/4 (3,000 deals; opened files: the same bits) | +361 ± 58 | +445 ± 122 | 0.73 | 4.40 |
 | API: `pushfold_exact` vs 2 ES iterations, 10 bb (20,000 deals) | +347.0 ± 4.7 | +387.2 ± 21.0 | < 4 | 19.6 |
-| API: 3-way push/fold, 3 iterations vs 1 (3,000 deals) | +31.5 ± 8.3 | | < 4 | 55.4 |
+| API: 3-way push/fold, 3 iterations vs 1 (3,000 deals) | +31.5 ± 8.3 | | (not gated) | 55.4 |
 | **6-max 100 bb blueprint example** (synthetic 8/8/8, 8 rounds of T 4,096 vs 2 rounds; 20,000 deals x 6 rotations) | **+1,473 ± 51** | +1,399 ± 193 | 0.38 | **14.2** (per seat 10.2-12.7) |
 
-The 6-max match costs 0.3 s for 20,000 deals x 6 rotations (8 threads; about 400k hands a second), so a
+The tool's `h2h` command on the API test's saved pair gives the API's numbers bit for bit (+361.2 ± 58.4,
+factor 4.4). The 6-max match costs 0.3 s for 20,000 deals x 6 rotations (8 threads; about 400k hands a second), so a
 100,000-deal match between two production blueprints is seconds, with the error of about 1.4 million plain deals.
 
 **Multiway LBR against exact best responses** (heads-up push/fold through the multiway code, K = 256, R = 16):
