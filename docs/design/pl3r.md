@@ -7,7 +7,7 @@ the preflop rule compiler (MC3, `gs_mccfr_rules`) no-limit only, refusing `game.
 (`tools/mccfr/rules_tree.py`, the arbiter of the rule semantics, spot_v2.md §5), the C++ compiler, the fuzz
 and the goldens. PL8 (MCCFR variant plumbing) builds its PLO preflop game on the trees this package compiles.
 
-Status: design (this section and §1-§8); results in §9.
+Status: **done on branch `pl/pl3r`, not merged** (2026-12-10). Design §1-§8, results §9.
 
 ## 1. Scope
 
@@ -168,7 +168,8 @@ Unit tests (C++, `gpusolver_tests pl3r`):
   `gpusolver_mccfr_rules_fuzz_cpp_pl` (5,000 spots, all pot-limit, 2-10 seats, caps 2-5).
 * Compiler vs interpreter (`compiler_diff.py --pl-pct P`): a separate random stream turns P % of the spots
   pot-limit (and spells half their `allin` as `max`), so the existing CTests' spots do not change. New CTest
-  `gpusolver_mccfr_compiler_diff_pl` (2,000 spots, 100 % pot-limit, with the wide generator's third).
+  `gpusolver_mccfr_compiler_diff_pl` (1,500 spots, 100 % pot-limit, a third from the wide generator, at most
+  4,000 nodes each).
 * Interpreter fuzz (`rules_tree.py --fuzz SEED N [--pl]`): new CTest `gpusolver_mccfr_rules_fuzz_pl`.
 
 ## 8. Gates
@@ -184,4 +185,71 @@ Unit tests (C++, `gpusolver_tests pl3r`):
 
 ## 9. Results
 
-(filled in after the implementation)
+### 9.1 What was built
+
+| Item | Files |
+|---|---|
+| `Limit`, `RulesSpot.variant` / `.limit`, `variant_hole_cards`, `deck_seat_limit`, `pot_limit_max` | `include/gpusolver/mccfr/rules.hpp` |
+| Parser: `game.variant`, `game.limit` (default by variant, `fl` reserved), `allow` `"max"`, the `allin` info; `validate()`: unknown variant, the deck's seat limit; the PL3 refusal removed | `src/mccfr/rules.cpp` |
+| Compiler: `pl_max`, the clamp, the maximum as `R<pl_max>` below the effective all-in, the clamp warning | `src/mccfr/rule_compiler.cpp` |
+| Interpreter (the arbiter): the same three changes; `--fuzz … --pl` with the pot-limit property | `tools/mccfr/rules_tree.py` |
+| Fuzz and diff: `FuzzOptions::pot_limit_pct`, pot-limit properties in `check_properties`, `mccfr_rules --fuzz/--emit … PL`, `compiler_diff.py --pl-pct`; case-level `game` and `max_postflop_players` in the three `case_spot` copies | `src/mccfr/rules_testing.{hpp,cpp}`, `tools/mccfr/rules_compile.cpp`, `tools/mccfr/compiler_diff.py`, `tests/api/test_mccfr_stub.cpp` |
+| Engine refusal (variant, limit) after the compile diagnostics | `src/spot/spot.cpp` (`check_preflop`) |
+| Goldens: profiles `plo_pot`, `plo_menu`, 9 cases; path vectors `plo_pot_2_100bb` | `tests/fixtures/mccfr/tree_counts.json`, `tests/fixtures/path/preflop/plo_pot_2_100bb.json` |
+| Tests: 9 `pl3r_*`, `spot_pl3_refusals` extended (variant refusal, compile infos reach check_spot, `max` normalizes and keys as `allin`); CTests `gpusolver_mccfr_rules_fuzz_cpp_pl`, `gpusolver_mccfr_compiler_diff_pl`, `gpusolver_mccfr_rules_fuzz_pl` | `tests/mccfr_rules/test_pl3r.cpp`, `tests/api/test_spot_pl3.cpp`, `tests/mccfr_rules/CMakeLists.txt` |
+| Schema and docs | `schemas/gs.spot.v2.json` (`allow` `"max"`), spot_v2.md §5.3, §5.4, §8; plo.md §5.2, §5.3, §7; pl3.md §6; the fixtures README; plo_scope.md PL3r row |
+
+### 9.2 Goldens (counts by the interpreter, equal in the compiler and the stub)
+
+| Case | Decisions | Actions | Flop roots | All-in terminals | Fold terminals |
+|---|---:|---:|---:|---:|---:|
+| `plo_pot_2_100bb` (hand-counted) | 12 | 33 | 9 | 2 | 11 |
+| `plo_pot_2_30bb` (hand-counted) | 10 | 27 | 7 | 2 | 9 |
+| `plo_pot_6_100bb` (cap 2) | 945 | 2,036 | 146 | 628 | 318 |
+| `plo_pot_6_100bb_cap3` | 2,919 | 6,572 | 734 | 2,029 | 891 |
+| `plo_pot_6_10bb` | 292 | 603 | 19 | 248 | 45 |
+| `plo_pot_6_100bb_ante` | 943 | 2,030 | 144 | 628 | 316 |
+| `plo_menu_2_100bb` | 17 | 48 | 13 | 3 | 16 |
+| `plo_menu_6_100bb` | 2,922 | 6,381 | 504 | 1,905 | 1,051 |
+| `plo_menu_6_100bb_cap3` | 12,775 | 29,310 | 3,529 | 8,721 | 4,286 |
+
+For comparison (pl3r.md §3.2, §6): with no cap (`max_postflop_players` 6) `plo_pot` 6-max has 24,661 decision
+nodes, 53,092 actions and 3,770 flop roots; with the "third entrant folds" cap 112 (cap 2) and 1,253 (cap 3)
+decision nodes. The cap-3 product tree with "max" has 6,572 actions, so plo_scope.md §5.5's lossless PLO4
+6-max preflop estimate (3,305 actions, 0.65 GB) becomes 6,572 × 16,432 × 12 B = 1.3 GB.
+
+The ladder (`pl3r_ladder_6max`, 10 chips per bb): UTG `R35`; the SB folded to `R30`; BB 3-bet `R110`, BTN
+3-bet in position `R120`; 4-bets `R335` (over the BB) and `R375` (over the BTN); the 5-bet `A1000`.
+
+### 9.3 Gates
+
+| Gate | Result |
+|---|---|
+| No-limit unchanged | the 39 no-limit cases and 8 path vectors pass in the interpreter, the compiler (`mccfr_rules --check` 48/48) and the stub; 6-max v1 tree/v2 fingerprint `e915a633469c2ef3`; `mccfr_rules --emit 9 10000 10 5` byte-identical between the base commit `4f6b00e4` and this branch; `--batch` on 20,000 no-limit spots (10,000 from `--emit`, 5,000 `random_spot`, 5,000 `wide_spot`, at most 20,000 nodes; 392 too large, 201 with an error) gives a byte-identical 1.32 GB output (md5 `81ff8bd0…`) from both binaries (Linux box) |
+| Pot-limit goldens | 9/9 equal in interpreter, compiler and stub; hand counts met |
+| Properties | `mccfr_rules --fuzz 41 200000 10 5 100`: 0 failures, 168.6M nodes, 1,187 spots past 200k nodes skipped, 251 s (box, load 12-57 from other packages); CTest 5,000 spots 0 failures; interpreter `--fuzz 2 3000 --pl` 0 failures |
+| Compiler = interpreter | pot-limit, 3 × 10,000 spots (seeds 51-53, a third wide, ≤ 5,000 nodes): 0 mismatches, 5.18M nodes compared; CTest 1,500 spots 0 mismatches; the existing no-limit diffs (3,000 and 600 spots) 0 mismatches; the Mac (arm64) gives the same fuzz node count as the box (4,763,476 on `--fuzz 3 5000 10 5 100`) |
+| PV1 (preflop) | `pl3r_nl_equivalence` over 2,039 spots: 1,603 equal where the no-limit tree stays within the maximum and no size is clamped, 393 differ where it does not, 3 too large, 0 violations |
+| Schema | `tools/schemas/validate.py` (jsonschema with `referencing`, a venv on the box): all ok, the 9 new cases and the new path vector included |
+| Suite | box (linux-clang, Release): full ctest 125/125 passed, 20 skipped by their own guards (long runs, missing tables, `gpusolver_schema_validate` without a new enough jsonschema in the system Python; run separately above), 947 s at load up to 57; after the last test change `gpusolver_tests spot_pl3` 12/12, `pl3r` 9/9, `mccfr_rules` 13/13, `api_mccfr_stub` 7/7 and the 34 rule / API CTests passed. Mac: `mccfr_rules` built, goldens 48/48, the pot-limit diff and fuzz CTests' commands pass; no GUI or Metal source changed, so no Mac GUI run |
+
+### 9.4 Decisions for the user
+
+1. **The cap under pot-limit** (§3.2): the contract's "max" is implemented (a capped seat may pot-raise). The
+   alternative "third entrant folds" would be a new setting (`tree.cap_action`), not built. It matters for
+   size: cap 3 has 2,919 decision nodes with "max", 1,253 with "fold".
+2. **`allin` under pot-limit** (§3.1): accepted as the maximum with an info, not refused.
+3. **The preflop engines refuse pot-limit and Omaha spots** (§5) until PL8; the GUI's preflop tab has no limit
+   control, so nothing in the app changes.
+4. **plo_scope.md §2.6's scout counts are not reproduced** (§6): only the HU tree matches; the 6-max numbers
+   are replaced by this package's goldens.
+
+### 9.5 For PL8
+
+* Lift the two refusals in `check_preflop`; write `game.limit` (and `game.variant`) in the normalized spot
+  (plo.md §2.1: written for every spot except nlhe + nl) and the `allow` bit as `"max"` under pot-limit.
+* `postflop_root_spot` / `postflop_root_spot_n` must carry `game.limit` (and the variant) into the projected
+  postflop spots; MC10 / MC14 postflop trees then get the limit through the spot layer (PL3).
+* `tree_v2_bytes` hard-codes 169 classes; the PLO preflop table needs the variant's class count.
+* An `R<to>` edge can now be the largest action of a decision (the maximum below the all-in); code that treats
+  the last action as "the all-in" must look at the kind, not the position.
