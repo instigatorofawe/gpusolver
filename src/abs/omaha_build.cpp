@@ -464,13 +464,14 @@ Built build_local(Ctx& ctx, Street s, uint32_t B, const Coverage& cov, OmahaStre
   part.centroids.assign(L.size() * B * dim, 0);
   part.cells.assign(L.size() * kOmahaCells, {0, 0});
   part.stats.assign(L.size() * B, {});
-  std::vector<uint32_t> iters(L.size(), 0), conv(L.size(), 0), used(L.size(), 0);
+  std::vector<uint32_t> iters(L.size(), 0), conv(L.size(), 0), used(L.size(), 0), unsampled(L.size(), 0);
   std::vector<u128> inert(L.size(), 0);
   const auto t0 = Clock::now();
   pfor(ctx.pool, L.size(), 1, [&](size_t b, size_t e, int wk) {
     om::BoardPoints bp;
     for (size_t i = b; i < e; ++i) {
       ctx.featurizer(wk).run(s, L[i], bp);
+      unsampled[i] = bp.unsampled;
       std::array<uint64_t, 8> mass{}, npts{};
       for (uint32_t l = 0; l < bp.classes; ++l) {
         mass[bp.cell[l]] += bp.weight[l];
@@ -517,10 +518,11 @@ Built build_local(Ctx& ctx, Street s, uint32_t B, const Coverage& cov, OmahaStre
   });
   rep.seconds_features = seconds_since(t0);  // features and k-means together (one task per board)
   for (const auto& x : part.stats) rep.buckets_used += x.mass != 0;
-  uint64_t it_sum = 0, conv_sum = 0, cells_run = 0;
+  uint64_t it_sum = 0, conv_sum = 0, cells_run = 0, unsampled_sum = 0;
   u128 inert_sum = 0;
   for (size_t i = 0; i < L.size(); ++i) {
     it_sum += iters[i];
+    unsampled_sum += unsampled[i];
     conv_sum += conv[i];
     inert_sum += inert[i];
     for (int c = 0; c < kOmahaCells; ++c) cells_run += part.cells[i * kOmahaCells + size_t(c)][1] > 0;
@@ -538,6 +540,7 @@ Built build_local(Ctx& ctx, Street s, uint32_t B, const Coverage& cov, OmahaStre
                     {"kmeans_converged", conv_sum},
                     {"iterations_total", it_sum},
                     {"inertia", u128s(inert_sum)},
+                    {"unsampled_classes", unsampled_sum},
                     {"seed_derivation", "counter_random(seed, 0xF10F0000 + cell, board class)"}};
   return out;
 }

@@ -400,11 +400,31 @@ void BoardFeaturizer::run_runouts(std::span<const Card> board, uint64_t board_cl
   out.weight.assign(classes, 0);
   out.cell.assign(classes, 0);
   out.eq.assign(classes, 0);
+  // A class whose hands touch every sampled runout (possible only with a small flop runout sample) takes the
+  // board's pooled histogram (every hand's runouts summed): deterministic, and counted in `unsampled`.
+  std::array<uint64_t, kRunoutDim> pooled{};
+  uint64_t pooled_hs2 = 0, pooled_samples = 0;
   for (uint32_t l = 0; l < classes; ++l) {
-    if (c[l] == 0 || samples[l] == 0) throw std::logic_error("omaha features: a merged class without samples");
-    const uint32_t* s = sum.data() + size_t(l) * kRunoutDim;
+    for (int d = 0; d < kRunoutDim; ++d) pooled[size_t(d)] += sum[size_t(l) * kRunoutDim + size_t(d)];
+    pooled_hs2 += hs2[l];
+    pooled_samples += samples[l];
+  }
+  if (pooled_samples == 0) throw std::logic_error("omaha features: a board without runout samples");
+  out.unsampled = 0;
+  for (uint32_t l = 0; l < classes; ++l) {
+    if (c[l] == 0) throw std::logic_error("omaha features: a merged class without a live hand");
+    std::array<uint64_t, kRunoutDim> own{};
+    const uint64_t* s = own.data();
+    uint64_t total = samples[l], hs2_l = hs2[l];
+    if (total == 0) {
+      s = pooled.data();
+      total = pooled_samples;
+      hs2_l = pooled_hs2;
+      ++out.unsampled;
+    } else {
+      for (int d = 0; d < kRunoutDim; ++d) own[size_t(d)] = sum[size_t(l) * kRunoutDim + size_t(d)];
+    }
     uint16_t* p = out.points.data() + size_t(l) * kRunoutDim;
-    const uint64_t total = samples[l];
     uint64_t cum = 0;
     for (int d = 0; d < kEqBins; ++d) {
       cum += s[d];
@@ -416,7 +436,7 @@ void BoardFeaturizer::run_runouts(std::span<const Card> board, uint64_t board_cl
       p[kEqBins + d] = fixed_ratio(cum, total);
     }
     out.weight[l] = uint32_t(c[l] * mult);
-    out.eq[l] = fixed_ratio(hs2[l], 2 * uint64_t(opp) * total);
+    out.eq[l] = fixed_ratio(hs2_l, 2 * uint64_t(opp) * total);
     const uint64_t nuts0 = s[kEqBins];
     const int pc = nuts0 == 0 ? 0 : 8 * nuts0 < total ? 1 : 2 * nuts0 < total ? 2 : 3;
     out.cell[l] = uint8_t(2 * pc + flag[l]);

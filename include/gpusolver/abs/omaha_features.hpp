@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "gpusolver/abs/abstraction.hpp"
+#include "gpusolver/abs/kmeans.hpp"
 #include "gpusolver/cards.hpp"
 #include "gpusolver/hand_eval.hpp"
 #include "gpusolver/hand_space.hpp"
@@ -54,7 +55,7 @@ constexpr int eq_bin(uint32_t hs2, uint32_t opp) {
 }
 // u16 fixed point of num / den (den > 0, num <= den), rounded half up.
 constexpr uint16_t fixed_ratio(uint64_t num, uint64_t den) {
-  return uint16_t((num * kFixedOne + den / 2) / den);
+  return uint16_t((u128(num) * kFixedOne + den / 2) / den);
 }
 
 class RiverKernel {
@@ -112,6 +113,7 @@ struct BoardPoints {
   std::vector<uint32_t> weight;  // raw hands on the canonical board x board orbit size
   std::vector<uint8_t> cell;     // 0..7
   std::vector<uint16_t> eq;      // u16 equity (river: vs uniform; turn / flop: mean over runouts)
+  uint32_t unsampled = 0;        // flop / turn classes without a runout sample (board-pooled histogram)
 };
 
 struct FeatureConfig {

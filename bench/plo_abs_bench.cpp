@@ -1,9 +1,10 @@
 // plo_abs_bench (docs/design/pl9.md §8): the Omaha abstraction's lookup cost (G1, the roadmap row's "<= 200 ms
 // per board for the all-hand bucket lookup") and its feature kernel's cost per board (the full build's estimate).
 //
-//   plo_abs_bench [--boards N] [--seed S]
+//   plo_abs_bench [--boards N] [--seed S] [--file F]
 //       Lookup timing, one thread, PLO4, on a synthetic full-size abstraction (every board class of every street;
-//       random bucket values: the lookup cost does not depend on them; about 2.7 GB): per street, board_buckets
+//       random bucket values: the lookup cost does not depend on them; about 2.7 GB), or on the full-size file F
+//       (read without the hash checks): per street, board_buckets
 //       (every live hand of a board, prepare included) on N random raw boards (ms per board, mean and max);
 //       prepare cold; a prepared lookup; then the lookups of one ES traversal on fresh deals (3 cold prepares,
 //       HU: 2 seats x 3 streets, 6-max: 6 x 3, with the table reads). Prints G1's verdict (max <= 200 ms).
@@ -116,14 +117,27 @@ LookupResult time_board_buckets(const OmahaAbstraction& a, Street s, int boards,
   return r;
 }
 
-int run_lookup(int boards, uint64_t seed) {
+int run_lookup(int boards, uint64_t seed, const std::string& file) {
   std::mt19937_64 rng(seed);
-  std::printf("building a synthetic full-size PLO4 abstraction (tables %.2f GB)...\n",
-              2.0 * double(merged_indexer(4, 3).total_classes() + merged_indexer(4, 4).total_classes() +
-                           merged_indexer(4, 5).total_classes()) / 1e9);
   auto t0 = Clock::now();
-  const OmahaAbstraction a = synthetic(4, nullptr, seed);
-  std::printf("built in %.1f s (fingerprint %s)\n", secs(t0), a.fingerprint().substr(0, 23).c_str());
+  OmahaAbstraction a;
+  if (!file.empty()) {
+    ReadOptions ro;
+    ro.verify = false;
+    a = OmahaAbstraction::read_file(file, ro);
+    std::printf("read %s in %.1f s (fingerprint %s)\n", file.c_str(), secs(t0), a.fingerprint().substr(0, 23).c_str());
+    for (const Street s : kStreets)
+      if (!a.all_boards(s)) {
+        std::fprintf(stderr, "plo_abs_bench: --file needs a full-size abstraction (every board class)\n");
+        return 2;
+      }
+  } else {
+    std::printf("building a synthetic full-size PLO4 abstraction (tables %.2f GB)...\n",
+                2.0 * double(merged_indexer(4, 3).total_classes() + merged_indexer(4, 4).total_classes() +
+                             merged_indexer(4, 5).total_classes()) / 1e9);
+    a = synthetic(4, nullptr, seed);
+    std::printf("built in %.1f s (fingerprint %s)\n", secs(t0), a.fingerprint().substr(0, 23).c_str());
+  }
   bool pass = true;
   std::printf("%-6s %12s %12s %14s %14s\n", "street", "mean ms/bd", "max ms/bd", "prepare ns", "lookup ns");
   for (const Street s : kStreets) {
@@ -250,6 +264,7 @@ int main(int argc, char** argv) {
   uint64_t seed = 1;
   uint32_t flop_runouts = 0;
   bool kernel = false, smoke = false;
+  std::string file;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--boards" && i + 1 < argc) boards = std::atoi(argv[++i]);
@@ -257,6 +272,7 @@ int main(int argc, char** argv) {
     else if (a == "--cards" && i + 1 < argc) k = std::atoi(argv[++i]);
     else if (a == "--flop-runouts" && i + 1 < argc) flop_runouts = uint32_t(std::atoi(argv[++i]));
     else if (a == "--kernel") kernel = true;
+    else if (a == "--file" && i + 1 < argc) file = argv[++i];
     else if (a == "--smoke") smoke = true;
     else {
       std::fprintf(stderr, "plo_abs_bench: unknown option %s\n", a.c_str());
@@ -266,7 +282,7 @@ int main(int argc, char** argv) {
   try {
     if (smoke) return run_smoke();
     if (kernel) return run_kernel(k, boards, flop_runouts, seed);
-    return run_lookup(boards, seed);
+    return run_lookup(boards, seed, file);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "plo_abs_bench: %s\n", e.what());
     return 1;
