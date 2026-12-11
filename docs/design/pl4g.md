@@ -11,7 +11,7 @@ package reads and does not change.
 |---|---|---|
 | CUDA kernel for Omaha fold and showdown terminals: subset table in shared memory (the hot small subsets; the rest per block in global memory, §3.1), i64 fixed-point accumulation, K = 2..6, raked and unraked | yes | `src/cuda/omaha_terminal.cu`, `src/cuda/omaha_kernels.h`, `src/cuda/omaha_launch.h` |
 | A kernel interface independent of the solver's tree (hand lists, subset ids, rank groups, a flat list of (reach row, output row, board, payoff) tasks), so PL14's full-width abstracted PLO can call it on its sampled boards | yes | same |
-| A host fixed-point model of the kernel (bitwise reference) | yes | `tests/cuda/omaha_fixed_model.hpp` |
+| A host fixed-point model of the kernel (bitwise reference) and the K2 bound (§3.3) | yes | `tests/cuda/omaha_fixed_model.hpp`, `src/cuda/omaha_k2_bound.hpp` (the bound and the scale, shared with the bench) |
 | A terminal-offload seam in the exact engine: `OmahaTerminalBackend` (core, no CUDA), a CPU implementation (the existing kernels), the batched river pass that feeds it | yes | `include/gpusolver/omaha_offload.hpp`, `src/core/solver_omaha_offload.cpp`, hooks in `solver_omaha.cpp` |
 | The CUDA backend (`gs::cuda::OmahaTerminals`): device tables, pinned row blocks, one launch per batch | yes | `src/cuda/omaha_backend.{hpp,cpp}` |
 | Offload of river roots and turn roots | yes | |
@@ -105,7 +105,9 @@ only); it returns an empty factory when there is no device.
 
 One **item** = (task, part): a block evaluates one terminal for the traverser hands of its part (`split` parts per
 task partition the traverser hands, so a river root with few terminals still fills the GPU). Persistent grid:
-`blocks` blocks claim items from an atomic counter; per-block scratch holds two i64 per traverser hand.
+`blocks` blocks claim items from an atomic counter. Per-block scratch in global memory (`omaha_scratch_per_block`):
+one i64 per hand of the larger list (a showdown's D_i) and the block's global bins, num_bins − shared_bins i64, so
+`blocks × 8 B × (max(n0, n1) + num_bins − shared_bins)` in all.
 
 1. **Scale.** m = max reach over the live opponent hands (folds: hands not touching the board; showdowns: group
    ≠ 0xFF), a block max over the f32 bit patterns. With m = f × 2^e (frexp, f ∈ [0.5, 1)) and L =
@@ -148,7 +150,10 @@ river boards and any river subtree root:
   batches of `offload_boards`: (1) reach rows for every (board, node) top-down on the CPU pool (tiles of 2,048
   hands × boards), (2) one `evaluate` call for every (board, terminal) of the batch, (3) values and DCFR updates
   bottom-up on the CPU pool; each board's root row is added into the chance node's f64 accumulator in child
-  order. Folds on the turn street are evaluated through the backend one at a time.
+  order. Folds on the turn street are evaluated through the backend one at a time: one launch with one task
+  (`split` = 4, so 4 blocks of the grid), a full reach row up and an output row down, and a stream
+  synchronization per fold and traversal. On the full PV4 turn this is a small, serial part of each iteration
+  (§8.3); batching them per decision node is a follow-up (§8.5).
 * Per-node arithmetic is the depth-first walk's (as the existing river pass), so **with the CPU backend the batched
   pass is bitwise the engine without a backend** (gate E1), and the only difference the GPU makes is the terminal
   values.
@@ -156,7 +161,7 @@ river boards and any river subtree root:
 Row blocks per batch: reach rows (from the backend, pinned for CUDA) [boards][reach rows][padded hands], terminal
 output rows (backend) [boards][terminals][padded hands], decision output rows, strategy rows and denominators
 (solver). A full-range turn root (194,580 hands, 0.78 MB per row) with 16 boards per batch and a 45-node river
-subtree holds about 16 × 70 rows = 0.9 GB of host rows; the estimate counts them (§3.4).
+subtree holds about 16 × 70 rows = 0.9 GB of host rows; `OmahaSolver::estimate_offload_memory` counts them (§3.4).
 
 ### 3.3 The fixed-point bound (gate K2)
 
@@ -185,15 +190,26 @@ on the host). Host: the same row blocks
 (pinned) plus the solver's decision rows. `OmahaSolver::memory()` gains an `offload` part (host bytes of the
 batch rows and the backend's host blocks); the backend reports `device_bytes()`.
 
+All of the batched pass's host rows are allocated when the solver is built, at the largest batch of the largest
+subtree (the pass never grows them), and a solver with a backend allocates neither the river pass's rows nor
+the parallel chance node's per-board slots (the batched pass replaces both). `OmahaSolver::estimate_offload_memory(tree,
+hands, k, threads, num_bins, offload_boards)` is `estimate_memory` with those two parts removed and the batched
+pass's rows added: exactly `memory()` for a backend whose host blocks are its two row blocks
+(`plo_offload_memory_estimate`); a backend's own extras (the CPU backend's per-thread terminal scratch, the CUDA
+backend's pinned copy of the task list, at most 48 B per task) are not counted. `memory_at_threads` uses it on a
+solver with a backend. Worker rows of participants other than the first are still allocated on turn roots with a
+backend although the batched pass does not use them; PL4k's turn-root layout removes the river depths' rows, so
+this is left to the merge (§8.5).
+
 ## 4. Gates (numeric)
 
 | Id | Check | Threshold |
 |---|---|---|
-| K1 | GPU kernel vs the host fixed-point model on random and adversarial inputs: K = 2 (hold'em rule), 4, 5, 6; folds on flop, turn and river boards, showdowns raked and unraked; zero reach rows, single-hand rows, reach spanning 1e-30..1; several (threads, shared_bins, split, blocks) shapes | bitwise equal, every output |
+| K1 | GPU kernel vs the host fixed-point model on random and adversarial inputs: K = 2 (hold'em rule), 4, 5, 6; folds on flop, turn and river boards, showdowns raked and unraked; zero reach rows, single-hand rows, reach spanning 1e-30..1, subnormal-only rows, rows spanning 1e-30..1e37 with -0.0 entries; several (threads, shared_bins, split, blocks) shapes | bitwise equal, every output |
 | K2 | GPU kernel vs the CPU kernels (`k_fold`, `k_showdown`) on the same inputs, and on **full-range PLO4 river and turn roots**: every terminal of a traversal on real reach rows (after 10 iterations, both traversers; the turn root's 48 river boards) | every output within the bound of §3.3; observed max ratio and bitwise share reported |
-| E1 | Batched pass with the CPU backend vs the engine without a backend: PLO4 river (unraked, raked), PLO5 river, K = 2 river, PLO4 turn roots (with all-in runouts) at 1 and several threads, batches of 1, 5 and 48 boards: regrets, cumulative strategies, best-response and current values after 10 iterations | equal bits |
+| E1 | Batched pass with the CPU backend vs the engine without a backend: PLO4 river (unraked, raked), PLO5 river, K = 2 river, PLO4 turn roots (with all-in runouts) at 1, 3 and 16 threads, batches of 1, 5 and 48 boards: regrets, cumulative strategies, best-response and current values after 10 iterations | equal bits |
 | E2 | Exploitability curves, CUDA backend vs CPU engine (CI-size river and turn in the CUDA tests; full-range PLO4 river and turn on the box) | relative difference ≤ 1e-3 at every checkpoint (or ≤ 1e-4 % pot absolute when the exploitability is below 0.1% pot) |
-| E3 | Determinism of the CUDA backend: two runs, and 1 vs 16 CPU threads, and two kernel shapes | equal bits |
+| E3 | Determinism of the CUDA backend: 16 CPU threads, batches of 16 boards and the automatic shape vs 1 thread, batches of 48 boards and another shape | equal bits |
 | E4 | Speedup report: full-range PLO4 river (Th8h4s3c2h, 178,365 hands each) and turn (Jc8d5d2s, 194,580 hands; pl4v's PV4 menu), ms per iteration of the hybrid vs the CPU engine at 16 threads, one run each under the measure lock, load recorded | reported, no target |
 | N1 | Hold'em untouched: no hold'em source changed (git diff), the hold'em CUDA tests pass; the PLO engine without a backend unchanged (E1's reference is main's code path) | as stated |
 | N2 | Builds: CPU-only (box linux-clang), CUDA (box linux-clang-cuda, all five architectures as CI), macOS (Mac) compile; full ctest on the box (CPU build and CUDA build); `gpusolver_cuda_tests` pass on the RTX 5070 | all pass |
@@ -217,8 +233,17 @@ batch rows and the backend's host blocks); the backend reports `device_bytes()`.
    and the terminal rows back (full-range turn root: about 1.1 GB up and 0.75 GB down per traversal over PCIe 5).
    The hybrid may lose to the CPU where the kernels are fast relative to the copies; the report says where.
 3. **Host memory of the batch rows** (0.9 GB per 16 boards on a full turn root): `offload_boards` bounds it.
-4. **PL4k merging**: PL4k changes the CPU kernels and possibly the river pass; this package keeps its engine code
-   in a new file and adds a handful of hook lines to `solver_omaha.cpp`.
+4. **PL4k merging**: PL4k changes the CPU kernels and the river pass; this package keeps its engine code in a new
+   file and adds a handful of hook lines to `solver_omaha.cpp`. `git merge-tree` with `pl/pl4k` (fb3687d5) shows
+   textual conflicts in `solver_omaha.hpp`, `plo_solve.cpp` and, since the review fixes, `make_workers`. At the
+   merge: (a) `make_workers` must keep `!offload_` on the river-pass rows (PL4k allocates them whenever its pass
+   runs, `threads > 1 || batch_terminals`) and on the slots, and with a backend should skip PL4k's per-worker
+   subtree rows (`rbuf`) too, since the batched pass replaces PL4k's one-worker subtree passes;
+   `estimate_offload_memory` then also zeroes PL4k's turn-root `river_pass` term; (b) the walk's `normalize` is
+   now one copy (`src/core/omaha_normalize.hpp`) for the walk, the river pass and the batched pass; (c) E1
+   (`plo_offload_`) compares with the engine without a backend, which after the merge is PL4k's batched-terminal
+   engine (`batch_terminals` on by default), and `plo_offload_memory_estimate` checks the memory parts, so both and
+   the CUDA tests must be re-run on the merged tree.
 
 ## 7. Decisions taken by default (listed for the user)
 
