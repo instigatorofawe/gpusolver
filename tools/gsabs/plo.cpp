@@ -8,13 +8,18 @@
 //     Builds an Omaha abstraction (default: every board, hours at full size; --flops: one or more flops and every
 //     turn and river reachable from them) and writes <dir>/<fingerprint>.gsabs (default dir: the cache). Prints a
 //     JSON summary. --boards takes three comma-separated board-class lists separated by ';' (tests).
+//     PLO5 (--cards 5) needs --flops or --boards (a full-size PLO5 build is refused).
 // gsabs plo-info FILE
-//     The header.
-// gsabs plo-verify FILE [--samples N] [--no-hash]
-//     Reads with every hash check, then: non-empty buckets, random lookups on covered boards against the table
-//     through the merged index, suit-permutation invariance, board_buckets = per-hand lookups.
+//     The header (read alone: no table is decoded).
+// gsabs plo-verify FILE [--samples N] [--feature-boards N] [--no-hash]
+//     Reads with every hash check, then: random lookups on covered boards against the table entry of the
+//     from-scratch merged id (MergedIndexer::index), bucket ranges, suit-permutation invariance, board_buckets =
+//     per-hand lookups, dense ids; and per street N covered boards (default 2; all if N >= the coverage) with
+//     their features recomputed: every table entry must be the nearest centre in its class's cell (PLO4 seconds
+//     per board: river 0.01, turn 0.2, flop about 5.6 with all runouts).
 // gsabs plo-lookup FILE HAND BOARD
-//     e.g. gsabs plo-lookup f.gsabs AsKsQh2d Qd7c2s5d9h  (the board's streets that the file covers)
+//     e.g. gsabs plo-lookup f.gsabs AsKsQh2d Qd7c2s5d9h  (the board's streets that the file covers; reads the
+//     whole file: 2.6 GB for a full-size PLO4 one)
 // clang-format on
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -207,10 +212,7 @@ int cmd_plo_build(int argc, char** argv) {
 }
 
 int cmd_plo_info(const std::string& file) {
-  ReadOptions ro;
-  ro.verify = false;
-  const OmahaAbstraction a = OmahaAbstraction::read_file(file, ro);
-  std::cout << json::parse(a.header_json()).dump(2) << "\n";
+  std::cout << json::parse(OmahaAbstraction::read_header_json(file)).dump(2) << "\n";
   return 0;
 }
 
@@ -230,11 +232,12 @@ HoleCards random_hand(int k, CardMask dead, std::mt19937_64& rng) {
 int cmd_plo_verify(int argc, char** argv) {
   if (argc < 1) plo_usage("plo-verify FILE");
   ReadOptions ro;
-  uint32_t samples = 2000;
+  uint32_t samples = 2000, feature_boards = 2;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--no-hash") ro.verify = false;
     else if (a == "--samples" && i + 1 < argc) samples = uint32_t(std::stoul(argv[++i]));
+    else if (a == "--feature-boards" && i + 1 < argc) feature_boards = uint32_t(std::stoul(argv[++i]));
     else plo_usage("unknown option " + a);
   }
   const auto t0 = std::chrono::steady_clock::now();
@@ -247,6 +250,19 @@ int cmd_plo_verify(int argc, char** argv) {
   };
   const int k = a.hole_cards();
   std::mt19937_64 rng(20261211);
+  // First table entry of the board at coverage position `pos` (class `bc`).
+  std::array<std::vector<uint64_t>, 3> prefix;
+  auto table_start = [&](Street s, uint64_t pos, uint64_t bc) -> uint64_t {
+    const MergedIndexer& mi = merged_indexer(k, int(s) + 2);
+    if (a.all_boards(s)) return mi.board_offset(bc);
+    auto& pre = prefix[size_t(slot(s))];
+    if (pre.empty()) {
+      const auto& cov = a.parts().streets[size_t(slot(s))].coverage;
+      pre.assign(cov.size() + 1, 0);
+      for (size_t i = 0; i < cov.size(); ++i) pre[i + 1] = pre[i] + mi.classes_on_board(cov[i]);
+    }
+    return pre[pos];
+  };
   json streets;
   for (const Street s : kStreets) {
     const int n = int(s) + 2;
@@ -269,12 +285,21 @@ int cmd_plo_verify(int argc, char** argv) {
       }
       const HoleCards h = random_hand(k, bm, rng);
       const uint32_t got = a.bucket(h.cards(), board);
-      // The table through the merged index: the entry of local id `local` of the board's slice.
-      const MergedBoard mb = mi.prepare(board);
-      const OmahaBoard ob = a.prepare(board);
-      const uint32_t want = ob.base + ob.slice[mb.local(h)];
-      if (got != want) bad(std::string(street_name(s)) + ": lookup differs from the table");
+      // The table entry of the from-scratch merged id (not the prepared board's local()), and the bucket id
+      // that entry stands for.
+      const uint64_t id = mi.index(h.cards(), board);
+      if (id < mi.board_offset(bc) || id >= mi.board_offset(bc + 1))
+        bad(std::string(street_name(s)) + ": merged id outside its board");
+      const uint64_t entry = table_start(s, pos, bc) + (id - mi.board_offset(bc));
+      const auto& tab = a.parts().streets[size_t(slot(s))].table;
+      const uint32_t want = entry < tab.size()
+                                ? (a.board_local(s) ? uint32_t(bc) * a.buckets_per_board(s) : 0u) + tab[size_t(entry)]
+                                : ~0u;
+      if (got != want) bad(std::string(street_name(s)) + ": lookup differs from the table entry of the merged id");
       if (got >= a.num_buckets(s)) bad(std::string(street_name(s)) + ": bucket out of range");
+      const uint32_t dense = a.dense_bucket(s, got);
+      if (dense >= a.num_dense_buckets(s) || a.dense_bucket(a.prepare(board), h) != dense)
+        bad(std::string(street_name(s)) + ": dense id");
       // Suit permutation of hand and board together.
       std::shuffle(perm.begin(), perm.end(), rng);
       std::vector<Card> pb(board.size()), ph(static_cast<size_t>(k));
@@ -299,10 +324,38 @@ int cmd_plo_verify(int argc, char** argv) {
         if (a.bucket(ob, h) != all[i++]) bad(std::string(street_name(s)) + ": board_buckets differs");
       });
     }
+    // The table against recomputed features (distinct seeded boards; all of them if few).
+    std::vector<uint64_t> fpos;
+    if (feature_boards >= covered) {
+      for (uint64_t p = 0; p < covered; ++p) fpos.push_back(p);
+    } else {
+      while (fpos.size() < feature_boards) {
+        const uint64_t p = rng() % covered;
+        if (std::find(fpos.begin(), fpos.end(), p) == fpos.end()) fpos.push_back(p);
+      }
+      std::sort(fpos.begin(), fpos.end());
+    }
+    uint64_t fclasses = 0, fmis = 0;
+    const auto tf = std::chrono::steady_clock::now();
+    auto since = [](auto t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
+    for (const uint64_t p : fpos) {
+      const uint64_t bc = a.all_boards(s) ? p : a.parts().streets[size_t(slot(s))].coverage[p];
+      const OmahaAssignmentCheck c = omaha_check_assignment(a, s, bc);
+      fclasses += c.classes;
+      fmis += c.mismatches;
+      if (c.mismatches)
+        bad(std::string(street_name(s)) + ": board class " + std::to_string(bc) + ": " +
+            std::to_string(c.mismatches) + " table entries are not the nearest centre of the recomputed features");
+    }
     streets[street_name(s)] = {{"lookups", checked},
                                {"nonempty", a.nonempty_buckets(s)},
                                {"buckets", a.num_buckets(s)},
-                               {"boards", covered}};
+                               {"dense_buckets", a.num_dense_buckets(s)},
+                               {"boards", covered},
+                               {"feature_boards", fpos.size()},
+                               {"feature_classes", fclasses},
+                               {"feature_mismatches", fmis},
+                               {"feature_s", since(tf)}};
   }
   json j = summary_of(a);
   j["read_s"] = read_s;

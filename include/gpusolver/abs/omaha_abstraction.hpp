@@ -67,7 +67,7 @@ struct OmahaBoard {
   MergedBoard merged;
   const uint16_t* slice = nullptr;  // the board's table entries, by local id
   uint32_t base = 0;                // bucket id = base + entry (board-local streets: board class x B_f)
-  uint64_t stat_row = 0;            // board-local: first stats row of the board
+  uint64_t stat_row = 0;            // board-local: first stats row (first dense id) of the board; global: 0
   Street street = Street::kFlop;
 };
 
@@ -90,6 +90,9 @@ class OmahaAbstraction {
                                const ReadOptions& opt = {});
   static OmahaAbstraction read_file(const std::filesystem::path& path, const ReadOptions& opt = {});
   static OmahaAbstraction from_bytes(std::string_view bytes, const ReadOptions& opt = {});
+  // The header JSON only (preamble and header read, no table decoded; checks the magic, the version, the schema
+  // and that the file is an Omaha one). For `gsabs plo-info` on full-size files.
+  static std::string read_header_json(const std::filesystem::path& path);
   std::string to_bytes(std::string* header_out = nullptr) const;
   void write_file(const std::filesystem::path& path) const;  // atomic (temporary file, fsync, rename)
 
@@ -104,8 +107,18 @@ class OmahaAbstraction {
   const std::string& table_sha256(Street s) const { return table_sha_[size_t(slot(s))]; }
 
   int hole_cards() const { return parts_.hole_cards; }
-  // Bucket ids of a street (u32): global B, or board classes x B_f for a board-local street.
+  // Bucket ids of a street (u32): global B, or board classes x B_f for a board-local street (whatever the
+  // coverage: the ids stay the same across coverages, so a one-flop file reaches only B_f of them).
   uint32_t num_buckets(Street s) const { return part(s).buckets; }
+  // Dense ids: the covered buckets only, numbered 0 .. num_dense_buckets(s) - 1 (the stats rows). Global
+  // streets: the bucket ids themselves. Board-local streets: coverage position x B_f + local id, so storage
+  // sized by num_dense_buckets (covered boards x B_f) instead of num_buckets fits reduced builds.
+  uint32_t num_dense_buckets(Street s) const { return uint32_t(part(s).stats.size()); }
+  // std::out_of_range for a bucket id outside the coverage (or >= num_buckets).
+  uint32_t dense_bucket(Street s, uint32_t bucket) const;
+  uint32_t dense_bucket(const OmahaBoard& b, const HoleCards& hole) const {
+    return uint32_t(b.stat_row) + b.slice[b.merged.local(hole)];
+  }
   bool board_local(Street s) const { return part(s).board_local; }
   uint32_t buckets_per_board(Street s) const { return part(s).buckets_per_board; }
   uint64_t num_classes(Street s) const { return part(s).table.size(); }  // table entries

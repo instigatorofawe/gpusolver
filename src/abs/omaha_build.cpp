@@ -249,6 +249,37 @@ uint32_t nearest_in(uint32_t dim, const uint16_t* p, const uint16_t* centres, ui
   return nearest<48, Metric::kEmdL1>(p, centres, begin, end, nullptr);
 }
 
+// Mismatches between one covered board's table entries and the nearest centre within each class's cell of the
+// recomputed features `bp` (omaha_check_assignment; `pos` = the board's coverage position).
+uint64_t assignment_mismatches(const OmahaStreetPart& p, uint64_t pos, const uint16_t* slice,
+                               const om::BoardPoints& bp) {
+  if (bp.dim != p.dim) throw std::logic_error("assignment check: feature dimension differs from the centroids");
+  const uint32_t dim = p.dim;
+  const std::array<uint32_t, 2>* cells = p.cells.data() + (p.board_local ? pos * kOmahaCells : 0);
+  const uint16_t* C = p.centroids.data() + (p.board_local ? pos * p.buckets_per_board * dim : 0);
+  const uint32_t rows = p.board_local ? p.buckets_per_board : p.buckets;
+  uint64_t bad = 0;
+  for (uint32_t l = 0; l < bp.classes; ++l) {
+    const auto& cl = cells[bp.cell[l]];
+    const uint16_t* x = bp.points.data() + size_t(l) * dim;
+    const uint32_t want = cl[1] > 0 ? nearest_in(dim, x, C, cl[0], cl[0] + cl[1]) : nearest_in(dim, x, C, 0, rows);
+    bad += slice[l] != want;
+  }
+  return bad;
+}
+
+om::FeatureConfig feature_config_of(const OmahaAbstraction& a) {
+  const json f = json::parse(a.parts().features_json, nullptr, false);
+  if (f.is_discarded() || !f.is_object() || !f.contains("flop_runouts") || !f.contains("runout_seed") ||
+      !f["flop_runouts"].is_number_unsigned() || !f["runout_seed"].is_string())
+    throw std::runtime_error("assignment check: the file's features header has no flop_runouts / runout_seed");
+  om::FeatureConfig fc;
+  fc.hole_cards = a.hole_cards();
+  fc.flop_runouts = f["flop_runouts"].get<uint32_t>();
+  fc.seed = std::stoull(f["runout_seed"].get<std::string>());
+  return fc;
+}
+
 // ---- Coverage
 
 struct Coverage {
@@ -408,6 +439,8 @@ Built build_global(Ctx& ctx, Street s, uint32_t B, const Coverage& cov, OmahaStr
       else
         ctx.featurizer(wk).run(s, L[i], local);
       uint16_t* t = part.table.data() + so[i];
+      // A class whose cell got no bucket (no fit point in that cell: reduced or tiny fits only) goes to the
+      // nearest centre of the whole street, so its bucket lies in another cell's range (pl9.md §4.4).
       for (uint32_t l = 0; l < bp->classes; ++l) {
         const auto& cl = part.cells[bp->cell[l]];
         const uint32_t a = cl[1] > 0 ? nearest_in(dim, bp->points.data() + size_t(l) * dim, part.centroids.data(),
@@ -625,6 +658,69 @@ uint32_t omaha_brute_force_hs2(const HoleCards& hole, std::span<const Card> boar
   return hs2;
 }
 
+OmahaBruteRiver omaha_brute_force_river(const HoleCards& hole, std::span<const Card> board5, bool full) {
+  if (board5.size() != 5) throw std::invalid_argument("omaha_brute_force_river: 5 board cards");
+  CardMask bm = 0;
+  for (const Card c : board5) bm |= CardMask{1} << c;
+  const CardMask hm = hole.mask();
+  if (hm & bm) throw std::invalid_argument("omaha_brute_force_river: hole cards on the board");
+  const HandRank mine = evaluate_omaha(hole.cards(), board5);
+  OmahaBruteRiver out;
+  std::vector<uint8_t> above(65536, 0);  // ranks of live hands above the hand's
+  std::vector<HandRank> rank;
+  std::vector<CardMask> mask;
+  HandSpace(hole.k).for_each_live(bm, [&](HandIndex, const HoleCards& o) {
+    const HandRank r = evaluate_omaha(o.cards(), board5);
+    if (r > mine) above[r] = 1;
+    if (full) {
+      rank.push_back(r);
+      mask.push_back(o.mask());
+    }
+    if (o.mask() & hm) return;
+    ++out.opponents;
+    out.hs2 += r < mine ? 2u : r == mine ? 1u : 0u;
+  });
+  for (const uint8_t a : above) out.nut += a;
+  if (!full) return out;
+  std::vector<HandRank> sorted = rank;
+  std::sort(sorted.begin(), sorted.end(), std::greater<>());
+  std::array<HandRank, 4> top_min{};
+  for (int x = 0; x < 4; ++x) {
+    const size_t need = (size_t(om::kTopPercent[size_t(x)]) * sorted.size() + 99) / 100;
+    top_min[size_t(x)] = sorted[need - 1];
+    out.top_size[size_t(x)] =
+        uint32_t(std::count_if(rank.begin(), rank.end(), [&](HandRank r) { return r >= top_min[size_t(x)]; }));
+  }
+  for (size_t j = 0; j < rank.size(); ++j) {
+    if (mask[j] & hm) continue;
+    for (int x = 0; x < 4; ++x)
+      if (rank[j] >= top_min[size_t(x)]) {
+        ++out.top[size_t(x)];
+        out.num[size_t(x)] += rank[j] < mine ? 2u : rank[j] == mine ? 1u : 0u;
+      }
+  }
+  for (int x = 0; x < 4; ++x) out.blk[size_t(x)] = out.top_size[size_t(x)] - out.top[size_t(x)];
+  return out;
+}
+
+OmahaAssignmentCheck omaha_check_assignment(const OmahaAbstraction& a, Street s, uint64_t board_class) {
+  const int64_t pos = a.coverage_position(s, board_class);
+  if (pos < 0)
+    throw std::out_of_range(std::string("omaha_check_assignment: ") + street_name(s) + " board class " +
+                            std::to_string(board_class) + " is not covered");
+  om::BoardFeaturizer bf(feature_config_of(a));
+  om::BoardPoints bp;
+  bf.run(s, board_class, bp);
+  const CanonicalResult cb = board_indexer(int(s) + 2).unindex(board_class);
+  const OmahaBoard ob = a.prepare(cb.canonical);
+  const OmahaStreetPart& p = a.parts().streets[size_t(slot(s))];
+  OmahaAssignmentCheck r;
+  r.boards = 1;
+  r.classes = bp.classes;
+  r.mismatches = assignment_mismatches(p, uint64_t(pos), ob.slice, bp);
+  return r;
+}
+
 OmahaBuildConfig omaha_preset_config(const std::string& name) {
   OmahaBuildConfig c;
   c.preset = name;
@@ -670,6 +766,10 @@ OmahaAbstraction build_omaha_abstraction(const OmahaBuildConfig& cfg, ThreadPool
     if (b < uint32_t(kOmahaCells) || b > 65535) throw std::invalid_argument("Omaha abstraction: buckets must be 8..65535");
   const bool explicit_boards = !cfg.boards[0].empty() || !cfg.boards[1].empty() || !cfg.boards[2].empty();
   if (explicit_boards && !cfg.flops.empty()) throw std::invalid_argument("Omaha abstraction: flops and boards are exclusive");
+  if (cfg.hole_cards == 5 && !explicit_boards && cfg.flops.empty())
+    throw std::invalid_argument(
+        "Omaha abstraction: PLO5 builds need reduced coverage (flops or boards); a full-size PLO5 build is about "
+        "54 core-hours of features and 14 GB of tables (docs/design/pl9.md 1)");
   if (explicit_boards && (cfg.boards[0].empty() || cfg.boards[1].empty() || cfg.boards[2].empty()))
     throw std::invalid_argument("Omaha abstraction: explicit boards need all three streets");
   std::array<Coverage, 3> cov;
@@ -718,28 +818,38 @@ OmahaAbstraction build_omaha_abstraction(const OmahaBuildConfig& cfg, ThreadPool
     parts.streets[0] = std::move(r.part);
     clustering["flop"] = r.clustering;
   }
-  // Brute-force self-checks on seeded samples (a failure throws: no file is written).
+  // Brute-force self-checks on seeded samples (a failure throws: no file is written): every RiverKernel
+  // quantity of a sampled hand on river boards, the whole 48-bin runout histogram (equity bins and nut classes)
+  // of a sampled hand on turn and flop boards, and the table against recomputed features on one board per street.
   const auto t_chk = Clock::now();
   json checks;
   uint64_t failures = 0;
   {
     om::RiverKernel kern(cfg.hole_cards);
     const auto& L = cov[2].list;
+    uint64_t bad = 0;
     for (uint32_t j = 0; j < cfg.check_samples[2] && !L.empty(); ++j) {
       const uint64_t bc = L[counter_random(cfg.seed, 0xC4EC0005ull, j) % L.size()];
       const CanonicalResult cb = board_indexer(5).unindex(bc);
-      kern.run(cb.canonical, false);
+      kern.run(cb.canonical, true);
       const size_t i = counter_random(cfg.seed, 0xC4EC0006ull, j) % kern.size();
-      uint32_t opp = 0;
-      const uint32_t hs2 = omaha_brute_force_hs2(kern.hand(i), cb.canonical, &opp);
-      if (hs2 != kern.hs2(i) || opp != kern.opponents()) ++failures;
+      const OmahaBruteRiver ref = omaha_brute_force_river(kern.hand(i), cb.canonical, true);
+      bool ok = ref.hs2 == kern.hs2(i) && ref.opponents == kern.opponents() && ref.nut == kern.nut(i);
+      for (int x = 0; x < om::kTops; ++x)
+        ok = ok && ref.top_size[size_t(x)] == kern.top_size(x) && ref.top[size_t(x)] == kern.top(i, x) &&
+             ref.num[size_t(x)] == kern.num(i, x) && ref.blk[size_t(x)] == kern.blk(i, x);
+      bad += !ok;
     }
-    checks["river"] = {{"samples", cfg.check_samples[2]}, {"what", "hs2 and opponents vs enumeration"}};
+    failures += bad;
+    checks["river"] = {{"samples", cfg.check_samples[2]},
+                       {"failures", bad},
+                       {"what", "hs2, opponents, nut rank and top-x quantities of one hand vs enumeration"}};
   }
   for (const Street s : {Street::kTurn, Street::kFlop}) {
     const size_t si = size_t(slot(s));
     om::BoardFeaturizer bf(ctx.fc);
     const auto& L = cov[si].list;
+    uint64_t bad = 0;
     for (uint32_t j = 0; j < cfg.check_samples[si] && !L.empty(); ++j) {
       const uint64_t bc = L[counter_random(cfg.seed, 0xC4EC0007ull + si, j) % L.size()];
       om::BoardPoints bp;
@@ -755,7 +865,7 @@ OmahaAbstraction build_omaha_abstraction(const OmahaBuildConfig& cfg, ThreadPool
       space.for_each_live(bm, [&](HandIndex, const HoleCards& x) {
         if (q++ == pos) h = x;
       });
-      std::array<uint32_t, om::kEqBins> bins{};
+      std::array<uint32_t, om::kRunoutDim> bins{};
       uint64_t hs_sum = 0, samples = 0;
       for (const auto& ro : bf.runouts(cb.canonical, bc)) {
         std::array<Card, 5> b5{};
@@ -764,19 +874,51 @@ OmahaAbstraction build_omaha_abstraction(const OmahaBuildConfig& cfg, ThreadPool
         if (s == Street::kFlop) b5[4] = ro[1];
         const CardMask rm = (CardMask{1} << ro[0]) | (s == Street::kFlop ? CardMask{1} << ro[1] : 0);
         if (h.mask() & rm) continue;
-        uint32_t opp = 0;
-        const uint32_t hs2 = omaha_brute_force_hs2(h, b5, &opp);
-        ++bins[size_t(om::eq_bin(hs2, opp))];
-        hs_sum += hs2;
+        const OmahaBruteRiver ref = omaha_brute_force_river(h, b5, false);
+        ++bins[size_t(om::eq_bin(ref.hs2, ref.opponents))];
+        ++bins[size_t(om::kEqBins + om::nut_class(ref.nut))];
+        hs_sum += ref.hs2;
         ++samples;
       }
       const auto hist = bf.hand_hist(pos);
       bool ok = samples == bf.hand_samples(pos) && hs_sum == bf.hand_hs2_sum(pos);
-      for (int d = 0; d < om::kEqBins; ++d) ok = ok && hist[size_t(d)] == bins[size_t(d)];
-      if (!ok) ++failures;
+      for (int d = 0; d < om::kRunoutDim; ++d) ok = ok && hist[size_t(d)] == bins[size_t(d)];
+      bad += !ok;
     }
-    checks[street_name(s)] = {{"samples", cfg.check_samples[si]},
-                              {"what", "runout equity histogram and hs2 sum of one hand vs enumeration"}};
+    failures += bad;
+    checks[street_name(s)] = {
+        {"samples", cfg.check_samples[si]},
+        {"failures", bad},
+        {"what", "runout histogram (40 equity bins, 8 nut classes) and hs2 sum of one hand vs enumeration"}};
+  }
+  {
+    // The table against recomputed features: one seeded covered board per street.
+    json jb = json::object();
+    uint64_t classes = 0, bad = 0;
+    om::BoardFeaturizer bf(ctx.fc);
+    for (const Street s : kStreets) {
+      const size_t si = size_t(slot(s));
+      const auto& L = cov[si].list;
+      const OmahaStreetPart& p = parts.streets[si];
+      const uint64_t pos = counter_random(cfg.seed, 0xC4EC000Bull + si, 0) % L.size();
+      om::BoardPoints bp;
+      bf.run(s, L[pos], bp);
+      const MergedIndexer& mi = merged_indexer(cfg.hole_cards, int(s) + 2);
+      uint64_t off = 0;  // the board's first table entry
+      if (cov[si].all)
+        off = mi.board_offset(L[pos]);
+      else
+        for (uint64_t i = 0; i < pos; ++i) off += mi.classes_on_board(L[i]);
+      if (off + bp.classes > p.table.size()) throw std::logic_error("assignment check: table slice");
+      bad += assignment_mismatches(p, pos, p.table.data() + off, bp);
+      classes += bp.classes;
+      jb[street_name(s)] = std::to_string(L[pos]);
+    }
+    failures += bad;
+    checks["assignment"] = {{"board_classes", jb},
+                            {"classes", classes},
+                            {"failures", bad},
+                            {"what", "table entry = nearest centre in the class's cell of recomputed features"}};
   }
   checks["failures"] = failures;
   rep.seconds_checks = seconds_since(t_chk);

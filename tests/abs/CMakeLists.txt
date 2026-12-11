@@ -55,6 +55,13 @@ set(GS_ABS_OMAHA_SMALL ${CMAKE_CURRENT_BINARY_DIR}/omaha/small.gsabs)
 add_test(NAME gs_abs_omaha_tool_build
   COMMAND gsabs plo-build --boards "100;200,201,202;300,301,302,303,304,305,306,307" --flop-runouts 32
           --buckets 8,16,16 --checks 0,1,4 --threads 2 --no-provenance --out ${GS_ABS_OMAHA_SMALL})
-add_test(NAME gs_abs_omaha_tool_verify COMMAND gsabs plo-verify ${GS_ABS_OMAHA_SMALL} --samples 300)
+add_test(NAME gs_abs_omaha_tool_verify
+  COMMAND gsabs plo-verify ${GS_ABS_OMAHA_SMALL} --samples 300 --feature-boards 100)
+add_test(NAME gs_abs_omaha_tool_info COMMAND gsabs plo-info ${GS_ABS_OMAHA_SMALL})
 set_tests_properties(gs_abs_omaha_tool_build PROPERTIES FIXTURES_SETUP gs_abs_omaha_tool)
-set_tests_properties(gs_abs_omaha_tool_verify PROPERTIES FIXTURES_REQUIRED gs_abs_omaha_tool)
+set_tests_properties(gs_abs_omaha_tool_verify gs_abs_omaha_tool_info PROPERTIES FIXTURES_REQUIRED gs_abs_omaha_tool)
+set_tests_properties(gs_abs_omaha_tool_info PROPERTIES PASS_REGULAR_EXPRESSION "\"id_space\": \"merged\"")
+# A full-size PLO5 build is refused (reduced coverage only).
+add_test(NAME gs_abs_omaha_tool_plo5_refused COMMAND gsabs plo-build --cards 5 --threads 1 --out ${CMAKE_CURRENT_BINARY_DIR}/omaha/plo5.gsabs)
+set_tests_properties(gs_abs_omaha_tool_plo5_refused PROPERTIES PASS_REGULAR_EXPRESSION "PLO5 builds need reduced coverage"
+  TIMEOUT 60)

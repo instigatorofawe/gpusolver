@@ -359,6 +359,15 @@ void OmahaAbstraction::board_buckets(const OmahaBoard& b, std::span<uint32_t> ou
   for (uint32_t& v : out) v = base + t[v];
 }
 
+uint32_t OmahaAbstraction::dense_bucket(Street s, uint32_t bucket) const {
+  const OmahaStreetPart& p = part(s);
+  if (bucket >= p.buckets) throw std::out_of_range("dense_bucket: bucket id out of range");
+  if (!p.board_local) return bucket;
+  const int64_t pos = coverage_position(s, bucket / p.buckets_per_board);
+  if (pos < 0) throw std::out_of_range("dense_bucket: board not covered");
+  return uint32_t(uint64_t(pos) * p.buckets_per_board + bucket % p.buckets_per_board);
+}
+
 const OmahaBucketStat& OmahaAbstraction::bucket_stat(Street s, uint32_t bucket) const {
   const OmahaStreetPart& p = part(s);
   if (!p.board_local) return p.stats.at(bucket);
@@ -488,6 +497,29 @@ OmahaAbstraction OmahaAbstraction::read_file(const std::filesystem::path& path, 
   f.read(bytes.data(), size);
   if (!f) throw std::runtime_error("read failed: " + path.string());
   return from_bytes(bytes, opt);
+}
+
+std::string OmahaAbstraction::read_header_json(const std::filesystem::path& path) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + path.string());
+  std::string pre(kPreamble, '\0');
+  f.read(pre.data(), std::streamsize(kPreamble));
+  if (!f || std::memcmp(pre.data(), kMagic, 6) != 0) throw FormatError("not a gs.abs file (magic)");
+  const uint32_t version = get<uint32_t>(pre, 6);
+  if (version != kVersion) throw FormatError("gs.abs version " + std::to_string(version) + " is not supported");
+  const uint64_t hlen = get<uint64_t>(pre, 10);
+  if (hlen > kMaxHeader) throw FormatError("gs.abs: bad header length");
+  std::string htext(size_t(hlen), '\0');
+  f.read(htext.data(), std::streamsize(hlen));
+  if (!f) throw FormatError("gs.abs: bad header length");
+  const json h = json::parse(htext, nullptr, false);
+  if (h.is_discarded() || !h.is_object()) throw FormatError("gs.abs: header is not JSON");
+  if (h.value("schema", "") != kSchema) throw FormatError("gs.abs: schema is not gs.abs/1");
+  const std::string name = gsabs_indexer_name(htext);
+  if (name != "merged")
+    throw FormatError("gs.abs: a hold'em (" + (name.empty() ? std::string("waugh2013") : name) +
+                      ") abstraction; read it with gs::cardabs::Abstraction");
+  return htext;
 }
 
 OmahaAbstraction OmahaAbstraction::from_bytes(std::string_view b, const ReadOptions& opt) {

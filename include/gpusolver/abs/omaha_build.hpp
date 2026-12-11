@@ -24,7 +24,7 @@ namespace gs::cardabs {
 
 struct OmahaBuildConfig {
   std::string preset = "custom";
-  int hole_cards = 4;
+  int hole_cards = 4;  // 4, or 5 with reduced coverage only (`flops` or `boards`); 6 is refused
   uint32_t flop_buckets = 64;    // per canonical flop (board-local)
   uint32_t turn_buckets = 2000;  // global
   uint32_t river_buckets = 2000; // global
@@ -64,6 +64,9 @@ struct OmahaBuildReport {
 
 using OmahaBuildLog = std::function<void(const std::string&)>;
 
+// std::invalid_argument for hole cards other than 4 and 5, for PLO5 without reduced coverage (a full-size PLO5
+// build is about 54 core-hours of features and 14 GB of tables, pl9.md §1), and for invalid buckets or boards.
+
 OmahaAbstraction build_omaha_abstraction(const OmahaBuildConfig& cfg, ThreadPool* pool,
                                          const OmahaBuildLog& log = {}, OmahaBuildReport* report = nullptr);
 
@@ -92,5 +95,25 @@ KMeansResult omaha_kmeans(std::span<const uint16_t> points, uint32_t dim, std::s
 // Brute force (the build's self-checks): 2 wins + ties of `hole` against every live opponent hand on `board5`,
 // by enumeration with evaluate_omaha; and the opponent count.
 uint32_t omaha_brute_force_hs2(const HoleCards& hole, std::span<const Card> board5, uint32_t* opponents = nullptr);
+
+// Brute force of every RiverKernel quantity of one hand (the build's self-checks; omaha_features.hpp): every live
+// hand on `board5` ranked with evaluate_omaha, then one loop over them. hs2, opponents and nut always; with
+// `full` also the top-x quantities (|T_x|, T_x hands disjoint from the hand, 2 wins + ties vs them, blocked).
+struct OmahaBruteRiver {
+  uint32_t hs2 = 0, opponents = 0, nut = 0;
+  std::array<uint32_t, 4> top_size{}, top{}, num{}, blk{};
+};
+OmahaBruteRiver omaha_brute_force_river(const HoleCards& hole, std::span<const Card> board5, bool full);
+
+// Table vs features (pl9.md §4.5): recomputes the features of one covered board class with the configuration
+// recorded in the file's features header, and compares every table entry of the board with the nearest centre
+// within the class's cell (the whole street when the cell got no bucket in a global fit). A build writes
+// exactly these entries, so any mismatch is a build or file error. std::out_of_range if the board class is not
+// covered; std::runtime_error if the header lacks the feature configuration. Seconds per PLO4 board: river
+// 0.01, turn 0.2, flop about 5.6 with all 1,176 runouts.
+struct OmahaAssignmentCheck {
+  uint64_t boards = 0, classes = 0, mismatches = 0;
+};
+OmahaAssignmentCheck omaha_check_assignment(const OmahaAbstraction& a, Street s, uint64_t board_class);
 
 }  // namespace gs::cardabs

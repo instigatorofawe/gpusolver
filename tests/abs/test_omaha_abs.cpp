@@ -4,6 +4,7 @@
 // between the hold'em and the Omaha readers), the flop closure.
 #include <algorithm>
 #include <array>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <random>
@@ -138,6 +139,23 @@ TEST(omaha_abs_river_kernel_vs_brute_force) {
   uint32_t opp = 0;
   CHECK_EQ(omaha_brute_force_hs2(kern.hand(5), boards[2], &opp), kern.hs2(5));
   CHECK_EQ(opp, kern.opponents());
+  {
+    const BruteRiver br(4, boards[1]);
+    kern.run(boards[1], true);
+    int lib_bad = 0;
+    for (const size_t i : {size_t(0), size_t(777), kern.size() / 2, kern.size() - 1}) {
+      const OmahaBruteRiver lib = omaha_brute_force_river(kern.hand(i), boards[1], true);
+      const OmahaBruteRiver lean = omaha_brute_force_river(kern.hand(i), boards[1], false);
+      const auto h = br.hero(i);
+      bool ok = lib.hs2 == h.lt + h.le && lib.opponents == h.opp && lib.nut == h.nut && lean.nut == h.nut &&
+                lean.hs2 == lib.hs2 && lean.opponents == lib.opponents;
+      for (int x = 0; x < 4; ++x)
+        ok = ok && lib.top_size[size_t(x)] == br.top_size[size_t(x)] && lib.top[size_t(x)] == h.top[size_t(x)] &&
+             lib.num[size_t(x)] == h.num[size_t(x)] && lib.blk[size_t(x)] == h.blk[size_t(x)];
+      lib_bad += !ok;
+    }
+    CHECK_EQ(lib_bad, 0);
+  }
 }
 
 TEST(omaha_abs_river_kernel_plo5_vs_brute_force) {
@@ -577,6 +595,107 @@ TEST(omaha_abs_small_build_threads_and_lookups) {
   }
   const uint32_t fb = uint32_t(board_indexer(3).index(sm.flop)) * 8;
   CHECK(a.mean_equity(Street::kFlop, fb) >= 0.0);
+  // Dense ids: the covered flop buckets only (one flop: 8); global streets unchanged.
+  CHECK_EQ(a.num_dense_buckets(Street::kFlop), 8u);
+  CHECK_EQ(a.num_dense_buckets(Street::kTurn), a.num_buckets(Street::kTurn));
+  CHECK_EQ(a.dense_bucket(Street::kFlop, fb + 5), 5u);
+  CHECK_EQ(a.dense_bucket(Street::kTurn, 3), 3u);
+  {
+    const OmahaBoard ob = a.prepare(sm.flop);
+    int dbad = 0;
+    HandSpace(4).for_each_live(mask_of(sm.flop), [&](HandIndex, const HoleCards& h) {
+      const uint32_t d = a.dense_bucket(ob, h);
+      dbad += d >= 8u || d != a.dense_bucket(Street::kFlop, a.bucket(ob, h));
+    });
+    CHECK_EQ(dbad, 0);
+    bool threw = false;
+    try {
+      a.dense_bucket(Street::kFlop, fb + 8);  // the next flop class: not covered
+    } catch (const std::out_of_range&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}
+
+TEST(omaha_abs_table_is_the_nearest_centre_of_recomputed_features) {
+  // Every covered board of every street: each table entry is the nearest centre, within its class's cell, of the
+  // features recomputed from the file's feature configuration (the river and turn tables come from a fit on every
+  // board here; the build below fits on one board and assigns the others, cells without a fit point included).
+  const Small sm;
+  const OmahaAbstraction& a = small_abs();
+  auto check_all = [](const OmahaAbstraction& x) {
+    uint64_t classes = 0, mis = 0;
+    for (const Street s : kStreets)
+      for (const uint64_t bc : x.parts().streets[size_t(slot(s))].coverage) {
+        const OmahaAssignmentCheck c = omaha_check_assignment(x, s, bc);
+        classes += c.classes;
+        mis += c.mismatches;
+      }
+    return std::pair{classes, mis};
+  };
+  const auto [classes, mis] = check_all(a);
+  CHECK_EQ(mis, uint64_t(0));
+  CHECK_EQ(classes, a.num_classes(Street::kFlop) + a.num_classes(Street::kTurn) + a.num_classes(Street::kRiver));
+  const std::string cl = a.parts().clustering_json;
+  CHECK(cl.find("\"fit_all\":false") == std::string::npos);
+  CHECK(a.parts().checks_json.find("\"assignment\"") != std::string::npos);
+  {
+    OmahaBuildConfig cfg = sm.cfg;
+    cfg.fit_per_bucket = 1;  // fit on one board: the streaming assignment of the others
+    cfg.check_samples = {0, 0, 1};
+    const OmahaAbstraction b = build_omaha_abstraction(cfg, nullptr);
+    CHECK(b.parts().clustering_json.find("\"fit_all\":true") == std::string::npos);
+    CHECK_EQ(check_all(b).second, uint64_t(0));
+  }
+  // A damaged entry of the first covered board (still in range, so the reader and the range checks accept it)
+  // is caught, on every street.
+  for (const Street s : kStreets) {
+    OmahaAbstractionParts p = a.parts();
+    auto& sp = p.streets[size_t(slot(s))];
+    const uint32_t bound = sp.board_local ? sp.buckets_per_board : sp.buckets;
+    const size_t at = merged_indexer(4, int(s) + 2).classes_on_board(sp.coverage[0]) / 2;
+    sp.table[at] = uint16_t((sp.table[at] + 1) % bound);
+    const OmahaAbstraction d(std::move(p));
+    CHECK_EQ(omaha_check_assignment(d, s, d.parts().streets[size_t(slot(s))].coverage[0]).mismatches, uint64_t(1));
+  }
+  // A shifted slice (the second board's entries where the first board's belong) is caught.
+  {
+    OmahaAbstractionParts p = a.parts();
+    auto& t = p.streets[2].table;
+    const uint32_t first = merged_indexer(4, 5).classes_on_board(p.streets[2].coverage[0]);
+    std::rotate(t.begin(), t.begin() + first, t.end());
+    const OmahaAbstraction d(std::move(p));
+    CHECK(omaha_check_assignment(d, Street::kRiver, d.parts().streets[2].coverage[0]).mismatches > uint64_t(0));
+  }
+  bool threw = false;
+  try {
+    omaha_check_assignment(a, Street::kFlop, board_indexer(3).index(cards("AsKdQc")));
+  } catch (const std::out_of_range&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+TEST(omaha_abs_plo5_needs_reduced_coverage) {
+  OmahaBuildConfig cfg = omaha_preset_config("plo4-bringup");
+  cfg.hole_cards = 5;
+  bool threw = false;
+  try {
+    build_omaha_abstraction(cfg, nullptr);
+  } catch (const std::invalid_argument& e) {
+    threw = std::string(e.what()).find("PLO5") != std::string::npos;
+  }
+  CHECK(threw);
+  cfg.hole_cards = 6;
+  cfg.flops = {{*parse_card("Ah"), *parse_card("Kd"), *parse_card("7c")}};
+  threw = false;
+  try {
+    build_omaha_abstraction(cfg, nullptr);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
 }
 
 TEST(omaha_abs_format_round_trip_and_refusals) {
@@ -699,6 +818,42 @@ TEST(omaha_abs_format_round_trip_and_refusals) {
     const OmahaAbstraction l = OmahaAbstraction::load(a.fingerprint(), dir.path());
     CHECK(l.fingerprint() == a.fingerprint());
     CHECK(!l.header_json().empty());
+    // The header alone (plo-info): the same JSON, no table decoded; hold'em files and junk are refused.
+    CHECK(OmahaAbstraction::read_header_json(dir.path() / a.file_name()) == header);
+    {
+      AbstractionParts hp;
+      hp.full_size = false;
+      for (int s = 0; s < 3; ++s) {
+        auto& sp = hp.streets[size_t(s)];
+        sp.buckets = 3;
+        sp.table.assign(100, 1);
+        sp.centroid_dim = s == 2 ? 8 : 48;
+        sp.centroids.assign(size_t(sp.buckets) * sp.centroid_dim, 1);
+        sp.stats.assign(3, {1, 1});
+      }
+      hp.ochs_k = 8;
+      hp.ochs_centres.assign(8 * 48, 1);
+      Abstraction(std::move(hp)).write_file(dir.path() / "holdem.gsabs");
+      bool refused = false;
+      try {
+        OmahaAbstraction::read_header_json(dir.path() / "holdem.gsabs");
+      } catch (const FormatError& e) {
+        refused = std::string(e.what()).find("hold'em") != std::string::npos;
+      }
+      CHECK(refused);
+      const std::string cut = bytes.substr(0, 40);
+      {
+        std::ofstream f(dir.path() / "cut.gsabs", std::ios::binary);
+        f.write(cut.data(), std::streamsize(cut.size()));
+      }
+      refused = false;
+      try {
+        OmahaAbstraction::read_header_json(dir.path() / "cut.gsabs");
+      } catch (const FormatError&) {
+        refused = true;
+      }
+      CHECK(refused);
+    }
   }
 }
 
