@@ -494,7 +494,7 @@ other work), one run per configuration.
 | G11 reduced-table blueprint | HU PLO4 pot-limit blueprint with rake, `flops` = the covered flop: 214,688 infosets (= the formula), 311,089 decision visits after 4 rounds of 1,024; store hash `c5d56f0ee92e3656` at 1 and 3 threads (bitwise equal); every sampled bucket below its node's count |
 | G12 backend | `nlhe_mccfr` routes `plo_pot_2_100bb` PLO4 to the variant backend; after 3 deterministic rounds all 16,432 x 3 root class rows equal a direct `Trainer<VariantGame>` run bit for bit (the rows are the averaged store, so this is the store-hash gate read through the backend); root `action_freq` = class-size-weighted rows within 1e-9, sums to 1, `seat_combos` 270,725, no per-hand arrays; capabilities {plo4} / {pl}; `ev_seat0 + ev_seat1` = 0 (mbb), root `seat_ev` sums to the 150-chip pot; line / navigate / chance / canonical paths / fold terminal / postflop path kNotFound; a three-seat PLO4 job trains; a PLO4 blueprint on `synthetic:merged:4:16,32,32` trains, its postflop paths answer kUnsupported |
 | G13 gs.sol/2 | Full / Standard / Preflop-only saves: `game` `plo4_preflop`, `layout.classes` 16,432, `layout.hand_space` `{"cards":4,"count":270725,"order":"colex","variant":"plo4"}`, 12 `summary/preflop` nodes; reopened rows = the live rows rounded to f32 exactly (every class, every action but the remainder); Save As of an opened Standard file reproduces `strategy/preflop` byte for byte; Full save after 3 rounds + 3 more = 6 uninterrupted rounds: `strategy/preflop`, `state/regrets`, `state/averages` byte-identical, `parent_solution_id` set; the hold'em loader refuses the file (kFormat) |
-| G14 hold'em unchanged | full ctest on the box (linux-clang, -j4): **137 / 137 passed** on the final code (507 s; a run before the last test additions: 137 / 137 in 463 s; 20 skipped: the reference-data and long-build entries main skips too); every NLHE store hash, gs.sol/2 golden and fixture in it; `tree_v2_bytes(t) == tree_v2_bytes(t, 169)` (NL and PL hold'em trees); the 43 pinned hold'em no-limit `check_preflop` spots unchanged (`test_pl8_spot_golden.cpp`: "43 hold'em no-limit spots, 0 differ from main"); hold'em no-limit solutions' capabilities `variants` {nlhe} / `limits` {nl} (the defaults); `api_pl4b` caps tests pass |
+| G14 hold'em unchanged | full ctest on the box (linux-clang, -j4): **137 / 137 passed** on the final code (507 s; a run before the last test additions: 137 / 137 in 463 s; 20 skipped: the reference-data and long-build entries main skips too); every NLHE store hash, gs.sol/2 golden and fixture in it; `tree_v2_bytes(t) == tree_v2_bytes(t, 169)` (NL and PL hold'em trees; since §10.10 also pinned to main's bytes); the 43 pinned hold'em no-limit `check_preflop` spots unchanged (`test_pl8_spot_golden.cpp`: "43 hold'em no-limit spots, 0 differ from main"); hold'em no-limit solutions' capabilities `variants` {nlhe} / `limits` {nl} (the defaults); `api_pl4b` caps tests pass |
 | G15 pot-limit hold'em | HU 20 bb pot-limit menu blueprint (`synthetic:mod:8,8,8`): 2 rounds, capabilities {nlhe} / {pl}, root strategy 1,326 x k, root `seat_ev`, the root's last action a `kRaise` (the pot-limit maximum), a lock document at the root checks (1,326 rows), LBR 2,388 ± 452 mbb on 200 deals; Full / Standard saves (`layout.classes` 169) reopen (root strategy within 1e-6, f32), the Full save continues 2 + 2 = 4 rounds byte for byte |
 | §10.4 audit test | 1,146 decisions of three-seat pot-limit hold'em and PLO4 trees (10 / 20 / 100 bb, the pot and menu profiles): 306 all-in edges, 230 decisions end in a raise, McTree action kind = compiled edge kind and child ids equal everywhere: **0 mismatches** |
 | G16 refusals | `pushfold_exact` refuses an Omaha spot in estimate (kInvalidArgument at /game/variant) and build (job failed, "hold'em"); an Omaha solution's locks, LBR, head-to-head answer kUnsupported, projection fails; `synthetic:mod` and `synthetic:merged:5` refused for PLO4; a reduced gs.abs/1 Omaha table in a build: kUnsupported ("covers only some boards"); `terminal_model` other than `true_game` refused; `nlhe_mccfr` estimate of HU PLO4 = 7,098,624 bytes (§9.2), `preflop_classes` 16,432 in the details |
@@ -510,3 +510,63 @@ pot-limit example with a `cap_mode: "allin"` postflop tree is still refused, at 
 **Follow-ups (not in this slice).** PLO blueprint Standard / Full saves and browsing their postflop (item 4,
 decision 2); an Omaha lock language and LBR responder (decision 4); per-class rows through `query_hands` (PL6's
 `iso` key, after PL6 merges); a full-size PLO4 table for blueprints (PL9's follow-up build); the GUI (item 3).
+
+### 10.10 Review fixes (2026-12-11)
+
+An independent review of the branch found no blocking issue and seven smaller ones. Each was checked against the
+code before it was fixed; all seven held.
+
+1. **Estimate and memory with a gs.abs/1 Omaha table.** The estimate took bucket counts only from `synthetic:`
+   placeholders. A real table's fingerprint kept the hold'em default of 1,000 per street, about 100x too few for a
+   full-size PLO4 / 64 flop (112,320 board-local ids). It also left the table's memory out of the bytes. The
+   backend's memory figure left the table out too. Fix: `table_header_info` (omaha_table_buckets.hpp) reads the
+   table's header alone (`OmahaAbstraction::read_header_json`; no table is decoded) and gives the dense counts per
+   street, full coverage or not, and the loaded table's bytes. `table_file` finds the file the way the build does
+   (file hint, else the cache), and the build now uses the same function. The estimate counts the postflop store
+   with the table's counts and adds the table's bytes, which are also in the details as `postflop.table_bytes`. It
+   warns when the table covers only some boards or has another K, since the build refuses both, and when the file
+   cannot be read. `TableBucketing::table_bytes()` gives the same figure from a loaded table, and the variant
+   backend adds it to `memory_bytes`. Tests: the estimate on the reduced table (buckets 8 / 16 / 24, bytes = a
+   placeholder's + the table's, the reduced-table warning, a missing file's warning); the header sizes equal the
+   loaded table's; a full-size header gives 1,755 x B_f flop ids.
+2. **Dev tools lost their Omaha guard.** `mc10_blueprint`, `mc11c_converge` and `mc12a_lbr` call `check_preflop`
+   and build `nlhe::PreflopGame` / `nlhe::Engine`. After the refusals were lifted they would have trained hold'em
+   on a PLO tree. Fix: `nlhe::PreflopGame` refuses a tree whose `game.variant` is not `nlhe` (std::invalid_argument
+   at `/game/variant`). That covers every tool and any later caller. Pot-limit hold'em is unaffected. Test:
+   `pl8b_holdem_game_refuses_omaha_tree`.
+3. **Capabilities with no test.** New tests: `pl8b_backend_pushfold_pot_limit` (pushfold_exact on a heads-up 10 bb
+   pot-limit hold'em spot: estimate, 20 iterations, nashconv finite, EVs sum to 0, capabilities {nlhe} / {pl});
+   `pl8b_backend_plo5_save_and_open` (a PLO5 job: Full save with game `plo5_preflop` and 134,459 classes, reopened
+   with the same root frequencies, root `seat_combos` C(52, 5)); and `pl8b_backend_weighted_range_and_reach_views`
+   (a PLO4 seat with range `AA**`: root `seat_combos` 6,961 = 6 x 1,128 + 4 x 48 + 1, the other seat 270,725).
+   PLO6 jobs are still not in the suite: a heads-up PLO6 store alone is about 416 MB.
+4. **Reach copies in summaries and queries.** `summary_preflop` copied every seat's class-reach vector for each node
+   on its stack (7.7 MB per seat per node at PLO6). It now walks depth-first with one reach vector per seat,
+   updated in place. Each level saves only the actor's vector, to restore after each child. The products are the
+   same, in the same order. A node header with `line_freq` used to rebuild the reach once per earlier decision.
+   It now makes one pass, collecting the taken actions' frequencies as it goes. Test: the reach-views case above
+   compares every summary node's `action_freq` and `seat_combos` with the class rows' weighted sums. It also checks
+   every node's `line_freq` against the product along `line()`.
+5. **Gates that checked themselves.** `pl8b_holdem_tree_bytes_unchanged` now pins the FNV-1a 64 of the NL and PL
+   hold'em trees' bytes: `ec396952b14eac49` and `ba7c3e3f865e507b`. These were checked against main's own
+   `tree_v2_bytes` (8013fb98, built in place of the delegating overload for one run on the box), so the gate no
+   longer compares the function with itself. The audit now also reads the incoming-kind byte of every tree/v2
+   record (7 exactly for an all-in edge, 6 for a raise). On hold'em trees it also checks `play::action_code` for
+   every edge: 1,420 codes, 0 mismatches. LBR's `kind_code`, the navigator, the template key and EQR pot types are
+   still audited by hand only (§10.4); they are internal to their files.
+6. **Shared scratch directory.** The pl8b tests now write to a per-process directory (`gs::test::ScopedTempDir`),
+   removed when the process exits, so parallel runs never share files and nothing is left in /tmp.
+7. **Roadmap row.** The PL8 and PL9 rows now say their first slices are merged. The PL8b text says which variants
+   the suite covers (PLO4 and PLO5; PLO6 untested).
+
+The merge note is unchanged: PL5 may need a small merge in preflop_solution.{hpp,cpp} and registry.cpp.
+
+**Results of the fixes.** These ran on the box (linux-clang, loaded by other work), one run per configuration.
+- Full ctest: **137 / 137 passed** in 463 s, with the same 20 skips as main.
+- The `pl8b` cases: 16 / 16 pass in 10 s in one process. The original numbers are unchanged: 18,000 lookups with 0
+  mismatches, 214,688 infosets, store hash `c5d56f0ee92e3656`, the audit's 1,146 / 306 / 230, and LBR 2,388 ± 452.
+- pushfold_exact on the 10 bb pot-limit spot: nashconv 10.14 mbb after 20 iterations.
+- ASan + UBSan (linux-clang-asan, the preset's options): every `pl8b_` and `pl8_spot` case and `spot_pl3` passes
+  clean. The new header-info case builds the reduced table, so it joins `fast_skip.txt` with the other adapter
+  cases.
+- AppleClang `-fsyntax-only -Wall -Wextra -Wpedantic` on the changed sources and tests: no new warnings.
