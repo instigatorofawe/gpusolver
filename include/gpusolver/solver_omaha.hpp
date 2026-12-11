@@ -170,6 +170,10 @@ class OmahaSolver {
   void run(Mode m, int trav);
   template <Mode M>
   void run_river_pass(int trav);
+  struct RiverPlan;
+  template <Mode M>
+  void river_phases(const RiverPlan& rp, int board, int trav, const float* root_reach, float* root_out, float* buf,
+                    Worker* single);
   size_t offset(uint32_t node, int board) const;
   CardMask board_mask(Street s, int b) const;
   void make_workers(int threads);
@@ -218,9 +222,13 @@ class OmahaSolver {
     int reach_rows = 0, out_rows = 0, max_k = 1;  // rows: max over trav / non-root nodes / max actions
     size_t rows() const { return size_t(reach_rows + out_rows + max_k + 1); }  // + sigma rows + denominators
   };
-  static RiverPlan make_river_plan(const ActionTree& tree);
-  void plan_river_batches(int threads);
+  static RiverPlan make_river_plan(const ActionTree& tree, uint32_t root = 0);
+  void plan_river_batches(RiverPlan& plan, int threads) const;
+  static size_t subtree_rows(const ActionTree& tree);  // PL4k: the largest river subtree plan's rows()
   RiverPlan rp_;
+  // PL4k: plans of the river subtrees of a turn / flop root (batched terminals), by subtree root node.
+  std::vector<RiverPlan> sub_plans_;
+  std::vector<int32_t> sub_plan_of_;
   std::vector<float> rp_buf_;
 
   DiscountFactors df_;
