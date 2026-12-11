@@ -66,7 +66,8 @@ Out:
 ### 3.1 The river kernel (one board, every live hand)
 
 For a 5-card board and K-card hands: the live hands L (C(52 − 5, K): PLO4 178,365), their Omaha ranks
-(`OmahaBoardEval::rank_list`), a counting sort by rank into **groups** (distinct ranks ascending, g = 0..G−1),
+(`OmahaBoardEval::rank_all` over the whole hand space for PLO4, `rank_list` over the live hands for PLO5), a
+counting sort by rank into **groups** (distinct ranks ascending, g = 0..G−1),
 and a sweep over the groups in ascending order with **subset counters** W(S) = number of processed hands that
 contain the card set S, for every S of 1..K−1 cards (PLO4: 52 + 1,326 + 22,100 u32). For a hero H the processed
 hands disjoint from H are, by inclusion-exclusion over the subsets of H (plo_scope.md §3.3),
@@ -87,7 +88,8 @@ Per hand H, exact integers:
 | `blk_x(H)` | |T_x| − top_x(H): hands of T_x that H blocks (H itself included when H ∈ T_x) |
 
 Cost per hand: two queries and one insert during the sweep, one final query and one query per snapshot:
-(2^K − 1) gathers per query. Brute force in the tests: every opponent hand enumerated with its rank.
+(2^K − 1) gathers per query. Brute force in the tests and in every build's self-checks
+(`omaha_brute_force_river`): every live hand ranked with `evaluate_omaha`, then one loop over them.
 
 ### 3.2 River feature vector (dim 8, metric L2, u16 fixed point, 65535 = 1)
 
@@ -139,9 +141,11 @@ cell = 2 · nut class + blocker class.
 ### 4.2 Budgets
 
 A street (global) or a board (board-local flop) has a budget B. Cells with points get
-k_c = max(1, ⌊B · mass_c / mass⌋) by the largest-remainder rule (ties to the lower cell), capped at the cell's
-point count, the cap's excess redistributed to uncapped cells in cell order; Σ k_c = min(B, points). Bucket ids:
-cell c owns [base_c, base_c + k_c), base_c = Σ_{c' < c} k_{c'}. Requires B ≥ 8.
+k_c = min(points_c, max(1, ⌊B · mass_c / mass⌋)); then, while Σ k_c < min(B, points), one more bucket to each
+cell below its cap in largest-remainder order (remainder of B · mass_c / mass, ties to the lower cell), round
+after round; while Σ k_c exceeds it (the minimum of 1 can overshoot), one fewer to each cell above 1 in
+smallest-remainder order. So Σ k_c = min(B, points), and the cap's excess goes in largest-remainder order, not in
+cell order. Bucket ids: cell c owns [base_c, base_c + k_c), base_c = Σ_{c' < c} k_{c'}. Requires B ≥ 8.
 
 ### 4.3 k-means per cell
 
@@ -162,8 +166,13 @@ reductions. No Hamerly bounds in this slice (follow-up if the full build's Lloyd
   added until the sample holds `fit_points` classes (default 4,096 × B) or every covered board is in; cells and
   budgets from the sample's masses; k-means per cell on the sample (threads over points). **Assign**: every
   covered board's classes go to the nearest centre of their own cell (ties to the lowest id), recomputing the
-  features in a streaming pass (when the fit sample covered every board, the stored points are used). Memory:
-  the fit sample only (4,096 × 2,000 × 96 B = 0.79 GB for the turn) plus the table.
+  features in a streaming pass (when the fit sample covered every board, the stored points are used). A class
+  whose cell got no bucket (k_c = 0: no fit point in that cell, which happens only with reduced or tiny fits)
+  goes to the nearest centre of the whole street, so its bucket lies in another cell's range and `cells/`
+  does not describe it. Memory (v1 turn, estimate): the fit sample's points (4,096 × 2,000 × 96 B = 0.79 GB,
+  plus weights and cells), a copy of one cell's points while that cell is clustered (up to the same size), the
+  river table already built (831,758,499 × 2 B = 1.66 GB), then the turn table (0.68 GB) during the
+  assignment: roughly 3.5-4 GB peak, not 0.79 GB; the write adds the compressed file bytes.
 
 ## 5. gs.abs/1 for merged-index tables (contract)
 
@@ -202,7 +211,7 @@ Sections (per street; `<s>` = flop, turn, river):
 
 Header members outside the identity: `features` (definitions and runout counts), `clustering` (per street: B,
 scope, cells, seeds, k-means settings, iterations, converged, inertia as a string, fit sample), `checks`
-(brute-force samples, failures = 0), `streets` (per street: dim, metric, nonempty buckets), optional
+(brute-force samples per street, the table-vs-features check on one board per street, failures = 0; §8.5), `streets` (per street: dim, metric, nonempty buckets), optional
 `provenance` (tool, git, created, machine, threads, timings, peak RSS), `sections`.
 
 Reading rules: those of gsabs_format.md §5, plus: `identity.indexer` must be `merged` with numbering version 1,
@@ -217,7 +226,9 @@ table is allocated; every u16 entry < its board's bucket range (board-local: < B
 namespace ca = gs::cardabs;
 const ca::OmahaAbstraction ab = ca::OmahaAbstraction::load(fingerprint);  // or read_file(path)
 ab.hole_cards();                                // K
-ab.num_buckets(ca::Street::kFlop);              // bucket ids of a street (u32): infoset layout
+ab.num_buckets(ca::Street::kFlop);              // bucket ids of a street (u32; board-local: 1,755 x B_f)
+ab.num_dense_buckets(ca::Street::kFlop);        // covered buckets only (one-flop file: B_f): infoset layout
+ab.dense_bucket(street, bucket); ab.dense_bucket(pb, hole);  // dense id (global streets: the bucket id)
 ca::OmahaBoard pb = ab.prepare(board);          // 3-5 cards; std::out_of_range if not covered
 uint32_t b = ab.bucket(pb, hole);               // ES: one MergedBoard::local + one table read
 std::array<uint32_t, 3> s = ab.street_buckets(hole, board5);
@@ -227,7 +238,10 @@ ab.board_buckets(board, out);                   // every live hand, ascending co
 ab.covers(board); ab.mean_equity(street, bucket);
 ```
 
-Everything is const after loading and thread-safe. `OmahaBoard` is a small value (the `MergedBoard`, a pointer to
+Dense ids number the covered buckets only (the stats rows: coverage position × B_f + local for the board-local
+flop, the bucket id itself on global streets), so a solver sizes its storage by `num_dense_buckets` and a
+one-flop bring-up allocates B_f flop buckets instead of 1,755 × B_f. Everything is const after loading and
+thread-safe. `OmahaBoard` is a small value (the `MergedBoard`, a pointer to
 the board's table slice and the bucket base); prepare once per street of a deal and look up every seat on it.
 
 ## 7. Presets and tool
@@ -240,7 +254,9 @@ the board's table slice and the bucket base); prepare once per street of a deal 
 
 `gsabs plo-build --preset P [--flops F1,F2,...] [--cards K] [--buckets F,T,R] [--iters N] [--seed S]
 [--flop-runouts R] [--fit-per-bucket N] [--threads N] [--out FILE | --dir DIR] [--no-provenance]`, then
-`plo-info FILE`, `plo-verify FILE [--samples N]`, `plo-lookup FILE HAND BOARD`.
+`plo-info FILE` (the header only, no table decoded), `plo-verify FILE [--samples N] [--feature-boards N]`
+(§8.5), `plo-lookup FILE HAND BOARD` (reads the whole file). `--cards 5` needs `--flops` or `--boards`: a
+full-size PLO5 build is refused.
 
 ### 7.1 Coverage closure
 
@@ -255,7 +271,7 @@ fixed flop) then finds every board it deals. The tests use explicit per-street b
 | G1 lookup (roadmap row) | all-hand bucket lookup (`board_buckets`) per board, PLO4, full-size table (synthetic values), box, one thread, Release, measure lock, one run | ≤ 200 ms per board on every street (target ≤ 20 ms); ES traversal (3 cold prepares, 6 lookups with table reads) reported |
 | G2 hold'em unchanged | `gs_abs_tests`, `gsabs check-golden` of the bring-up golden on a fresh `gsabs build --preset bringup` (the opt-in `gs_abs_full_build` + `gs_abs_full_golden` pair) | pass, bit for bit |
 | G3 features | river kernel vs brute force (every opponent enumerated) on random boards and hands, PLO4 and PLO5; turn and flop runout histograms vs an independent per-runout equity | 0 mismatches |
-| G4 determinism | reduced builds with 1 and 4 threads; Mac vs box | identical fingerprint and bytes |
+| G4 determinism | reduced builds with 1 and 3 threads; Mac vs box | identical fingerprint and bytes |
 | G5 invariance | bucket of (σH, σB) = bucket of (H, B) for random suit permutations σ on covered boards; `board_buckets` = per-hand lookups | 0 mismatches |
 | G6 format | round trip, reproducible bytes, provenance outside the fingerprint, damage refused, hold'em ↔ Omaha refusals | pass |
 | G7 suite | full ctest on the box (linux-clang) and the Mac (Metal) | no existing test changes or fails |
@@ -269,11 +285,11 @@ Machines: the box (Ryzen 9700X, 8 cores / 16 threads, `linux-clang`, Release; sh
 |---|---|
 | G1 lookup | **pass**. Box, one thread, measure lock, one run, synthetic full-size PLO4 table (2.64 GB, built in 9.1 s), 64 random raw boards per street: `board_buckets` mean / max **3.60 / 4.01 ms** (flop, 211,876 live hands), **2.71 / 3.37 ms** (turn, 194,580), **2.35 / 2.73 ms** (river, 178,365): 50× under the 200 ms gate and under the 20 ms target. Cold `prepare` 108-165 ns, prepared lookup 33-41 ns. ES traversal on fresh deals (`prepare_deal` = 3 cold prepares, then 3 lookups per seat): **1.13 µs** HU (6 lookups), **2.22 µs** 6-max (18 lookups). Mac (one run, not under a lock): 4.0 / 3.0 / 2.4 ms, ES 0.66 / 1.29 µs. |
 | G2 hold'em unchanged | **pass**. `gs_abs_tests` in both full suites, `gs_abs_golden_cached` on the Mac (skipped on the box: no cached file there); on the box `GPUSOLVER_ABS_FULL_TESTS=1 ctest -L abs_full`: `gs_abs_full_build` (a fresh `gsabs build --preset bringup`, 4 threads) + `gs_abs_full_golden` (`check-golden` against `tests/fixtures/abs/bringup.golden`) passed, 47 s. The only change to the hold'em code is the reader's refusal of `"merged"` files, before any hold'em parsing. |
-| G3 features | **pass**, 0 mismatches: the river kernel against an enumeration of every opponent (PLO4 on monotone, paired, rainbow and random boards; PLO5 on one board: hs2, lt, le, nut, top / num / blk for the four top sets), the turn and flop runout histograms against a per-runout brute-force equity, class aggregation against a brute-force grouping by merged id; every build also self-checks sampled hands against brute force (`checks` in the header). |
+| G3 features | **pass**, 0 mismatches: the river kernel against an enumeration of every opponent (PLO4 on monotone, paired, rainbow and random boards; PLO5 on one board: hs2, lt, le, nut, top / num / blk for the four top sets), the turn and flop runout histograms against a per-runout brute-force equity, class aggregation against a brute-force grouping by merged id; every build also self-checks sampled hands against brute force (`checks` in the header; since the review fixes every kernel quantity, §8.5). |
 | G4 determinism | **pass**: the reduced build of `small_build_threads_and_lookups` is identical with 1 and 3 threads, and its fingerprint `sha256:66338f6b…9e8b9a` is pinned and equal on the Mac (arm64) and the box (x86-64). |
-| G5 invariance | **pass**: random suit permutations of (hand, board) on covered boards give the same bucket; `board_buckets` equals the per-hand lookups; `gsabs plo-verify` repeats both on a built file (CTest `gs_abs_omaha_tool_verify`). |
+| G5 invariance | **pass**: random suit permutations of (hand, board) on covered boards give the same bucket; `board_buckets` equals the per-hand lookups; `gsabs plo-verify` repeats both on a built file (CTest `gs_abs_omaha_tool_verify`). These checks test the lookup path and PL1m's indexer, not the build: the table-vs-features check of §8.5 covers that. |
 | G6 format | **pass**: round trip, reproducible bytes, provenance outside the fingerprint, damaged bytes and bad headers refused, a hold'em file refused by `OmahaAbstraction` and an Omaha file refused by `Abstraction`, each naming the other class. |
-| G7 suite | **pass**: box `linux-clang` ctest 131/131 (opt-in tests skipped as on main); Mac `macos` ctest 132/132 (the same opt-in skips); no warning from the new files. New tests: `gs_abs_omaha_tests` (11 cases, about 4 s), `gs_abs_omaha_tool_build` + `gs_abs_omaha_tool_verify`, `plo_abs_bench_smoke`. |
+| G7 suite | **pass**: box `linux-clang` ctest 131/131 (opt-in tests skipped as on main); Mac `macos` ctest 132/132 (the same opt-in skips); no warning from the new files. New tests: `gs_abs_omaha_tests` (11 cases, about 4 s), `gs_abs_omaha_tool_build` + `gs_abs_omaha_tool_verify`, `plo_abs_bench_smoke`. After the review fixes (§8.5): box `linux-clang` ctest **133/133** (the same opt-in skips; `gs_abs_omaha_tests` 13 cases, 12.4 s with ctest -j4 on the loaded box, the pinned fingerprint still equal on x86-64), no warning; Mac `macos` the Omaha tests and the four `gs_abs_omaha_tool_*` entries pass, and under `macos-asan` (ASan + UBSan) `gs_abs_omaha_tests` passes in 50 s and the tool entries pass, no report. |
 
 **Feature kernel** (box, one thread, measure lock, `plo_abs_bench --kernel --boards 32 --flop-runouts 64`):
 river kernel 5.97 ms per board in full mode (178,365 hands, the four top-set snapshots), 3.08 ms lean; river
@@ -325,8 +341,9 @@ gsabs plo-verify <file> --samples 100000; plo_abs_bench --file <file>           
 8. **Own k-means** (`omaha_kmeans`, u32 weights, no Hamerly bounds), separate from MC9's `kmeans.cpp` (u8
    weights; UA7 edits that file). Global streets fit on a seeded board sample of about 4,096 × B classes and
    assign the rest by a streaming pass.
-9. **PLO5** builds only on reduced coverage (the kernel is tested); **PLO6** refused (`hole_cards` 4..5 in the
-   builder; the reader accepts 4..6 for later run-time features).
+9. **PLO5** builds only on reduced coverage (the kernel is tested; the builder refuses PLO5 without `flops` or
+   `boards`); **PLO6** refused (`hole_cards` 4..5 in the builder; the reader accepts 4..6 for later run-time
+   features).
 10. `gsabs` grows `plo-build`, `plo-info`, `plo-verify`, `plo-lookup`; the hold'em commands are unchanged.
 
 ### 8.3 Shared files touched (merge notes)
@@ -347,6 +364,26 @@ else is new: `include/gpusolver/abs/omaha_{features,abstraction,build}.hpp`, `sr
 - OCHS-8 river features and potential-aware turn / flop features for PL10's Q1 ladder; feature quality is
   unmeasured here (PL10's Q1-Q5).
 
+### 8.5 Review fixes (2026-12-11)
+
+An independent review found the branch ready, with three minor findings and three nits; each was checked against
+the code and confirmed, then fixed:
+
+| Finding | Fix |
+|---|---|
+| Nothing compared built table entries with the features: `plo-verify`'s "lookup differs from the table" check took the same path as `bucket()` (it could not fail), and suit invariance tests PL1m's indexer, not the build; only the pinned fingerprint guarded the output | `omaha_check_assignment(abstraction, street, board class)` recomputes a covered board's features from the file's `features` header and requires every table entry to be the nearest centre in its class's cell (the whole street for a cell without buckets, §4.4). Used by the new test `omaha_abs_table_is_the_nearest_centre_of_recomputed_features` (every covered board of the reduced build and of a one-board-fit variant: streaming assignment, cells without fit points; a damaged in-range entry on each street and a shifted river slice are caught), by every build's self-checks (one seeded board per street, `checks.assignment`), and by `gsabs plo-verify --feature-boards N` (default 2 per street; CTest checks every board). `plo-verify`'s table check now uses the from-scratch `MergedIndexer::index` and the table directly |
+| The builder accepted a full-size PLO5 build (days of CPU, over 14 GB) | `build_omaha_abstraction` refuses `hole_cards` 5 without `flops` or `boards` (`std::invalid_argument`); tests: `omaha_abs_plo5_needs_reduced_coverage`, CTest `gs_abs_omaha_tool_plo5_refused` |
+| `num_buckets(kFlop)` is 1,755 × B_f whatever the coverage, so PL8 sizing by it over-allocates 1,755× on a one-flop bring-up | Dense ids (§6): `num_dense_buckets(street)`, `dense_bucket(street, bucket)`, `dense_bucket(prepared, hole)`: covered buckets only (the stats rows); bucket ids are unchanged. Tested in `omaha_abs_small_build_threads_and_lookups` and by `plo-verify` |
+| `plo-info` and `plo-lookup` decoded every table | `OmahaAbstraction::read_header_json(path)` reads the preamble and header only (checks magic, version, schema, Omaha kind); `plo-info` uses it (2 MB RSS on the two-flop file). `plo-lookup` still reads the whole file (documented in its usage; a one-street partial reader is a follow-up if needed). CTest `gs_abs_omaha_tool_info` |
+| The build's self-checks covered only part of each vector (flop / turn: the 40 equity bins and hs2; river: hs2) | `omaha_brute_force_river` (every live hand ranked with `evaluate_omaha`): the river check now compares hs2, opponents, nut rank and, for the four top sets, \|T_x\|, top_x, num_x and blk_x; the turn and flop checks all 48 bins (equity and nut classes). Each street's failure count is in `checks`. Tested against the test file's own reference |
+| Doc details | §8 G4 says 1 and 3 threads; §4.2 describes the largest-remainder redistribution; §3.1 names `rank_all` for PLO4; §4.4 gives the real peak estimate and documents the k_c = 0 fallback (also commented in `build_global`) |
+
+The pinned reduced-build fingerprint did not move (the tables are unchanged; `checks` is outside the identity).
+Timings after the fixes: `gs_abs_omaha_tests` 13 cases in about 7 s on the Mac (two extra reduced builds); the
+two-flop closure build (`plo4-flop`, Mac, 8 threads) 99 s in total with 18.8 s of self-checks, as before
+(the table check recomputes one flop with all 1,176 runouts: about 4-6 s); `plo-verify --feature-boards 2` on it
+8.4 s (flop 3.9 s per board, turn 0.18 s, river 0.01 s), 0 mismatches.
+
 ## 9. Test plan
 
 `tests/abs/test_omaha_abs.cpp` in a new executable `gs_abs_omaha_tests` (appended to tests/abs/CMakeLists.txt):
@@ -361,7 +398,12 @@ else is new: `include/gpusolver/abs/omaha_{features,abstraction,build}.hpp`, `sr
 - `omaha_abs_small_build`: a reduced build (1 flop with sampled runouts, 3 turns, 8 rivers): 1 vs 3 threads
   identical; lookups in range; suit invariance; `board_buckets` = per-hand; uncovered board refused; pinned
   fingerprint (Mac = box).
-- `omaha_abs_format`: round trip, reproducible bytes, provenance, damage, cross-kind refusals, header checks.
+- `omaha_abs_table_is_the_nearest_centre_of_recomputed_features`: every covered board of the reduced build and of
+  a one-board-fit variant (streaming assignment, cells without fit points): table = nearest centre in the cell of
+  recomputed features; a damaged entry and a shifted slice are caught.
+- `omaha_abs_plo5_needs_reduced_coverage`; dense ids in `omaha_abs_small_build`.
+- `omaha_abs_format`: round trip, reproducible bytes, provenance, damage, cross-kind refusals, header checks,
+  `read_header_json`.
 - `plo_abs_bench --smoke` in CTest (a reduced synthetic table).
 
 ## 10. Risks

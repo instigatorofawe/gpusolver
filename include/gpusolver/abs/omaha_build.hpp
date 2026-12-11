@@ -105,7 +105,7 @@ struct OmahaBruteRiver {
 };
 OmahaBruteRiver omaha_brute_force_river(const HoleCards& hole, std::span<const Card> board5, bool full);
 
-// Table vs features (pl9.md §4.5): recomputes the features of one covered board class with the configuration
+// Table vs features (pl9.md §8.5): recomputes the features of one covered board class with the configuration
 // recorded in the file's features header, and compares every table entry of the board with the nearest centre
 // within the class's cell (the whole street when the cell got no bucket in a global fit). A build writes
 // exactly these entries, so any mismatch is a build or file error. std::out_of_range if the board class is not
