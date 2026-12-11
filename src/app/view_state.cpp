@@ -69,6 +69,7 @@ std::string ViewState::encode() const {
     for (const uint8_t m : filter.suits) p += (p.empty() ? "" : ",") + std::to_string(int(m));
     s += "&suits=" + p;
   }
+  if (!filter.hand_expr.empty()) s += "&hand=" + encode_value(filter.hand_expr);  // PL6
   if (line_freq_overlay) s += "&lfo=1";
   if (runout_strip) s += "&rstrip=1";
   if (double_grid) s += "&dbl=1";
@@ -122,6 +123,8 @@ ViewState ViewState::decode(std::string_view q) {
       }
     } else if (key == "expr") {
       v.filter.typed = decode_value(val);
+    } else if (key == "hand") {
+      v.filter.hand_expr = decode_value(val);
     } else if (key == "suits") {
       std::string_view rest = val;
       while (!rest.empty()) {
