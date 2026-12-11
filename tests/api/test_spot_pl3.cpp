@@ -201,7 +201,8 @@ TEST(spot_pl3_refusals) {
   CHECK(!ex.status.ok());
   CHECK(ex.status.location == "/game/limit");
   CHECK(gs::spot::export_pio_config(s3().dump()).status.ok());
-  // Preflop rules trees are no-limit until PL3r.
+  // Preflop rules trees: the rule layer compiles pot-limit and Omaha trees since PL3r, but the preflop engines
+  // (check_preflop) solve hold'em no-limit only until PL8 (pl3r.md §5); the compile diagnostics still show.
   json pre = json::parse(gs::test_spot::read_file(gs::test_spot::source_path("schemas/examples/v2/hu_100bb_blueprint.ispot")));
   json& sp = pre.contains("spot") ? pre["spot"] : pre;
   sp["game"]["limit"] = "pl";
@@ -211,6 +212,19 @@ TEST(spot_pl3_refusals) {
   for (const auto& d : rp.diagnostics) at_limit = at_limit || (d.severity == 2 && d.pointer.find("/game/limit") != std::string::npos);
   if (!at_limit) std::printf("  %s\n", dump_diags(rp.diagnostics).c_str());
   CHECK(at_limit);
+  bool allin_info = false;  // the rule layer's pot-limit info about "allin" reaches check_spot
+  for (const auto& d : rp.diagnostics) allin_info = allin_info || (d.severity == 0 && d.pointer.find("/allow/") != std::string::npos);
+  bool has_allin = pre.dump().find("\"allin\"") != std::string::npos;
+  CHECK(allin_info == has_allin);
+  sp["game"]["limit"] = "fl";
+  CHECK(!gs::spot::check_preflop(pre.dump()).ok());
+  sp["game"].erase("limit");
+  sp["game"]["variant"] = "plo4";  // pot-limit by default; refused at the variant first
+  const auto rv = gs::spot::check_preflop(pre.dump());
+  bool at_variant = false;
+  for (const auto& d : rv.diagnostics) at_variant = at_variant || (d.severity == 2 && d.pointer.find("/game/variant") != std::string::npos);
+  CHECK(!rv.ok() && at_variant);
+  sp["game"]["variant"] = "nlhe";
   sp["game"]["limit"] = "nl";
   CHECK(gs::spot::check_preflop(pre.dump()).ok());
 }

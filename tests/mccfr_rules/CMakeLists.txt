@@ -3,6 +3,7 @@
 # interpreter (tools/mccfr/rules_tree.py) on random spots.
 target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_rule_compiler.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_pl3r.cpp
   ${PROJECT_SOURCE_DIR}/src/mccfr/rules_testing.cpp)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -23,6 +24,17 @@ if(Python3_FOUND)
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
             --compiler $<TARGET_FILE:mccfr_rules> --seed 2 --spots 600 --max-seats 10 --max-cap 5
             --max-nodes 20000 --wide-pct 34)
+endif()
+
+# PL3r (docs/design/pl3r.md §7): the same checks with every spot pot-limit (about 4 s each).
+add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_pl COMMAND mccfr_rules --fuzz 3 5000 10 5 100)
+if(Python3_FOUND)
+  add_test(NAME gpusolver_mccfr_compiler_diff_pl
+    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
+            --compiler $<TARGET_FILE:mccfr_rules> --seed 3 --spots 2000 --max-seats 10 --max-cap 5
+            --max-nodes 5000 --wide-pct 34 --pl-pct 100)
+  add_test(NAME gpusolver_mccfr_rules_fuzz_pl
+    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py --fuzz 2 3000 --pl)
 endif()
 
 # The rule compiler stays independent of the heads-up engine and of every other gpusolver library: its headers

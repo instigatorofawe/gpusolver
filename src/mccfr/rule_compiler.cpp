@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <map>
 
 #include "gpusolver/mccfr/preflop_tree.hpp"
 
@@ -89,6 +91,16 @@ class RuleCompiler {
     }
   }
 
+  // Pot-limit: rule sizes that played as the maximum somewhere (warnings, one per size).
+  void clamped_sizes(Diagnostics& d) const {
+    for (const auto& [key, c] : clamps_)
+      d.push_back({Diagnostic::kWarning,
+                   "/tree/preflop/" + std::to_string(key.first) + "/raise/" + std::to_string(key.second),
+                   "above the pot-limit maximum at " + std::to_string(c.count) + " decision" +
+                       (c.count == 1 ? "" : "s") + " (first at " + t_.path(c.first_node) +
+                       "); it plays as the maximum there"});
+  }
+
   // Rules no node uses (an informational diagnostic: the rules editor can grey them out).
   void unused_rules(Diagnostics& d) const {
     for (size_t r = 0; r < rule_used_.size(); ++r)
@@ -148,6 +160,15 @@ class RuleCompiler {
       if (q != p && !s.is_folded(q)) other = std::max(other, s.commit[size_t(q)] + s.behind[size_t(q)]);
     return std::min(s.commit[size_t(p)] + s.behind[size_t(p)], other);
   }
+  // rules_tree.py pot_limit_max: the street bet-to of the pot-limit maximum raise (plo.md §5.1); unbounded under
+  // no-limit, so every no-limit comparison below is the one it was before PL3r.
+  int64_t pl_max(const State& s, int p) const {
+    if (sp_.limit != Limit::kPotLimit) return std::numeric_limits<int64_t>::max();
+    int64_t pot = 0;
+    for (int q = 0; q < n_; ++q) pot += s.commit[size_t(q)] + t_.dead_[size_t(q)];
+    return pot_limit_max(s.current_bet, pot, s.commit[size_t(p)]);
+  }
+
   // rules_tree.py call_to: a call never puts in chips nobody can match.
   int64_t call_to(const State& s, int p) const { return std::min(s.current_bet, eff_allin(s, p)); }
 
@@ -287,25 +308,49 @@ class RuleCompiler {
     if (fold_ok) acts[size_t(k++)] = {ActKind::kFold, s.commit[size_t(p)]};
     if (check_ok) acts[size_t(k++)] = {ActKind::kCheck, s.commit[size_t(p)]};
     if (call_ok) acts[size_t(k++)] = {ActKind::kCall, to};
+    // Pot-limit (pl3r.md §3-4): below the effective all-in the maximum is a raise; sizes above it play as it and
+    // the allowed maximum ("max" / "allin") is the raise to it. Never true under no-limit.
+    const int64_t pmax = pl_max(s, p);
+    const bool pl_capped = pmax < allin_to;
+    const int first = k;
+    auto add_raise = [&](int64_t t) {
+      bool dup = false;
+      for (int i = first; i < k; ++i) dup |= acts[size_t(i)].to == t;
+      if (!dup) acts[size_t(k++)] = {ActKind::kRaise, t};
+    };
     if ((allow & kAllowRaise) && sizes && can_raise && allin_to > cur) {
       const int64_t min_to = cur + s.min_raise_inc;
-      const int first = k;
-      for (const RaiseSize& z : *sizes) {
+      for (size_t j = 0; j < sizes->size(); ++j) {
+        const RaiseSize& z = (*sizes)[j];
         double r = z.unit == RaiseSize::Unit::kBb      ? z.value * double(sp_.bb)
                    : z.unit == RaiseSize::Unit::kTimes ? z.value * double(cur)
                                                        : z.value;
         r += z.per_caller_bb * double(sp_.bb) * double(s.callers);
-        const int64_t t = std::max(round_chips(r), min_to);
-        if (t >= allin_to) continue;  // the all-in, if allowed, covers it
-        bool dup = false;
-        for (int i = first; i < k; ++i) dup |= acts[size_t(i)].to == t;
-        if (!dup) acts[size_t(k++)] = {ActKind::kRaise, t};
+        const int64_t rounded = round_chips(r);
+        int64_t t = std::max(rounded, min_to);
+        if (pl_capped) {
+          if (rounded > pmax) note_clamp(size_t(rule), j);
+          t = std::min(t, pmax);
+        } else if (t >= allin_to) {
+          continue;  // the all-in, if allowed, covers it
+        }
+        add_raise(t);
       }
-      std::sort(acts.begin() + first, acts.begin() + k,
-                [](const Act& a, const Act& b) { return a.to < b.to; });
     }
+    if (allin_ok && pl_capped) {
+      add_raise(pmax);
+      allin_ok = false;
+    }
+    std::sort(acts.begin() + first, acts.begin() + k, [](const Act& a, const Act& b) { return a.to < b.to; });
     if (allin_ok) acts[size_t(k++)] = {ActKind::kAllIn, allin_to};  // may be an incomplete raise
     return k;
+  }
+
+  // A rule size above the pot-limit maximum at a decision (the plo.md §5.3 warning; pl3r.md §4). Called while the
+  // node being expanded is the last one created.
+  void note_clamp(size_t rule, size_t j) {
+    Clamp& c = clamps_[{rule, j}];
+    if (c.count++ == 0) c.first_node = int32_t(t_.nodes_.size()) - 1;
   }
 
   // rules_tree.py apply.
@@ -482,6 +527,11 @@ class RuleCompiler {
   uint16_t all_ = 0;
   std::vector<uint16_t> seat_mask_;
   mutable std::vector<uint8_t> rule_used_;
+  struct Clamp {
+    int64_t count = 0;
+    int32_t first_node = 0;
+  };
+  std::map<std::pair<size_t, size_t>, Clamp> clamps_;  // (rule, size index), ordered for the diagnostics
 };
 
 CompileResult compile(const RulesSpot& spot, const CompileOptions& opts) {
@@ -498,6 +548,7 @@ CompileResult compile(const RulesSpot& spot, const CompileOptions& opts) {
     res.diagnostics.push_back({Diagnostic::kError, e.pointer, e.message});
     return res;
   }
+  rc.clamped_sizes(res.diagnostics);
   rc.unused_rules(res.diagnostics);
   res.ok = true;
   return res;

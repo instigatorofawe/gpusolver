@@ -1510,6 +1510,17 @@ CheckResult check_preflop(const std::string& text) {
     res.diagnostics.push_back({d.severity, d.pointer, d.message, 0});
     if (d.severity >= 2) ++c.errors;
   }
+  // PL3r: the rule layer compiles Omaha and pot-limit trees (its diagnostics are above), but the preflop engines
+  // (nlhe_mccfr, pushfold_exact) solve hold'em no-limit only until their postflop projection and tables carry
+  // the variant and the limit (PL8; docs/design/pl3r.md §5).
+  if (cr.ok && cr.tree.spot().variant != "nlhe") {
+    c.err(base + "/game/variant", "the preflop engines support \"nlhe\" only");
+    return res;
+  }
+  if (cr.ok && cr.tree.spot().limit == mccfr::rules::Limit::kPotLimit) {
+    c.err(base + "/game/limit", "pot-limit preflop spots compile, but no preflop engine solves them yet");
+    return res;
+  }
   if (!cr.ok) {
     const json* tr = member(*sp, "tree");
     const json* kd = tr && tr->is_object() ? member(*tr, "kind") : nullptr;

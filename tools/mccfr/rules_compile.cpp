@@ -6,9 +6,10 @@
 //   mccfr_rules --check GOLDEN                 every case of tests/fixtures/mccfr/tree_counts.json
 //   mccfr_rules --batch SPOTS.jsonl [MAX]      one line per spot: {"counts", "vectors"} or {"diagnostics"};
 //                                              MAX nodes (default 3000), past it {"too_large": true}
-//   mccfr_rules --fuzz SEED N [SEATS [CAP]]    N random spots (2..SEATS seats, caps 2..CAP): every tree
-//                                              has the properties of spot_v2.md §5.3-5.5 (rules_testing.hpp)
-//   mccfr_rules --emit SEED N [SEATS [CAP]]    the --fuzz spots as JSON lines
+//   mccfr_rules --fuzz SEED N [SEATS [CAP [PL]]] N random spots (2..SEATS seats, caps 2..CAP, PL percent
+//                                              pot-limit): every tree has the properties of spot_v2.md
+//                                              §5.3-5.5 (rules_testing.hpp)
+//   mccfr_rules --emit SEED N [SEATS [CAP [PL]]] the --fuzz spots as JSON lines
 //   mccfr_rules --bench SPOT [REPS]            compile time (median of REPS, default 20)
 // SPOT may be a gs.spot/2 or gs.spotdoc/2 file. Exit 0 = ok, 1 = a mismatch, violation or spot error.
 #include <algorithm>
@@ -165,6 +166,7 @@ int main(int argc, char** argv) {
       testing::FuzzOptions fo;
       if (a.size() >= 4) fo.max_seats = std::stoi(a[3]);
       if (a.size() >= 5) fo.max_cap = std::stoi(a[4]);
+      if (a.size() >= 6) fo.pot_limit_pct = std::stod(a[5]);
       return fuzz(std::stoull(a[1]), std::stoull(a[2]), fo, a[0] == "--emit");
     }
     if (a.size() >= 2 && a[0] == "--bench") return bench(a[1], a.size() >= 3 ? std::stoi(a[2]) : 20);
@@ -175,6 +177,6 @@ int main(int argc, char** argv) {
   std::fprintf(stderr,
                "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
                "SPOTS.jsonl [MAX]"
-               " | --fuzz SEED N [SEATS [CAP]] | --emit SEED N [SEATS [CAP]] | --bench SPOT [REPS]\n");
+               " | --fuzz SEED N [SEATS [CAP [PL]]] | --emit SEED N [SEATS [CAP [PL]]] | --bench SPOT [REPS]\n");
   return 2;
 }

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace gs::mccfr::rules::testing {
 
@@ -17,14 +18,17 @@ json case_spot(const json& golden, const json& c) {
     seats.push_back({{"id", names[size_t(i)]}, {"stack", std::llround(s * bb)}});
   }
   json game = golden.at("game");
+  if (c.contains("game")) game.update(c["game"]);  // PL3r: case-level game members, e.g. {"limit": "pl"}
   if (c.contains("ante_bb"))
     game["ante"] = {{"mode", c.value("ante_mode", "each")},
                     {"amount", std::llround(c["ante_bb"].get<double>() * bb)}};
+  json tree = golden.at("profiles").at(c.at("profile").get<std::string>()).at("tree");
+  if (c.contains("max_postflop_players")) tree["max_postflop_players"] = c["max_postflop_players"];
   return {{"schema", "gs.spot/2"},
           {"game", game},
           {"seats", seats},
           {"start", {{"street", "preflop"}}},
-          {"tree", golden.at("profiles").at(c.at("profile").get<std::string>()).at("tree")}};
+          {"tree", tree}};
 }
 
 json counts_json(const TreeCounts& c) {
@@ -189,6 +193,14 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o) {
   if (ante == 2)
     doc["game"]["ante"] = {{"mode", "each"}, {"amount", r.pick(std::vector<int>{10, 50, 100, 300})}};
   if (ante == 3) doc["game"]["ante"] = {{"mode", "bb"}, {"amount", r.pick(std::vector<int>{50, 100, 300})}};
+  // PL3r: pot-limit, drawn after every no-limit draw and only when asked, so the no-limit streams are unchanged.
+  if (o.pot_limit_pct > 0 && r.uniform() * 100 < o.pot_limit_pct) {
+    doc["game"]["limit"] = "pl";
+    const bool spell_max = r.uniform() < 0.5;  // "max" and "allin" are one action; spell half of them "max"
+    for (json& x : doc["tree"]["preflop"])
+      for (json& a : x["allow"])
+        if (spell_max && a == "allin") a = "max";
+  }
   return doc;
 }
 
@@ -251,6 +263,9 @@ std::string check_properties(const PreflopTree& t) {
           }
         const int64_t allin_to = std::min(c[size_t(p)] + t.behind(id, p), other);
         const int64_t to_call = cur - c[size_t(p)];
+        // Pot-limit (pl3r.md §2): no raise above the maximum, an all-in only where it is at most the maximum.
+        const int64_t pmax = sp.limit == Limit::kPotLimit ? pot_limit_max(cur, pot, c[size_t(p)])
+                                                          : std::numeric_limits<int64_t>::max();
         int last_kind = -1;
         int64_t last_raise = cur;
         for (const Edge& e : t.edges(id)) {
@@ -270,10 +285,12 @@ std::string check_properties(const PreflopTree& t) {
               break;
             case ActKind::kRaise:
               if (e.to <= last_raise || e.to >= allin_to) return where(id, "raise outside (bet, all-in)");
+              if (e.to > pmax) return where(id, "raise above the pot-limit maximum");
               last_raise = e.to;
               break;
             case ActKind::kAllIn:
               if (e.to != allin_to || e.to <= cur) return where(id, "bad all-in amount");
+              if (allin_to > pmax) return where(id, "all-in above the pot-limit maximum");
               break;
           }
           if (!sp.open_limps && (e.kind == ActKind::kCall || e.kind == ActKind::kCheck) && nd.level == 0 &&
