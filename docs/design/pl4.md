@@ -458,13 +458,16 @@ parallel over chance children (their river subtrees run inside one task each).
 
 ### 11.5 Memory model and the check before building
 
-`OmahaSolver::estimate_memory(tree, num_hands, K, threads)` (static) returns the bytes of every part the
+`OmahaSolver::estimate_memory(tree, num_hands, K, threads, num_bins = 0)` (static) returns the bytes of every part the
 constructor allocates, computed with the constructor's own sizing code: strategies (`estimate_strategy_bytes`),
 per-worker depth rows and f64 accumulators, chance slots, the river pass rows (§11.4), terminal scratch (two f64
 bin arrays plus per-hand arrays), subset ids (M × 4 B per hand, same-hand maps, bin masks with the bin count
-bounded by min(Σ_{1≤s<K} C(52 − board, s), M × (n0 + n1)) + 1), and rank groups (one byte per hand per unique
-river board, 1 / 48 / 1,176 unique boards for river / turn / flop roots, only with showdowns). The estimate is an
-upper bound (the bins), and exact otherwise.
+bounded by min(Σ_{1≤s<K} C(52 − board, s), M × (n0 + n1)) + 1 unless the caller passes the exact count), and rank
+groups (one byte per hand per unique river board, 1 / 48 / 1,176 unique boards for river / turn / flop roots, only
+with showdowns). With the exact bin count (`SubsetIndex::count_bins`, used by the solver tests) the estimate equals
+the build byte for byte; the API's estimate uses the bound (no subset pass before building), which is exact when
+every subset occurs (full ranges) and an upper bound otherwise (0.1-0.6% above on the narrowed B3 cases).
+Inputs (the hand sets: 72 B per hand per seat) are added on top.
 
 `OmahaBackend::build` evaluates the ranges, builds the hand sets and the tree, then compares the estimate with
 `platform::available_memory_bytes()` **before** constructing the solver: above it the build fails with
@@ -478,7 +481,7 @@ Conservative default: refuse rather than swap (a PLO turn root at full range is 
 |---|---|---|
 | B1 | Spot layer: plo4 / plo5 / plo6 spots check, normalize (variant, `limit: "pl"` written, normalized range text) and key (stable; re-checking the normalized text gives the same JSON and key); range syntax errors at `/seats/<i>/range`; unknown variant at `/game/variant`; every existing hold'em spot test, golden and key unchanged | equal / all pass |
 | B2 | Engine routing: `hu_postflop` refuses a PLO spot (build, estimate) at `/game/variant`; `hu_postflop_omaha` refuses a hold'em spot there; a range with no live hand on the board fails at `/seats/<i>/range` | codes and pointers as stated |
-| B3 | Estimate vs build: `estimate()` bytes vs the built solver's `memory_bytes()` on river, turn and flop roots, 1 and several threads | estimate ≥ actual and ≤ 1.10 × actual |
+| B3 | Estimate vs build: `estimate()` bytes (minus inputs) vs the built solver's `memory_bytes()` on river, turn and flop roots, 1 and several threads; at the solver level with the exact bin count | API: ≥ actual, equal on full-range rivers; solver: equal for every part |
 | B4 | Memory check: a build whose estimate exceeds the available memory (test hook `_test_available_bytes`) fails with kOutOfMemory before allocating; `memory_check: false` builds | as stated |
 | B5 | API end to end: `job_create("hu_postflop_omaha")`, build, go to a target on a PLO4 river and a PLO4 turn spot; the reported exploitability equals an `OmahaSolver` run directly on the same inputs and iteration count; navigate / line / chance / node (seat_combos, action_freq summing to 1) / outline; save kUnsupported | bitwise equal metric; freq sum within 1e-6 |
 | B6 | CLI: `isolver check` on a plo4 spot prints the engine and memory; `isolver solve --no-save` solves it to the target, exit 0; `solve -o` refuses with a message | as stated |
@@ -488,9 +491,9 @@ Conservative default: refuse rather than swap (a PLO turn root at full range is 
 
 ### 11.7 Test plan
 
-`tests/api/test_api_pl4b.cpp` (globbed into `gpusolver_api_tests`): B1-B5. `tests/test_plo_engine.cpp`: P1 and the
+`tests/api/test_api_pl4b.cpp` (globbed into `gpusolver_tests`, prefix `api_pl4b_`): B1-B5. `tests/test_plo_engine.cpp`: P1 and the
 B3 estimate-vs-build checks at the solver level (`plo_engine_river_pass_*`, `plo_engine_estimate_memory`).
-`tools/isolver` tests: B6 if a CLI test harness exists (else a CTest script). `bench/plo_solve --threads`: P2.
+B6: run by hand (§11.10). `bench/plo_solve --threads`: P2.
 Full `ctest` on the box (linux-clang); the Mac builds and runs `gpusolver_tests plo_engine` and the API tests
 (no GUI or Metal source changes).
 
@@ -506,4 +509,49 @@ Full `ctest` on the box (linux-clang); the Mac builds and runs `gpusolver_tests 
 
 ### 11.9 Not in this slice (remaining after PL4b)
 
-Filled in at the end (§11.10).
+1. **Suit isomorphism for K-card hands** (§9 item 3): not started. Every chance card is its own child (1 / 48 /
+   2,352 board instances for river / turn / flop roots); the estimate and the memory check count them so.
+2. **Node locking and public chance sampling** (§9 item 4): unchanged, out.
+3. **Per-hand node data** (`query_hands`, NodeView per-hand arrays, hand-level EV): PL6. NodeView carries the
+   range-level fields of §11.3 only; `seat_ev` at the root after a value pass.
+4. **Saves and resume** (gs.sol/2 PLO): PL5. `save` is kUnsupported, `caps.save_modes = 0`, `isolver solve`
+   needs `--no-save`.
+5. **PLO spot-key canonicalization** (suit permutations of K-card range text): PL5 (§11.3).
+6. **`spot_outline` / `spot_tree` before building** (the tree preview without a solve) refuse a PLO spot at
+   `/game/variant` (they compile through the hold'em spot path); a PLO solve's `Solution::outline` works. PL7
+   needs the preview to take the tree from the variant-neutral part of the spot.
+7. **Turn and flop roots** keep the depth-first walk, parallel over chance children only; a level-synchronous
+   pass inside each river subtree (the same three phases) is PL4k's, with the kernels.
+8. **Memory**: the river pass rows grow memory with the thread count (full PLO4 river 123.5 MB at 1 thread,
+   211 MB at 8, 253 MB at 16); they are counted by the estimate. Sharing them across iterations' traversers or
+   tiling them over hands is a PL4k option if PLO5 / PLO6 rivers need it.
+
+### 11.10 Results (2026-12-11)
+
+Commits on `pl/pl4b`: 7017d71d (design), 87f96456 (river pass, estimate_memory), 462e844b (API engine, CLI),
+c8b24528 (registry tests), the schema / doc commits after them.
+
+| Gate | Result |
+|---|---|
+| B1 | `api_pl4b_spot_layer`: plo4 / plo5 / plo6 check; normal form is a fixed point; spacing and macro case normalize alike; explicit `nl` kept and keyed apart; errors at `/seats/<i>/range` and `/game/variant`; hold'em normal form unchanged (no `limit` for nl). Every existing spot test and key golden passes. **Pass** |
+| B2 | `api_pl4b_engine_routing`: estimate and build of each engine refuse the other's variant at `/game/variant`; a range whose every hand touches the board fails at `/seats/0/range`; unknown option refused; registry row as §11.3. **Pass** |
+| B3 | `api_pl4b_estimate_vs_build` (API, bins bound): full PLO4 river at 1 / 3 threads 54,283,481 / 76,242,505 B, equal to the build; turn (4 threads) 94,921,948 vs 94,419,964 (+0.53%); flop (3 threads) 68,090,160 vs 67,987,344 (+0.15%). `plo_engine_estimate_memory` (solver, exact bins): equal for every part. **Pass** |
+| B4 | `api_pl4b_memory_check`: 1 MB available → kOutOfMemory before allocating (`memory_bytes` 0); `memory_check: false` builds; estimate `fits_ram` false with a warning. **Pass** |
+| B5 | `api_pl4b_solve_end_to_end`: river and turn spots, 40 iterations at 3 threads; reported exploitability bitwise the direct one-thread `OmahaSolver` (river 0.333119%, turn 0.170000% pot); root `action_freq` equal to the reach-weighted average strategy within 1e-9 and sums to 1; line, child node, chance view, a dealt river node, outline; root `seat_ev` sums to the pot; save kUnsupported. **Pass** |
+| B6 | By hand (Mac): `isolver check` on a plo4 river spot prints "memory: 23.5 MiB (fits, ...; engine hu_postflop_omaha)"; `solve -o x.isol` exits 1 with "hu_postflop_omaha cannot save solutions yet: solve with --no-save" before building; `solve --no-save --target 0.3 --threads 4` reaches 0.0849% pot in 110 iterations, 0.3 s, exit 0. **Pass** |
+| P1 | `plo_engine_river_pass_bitwise`: PLO4 raked / unraked, PLO5, K = 2 at 2, 3, 8, 16 threads (and switching thread counts between iterations) bitwise the one-thread walk. Also the P2 runs: 5.55097% pot at 1 / 8 / 16 threads. **Pass** |
+| P2 | Box, measure lock, one run each, load average 29 (other packages building): full PLO4 river (178,365 hands each, 45 nodes), 20 iterations: 1 thread 342.9 ms/it, 8 threads 72.8, 16 threads 57.9 → **5.9×**. **Pass** |
+| N1 | No hold'em solver source changed; `solver_cpu`, `solver_ref`, `terminal_eval`, `tree_layout`, `action_tree`, `solver_common` objects md5-identical to main's (box, linux-clang). S3 `--bits` under the lock, one run each: BITS lines equal (`arena=ea3caada38a71f66 current+ev=6ae8e8637eee95fd`), 0.2979% pot at 170 iterations both; main 249.67 ms/it at load 10-24, branch 226.02 at load 24-32 (−9.5%: load noise, the objects are identical). Bits **pass**; the ±5% timing needs the quiet-box rerun before merge (commands below). |
+
+Suites: box full `ctest` (linux-clang) 127/127 passed (20 skipped by their data or option gates, as on main), at
+load average 8-11; Mac `gpusolver_tests api_ spot_ plo_` 290/290 and `gpusolver_app_tests` 310/310.
+
+Quiet-box rerun (take ~/gpusolver/.measure.lock):
+
+```sh
+cd ~/gpusolver/wf/pl4b
+flock ~/gpusolver/.measure.lock base/build/bench/solve --ref base/tests/data/pfs_ref/S3.pfsref --backend cpu --bits
+flock ~/gpusolver/.measure.lock build/bench/solve --ref tests/data/pfs_ref/S3.pfsref --backend cpu --bits
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --iters 20 --check-every 20 --threads 1
+flock ~/gpusolver/.measure.lock build/bench/plo_solve --iters 20 --check-every 20 --threads 16
+```
