@@ -350,15 +350,18 @@ api::Action PreflopBackend::post_action(int r, uint32_t node, int a) const {
   const spot::MwNode& n = at.node(node);
   const spot::MwNode& c = at.node(at.children(node)[size_t(a)]);
   const int actor = n.player;
-  const int64_t sc_actor = n.commit[size_t(actor)] - base[node][size_t(actor)];
+  // Chips: the template's amounts are engine units (blueprint.hpp), x chip_unit (the path token stays the
+  // template's, as the projected heads-up spot's).
+  auto chips = [this](int64_t engine_units) { return bp_->to_chips(engine_units); };
+  const int64_t sc_actor = chips(n.commit[size_t(actor)] - base[node][size_t(actor)]);
   // The largest street commitment of the others (heads-up: the opponent's).
   int64_t sc_opp = 0;
   for (int k = 0; k < root.players; ++k)
-    if (k != actor) sc_opp = std::max<int64_t>(sc_opp, n.commit[size_t(k)] - base[node][size_t(k)]);
-  const int64_t pot = root.pot + (at.pot(node) - at.config().starting_pot), to_call = sc_opp - sc_actor;
+    if (k != actor) sc_opp = std::max<int64_t>(sc_opp, chips(n.commit[size_t(k)] - base[node][size_t(k)]));
+  const int64_t pot = bp_->pot_chips(r, node), to_call = sc_opp - sc_actor;
   api::Action x;
   x.seat = root.seat[size_t(actor)];
-  x.total_commit = root.commit[size_t(actor)] + c.commit[size_t(actor)];
+  x.total_commit = root.commit[size_t(actor)] + chips(c.commit[size_t(actor)]);
   x.token = to_string(c.action);  // pio_token stays empty: no Pio ids in a preflop-rooted tree (mccfr.md §7)
   switch (c.action.kind) {
     case gs::ActionKind::kFold:
@@ -373,14 +376,14 @@ api::Action PreflopBackend::post_action(int r, uint32_t node, int a) const {
       break;
     case gs::ActionKind::kCall:
       x.kind = ActionKind::kCall;
-      x.street_to = c.commit[size_t(actor)] - base[node][size_t(actor)];  // a short stack calls all-in for less
+      x.street_to = chips(c.commit[size_t(actor)] - base[node][size_t(actor)]);  // a short stack calls all-in for less
       x.label = "Call";
       break;
     default: {
       x.kind = c.action.kind == gs::ActionKind::kBet     ? ActionKind::kBet
                : c.action.kind == gs::ActionKind::kRaise ? ActionKind::kRaise
                                                          : ActionKind::kAllIn;
-      x.street_to = c.action.amount;
+      x.street_to = chips(c.action.amount);
       if (to_call > 0) x.pot_fraction = double(x.street_to) / double(pot + to_call);
       else x.pot_fraction = pot > 0 ? double(x.street_to - sc_actor) / double(pot) : 0;
       x.label = (x.kind == ActionKind::kBet     ? "Bet "
@@ -420,7 +423,6 @@ NodeHeader PreflopBackend::header(LineEval& ev, size_t i, bool line_freq) {
   } else {
     const spot::MwNode& tn = tnode(w, i);
     const nlhe::PostflopRoot& root = bp_->root(w.root);
-    const spot::MultiwayTree& mt = bp_->mw_tree_of(w.root);
     const McNode& fr = spot_.view->node(w.pre.back());
     h.kind = tn.kind == gs::NodeKind::kDecision ? api::NodeKind::kDecision
              : tn.kind == gs::NodeKind::kChance ? api::NodeKind::kChance
@@ -430,10 +432,10 @@ NodeHeader PreflopBackend::header(LineEval& ev, size_t i, bool line_freq) {
     h.actor = actor_of(w, i);
     for (size_t b = 0; b < w.nboard[w.pj(i)]; ++b) h.board.push_back(w.board[b]);
     // The contested pot: uncalled chips (a bet capped at a stack that then folded) are not in it (review nit).
-    h.pot = root.pot + (mt.pot(w.post[w.pj(i)]) - mt.config().starting_pot - mt.uncalled(w.post[w.pj(i)]));
+    h.pot = bp_->pot_chips(w.root, w.post[w.pj(i)], /*contested=*/true);
     for (size_t s = 0; s < fr.commit.size(); ++s) {
       const int k = root.player_of(int(s));
-      const int64_t post = k >= 0 ? tn.commit[size_t(k)] : 0;
+      const int64_t post = k >= 0 ? bp_->to_chips(tn.commit[size_t(k)]) : 0;  // engine units -> chips
       h.stacks.push_back(fr.behind[s] - post);
       h.committed.push_back(fr.commit[s] + fr.dead[s] + post);
     }

@@ -21,6 +21,9 @@
 // itself with BlueprintOptions::multiway_heads_up: the same tree, tests check), a three-way template is the
 // N-seat builder on spot::compile_multiway() of the root's projected three-seat spot (spot::postflop_root_spot_n).
 // Roots share a template by (number of players, entry, pot, each player's chips at risk).
+// Units: a template is the engines' tree, so its amounts (commitments, pots, bet sizes, the starting pot) are engine
+// units, chips / chip_unit (spot::compile divides the projected spot's chips by its chip unit); a PostflopRoot's and the
+// preflop tree's are chips. Every reader that mixes them scales the template's by chip_unit() first (to_chips()).
 // The object owns copies of everything it needs (no pointer into the preflop tree).
 #pragma once
 
@@ -98,6 +101,13 @@ class Blueprint {
   // MC14: the projected spot of any root (two or three seats; spot::postflop_root_spot_n).
   std::string root_spot_n(int r, const std::string& board, const std::vector<std::string>* ranges = nullptr) const;
   const std::string& spot_json() const { return spot_json_; }
+  // The spot's chip unit: chips per engine unit of the templates (above).
+  int64_t chip_unit() const { return chip_unit_; }
+  // A template amount (engine units) in chips.
+  int64_t to_chips(int64_t engine_units) const { return engine_units * chip_unit_; }
+  // The pot at template node i of root r in chips: the root's pot plus the template's postflop commitments (MC14:
+  // `contested` without the template's uncalled chips, MultiwayTree::uncalled).
+  int64_t pot_chips(int r, uint32_t i, bool contested = false) const;
 
   struct Counts {
     int64_t roots = 0, templates = 0, nodes = 0;            // postflop public nodes
@@ -109,6 +119,7 @@ class Blueprint {
 
  private:
   uint32_t preflop_nodes_ = 0, total_nodes_ = 0;
+  int64_t chip_unit_ = 1;
   std::vector<PostflopRoot> roots_;
   std::vector<std::unique_ptr<ActionTree>> templates_;  // null for a three-way template
   std::vector<std::unique_ptr<spot::MultiwayTree>> mw_;

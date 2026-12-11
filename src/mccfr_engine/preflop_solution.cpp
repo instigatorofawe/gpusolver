@@ -241,8 +241,9 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       put_u8(b, tn.parent < 0 ? 0u : child_index[i]);
       put_u8(b, tn.runout ? 1u : 0u);
       put_u8(b, 0);
-      put_u32(b, uint32_t(tn.action.amount));
-      put_u32(b, uint32_t(int32_t(r.pot + at.pot(i) - at.config().starting_pot - at.uncalled(i))));  // contested
+      // Chips, as the preflop records: the template's amounts are engine units (blueprint.hpp), x chip_unit.
+      put_u32(b, uint32_t(int32_t(bp->to_chips(tn.action.amount))));
+      put_u32(b, uint32_t(int32_t(bp->pot_chips(ri, i, /*contested=*/true))));
       put_u32(b, 0);
       if (tn.kind == gs::NodeKind::kDecision) {
         const int slot = street_index(tn.street);
@@ -253,7 +254,7 @@ std::string blueprint_tree_bytes(const mccfr::nlhe::PreflopGame& g) {
       }
       for (int s = 0; s < n; ++s) {
         int64_t c = pre_commit[size_t(s)];
-        if (const int k = r.player_of(s); k >= 0) c += tn.commit[size_t(k)];
+        if (const int k = r.player_of(s); k >= 0) c += bp->to_chips(tn.commit[size_t(k)]);
         put_u32(b, uint32_t(int32_t(c)));
       }
     }

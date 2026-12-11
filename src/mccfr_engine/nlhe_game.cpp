@@ -240,6 +240,8 @@ void PreflopGame::build_postflop() {
   post_street_.assign(total - n_pre_, 0);
   post_cap_ = settings_.rake.cap_for(n_, 2);
   const auto dead = tree_->dead();
+  // The templates' amounts are engine units (blueprint.hpp): x u in chips, as the preflop tree's.
+  const int64_t u = bp.chip_unit();
   for (int r = 0; r < int(bp.roots().size()); ++r) {
     const PostflopRoot& root = bp.root(r);
     const spot::MultiwayTree& mt = bp.mw_tree_of(r);
@@ -278,12 +280,12 @@ void PreflopGame::build_postflop() {
             // second largest stack behind among the seats still in (what the largest can lose at most).
             int64_t behind = 0;
             if (np == 2) {
-              behind = root.eff - std::max(tn.commit[0], tn.commit[1]);
+              behind = root.eff - u * std::max(tn.commit[0], tn.commit[1]);
             } else {
               int64_t first = 0;
               for (int k = 0; k < np; ++k) {
                 if ((tn.folded >> k) & 1) continue;
-                const int64_t rem = root.behind[size_t(k)] - tn.commit[size_t(k)];
+                const int64_t rem = root.behind[size_t(k)] - u * tn.commit[size_t(k)];
                 if (rem > first) {
                   behind = first;
                   first = rem;
@@ -292,7 +294,7 @@ void PreflopGame::build_postflop() {
                 }
               }
             }
-            const double delta = double(mt.pot(i)) + double(std::max<int64_t>(behind, 0));
+            const double delta = double(bp.pot_chips(r, i)) + double(std::max<int64_t>(behind, 0));
             prune_[j] = float(-settings_.prune_c * delta);
           }
           break;
@@ -308,7 +310,7 @@ void PreflopGame::build_postflop() {
             t.root = uint16_t(r);
             t.showdown = tn.kind == gs::NodeKind::kShowdown ? 1 : 0;
             t.folder = tn.kind == gs::NodeKind::kFold ? root.seat[tn.player] : 0;
-            t.post = {tn.commit[0], tn.commit[1]};
+            t.post = {u * tn.commit[0], u * tn.commit[1]};
             p.aux = kPostTerm | uint32_t(post_terms_.size());
             post_terms_.push_back(t);
             break;
@@ -323,7 +325,7 @@ void PreflopGame::build_postflop() {
           t.input.num_seats = n_;
           for (int s = 0; s < n_; ++s) {
             const int k = root.player_of(s);
-            t.input.committed[size_t(s)] = pre_commit[size_t(s)] + (k >= 0 ? tn.commit[size_t(k)] : 0);
+            t.input.committed[size_t(s)] = pre_commit[size_t(s)] + (k >= 0 ? u * tn.commit[size_t(k)] : 0);
             t.input.dead[size_t(s)] = dead[size_t(s)];
             t.paid[size_t(s)] = double(t.input.committed[size_t(s)] + dead[size_t(s)]);
           }
@@ -662,7 +664,7 @@ double PreflopGame::paid_at(uint32_t node, int seat) const {
   const PostflopRoot& root = bp_->root(r);
   const double pre = paid_[size_t(root.pre)][size_t(seat)];
   const int k = root.player_of(seat);
-  return k < 0 ? pre : pre + bp_->mw_tree_of(r).node(at).commit[size_t(k)];
+  return k < 0 ? pre : pre + double(bp_->to_chips(bp_->mw_tree_of(r).node(at).commit[size_t(k)]));
 }
 
 double PreflopGame::utility(uint32_t node, int p, Deal& d) const {
