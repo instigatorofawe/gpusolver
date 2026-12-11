@@ -342,6 +342,35 @@ bool OmahaSolver::river_pass() const { return first_chance_depth_ < 0 && pool_->
 
 int OmahaSolver::num_threads() const { return pool_->num_threads(); }
 
+double OmahaSolver::joint_reach_mass(const std::vector<float>& r0, const std::vector<float>& r1) const {
+  if (int(r0.size()) != hands_[0].size() || int(r1.size()) != hands_[1].size())
+    throw std::invalid_argument("OmahaSolver::joint_reach_mass: reach size");
+  // sum over S of (-1)^|S| A0(S) A1(S), A_p(S) = the reach of p's hands containing S: S empty (the totals), the
+  // proper subsets (the bins), the whole hand (the same hand in both sets).
+  const int M = subsets_->per_hand(), K = hands_[0].k;
+  std::vector<double> bins(subsets_->num_bins(), 0.0);
+  double total1 = 0;
+  for (int j = 0; j < hands_[1].size(); ++j) {
+    const double w = r1[size_t(j)];
+    if (w == 0) continue;
+    total1 += w;
+    const uint32_t* id = subsets_->ids(1, j);
+    for (int m = 0; m < M; ++m) bins[id[m]] += w;
+  }
+  double mass = 0;
+  for (int i = 0; i < hands_[0].size(); ++i) {
+    const double w = r0[size_t(i)];
+    if (w == 0) continue;
+    double acc = total1;
+    const uint32_t* id = subsets_->ids(0, i);
+    for (int m = 0; m < M; ++m) acc += (std::popcount(subsets_->bin_mask(id[m])) & 1 ? -1.0 : 1.0) * bins[id[m]];
+    const int32_t sj = subsets_->same_hand(0, i);
+    if (sj >= 0) acc += (K & 1 ? -1.0 : 1.0) * double(r1[size_t(sj)]);
+    mass += w * acc;
+  }
+  return mass > 0 ? mass : 0;
+}
+
 void OmahaSolver::set_num_threads(int n) {
   if (opts_.browse_only) return;  // PL5: one thread, no workspaces
   int threads = n > 0 ? n : default_thread_count();

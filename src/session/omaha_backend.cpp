@@ -317,23 +317,48 @@ std::vector<float> OmahaBackend::strategy_at(const nav::Walk& w, const PathState
 std::shared_ptr<const RiverSubgame> OmahaBackend::subgame(uint32_t root, int board,
                                                           const std::array<std::vector<float>, 2>& reach,
                                                           bool resolve) const {
-  // One mutex for lookups and solves: a second query of the same river waits for the first one's solve.
-  std::lock_guard lk(sub_mu_);
+  // sub_mu_ guards the cache and the in-flight list only; the solve runs outside it (memory_bytes() and other
+  // rivers' lookups do not wait for it). A second query of a river being solved waits for that solve.
   const std::pair<uint32_t, int> key{root, board};
-  for (auto it = subs_.begin(); it != subs_.end(); ++it)
-    if (it->first == key) {
-      subs_.splice(subs_.begin(), subs_, it);
-      return subs_.front().second;
+  std::promise<std::shared_ptr<const RiverSubgame>> mine;
+  {
+    std::unique_lock lk(sub_mu_);
+    for (auto it = subs_.begin(); it != subs_.end(); ++it)
+      if (it->first == key) {
+        subs_.splice(subs_.begin(), subs_, it);
+        return subs_.front().second;
+      }
+    if (!resolve) return nullptr;  // reach-only queries never wait for a solve
+    if (const auto f = inflight_.find(key); f != inflight_.end()) {
+      const auto wait = f->second;
+      lk.unlock();
+      return wait.get();  // rethrows the solve's exception
     }
-  if (!resolve) return nullptr;
-  const BoardInstance& bi = solver_->board(Street::kRiver, board);
-  const std::vector<Card> cards(bi.cards.begin(), bi.cards.begin() + bi.num_cards);
-  ResolveParams prm = open_opts_.resolve;
-  prm.threads = open_opts_.threads;
-  prm.qos = open_opts_.qos;
-  auto g = resolve_river(*solver_, *tree_, root, cards, reach, prm);
-  subs_.emplace_front(key, g);
-  while (subs_.size() > kSubgameCache) subs_.pop_back();
+    inflight_.emplace(key, mine.get_future().share());
+  }
+  std::shared_ptr<const RiverSubgame> g;
+  try {
+    const BoardInstance& bi = solver_->board(Street::kRiver, board);
+    const std::vector<Card> cards(bi.cards.begin(), bi.cards.begin() + bi.num_cards);
+    ResolveParams prm = open_opts_.resolve;
+    prm.threads = open_opts_.threads;
+    prm.qos = open_opts_.qos;
+    g = resolve_river(*solver_, *tree_, root, cards, reach, prm);
+  } catch (...) {
+    {
+      std::lock_guard lk(sub_mu_);
+      inflight_.erase(key);
+    }
+    mine.set_exception(std::current_exception());
+    throw;
+  }
+  {
+    std::lock_guard lk(sub_mu_);
+    subs_.emplace_front(key, g);
+    while (subs_.size() > kSubgameCache) subs_.pop_back();
+    inflight_.erase(key);
+  }
+  mine.set_value(g);
   return g;
 }
 
@@ -422,12 +447,41 @@ void OmahaBackend::refresh_values(const api::NodeQuery& q) {
     value_pass();
 }
 
+// Strategy and line-frequency queries re-solve the rivers they reach (a No rivers file); header and reach-only
+// queries (outlines) use cached subgames only.
+namespace {
+bool needs_strategies(const api::NodeQuery& q) { return (q.fields & (api::kStrategy | api::kLineFreq)) != 0; }
+}  // namespace
+
+std::vector<double> OmahaBackend::line_freqs(const nav::Walk& w, const PathState& ps, bool all) const {
+  std::vector<double> out(w.size(), -1.0);
+  const size_t last = std::min(w.size() - 1, ps.last_valid);
+  const double root = solver_->joint_reach_mass(ps.reach[0][0], ps.reach[0][1]);
+  const int k = solver_->hands(0).k;
+  double chance = 1;
+  for (size_t i = 0; i <= last; ++i) {
+    if (all || i + 1 == w.size()) {
+      const double m = i == 0 ? root : solver_->joint_reach_mass(ps.reach[i][0], ps.reach[i][1]);
+      out[i] = root > 0 ? m / root * chance : 0;
+    }
+    const TreeNode& n = tree_->node(w.nodes[i]);
+    // A deal: one of the cards on neither the board nor either hand.
+    if (n.kind == NodeKind::kChance)
+      chance /= double(kNumCards - solver_->board(n.street, ps.boards[i]).num_cards - 2 * k);
+  }
+  return out;
+}
+
 api::NodeView OmahaBackend::node(const api::NodeQuery& q) {
   refresh_values(q);
   api::NodeView v = nav_->node(q, cur_iteration());
   if (!v.status.ok()) return v;
   api::Status st;
-  if (const auto w = nav_->walk(q.path, st)) fill_range_fields(*w, path_state(*w, (q.fields & api::kStrategy) != 0), q, v);
+  if (const auto w = nav_->walk(q.path, st)) {
+    const PathState ps = path_state(*w, needs_strategies(q));
+    fill_range_fields(*w, ps, q, v);
+    if (q.fields & api::kLineFreq) v.header.line_freq = line_freqs(*w, ps, false).back();
+  }
   return v;
 }
 
@@ -437,9 +491,14 @@ api::NavResult OmahaBackend::navigate(const api::NodeQuery& q) {
   if (!r.status.ok()) return r;
   api::Status st;
   if (const auto w = nav_->walk(q.path, st)) {
-    const PathState ps = path_state(*w, (q.fields & api::kStrategy) != 0);
+    const PathState ps = path_state(*w, needs_strategies(q));
     fill_range_fields(*w, ps, q, r.node);
     fill_line_freqs(*w, ps, r.line);
+    if (q.fields & api::kLineFreq) {
+      const std::vector<double> f = line_freqs(*w, ps, q.with_line);
+      for (size_t i = 0; i < r.line.size() && i < f.size(); ++i) r.line[i].line_freq = f[i];
+      r.node.header.line_freq = f.back();
+    }
   }
   return r;
 }

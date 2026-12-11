@@ -302,10 +302,12 @@ api::Estimate estimate_omaha(const std::string& spot_json, const api::EngineOpti
             {"memory_check", eo.memory_check},
             {"template_nodes", tree.size()},
             {"spot_key", r.spot_key}};
-  // PL5 (pl5.md §2.3): the raw strategy payload of each save mode (No rivers: turn and flop roots).
+  // PL5 (pl5.md §2.3): the raw strategy payload of each save mode (No rivers: turn and flop roots), and the hands
+  // section every mode writes uncompressed (a u32 count per seat, a u32 id and an f32 weight per hand).
   {
     const OmahaSaveBytes sb = omaha_save_bytes(tree, mask_of(s.board), counts);
-    d["save_bytes"] = {{"standard", sb.standard}};
+    d["save_bytes"] = {{"standard", sb.standard},
+                       {"hands", uint64_t(8) + uint64_t(8) * uint64_t(counts[0].n + counts[1].n)}};
     if (s.tree.initial_street != Street::kRiver) d["save_bytes"]["no_rivers"] = sb.no_rivers;
   }
   est.details_json = canonical(d);

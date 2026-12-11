@@ -61,10 +61,10 @@ std::vector<float> RiverSubgame::strategy(const ActionTree& full_tree, uint32_t 
   const TreeNode& n = full_tree.node(node);
   const int k = n.num_children;
   std::vector<float> out(size_t(k) * size_t(full_hands), 1.0f / float(k));
-  if (!solver) return out;
+  if (!solved()) return out;
   const int32_t sub = node < node_map.size() ? node_map[node] : -1;
   if (sub < 0) throw std::logic_error("RiverSubgame: node outside the subgame");
-  const std::vector<float> st = solver->average_strategy({uint32_t(sub), 0});
+  const std::vector<float>& st = avg[size_t(sub)];
   const auto& map = to_full[n.player];
   const size_t nh = map.size();
   for (int a = 0; a < k; ++a)
@@ -74,9 +74,10 @@ std::vector<float> RiverSubgame::strategy(const ActionTree& full_tree, uint32_t 
 }
 
 size_t RiverSubgame::memory_bytes() const {
-  size_t b = node_map.size() * sizeof(int32_t) + (to_full[0].size() + to_full[1].size()) * sizeof(int32_t);
+  size_t b = sizeof(RiverSubgame) + node_map.size() * sizeof(int32_t) + avg.size() * sizeof(std::vector<float>);
+  for (int p = 0; p < 2; ++p) b += to_full[size_t(p)].size() * sizeof(int32_t) + weights[size_t(p)].size() * sizeof(float);
   if (tree) b += tree->size() * (sizeof(TreeNode) + sizeof(uint32_t));
-  if (solver) b += solver->memory_bytes() + size_t(solver->num_hands(0) + solver->num_hands(1)) * 72;
+  for (const auto& v : avg) b += v.size() * sizeof(float);
   return b;
 }
 
@@ -104,16 +105,19 @@ std::shared_ptr<const RiverSubgame> resolve_river(const OmahaSolver& full, const
     }
   }
   auto unreachable = [&] {
-    g->solver.reset();
+    g->avg.clear();
     g->to_full = {};
+    g->weights = {};
     return g;
   };
   if (hs[0].size() == 0 || hs[1].size() == 0) return unreachable();
+  for (int p = 0; p < 2; ++p) g->weights[size_t(p)] = hs[size_t(p)].weights;
   OmahaSolverOptions o;
   o.num_threads = params.threads;
   o.qos = params.qos;
+  std::unique_ptr<OmahaSolver> solver;  // freed with its pool, regrets and workspaces when the solve ends
   try {
-    g->solver = std::make_unique<OmahaSolver>(*g->tree, cards, std::move(hs), full.variant(), o);
+    solver = std::make_unique<OmahaSolver>(*g->tree, cards, std::move(hs), full.variant(), o);
   } catch (const std::invalid_argument& e) {
     // Every hand pair shares a card: the river is reached by both seats only in hands that cannot meet.
     if (std::string(e.what()).find("no valid hand pair") == std::string::npos) throw;
@@ -122,11 +126,15 @@ std::shared_ptr<const RiverSubgame> resolve_river(const OmahaSolver& full, const
   const int every = std::max(1, params.check_every);
   while (int(g->iterations) < params.max_iterations) {
     const int n = std::min(every, params.max_iterations - int(g->iterations));
-    g->solver->iterate(n);
+    solver->iterate(n);
     g->iterations += uint32_t(n);
-    g->exploitability_pct = g->solver->exploitability_pct();
+    g->exploitability_pct = solver->exploitability_pct();
+    if (params.on_batch) params.on_batch(g->iterations);
     if (g->exploitability_pct <= params.target_pct) break;
   }
+  g->avg.resize(g->tree->size());
+  for (uint32_t i = 0; i < g->tree->size(); ++i)
+    if (g->tree->node(i).kind == NodeKind::kDecision) g->avg[i] = solver->average_strategy({i, 0});
   return g;
 }
 

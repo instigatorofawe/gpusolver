@@ -20,7 +20,9 @@
 
 #include <array>
 #include <cstdint>
+#include <future>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -118,6 +120,10 @@ class OmahaBackend final : public SolveBackend {
                          api::NodeView& v) const;
   void refresh_values(const api::NodeQuery& q);
   void fill_line_freqs(const nav::Walk& w, const PathState& ps, std::vector<api::NodeHeader>& line) const;
+  // line_freq (E9, gui_contracts.md §4.3) of the walk's states: M(state) / M(root) x the probability of every
+  // deal above it, M = the joint reach mass (OmahaSolver::joint_reach_mass); -1 past the known reach. `all`
+  // false: the last state only (the others -1).
+  std::vector<double> line_freqs(const nav::Walk& w, const PathState& ps, bool all) const;
   // The thread count set_performance applies: `threads` (0 = all cores), or with memory_check the largest
   // count between the current one and it whose extra workers and river-pass rows fit in the available memory.
   int threads_that_fit(int32_t threads) const;
@@ -143,10 +149,12 @@ class OmahaBackend final : public SolveBackend {
   uint32_t loaded_it_ = 0;
   api::MetricVec metrics_;
   OpenOptions open_opts_;
-  // Re-solved river subgames, most recently used first (pl5.md §3.4).
+  // Re-solved river subgames, most recently used first (pl5.md §3.4), and the ones being solved (their solves run
+  // outside sub_mu_).
   static constexpr size_t kSubgameCache = 4;
   mutable std::mutex sub_mu_;
   mutable std::list<std::pair<std::pair<uint32_t, int>, std::shared_ptr<const RiverSubgame>>> subs_;
+  mutable std::map<std::pair<uint32_t, int>, std::shared_future<std::shared_ptr<const RiverSubgame>>> inflight_;
 };
 
 // PL5: opens a hu_postflop_omaha file for browsing (solution_open routes the game here). Never throws: nullptr

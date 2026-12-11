@@ -100,6 +100,10 @@ class OmahaSolver {
   const HandSet& hands(int p) const { return hands_[p]; }
   int num_hands(int p) const { return hands_[p].size(); }
   double num_combinations() const { return num_combinations_; }
+  // The joint mass of two reach vectors (over this solver's hands of seat 0 and seat 1): the sum of r0[i] x r1[j]
+  // over the pairs of hands without a common card (inclusion-exclusion over the subset index, as the
+  // constructor's compatible weights). num_combinations() is this at the initial weights. Line frequencies.
+  double joint_reach_mass(const std::vector<float>& r0, const std::vector<float>& r1) const;
   const std::vector<Card>& root_board() const { return root_board_; }
   int num_boards(Street s) const { return int(boards_[street_index(s)].size()); }
   const BoardInstance& board(Street s, int b) const { return boards_[street_index(s)][size_t(b)]; }

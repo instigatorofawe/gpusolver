@@ -3,6 +3,7 @@
 // writer determinism and Save As (G6), refusals (G7), robustness (G8), probe memory (G9), oversize records.
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <random>
 #include <string>
 #include <thread>
@@ -195,19 +197,27 @@ const Metric* metric(const MetricVec& m, const char* id) {
   return nullptr;
 }
 
-// Round trip of one spot (G1 / G2 / G5): save through the job, open through the API and the backend, compare.
-void round_trip(const json& spot, uint32_t iterations, SaveMode mode, const std::string& name) {
+// Round trip of one spot (G1 / G2 / G5): solve once, save each mode through the job, open through the API and the
+// backend, compare.
+void round_trip_mode(Job& job, const Direct& d, uint32_t iterations, SaveMode mode, const std::string& name);
+void round_trip(const json& spot, uint32_t iterations, std::initializer_list<std::pair<SaveMode, const char*>> modes) {
   Status st;
   JobRef job(job_create(gs::spot::kOmahaEngineId, st));
   CHECK(bool(job) && solve(*job.p, spot, iterations));
+  if (!job) return;
+  const Direct d(spot, int(iterations));
+  for (const auto& [mode, name] : modes) round_trip_mode(*job.p, d, iterations, mode, name);
+}
+
+void round_trip_mode(Job& job, const Direct& d, uint32_t iterations, SaveMode mode, const std::string& name) {
+  Status st;
   const std::string file = tmp(name);
-  const SaveResult sr = job->save(file, mode);
+  const SaveResult sr = job.save(file, mode);
   CHECK(sr.status.ok());
   if (!sr.status.ok()) {
     std::printf("  save: %s\n", sr.status.message.c_str());
     return;
   }
-  const Direct d(spot, int(iterations));
   const bool rivers = mode == SaveMode::kStandard;
 
   // Header (pl5.md §2.1).
@@ -242,7 +252,7 @@ void round_trip(const json& spot, uint32_t iterations, SaveMode mode, const std:
   CHECK_EQ(b->iteration(), iterations);
 
   // Through the API: root frequencies as the live solution's, the root EVs, a child and the line.
-  SolRef live(job->solution());
+  SolRef live(job.solution());
   SolRef sol(solution_open(file, kLoadDefault, st));
   CHECK(bool(sol) && bool(live));
   if (!sol || !live) return;
@@ -273,18 +283,52 @@ void round_trip(const json& spot, uint32_t iterations, SaveMode mode, const std:
   CHECK(pr.open_bytes >= sol->memory_bytes() && pr.open_bytes <= sol->memory_bytes() * 5 / 4 + (8u << 20));
 }
 
+// A small turn spot whose seat 1 holds one hand: a river card of that hand leaves seat 1 no hand (an unreachable
+// subgame). Saved No rivers once (30 iterations).
+json lone_turn_spot() { return plo_spot("turn", "Jc8d5d2s", "AAKK,T987,QQJT", "AsAhKsKh", "pot", ""); }
+std::string lone_turn_file() {
+  static const std::string f = [] {
+    const std::string file = tmp("lone_nr.isol");
+    Status st;
+    JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+    CHECK(bool(job) && solve(*job.p, lone_turn_spot(), 30));
+    CHECK(bool(job) && job->save(file, SaveMode::kNoRivers).status.ok());
+    return file;
+  }();
+  return f;
+}
+
+double freq_sum(const NodeView& v) {
+  double s = 0;
+  for (double f : v.action_freq) s += f;
+  return s;
+}
+
+// Brute-force joint reach mass: r0[i] x r1[j] over the hand pairs without a common card.
+double brute_mass(const gs::OmahaSolver& s, const std::array<std::vector<float>, 2>& r) {
+  double m = 0;
+  const auto &m0 = s.hands(0).masks, &m1 = s.hands(1).masks;
+  for (size_t i = 0; i < m0.size(); ++i) {
+    if (r[0][i] == 0.f) continue;
+    double row = 0;
+    for (size_t j = 0; j < m1.size(); ++j)
+      if (!(m0[i] & m1[j])) row += double(r[1][j]);
+    m += double(r[0][i]) * row;
+  }
+  return m;
+}
+
 }  // namespace
 
 // G1: river root, Standard.
-TEST(api_pl5_river_round_trip) { round_trip(river_spot(), 60, SaveMode::kStandard, "river.isol"); }
+TEST(api_pl5_river_round_trip) { round_trip(river_spot(), 60, {{SaveMode::kStandard, "river.isol"}}); }
 
 // G2: turn root, Standard: the turn and all 48 river boards.
-TEST(api_pl5_turn_round_trip) { round_trip(turn_spot(), 40, SaveMode::kStandard, "turn.isol"); }
+TEST(api_pl5_turn_round_trip) { round_trip(turn_spot(), 40, {{SaveMode::kStandard, "turn.isol"}}); }
 
-// G5: flop root, Standard (small ranges), and No rivers (G3's file part).
+// G5: flop root, Standard (small ranges), and No rivers (G3's file part), from one solve.
 TEST(api_pl5_flop_round_trip) {
-  round_trip(flop_spot(), 20, SaveMode::kStandard, "flop.isol");
-  round_trip(flop_spot(), 20, SaveMode::kNoRivers, "flop_nr.isol");
+  round_trip(flop_spot(), 20, {{SaveMode::kStandard, "flop.isol"}, {SaveMode::kNoRivers, "flop_nr.isol"}});
 }
 
 // G3 / G4: a No rivers file re-solves a river subgame on demand: from the reach the opened flop and turn
@@ -334,12 +378,15 @@ TEST(api_pl5_no_rivers_resolve) {
   if (!b || !b4) return;
   const auto g = b->river_subgame(path);
   const auto g4 = b4->river_subgame(path);
-  CHECK(g && g->solver && g4 && g4->solver);
-  if (!g || !g->solver || !g4 || !g4->solver) return;
-  std::printf("  re-solve: %d / %d hands, %u iterations, %.4f%% of the river pot\n", g->solver->num_hands(0),
-              g->solver->num_hands(1), g->iterations, g->exploitability_pct);
+  CHECK(g && g->solved() && g4 && g4->solved());
+  if (!g || !g->solved() || !g4 || !g4->solved()) return;
+  std::printf("  re-solve: %zu / %zu hands, %u iterations, %.4f%% of the river pot, %zu bytes cached\n",
+              g->to_full[0].size(), g->to_full[1].size(), g->iterations, g->exploitability_pct, g->memory_bytes());
   CHECK(g->exploitability_pct <= 0.3 || g->iterations == 500);
   CHECK(g->iterations == g4->iterations && g->exploitability_pct == g4->exploitability_pct);
+  // The cached subgame keeps strategies and ranges only (no training solver, workspaces or thread pool): the same
+  // bytes for every thread count.
+  CHECK_EQ(g->memory_bytes(), g4->memory_bytes());
 
   // The reach at the river root, walked independently over the opened strategies.
   const gs::OmahaSolver& os = b->solver();
@@ -376,18 +423,28 @@ TEST(api_pl5_no_rivers_resolve) {
     node = tree.children(node)[0];
   }
   CHECK(tree.node(node).street == gs::Street::kRiver);
+  std::array<gs::HandSet, 2> sub_hands;
   for (int p = 0; p < 2; ++p) {
-    const gs::HandSet& sub = g->solver->hands(p);
     std::vector<float> w;
-    std::vector<gs::HandIndex> ids;
+    std::vector<int32_t> pos;
     for (size_t h = 0; h < reach[size_t(p)].size(); ++h)
       if (reach[size_t(p)][h] > 0.f) {
         w.push_back(reach[size_t(p)][h]);
-        ids.push_back(os.hands(p).ids[h]);
+        pos.push_back(int32_t(h));
       }
-    CHECK(sub.ids == ids);
-    CHECK(sub.weights.size() == w.size() &&
-          std::memcmp(sub.weights.data(), w.data(), w.size() * sizeof(float)) == 0);
+    CHECK(g->to_full[size_t(p)] == pos);
+    const auto& gw = g->weights[size_t(p)];
+    CHECK(gw.size() == w.size() && std::memcmp(gw.data(), w.data(), w.size() * sizeof(float)) == 0);
+    gs::HandSet& hs = sub_hands[size_t(p)];
+    const gs::HandSet& full = os.hands(p);
+    hs.k = full.k;
+    for (size_t j = 0; j < pos.size(); ++j) {
+      const size_t h = size_t(pos[j]);
+      hs.ids.push_back(full.ids[h]);
+      hs.cards.push_back(full.cards[h]);
+      hs.masks.push_back(full.masks[h]);
+      hs.weights.push_back(w[j]);
+    }
   }
   // The re-rooted subtree: as the tree a river spot with this pot and the stacks behind builds.
   {
@@ -403,8 +460,9 @@ TEST(api_pl5_no_rivers_resolve) {
     if (cr.hu) CHECK(gs::solfile::tree_section(sub) == gs::solfile::tree_section(gs::ActionTree(cr.hu->tree)));
   }
   // A direct solve of the extracted subgame: bitwise the re-solve, at every river decision.
-  gs::OmahaSolver direct(*g->tree, g->solver->root_board(), {g->solver->hands(0), g->solver->hands(1)},
-                         gs::Variant::kPlo4);
+  const gs::BoardInstance& rbi = os.board(gs::Street::kRiver, board);  // the instance resolve_river was given
+  const std::vector<gs::Card> river_board(rbi.cards.begin(), rbi.cards.begin() + rbi.num_cards);
+  gs::OmahaSolver direct(*g->tree, river_board, sub_hands, gs::Variant::kPlo4);
   int it = 0;
   while (it < int(g->iterations)) {
     direct.iterate(50);
@@ -413,15 +471,15 @@ TEST(api_pl5_no_rivers_resolve) {
   }
   CHECK_EQ(uint32_t(it), g->iterations);
   for (const gs::NodeRef at : direct.decision_instances()) {
-    const auto a = direct.average_strategy(at), x = g->solver->average_strategy(at),
-               y = g4->solver->average_strategy(at);
+    const std::vector<float>&x = g->avg[at.node], &y = g4->avg[at.node];
+    const auto a = direct.average_strategy(at);
     CHECK(a.size() == x.size() && std::memcmp(a.data(), x.data(), a.size() * sizeof(float)) == 0);
     CHECK(a.size() == y.size() && std::memcmp(a.data(), y.data(), a.size() * sizeof(float)) == 0);
   }
   // The node view reads the re-solve: the actor's frequencies over its reach.
   {
-    const auto stg = g->solver->average_strategy({0, 0});
-    const gs::HandSet& hs = g->solver->hands(0);
+    const std::vector<float>& stg = g->avg[0];
+    const gs::HandSet& hs = sub_hands[0];
     const int nh = hs.size();
     double tot = 0;
     for (float x : hs.weights) tot += x;
@@ -604,4 +662,257 @@ TEST(api_pl5_oversize_record) {
   CHECK(est.status.ok());
   const json det = json::parse(est.details_json);
   CHECK(det["save_bytes"]["standard"].get<uint64_t>() > biggest && !det["save_bytes"].contains("no_rivers"));
+  // The hands section (raw, most of a full-range river file): exactly the estimate's save_bytes.hands.
+  const auto* hs = fi.find("hands");
+  CHECK(hs && hs->codec == "raw" && hs->length == det["save_bytes"]["hands"].get<uint64_t>());
+  CHECK_EQ(det["save_bytes"]["hands"].get<uint64_t>(), 8ull + 8ull * 2 * 178365);
+}
+
+// A turn root saved No rivers (pl5.md §3.4): its rivers re-solve on X/X and bet/call lines; the cache keeps the last
+// 4 subgames (an evicted river answers reach-only queries below its root without range fields until re-solved);
+// a river that leaves a seat no hand is an unreachable subgame with uniform strategies.
+TEST(api_pl5_resolve_turn_root_cache) {
+  const std::string file = lone_turn_file();
+  const json h = header_of(file);
+  CHECK(h["save_mode"] == "no_rivers" && !has_section(h, "strategy/river") && has_section(h, "strategy/turn"));
+  Status st;
+  SolRef sol(solution_open(file, kLoadDefault, st));
+  auto b = open_backend(file, 2);
+  CHECK(bool(sol) && bool(b));
+  if (!sol || !b) return;
+
+  // (a) Rivers below check / check and bet / call.
+  const NodeView root = sol->node({"-", kStrategy});
+  CHECK(root.status.ok() && root.header.street == Street::kTurn && root.header.actions.size() == 2);
+  if (root.header.actions.size() != 2) return;
+  const std::string bet = root.header.actions.back().token;
+  std::string call;
+  for (const auto& a : sol->node({bet, kStrategy}).header.actions)
+    if (a.kind == ActionKind::kCall) call = a.token;
+  CHECK(!call.empty());
+  for (const std::string line : {std::string("X/X"), bet + "/" + call}) {
+    const std::string path = line + "/D7c";
+    const NodeView v = sol->node({path, kStrategy});
+    CHECK(v.status.ok() && v.header.street == Street::kRiver && v.header.actor == 0);
+    CHECK(std::fabs(freq_sum(v) - 1) <= 1e-6);
+    const NodeView v2 = sol->node({path + "/" + v.header.actions.back().token, kStrategy});
+    CHECK(v2.status.ok() && v2.header.actor == 1 && std::fabs(freq_sum(v2) - 1) <= 1e-6);
+    const auto g = b->river_subgame(path);
+    CHECK(g && g->solved() && g->to_full[1].size() == 1 && g->iterations > 0);
+    if (g) CHECK(g->exploitability_pct <= 0.3 || g->iterations == 500);
+    std::printf("  %s: %zu / %zu hands, %u iterations, %.4f%% of the river pot\n", path.c_str(),
+                g ? g->to_full[0].size() : 0, g ? g->to_full[1].size() : 0, g ? g->iterations : 0,
+                g ? g->exploitability_pct : 0.0);
+  }
+
+  // (b) Eviction: five rivers, the oldest drops out of the 4-entry cache.
+  for (const char* c : {"2c", "3c", "4c", "6c", "7c"})
+    CHECK(sol->node({std::string("X/X/D") + c, kStrategy}).status.ok());
+  auto reach_fields = [&](const std::string& path) {
+    const NodeView v = sol->node({path, kReach});
+    CHECK(v.status.ok());
+    return v.seat_combos.size();
+  };
+  CHECK_EQ(reach_fields("X/X/D2c/X"), size_t(0));  // evicted
+  CHECK_EQ(reach_fields("X/X/D3c/X"), size_t(2));
+  CHECK_EQ(reach_fields("X/X/D7c/X"), size_t(2));
+  // The lookups above used 3c and 7c: the least recently used is now 4c.
+  const uint64_t m4 = sol->memory_bytes();
+  CHECK(sol->node({"X/X/D2c", kStrategy}).status.ok());  // re-solved: 4c drops out
+  CHECK_EQ(reach_fields("X/X/D2c/X"), size_t(2));
+  CHECK_EQ(reach_fields("X/X/D4c/X"), size_t(0));
+  CHECK_EQ(reach_fields("X/X/D3c/X"), size_t(2));
+  const uint64_t m4b = sol->memory_bytes();
+  std::printf("  4 cached subgames: %llu / %llu bytes\n", (unsigned long long)m4, (unsigned long long)m4b);
+  CHECK(m4b < m4 * 5 / 4 && m4 < m4b * 5 / 4);  // still four subgames of about the same size
+
+  // (c) As takes seat 1's only hand: unreachable, uniform strategies, no range for seat 1.
+  const NodeView u = sol->node({"X/X/DAs", kStrategy | kReach});
+  CHECK(u.status.ok() && u.seat_combos.size() == 2 && u.seat_combos[0] > 0 && u.seat_combos[1] == 0);
+  CHECK(!u.action_freq.empty());
+  for (double f : u.action_freq) CHECK(std::fabs(f - 1.0 / double(u.action_freq.size())) <= 1e-6);
+  CHECK(sol->node({"X/X/DAs/X", kStrategy}).status.ok());
+  const auto g = b->river_subgame("X/X/DAs");
+  CHECK(g && !g->solved() && g->to_full[0].empty() && g->to_full[1].empty());
+  if (g) {  // X / X / deal: the river root (two actions: check, bet)
+    const gs::ActionTree& t = b->tree();
+    const uint32_t river_root = t.children(t.children(t.children(0)[0])[0])[0];
+    CHECK(t.node(river_root).street == gs::Street::kRiver && t.node(river_root).num_children == 2);
+    for (float x : g->strategy(t, river_root, b->solver().num_hands(0))) CHECK(x == 0.5f);
+  }
+}
+
+// A river re-solve runs outside the cache's mutex: memory_bytes() answers during it, and a second query of the same
+// river waits for that solve instead of starting another.
+TEST(api_pl5_resolve_outside_lock) {
+  const std::string file = lone_turn_file();
+  const std::string path = "X/X/D7c";
+  std::atomic<gs::session::OmahaBackend*> bp{nullptr};
+  std::atomic<int> batches{0};
+  bool mem_answered = false;
+  std::future<std::shared_ptr<const gs::session::RiverSubgame>> second;
+  gs::session::OmahaBackend::OpenOptions o;
+  o.threads = 2;
+  o.resolve.on_batch = [&](uint32_t) {
+    if (batches++ > 0) return;
+    gs::session::OmahaBackend* b = bp.load();
+    auto mem = std::async(std::launch::async, [b] { return b->memory_bytes(); });
+    mem_answered = mem.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+    second = std::async(std::launch::async, [b, &path] { return b->river_subgame(path); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // lets the second query reach the in-flight solve
+  };
+  Status st;
+  auto raw = gs::session::open_omaha_solution(file, st, o);
+  auto* b = dynamic_cast<gs::session::OmahaBackend*>(raw.get());
+  CHECK(b != nullptr);
+  if (!b) return;
+  bp = b;
+  const auto g = b->river_subgame(path);
+  CHECK(g && g->solved());
+  CHECK(mem_answered);
+  CHECK(second.valid());
+  if (!g || !second.valid()) return;
+  CHECK(second.get() == g);  // the same subgame: one solve
+  CHECK_EQ(batches.load(), int((g->iterations + 49) / 50));
+}
+
+// line_freq (E9) of PLO lines, live and opened: M(state) / M(root) x the deal probabilities, M the joint mass of
+// both seats' reach over hand pairs without a common card (OmahaSolver::joint_reach_mass against brute force).
+TEST(api_pl5_line_freq) {
+  {  // joint_reach_mass against brute force on random reaches (zeros included).
+    const Direct d(flop_spot(), 0);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    std::array<std::vector<float>, 2> r{d.solver->hands(0).weights, d.solver->hands(1).weights};
+    CHECK(std::fabs(d.solver->joint_reach_mass(r[0], r[1]) / d.solver->num_combinations() - 1) <= 1e-12);
+    for (int p = 0; p < 2; ++p)
+      for (float& x : r[size_t(p)]) x = u(rng) < 0.3f ? 0.f : u(rng);
+    const double a = d.solver->joint_reach_mass(r[0], r[1]), bf = brute_mass(*d.solver, r);
+    CHECK(bf > 0 && std::fabs(a / bf - 1) <= 1e-12);
+  }
+  const json spot = plo_spot("turn", "Jc8d5d2s", "AAKK,T987,QQJT", "AAQQ,KKJJ,9876", "pot", "");
+  Status st;
+  JobRef job(job_create(gs::spot::kOmahaEngineId, st));
+  CHECK(bool(job) && solve(*job.p, spot, 20));
+  const std::string file = tmp("line_freq_nr.isol");
+  CHECK(job->save(file, SaveMode::kNoRivers).status.ok());
+  SolRef sol(solution_open(file, kLoadDefault, st));
+  SolRef live(job->solution());
+  auto b = open_backend(file);
+  CHECK(bool(sol) && bool(live) && bool(b));
+  if (!sol || !live || !b) return;
+
+  // Into a river (re-solved), through a bet and a call.
+  std::vector<std::string> toks, paths;
+  std::string path;
+  for (std::string step : {"bet", "call", "D7c", "X", "bet"}) {
+    if (step == "bet" || step == "call") {
+      const NodeView pv = sol->node({path.empty() ? "-" : path, kStrategy});
+      CHECK(pv.status.ok() && !pv.header.actions.empty());
+      for (const auto& a : pv.header.actions)
+        if ((step == "bet" && (a.kind == ActionKind::kBet || a.kind == ActionKind::kAllIn)) ||
+            (step == "call" && a.kind == ActionKind::kCall))
+          step = a.token;
+    }
+    toks.push_back(step);
+    path += (path.empty() ? "" : "/") + step;
+    paths.push_back(path);
+  }
+  // Brute force over the opened strategies (the river's from the re-solve).
+  const gs::OmahaSolver& os = b->solver();
+  const gs::ActionTree& tree = b->tree();
+  std::array<std::vector<float>, 2> reach{os.hands(0).weights, os.hands(1).weights};
+  const double m_root = brute_mass(os, reach);
+  std::vector<double> want{1.0};
+  uint32_t node = 0;
+  int board = 0;
+  double chance = 1;
+  std::shared_ptr<const gs::session::RiverSubgame> sub;
+  for (size_t i = 0; i < paths.size(); ++i) {
+    const std::string prev = i == 0 ? "-" : paths[i - 1];
+    const gs::TreeNode& n = tree.node(node);
+    const std::string& step = toks[i];
+    if (n.kind == gs::NodeKind::kChance) {
+      const gs::Card c = *gs::parse_card(step.substr(1));
+      const auto [b0, b1] = os.child_boards(n.street, board);
+      chance /= double(52 - os.board(n.street, board).num_cards - 8);
+      for (int cb = b0; cb < b1; ++cb) {
+        const gs::BoardInstance& bi = os.board(gs::Street::kRiver, cb);
+        if (bi.cards[size_t(bi.num_cards - 1)] == c) board = cb;
+      }
+      for (int p = 0; p < 2; ++p)
+        for (size_t h = 0; h < reach[size_t(p)].size(); ++h)
+          if (os.hands(p).masks[h] & gs::card_bit(c)) reach[size_t(p)][h] = 0.f;
+      node = tree.children(node)[0];
+    } else {
+      const NodeView pv = sol->node({prev, kStrategy});
+      size_t a = 0;
+      while (a < pv.header.actions.size() && pv.header.actions[a].token != step) ++a;
+      CHECK(a < pv.header.actions.size());
+      const int p = n.player, nh = os.num_hands(p);
+      if (!os.stores(node) && !sub) sub = b->river_subgame(prev);
+      const std::vector<float> stg = os.stores(node) ? os.average_strategy({node, board}) : sub->strategy(tree, node, nh);
+      for (int h = 0; h < nh; ++h) reach[size_t(p)][size_t(h)] *= stg[a * size_t(nh) + size_t(h)];
+      node = tree.children(node)[a];
+    }
+    want.push_back(brute_mass(os, reach) / m_root * chance);
+  }
+  CHECK(tree.node(node).street == gs::Street::kRiver && sub != nullptr);
+
+  NodeQuery q;
+  q.path = paths.back();
+  q.fields = kStrategy | kLineFreq;
+  const NavResult r = sol->navigate(q);
+  CHECK(r.status.ok() && r.line.size() == want.size());
+  for (size_t i = 0; i < r.line.size() && i < want.size(); ++i) {
+    std::printf("  line_freq %-16s %.6f (brute force %.6f)\n", r.line[i].path.c_str(), r.line[i].line_freq, want[i]);
+    CHECK(std::fabs(r.line[i].line_freq - want[i]) <= 1e-9 * std::max(1.0, want[i]));
+  }
+  CHECK(std::fabs(r.node.header.line_freq - want.back()) <= 1e-9);
+  CHECK(want.back() > 0 && want.back() < want[2]);
+  // node() with line_freq alone (no strategies asked) on a fresh open: re-solves the river it needs.
+  SolRef fresh(solution_open(file, kLoadDefault, st));
+  CHECK(bool(fresh));
+  if (fresh) {
+    const NodeView v = fresh->node({paths.back(), kLineFreq});
+    CHECK(v.status.ok() && std::fabs(v.header.line_freq - want.back()) <= 1e-9);
+  }
+  // The live job (every street's strategies, unquantized): the same line within the save's quantization.
+  const NavResult lr = live->navigate(q);
+  CHECK(lr.status.ok() && lr.line.size() == want.size());
+  CHECK(!lr.line.empty() && lr.line[0].line_freq == 1.0);
+  for (size_t i = 0; i < 4 && i < lr.line.size(); ++i) CHECK(std::fabs(lr.line[i].line_freq - want[i]) <= 1e-3);
+}
+
+// Rake on a re-rooted river subtree (pl5.md §3.4): every terminal keeps its pot and both seats' payoffs, so the
+// re-solve's payoffs and rake equal the full tree's.
+TEST(api_pl5_raked_river_subtree) {
+  json spot = flop_spot();
+  spot["game"]["rake"] = {{"pct", 5}, {"cap", 3}};
+  const gs::spot::CheckResult cr = gs::spot::check(spot.dump());
+  CHECK(cr.hu.has_value());
+  if (!cr.hu) return;
+  const gs::ActionTree tree(cr.hu->tree);
+  CHECK(tree.config().raked());
+  int roots = 0, terminals = 0;
+  for (uint32_t i = 0; i < tree.size(); ++i) {
+    const gs::TreeNode& n = tree.node(i);
+    if (n.street != gs::Street::kRiver || n.kind != gs::NodeKind::kDecision || n.parent < 0 ||
+        tree.node(uint32_t(n.parent)).kind != gs::NodeKind::kChance)
+      continue;
+    ++roots;
+    std::vector<int32_t> map;
+    const gs::ActionTree sub = gs::session::river_subtree(tree, i, map);
+    CHECK(sub.config().raked() && sub.config().initial_street == gs::Street::kRiver);
+    for (uint32_t t = 0; t < tree.size(); ++t) {
+      if (map[t] < 0 || !tree.is_terminal(t)) continue;
+      ++terminals;
+      const uint32_t s = uint32_t(map[t]);
+      CHECK(sub.is_terminal(s) && sub.pot(s) == tree.pot(t));
+      CHECK(sub.config().rake_of(sub.pot(s)) == tree.config().rake_of(tree.pot(t)));
+      for (int p = 0; p < 2; ++p) CHECK(sub.payoff(s, p) == tree.payoff(t, p));
+    }
+  }
+  std::printf("  %d river roots, %d terminals\n", roots, terminals);
+  CHECK(roots > 1 && terminals > 0);
 }
