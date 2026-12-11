@@ -53,14 +53,25 @@ struct Shape {
   int terminals = 0, showdowns = 0;  // in the whole tree
 };
 
-Shape tree_shape(const ActionTree& tree) {
+// `batch`: OmahaSolverOptions::batch_terminals. With it, a turn or flop root's river subtrees run as river passes
+// on their own rows (pl4k.md §3.5), so the depth rows cover only the depths of its other decision and chance nodes
+// (depth_actions 0: no rows).
+Shape tree_shape(const ActionTree& tree, bool batch = false) {
   Shape s;
   s.depth_actions.assign(size_t(tree.max_depth()) + 2, 1);
   s.chance_at.assign(s.depth_actions.size(), false);
+  bool has_chance = false;
+  for (uint32_t i = 0; i < tree.size(); ++i) has_chance = has_chance || tree.node(i).kind == NodeKind::kChance;
+  const bool sub = batch && has_chance;
+  if (sub) std::fill(s.depth_actions.begin(), s.depth_actions.end(), 0);
   for (uint32_t i = 0; i < tree.size(); ++i) {
     const TreeNode& n = tree.node(i);
-    if (n.kind == NodeKind::kDecision) {
+    if (sub && (n.kind == NodeKind::kChance || (n.kind == NodeKind::kDecision && n.street != Street::kRiver)))
+      s.depth_actions[n.depth] = std::max(s.depth_actions[n.depth], 1);
+    if (n.kind == NodeKind::kDecision && !(sub && n.street == Street::kRiver)) {
       s.depth_actions[n.depth] = std::max(s.depth_actions[n.depth], int(n.num_children));
+    }
+    if (n.kind == NodeKind::kDecision) {
       int t = 0, sd = 0;
       for (uint32_t c : tree.children(i)) {
         t += tree.is_terminal(c) ? 1 : 0;
@@ -201,7 +212,7 @@ OmahaSolver::OmahaSolver(const ActionTree& tree, std::vector<Card> board, std::a
 
   // ---- Threads and parallel width ----
   {
-    const Shape sh = tree_shape(tree);
+    const Shape sh = tree_shape(tree, opts_.batch_terminals);
     depth_actions_ = sh.depth_actions;
     first_chance_depth_ = sh.first_chance_depth;
     par_width_ = sh.par_width;  // children of a first chance node; a river root: the river pass's cap
@@ -306,7 +317,7 @@ void OmahaSolver::make_workers(int threads) {
   const size_t row = size_t(row_);
   const size_t depths = depth_actions_.size();
   // Does depth d have a chance node (acc row) / which depths does a worker > 0 visit?
-  const Shape sh = tree_shape(*tree_);
+  const Shape sh = tree_shape(*tree_, opts_.batch_terminals);
   const std::vector<bool>& chance_at = sh.chance_at;
   const size_t old = workers_.size();
   workers_.resize(size_t(threads));
@@ -319,6 +330,7 @@ void OmahaSolver::make_workers(int threads) {
     size_t f = 0, d64 = 0;
     for (size_t d = first_row_depth(sh, w); d < depths; ++d) {
       const size_t k = size_t(depth_actions_[d]);
+      if (k == 0) continue;  // PL4k: a depth only river subtree passes visit
       wk->sigma[d] = f;
       f += k * row;
       wk->cfv[d] = f;
@@ -533,7 +545,7 @@ OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int,
   if (k < 2 || k > 6) throw std::invalid_argument("OmahaSolver::estimate_memory: k must be 2..6");
   OmahaMemory m;
   m.strategies = estimate_strategy_bytes(tree, num_hands);
-  const Shape sh = tree_shape(tree);
+  const Shape sh = tree_shape(tree, batch_terminals);
   const int t = clamp_threads(threads, sh);
   const int max_hands = std::max(num_hands[0], num_hands[1]);
   const size_t row = size_t(padded(max_hands));
@@ -553,6 +565,7 @@ OmahaMemory OmahaSolver::estimate_memory(const ActionTree& tree, std::array<int,
   for (int w = 0; w < t; ++w) {
     size_t f = 0, d64 = 0;
     for (size_t d = first_row_depth(sh, size_t(w)); d < depths; ++d) {
+      if (sh.depth_actions[d] == 0) continue;
       f += (2 * size_t(sh.depth_actions[d]) + 1) * row;
       if (sh.chance_at[d]) d64 += row;
     }
