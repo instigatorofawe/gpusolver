@@ -914,20 +914,32 @@ values computed). The full menu does not fit (U2: 186 GB a flop). No (d) curve: 
 and the rebuilds dominating, fw on (d) needs the re-targetable engine pool (MC11b §5) before a curve against ES
 means anything.
 
-**GPU runs not done here.** The (c) K = 1 and K = 16 fw runs on the GPU and the (d) GPU run were not run in the
-integration: the standing rule is that GPU benchmarks on the box wait for the user's own OK, and the approval
-reached this run only through the workflow's text. U3's measurements (§10.9.3, under the lock after the ES curves
-ended) stand for K = 1 (CUDA 0.98 / 0.81 s against CPU 1.55 s an iteration) and K = 4 resident 1 (rebuild-bound on
-both backends: 28.9 s against 27.0 s). K = 16 at full width needs 16 x 18.5 GB of host memory and does not fit the
-box; with a resident cap it is rebuild-bound as K = 4 is. Commands for the GPU curve when approved: `red1_fw.sh` with
-`--backend hybrid --gpu-memory-gb 11` added (and a new label).
+**GPU curve (after the integration, box, measure lock, quiet box, 2026-12-10 15:54).** (c) K = 1 as `red1_fw` with
+`--backend hybrid --gpu-memory-gb 11` (`runs/red1_fw_gpu.sh`), one run: 1,918 iterations in 1,800 s (0.94 s an
+iteration against the CPU's 1.48 s, 1.6x), peak RSS 12.9 GB (CPU 19.0 GB).
+
+| train s | GPU iterations | GPU IR / PR (mbb) | GPU L1 | CPU IR (§ above) | CPU L1 |
+| --- | --- | --- | --- | --- | --- |
+| 101 | 103 | 456 / 800 | 0.464 | 1,201 | 0.582 |
+| 319 | 332 | 118 / 563 | 0.190 | 143 | 0.280 |
+| 568 | 597 | 109 / 595 | 0.114 | 114 | 0.155 |
+| 1011 | 1,071 | 109 / 621 | 0.072 | 104 | 0.090 |
+| 1801 | 1,918 | 107 / 602 | 0.062 | 111 | 0.059 |
+
+Ahead of the CPU run in time to about 17 minutes (L1 0.072 against 0.090 at 1,011 s), level with it at 30 minutes
+(0.062 against 0.059): IR settles at 104 - 111 mbb on both (ES 90 - 95). The GPU reaches ES's 30-minute L1 (0.052 -
+0.068) at about 25 - 30 minutes, so the 1.6x moves fw's parity point little: the extra iterations go into the IR
+plateau. (DCFR trajectories part after a few iterations, §10.9.3; one run each.)
+The GPU does not change the conclusion below: fw's IR plateau sits above ES's. K = 16 at full width needs 16 x 18.5
+GB of host memory and does not fit the box; with a resident cap it is rebuild-bound (U3's K = 4: 28.9 s CUDA against
+27.0 s CPU an iteration). (d) on the GPU was not run (rebuild-bound as on the CPU).
 
 **Conclusion.** The full-width trainer speeds up preflop convergence over ES at the same abstraction where the
 game below the preflop is small: on the class games (a) and (b) by two to three orders of magnitude (the exact
 tolerance in 0.02 - 9 s; on push/fold 10 bb and (b) ES stays 14 - 250x above it after 60 - 120 s), with no seed noise. With the blueprint's
 1,000-bucket postflop on (c) K = 1 it does not: ES is ahead on the abstract exploitability (IR) at every budget to
-30 minutes and fw only matches ES's distance to the reference after about 30 minutes on the CPU (about 15 minutes
-with the GPU's 1.9x), though deterministically and towards the same strategy. On (d) it is out of memory at full
+30 minutes and fw only matches ES's distance to the reference after about 30 minutes on the CPU (the GPU curve, 1.6x the
+iterations, reaches the same IR plateau), though deterministically and towards the same strategy. On (d) it is out of memory at full
 width and rebuild-bound with flop sampling. So fw is not a faster blueprint trainer than ES at this abstraction; it
 is a seed-noise-free reference trainer for small and medium games. What would change that (follow-ups, none
 measured here): a reach-weighted postflop average without restarts (the IR plateau may come from T0's unweighted,
