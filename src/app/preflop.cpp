@@ -83,35 +83,45 @@ const std::vector<std::string> kRaiseAllin = {"fold", "call", "raise", "allin"};
 // spot_v2.md §5.7's seven-rule profile (schemas/examples/v2/6max_100bb.ispot), so those spots read back as the
 // standard profile. With open limps the seats facing a limp get their own rule (iso-raise, kIsoRaise) after the
 // big blind's. Per-position opens of positions the seat count does not have are left out.
-json standard_rules(const PreflopSizes& z, bool open_limps, int seats) {
+// MC21b: with `keys`, the setup fields each rule is generated from (PreflopSizes members: "open", "open_at:UTG",
+// "sb_open", "bb_vs_limp", "iso_raise", "squeeze", "threebet_sb", "threebet_bb", "threebet_ip", "cold_fourbet",
+// "fourbet_ip", "fourbet_oop"; none for the catch-all), parallel to the list.
+json standard_rules(const PreflopSizes& z, bool open_limps, int seats,
+                    std::vector<std::vector<std::string>>* keys = nullptr) {
   json rules = json::array();
+  auto add = [&](json r, std::vector<std::string> k) {
+    rules.push_back(std::move(r));
+    if (keys) keys->push_back(std::move(k));
+  };
   const std::vector<std::string> open_allow =
       open_limps ? std::vector<std::string>{"fold", "call", "raise"} : std::vector<std::string>{"fold", "raise"};
-  rules.push_back(rule({{"facing", "unopened"}, {"position", {"SB"}}}, {"fold", "call", "raise"}, split_sizes(z.sb_open)));
+  add(rule({{"facing", "unopened"}, {"position", {"SB"}}}, {"fold", "call", "raise"}, split_sizes(z.sb_open)),
+      {"sb_open"});
   for (const std::string& pos : open_positions(seats))
     if (const auto it = z.open_at.find(pos); it != z.open_at.end() && !split_sizes(it->second).empty())
-      rules.push_back(rule({{"facing", "unopened"}, {"position", {pos}}}, open_allow, split_sizes(it->second)));
-  rules.push_back(rule({{"facing", "unopened"}}, open_allow, split_sizes(z.open)));
-  rules.push_back(rule({{"facing", "limp"}, {"position", {"BB"}}}, {"check", "raise"}, split_sizes(z.bb_vs_limp)));
-  if (open_limps) rules.push_back(rule({{"facing", "limp"}}, kRaiseAllin, {std::string(kIsoRaise)}));
+      add(rule({{"facing", "unopened"}, {"position", {pos}}}, open_allow, split_sizes(it->second)), {"open_at:" + pos});
+  add(rule({{"facing", "unopened"}}, open_allow, split_sizes(z.open)), {"open"});
+  add(rule({{"facing", "limp"}, {"position", {"BB"}}}, {"check", "raise"}, split_sizes(z.bb_vs_limp)), {"bb_vs_limp"});
+  if (open_limps) add(rule({{"facing", "limp"}}, kRaiseAllin, {std::string(kIsoRaise)}), {"iso_raise"});
   if (!split_sizes(z.squeeze).empty())
-    rules.push_back(rule({{"level", 1}, {"callers_gte", 1}}, kRaiseAllin, split_sizes(z.squeeze)));
+    add(rule({{"level", 1}, {"callers_gte", 1}}, kRaiseAllin, split_sizes(z.squeeze)), {"squeeze"});
   if (split_sizes(z.threebet_sb) == split_sizes(z.threebet_bb)) {
-    rules.push_back(rule({{"level", 1}, {"position", {"SB", "BB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)));
+    add(rule({{"level", 1}, {"position", {"SB", "BB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)),
+        {"threebet_sb", "threebet_bb"});
   } else {
-    rules.push_back(rule({{"level", 1}, {"position", {"SB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)));
-    rules.push_back(rule({{"level", 1}, {"position", {"BB"}}}, kRaiseAllin, split_sizes(z.threebet_bb)));
+    add(rule({{"level", 1}, {"position", {"SB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)), {"threebet_sb"});
+    add(rule({{"level", 1}, {"position", {"BB"}}}, kRaiseAllin, split_sizes(z.threebet_bb)), {"threebet_bb"});
   }
-  rules.push_back(rule({{"level", 1}}, kRaiseAllin, split_sizes(z.threebet_ip)));
+  add(rule({{"level", 1}}, kRaiseAllin, split_sizes(z.threebet_ip)), {"threebet_ip"});
   if (!split_sizes(z.cold_fourbet).empty())
-    rules.push_back(rule({{"level", 2}, {"in_pot_after_gte", 3}}, kRaiseAllin, split_sizes(z.cold_fourbet)));
+    add(rule({{"level", 2}, {"in_pot_after_gte", 3}}, kRaiseAllin, split_sizes(z.cold_fourbet)), {"cold_fourbet"});
   if (split_sizes(z.fourbet_ip) == split_sizes(z.fourbet_oop)) {
-    rules.push_back(rule({{"level", 2}}, kRaiseAllin, split_sizes(z.fourbet_ip)));
+    add(rule({{"level", 2}}, kRaiseAllin, split_sizes(z.fourbet_ip)), {"fourbet_ip", "fourbet_oop"});
   } else {
-    rules.push_back(rule({{"level", 2}, {"ip_vs_aggressor", true}}, kRaiseAllin, split_sizes(z.fourbet_ip)));
-    rules.push_back(rule({{"level", 2}, {"ip_vs_aggressor", false}}, kRaiseAllin, split_sizes(z.fourbet_oop)));
+    add(rule({{"level", 2}, {"ip_vs_aggressor", true}}, kRaiseAllin, split_sizes(z.fourbet_ip)), {"fourbet_ip"});
+    add(rule({{"level", 2}, {"ip_vs_aggressor", false}}, kRaiseAllin, split_sizes(z.fourbet_oop)), {"fourbet_oop"});
   }
-  rules.push_back(rule(json::object(), {"fold", "call", "allin"}));
+  add(rule(json::object(), {"fold", "call", "allin"}), {});
   return rules;
 }
 
@@ -484,6 +494,83 @@ std::optional<std::string> patch_preflop_spot(std::string_view text, const Prefl
   return doc.dump();
 }
 
+// One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb"; "Facing a 3-bet, in position: ...").
+// The predicates in a fixed order: the situation (facing, level), then callers, players, position relative to the
+// aggressor, the positions, then any other in JSON.
+std::string preflop_rule_text(std::string_view rule_json) {
+  const json r = json::parse(rule_json, nullptr, /*allow_exceptions=*/false);
+  std::string when;
+  auto add = [&](const std::string& t) { when += (when.empty() ? "" : ", ") + t; };
+  if (!r.is_object()) return r.dump();
+  const json w = r.contains("when") ? r["when"] : json::object();
+  if (w.is_object()) {
+    static const char* kOrder[] = {"facing", "level", "callers_gte", "in_pot_after_gte", "ip_vs_aggressor",
+                                   "position", "seat"};
+    auto text = [](const std::string& k, const json& v) -> std::string {
+      if (k == "facing" && v.is_string()) {
+        const std::string f = v;
+        return f == "unopened" ? "Unopened" : f == "limp" ? "Facing a limp" : f == "raise" ? "Facing a raise"
+                                                                          : f == "allin" ? "Facing an all-in" : f;
+      }
+      if (k == "level" && v.is_number_integer()) {
+        static const char* kLevel[] = {"Unopened", "Facing an open", "Facing a 3-bet", "Facing a 4-bet"};
+        const int l = v.get<int>();
+        return l >= 0 && l < 4 ? kLevel[l] : "Facing a " + std::to_string(l + 1) + "-bet";
+      }
+      if (k == "callers_gte" && v.is_number_integer())  // MC20b: the squeeze rule
+        return v.get<int>() == 1 ? "a caller or more" : std::to_string(v.get<int>()) + " callers or more";
+      if (k == "in_pot_after_gte" && v.is_number_integer())  // MC20b: the cold 4-bet rule
+        return v.get<int>() == 3 ? "a third player in" : std::to_string(v.get<int>()) + " players in or more";
+      if (k == "ip_vs_aggressor" && v.is_boolean()) return v.get<bool>() ? "in position" : "out of position";
+      if ((k == "position" || k == "seat") && v.is_array()) {
+        std::string p;
+        for (const auto& x : v)
+          if (x.is_string()) p += (p.empty() ? "" : " / ") + x.get<std::string>();
+        return p;
+      }
+      return k + " " + v.dump();
+    };
+    for (const char* k : kOrder)
+      if (w.contains(k)) add(text(k, w[k]));
+    for (const auto& [k, v] : w.items())
+      if (std::find_if(std::begin(kOrder), std::end(kOrder), [&](const char* x) { return k == x; }) == std::end(kOrder))
+        add(text(k, v));
+  }
+  std::string allow;
+  const json a = r.contains("allow") && r["allow"].is_array() ? r["allow"] : json::array();
+  for (const auto& x : a) {
+    if (!x.is_string()) continue;
+    std::string t = x;
+    if (t == "raise") {
+      std::string sizes;
+      for (const auto& z : r.contains("raise") && r["raise"].is_array() ? r["raise"] : json::array())
+        if (z.is_string()) sizes += (sizes.empty() ? "" : " / ") + z.get<std::string>();
+      if (!sizes.empty()) t += " " + sizes;
+    } else if (t == "allin" || t == "max") {
+      // "max" is the largest legal raise (spot_v2.md §5.4): the all-in under no-limit, the only limit the
+      // preflop tab writes and the preflop engines solve (pot-limit preflop is PL8).
+      t = "all-in";
+    }
+    allow += (allow.empty() ? "" : ", ") + t;
+  }
+  return (when.empty() ? std::string("Otherwise") : when) + ": " + allow;
+}
+
+std::vector<std::vector<std::string>> standard_rule_keys(const PreflopSetup& s) {
+  std::vector<std::vector<std::string>> keys;
+  if (s.profile == PreflopProfile::kStandard) standard_rules(s.sizes, s.open_limps, s.seats, &keys);
+  return keys;
+}
+
+std::vector<std::string> spot_tree_edits(std::string_view text) {
+  std::vector<std::string> out;
+  const json s = spot_object(text);
+  const json tree = object_of(s, "tree");
+  if (const json* ed = member_of(tree, "edits"); ed && ed->is_array())
+    for (const json& e : *ed) out.push_back(e.dump());
+  return out;
+}
+
 std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
   const json s = spot_object(text);
   if (!spot_is_preflop(s)) return std::nullopt;
@@ -582,6 +669,8 @@ bool engine_runs_preflop(std::string_view engine_id, int seats) {
 bool engine_runs_spot(std::string_view engine_id, std::string_view spot_or_doc_json) {
   if (!engine_runs_preflop(engine_id, spot_seat_count(spot_or_doc_json))) return false;
   if (engine_id != "pushfold_exact") return true;
+  // MC21b (mc21.md §7.3): a spot with tree edits is not the push/fold profile, whatever its rules say.
+  if (!spot_tree_edits(spot_or_doc_json).empty()) return false;
   // pushfold_exact solves push/fold trees with full ranges and no rake only (mc6.md §3): a document that names
   // it but was edited into another game (a standard profile, a rake, a range) runs on the default engine.
   const auto setup = preflop_setup_from_spot(spot_or_doc_json);

@@ -130,66 +130,7 @@ std::string engine_mode(const SpotDocument& d) {
   return o.is_object() && m != o.end() && m->is_string() ? m->get<std::string>() : std::string();
 }
 
-// One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb"; "Facing a 3-bet, in position: ...").
-// The predicates in a fixed order: the situation (facing, level), then callers, players, position relative to the
-// aggressor, the positions, then any other in JSON.
-std::string rule_text(const json& r) {
-  std::string when;
-  auto add = [&](const std::string& t) { when += (when.empty() ? "" : ", ") + t; };
-  if (!r.is_object()) return r.dump();
-  const json w = r.contains("when") ? r["when"] : json::object();
-  if (w.is_object()) {
-    static const char* kOrder[] = {"facing", "level", "callers_gte", "in_pot_after_gte", "ip_vs_aggressor",
-                                   "position", "seat"};
-    auto text = [](const std::string& k, const json& v) -> std::string {
-      if (k == "facing" && v.is_string()) {
-        const std::string f = v;
-        return f == "unopened" ? "Unopened" : f == "limp" ? "Facing a limp" : f == "raise" ? "Facing a raise"
-                                                                          : f == "allin" ? "Facing an all-in" : f;
-      }
-      if (k == "level" && v.is_number_integer()) {
-        static const char* kLevel[] = {"Unopened", "Facing an open", "Facing a 3-bet", "Facing a 4-bet"};
-        const int l = v.get<int>();
-        return l >= 0 && l < 4 ? kLevel[l] : "Facing a " + std::to_string(l + 1) + "-bet";
-      }
-      if (k == "callers_gte" && v.is_number_integer())  // MC20b: the squeeze rule
-        return v.get<int>() == 1 ? "a caller or more" : std::to_string(v.get<int>()) + " callers or more";
-      if (k == "in_pot_after_gte" && v.is_number_integer())  // MC20b: the cold 4-bet rule
-        return v.get<int>() == 3 ? "a third player in" : std::to_string(v.get<int>()) + " players in or more";
-      if (k == "ip_vs_aggressor" && v.is_boolean()) return v.get<bool>() ? "in position" : "out of position";
-      if ((k == "position" || k == "seat") && v.is_array()) {
-        std::string p;
-        for (const auto& x : v)
-          if (x.is_string()) p += (p.empty() ? "" : " / ") + x.get<std::string>();
-        return p;
-      }
-      return k + " " + v.dump();
-    };
-    for (const char* k : kOrder)
-      if (w.contains(k)) add(text(k, w[k]));
-    for (const auto& [k, v] : w.items())
-      if (std::find_if(std::begin(kOrder), std::end(kOrder), [&](const char* x) { return k == x; }) == std::end(kOrder))
-        add(text(k, v));
-  }
-  std::string allow;
-  const json a = r.contains("allow") && r["allow"].is_array() ? r["allow"] : json::array();
-  for (const auto& x : a) {
-    if (!x.is_string()) continue;
-    std::string t = x;
-    if (t == "raise") {
-      std::string sizes;
-      for (const auto& z : r.contains("raise") && r["raise"].is_array() ? r["raise"] : json::array())
-        if (z.is_string()) sizes += (sizes.empty() ? "" : " / ") + z.get<std::string>();
-      if (!sizes.empty()) t += " " + sizes;
-    } else if (t == "allin" || t == "max") {
-      // "max" is the largest legal raise (spot_v2.md §5.4): the all-in under no-limit, the only limit the
-      // preflop tab writes and the preflop engines solve (pot-limit preflop is PL8).
-      t = "all-in";
-    }
-    allow += (allow.empty() ? "" : ", ") + t;
-  }
-  return (when.empty() ? std::string("Otherwise") : when) + ": " + allow;
-}
+std::string rule_text(const json& r) { return preflop_rule_text(r.dump()); }
 
 }  // namespace
 

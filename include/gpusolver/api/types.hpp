@@ -432,6 +432,10 @@ struct OutlineNode {
   I32Vec edits;            // decisions: the tree.edits entries applied here (patterns, node menu ops, raise removes)
   ActionVec base_actions;  // decisions an edit changed: the actions of the rules alone (removed ones included)
   std::string pot_type;    // preflop flop roots: limped, srp, 3bp, 4bp, 5bp+
+  // MC21b (preflop-rooted spots): the node's subtree in the whole tree (the node included; whatever `depth` cut),
+  // so an editor can show what lies below each action from a depth-1 outline. 0 for postflop outlines.
+  int64_t subtree_decisions = 0;
+  int64_t subtree_flop_roots = 0;
 };
 using OutlineNodeVec = std::vector<OutlineNode>;
 struct TreeOutline {  // template paths, no cards (v0.2)
@@ -455,6 +459,15 @@ struct PreflopEditStatus {
   std::string message;      // the diagnostic's message (empty when applied)
 };
 using PreflopEditStatusVec = std::vector<PreflopEditStatus>;
+// MC21b: a preflop decision that edits apply at (TreeDescription::edited), in tree (pre-order) order.
+struct PreflopEditedNode {
+  std::string path, selector;  // C4 path and edit selector
+  int32_t actor = -1;
+  int32_t rule = -1;           // the base menu's rule, as OutlineNode::rule
+  I32Vec edits;                // the tree.edits entries applied here, as OutlineNode::edits
+  bool changed = false;        // the actions differ from the rules alone (OutlineNode::base_actions filled)
+};
+using PreflopEditedNodeVec = std::vector<PreflopEditedNode>;
 
 // ---- Tree description (v0.2, E8: gui.md §4; for the tree editor before/after edits) ----
 // Summary of a spot's template tree (with tree.edits applied) without building a solver or arena:
@@ -478,6 +491,9 @@ struct TreeDescription {
   PreflopEditStatusVec edits;      // per tree.edits entry
   I64Vec flop_roots_by_pot_type;   // limped, srp, 3bp, 4bp, 5bp+
   I64Vec allin_by_players;         // all-in terminals by live seats at the showdown (index 0 .. 10)
+  // MC21b: every decision of the whole tree that edits apply at (whatever `from_path` and `depth`), pre-order; the
+  // setup tab's "edited at N spots" marks and the editor's edit list read it without a full outline.
+  PreflopEditedNodeVec edited;
 };
 
 // ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----

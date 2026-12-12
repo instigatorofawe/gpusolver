@@ -136,6 +136,30 @@ TreeDescription describe_preflop(const std::string& spot_json, const std::string
     line_len[size_t(id)] = line_len[size_t(t.node(id).parent)] + 1;
     d.max_depth = std::max(d.max_depth, line_len[size_t(id)]);
   }
+  // MC21b: subtree sizes (ids are pre-order, so a reverse pass adds every node into its parent), and the
+  // decisions edits apply at.
+  std::vector<int64_t> sub_dec(t.size(), 0), sub_flop(t.size(), 0);
+  for (int32_t id = int32_t(t.size()) - 1; id >= 0; --id) {
+    const mc::Node& nd = t.node(id);
+    sub_dec[size_t(id)] += nd.kind == mc::NodeKind::kDecision ? 1 : 0;
+    sub_flop[size_t(id)] += nd.kind == mc::NodeKind::kFlopRoot ? 1 : 0;
+    if (nd.parent >= 0) {
+      sub_dec[size_t(nd.parent)] += sub_dec[size_t(id)];
+      sub_flop[size_t(nd.parent)] += sub_flop[size_t(id)];
+    }
+  }
+  for (int32_t id = 0; id < int32_t(t.size()); ++id) {
+    const mc::Node& nd = t.node(id);
+    if (nd.kind != mc::NodeKind::kDecision || t.edits_at(id).empty()) continue;
+    PreflopEditedNode e;
+    e.path = t.path(id);
+    e.selector = t.selector(id);
+    e.actor = nd.actor;
+    e.rule = nd.rule;
+    for (int16_t x : t.edits_at(id)) e.edits.push_back(x);
+    e.changed = !t.base_actions(id).empty();
+    d.edited.push_back(std::move(e));
+  }
   const mc::TreeCounts& k = t.counts();
   d.total_nodes = int64_t(t.size());
   d.decision_nodes = k.decisions;
@@ -203,6 +227,8 @@ TreeDescription describe_preflop(const std::string& spot_json, const std::string
     }
     OutlineNode n = outline_node(t, id);
     n.depth = rel[size_t(id)];
+    n.subtree_decisions = sub_dec[size_t(id)];
+    n.subtree_flop_roots = sub_flop[size_t(id)];
     if (id == start) {
       n.index_in_parent = -1;
     } else {

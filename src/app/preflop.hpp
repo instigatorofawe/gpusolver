@@ -196,6 +196,17 @@ std::string abstraction_preset_title(const gs::api::AbstractionPreset& p);
 // spot or the change cannot be made without loss (the seat count of non-plain seats, the stack of unequal
 // stacks, a seat count with a custom rule list).
 std::optional<std::string> patch_preflop_spot(std::string_view spot_or_doc_json, const PreflopSetup& to);
+// One rule of a rules tree (a tree.preflop entry's JSON) in words: "Unopened, SB: fold, call, raise 3bb", "Facing a
+// 3-bet, in position: fold, call, raise 2.2x, all-in" (the setup tab's lines; MC21b: the editor's provenance).
+std::string preflop_rule_text(std::string_view rule_json);
+// MC21b: the setup fields each rule of the standard profile's list is generated from, parallel to the list
+// (PreflopSizes members: "open", "open_at:UTG", "sb_open", "bb_vs_limp", "iso_raise", "squeeze", "threebet_sb",
+// "threebet_bb", "threebet_ip", "cold_fourbet", "fourbet_ip", "fourbet_oop"; none for the catch-all). Empty for
+// push / fold and custom rule lists.
+std::vector<std::vector<std::string>> standard_rule_keys(const PreflopSetup& s);
+// MC21b: tree.edits of a spot (or of the spot of a gs.spotdoc/2), one compact JSON text per entry; empty when absent.
+// preflop_setup_from_spot ignores them and patch_preflop_spot keeps them as they are (mc21.md §8.4).
+std::vector<std::string> spot_tree_edits(std::string_view spot_or_doc_json);
 // Reads a preflop-rooted gs.spot/2 (or a gs.spotdoc/2 holding one). nullopt for anything else.
 std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view spot_or_doc_json);
 // A new document for a setup: the spot, the engine block (preferred_preflop_engine, engine defaults) and the
@@ -208,7 +219,7 @@ std::string preferred_preflop_engine(const PreflopSetup& s);
 // Whether the registry lists `engine_id` as a preflop engine (caps.preflop) that takes `seats` seats.
 bool engine_runs_preflop(std::string_view engine_id, int seats);
 // engine_runs_preflop for the spot's seat count, and for `pushfold_exact` also the game it solves: the
-// push/fold profile, no rake, no seat ranges (a document edited into another game falls back).
+// push/fold profile, no rake, no seat ranges, no tree edits (MC21b; a document edited into another game falls back).
 bool engine_runs_spot(std::string_view engine_id, std::string_view spot_or_doc_json);
 // Validates one size of the grammar ("2.5bb", "3x", "3x+1bb/caller"; positive, a multiple above 1). Empty = valid;
 // else the message.
