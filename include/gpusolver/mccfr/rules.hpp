@@ -93,10 +93,52 @@ struct When {
   std::vector<std::string> position;  // canonical names (spot_v2.md §3); empty = any
   std::vector<std::string> seat;      // seat ids; empty = any
   int ip_vs_aggressor = -1;           // -1 unset, 0 false, 1 true
+  // MC21a (docs/design/mc21.md §3.3): the canonical position of the last aggressor / of the seat that made the
+  // first raise is listed; never at level 0. Empty = any.
+  std::vector<std::string> aggressor_position, opener_position;
   int in_pot_after_gte = -1, in_pot_after_lte = -1, limpers_gte = -1, callers_gte = -1;
   double eff_bb_lte = -1, eff_bb_gte = -1;
   bool always() const;  // no predicate: matches every node
 };
+
+// MC21a: one step of an edit selector (node_paths.md §9; docs/design/mc21.md §4.2): `[seat ":"]` then F, X, C,
+// A (the node's fold, check, call, all-in), R (its only sized raise) or R<k>of<n> (the k-th smallest of its n sized
+// raises). Readers also accept a C4 chip step R<to> / A<to> (`chips` >= 0), which normalization resolves to the
+// selector form. Kinds are numbered as ActKind (preflop_tree.hpp).
+struct SelStep {
+  enum Kind : uint8_t { kFold, kCheck, kCall, kRaise, kAllIn };
+  std::string seat;  // empty: any actor
+  Kind kind = kFold;
+  uint8_t rank = 0, count = 0;  // raises: R = 1 of 1; R<k>of<n>: k of n (n = 2..9)
+  int64_t chips = -1;           // a C4 chip step's amount; -1 = selector form
+  std::string text() const;     // "BTN:R2of2", "F", "R250" (as parsed)
+  bool operator==(const SelStep&) const = default;
+};
+// `text` is "-" (no step: the first decision) or steps joined by "/". False for anything else.
+bool parse_selector(std::string_view text, std::vector<SelStep>& out);
+// One step; `seat_ok` = false for remove_action's `action` (no seat, no chip form).
+bool parse_sel_step(std::string_view text, SelStep& out, bool seat_ok = true);
+std::string selector_text(const std::vector<SelStep>& steps);  // "-" when empty
+
+// MC21a: one entry of tree.edits (spot_v2.md §5.9; docs/design/mc21.md §3). Targets: `at` only = that node;
+// `when` only = every decision where it holds (a pattern); both = every decision at or below `at` where it holds.
+inline constexpr int kMaxEdits = 1024;
+struct PreflopEdit {
+  enum class Op : uint8_t { kSetMenu, kAddSize, kRemoveAction };
+  Op op = Op::kSetMenu;
+  bool has_at = false, has_when = false, has_allow = false, has_raise = false;
+  std::vector<SelStep> at;
+  When when;
+  uint8_t allow = 0;                  // set_menu: AllowBit set
+  std::vector<uint8_t> allow_tokens;  // set_menu: the AllowBit of each `allow` token as written
+  std::vector<RaiseSize> raise;       // set_menu
+  RaiseSize size;                     // add_size
+  SelStep action;                     // remove_action (no seat, no chips)
+  std::string note, hint;             // display only (not in the normalized spot)
+  bool pattern() const { return has_when; }
+  bool raise_remove() const { return op == Op::kRemoveAction && action.kind == SelStep::kRaise; }
+};
+const char* edit_op_name(PreflopEdit::Op op);  // "set_menu", "add_size", "remove_action"
 
 struct PreflopRule {
   When when;
@@ -170,6 +212,7 @@ struct RulesSpot {
   bool open_limps = false;       // rule 4a: false = only the SB completes when folded to
   CappedRaises capped_raises = CappedRaises::kAllIn;  // rule 1's raises (MC20a); absent = "allin"
   std::vector<PreflopRule> preflop;
+  std::vector<PreflopEdit> edits;  // tree.edits (MC21a); empty = the rules' tree, bit for bit
   std::vector<PostflopRule> postflop;
   LeafModel leaf;  // tree.leaf_model (MC8)
   int seats() const { return int(stacks.size()); }

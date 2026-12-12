@@ -123,6 +123,160 @@ PathWalk PreflopTree::walk(std::string_view path) const {
   return w;
 }
 
+// ---- MC21a: edit selectors (node_paths.md §9) ----
+
+bool step_matches(const SelStep& st, const std::string& actor_id, const Edge& e, int rank, int nraise) {
+  if (!st.seat.empty() && st.seat != actor_id) return false;
+  if (int(st.kind) != int(e.kind)) return false;
+  if (st.chips >= 0) return st.chips == e.to;
+  if (e.kind == ActKind::kRaise) return nraise == st.count && rank == st.rank;
+  return true;
+}
+
+namespace {
+const char* kind_word(ActKind k) {
+  switch (k) {
+    case ActKind::kFold: return "fold";
+    case ActKind::kCheck: return "check";
+    case ActKind::kCall: return "call";
+    case ActKind::kRaise: return "sized raise";
+    case ActKind::kAllIn: return "all-in";
+  }
+  return "?";
+}
+}  // namespace
+
+const char* action_source_name(ActionSource::Kind k) {
+  switch (k) {
+    case ActionSource::kRule: return "rule";
+    case ActionSource::kDefault: return "default";
+    case ActionSource::kCap: return "cap";
+    case ActionSource::kEditSetMenu: return "set_menu";
+    case ActionSource::kEditAddSize: return "add_size";
+    case ActionSource::kEditPattern: return "pattern";
+  }
+  return "?";
+}
+
+const char* edit_status_name(EditStatus::Status s) {
+  switch (s) {
+    case EditStatus::kApplied: return "applied";
+    case EditStatus::kNoEffect: return "no_effect";
+    case EditStatus::kUnmatched: return "unmatched";
+    case EditStatus::kStale: return "stale";
+    case EditStatus::kError: return "error";
+  }
+  return "?";
+}
+
+std::string PreflopTree::selector_step(int32_t id, int edge) const {
+  const Node& nd = node(id);
+  const auto es = edges(id);
+  std::string t = spot_.ids[size_t(nd.actor)] + ":";
+  const Edge& e = es[size_t(edge)];
+  if (e.kind != ActKind::kRaise) return t + "FXCRA"[int(e.kind)];
+  int n = 0, rank = 0;
+  for (int i = 0; i < int(es.size()); ++i)
+    if (es[size_t(i)].kind == ActKind::kRaise) {
+      ++n;
+      if (i == edge) rank = n;
+    }
+  t += 'R';
+  if (n > 1) t += std::to_string(rank) + "of" + std::to_string(n);
+  return t;
+}
+
+std::string PreflopTree::selector(int32_t id) const {
+  std::vector<int32_t> chain;
+  for (int32_t x = id; x > 0; x = node(x).parent) chain.push_back(x);
+  if (chain.empty()) return "-";
+  std::string s;
+  for (size_t i = chain.size(); i-- > 0;) {
+    const Node& c = node(chain[i]);
+    s += selector_step(c.parent, c.index_in_parent);
+    if (i) s += '/';
+  }
+  return s;
+}
+
+SelectorWalk PreflopTree::walk_selector(const std::vector<SelStep>& sel) const {
+  SelectorWalk w;
+  if (nodes_.empty()) {
+    w.message = "no tree";
+    return w;
+  }
+  w.line.push_back(0);
+  for (size_t k = 0; k < sel.size(); ++k) {
+    const SelStep& st = sel[k];
+    const int32_t id = w.line.back();
+    const Node& cur = node(id);
+    const std::string head = "step " + std::to_string(k + 1) + " `" + st.text() + "`: ";
+    w.step = int32_t(k);
+    if (cur.kind != NodeKind::kDecision) {
+      w.message = head + "the line ends before it, at " +
+                  (cur.kind == NodeKind::kFold       ? "a fold terminal"
+                   : cur.kind == NodeKind::kShowdown ? "an all-in showdown"
+                                                     : "a flop root") +
+                  " (" + path(id) + ")";
+      return w;
+    }
+    const auto es = edges(id);
+    int nraise = 0;
+    for (const Edge& e : es) nraise += e.kind == ActKind::kRaise;
+    int32_t next = -1;
+    for (int i = 0, rank = 0; i < int(es.size()); ++i) {
+      rank += es[size_t(i)].kind == ActKind::kRaise;
+      if (step_matches(st, spot_.ids[size_t(cur.actor)], es[size_t(i)],
+                       es[size_t(i)].kind == ActKind::kRaise ? rank : 0, nraise))
+        next = es[size_t(i)].child;
+    }
+    if (next < 0) {
+      const std::string& actor = spot_.ids[size_t(cur.actor)];
+      std::string offers;
+      for (const Edge& e : es) offers += (offers.empty() ? "" : ", ") + token(e);
+      std::string why;
+      if (!st.seat.empty() && st.seat != actor)
+        why = actor + " acts here, not " + st.seat;
+      else if (st.kind == SelStep::kRaise && st.chips < 0)
+        why = actor + " has " + (nraise == 0 ? std::string("no sized raise") :
+                                 std::to_string(nraise) + (nraise == 1 ? " sized raise" : " sized raises")) +
+              " here; the edit was written for " +
+              (st.count == 1 ? std::string("one") : std::to_string(int(st.count)));
+      else if (st.chips >= 0)
+        why = actor + " has no " + kind_word(ActKind(st.kind)) + " to " + std::to_string(st.chips) + " here";
+      else
+        why = actor + " has no " + kind_word(ActKind(st.kind)) + " here";
+      w.message = head + why + " (" + offers + " at " + path(id) + ")";
+      return w;
+    }
+    w.line.push_back(next);
+  }
+  w.step = -1;
+  w.ok = true;
+  return w;
+}
+
+std::string PreflopTree::selector_of_path(std::string_view p) const {
+  const PathWalk w = walk(p);
+  return w.error == PathWalk::kOk ? selector(w.line.back()) : std::string();
+}
+
+std::span<const int16_t> PreflopTree::edits_at(int32_t id) const {
+  if (node_edit_off_.empty()) return {};
+  return {node_edits_.data() + node_edit_off_[size_t(id)], node_edit_off_[size_t(id) + 1] - node_edit_off_[size_t(id)]};
+}
+
+std::span<const Edge> PreflopTree::base_actions(int32_t id) const {
+  if (base_off_.empty()) return {};
+  return {base_edges_.data() + base_off_[size_t(id)], base_off_[size_t(id) + 1] - base_off_[size_t(id)]};
+}
+
+std::span<const ActionSource> PreflopTree::sources(int32_t id, int edge) const {
+  if (src_off_.empty()) return {};
+  const size_t e = size_t(node(id).first_edge) + size_t(edge);
+  return {src_.data() + src_off_[e], src_off_[e + 1] - src_off_[e]};
+}
+
 namespace {
 void put_u8(std::vector<uint8_t>& b, uint32_t v) { b.push_back(uint8_t(v)); }
 void put_u32(std::vector<uint8_t>& b, uint32_t v) {

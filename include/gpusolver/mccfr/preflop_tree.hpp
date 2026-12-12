@@ -8,6 +8,11 @@
 // exceptions: a decision without a legal action (/tree/preflop), a multiway flop root (/tree, an internal
 // error the rules exclude) or a tree past CompileOptions::max_nodes or max_depth.
 //
+// MC21a (docs/design/mc21.md; spot_v2.md §5.9): tree.edits change the menu (allowed kinds and raise sizes) that
+// feeds the same action builder, per decision in one pass: the base (the cap, the first matching rule or the
+// default), pattern edits, node edits, the actions (rules 1, 4-7, §5.4), node raise removes. Without edits the
+// tree is the rules' tree bit for bit.
+//
 // Seat-count agnostic: 2-10 seats, any max_postflop_players, open limps on or off; the restrictions of the
 // rule layer are settings of the spot, not structure of the compiler.
 #pragma once
@@ -77,6 +82,52 @@ struct PathWalk {
   std::string location;       // the offending step
 };
 
+// MC21a: a selector step matches edge e of a decision whose actor has seat id `actor_id`; `rank` is the edge's
+// 1-based rank among the node's `nraise` sized raises (0 for other kinds). A chip step matches the amount.
+bool step_matches(const SelStep& st, const std::string& actor_id, const Edge& e, int rank, int nraise);
+
+// MC21a: a selector walk (node_paths.md §9). `step` is the first step that does not resolve (-1 = all did).
+struct SelectorWalk {
+  bool ok = false;
+  std::vector<int32_t> line;  // node ids from the root to the last node reached
+  int32_t step = -1;
+  std::string message;        // why the step does not resolve, naming what the node offers
+};
+
+// MC21a provenance (CompileOptions::provenance; docs/design/mc21.md §7.1): where an action of a decision came
+// from. Kinds: a rule (index = the rule; raises: size = the index in its `raise`), the default (rule 3), the cap
+// (rule 1 and rule 7's restored fold / all-in), or an edit (index = the edit; raises: size = the index in its
+// set_menu `raise`, 0 for add_size): kEditPattern for any op of a pattern edit, else kEditSetMenu / kEditAddSize.
+struct ActionSource {
+  enum Kind : uint8_t { kRule, kDefault, kCap, kEditSetMenu, kEditAddSize, kEditPattern };
+  Kind kind = kDefault;
+  int16_t index = -1;
+  int8_t size = -1;
+  bool merged = false;       // a later size with the amount of an earlier one (raises)
+  bool clamped_min = false;  // raised to the minimum raise
+  bool clamped_max = false;  // pot-limit: above the maximum, played as it
+  bool operator==(const ActionSource&) const = default;
+};
+const char* action_source_name(ActionSource::Kind k);  // "rule", "default", "cap", "set_menu", "add_size", "pattern"
+
+// MC21a: what one tree.edits entry did (CompileResult::edits; spot_v2.md §5.9).
+struct EditStatus {
+  enum Status : uint8_t {
+    kApplied,    // changed at least one decision's actions
+    kNoEffect,   // applied, changed nothing (info)
+    kUnmatched,  // a pattern that matches no decision (warning)
+    kStale,      // `at` does not resolve to a decision, or a raise remove names no raise (error)
+    kError,      // refused: more than 8 raise sizes at a node (error)
+  };
+  Status status = kApplied;
+  int32_t decisions = 0;   // decisions it applied at
+  int32_t changed = 0;     // ... whose actions it changed (measured op by op)
+  int32_t node = -1;       // `at` resolved: the node (node edits: the target; anchored patterns: the anchor)
+  int32_t stale_step = -1;  // kStale of `at`: the 0-based step that does not resolve (at.size(): not a decision)
+  std::string message;     // the diagnostic's message (stale, refused, unmatched, no effect)
+};
+const char* edit_status_name(EditStatus::Status s);  // "applied", "no_effect", "unmatched", "stale", "error"
+
 class PreflopTree {
  public:
   int seats() const { return n_; }
@@ -117,6 +168,23 @@ class PreflopTree {
   // Walks a canonical path; optional "seat:" prefixes are checked against the actor.
   PathWalk walk(std::string_view path) const;
 
+  // MC21a edit selectors (node_paths.md §9): the selector step of a decision's edge ("BTN:R2of2"), a node's
+  // selector ("-" for the root), the walk of a parsed selector (chip steps and seat-less steps allowed), and the
+  // selector of a C4 path (empty if the path does not walk).
+  std::string selector_step(int32_t id, int edge) const;
+  std::string selector(int32_t id) const;
+  SelectorWalk walk_selector(const std::vector<SelStep>& sel) const;
+  std::string selector_of_path(std::string_view path) const;
+
+  // MC21a provenance (filled when compiled with CompileOptions::provenance): per decision the edits applied in
+  // pipeline order (patterns, node menu ops, raise removes), the actions of the rules alone where the edits
+  // changed them (empty elsewhere; edges with child -1), and per edge its sources (raises: every size that
+  // landed on the amount, the first not merged).
+  bool has_provenance() const { return !src_off_.empty(); }
+  std::span<const int16_t> edits_at(int32_t id) const;
+  std::span<const Edge> base_actions(int32_t id) const;
+  std::span<const ActionSource> sources(int32_t id, int edge) const;
+
  private:
   friend class RuleCompiler;
   int n_ = 0;
@@ -129,6 +197,11 @@ class PreflopTree {
   std::vector<int32_t> decisions_;
   std::vector<int64_t> action_offset_;  // decisions + 1
   TreeCounts counts_;
+  // provenance (CSR): per node, per edge (edges_ order)
+  std::vector<uint32_t> node_edit_off_, base_off_, src_off_;
+  std::vector<int16_t> node_edits_;
+  std::vector<Edge> base_edges_;
+  std::vector<ActionSource> src_;
 };
 
 struct CompileOptions {
@@ -140,14 +213,21 @@ struct CompileOptions {
   // /tree/preflop diagnostic. The expansion is iterative, so a deep line costs heap (about 250 bytes per
   // action), never call stack. 10-max at 300bb re-raising by the minimum needs about 3,000.
   size_t max_depth = 10000;
+  // MC21a: fill the tree's provenance (PreflopTree::edits_at, base_actions, sources) for the tree editor and
+  // describe_tree; the engines leave it off.
+  bool provenance = false;
 };
 
 struct CompileResult {
   bool ok = false;
   bool too_large = false;  // stopped at CompileOptions::max_nodes or max_depth (the /tree/preflop diagnostic)
-  PreflopTree tree;        // valid when ok
+  // MC21a: the tree was built. True when ok, and also when the only errors are the edits' (stale or refused
+  // edits: the tree without them, for the editor); the engines take ok.
+  bool built = false;
+  PreflopTree tree;  // valid when built
   Diagnostics
       diagnostics;  // validate()'s errors if any, else the tree's (errors, and info for rules no node uses)
+  std::vector<EditStatus> edits;  // MC21a: per tree.edits entry, when built
 };
 
 // Compiles a RulesSpot. Runs validate() first and stops on its errors (its warnings are not repeated here:

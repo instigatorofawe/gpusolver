@@ -147,7 +147,7 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
   static const char* const kKeys[] = {
       "level",       "level_gte",       "level_lte",        "facing",           "position",
       "seat",        "ip_vs_aggressor", "in_pot_after_gte", "in_pot_after_lte", "limpers_gte",
-      "callers_gte", "eff_bb_lte",      "eff_bb_gte"};
+      "callers_gte", "eff_bb_lte",      "eff_bb_gte",       "aggressor_position", "opener_position"};
   for (const auto& [k, v] : w.items())
     if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* x) { return k == x; }) ==
         std::end(kKeys))
@@ -181,6 +181,16 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
       if (!is_canonical_position(out.position[i]))
         add(rd.d, Diagnostic::kError, ptr + "/position/" + std::to_string(i),
             "unknown position `" + out.position[i] + "` (spot_v2.md §3)");
+  // MC21a: the positions of the last aggressor and of the opener (docs/design/mc21.md §3.3).
+  for (const char* key : {"aggressor_position", "opener_position"}) {
+    std::vector<std::string>& v = std::string_view(key) == "aggressor_position" ? out.aggressor_position
+                                                                                : out.opener_position;
+    if (w.contains(key) && rd.strings(w[key], ptr + "/" + key, v))
+      for (size_t i = 0; i < v.size(); ++i)
+        if (!is_canonical_position(v[i]))
+          add(rd.d, Diagnostic::kError, ptr + "/" + key + "/" + std::to_string(i),
+              "unknown position `" + v[i] + "` (spot_v2.md §3)");
+  }
   if (w.contains("seat")) rd.strings(w["seat"], ptr + "/seat", out.seat);
   if (w.contains("ip_vs_aggressor")) {
     if (!w["ip_vs_aggressor"].is_boolean())
@@ -188,6 +198,17 @@ void parse_when(const json& w, const std::string& ptr, When& out, Reader& rd) {
     else
       out.ip_vs_aggressor = w["ip_vs_aggressor"].get<bool>() ? 1 : 0;
   }
+}
+
+// One `allow` token: its AllowBit, 0 if unknown. "max" (PL3r) is the largest legal raise, the same action as
+// "allin" (pl3r.md §3.1).
+uint8_t allow_bit(const std::string& a) {
+  return a == "fold"                  ? kAllowFold
+         : a == "check"               ? kAllowCheck
+         : a == "call"                ? kAllowCall
+         : a == "raise"               ? kAllowRaise
+         : a == "allin" || a == "max" ? kAllowAllIn
+                                      : 0;
 }
 
 void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out, Reader& rd, Limit limit) {
@@ -206,13 +227,7 @@ void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out,
     if (rd.strings(r["allow"], ptr + "/allow", allow))
       for (size_t i = 0; i < allow.size(); ++i) {
         const std::string& a = allow[i];
-        // "max" (PL3r) is the largest legal raise, the same action as "allin" (pl3r.md §3.1).
-        const uint8_t bit = a == "fold"                 ? kAllowFold
-                            : a == "check"              ? kAllowCheck
-                            : a == "call"               ? kAllowCall
-                            : a == "raise"              ? kAllowRaise
-                            : a == "allin" || a == "max" ? kAllowAllIn
-                                                        : 0;
+        const uint8_t bit = allow_bit(a);
         if (!bit)
           add(rd.d, Diagnostic::kError, ptr + "/allow/" + std::to_string(i),
               "unknown action `" + a + "` (fold, check, call, raise, allin, max)");
@@ -237,6 +252,103 @@ void parse_preflop_rule(const json& r, const std::string& ptr, PreflopRule& out,
       else
         out.raise.push_back(s);
     }
+  }
+}
+
+// MC21a: one tree.edits entry (spot_v2.md §5.9). Structural errors only; what an edit does to the tree (stale
+// selectors, refused actions) is the compiler's (rule_compiler.cpp).
+void parse_edit(const json& e, const std::string& ptr, PreflopEdit& out, Reader& rd) {
+  if (!e.is_object()) {
+    add(rd.d, Diagnostic::kError, ptr, "an edit must be an object");
+    return;
+  }
+  const std::string op = e.contains("op") && e["op"].is_string() ? e["op"].get<std::string>() : "";
+  if (op == "set_menu")
+    out.op = PreflopEdit::Op::kSetMenu;
+  else if (op == "add_size")
+    out.op = PreflopEdit::Op::kAddSize;
+  else if (op == "remove_action")
+    out.op = PreflopEdit::Op::kRemoveAction;
+  else {
+    add(rd.d, Diagnostic::kError, ptr + "/op", "an edit needs `op`: set_menu, add_size or remove_action");
+    return;
+  }
+  for (const auto& [k, v] : e.items()) {
+    const bool common = k == "op" || k == "at" || k == "when" || k == "note" || k == "hint";
+    const bool own = out.op == PreflopEdit::Op::kSetMenu  ? (k == "allow" || k == "raise")
+                     : out.op == PreflopEdit::Op::kAddSize ? k == "size"
+                                                           : k == "action";
+    if (!common && !own) add(rd.d, Diagnostic::kError, ptr + "/" + k, "`" + k + "` is not a member of " + op);
+  }
+  for (const char* k : {"note", "hint"})
+    if (e.contains(k) && !e[k].is_string())
+      add(rd.d, Diagnostic::kError, ptr + "/" + k, std::string("`") + k + "` must be a string");
+  if (e.contains("note") && e["note"].is_string()) out.note = e["note"].get<std::string>();
+  if (e.contains("hint") && e["hint"].is_string()) out.hint = e["hint"].get<std::string>();
+  if (e.contains("at")) {
+    out.has_at = true;
+    if (!e["at"].is_string() || !parse_selector(e["at"].get<std::string>(), out.at))
+      add(rd.d, Diagnostic::kError, ptr + "/at",
+          "bad selector " + e["at"].dump() +
+              ": \"-\" or steps [seat:]F, X, C, A, R, R<k>of<n> (or a C4 path) joined by \"/\"");
+  }
+  if (e.contains("when")) {
+    out.has_when = true;
+    parse_when(e["when"], ptr + "/when", out.when, rd);
+  }
+  if (!out.has_at && !out.has_when)
+    add(rd.d, Diagnostic::kError, ptr, "an edit needs a target: `at` (one node), `when` (a pattern) or both");
+  switch (out.op) {
+    case PreflopEdit::Op::kSetMenu:
+      if (!e.contains("allow") && !e.contains("raise"))
+        add(rd.d, Diagnostic::kError, ptr, "set_menu needs `allow`, `raise` or both");
+      if (e.contains("allow")) {
+        out.has_allow = true;
+        std::vector<std::string> allow;
+        if (rd.strings(e["allow"], ptr + "/allow", allow))
+          for (size_t i = 0; i < allow.size(); ++i) {
+            const uint8_t bit = allow_bit(allow[i]);
+            if (!bit)
+              add(rd.d, Diagnostic::kError, ptr + "/allow/" + std::to_string(i),
+                  "unknown action `" + allow[i] + "` (fold, check, call, raise, allin, max)");
+            out.allow |= bit;
+            out.allow_tokens.push_back(bit);
+          }
+      }
+      if (e.contains("raise")) {
+        out.has_raise = true;
+        const json& z = e["raise"];
+        if (!z.is_array()) {
+          add(rd.d, Diagnostic::kError, ptr + "/raise", "`raise` must be a list of sizes");
+        } else {
+          if (z.size() > size_t(kMaxRaiseSizes))
+            add(rd.d, Diagnostic::kError, ptr + "/raise", "at most 8 raise sizes");
+          for (size_t i = 0; i < z.size(); ++i) {
+            RaiseSize rs;
+            if (!z[i].is_string() || !parse_raise_size(z[i].get<std::string>(), rs))
+              add(rd.d, Diagnostic::kError, ptr + "/raise/" + std::to_string(i),
+                  "bad size " + z[i].dump() + " (Nbb, Nx or Nc with N > 0, optionally +Mbb/caller)");
+            else
+              out.raise.push_back(rs);
+          }
+        }
+      }
+      break;
+    case PreflopEdit::Op::kAddSize:
+      if (!e.contains("size") || !e["size"].is_string() || !parse_raise_size(e["size"].get<std::string>(), out.size))
+        add(rd.d, Diagnostic::kError, ptr + "/size",
+            "add_size needs a `size` (Nbb, Nx or Nc with N > 0, optionally +Mbb/caller)");
+      break;
+    case PreflopEdit::Op::kRemoveAction:
+      if (!e.contains("action") || !e["action"].is_string() ||
+          !parse_sel_step(e["action"].get<std::string>(), out.action, /*seat_ok=*/false))
+        add(rd.d, Diagnostic::kError, ptr + "/action",
+            "remove_action needs an `action`: F, X, C, A, R or R<k>of<n> (no seat)");
+      else if (out.has_when && out.action.kind == SelStep::kRaise)
+        add(rd.d, Diagnostic::kError, ptr + "/action",
+            "a pattern edit removes kinds only (F, X, C, A); to remove its sized raises use set_menu with "
+            "\"raise\": []");
+      break;
   }
 }
 
@@ -447,7 +559,92 @@ std::string raise_size_text(const RaiseSize& s) {
 bool When::always() const {
   return level < 0 && level_gte < 0 && level_lte < 0 && facing == 0 && position.empty() && seat.empty() &&
          ip_vs_aggressor < 0 && in_pot_after_gte < 0 && in_pot_after_lte < 0 && limpers_gte < 0 &&
-         callers_gte < 0 && eff_bb_lte < 0 && eff_bb_gte < 0;
+         callers_gte < 0 && eff_bb_lte < 0 && eff_bb_gte < 0 && aggressor_position.empty() &&
+         opener_position.empty();
+}
+
+const char* edit_op_name(PreflopEdit::Op op) {
+  return op == PreflopEdit::Op::kSetMenu ? "set_menu" : op == PreflopEdit::Op::kAddSize ? "add_size" : "remove_action";
+}
+
+std::string SelStep::text() const {
+  std::string t = seat.empty() ? "" : seat + ":";
+  static const char kLetter[] = {'F', 'X', 'C', 'R', 'A'};
+  t += kLetter[kind];
+  if (chips >= 0) return t + std::to_string(chips);
+  if (kind == kRaise && count > 1) t += std::to_string(rank) + "of" + std::to_string(count);
+  return t;
+}
+
+bool parse_sel_step(std::string_view text, SelStep& out, bool seat_ok) {
+  SelStep st;
+  std::string_view tok = text;
+  if (const size_t c = text.find(':'); c != std::string_view::npos) {
+    if (!seat_ok || !valid_seat_id(text.substr(0, c))) return false;
+    st.seat = std::string(text.substr(0, c));
+    tok = text.substr(c + 1);
+  }
+  if (tok.empty()) return false;
+  const char k = tok[0];
+  const std::string_view rest = tok.substr(1);
+  switch (k) {
+    case 'F': st.kind = SelStep::kFold; break;
+    case 'X': st.kind = SelStep::kCheck; break;
+    case 'C': st.kind = SelStep::kCall; break;
+    case 'R': st.kind = SelStep::kRaise; break;
+    case 'A': st.kind = SelStep::kAllIn; break;
+    default: return false;
+  }
+  if (rest.empty()) {
+    if (st.kind == SelStep::kRaise) st.rank = st.count = 1;
+    out = std::move(st);
+    return true;
+  }
+  if (st.kind != SelStep::kRaise && st.kind != SelStep::kAllIn) return false;
+  // R<k>of<n>: k = 1..n, n = 2..9 (one digit each: 8 sizes and, under pot-limit, the maximum).
+  if (st.kind == SelStep::kRaise && rest.size() == 4 && rest.substr(1, 2) == "of" && rest[0] >= '1' &&
+      rest[0] <= '9' && rest[3] >= '2' && rest[3] <= '9') {
+    st.rank = uint8_t(rest[0] - '0');
+    st.count = uint8_t(rest[3] - '0');
+    if (st.rank > st.count) return false;
+    out = std::move(st);
+    return true;
+  }
+  // A C4 chip step: 0 or [1-9][0-9]{0,14} (input only).
+  if (!seat_ok) return false;
+  if (rest.size() > 15 || (rest.size() > 1 && rest[0] == '0')) return false;
+  int64_t v = 0;
+  for (char c : rest) {
+    if (c < '0' || c > '9') return false;
+    v = v * 10 + (c - '0');
+  }
+  st.chips = v;
+  out = std::move(st);
+  return true;
+}
+
+bool parse_selector(std::string_view text, std::vector<SelStep>& out) {
+  out.clear();
+  if (text == "-") return true;
+  size_t b = 0;
+  for (;;) {
+    const size_t e = text.find('/', b);
+    SelStep st;
+    if (!parse_sel_step(text.substr(b, e == std::string_view::npos ? std::string_view::npos : e - b), st)) {
+      out.clear();
+      return false;
+    }
+    out.push_back(std::move(st));
+    if (e == std::string_view::npos) return true;
+    b = e + 1;
+  }
+}
+
+std::string selector_text(const std::vector<SelStep>& steps) {
+  if (steps.empty()) return "-";
+  std::string t;
+  for (const SelStep& st : steps) t += (t.empty() ? "" : "/") + st.text();
+  return t;
 }
 
 Diagnostics validate(const RulesSpot& sp) {
@@ -507,17 +704,35 @@ Diagnostics validate(const RulesSpot& sp) {
     if (!rule.raise.empty() && !(rule.allow & kAllowRaise))
       add(d, Diagnostic::kWarning, ptr + "/raise",
           "raise sizes without `raise` in `allow` are never offered");
-    for (const std::string& pos : rule.when.position) {
-      const bool alias = n == 2 && pos == "BTN";  // HU: BTN is the SB
-      if (!alias && std::find(names.begin(), names.end(), pos) == names.end())
-        add(d, Diagnostic::kWarning, ptr + "/when/position",
-            "no seat has position " + pos + " with " + std::to_string(n) + " seats (never matches)");
-    }
+    for (const auto& [key, list] : {std::pair{"position", &rule.when.position},
+                                    std::pair{"aggressor_position", &rule.when.aggressor_position},
+                                    std::pair{"opener_position", &rule.when.opener_position}})
+      for (const std::string& pos : *list) {
+        const bool alias = n == 2 && pos == "BTN";  // HU: BTN is the SB
+        if (!alias && std::find(names.begin(), names.end(), pos) == names.end())
+          add(d, Diagnostic::kWarning, ptr + "/when/" + key,
+              "no seat has position " + pos + " with " + std::to_string(n) + " seats (never matches)");
+      }
     if (unconditional >= 0)
       add(d, Diagnostic::kWarning, ptr + "/when",
           "unreachable: rule " + std::to_string(unconditional) + " matches every node");
     else if (rule.when.always())
       unconditional = int(r);
+  }
+  // MC21a: the edits' predicates name positions as rules do.
+  if (sp.edits.size() > size_t(kMaxEdits))
+    add(d, Diagnostic::kError, "/tree/edits", "at most " + std::to_string(kMaxEdits) + " tree edits");
+  for (size_t i = 0; i < sp.edits.size(); ++i) {
+    const PreflopEdit& e = sp.edits[i];
+    if (!e.has_when) continue;
+    const std::string ptr = "/tree/edits/" + std::to_string(i) + "/when";
+    for (const auto& [key, list] : {std::pair{"position", &e.when.position},
+                                    std::pair{"aggressor_position", &e.when.aggressor_position},
+                                    std::pair{"opener_position", &e.when.opener_position}})
+      for (const std::string& pos : *list)
+        if (!(n == 2 && pos == "BTN") && std::find(names.begin(), names.end(), pos) == names.end())
+          add(d, Diagnostic::kWarning, ptr + "/" + key,
+              "no seat has position " + pos + " with " + std::to_string(n) + " seats (never matches)");
   }
   return d;
 }
@@ -624,7 +839,7 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   const std::string tp = base + "/tree";
   for (const auto& [k, v] : t.items())
     if (k != "kind" && k != "max_postflop_players" && k != "open_limps" && k != "capped_raises" &&
-        k != "preflop" && k != "postflop" && k != "leaf_model")
+        k != "preflop" && k != "postflop" && k != "leaf_model" && k != "edits")
       add(d, Diagnostic::kError, tp + "/" + k, "unknown member `" + k + "` of a rules tree");
   rd.integer(t, "max_postflop_players", tp, sp.max_postflop_players, 2, kMaxSeats);
   if (t.contains("open_limps")) {
@@ -651,6 +866,18 @@ ParsedSpot parse_rules_spot(std::string_view text) {
     sp.preflop.resize(rules.size());
     for (size_t r = 0; r < rules.size(); ++r)
       parse_preflop_rule(rules[r], tp + "/preflop/" + std::to_string(r), sp.preflop[r], rd, sp.limit);
+  }
+  // MC21a: tree.edits (spot_v2.md §5.9).
+  if (t.contains("edits")) {
+    const json& ej = t["edits"];
+    if (!ej.is_array()) {
+      add(d, Diagnostic::kError, tp + "/edits", "`edits` must be a list");
+    } else if (ej.size() > size_t(kMaxEdits)) {
+      add(d, Diagnostic::kError, tp + "/edits", "at most " + std::to_string(kMaxEdits) + " tree edits");
+    } else {
+      sp.edits.resize(ej.size());
+      for (size_t i = 0; i < ej.size(); ++i) parse_edit(ej[i], tp + "/edits/" + std::to_string(i), sp.edits[i], rd);
+    }
   }
   if (t.contains("postflop")) {
     if (!t["postflop"].is_array()) {
