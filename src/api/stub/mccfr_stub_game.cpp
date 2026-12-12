@@ -105,11 +105,63 @@ int McNode::live() const {
   return k;
 }
 
+Action preflop_action(const gs::mccfr::rules::PreflopTree& t, int32_t id, const gs::mccfr::rules::Edge& e) {
+  namespace mc = gs::mccfr::rules;
+  const mc::Node& nd = t.node(id);
+  const mc::RulesSpot& sp = t.spot();
+  const int n = t.seats();
+  const int p = nd.actor;
+  const auto commit = t.commit(id);
+  Action x;
+  x.seat = p;
+  x.street_to = e.to;
+  x.total_commit = e.to;
+  int64_t current_bet = sp.bb;
+  for (int q = 0; q < n; ++q) current_bet = std::max(current_bet, commit[size_t(q)]);
+  const int64_t to_call = current_bet - commit[size_t(p)];
+  const int64_t pot = t.pot(id);
+  switch (e.kind) {
+    case mc::ActKind::kFold:
+      x.kind = ActionKind::kFold;
+      x.token = "F";
+      x.label = "Fold";
+      break;
+    case mc::ActKind::kCheck:
+      x.kind = ActionKind::kCheck;
+      x.token = "X";
+      x.label = "Check";
+      break;
+    case mc::ActKind::kCall:
+      x.kind = ActionKind::kCall;
+      x.token = "C";
+      x.label = nd.level == 0 ? (p == mc::sb_seat(n) && nd.facing == mc::Facing::kUnopened ? "Complete" : "Limp")
+                              : "Call";
+      break;
+    case mc::ActKind::kRaise:
+    case mc::ActKind::kAllIn: {
+      const bool raise = e.kind == mc::ActKind::kRaise;
+      x.kind = raise ? ActionKind::kRaise : ActionKind::kAllIn;
+      x.token = mc::PreflopTree::token(e);
+      const double denom = double(pot + to_call);
+      x.pot_fraction = denom > 0 ? double(e.to) / denom : 0;
+      char buf[64];
+      std::snprintf(buf, sizeof buf, "%s %g bb", raise ? "Raise to" : "All-in", double(e.to) / double(sp.bb));
+      x.label = buf;
+      const double f = x.pot_fraction;
+      x.bucket = !raise     ? SizeBucket::kAllIn
+                 : f < 0.40 ? SizeBucket::kSmall
+                 : f <= 0.80 ? SizeBucket::kMedium
+                 : f <= 1.25 ? SizeBucket::kLarge
+                             : SizeBucket::kOverbet;
+    }
+  }
+  return x;
+}
+
 McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
   namespace mc = gs::mccfr::rules;
   const McSpot& sp = spot_;
   const int n = sp.n;
-  const int sb_seat = mc::sb_seat(n);
   mc::CompileResult res = mc::compile(sp.rules);
   if (!res.ok) {
     const std::string why = first_error(res.diagnostics);
@@ -125,54 +177,6 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
   counts_.flop_roots = tc.flop_roots;
   for (size_t k = 0; k < counts_.allin_by_players.size() && k < tc.allin_by_players.size(); ++k)
     counts_.allin_by_players[k] = tc.allin_by_players[k];
-
-  // The stub's action form (labels, pot fractions, size buckets) from a compiled edge.
-  auto make_action = [&](int32_t id, const mc::Node& nd, const McNode& m, const mc::Edge& e) {
-    const int p = nd.actor;
-    Action x;
-    x.seat = p;
-    x.street_to = e.to;
-    x.total_commit = e.to;
-    int64_t current_bet = sp.bb;
-    for (int q = 0; q < n; ++q) current_bet = std::max(current_bet, m.commit[size_t(q)]);
-    const int64_t to_call = current_bet - m.commit[size_t(p)];
-    const int64_t pot = t.pot(id);
-    switch (e.kind) {
-      case mc::ActKind::kFold:
-        x.kind = ActionKind::kFold;
-        x.token = "F";
-        x.label = "Fold";
-        break;
-      case mc::ActKind::kCheck:
-        x.kind = ActionKind::kCheck;
-        x.token = "X";
-        x.label = "Check";
-        break;
-      case mc::ActKind::kCall:
-        x.kind = ActionKind::kCall;
-        x.token = "C";
-        x.label = nd.level == 0 ? (p == sb_seat && nd.facing == mc::Facing::kUnopened ? "Complete" : "Limp") : "Call";
-        break;
-      case mc::ActKind::kRaise:
-      case mc::ActKind::kAllIn: {
-        const bool raise = e.kind == mc::ActKind::kRaise;
-        x.kind = raise ? ActionKind::kRaise : ActionKind::kAllIn;
-        x.token = mc::PreflopTree::token(e);
-        const double denom = double(pot + to_call);
-        x.pot_fraction = denom > 0 ? double(e.to) / denom : 0;
-        char buf[64];
-        std::snprintf(buf, sizeof buf, "%s %g bb", raise ? "Raise to" : "All-in", double(e.to) / double(sp.bb));
-        x.label = buf;
-        const double f = x.pot_fraction;
-        x.bucket = !raise     ? SizeBucket::kAllIn
-                   : f < 0.40 ? SizeBucket::kSmall
-                   : f <= 0.80 ? SizeBucket::kMedium
-                   : f <= 1.25 ? SizeBucket::kLarge
-                               : SizeBucket::kOverbet;
-      }
-    }
-    return x;
-  };
 
   nodes_.resize(t.size());
   const auto dead = t.dead();
@@ -199,7 +203,7 @@ McTree::McTree(McSpot spot) : spot_(std::move(spot)) {
     }
     if (nd.kind == mc::NodeKind::kFlopRoot) m.pot_type = mc::pot_type_name(nd.pot_type);
     for (const mc::Edge& e : t.edges(id)) {
-      m.actions.push_back(make_action(id, nd, m, e));
+      m.actions.push_back(preflop_action(t, id, e));
       m.children.push_back(e.child);
     }
   }

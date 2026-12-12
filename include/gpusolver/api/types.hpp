@@ -376,8 +376,14 @@ enum class SizeSourceKind : uint8_t {
   kAllInThreshold,    // tree.allin_threshold_pct_stack promoted a size to all-in
   kForceAllInSpr,     // tree.force_allin_spr promoted a size to all-in
   kRaiseCapAllIn,     // tree.cap_mode "nl" converted the last allowed bet / raise to all-in
-  kEditAddSize,       // tree.edits[edit_index] op "add_size"
+  kEditAddSize,       // tree.edits[edit_index] op "add_size" (preflop: a node edit's add_size)
   kEditReplaceSizes,  // tree.edits[edit_index] op "replace_sizes"
+  // MC21a, preflop-rooted spots (docs/design/mc21.md §7.2; every action of a decision has sources, fold / check /
+  // call included):
+  kPreflopRule,  // tree.preflop[rule_index] (rule_index -1: the default, rule 3); also MC20a's capped raise sizes
+  kPreflopCap,   // the cap (rule 1) and rule 7: fold, check, the all-in (under pot-limit the maximum)
+  kEditSetMenu,  // tree.edits[edit_index] op "set_menu" at one node
+  kEditPattern,  // tree.edits[edit_index], a pattern edit (`when`), any op
 };
 struct SizeSource {
   SizeSourceKind kind = SizeSourceKind::kConfigBet;
@@ -388,6 +394,9 @@ struct SizeSource {
   int64_t original_amount = 0;  // street-to engine chips before merging / all-in promotion (0 if N/A)
   int32_t edit_index = -1;      // index into tree.edits (>= 0 for edits or raise_cap edit)
   bool clamped_min = false;     // true if raised to min_bet / min-raise
+  // MC21a (preflop): kPreflopRule's rule (-1: the default); a raise above the pot-limit maximum played as it.
+  int32_t rule_index = -1;
+  bool clamped_max = false;
 };
 using SizeSourceVec = std::vector<SizeSource>;
 struct ActionProvenance {
@@ -416,6 +425,13 @@ struct OutlineNode {
   // only); empty when provenance is unknown (e.g. a tree loaded from a file written before E8b, or a backend
   // without provenance).
   ActionProvenanceVec action_provenance;
+  // MC21a (preflop-rooted spots: describe_tree / spot_outline; docs/design/mc21.md §7.2). Paths are C4 (flop roots
+  // are kChance nodes with no child: postflop is not part of the preflop outline).
+  std::string selector;    // the node's edit selector (node_paths.md §9), "BTN:R/SB:F"; empty for postflop nodes
+  int32_t rule = -1;       // decisions: the tree.preflop index of the base menu; -2 the cap, -1 the default (rule 3)
+  I32Vec edits;            // decisions: the tree.edits entries applied here (patterns, node menu ops, raise removes)
+  ActionVec base_actions;  // decisions an edit changed: the actions of the rules alone (removed ones included)
+  std::string pot_type;    // preflop flop roots: limped, srp, 3bp, 4bp, 5bp+
 };
 using OutlineNodeVec = std::vector<OutlineNode>;
 struct TreeOutline {  // template paths, no cards (v0.2)
@@ -427,6 +443,18 @@ struct TreeOutline {  // template paths, no cards (v0.2)
   bool truncated = false;   // the answer stopped at kOutlineMaxNodes
 };
 inline constexpr int32_t kOutlineMaxNodes = 200000;
+
+// ---- Preflop tree edit status (MC21a; docs/design/mc21.md §7.2) ----
+struct PreflopEditStatus {
+  int32_t index = 0;        // into tree.edits as given
+  std::string status;       // "applied", "no_effect", "unmatched", "stale", "error"
+  int32_t decisions = 0;    // decisions it applied at
+  int32_t changed = 0;      // ... whose actions it changed
+  std::string path, selector;  // the node its `at` names (node edits; anchored patterns: the anchor); empty else
+  int32_t stale_step = -1;  // stale `at`: the 0-based step that does not resolve
+  std::string message;      // the diagnostic's message (empty when applied)
+};
+using PreflopEditStatusVec = std::vector<PreflopEditStatus>;
 
 // ---- Tree description (v0.2, E8: gui.md §4; for the tree editor before/after edits) ----
 // Summary of a spot's template tree (with tree.edits applied) without building a solver or arena:
@@ -443,6 +471,13 @@ struct TreeDescription {
   int32_t max_depth = 0;
   std::string spot_key;         // spot key version 3 (includes canonical tree.edits)
   std::string normalized_json;  // normalized gs.spot/2 JSON
+  // MC21a: preflop-rooted spots (the rules tree, tree.edits applied; streets = one preflop entry, chance_nodes =
+  // flop roots). When the tree builds but the spot has errors (stale or refused edits), status carries the first
+  // error and everything else is still filled (the tree without those edits), so the editor can show them.
+  bool preflop = false;
+  PreflopEditStatusVec edits;      // per tree.edits entry
+  I64Vec flop_roots_by_pot_type;   // limped, srp, 3bp, 4bp, 5bp+
+  I64Vec allin_by_players;         // all-in terminals by live seats at the showdown (index 0 .. 10)
 };
 
 // ---- Hand categories (v0.2: W1 contract; E6 classifies; gui_contracts.md §4.2) ----

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "gpusolver/api/types.hpp"
+#include "gpusolver/mccfr/preflop_tree.hpp"
 #include "gpusolver/mccfr/rules.hpp"
 #include "session/solve_backend.hpp"
 
@@ -44,6 +45,10 @@ McSpot parse_mc_spot(const std::string& spot_json);
 // The default spot: 6-max, 100bb, blinds 0.5/1 (bb = 100 chips), no ante, rake-free, the v1 profile of
 // preflop_scope.md §2.2 (the user's first 6-max game, decision 2026-12-07).
 const std::string& default_mc_spot_json();
+
+// The action form (token, label, pot fraction, size bucket) of edge e of decision `id` of a compiled preflop tree:
+// the stub's and the engines' node headers, and the preflop outline (describe_tree, MC21a).
+Action preflop_action(const gs::mccfr::rules::PreflopTree& t, int32_t id, const gs::mccfr::rules::Edge& e);
 
 enum class McKind : uint8_t { kDecision, kFold, kShowdown, kFlop };
 struct McNode {

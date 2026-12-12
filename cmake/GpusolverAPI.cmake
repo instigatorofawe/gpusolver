@@ -117,6 +117,7 @@ add_library(gpusolver_api STATIC
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp
   src/api/poker.cpp
+  src/api/preflop_describe.cpp  # MC21a: describe_tree / spot_outline of preflop-rooted spots
   src/api/registry.cpp
   src/api/spot_api.cpp
   src/api/store_api.cpp

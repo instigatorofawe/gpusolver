@@ -376,6 +376,7 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
 }
 
 TreeDescription describe_tree_impl(const std::string& spot_json, const std::string& from_path, int32_t depth) {
+  if (preflop_rooted_spot(spot_json)) return describe_preflop(spot_json, from_path, depth);  // MC21a
   TreeDescription d;
   d.outline.from_path = from_path;
   const spot::CheckResult c = spot::check(spot_json);

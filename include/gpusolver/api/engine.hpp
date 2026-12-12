@@ -39,11 +39,15 @@ Estimate estimate(const std::string& spot_json, const EngineOptions&) noexcept; 
 // v0.2 (W1 contract, E9; gui_contracts.md §4.4): the template outline of a spot's tree (tree.edits applied)
 // without building a solver, for the tree editor before Build. Same shape as Solution::outline.
 // Errors as check_spot: kInvalidArgument with Status.location = the first diagnostic's JSON pointer.
+// MC21a: a preflop-rooted spot answers its rules tree with tree.edits applied (C4 paths, flop roots as childless
+// chance nodes; `from_path` may also be an edit selector), as describe_tree does.
 TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
 
 // v0.2 (E8; gui.md §4): describes a spot's template tree (with tree.edits applied) without building a solver,
 // returning template node counts, per-street decision counts, normalized spot / spot_key and the pre-order
 // TreeOutline from `from_path` up to `depth` (< 0: all, capped at kOutlineMaxNodes).
+// MC21a: preflop-rooted spots too (docs/design/mc21.md §7.2): per node the selector, the base rule, the edits
+// applied, the rules' actions where edits changed them and per action its sources; per edit its status.
 TreeDescription describe_tree(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept;
 TreeDescription describe_tree(const std::string& spot_json) noexcept;
 

@@ -489,6 +489,8 @@ TreeOutline Solution::outline(const std::string& from_path, int32_t depth) noexc
 
 TreeOutline spot_outline(const std::string& spot_json, const std::string& from_path, int32_t depth) noexcept {
   try {
+    // MC21a: a preflop-rooted spot's outline is its rules tree with tree.edits applied (describe_tree's).
+    if (detail::preflop_rooted_spot(spot_json)) return detail::describe_preflop(spot_json, from_path, depth).outline;
     Status st;
     const std::shared_ptr<const detail::SpotTree> t = detail::spot_tree(spot_json, st);
     if (!t) return failed_outline(from_path, st);

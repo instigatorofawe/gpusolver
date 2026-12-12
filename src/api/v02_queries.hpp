@@ -52,4 +52,11 @@ std::shared_ptr<const SpotTree> spot_tree(const std::string& spot_json, Status& 
 // E8: template tree description (counts + outline + normalized spot/key) without building a solver.
 TreeDescription describe_tree_impl(const std::string& spot_json, const std::string& from_path, int32_t depth);
 
+// MC21a (preflop_describe.cpp): a preflop-rooted spot (check_spot's routing: start.street "preflop", or a rules
+// tree without a street), and its description: the rules tree with tree.edits applied, compiled with provenance.
+// `from_path` is a C4 path or an edit selector. When the tree builds but the spot has errors (stale or refused
+// edits), status is the first error and the rest is filled.
+bool preflop_rooted_spot(const std::string& spot_json);
+TreeDescription describe_preflop(const std::string& spot_json, const std::string& from_path, int32_t depth);
+
 }  // namespace gs::api::detail
