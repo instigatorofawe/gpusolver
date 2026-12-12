@@ -28,6 +28,7 @@ import json
 import math
 import pathlib
 import random
+import re
 import sys
 
 ACTIONS = ("fold", "check", "call", "raise", "allin")  # "max" (PL3r) is the same action as "allin"
@@ -91,6 +92,273 @@ def round_chips(x, unit):
 
 
 # ---------------------------------------------------------------------------------------------------------
+# Tree edits (MC21a; spot_v2.md section 5.9, node_paths.md section 9, docs/design/mc21.md)
+# ---------------------------------------------------------------------------------------------------------
+MAX_EDITS = 1024
+MAX_RAISE_SIZES = 8
+EDIT_OPS = ("set_menu", "add_size", "remove_action")
+SEAT_ID = re.compile(r"[A-Za-z][A-Za-z0-9_+]{0,15}")
+RANKED = re.compile(r"R([1-9])of([2-9])")
+CHIPS = re.compile(r"([RA])(0|[1-9][0-9]{0,14})")
+
+
+class Step:
+    """One step of an edit selector: [seat:] F | X | C | A | R | R<k>of<n>, or (input only) a C4 chip step
+    R<to> / A<to>. kind is the C4 letter; plain R is rank 1 of count 1."""
+
+    def __init__(self, seat, kind, rank=0, count=0, chips=None):
+        self.seat, self.kind, self.rank, self.count, self.chips = seat, kind, rank, count, chips
+
+    def matches(self, actor_id, kind, to, rank, nraise):
+        if self.seat is not None and self.seat != actor_id:
+            return False
+        if self.kind != kind:
+            return False
+        if self.chips is not None:
+            return self.chips == to
+        if kind == "R":
+            return nraise == self.count and rank == self.rank
+        return True
+
+    def text(self):
+        t = (self.seat + ":") if self.seat is not None else ""
+        if self.chips is not None:
+            return t + "%s%d" % (self.kind, self.chips)
+        if self.kind == "R" and self.count > 1:
+            return t + "R%dof%d" % (self.rank, self.count)
+        return t + self.kind
+
+
+def parse_step(text, seat_ok=True):
+    seat = None
+    tok = text
+    if ":" in text:
+        seat, tok = text.split(":", 1)
+        if not seat_ok or not SEAT_ID.fullmatch(seat):
+            raise ValueError("bad selector step %r" % text)
+    if tok in ("F", "X", "C", "A"):
+        return Step(seat, tok)
+    if tok == "R":
+        return Step(seat, "R", 1, 1)
+    m = RANKED.fullmatch(tok)
+    if m:
+        k, n = int(m.group(1)), int(m.group(2))
+        if k > n:
+            raise ValueError("bad selector step %r: rank above the count" % text)
+        return Step(seat, "R", k, n)
+    m = CHIPS.fullmatch(tok)
+    if m and seat_ok:
+        return Step(seat, m.group(1), chips=int(m.group(2)))
+    raise ValueError("bad selector step %r" % text)
+
+
+def parse_selector(text):
+    """'-' (the first decision) or steps joined by '/': [] or [Step]."""
+    if not isinstance(text, str):
+        raise ValueError("`at` must be a string")
+    if text == "-":
+        return []
+    return [parse_step(t) for t in text.split("/")]
+
+
+class Edit:
+    """A parsed tree.edits entry. allow: normalized kinds ("max" -> "allin"), allow_raw the tokens as written."""
+
+    def __init__(self, doc):
+        if not isinstance(doc, dict):
+            raise ValueError("an edit must be an object")
+        self.op = doc.get("op")
+        if self.op not in EDIT_OPS:
+            raise ValueError("unknown edit op %r" % (self.op,))
+        members = {"set_menu": {"allow", "raise"}, "add_size": {"size"}, "remove_action": {"action"}}[self.op]
+        for k in doc:
+            if k not in members | {"op", "at", "when", "note", "hint"}:
+                raise ValueError("edit member %r is not one of op %s" % (k, self.op))
+        self.at = parse_selector(doc["at"]) if "at" in doc else None
+        self.when = doc.get("when")
+        if self.when is not None and not isinstance(self.when, dict):
+            raise ValueError("`when` must be an object")
+        if self.at is None and self.when is None:
+            raise ValueError("an edit needs `at`, `when` or both")
+        self.pattern = self.when is not None
+        self.allow_raw = doc.get("allow")
+        self.allow = None if self.allow_raw is None else ["allin" if a == "max" else a for a in self.allow_raw]
+        self.raise_ = doc.get("raise")
+        self.size = doc.get("size")
+        self.action = None
+        if self.op == "set_menu":
+            if self.allow is None and self.raise_ is None:
+                raise ValueError("set_menu needs `allow` or `raise`")
+            if self.allow is not None and (not self.allow or any(a not in ACTIONS for a in self.allow)):
+                raise ValueError("bad allow %r" % (self.allow_raw,))
+            if self.raise_ is not None:
+                if len(self.raise_) > MAX_RAISE_SIZES:
+                    raise ValueError("at most 8 sizes")
+                for z in self.raise_:
+                    parse_size(z)
+        elif self.op == "add_size":
+            parse_size(self.size)
+        else:
+            self.action = parse_step(doc.get("action", ""), seat_ok=False)
+            if self.pattern and self.action.kind == "R":
+                raise ValueError("a pattern edit removes kinds only (F, X, C, A)")
+
+    def raise_remove(self):
+        return self.op == "remove_action" and self.action.kind == "R"
+
+
+def apply_menu_op(spot, e, i, menu, report):
+    """Steps 2-3 of the menu pipeline: one set_menu, add_size or kind remove (spot_v2.md section 5.9)."""
+    if e.op == "set_menu":
+        if e.allow is not None:
+            menu.allow = set(e.allow)
+            menu.allow_src = i
+        if e.raise_ is not None:
+            menu.sizes = [(z, ("edit", i, j)) for j, z in enumerate(e.raise_)]
+            if e.raise_:
+                menu.allow.add("raise")
+    elif e.op == "add_size":
+        z = parse_size(e.size)
+        if all(parse_size(x) != z for x, _ in menu.sizes):
+            if len(menu.sizes) >= MAX_RAISE_SIZES:
+                report.error(i, "/size", "more than 8 raise sizes")
+                return
+            menu.sizes.append((e.size, ("edit", i, 0)))
+        menu.allow.add("raise")
+    else:  # a kind remove; raise removes act on the built list (step 5)
+        k = {"F": "fold", "X": "check", "C": "call", "A": "allin"}[e.action.kind]
+        menu.allow.discard(k)
+
+
+class EditReport:
+    """Per edit: decisions it applied at, decisions it changed, stale step, errors; the edit diagnostics as
+    (severity, pointer) with the aggregation of spot_v2.md section 5.9 (one per edit and condition)."""
+
+    def __init__(self, n):
+        self.matched = [0] * n
+        self.changed = [0] * n
+        self.fail_step = [-1] * n      # the selector step that does not resolve
+        self.not_decision = [False] * n  # `at` resolves to a terminal or a flop root
+        self.target = [None] * n       # node edits: the C4 path of the node
+        self.action_stale = [False] * n
+        self.errors = {}               # edit -> pointer suffix (an error found while building)
+        self.notes = {}                # (edit, pointer suffix, code) -> severity
+
+    def error(self, i, ptr, message):
+        self.errors.setdefault(i, ptr)
+
+    def note(self, i, ptr, code, severity):
+        self.notes.setdefault((i, ptr, code), severity)
+
+    def finish(self, spot):
+        """[(status, decisions, changed, step)] per edit and [(severity, pointer)] diagnostics."""
+        statuses, diags = [], []
+        for i, e in enumerate(spot.edits):
+            base = "/tree/edits/%d" % i
+            if i in self.errors:
+                st, step = "error", -1
+                diags.append(("error", base + self.errors[i]))
+            elif e.at is not None and (self.fail_step[i] >= 0 or self.not_decision[i]):
+                st, step = "stale", self.fail_step[i] if self.fail_step[i] >= 0 else len(e.at)
+                diags.append(("error", base + "/at"))
+            elif self.action_stale[i]:
+                st, step = "stale", -1
+                diags.append(("error", base + "/action"))
+            elif e.pattern and self.matched[i] == 0:
+                st, step = "unmatched", -1
+                diags.append(("warning", base))
+            elif self.changed[i] == 0:
+                st, step = "no_effect", -1
+                diags.append(("info", base))
+            else:
+                st, step = "applied", -1
+            statuses.append([st, self.matched[i], self.changed[i], step])
+        for (i, ptr, code), sev in sorted(self.notes.items()):
+            diags.append((sev, "/tree/edits/%d%s" % (i, ptr)))
+        return statuses, sorted(diags)
+
+
+def limp_refused(spot, st, p, to):
+    """Rule 4a refuses this passive action (open limps off, not the SB completing when folded to)."""
+    return not spot.open_limps and is_limp(spot, st, p, to) and not folded_to_sb(spot, st, p)
+
+
+def edited_actions(spot, st, p, capped, patterns, node_edits, report, path):
+    """The menu pipeline of spot_v2.md section 5.9 at one decision: the base, pattern edits, node menu ops (list
+    order), the actions (rules 1, 4-7, section 5.4), node raise removes. Records statuses and diagnostics.
+    Returns (actions, the base's actions, edits applied in order, per action its sources)."""
+    menu, _rule = base_menu(spot, st, p, capped)
+    acts = build_actions(spot, st, p, menu, capped)
+    base = acts
+    ops = list(patterns) + [i for i in node_edits if not spot.edits[i].raise_remove()]
+    removes = [i for i in node_edits if spot.edits[i].raise_remove()]
+    applied = []
+    for i in ops:
+        apply_menu_op(spot, spot.edits[i], i, menu, report)
+        new = build_actions(spot, st, p, menu, capped)
+        report.matched[i] += 1
+        report.changed[i] += new != acts
+        applied.append(i)
+        acts = new
+    outcomes = []
+    acts = build_actions(spot, st, p, menu, capped, outcomes)
+    raises = [a for a in acts if a[1] == "raise"]
+    gone = set()
+    for i in removes:
+        report.matched[i] += 1
+        applied.append(i)
+        a = spot.edits[i].action
+        if len(raises) == a.count:
+            gone.add(raises[a.rank - 1][2])
+            report.changed[i] += 1
+        else:
+            report.action_stale[i] = True
+    final = [a for a in acts if not (a[1] == "raise" and a[2] in gone)]
+    # Diagnostics: what the menu's edit asked for and the node does not offer, sizes clamped or dropped.
+    to_call = st.current_bet - st.commit[p]
+    allin_to = eff_allin(spot, st, p)
+    kinds = {a[1] for a in acts}
+    k = menu.allow_src
+    if k >= 0:
+        ek = spot.edits[k]
+        sev = "info" if ek.pattern else "warning"
+        for j, tok in enumerate(ek.allow):
+            if tok not in menu.allow:
+                continue
+            why = None
+            if tok == "fold" and to_call == 0:
+                why = "nothing to fold to"
+            elif tok == "call" and to_call > 0 and "call" not in kinds:
+                why = "the cap" if capped else \
+                    "open limps off" if limp_refused(spot, st, p, call_to(spot, st, p)) else None
+            elif tok == "check" and to_call == 0 and "check" not in kinds and limp_refused(spot, st, p, st.commit[p]):
+                why = "open limps off"
+            elif tok == "raise" and not st.can_raise[p] and allin_to > st.current_bet:
+                why = "betting is not reopened"
+            if why:
+                report.note(k, "/allow/%d" % j, why, sev)
+    if outcomes:
+        for (expr, src), (amount, cmin, cmax, dropped) in zip(menu.sizes, outcomes):
+            if src[0] != "edit":
+                continue
+            i, j = src[1], src[2]
+            ptr = "/raise/%d" % j if spot.edits[i].op == "set_menu" else "/size"
+            if dropped:
+                report.note(i, ptr, "dropped", "info" if "allin" in kinds else "warning")
+            else:
+                if cmin:
+                    report.note(i, ptr, "min", "info")
+                if cmax:
+                    report.note(i, ptr, "plmax", "warning")
+    if not final:
+        last = applied[-1] if applied else None
+        if last is None:
+            raise TreeError("no legal action at " + path, "/tree/preflop")
+        raise TreeError("no legal action at " + path + " after the tree edits", "/tree/edits/%d" % last)
+    return final, base, applied
+
+
+# ---------------------------------------------------------------------------------------------------------
 # Game state
 # ---------------------------------------------------------------------------------------------------------
 HOLE_CARDS = {"nlhe": 2, "plo4": 4, "plo5": 5, "plo6": 6}
@@ -141,6 +409,10 @@ class Spot:
             raise ValueError("tree.capped_raises must be allin or rules")
         self.rules = tree.get("preflop", [])
         self.sb_seat, self.bb_seat = blind_seats(self.n)
+        # MC21a: tree.edits, per-node and pattern edits over the rules (spot_v2.md section 5.9, docs/design/mc21.md).
+        self.edits = [Edit(e) for e in tree.get("edits", [])]
+        if len(self.edits) > MAX_EDITS:
+            raise ValueError("at most %d tree edits" % MAX_EDITS)
 
     def initial_state(self):
         n = self.n
@@ -173,11 +445,13 @@ class Spot:
         st.current_bet = max([self.bb] + commit)
         st.min_raise_inc = self.bb
         st.last_aggressor = -1
+        st.opener = -1                # MC21a: the seat that made the first raise (opener_position)
         st.callers = 0                # callers of the current bet level (limpers at level 0)
         st.limpers = 0
         st.allin_bet = False          # the current bet was set by an all-in
         st.to_act = (self.bb_seat + 1) % n
         st.path = []
+        st.sel = []                   # MC21a: the node's edit selector steps (node_paths.md section 9)
         return st
 
 
@@ -284,6 +558,14 @@ def facing_of(st):
     return "limp" if st.limpers > 0 else "unopened"
 
 
+def position_in(spot, q, names):
+    """Seat q's canonical position is listed (heads-up the SB also answers to BTN)."""
+    own = {spot.positions[q]}
+    if spot.n == 2 and q == spot.sb_seat:
+        own.add("BTN")
+    return bool(own & set(names))
+
+
 def matches(spot, st, p, when):
     if not when:
         return True
@@ -298,12 +580,14 @@ def matches(spot, st, p, when):
         f = when["facing"]
         if facing_of(st) not in (f if isinstance(f, list) else [f]):
             return False
-    if "position" in when:
-        names = {spot.positions[p]}
-        if spot.n == 2 and p == spot.sb_seat:
-            names.add("BTN")
-        if not names & set(when["position"]):
-            return False
+    if "position" in when and not position_in(spot, p, when["position"]):
+        return False
+    # MC21a: the positions of the last aggressor and of the opener (the first raise); never at level 0.
+    if "aggressor_position" in when and (st.last_aggressor < 0 or
+                                         not position_in(spot, st.last_aggressor, when["aggressor_position"])):
+        return False
+    if "opener_position" in when and (st.opener < 0 or not position_in(spot, st.opener, when["opener_position"])):
+        return False
     if "seat" in when and spot.ids[p] not in when["seat"]:
         return False
     if "ip_vs_aggressor" in when:
@@ -328,18 +612,30 @@ def matches(spot, st, p, when):
     return True
 
 
-def legal_actions(spot, st, p):
-    """[(token, kind, street_to)] in canonical action order: fold, check, call, raises ascending, all-in."""
-    to_call = st.current_bet - st.commit[p]
-    allin_to = eff_allin(spot, st, p)
-    capped = st.in_pot_after(p) > spot.max_post
-    allow, sizes = {"fold", "check", "call"}, []  # rule 3: no matching rule, passive options only
-    for r in spot.rules:
-        if matches(spot, st, p, r.get("when")):
+class Menu:
+    """The input of the action builder at one decision (spot_v2.md section 5.9): the allowed kinds, the raise sizes
+    with their sources, and per allowed kind where it came from. Edits change a menu; they never build actions."""
+
+    def __init__(self, allow, sizes):
+        self.allow = set(allow)       # "fold", "check", "call", "raise", "allin"
+        self.sizes = list(sizes)      # [(size text, source)]: ("rule", r, j) or ("edit", i, j)
+        self.allow_src = -1           # the edit whose set_menu `allow` is the menu's (-1: the base)
+
+
+RULE_CAP, RULE_DEFAULT = -2, -1
+
+
+def base_menu(spot, st, p, capped):
+    """Step 1 of the menu pipeline: the cap's menu (rule 1, with MC20a's sizes), else the first matching rule,
+    else the default (rule 3). Returns (menu, rule index or RULE_CAP / RULE_DEFAULT)."""
+    allow, sizes, rule = {"fold", "check", "call"}, [], RULE_DEFAULT  # rule 3: passive options only
+    for r, x in enumerate(spot.rules):
+        if matches(spot, st, p, x.get("when")):
             # "max" (the largest legal raise) and "allin" are one action kind: under no-limit the all-in,
             # under pot-limit the pot-limit maximum, an all-in only when the stack is at most that maximum.
-            allow = {"allin" if a == "max" else a for a in r["allow"]}
-            sizes = list(r.get("raise", []))
+            allow = {"allin" if a == "max" else a for a in x["allow"]}
+            sizes = [(e, ("rule", r, j)) for j, e in enumerate(x.get("raise", []))]
+            rule = r
             break
     if capped:
         # Rule 1: fold, check or all-in. With capped_raises "rules" (MC20a) also the raise sizes of the matching
@@ -347,7 +643,19 @@ def legal_actions(spot, st, p):
         if spot.capped_raises == "rules" and "raise" in allow:
             allow = {"fold", "check", "allin", "raise"}
         else:
-            allow, sizes = {"fold", "check", "allin"}, []
+            allow, sizes, rule = {"fold", "check", "allin"}, [], RULE_CAP
+    return Menu(allow, sizes), rule
+
+
+def build_actions(spot, st, p, menu, capped, outcomes=None):
+    """[(token, kind, street_to)] in canonical action order (fold, check, call, raises ascending, all-in) from a
+    menu: rules 1 and 4-7 and the sizes of section 5.4. `outcomes`, when given, receives per menu size
+    (amount or None, clamped_min, clamped_max, dropped); evaluated sizes only."""
+    to_call = st.current_bet - st.commit[p]
+    allin_to = eff_allin(spot, st, p)
+    allow = set(menu.allow)
+    if capped:
+        allow.discard("call")  # rule 1: a capped seat never calls by its menu (an edit cannot give it one)
     fold_ok = "fold" in allow and to_call > 0
     check_ok = "check" in allow and to_call == 0
     # A call, or an all-in that does not exceed the current bet (the all-in *is* the call).
@@ -375,7 +683,7 @@ def legal_actions(spot, st, p):
     raises = set()
     if "raise" in allow and st.can_raise[p] and allin_to > st.current_bet:
         min_to = st.current_bet + st.min_raise_inc
-        for expr in sizes:
+        for expr, _src in menu.sizes:
             kind, v, per_caller = parse_size(expr)
             if kind == "bb":
                 r = v * spot.bb
@@ -384,12 +692,20 @@ def legal_actions(spot, st, p):
             else:
                 r = v
             r += per_caller * spot.bb * st.callers
-            r = round_chips(r, spot.unit)
-            r = max(r, min_to)
+            rounded = round_chips(r, spot.unit)
+            r = max(rounded, min_to)
+            out = [None, rounded < min_to, False, False]
             if pmax is not None and pmax < allin_to:
+                out[2] = rounded > pmax
                 r = min(r, pmax)  # pot-limit: a size above the maximum plays as the maximum
             elif r >= allin_to:
+                out[3] = True
+                if outcomes is not None:
+                    outcomes.append(tuple(out))
                 continue  # the all-in, if allowed, covers it
+            out[0] = r
+            if outcomes is not None:
+                outcomes.append(tuple(out))
             raises.add(r)
     if allin_ok and pmax is not None and pmax < allin_to:
         raises.add(pmax)  # pot-limit "max" below the effective all-in: a raise to the pot-limit maximum
@@ -399,6 +715,12 @@ def legal_actions(spot, st, p):
     if allin_ok:
         acts.append(("A%d" % allin_to, "allin", allin_to))  # may be an incomplete raise
     return acts
+
+
+def legal_actions(spot, st, p):
+    """The actions of a decision without edits: the base menu (rule 1, the first matching rule, rule 3) built."""
+    capped = st.in_pot_after(p) > spot.max_post
+    return build_actions(spot, st, p, base_menu(spot, st, p, capped)[0], capped)
 
 
 def apply(spot, st, p, act):
@@ -425,6 +747,8 @@ def apply(spot, st, p, act):
                 s.acted[q] = False  # everyone else has to respond
             if full:
                 s.min_raise_inc = inc
+            if s.level == 0:
+                s.opener = p
             s.level += 1
             s.last_aggressor = p
             s.callers = 0
@@ -478,16 +802,41 @@ class Counts:
         self.max_actions = 0
 
 
-def walk(spot, visit=None):
-    """Depth-first enumeration in action order. visit(kind, state, actor, actions) for every node."""
-    counts = Counts()
+def edge_steps(spot, p, acts):
+    """Per action of a decision: (kind letter, amount, rank among the raises, raise count, selector step)."""
+    nraise = sum(1 for a in acts if a[1] == "raise")
+    out, k = [], 0
+    for tok, kind, to in acts:
+        letter = tok[0]
+        if kind == "raise":
+            k += 1
+            step = "R" if nraise == 1 else "R%dof%d" % (k, nraise)
+            out.append((letter, to, k, nraise, spot.ids[p] + ":" + step))
+        else:
+            out.append((letter, to, 0, nraise, spot.ids[p] + ":" + letter))
+    return out
 
-    def rec(st):
+
+def walk(spot, visit=None):
+    """Depth-first enumeration in action order. visit(kind, state, actor, actions) for every node. With tree.edits
+    the returned counts carry `edit_report` (EditReport) and `statuses`, `edit_diagnostics` (its finish())."""
+    counts = Counts()
+    edits = spot.edits
+    report = EditReport(len(edits)) if edits else None
+    patterns = [i for i, e in enumerate(edits) if e.pattern and e.at is None]
+
+    def rec(st, pending, scope):
         live = st.live()
+        path = "/".join(st.path) or "-"
+        # Edits whose selector ends here: node edits apply here, anchored patterns from here down.
+        done = [i for i, m in pending if m == len(edits[i].at)]
+        if done:
+            scope = tuple(sorted(set(scope) | {i for i in done if edits[i].pattern}))
         if len(live) == 1:
             counts.fold_terminals += 1
             if visit:
                 visit("fold", st, -1, [])
+            ends(pending, done)
             return
         p = next_actor(st)
         # Everyone else folded or all-in and the actor already matches: nothing left to decide.
@@ -496,6 +845,7 @@ def walk(spot, visit=None):
             if not others_with_chips and st.commit[p] >= call_to(spot, st, p):
                 p = None
         if p is None:
+            ends(pending, done)
             with_chips = [q for q in live if st.behind[q] > 0]
             if len(with_chips) <= 1:
                 k = len(live)
@@ -511,21 +861,53 @@ def walk(spot, visit=None):
             if visit:
                 visit("flop", st, -1, [])
             return
-        acts = legal_actions(spot, st, p)
-        if not acts:
-            raise TreeError("no legal action at " + ("/".join(st.path) or "-"), "/tree/preflop")
+        if edits:
+            capped = st.in_pot_after(p) > spot.max_post
+            here = [i for i in patterns + list(scope) if matches(spot, st, p, edits[i].when)]
+            here.sort()
+            node_edits = [i for i in done if not edits[i].pattern]
+            for i in node_edits:
+                report.target[i] = path
+            acts = edited_actions(spot, st, p, capped, here, node_edits, report, path)[0]
+        else:
+            acts = legal_actions(spot, st, p)
+            if not acts:
+                raise TreeError("no legal action at " + path, "/tree/preflop")
         counts.decisions += 1
         counts.actions += len(acts)
         counts.max_actions = max(counts.max_actions, len(acts))
         if visit:
             visit("decision", st, p, acts)
-        for a in acts:
+        steps = edge_steps(spot, p, acts)
+        moving = [(i, m) for i, m in pending if m < len(edits[i].at)]
+        followed = set()
+        for a, (letter, to, rank, nraise, sel) in zip(acts, steps):
+            nxt = []
+            for i, m in moving:
+                if edits[i].at[m].matches(spot.ids[p], letter, to, rank, nraise):
+                    nxt.append((i, m + 1))
+                    followed.add(i)
             s = apply(spot, st, p, a)
             s.to_act = (p + 1) % st.n
-            rec(s)
+            s.sel = st.sel + [sel]
+            rec(s, nxt, scope)
+        for i, m in moving:
+            if i not in followed:
+                report.fail_step[i] = m
+
+    def ends(pending, done):
+        """A terminal or flop root: selectors that end here name no decision, longer ones step past it."""
+        for i in done:
+            report.not_decision[i] = True
+        for i, m in pending:
+            if m < len(edits[i].at):
+                report.fail_step[i] = m
 
     sys.setrecursionlimit(100000)
-    rec(spot.initial_state())
+    rec(spot.initial_state(), [(i, 0) for i, e in enumerate(edits) if e.at is not None], ())
+    if report:
+        counts.edit_report = report
+        counts.statuses, counts.edit_diagnostics = report.finish(spot)
     return counts
 
 
@@ -609,6 +991,8 @@ def path_vectors(spot, name):
             v["actions"] = [a[0] for a in acts]
         if kind == "flop":
             v["pot_type"] = pot_type(st.level)
+        if spot.edits:  # MC21a: the node's edit selector (node_paths.md section 9)
+            v["selector"] = "/".join(st.sel) or "-"
         out.append(v)
 
     walk(spot, visit)
