@@ -296,7 +296,8 @@ void add_mc21b_steps(const GateHooks& hooks) {
     u->P->command("edit.undo");
     u->set_field(PreflopTabModel::kOpenAt0 + 3, "2bb, 2.5bb");
     u->h.app->answer_confirm(DialogChoice::kDestructive);  // Remove them
-    u->need(u->edits().size() == 2, "Remove them: the BB's edit gone (" + std::to_string(u->edits().size()) + ")");
+    // Both node edits name BTN:R (the BB's 3-bet and the capped BB's squeeze): the pattern stays.
+    u->need(u->edits().size() == 1, "Remove them: both node edits gone (" + std::to_string(u->edits().size()) + ")");
     u->h.record("mc21b-stale-prompt", u->ok, u->verdict("BTN open 2bb, 2.5bb: Re-anchor, Undo, Remove them"));
     // A stale edit in the editor (left by Undo over a hand-edited list): Re-anchor ▾ there.
     u->P->command("edit.undo");
@@ -313,10 +314,10 @@ void add_mc21b_steps(const GateHooks& hooks) {
     if (u->lost("mc21b-stale-editor") || !u->win()) return true;
     if (!u->m().idle() || u->h.waited() < 2) return false;
     u->start();
-    u->need(std::string(u->ps().get_tree_edits_text()) == "1 edit no longer matches" && u->ps().get_tree_edits_error(),
+    u->need(std::string(u->ps().get_tree_edits_text()) == "2 edits no longer match" && u->ps().get_tree_edits_error(),
             "the row in red ('" + std::string(u->ps().get_tree_edits_text()) + "')");
-    u->need(u->m().stale_count() == 1 && u->win()->get_stale_count() == 1 && !u->win()->get_can_apply(),
-            "one stale edit, Apply blocked");
+    u->need(u->m().stale_count() == 2 && u->win()->get_stale_count() == 2 && !u->win()->get_can_apply(),
+            "two stale edits, Apply blocked");
     u->theme(false);
     return true;
   });
@@ -332,13 +333,17 @@ void add_mc21b_steps(const GateHooks& hooks) {
     if (u->h.waited() < 2) return false;
     u->h.shot(u->win()->window(), "mc21b_editor_stale_dark.png");
     u->theme(false);
-    for (const auto& e : u->m().edit_rows())
-      if (e.stale) u->win()->invoke_reanchor(e.index, e.preselect >= 0 ? e.preselect : 0);
     return true;
   });
+  // Re-anchor ▾ one stale edit at a time (each answer re-lists them), then Apply.
   add("mc21b-reanchor", [u] {
     if (u->lost("mc21b-reanchor") || !u->win()) return true;
     if (!u->m().idle() || u->h.waited() < 2) return false;
+    for (const auto& e : u->m().edit_rows())
+      if (e.stale && u->h.waited() < 40) {
+        u->win()->invoke_reanchor(e.index, e.preselect >= 0 ? e.preselect : 0);
+        return false;
+      }
     u->need(u->m().stale_count() == 0 && u->win()->get_can_apply(), "re-anchored: Apply enabled");
     u->ed().commit();
     u->need(!u->ed().visible() && std::string(u->ps().get_tree_edits_text()) == "2 spots, 1 pattern edited",
@@ -354,8 +359,8 @@ void add_mc21b_steps(const GateHooks& hooks) {
   add("mc21b-solve", [u] {
     if (u->lost("mc21b-solve")) return true;
     const auto st = u->P->workspace()->job().state();
-    if (st == gs::api::JobState::kEmpty && u->h.waited() >= 40) {
-      u->h.record("mc21b-solve", false, "Build ran nothing (blocked '" + std::string(u->ts().get_blocked_text()) +
+    if ((st == gs::api::JobState::kEmpty && u->h.waited() >= 40) || st == gs::api::JobState::kFailed) {
+      u->h.record("mc21b-solve", false, "Build failed or ran nothing (blocked '" + std::string(u->ts().get_blocked_text()) +
                                             "', row '" + std::string(u->ps().get_tree_edits_text()) + "')");
       u->P->close_now();
       u->P = nullptr;
@@ -365,7 +370,12 @@ void add_mc21b_steps(const GateHooks& hooks) {
       u->P->command("solver.go");
       return false;
     }
-    if (st != gs::api::JobState::kFinished) return false;
+    // The stub trains until the stop conditions (600 s): a few seconds of Go, then Stop.
+    if (st == gs::api::JobState::kRunning && u->h.waited() >= 30 && !u->h.saw("command:solver.stop"))
+      u->P->command("solver.stop");
+    if (u->h.waited() == 590)
+      u->h.info("mc21b-solve-state", "job state " + std::to_string(int(st)));
+    if (st != gs::api::JobState::kFinished && st != gs::api::JobState::kStopped) return false;
     u->P->command("view.tab.browser");
     u->P->workspace()->browser().go_to("F/F/F/R250/F");
     return true;
