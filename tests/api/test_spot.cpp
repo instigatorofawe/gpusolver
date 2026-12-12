@@ -1010,7 +1010,8 @@ TEST(spot_check_tree_budget) {
     const auto* d = find_diag(c.diagnostics, "/tree", 2);
     CHECK(d && d->message.find("tree too large") != std::string::npos);
     std::printf("  check_spot of a pathological grid: %.1f ms\n", ms);
-    CHECK(ms < 500);  // ~tens of ms in Release; generous for Debug and a loaded machine
+    CHECK(ms < 500 * gs::test::time_scale());  // ~tens of ms in Release; generous for Debug, a loaded machine
+                                               // and (time scale) sanitizers: 604 ms under ASan, 2026-12-12
     const auto e = gs::api::estimate(text, gs::api::EngineOptions{});
     CHECK(e.status.code == gs::api::Code::kInvalidArgument && e.status.location == "/tree");
     CHECK(!e.fits_ram && !e.warnings.empty() && e.bytes_available > 0);
