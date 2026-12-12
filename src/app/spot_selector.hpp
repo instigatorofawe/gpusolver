@@ -81,9 +81,10 @@ struct SpotEntry {
 // `max_raises`), one limp and the first call of an open all-in, and lists the decision nodes of the common
 // lines in group order (unopened, limp, raised after a limp, open, 3-bet, ...), each group in walk order. At
 // most `max_nodes` line queries; `cancelled` is polled between them (a closing window, a rebuilt tree).
-// Errors end the walk with what was found.
+// Errors end the walk with what was found. MC21b (mc21.md §7.3): with `big_blind` (chips per bb) > 0, a raise that
+// was one of several sizes at its node is named with its size ("BTN vs BB 3-bet 13bb", "BB vs BTN open 2bb").
 std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,
                                          int max_raises = 4, size_t max_nodes = 4000,
-                                         const std::function<bool()>& cancelled = {});
+                                         const std::function<bool()>& cancelled = {}, double big_blind = 0);
 
 }  // namespace gs::app

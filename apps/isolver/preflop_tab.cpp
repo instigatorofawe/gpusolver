@@ -502,9 +502,12 @@ void PreflopTabController::start_walk() {
   std::weak_ptr<bool> alive = alive_;
   // The thread itself reads no state of the controller (stop_walk may detach it): only the posted result
   // touches it, on the UI thread, after checking that the controller is alive and this walk was not cancelled.
-  walker_ = std::thread([this, sol, cancel, alive] {
+  // MC21b: titles name a raise's size where its node offers several.
+  const double bb = gs::app::spot_big_blind(ws_->browse_mode() ? ws_->loader().spot_json()
+                                                                : ws_->document().doc().spot_json);
+  walker_ = std::thread([this, sol, cancel, alive, bb] {
     auto list = gs::app::preflop_spot_list([&](const std::string& path) { return sol->line(path); }, 4, 4000,
-                                           [&] { return cancel->load(); });
+                                           [&] { return cancel->load(); }, bb);
     if (cancel->load()) return;
     slint::invoke_from_event_loop([this, alive, cancel, list = std::move(list)]() mutable {
       const auto live = alive.lock();

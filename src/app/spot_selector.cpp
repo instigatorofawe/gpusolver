@@ -181,7 +181,8 @@ FlopRootPanel flop_root_panel(const gs::api::NodeView& node) {
 }
 
 std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult(const std::string&)>& line_of,
-                                         int max_raises, size_t max_nodes, const std::function<bool()>& cancelled) {
+                                         int max_raises, size_t max_nodes, const std::function<bool()>& cancelled,
+                                         double big_blind) {
   static constexpr const char* kGroups[] = {
       "Unopened",       "Facing a limp",  "Raised after a limp",   "Facing an open",
       "Facing a 3-bet", "Facing a 4-bet", "Facing a 5-bet or more"};
@@ -203,6 +204,7 @@ std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult
     // The line so far: who raised (in order), the first limp, calls of an all-in, cold calls.
     std::vector<int> raisers;
     std::vector<bool> raise_allin;
+    std::vector<std::string> raise_size;  // MC21b: " 13bb" when the raise was one of several sizes, else 
     std::vector<int> allin_callers;  // called an all-in (push / fold overcalls): listed, unlike cold calls
     int limper = -1, calls = 0;
     for (size_t i = 0; i + 1 < r.nodes.size(); ++i) {
@@ -212,6 +214,11 @@ std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult
       if (a.kind == ActionKind::kRaise || a.kind == ActionKind::kBet || a.kind == ActionKind::kAllIn) {
         raisers.push_back(x.actor);
         raise_allin.push_back(a.kind == ActionKind::kAllIn);
+        size_t sized = 0;
+        for (const auto& y : x.actions) sized += y.kind == ActionKind::kRaise || y.kind == ActionKind::kBet ? 1 : 0;
+        raise_size.push_back(big_blind > 0 && a.kind != ActionKind::kAllIn && sized > 1
+                                 ? " " + bb_text(double(a.street_to), big_blind) + "bb"
+                                 : std::string());
       } else if (a.kind == ActionKind::kCall || a.kind == ActionKind::kCheck) {
         if (raisers.empty() && limper < 0 && a.kind == ActionKind::kCall)
           limper = x.actor;
@@ -254,14 +261,14 @@ std::vector<SpotEntry> preflop_spot_list(const std::function<gs::api::LineResult
                 (k == 1 ? " over " : " after ") + limp;
     } else {
       g = std::min<size_t>(kFirstRaise + k - 1, std::size(kGroups) - 1);
-      const std::string what = raise_allin.back() ? "all-in" : raise_name(k - 1);
+      const std::string what = raise_allin.back() ? "all-in" : raise_name(k - 1) + raise_size.back();
       const bool reopened = std::find(raisers.begin(), raisers.end(), h.actor) != raisers.end();
       if (reopened || k == 1)
         e.title = me + " vs " + pos(raisers.back()) + " " + what;
       else {  // cold: name the line
-        e.title = me + " vs " + pos(raisers.front()) + " " + (raise_allin.front() ? "all-in" : "open");
+        e.title = me + " vs " + pos(raisers.front()) + " " + (raise_allin.front() ? "all-in" : "open" + raise_size.front());
         for (size_t i = 1; i < k; ++i)
-          e.title += ", " + pos(raisers[i]) + " " + (raise_allin[i] ? "all-in" : raise_name(i));
+          e.title += ", " + pos(raisers[i]) + " " + (raise_allin[i] ? "all-in" : raise_name(i) + raise_size[i]);
       }
     }
     // Calls of the all-in so far: "BB vs BTN all-in, SB call" (the 3-way push / fold chart spots).
