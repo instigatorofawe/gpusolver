@@ -145,8 +145,9 @@ document with 10 seats): 2,668 spots from 3,599 line queries, under the walk's c
 
 | Suite | Result |
 |---|---|
-| `gpusolver_app_tests` (Mac, `macos` preset + GUI) | 341 / 341 (`mc20b` 4, `preflop` 17 with the updated pins) |
-| GUI gate (`isolver-gui --engine hu_postflop_stub --gate DIR`) | see §5.5 |
+| `gpusolver_app_tests` (Mac M4 Pro, `macos` preset + GUI) | 337 / 337 (`mc20b` 4, `preflop` 17 with the updated pins), 51 s |
+| GUI gate (`iSolver --engine hu_postflop_stub --gate DIR`, Mac) | 0 failures (333 PASS lines; `mc20b-sizes`, `mc20b-edit`, `mc20b-capped`; `mc7-setup` with 11 rule lines, `mc7-spots` 363 spots), 5 min 38 s on a shared Mac |
+| `isolver_token_lint`, `gpusolver_app_include_check` | pass |
 
 New cases (tests/app/test_app_mc20b.cpp): `app_mc20b_sizes_grammar` (per-caller terms, lists, canonical text),
 `app_mc20b_preset_lines` (every preset: capped member, spot → setup → spot identity, compile without warnings,
@@ -157,9 +158,11 @@ count dropping a position's open), `app_mc20b_tab_fields` (texts, lists, invalid
 fields, merged equal rules, per-position opens and the seat count, the choice with undo, push / fold, custom lists,
 the rule lines). `gpusolver_app_tests` links `gs_mccfr_rules` for them (src/app itself stays on gs::api).
 
-### 5.5 GUI gate
+### 5.5 GUI gate screenshots
 
-Filled in after the run (§7).
+`mc20b_sizes.png` (the preset: Opens with UTG / HJ / CO / BTN two to a row, 3-bets, 4-bets, Third player) and
+`mc20b_edited.png` (BB 3-bet `4x, 5.5x`, BTN open 2.2bb, an invalid squeeze with its message and the blocked
+Build). The per-position fields show "as open (2.5bb)" when empty.
 
 ## 6. Decisions
 
@@ -186,5 +189,11 @@ Filled in after the run (§7).
   it measures.
 * **Spot list at 10 seats** uses 3,599 of its 4,000 queries; several sizes per field at 9-10 seats will truncate
   it (the walk stops at the cap; the line view still reaches every node).
+* The cap line under the open-limps box is one long caption; in the left column's scroll view a wrapped caption
+  gets one line, so its tail (now the third-player sentence) is cut at 1280 px. It was as long before MC20b (its
+  open-limps sentence was cut); the "Third player" choice shows the setting. A layout fix of the scroll view's
+  captions is not in this package.
+* `gpusolver_mccfr_tests` were not run: nothing outside src/app, apps/isolver and tests/app changed, and no mccfr
+  test reads the app's presets (they use the example files, unchanged).
 * The cold 4-bet field also sizes 4-bets against a squeeze (§2.2); a predicate for "the actor is not in the pot"
   would separate them (a rule-layer change).
