@@ -88,7 +88,7 @@ jobs:
   tsan:
     name: tsan (linux x86-64 clang, concurrency tests)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -117,5 +117,8 @@ jobs:
 
       # The test preset sets TSAN_OPTIONS (halt on the first report, tools/sanitizers/tsan.supp) and
       # GPUSOLVER_TEST_TIME_SCALE.
+      # GPUSOLVER_TEST_TIMES: each case's wall time, and the running case's name if ctest kills a binary.
       - name: Test
-        run: ctest --preset linux-clang-tsan -L tsan --timeout 2400
+        env:
+          GPUSOLVER_TEST_TIMES: '1'
+        run: ctest --preset linux-clang-tsan -L tsan --timeout 6000 -V

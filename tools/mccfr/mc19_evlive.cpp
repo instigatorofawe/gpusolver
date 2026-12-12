@@ -168,6 +168,15 @@ int main(int argc, char** argv) {
   Status st;
   Solution* s = nullptr;
   Job* j = nullptr;
+  // Release both on every return (LeakSanitizer in the nightly full ASan run): the solution first, then its job.
+  struct Release {
+    Solution*& s;
+    Job*& j;
+    ~Release() {
+      if (s) gs_api_solution_release(s);
+      if (j) gs_api_job_release(j);
+    }
+  } release{s, j};
   int first = 3;
   double max_pct = 100, max_ms = 0;
   if (mode == "live" || mode == "gate") {

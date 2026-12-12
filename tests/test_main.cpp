@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -11,7 +12,9 @@
 // and none of the "-"-prefixed ones: `gpusolver_tests session thread_pool -slow` runs the cases naming
 // session or thread_pool, except those naming slow. `--list` prints the selected names instead of running them.
 // Environment: GPUSOLVER_TEST_SKIP=a,b,... adds exclusions (the sanitizer CI's fast subset,
-// tools/sanitizers/fast_skip.txt); GPUSOLVER_TEST_TIMES=1 appends each case's wall time.
+// tools/sanitizers/fast_skip.txt); GPUSOLVER_TEST_TIMES=1 also prints "[ RUN ] name" before each case and appends
+// each case's wall time. Output is flushed after every case, so a run that ctest kills at its timeout still shows
+// the cases that finished (and, with GPUSOLVER_TEST_TIMES, the one that was running).
 int main(int argc, char** argv) {
   std::vector<std::string> include, exclude;
   bool list = false;
@@ -45,6 +48,11 @@ int main(int argc, char** argv) {
       continue;
     }
     ++run;
+    if (times) {
+      std::cout << "[ RUN ]  " << c.name << "\n";
+      std::cout.flush();
+      std::fflush(stdout);
+    }
     const int before = gs::test::failures();
     const auto t0 = std::chrono::steady_clock::now();
     try {
@@ -58,6 +66,8 @@ int main(int argc, char** argv) {
     if (times)
       std::cout << "  " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
     std::cout << "\n";
+    std::cout.flush();
+    std::fflush(stdout);
   }
   if (list) return 0;
   std::cout << run - failed_cases << "/" << run << " tests passed\n";
