@@ -992,6 +992,23 @@ Below 1,280 × 800 logical px (when **View ▸ Layout** / **Settings ▸ Appeara
 
 Dedicated `TreeEditorWindow` opened by Tab 1's **Preview Tree**, **Extra lines ▸ Edit…**, or **Tree ▸ Tree Editor…** (`⌥⌘E`). Reuses the Browser's `LineView` chip strip on the cardless template tree (`gs::api::describe_tree`, E8) with sizes + `% pot` and `D*` chance placeholders, shows E8b bet-size provenance (`OutlineNode::action_provenance`) for the selected bet/raise/all-in chip with a **Remove** button, edits all four E8 operations (`add_size`, `remove_action`, `replace_sizes`, `raise_cap`) with live base → edited decision/node/memory diffs, displays the ordered `tree.edits` list with `All / Added / Removed / Other` filters and click-to-jump / dependency-safe delete, and commits on **Apply** as one undoable step (`Edit Tree Lines`) that syncs Tab 1's `Extra lines:` summary row. Edits live in the spot (`tree.edits`, keyed by template path), so they survive rebuilds, saves and paste.
 
+**Preflop Tree Editor (MC21b, done 2026-12-12, `mc21.md` §8, §14)**
+
+`PreflopTreeEditorWindow` (a preflop document's **Tree ▸ Tree Editor…** `⌥⌘E`, routed by document kind; the setup
+tab's **Preview Tree** and the Tree edits row's **Edit tree…**; a size field's "edited at N spots" mark; the
+browser node id's context menu **Edit this spot…**). U9's model for a rules tree: the seat strip and the actor's
+action chips walk the tree (Back, Root, Spots ▾ over the edited tree); the node's actions as checkable rows with
+their provenance in words ("Rule 6 · Facing an open, BB · 5x", "Edit #2 · this spot", "Every BB · facing an open ·
+from BTN · heads-up (edit #1)"), removed rows struck through, the cap's Call and limps while open limps are off as
+disabled rows with the reason ("Turn on open limps"); **Add size** with its preview; the scope (this spot, every
+similar spot in this line from an anchor, every similar spot) with droppable term chips and the match count; what
+lies below each action against the document's tree; the edit list (badges Menu / Add / Remove / Pattern, statuses,
+filters All / This spot / Patterns / Stale, click to jump, Delete asking about the edits below, stale edits'
+Re-anchor ▾ and Remove). Undo / Redo inside the window; **Apply** writes the list in the normal form with fresh
+`hint`s as one document undo step "Edit Preflop Tree". Read-only in browse mode. The setup tab keeps its fields
+editable with edits present and asks before a change that would strand them (Re-anchor / Remove Them / Cancel), a
+seat count over node edits (they go, patterns stay) and a preset over edits (Discard).
+
 **Node Locking and Compare Nodes (v0.2, U11 — built, [ui_u11.md](ui_u11.md))**
 
 ```
@@ -1071,7 +1088,7 @@ The gate checks the native order on macOS (`menu-order`).
 | Favorites (U5) | Add Current Node ⌘D; Add Current Spot; the dynamic favorites list (`SolutionID`-based, D36); Manage Favorites… |
 | View | Browser ⌘1; Postflop Tree Building and Calculations ⌘2 (the tab strip's order, L1); Strategy ⌥⌘1; Strategy+EV ⌥⌘2; EV ⌥⌘3; Equity ⌥⌘4; EQR ⌥⌘5 (U15); Range ⌥⌘6; Compare ⌥⌘7 (U15; diverging EV(A) − EV(B) with action selectors and Swap); Double Grid ⌥⌘G (U8, checkable; replaced the pre-L2 Grid Player submenu per D44); Units ▸ Chips / % Pot / bb ⌃⌘U (Space in the browser); Frequencies ▸ Combo / Real (U15); Show Folded Hands; Cell Fill ▸ Range height / Full / Opacity (U15, plus weight checkboxes in the Browser); Panels ▸ Graph, Combo Tiles, Range Explorer and Combos (L2; persisted per layout since U8); Line Frequency Overlay (U10, checkable); Runout Strip (U10, checkable); Layout ▸ Auto / Large / Small (U8, synced with Settings); Zoom In ⌘+ / Out ⌘−; Enter Full Screen ⌃⌘F (F11 on Linux / Windows) |
 | Navigate | Back ⌘[; Forward ⌘]; Up One Node ⌫; Root ⌥⌘↑; Take Action 1–9; Next / Previous Rank ⌘↑ / ⌘↓; Next / Previous Suit ⌘→ / ⌘←; Outer Card Rank / Suit ⇧⌘+arrows; Choose Card… ⌘K; Go to Node… ⌘L; Refresh Values ⇧⌘R |
-| Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (U9); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
+| Tree | Build Tree ⌘B; Tree Editor… ⌥⌘E (U9; a preflop document: the Preflop Tree Editor, MC21b); Copy Config ⇧⌘C; Paste Config ⇧⌘V; Templates ▸ |
 | Solver | Go ⌘R; Stop ⌘.; Reset Solution; Performance ▸ Background / Balanced / Max (also the status bar's profile link; the toolbar combo is gone, L1); Backend ▸ hybrid / cpu; Show Log (brings up the tree-building tab, whose right column holds the log, L3; the Browser has no log since L2) |
 | Analysis | Runouts (Hotness) ⇧⌘H (U10); Range Explorer ⇧⌘X (U7: shows the Browser's explorer tab); Node Locking… ⇧⌘L (U11); Compare Nodes… (U11); Solve Subtree from Here… (v0.3); Round Strategies… (v0.3); Console ⌥⌘C (v0.3) |
 | Window (macOS; Linux: View ▸ Window) | Minimize ⌘M; Zoom; the open document windows; Library ⌥⌘L (U5); Job Queue ⌥⌘J (v0.3) |

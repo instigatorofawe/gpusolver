@@ -166,7 +166,7 @@ solution, off the UI thread.
 - ~~A per-rule editor for custom rule lists (add / remove a rule, `when` conditions), with the rule compiler's
   diagnostics on the row.~~ Superseded by MC21 (docs/design/mc21.md): pattern edits in `tree.edits` ("every
   similar spot") customize the rules without turning the profile into a custom rule list; MC21a shipped the
-  engine side, MC21b the editor.
+  engine side, MC21b the editor (the Preflop Tree Editor window, done 2026-12-12).
 - Unequal-stack push / fold presets and charts (the user limited this to equal stacks for now).
 - Spot list names for cold-call lines and for second calls of an all-in, and a filter box when lists grow past
   ~100 entries (9–10 seats).

@@ -414,6 +414,7 @@ tests, as for C1–C9 (gui.md §6).
 | Node locking: `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `LockResult`, `LockError`, `adjust_lock_strategy`, `Targets::target_seat`, gs.sol `locks` | engine.hpp, types.hpp, `schemas/gs.locks.v1.json` | **implemented (E10, E10b)** (`v02_e10_integration.md`, `v02_e8b_e10b.md`, §4.13) | E10, E10b | U11 |
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
 | Preflop `describe_tree` / `spot_outline` (rules trees with `tree.edits`): `OutlineNode::selector`, `rule`, `edits`, `base_actions`, `pot_type`; `SizeSource::rule_index`, `clamped_max`; `SizeSourceKind::kPreflopRule`, `kPreflopCap`, `kEditSetMenu`, `kEditPattern`; `PreflopEditStatus`, `TreeDescription::preflop`, `edits`, `flop_roots_by_pot_type`, `allin_by_players` | types.hpp, engine.hpp | **implemented (MC21a, 2026-12-12)** (`mc21.md` §7.2, §4.11.2) | MC21a | MC21b (the Preflop Tree Editor) |
+| Preflop outline subtree counts and the decisions edits apply at: `OutlineNode::subtree_decisions`, `subtree_flop_roots`; `PreflopEditedNode`, `TreeDescription::edited` | types.hpp | **implemented (MC21b, 2026-12-12)** (§4.11.2) | MC21b | the Preflop Tree Editor, the preflop setup tab |
 | `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
@@ -873,6 +874,12 @@ and provenance, without hands or an engine:
   (`kInvalidArgument`, location = its pointer, as `check_spot`) **and** the description of the tree without those
   edits, with their statuses, so the editor can show where an edit went stale; `spot_key` and `normalized_json`
   are then empty. A spot that does not build answers the error only. `spot_outline` answers the outline part.
+* **MC21b additions (2026-12-12).** `OutlineNode::subtree_decisions` and `subtree_flop_roots` (preflop only: the
+  decisions and flop roots in the node's subtree, the node itself included; the root's are the tree's), so a depth-1
+  query tells what lies below each child without the whole outline. `TreeDescription::edited`
+  (`PreflopEditedNode`: `path`, `selector`, `actor`, `rule`, `edits`, `changed` = the actions differ from the
+  rules') lists every decision edits apply at in the whole tree, pre-order, whatever `depth` was asked: the setup
+  tab's "edited at N spots" marks and the Tree edits row read it from one depth-0 query.
 
 ### 4.12 Values v0.2: `kMatchups` ("real" frequency), EQR fields and automatic in-run value refresh (C1 / C5, E2b, for U15)
 
