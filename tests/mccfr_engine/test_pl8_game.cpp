@@ -504,7 +504,7 @@ TEST(pl8_game_infoset_goldens) {
     }
     ++cases;
   }
-  CHECK_EQ(cases, 9);
+  CHECK_EQ(cases, 11);  // PL3r's 9, MC20a's 2
 }
 
 // Class and bucket ranges on blueprints (heads-up and three-way): every preflop decision has the variant's class
