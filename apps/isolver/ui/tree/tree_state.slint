@@ -15,6 +15,7 @@ export struct TreeFieldData {
     summary: string,   // "412.0 combos (31.1%)", "55.0 bb", "= 0.28 chips"
     tip: string,       // the tooltip (normalized form, syntax help)
     enabled: bool,
+    mark: string,      // MC21b: "edited at 2 spots" (a preflop size field whose rule tree edits override); a link
 }
 
 // The display models of one RangeGrid (apps/isolver pk::RangeGridFeed): bound once, rows updated in place.

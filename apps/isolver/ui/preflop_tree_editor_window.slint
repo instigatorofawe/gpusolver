@@ -1,0 +1,725 @@
+// MC21b: the Preflop Tree Editor window (docs/design/mc21.md §8.2, §8.3; gui.md §2.11): U9's pattern for a preflop
+// rules tree. The header names the node and the whole tree's delta; the seat strip (the Browser's preflop chips) and
+// the actor's action chips walk the tree (Back, Root, Spots ▾); three columns: the actions at this spot as checkable
+// rows with their provenance in words, Add size with its preview, the scope (this spot / every similar spot in this
+// line / every similar spot) with its terms as chips and the match count; what lies below each action against the
+// document's tree; the edit list in the file's order with filters, stale edits' Re-anchor and Remove. Staged edits
+// undo / redo inside the window; Apply writes them as one document undo step. Tokens only, light and dark.
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Type, Space, Size, Radius, Stroke, Opacity, ThemeSync,
+    Body, Caption, Emphasis, PanelHeader, Tone, ButtonVariant, PkButton, PkTab
+} from "tokens/tokens.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+import { PreflopSeatChip, PreflopSpotRow } from "preflop/preflop_state.slint";
+
+export struct PfRowData {
+    token: string,
+    label: string,
+    pot-text: string,
+    source: string,
+    note: string,
+    below: string,
+    tail: string,
+    offered: bool,
+    struck: bool,
+    edited: bool,
+    changed: bool,
+    enabled: bool,
+    steppable: bool,
+    disabled-row: bool,
+    offer-limps: bool,
+}
+
+export struct PfTermData {
+    label: string,
+    on: bool,
+}
+
+export struct PfEditData {
+    index: int,           // into tree.edits (the file's order)
+    badge: string,        // Menu, Add, Remove, Pattern
+    kind: int,            // 0 menu, 1 add, 2 remove, 3 pattern
+    scope: string,
+    title: string,
+    summary: string,
+    status: string,
+    message: string,
+    stale: bool,
+    error: bool,
+    here: bool,
+    can-jump: bool,
+    candidates: [string],
+    preselect: int,
+}
+
+component Panel inherits Rectangle {
+    background: Surface.raised;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    border-radius: Radius.panel;
+    clip: true;
+}
+
+component EditDot inherits Rectangle {
+    width: Space.sm;
+    height: Space.sm;
+    border-radius: Space.sm / 2;
+    background: Accent.base;
+}
+
+component SmallLink inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    callback clicked();
+    min-width: lbl.preferred-width + Space.md;
+    height: Size.control-h;
+    border-radius: Radius.control;
+    background: area.has-hover && enabled ? Surface.control : transparent;
+    accessible-role: AccessibleRole.button;
+    accessible-label: text;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    lbl := Caption {
+        x: Space.xs;
+        width: parent.width - Space.md;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.text;
+        tone: root.enabled ? Tone.link : Tone.muted;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+// A seat of the strip (as the Browser's SpotSelector draws it).
+component SeatView inherits Rectangle {
+    in property <PreflopSeatChip> chip;
+    min-width: Size.control-h * 2 + Space.md;
+    min-height: Size.control-h + Space.md;
+    border-radius: Radius.control;
+    border-width: chip.state == 1 ? Stroke.thick : Stroke.hairline;
+    border-color: chip.state == 1 ? Accent.base : Border.control;
+    background: Surface.raised;
+    opacity: chip.state == 3 ? Opacity.dimmed : 1.0;
+    accessible-role: AccessibleRole.text;
+    accessible-label: chip.tip;
+    VerticalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        alignment: center;
+        HorizontalLayout {
+            spacing: Space.xs;
+            Emphasis { text: chip.position; horizontal-stretch: 1; }
+            Caption { text: chip.stack; tone: Tone.muted; horizontal-alignment: right; }
+        }
+        Caption {
+            text: chip.state == 1 ? "to act" : chip.state == 4 && chip.action == "" ? "all-in" : chip.action == "" ? "–" : chip.action;
+            tone: chip.state == 1 ? Tone.link : Tone.primary;
+            overflow: elide;
+        }
+    }
+    Tooltip { text: @markdown("\{chip.tip}"); }
+}
+
+// One action chip of the actor (steps in when a decision lies below).
+component ActionChipView inherits Rectangle {
+    in property <PfRowData> data;
+    callback clicked();
+    min-width: chip-text.preferred-width + Space.lg;
+    height: Size.control-h + Space.xs;
+    border-radius: Radius.chip;
+    border-width: data.changed ? Stroke.thick : Stroke.hairline;
+    border-color: data.changed ? Accent.base : Border.control;
+    background: area.has-hover && data.steppable ? Surface.control : Surface.raised;
+    accessible-role: AccessibleRole.button;
+    accessible-label: data.label;
+    accessible-action-default => { if (data.steppable) { root.clicked(); } }
+    chip-text := Body {
+        x: Space.sm;
+        width: parent.width - Space.lg;
+        height: parent.height;
+        vertical-alignment: center;
+        text: data.label + (data.pot-text != "" ? " · " + data.pot-text : "") + (data.tail != "" ? "  → " + data.tail : "");
+        tone: data.steppable ? Tone.primary : Tone.muted;
+        overflow: elide;
+    }
+    area := TouchArea {
+        enabled: data.steppable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A row of "Actions at this spot": checkbox, label (struck through when an edit removed it), provenance.
+component ActionRowView inherits Rectangle {
+    in property <PfRowData> data;
+    in property <bool> busy;
+    callback toggled();
+    callback turn-on-limps();
+    min-height: Size.row-h * 2;
+    background: area.has-hover && data.enabled && !busy ? Surface.control : transparent;
+    border-radius: Radius.control;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-checked: data.offered;
+    accessible-label: data.label;
+    accessible-description: data.source;
+    accessible-action-default => { if (data.enabled && !busy) { root.toggled(); } }
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        spacing: Space.sm;
+        // The box.
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: Size.icon;
+                height: Size.icon;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: data.enabled ? Border.field : Border.subtle;
+                background: data.offered ? (data.enabled ? Accent.base : Border.subtle) : Surface.sunken;
+                if data.offered: Caption {
+                    text: "✓";
+                    tone: Tone.on-accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Space.none;
+            HorizontalLayout {
+                spacing: Space.xs;
+                Rectangle {
+                    horizontal-stretch: 0;
+                    min-width: label-text.preferred-width;
+                    label-text := Body {
+                        text: data.label;
+                        tone: data.disabled-row || data.struck ? Tone.muted : Tone.primary;
+                    }
+                    // Struck through: an action the rules give that an edit removed.
+                    if data.struck: Rectangle {
+                        y: parent.height / 2;
+                        height: Stroke.hairline;
+                        background: Ink.muted;
+                    }
+                }
+                if data.pot-text != "": Caption { text: data.pot-text; tone: Tone.muted; vertical-alignment: center; }
+                if data.edited: VerticalLayout { alignment: center; EditDot {} }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Caption {
+                text: data.disabled-row ? data.note : data.source + (data.note != "" ? " · " + data.note : "");
+                tone: Tone.muted;
+                overflow: elide;
+            }
+        }
+        if data.offer-limps: VerticalLayout {
+            alignment: center;
+            SmallLink {
+                text: "Turn on open limps";
+                enabled: !busy;
+                tip: "Open limps on (tree.open_limps), written with Apply: then a limp can be added here";
+                clicked => { root.turn-on-limps(); }
+            }
+        }
+    }
+    area := TouchArea {
+        enabled: data.enabled && !busy;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    Tooltip { text: @markdown("\{data.label}: \{data.disabled-row ? data.note : data.source}"); }
+}
+
+component EditBadge inherits Rectangle {
+    in property <string> label;
+    in property <int> kind;
+    height: Size.icon + Space.xxs;
+    width: Math.max(Size.control-h * 2 + Space.sm, badge-txt.preferred-width + Space.md);
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: kind == 3 ? Accent.base : kind == 2 ? Status.danger : kind == 1 ? Accent.selection : Border.field;
+    background: Surface.control;
+    badge-txt := Caption {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        color: kind == 3 ? Accent.base : kind == 2 ? Status.danger : kind == 1 ? Accent.selection : Ink.primary;
+        font-weight: Type.semibold;
+    }
+}
+
+component EditRowView inherits Rectangle {
+    in property <PfEditData> e;
+    in property <bool> busy;
+    in property <bool> read-only;
+    callback jump();
+    callback delete();
+    callback reanchor(int);
+    callback remove();
+    private property <int> pick: e.preselect >= 0 ? e.preselect : 0;
+    background: e.here ? Surface.control : transparent;
+    border-radius: Radius.control;
+    border-width: e.stale || e.error ? Stroke.hairline : 0;
+    border-color: Status.danger;
+    VerticalLayout {
+        padding: Space.xs;
+        spacing: Space.xxs;
+        HorizontalLayout {
+            spacing: Space.sm;
+            EditBadge { label: e.badge; kind: e.kind; }
+            Caption { text: "#" + (e.index + 1); tone: Tone.muted; vertical-alignment: center; }
+            Body {
+                text: (e.stale ? "▲ " : "") + e.title;
+                tone: e.stale || e.error ? Tone.danger : Tone.primary;
+                horizontal-stretch: 1;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if !read-only: SmallLink {
+                text: "×";
+                enabled: !busy;
+                tip: "Delete this edit (asks when other edits sit below a size it adds)";
+                clicked => { root.delete(); }
+            }
+        }
+        Caption {
+            text: e.scope + " · " + e.summary + " · " + e.status;
+            tone: Tone.muted;
+            overflow: elide;
+        }
+        if e.message != "": Caption { text: e.message; color: e.stale || e.error ? Status.danger : Status.warning; wrap: word-wrap; }
+        if e.stale && !read-only: HorizontalLayout {
+            spacing: Space.sm;
+            if e.candidates.length > 0: ComboBox {
+                horizontal-stretch: 1;
+                model: e.candidates;
+                current-index <=> root.pick;
+                enabled: !busy;
+            }
+            if e.candidates.length > 0: PkButton {
+                text: "Re-anchor";
+                enabled: !busy;
+                clicked => { root.reanchor(root.pick); }
+            }
+            PkButton {
+                text: "Remove";
+                variant: ButtonVariant.danger;
+                enabled: !busy;
+                clicked => { root.remove(); }
+            }
+        }
+    }
+    TouchArea {
+        enabled: e.can-jump;
+        mouse-cursor: pointer;
+        clicked => { root.jump(); }
+    }
+}
+
+export component PreflopTreeEditorWindow inherits AppWindowBase {
+    title: "Preflop Tree Editor";
+    preferred-width: Space.xxxl * 34;
+    preferred-height: Space.xxxl * 22;
+    min-width: Space.xxxl * 28;
+    min-height: Space.xxxl * 17;
+    background: Surface.base;
+
+    in property <string> spot-title;
+    in property <string> node-title;
+    in property <string> stats-text;
+    in property <string> node-kind-text;
+    in property <bool> busy;
+    in property <bool> read-only;
+    in property <bool> dirty;
+    in property <bool> can-apply;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> can-back;
+    in property <string> error-text;
+    in property <string> status-text;
+
+    in property <[PreflopSeatChip]> seats;
+    in property <[PfRowData]> rows;
+    in property <[PfRowData]> chips;      // the offered rows (the line's action chips)
+    in property <[int]> chip-rows;        // chip -> its row
+    in property <[PfRowData]> below-rows;  // the rows but the disabled ones (Below this spot)
+    in property <[PreflopSpotRow]> spots;
+    in property <bool> spots-open;
+    in property <string> spots-status;
+
+    in-out property <int> scope;  // 0 this spot, 1 every similar spot in this line, 2 every similar spot
+    in property <[PfTermData]> terms;
+    in property <[string]> anchors;
+    in-out property <int> anchor;
+    in property <string> scope-text;
+    in-out property <string> add-size-text;
+    in property <string> size-preview;
+    in property <bool> size-preview-error;
+    in property <bool> can-reset;
+
+    in-out property <int> edit-filter;  // 0 all, 1 this spot, 2 patterns, 3 stale
+    in property <int> total-count;
+    in property <int> here-count;
+    in property <int> pattern-count;
+    in property <int> stale-count;
+    in property <[PfEditData]> edit-rows;
+
+    callback chip-clicked(int /* row */);
+    callback row-toggled(int /* row */);
+    callback back();
+    callback root-clicked();
+    callback spots-toggled();
+    callback spot-chosen(int /* spots row */);
+    callback scope-changed(int);
+    callback term-toggled(int);
+    callback anchor-changed(int);
+    callback size-edited(string);
+    callback add-size(string);
+    callback reset-spot();
+    callback turn-on-limps();
+    callback filter-changed(int);
+    callback edit-clicked(int /* edit index */);
+    callback delete-edit(int);
+    callback reanchor(int /* edit index */, int /* candidate */);
+    callback remove-edit(int);
+    callback undo();
+    callback redo();
+    callback clear-all();
+    callback revert();
+    callback cancel();
+    callback apply();
+
+    public function focus-window() { keys.focus(); }
+
+    ThemeSync {}
+
+    keys := FocusScope {
+        focus-on-click: false;
+        KeyBinding { keys: @keys(Escape); activated => { root.cancel(); } }
+        KeyBinding { keys: @keys(Control + Z); activated => { if (root.can-undo) { root.undo(); } } }
+        KeyBinding { keys: @keys(Control + Shift + Z); activated => { if (root.can-redo) { root.redo(); } } }
+        KeyBinding { keys: @keys(Backspace); activated => { if (root.can-back) { root.back(); } } }
+
+        VerticalLayout {
+            padding: Space.md;
+            spacing: Space.sm;
+
+            // ---- Header: the window, the node, the whole tree's delta.
+            HorizontalLayout {
+                spacing: Space.md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.xxs;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        PanelHeader {
+                            text: root.spot-title != "" ? "Preflop Tree Editor · " + root.spot-title : "Preflop Tree Editor";
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.busy: Caption { text: "Updating…"; tone: Tone.link; vertical-alignment: center; }
+                        if root.read-only: Caption { text: "(read-only: an opened solution)"; vertical-alignment: center; }
+                    }
+                    Body { text: root.node-title; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Caption { text: root.stats-text; horizontal-alignment: right; }
+                }
+            }
+
+            // ---- The line: seats, then the actor's actions as chips; Spots ▾, Root, Back.
+            Panel {
+                VerticalLayout {
+                    padding: Space.sm;
+                    spacing: Space.sm;
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Flickable {
+                            horizontal-stretch: 1;
+                            height: seat-row.preferred-height;
+                            viewport-width: seat-row.preferred-width;
+                            interactive: seat-row.preferred-width > self.width;
+                            seat-row := HorizontalLayout {
+                                spacing: Space.sm;
+                                alignment: start;
+                                for c in root.seats: SeatView { chip: c; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: Space.xs;
+                                SmallLink { text: "Spots ▾"; tip: "Common decisions of the edited tree: unopened, facing an open, a 3-bet, …"; clicked => { root.spots-toggled(); } }
+                                SmallLink { text: "Root"; enabled: root.can-back; clicked => { root.root-clicked(); } }
+                                SmallLink { text: "Back"; enabled: root.can-back; tip: "One step up the line (Backspace)"; clicked => { root.back(); } }
+                            }
+                        }
+                    }
+                    if root.node-kind-text != "": Body { text: root.node-kind-text + ": the line stops here (Back steps out)."; tone: Tone.muted; }
+                    if root.node-kind-text == "": Flickable {
+                        height: chip-row.preferred-height;
+                        viewport-width: chip-row.preferred-width;
+                        interactive: chip-row.preferred-width > self.width;
+                        chip-row := HorizontalLayout {
+                            spacing: Space.sm;
+                            alignment: start;
+                            for c[i] in root.chips: ActionChipView {
+                                data: c;
+                                clicked => { root.chip-clicked(root.chip-rows[i]); }
+                            }
+                        }
+                    }
+                    if root.spots-open: Rectangle {
+                        height: Size.row-h * 8;
+                        background: Surface.sunken;
+                        border-width: Stroke.hairline;
+                        border-color: Border.field;
+                        ScrollView {
+                            VerticalLayout {
+                                alignment: start;
+                                padding: Space.xxs;
+                                if root.spots-status != "": Caption { text: root.spots-status; tone: Tone.muted; }
+                                for s[i] in root.spots: Rectangle {
+                                    min-height: Size.row-h;
+                                    background: s.current ? Accent.base : spot-area.has-hover && !s.header ? Surface.control : transparent;
+                                    border-radius: Radius.control;
+                                    HorizontalLayout {
+                                        padding-left: s.header ? Space.xs : Space.lg;
+                                        if s.header: Caption { text: s.title; tone: Tone.muted; vertical-alignment: center; }
+                                        if !s.header: Body { text: s.title; tone: s.current ? Tone.on-accent : Tone.primary; vertical-alignment: center; }
+                                    }
+                                    spot-area := TouchArea {
+                                        enabled: !s.header;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.spot-chosen(i); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Three columns: the node, below it, the edit list.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: Space.md;
+
+                Panel {
+                    horizontal-stretch: 40;
+                    min-width: Space.xxxl * 12;
+                    left-scroll := ScrollView {
+                        VerticalLayout {
+                            width: left-scroll.visible-width;
+                            padding: Space.md;
+                            spacing: Space.sm;
+                            alignment: start;
+                            Emphasis { text: "Actions at this spot"; }
+                            for r[i] in root.rows: ActionRowView {
+                                data: r;
+                                busy: root.busy;
+                                toggled => { root.row-toggled(i); }
+                                turn-on-limps => { root.turn-on-limps(); }
+                            }
+                            if !root.read-only && root.node-kind-text == "": HorizontalLayout {
+                                spacing: Space.sm;
+                                size-field := LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.add-size-text;
+                                    placeholder-text: "12bb, 3x, +1bb/caller";
+                                    enabled: !root.read-only;
+                                    edited(t) => { root.size-edited(t); }
+                                    accepted(t) => { root.add-size(t); }
+                                }
+                                PkButton {
+                                    text: "Add size";
+                                    enabled: !root.busy && root.add-size-text != "";
+                                    clicked => { root.add-size(root.add-size-text); }
+                                }
+                            }
+                            if root.size-preview != "": Caption {
+                                text: root.size-preview;
+                                color: root.size-preview-error ? Status.danger : Ink.primary;
+                                wrap: word-wrap;
+                            }
+                            if !root.read-only && root.node-kind-text == "": VerticalLayout {
+                                spacing: Space.xs;
+                                Caption { text: "Apply to"; tone: Tone.muted; }
+                                HorizontalLayout {
+                                    spacing: Space.xs;
+                                    alignment: start;
+                                    PkTab { text: "This spot"; active: root.scope == 0; clicked => { root.scope = 0; root.scope-changed(0); } }
+                                    PkTab { text: "Similar in this line"; active: root.scope == 1; clicked => { root.scope = 1; root.scope-changed(1); } }
+                                    PkTab { text: "Every similar spot"; active: root.scope == 2; clicked => { root.scope = 2; root.scope-changed(2); } }
+                                }
+                                if root.scope != 0: HorizontalLayout {
+                                    spacing: Space.xs;
+                                    alignment: start;
+                                    for t[i] in root.terms: Rectangle {
+                                        min-width: term-text.preferred-width + Space.lg;
+                                        height: Size.control-h;
+                                        border-radius: Radius.chip;
+                                        border-width: Stroke.hairline;
+                                        border-color: t.on ? Accent.base : Border.control;
+                                        background: t.on ? Surface.control : transparent;
+                                        accessible-role: AccessibleRole.checkbox;
+                                        accessible-checked: t.on;
+                                        accessible-label: t.label;
+                                        accessible-action-default => { root.term-toggled(i); }
+                                        term-text := Caption {
+                                            text: (t.on ? "" : "any: ") + t.label;
+                                            tone: t.on ? Tone.primary : Tone.muted;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.term-toggled(i); } }
+                                        Tooltip { text: @markdown("Click to \{t.on ? "drop" : "keep"} this term of the pattern"); }
+                                    }
+                                }
+                                if root.scope == 1: ComboBox {
+                                    model: root.anchors;
+                                    current-index <=> root.anchor;
+                                    selected => { root.anchor-changed(self.current-index); }
+                                }
+                                Caption { text: root.scope-text; wrap: word-wrap; }
+                            }
+                            if !root.read-only && root.can-reset: HorizontalLayout {
+                                alignment: start;
+                                SmallLink {
+                                    text: "Reset this spot to the rules";
+                                    enabled: !root.busy;
+                                    tip: "Remove the edits made at this spot (pattern edits stay)";
+                                    clicked => { root.reset-spot(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Panel {
+                    horizontal-stretch: 26;
+                    min-width: Space.xxxl * 8;
+                    VerticalLayout {
+                        padding: Space.md;
+                        spacing: Space.sm;
+                        Emphasis { text: "Below this spot"; }
+                        Caption { text: "Against the document's tree"; tone: Tone.muted; }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: Space.xs;
+                                for r in root.below-rows: HorizontalLayout {
+                                    spacing: Space.sm;
+                                    min-height: Size.row-h;
+                                    Body {
+                                        text: r.label;
+                                        tone: r.offered ? Tone.primary : Tone.muted;
+                                        min-width: Size.control-h * 4;
+                                        vertical-alignment: center;
+                                    }
+                                    Caption {
+                                        text: r.below != "" ? r.below : r.tail;
+                                        color: r.changed ? Accent.base : Ink.muted;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Panel {
+                    horizontal-stretch: 34;
+                    min-width: Space.xxxl * 11;
+                    VerticalLayout {
+                        padding: Space.md;
+                        spacing: Space.sm;
+                        Emphasis { text: "Tree edits (" + root.total-count + ")"; }
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            alignment: start;
+                            PkTab { text: "All (" + root.total-count + ")"; active: root.edit-filter == 0; clicked => { root.edit-filter = 0; root.filter-changed(0); } }
+                            PkTab { text: "This spot (" + root.here-count + ")"; active: root.edit-filter == 1; clicked => { root.edit-filter = 1; root.filter-changed(1); } }
+                            PkTab { text: "Patterns (" + root.pattern-count + ")"; active: root.edit-filter == 2; clicked => { root.edit-filter = 2; root.filter-changed(2); } }
+                            PkTab { text: "Stale (" + root.stale-count + ")"; active: root.edit-filter == 3; clicked => { root.edit-filter = 3; root.filter-changed(3); } }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Surface.sunken;
+                            border-width: Stroke.hairline;
+                            border-color: Border.field;
+                            ScrollView {
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding: Space.xxs;
+                                    spacing: Space.xxs;
+                                    if root.edit-rows.length == 0: Caption {
+                                        text: root.total-count == 0 ? "No edits: the rules build every spot." : "No edit matches the filter.";
+                                        tone: Tone.muted;
+                                    }
+                                    for e in root.edit-rows: EditRowView {
+                                        e: e;
+                                        busy: root.busy;
+                                        read-only: root.read-only;
+                                        jump => { root.edit-clicked(e.index); }
+                                        delete => { root.delete-edit(e.index); }
+                                        reanchor(c) => { root.reanchor(e.index, c); }
+                                        remove => { root.remove-edit(e.index); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- The first diagnostic, pinned above the buttons.
+            if root.error-text != "": Rectangle {
+                background: Status.warning-surface;
+                border-radius: Radius.control;
+                HorizontalLayout {
+                    padding: Space.sm;
+                    Caption { text: root.error-text; color: Status.danger; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+
+            // ---- Bottom bar.
+            HorizontalLayout {
+                spacing: Space.sm;
+                Caption {
+                    text: root.status-text;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if !root.read-only: PkButton { text: "Undo"; enabled: root.can-undo; clicked => { root.undo(); } }
+                if !root.read-only: PkButton { text: "Redo"; enabled: root.can-redo; clicked => { root.redo(); } }
+                Rectangle { width: Space.md; }
+                if !root.read-only: PkButton { text: "Clear All"; enabled: !root.busy && root.total-count > 0; clicked => { root.clear-all(); } }
+                if !root.read-only: PkButton { text: "Revert"; enabled: !root.busy && root.dirty; clicked => { root.revert(); } }
+                PkButton { text: root.read-only ? "Close" : "Cancel"; clicked => { root.cancel(); } }
+                if !root.read-only: PkButton {
+                    text: "Apply";
+                    variant: ButtonVariant.primary;
+                    enabled: root.can-apply;
+                    clicked => { root.apply(); }
+                }
+            }
+        }
+    }
+}

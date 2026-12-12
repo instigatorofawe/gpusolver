@@ -189,6 +189,15 @@ export component PreflopTab inherits Rectangle {
                                 wrap: word-wrap;
                             }
                         }
+                        // MC21b: the rules' tree in the Preflop Tree Editor (Tree ▸ Tree Editor…).
+                        if PreflopState.profile != 1: HorizontalLayout {
+                            alignment: start;
+                            TreeButton {
+                                text: "Preview Tree";
+                                tip: "The tree these sizes build, spot by spot; edit single spots there (⌥⌘E)";
+                                clicked => { root.command("tree.editor"); }
+                            }
+                        }
                         if PreflopState.profile != 1: ChoiceRow { label: "Third player"; id: "pf.capped_raises"; value: PreflopState.capped; items: PreflopState.capped-items; allowed: PreflopState.capped-enabled; slot: 384; }
                         ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
                         FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
@@ -252,6 +261,23 @@ export component PreflopTab inherits Rectangle {
                         Rectangle { height: Space.xs; }
                         SectionHeading { text: "Rules tree"; }
                         for r in PreflopState.rule-lines: Caption { text: r; wrap: word-wrap; }
+                        // MC21b: the tree edits over the rules (U9's "Extra lines" row).
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            FieldLabel { text: "Tree edits"; width: Size.control-h * 4; }
+                            Caption {
+                                text: PreflopState.tree-edits-text;
+                                color: PreflopState.tree-edits-error ? Status.danger : Ink.primary;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
+                            LinkButton {
+                                text: "Edit tree…";
+                                tip: "Open the Preflop Tree Editor: change the actions at single spots or every similar spot";
+                                clicked => { root.command("tree.editor"); }
+                            }
+                        }
                         if PreflopState.diag-text != "": Caption {
                             text: PreflopState.diag-text;
                             color: PreflopState.diag-error ? Status.danger : Status.warning;

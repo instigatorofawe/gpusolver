@@ -75,6 +75,9 @@ export global PreflopState {
     in property <string> cap-line;
     in property <string> custom-note;
     in property <string> diag-text;
+    // MC21b: the Tree edits row ("No edits", "3 spots, 1 pattern edited", red "2 edits no longer match").
+    in property <string> tree-edits-text: "No edits";
+    in property <bool> tree-edits-error;
     in property <bool> diag-error;
     in property <string> engine-line;
     in property <string> target-label;       // "Average positive regret (mbb/hand)"

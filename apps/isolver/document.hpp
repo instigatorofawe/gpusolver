@@ -35,6 +35,7 @@ namespace isolver {
 class App;
 class TreeTabController;  // S2 U3: Tab 1 (tree_tab.hpp)
 class TreeEditorController;     // U9: tree_editor_controller.hpp
+class PreflopTreeEditorController;  // MC21b: preflop_tree_editor_controller.hpp
 class RunoutsController;        // U10: runouts_controller.hpp
 class PreflopTabController;     // MC7: Tab 1 of a preflop document (preflop_tab.hpp)
 class ThreeWayTabController;    // UA4: Tab 1 of a 3-way postflop document (threeway_tab.hpp)
@@ -122,6 +123,8 @@ class Document {
   AbstractionController* abstractions() { return abs_.get(); }  // UA7: the card-abstraction sheet and builds
   ThreeWayTabController* three_way_tab() { return tw_.get(); }  // UA4; null for other documents and once closed
   TreeEditorController* tree_editor() { return tree_editor_.get(); }  // U9; null once closed
+  // MC21b: a preflop document's Preflop Tree Editor; null for other documents and once closed.
+  PreflopTreeEditorController* preflop_tree_editor() { return pf_editor_.get(); }
   RunoutsController* runouts() { return runouts_.get(); }  // U10; null once closed
   void open_node_locking(std::vector<int> preselect = {});  // U11
   void open_compare_nodes();                                // U11
@@ -270,6 +273,7 @@ class Document {
   std::optional<TabGeometry> chooser_open_geometry_, chooser_cancel_geometry_;
   std::unique_ptr<TreeTabController> tree_;  // S2 U3: Tab 1's spot editor (last: goes first)
   std::unique_ptr<TreeEditorController> tree_editor_;  // U9: per-document Tree Editor window
+  std::unique_ptr<PreflopTreeEditorController> pf_editor_;  // MC21b: a preflop document's tree editor window
   std::unique_ptr<RunoutsController> runouts_;         // U10: per-document Runouts window, Box #2, Strip, Picker colouring
   std::unique_ptr<PreflopTabController> pf_;           // MC7: a preflop document's Tab 1 and spot selector (no tree_)
   std::unique_ptr<ThreeWayTabController> tw_;          // UA4: a 3-way postflop document's Tab 1 (no tree_)

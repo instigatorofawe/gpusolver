@@ -84,6 +84,7 @@ class PreflopTabController {
   void push_abstraction_state(bool now);  // UA3
   bool solution_spec_known() const;       // UA7
   void push_spots();
+  void ask_prompt();  // MC21b: the model's prompt as a dialog
   void start_walk();
   void stop_walk();
   void status(const std::string& s) { if (host_.status) host_.status(s); }
@@ -110,6 +111,7 @@ class PreflopTabController {
   std::vector<gs::app::SpotEntry> spots_;
   const void* spots_for_ = nullptr;   // the solution the list belongs to
   bool walking_ = false, spots_open_ = false;
+  bool asking_ = false;  // MC21b: a prompt's dialog is open
   std::shared_ptr<std::atomic<bool>> cancel_;
   std::thread walker_;
   std::string spots_shown_key_;

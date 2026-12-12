@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 
 #include "app.hpp"
 #include "app/format.hpp"
@@ -157,6 +158,15 @@ void PreflopTabController::bind() {
   });
   g.on_action([this, live](slint::SharedString id) {
     if (live() && id == "log.copy_last") window_.invoke_copy_last_log();
+    // MC21b: a field's "edited at N spots" mark opens the Preflop Tree Editor at the first such spot.
+    if (live() && std::string_view(id).starts_with("pf.mark:") && host_.command) {
+      const int i = std::atoi(std::string(std::string_view(id).substr(8)).c_str());
+      if (i >= 0 && i < PreflopTabModel::kFieldCount) {
+        const std::string& at = model_->fields()[size_t(i)].mark_path;
+        event("pf-mark:" + model_->fields()[size_t(i)].id);
+        host_.command(at.empty() ? std::string("tree.editor") : "tree.editor_at:" + at);
+      }
+    }
   });
   g.on_copy_log([this, live] {
     if (live()) window_.invoke_copy_log();
@@ -170,7 +180,7 @@ void PreflopTabController::bind() {
     if (size_t(i) >= ps.size()) return;
     event("pf-preset:" + ps[size_t(i)].key);
     model_->load_preset(size_t(i));
-    status("Loaded the preset “" + ps[size_t(i)].title + "” (Undo takes it back)");
+    if (!model_->prompt()) status("Loaded the preset “" + ps[size_t(i)].title + "” (Undo takes it back)");
     refresh();
   });
   p.on_seat_clicked([this, live](int i) {
@@ -223,6 +233,7 @@ void PreflopTabController::refresh() {
   if (!ws_ || !model_) return;
   model_->sync();
   push();
+  ask_prompt();
   const auto& d = ws_->document();
   if (d.undo_stack().revision() != doc_rev_ || d.edited() != doc_edited_) {
     doc_rev_ = d.undo_stack().revision();
@@ -314,6 +325,7 @@ void PreflopTabController::push() {
     d.message = ss(f.message);
     d.tip = ss(f.tip);
     d.enabled = f.enabled;
+    d.mark = ss(f.mark);
     rows.push_back(d);
   }
   pk::sync(*fields_, rows);
@@ -350,6 +362,8 @@ void PreflopTabController::push() {
   p.set_cap_line(ss(model_->cap_line()));
   p.set_custom_note(ss(model_->custom_note()));
   p.set_diag_text(ss(model_->diagnostics_text()));
+  p.set_tree_edits_text(ss(model_->tree_edits_text()));  // MC21b
+  p.set_tree_edits_error(model_->tree_edits_error());
   p.set_diag_error(model_->diagnostics_text().starts_with("Error"));
   p.set_engine_line(ss(model_->engine_line()));
   // MC18: the stop metric (a seat's gain where the job reports it, else the primary metric); the job's trace
@@ -551,6 +565,31 @@ void PreflopTabController::choose_spot(size_t index) {
   ws_->browser().go_to(e.path);
   if (ws_->tab() != gs::app::Tab::kBrowser && host_.command) host_.command("view.tab.browser");
   status(e.group + ": " + e.title);
+}
+
+// MC21b (mc21.md §8.4): a change that would leave tree edits without their spot, a seat count over node edits
+// and a preset over edits ask first; the change is written (one undo step) with the answer.
+void PreflopTabController::ask_prompt() {
+  if (asking_ || !model_ || !model_->prompt()) return;
+  const PreflopTabModel::Prompt q = *model_->prompt();
+  asking_ = true;
+  ConfirmSpec spec;
+  spec.title = q.title;
+  spec.message = q.message;
+  spec.detail = q.detail;
+  spec.accept = q.accept;
+  spec.destructive = q.destructive;
+  spec.cancel = q.cancel;
+  event("pf-prompt:" + q.title);
+  std::weak_ptr<bool> alive = alive_;
+  app_.confirm(spec, [this, alive](DialogChoice c) {
+    if (alive.expired() || !ws_ || !model_) return;
+    asking_ = false;
+    const int choice = c == DialogChoice::kAccept ? 0 : c == DialogChoice::kDestructive ? 2 : 1;
+    event("pf-prompt-answer:" + std::to_string(choice));
+    model_->answer_prompt(choice);
+    refresh();
+  });
 }
 
 }  // namespace isolver

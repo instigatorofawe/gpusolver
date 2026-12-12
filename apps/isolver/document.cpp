@@ -35,6 +35,7 @@
 #include "threeway_tab.hpp"            // UA4
 #include "runouts_controller.hpp"      // U10
 #include "tree_editor_controller.hpp"  // U9
+#include "preflop_tree_editor_controller.hpp"  // MC21b
 #include "tree_tab.hpp"                // S2 U3
 
 namespace isolver {
@@ -256,6 +257,17 @@ Document::Document(App& app, gs::app::Workspace& ws, int serial)
         update_title();
       },
       [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); });
+  if (ws.preflop())  // MC21b: Tree ▸ Tree Editor… in a preflop document
+    pf_editor_ = std::make_unique<PreflopTreeEditorController>(app_, ws, PreflopTreeEditorController::Host{
+        [this] {
+          if (!ws_ || closing_) return;
+          if (pf_) pf_->refresh();
+          refresh_job_view();
+          apply_spot_summary();
+          update_title();
+          refresh_menus();
+        },
+        [this](const std::string& m) { set_status(m); }, [this](const std::string& e) { emit(e); }});
   runouts_ = std::make_unique<RunoutsController>(app_, *this, ws);  // U10
   node_lock_ = std::make_unique<NodeLockController>(app_, ws, NodeLockController::Host{
       [this](const std::string& m) { set_status(m); },
@@ -538,6 +550,7 @@ void Document::apply_settings() {
   refresh_menus();
   if (tree_) tree_->apply_settings();
   if (tree_editor_) tree_editor_->apply_settings();
+  if (pf_editor_) pf_editor_->apply_settings();
   if (runouts_) runouts_->apply_settings();
   apply_theme();
 }
@@ -630,7 +643,8 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "tree.paste_config") {
     m.enabled = !text_focused_ && w.can(id) && !solving();
   } else if (id == "tree.editor") {
-    m.enabled = !w.browse_mode() && w.supports_tree_editing();
+    // MC21b: routed by document kind; a preflop document's editor also opens (read-only) in browse mode.
+    m.enabled = pf_editor_ ? true : !w.browse_mode() && w.supports_tree_editing();
   } else if (id == "view.fullscreen") {
     m.title = fullscreen_ ? "Exit Full Screen" : "Enter Full Screen";
   } else if (id == "file.recent.clear") {
@@ -940,6 +954,12 @@ bool Document::shell_command(std::string_view id) {
       copy_text(r.text, "tree configuration (" + std::to_string(r.diagnostics.size()) + " notes)");
   } else if (id == "tree.paste_config") {
     paste_config();
+  } else if (id == "tree.editor" && pf_editor_) {  // MC21b
+    pf_editor_->show();
+  } else if (id.starts_with("tree.editor_at:") && pf_editor_) {  // MC21b: a field's mark
+    pf_editor_->show(std::string(id.substr(15)));
+  } else if (id == "tree.edit_spot" && pf_editor_) {  // MC21b: the browser node's Edit this spot…
+    pf_editor_->show(w.browser().path().empty() ? std::string("-") : w.browser().path());
   } else if (id == "tree.editor") {
     if (tree_editor_ && !w.browse_mode() && w.supports_tree_editing()) tree_editor_->show();
   } else if (id.starts_with("tree.template:")) {
@@ -1288,6 +1308,7 @@ void Document::close_confirmed() {
   if (w) w->browser().on_changed = nullptr;
   if (tree_) tree_->detach();
   if (tree_editor_) tree_editor_->detach();
+  if (pf_editor_) pf_editor_->detach();
   if (runouts_) runouts_->detach();
   if (node_lock_) node_lock_->detach();
   if (compare_nodes_) compare_nodes_->detach();
@@ -1881,6 +1902,7 @@ void Document::apply_spot_summary() {
   const auto start = s.is_object() ? s.value("start", nlohmann::json::object()) : nlohmann::json::object();
   window_->set_board_text(ss(start.value("board", std::string())));
   if (tree_editor_) tree_editor_->sync_from_document_if_clean();
+  if (pf_editor_) pf_editor_->sync_from_document_if_clean();
 }
 
 void Document::apply_browser() {

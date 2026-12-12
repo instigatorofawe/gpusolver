@@ -129,6 +129,20 @@ export component SetupField inherits VerticalLayout {
         color: data.state == 3 ? Status.danger : Status.warning;
         wrap: word-wrap;
     }
+    // MC21b: the field's rule is overridden by tree edits somewhere; the link opens the editor at the first spot.
+    if data.mark != "": HorizontalLayout {
+        alignment: end;
+        mark-link := Rectangle {
+            min-width: mark-text.preferred-width;
+            height: mark-text.preferred-height;
+            accessible-role: AccessibleRole.button;
+            accessible-label: data.mark;
+            accessible-action-default => { TreeState.action("pf.mark:" + root.index); }
+            mark-text := Caption { text: "● " + data.mark; tone: Tone.link; }
+            TouchArea { mouse-cursor: pointer; clicked => { TreeState.action("pf.mark:" + root.index); } }
+            Tooltip { text: @markdown("Tree edits override this size at some spots: open the editor there"); }
+        }
+    }
     if !inline-summary && show-summary && data.summary != "" && data.state < 2: Caption {
         text: data.summary;
         overflow: elide;

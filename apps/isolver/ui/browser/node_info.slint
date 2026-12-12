@@ -10,6 +10,7 @@ import {
 } from "../tokens/tokens.slint";
 import { ViewsBridge, ViewsProbe } from "views_state.slint";
 import { SmallButton } from "browser_widgets.slint";
+import { PreflopState } from "../preflop/preflop_state.slint";  // MC21b: Edit this spot…
 
 export component NodeInfo inherits Rectangle {
     in property <bool> has-source;
@@ -101,6 +102,9 @@ export component NodeInfo inherits Rectangle {
                         MenuItem { title: "Copy Node ID (r:0 form)"; enabled: has-source; activated => { root.command("browser.copy_node_id:pio"); } }
                         MenuItem { title: "Copy Node ID (canonical)"; enabled: has-source; activated => { root.command("browser.copy_node_id:canonical"); } }
                         MenuItem { title: "Copy Link to Node"; enabled: has-source && ViewsBridge.can-copy-link; activated => { root.command("browser.copy_node_link"); } }
+                        // MC21b: a preflop solution's node in the Preflop Tree Editor (Apply makes the solution out of date).
+                        if PreflopState.active: MenuSeparator {}
+                        if PreflopState.active: MenuItem { title: "Edit this spot…"; enabled: has-source; activated => { root.command("tree.edit_spot"); } }
                     }
                     Caption {
                         x: Space.xxs;
