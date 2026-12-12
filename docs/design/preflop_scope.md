@@ -129,7 +129,10 @@ the game-definition and architecture scouts propose the same definition; adopted
 - **in_pot_after** = in_pot + 1 if the actor is not yet in. **Cap rule**, built in and evaluated first: if
   in_pot_after > `max_postflop_players` (default 2), the actor may only fold or go all-in. This is
   stricter than a literal "once 3+ are in" reading (which would let a third player call and reach a
-  3-way flop) and is the reading that matches the user's "only HU pots go postflop".
+  3-way flop) and is the reading that matches the user's "only HU pots go postflop". Since MC20a the
+  setting `tree.capped_raises: "rules"` also gives a capped actor its matching rule's raise sizes (cold
+  4-bets, squeezes); calls stay capped (spot_v2.md §5.3 rule 1, docs/design/mc20a.md). Absent = `"allin"`,
+  the rule as written here.
 - **Effective all-in** = min(own stack, largest stack among other live players). If it is no more than the
   amount to call, the all-in *is* the call (one action).
 - A non-all-in call is legal under the cap only if no other live player with chips behind has already
@@ -947,6 +950,9 @@ Sizes in agent-cycles (one worktree, one contract, one adversarial review, as gu
 | MC15a | PCS vs ES A/B on exact HU postflop: PCS training mode in the CPU engine (`CpuSolverOptions::sampling`), `HuPostflopGame` (the engine's tree as an MCCFR game), `bench/pcs_es_ab`, measurements on S1-S3 (done 2026-12-07, review fixes 2026-12-08; mc15a.md: vector beats ES by 300-1,200× on S2, full width beats PCS; recommendation: vector HU postflop trainer, ES for preflop and multiway; for many-flop trees "flops sampled, full width below" is a hypothesis for MC11b / MC10 to measure) | 0.75 | MC4 | with M1a, MC0b |
 | MC15b | PCS on the GPU and the GPU A/B: sampled training on the hybrid (active lists of drawn device boards on the existing CUDA / Metal river kernels, per-board catch-up factors), `pcs_es_ab` GPU methods, `bench/pcs_multiflop` (K canonical flops below a chance root), measurements on S2-S3 (box CUDA, Mac Metal) and K = 1-64, paged K = 64 (done 2026-12-08, review fixes 2026-12-08; mc15b.md: GPU moves every vector method alike, full width stays ahead; across independent flops no crossover in compute, by construction; paging a flop per draw costs more than training it; all-flop lossless state 0.63-270 TiB; recommendation: GPU full width per flop; for the blueprint a bucketed vector trainer, sampling the flops with full width below as the hypothesis for MC11b to measure) | 1.0 | MC15a | with MC6, MC7 |
 | *MC15* | *Option; the lossless GPU PCS kernel is done (MC15b). Decided (user, 2026-12-08, §9.1 #13): it stays an option, folded into MC11b (the bucketed gather/scatter on the device and the flop-level draw)* | 0.5-1.0 (the remainder) | MC15b, MC11b | |
+| MC20a | **Capped raises** (reported by the user 2026-12-12: in rules trees a cold 4-bet could only fold or jam, a squeeze only jam): the rules-tree setting `tree.capped_raises` (`"allin"`, the default when absent and the rule before; `"rules"`: a capped actor also raises its matching rule's sizes, calls stay capped, so no multiway flop) in the rule compiler, the reference interpreter, the schema, the fuzzes and the goldens (`*_capped_rules`); spot keys of existing spots unchanged (the member is normalized only when `"rules"`). 6-max 100bb blueprint profile: 522 → 1,596 decisions, 49 → 144 flop roots (docs/design/mc20a.md) | 0.25 | MC3 | |
+| MC20b | Builder sizes in the app: SB / BB / IP 3-bets, squeeze, cold 4-bet, per-position opens, several sizes per node; presets and new documents write `capped_raises: "rules"` | 0.5 | MC20a | |
+| MC21 | Per-node preflop tree edits and a preflop tree editor (design: docs/design/mc21.md) | 1.0 | MC20b | |
 
 **Milestones and their gates:**
 

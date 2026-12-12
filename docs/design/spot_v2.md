@@ -170,6 +170,18 @@ seats) / bb). An absent `when` matches every node.
    fold or all-in remain (preflop_scope.md §2.1; stricter than "once 3+ are in", which would let a third
    player call to a 3-way flop). Under `game.limit: "pl"` the all-in is "the maximum" (§5.4): the pot-limit
    maximum raise, an all-in only where the stack is at most it (PL3r, docs/design/pl3r.md §3.2).
+   **Capped raises (`tree.capped_raises`, MC20a, docs/design/mc20a.md).** `"allin"` (the default when the
+   member is absent, and the rule before MC20a): the options above and nothing else. `"rules"`: the capped
+   actor also gets the **raise sizes of its matching rule** (the first rule whose `when` matches, as in rule 2)
+   when that rule allows `raise`; fold, check and all-in stay offered as above, and a call never comes from
+   rule 1 (rules 5-7 and the all-in that is a call apply unchanged). So a seat not yet in the pot facing an open
+   and a 3-bet may cold 4-bet with its rule's size, and a seat facing an open and a caller may squeeze with
+   it. A raise never closes the round, so it cannot make a multiway flop: whoever answers it with too many seats
+   live is capped again. If the opener folds to a cold 4-bet the pot is heads-up again and the 3-bettor may
+   call or 5-bet by its rule. Under pot-limit the sizes follow §5.4 (above the maximum they play as it).
+   Example (golden `v1_6_100bb_capped_rules`, the 6-max blueprint profile): BTN opens 2.5bb, the SB 3-bets to
+   10bb, the BB may fold, 4-bet to 22bb or go all-in (`F/F/F/R250/R1000`); 1,596 decisions and 144 flop roots
+   against 522 and 49 with `"allin"`.
 2. Otherwise the **first rule whose `when` matches** gives `allow` and `raise`.
 3. No match: fold, check, call only (no raises, no all-in). Profiles end with a catch-all rule.
 
@@ -299,6 +311,7 @@ assumptions of the format, the interpreter or the stub:
 |---|---|---|
 | `max_postflop_players` | 2: the cap (rule 1) and rules 4b-6 keep every flop root heads-up | 3: 3-way postflop pots (MC14; the schema maximum today). Larger values (multiway postflop) need a higher schema maximum and a multiway postflop engine; rules 1 and 4-6 are written for any value, the fuzz checks 2 and 3 |
 | `open_limps` | false: the SB completes when folded to, nobody else limps (rule 4a) | true: open limps and over-limps wherever the rules allow them, kept within the cap by rule 4b; iso-raise sizes (`+Mbb/caller`) and `limpers_gte` address them (golden profile `limps`) |
+| `capped_raises` (MC20a) | `"allin"`: a capped actor (rule 1) folds, checks or goes all-in (under pot-limit: the maximum); every case before MC20a | `"rules"`: a capped actor also raises its matching rule's sizes (cold 4-bets, squeezes); calls stay capped, so flop roots stay within `max_postflop_players` (goldens `*_capped_rules`, docs/design/mc20a.md). New documents and presets write `"rules"` (MC20b) |
 
 **Arbitrary trees** (open limps, multiway postflop pots, later also straddles and per-node menus) are a later
 goal. The machinery they need stays in the rule layer and is tested while the default profiles do not use
@@ -336,7 +349,10 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   form (MC6 fix round: `facing` always a list in the order unopened, limp, raise, allin; `position` in table
   order SB, BB, UTG, …, BTN and `seat` ids sorted, both without repeats; unset predicates absent) and drops
   rule `note`s (display only).
-  Rule order is kept (first match wins). Normalization never changes the tree.
+  Rule order is kept (first match wins). Normalization never changes the tree. One exception to "every
+  default explicit": `tree.capped_raises` (MC20a) is written only when it is `"rules"`; absent and `"allin"`
+  normalize to the same text, so every spot from before MC20a keeps its normalized form and spot key (saved
+  solutions, library rows and fixtures stay valid; mc20a.md §3).
 - **Spot key version 3** (`spot_key_v` = 3 in gs.index/1): `"3:<first 32 hex digits of SHA-256>"` of the
   canonical JSON of the normalized gs.spot/2. Versions 1 (hash of the normalized gs.spot/1) and 2 (E14's
   canonical-board key) belonged to gs.spot/1 and went away with it in MC0b (src/spot/spot_key.hpp computes
@@ -393,9 +409,9 @@ ViewState string of node_paths.md §6).
 | `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | the schemas |
 | `schemas/examples/v2/*.ispot` | goldens: S3 QsJh2h (HU postflop), 6-max 100bb (the user's first game), push/fold 6-max 10bb with antes, HU 100bb blueprint with config-B postflop trees by role |
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
-| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 8 small trees (node_paths.md §8) |
+| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 10 small trees (node_paths.md §8) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
-| `tools/schemas/validate.py` | validates the goldens, the HU templates (`schemas/examples/*.ispot`), every golden profile and path-vector spot, rejects 43 broken variants (MC0b folded validate_v2.py into it) |
+| `tools/schemas/validate.py` | validates the goldens, the HU templates (`schemas/examples/*.ispot`), every golden profile and path-vector spot, rejects 50 broken variants (MC0b folded validate_v2.py into it) |
 
 CTests: `gpusolver_schema_validate` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
 `gpusolver_mccfr_path_vectors`, `gpusolver_mccfr_rules_fuzz`; MC3's rule compiler
