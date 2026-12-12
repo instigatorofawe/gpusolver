@@ -234,7 +234,7 @@ GUI or Metal source changes).
 
 ## 8. Results
 
-Done on branch `pl/pl5` (2026-12-11), not merged. Code: `src/gsol/omaha_sol.{hpp,cpp}` (writer, reader),
+Done on branch `pl/pl5` (2026-12-11); merged to main the same day (e0843840). Code: `src/gsol/omaha_sol.{hpp,cpp}` (writer, reader),
 `src/session/omaha_resolve.{hpp,cpp}` (re-rooted river subtree, re-solve), `OmahaBackend` loaded mode and saves,
 `OmahaSolver` browse-only mode with optional river rows, the estimate's `save_bytes`, registry / facade routing,
 CLI defaults. Tests: `tests/api/test_api_pl5.cpp` (8 tests, 12 after the review fix pass, §8.4), the CLI `plo`

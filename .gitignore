@@ -32,3 +32,7 @@ __pycache__/
 # Equity tables generated next to the committed ones (lock files; the 3.5 MB heads-up combo table)
 /tests/data/equity/.lock.*
 /tests/data/equity/hu_combo.gseq
+
+# Claude Code session leftovers (review findings, agent worktrees)
+/.claude/review_findings_*.json
+/.claude/worktrees/

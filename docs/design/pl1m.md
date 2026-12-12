@@ -5,7 +5,7 @@ ranking function for plo_scope.md §5.1's flush-dead merged (hand, board) classe
 tables (`gs.abs/1`) are indexed by. plo.md §3.6 names the id space `"merged"`; this document is its contract.
 No existing source changes; hold'em and the PL1 Omaha core are untouched.
 
-Status: **done on branch `pl/pl1m`, not merged** (2026-12-10). Every gate of section 6 passes; results in section 8.
+Status: **done, merged to main 2026-12-10** (33c78b11). Every gate of section 6 passes; results in section 8.
 
 ## 1. Scope
 

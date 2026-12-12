@@ -2,7 +2,7 @@
 
 Branch `v02/integrate-e10` from main e0c6487 (v0.2 wave B: E7c, E8, E2b; [v02_wave_b.md](v02_wave_b.md)). It merges
 `v02/e10` (head eac6789, [v02_e10.md](v02_e10.md)), which was built from `v02/e7c` (154a0e3, the merge base) before
-E8 and E2b, implemented, reviewed and fixed. Not pushed, not merged to main.
+E8 and E2b, implemented, reviewed and fixed. Merged to main 2026-12-06 (61a53cce).
 
 ## 1. Commits
 

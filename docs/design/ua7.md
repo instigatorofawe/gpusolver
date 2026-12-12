@@ -5,7 +5,7 @@ Package UA7 of the unified app (unified_app.md §3.10 and §4's UA7 row; preflop
 (the preflop tab's Postflop section and its abstraction state, ua3.md §1.3) and MC9's pipeline (mc9.md,
 gsabs_format.md). Branch `wf/ua7`, from main `4f6b00e4`.
 
-Status: **design, 2026-12-10** (results in §8 once built).
+Status: **done, merged to main 2026-12-11** (ddef5b48); designed 2026-12-10, results in §8.
 
 ## 1. Scope
 
@@ -274,7 +274,7 @@ the waiting document, the picker, the options) is the real one.
 
 ## 8. Results
 
-Done on branch `wf/ua7` (not merged), 2026-12-10. Every part of §1 is built: the library, custom buckets per street with
+Done on branch `wf/ua7` 2026-12-10; merged to main 2026-12-11 (ddef5b48). Every part of §1 is built: the library, custom buckets per street with
 estimates, in-app background builds with progress, ETA, cancel and a notification, and the setup tab's Postflop
 section (picker, Build, Find…, Cancel build, Manage…), plus the Browser's "Build abstraction…" and Solve ▸ Card
 Abstractions….

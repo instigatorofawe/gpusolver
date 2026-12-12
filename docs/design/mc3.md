@@ -192,7 +192,7 @@ target, and `gpusolver_api` links it for the stub.
 ## 7. Merge notes
 
 - Four code commits and the results-doc commit, then the fix round (§8: five code commits and its doc commit)
-  on `mc/mc3-rule-compiler`; not pushed, not merged. `git merge-tree` merges it cleanly with main `8b2b7e9`,
+  on `mc/mc3-rule-compiler`; merged to main 2026-12-07 with MC2 and MC4 (4450fc5f). `git merge-tree` merges it cleanly with main `8b2b7e9`,
   with `mc/mc2-poker-core` (`fedfb1b`) and with `mc/mc4-mccfr-core` (`03cb954`).
 - **Shared files:** `CMakeLists.txt` (one `include(GsMccfrRules)` after `GpusolverSimd`; MC4 adds
   `include(GsMccfr)`, order-independent), `tests/CMakeLists.txt` (one `add_subdirectory(mccfr_rules)`; MC4

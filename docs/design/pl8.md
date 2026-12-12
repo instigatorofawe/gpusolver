@@ -4,8 +4,8 @@ Package PL8 of the PLO roadmap (plo_scope.md §8.2; engine A §4.1.1-§4.1.3, pr
 plo.md §2, §3.3-§3.6; what PL3r left, pl3r.md §9.5; the merged index, pl1m.md). Branch `pl/pl8` from main
 `eda7c06b`, 2026-12-11. PL9 (PLO abstraction tables) is built in parallel on `pl/pl9`.
 
-Status: **core slice done on branch `pl/pl8`, not merged** (2026-12-11): the core slice of §1 is built, every gate of §5 passes and the review's findings are fixed (§9.6); the backend port is the next slice (§8, §9.5). Design §1-§8, results §9.
-Second slice (§10): **done on branch `pl/pl8b`, not merged** (2026-12-11): the PL9 adapter and the backend port (items 1 and 2 of §9.5); `nlhe_mccfr` solves Omaha and pot-limit preflop spots through the API. Design §10.1-§10.8, results §10.9.
+Status: **core slice done, merged to main 2026-12-11** (72c52e92): the core slice of §1 is built, every gate of §5 passes and the review's findings are fixed (§9.6); the backend port is the next slice (§8, §9.5). Design §1-§8, results §9.
+Second slice (§10): **done, merged to main 2026-12-11** (10652932): the PL9 adapter and the backend port (items 1 and 2 of §9.5); `nlhe_mccfr` solves Omaha and pot-limit preflop spots through the API. Design §10.1-§10.8, results §10.9.
 
 ## 1. Scope
 

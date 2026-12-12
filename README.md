@@ -2,80 +2,51 @@
 
 [![CI](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml/badge.svg)](https://github.com/instigatorofawe/gpusolver/actions/workflows/ci.yml)
 
-A heads-up no-limit hold'em **postflop solver** for Apple Silicon and for Linux with NVIDIA GPUs, with a
-PioSolver-style desktop GUI (iSolver). It started as a measurement: can the GPU beat a well-optimized
-multithreaded CPU implementation in **wall-clock time to a target exploitability**?
+Poker solvers for Apple Silicon and for Linux with NVIDIA GPUs, with a PioSolver-style desktop GUI (iSolver).
+It started as a heads-up no-limit hold'em **postflop solver** and a measurement: can the GPU beat a
+well-optimized multithreaded CPU implementation in **wall-clock time to a target exploitability**? It has since
+grown into a suite of engines behind one API (`gs::api`), one CLI (`isolver`) and one app:
 
-* Algorithm: vector-form Discounted CFR over the public tree, without card abstraction; suit isomorphism; rake.
-* Backends: `ref` (f64 correctness oracle), `cpu` (the optimized baseline, all cores), `hybrid` (the CPU plus a
-  GPU that solves whole river subtrees for a share of the river boards: Metal on macOS, CUDA on Linux).
-* Hand evaluation: [OMPEval](https://github.com/instigatorofawe/OMPEval), used to precompute river rank tables.
+* `hu_postflop`: exact heads-up postflop, vector-form Discounted CFR over the public tree without card
+  abstraction; suit isomorphism; rake; node locking. Backends: `ref` (f64 correctness oracle), `cpu` (the
+  optimized baseline, all cores), `hybrid` (the CPU plus a GPU that solves whole river subtrees for a share of the
+  river boards: Metal on macOS, CUDA on Linux).
+* `nlhe_mccfr`: N-seat no-limit preflop by external-sampling MCCFR, with abstracted heads-up and 3-way postflop
+  over card buckets (blueprints); `pushfold_exact` for exact push/fold charts.
+* `hu_postflop_omaha`: exact heads-up pot-limit Omaha postflop (PLO4; CPU, with an opt-in CUDA terminal kernel),
+  and PLO / pot-limit preflop through `nlhe_mccfr`.
+* Hand evaluation: [OMPEval](https://github.com/instigatorofawe/OMPEval) for hold'em river rank tables; an
+  Omaha evaluator in the poker core.
 
-**Status (2026-12-07).**
+**Status (2026-12-12).** The roadmap is at the end of [docs/PLAN.md](docs/PLAN.md) §10; the design notes are indexed in
+[docs/design/README.md](docs/design/README.md).
 
-* **Engine.** The proof of concept holds on an M4 Pro: `cpu` reaches 1 / 0.5 / 0.3% pot exploitability
-  2.1–2.75× faster than postflop-solver (Desktop Postflop's engine) on the same spots, `hybrid` (Metal)
-  2.45–3.4×, and `hybrid` is 1.07–1.36× faster than `cpu` ([docs/PLAN.md](docs/PLAN.md) §0). **The v0.2 engine
-  is complete** (engine and `gs::api`; the GUI windows for the new features are the v0.2 UI packages):
-  * wave A ([docs/design/v02_wave_a.md](docs/design/v02_wave_a.md)): hand categories (E6), runout reports, tree
-    outlines and line frequency (E9), Full saves with continuing, optional sections, browse-only open and the
-    SQLite library `Store` (E7b);
-  * wave B ([docs/design/v02_wave_b.md](docs/design/v02_wave_b.md)): Full saves continue on `cpu` or `hybrid`
-    (bitwise on the same backend and board split), Save As of an opened solution (`Solution::save`), typed
-    build errors, queries answered before the exploitability check (E7c); tree edits in the spot
-    (`tree.edits`: add a size, remove an action, replace sizes, raise cap) and `describe_tree` (E8); "real"
-    (card-removal weighted) frequency, EQR and automatic value refresh while solving (E2b);
-  * node locking on every backend (E10, [docs/design/v02_e10_integration.md](docs/design/v02_e10_integration.md)):
-    gs.locks/1 documents with combo masks and all-runout locks, Pio-2.0-style slider redistribution, lock-aware
-    best responses with per-seat gains and a per-seat stop target, isomorphism conflicts with a rebuild offer,
-    locks saved in `.isol` and restored on continue (capability `node_locking`); setting a strategy without
-    locking it and exact lock symmetry under isomorphism (E10b), and bet-size provenance for the tree editor
-    (E8b) ([docs/design/v02_e8b_e10b.md](docs/design/v02_e8b_e10b.md)).
-
-  The Waugh-style multi-round canonicalizer, 1,755-flop weights, board textures and `spot_key` v2 are
-  implemented (E14, [docs/design/e14_canon.md](docs/design/e14_canon.md)).
-* **Linux and CUDA.** The engine, the `isolver` CLI and the GUI build on Linux x86-64 and arm64. The CUDA
-  hybrid backend (P4b) keeps the GPU's river boards resident in VRAM, and CUDA best responses and evaluations
-  run on those resident shards without copying back to the host ([docs/design/eng_gpu_br.md](docs/design/eng_gpu_br.md)).
-  On an RTX 5070 + Ryzen 7 9700X (16 threads):
-  * S3 QsJh2d `hybrid` runs at 32.85–33.0 ms per iteration against `cpu`'s 153.8–154.3 ms (4.7×), with a best
-    response at ~21.5 ms per call (down from 138–164 ms before GPU best response; `cpu` is 43 ms). With the
-    predicted check schedule, S3 `hybrid` reaches 0.3% pot in **6.40 s** wall time including checks (17.34 s
-    before GPU best response; `cpu` 27.85–27.91 s: **4.35–4.36×** `cpu` with checks); S4 QsJh2h reaches 0.3%
-    pot with checks in **51.6 s** (down from 120.4 s; best response 89 ms vs 569 ms).
-  * Same-machine comparison against postflop-solver ([docs/design/pfs_box.md](docs/design/pfs_box.md), 16
-    threads, faster of pfs fp32 and 16-bit compressed per cell): CUDA `hybrid` beats pfs by **4.1–5.3×** in
-    solve time and **4.6–6.7×** including checks (S3 QsJh2d to 0.3% pot: 5.58 vs 25.96 s solve, 6.40 vs 37.34 s
-    with checks; S4 QsJh2h: 46.5 vs 245.7 s solve, 51.6 vs 342.9 s with checks). On that x86 box our `cpu` path
-    only ties pfs (153.8 vs 151.8 ms/it on S3 QsJh2d; 0.98–1.01× on S3, 0.85–1.16× on S4) while beating it
-    2.1–2.75× on the M4 Pro. The reason is measured: on the box the `cpu` path is bound by DRAM bandwidth
-    (about 48 GB/s; the M4 Pro has 237 GB/s), not by flags, kernels or threading
-    ([docs/design/eng_cpu_x86.md](docs/design/eng_cpu_x86.md)). An opt-in 16-bit storage option for `cpu`, the
-    lever there, follows after v0.2; f32 stays the default.
-  * Small trees that fit in the L3 cache are faster on `cpu`; the engine picks `cpu` for them when the options
-    name no backend, but `isolver` and the GUI always name one ([docs/design/mp_p4b_tuning.md](docs/design/mp_p4b_tuning.md),
-    [docs/design/eng_followups.md](docs/design/eng_followups.md),
-    [docs/design/multiplatform.md](docs/design/multiplatform.md)). Windows is deprioritized (P5).
-* **GUI.** iSolver (Slint, C++) has completed waves S0–S2 and **S3a** ([docs/design/gui_s3a.md](docs/design/gui_s3a.md)):
-  document windows, menus, settings, the tree-building tab (spot editor, range editor, live estimate), card
-  navigation with history, the Save Solution sheet and browse mode, browser views (VIEW column, NODE panel,
-  combo detail, cell menu), error paths (no GPU, OOM preflight and runtime recovery, invalid spots, corrupt
-  `.isol`), the About box with full verbatim third-party notices, and portable macOS/Linux packaging in CI.
-  **S3b / S3c** are measured on macOS ([docs/design/gui_s3b.md](docs/design/gui_s3b.md)): the GUI solves S3 and S4
-  in the same iterations as `bench/solve` or within a few, with equal root EVs; since S3c it redraws only on change
-  and keeps 0.98–1.02× of `bench/solve`'s throughput on S3; S4's ~40 ms frame p95 while solving is accepted (the
-  Default profile keeps all cores). The Linux / CUDA half is open. **UX-2a** design tokens are merged
-  ([docs/design/ux_tokens.md](docs/design/ux_tokens.md)): light and dark themes, a Warm action palette and a
-  red–green heat scale sampled from public PioSolver screenshots, a type scale, and a token lint. Next are the
-  **layout packages L1–L4** ([docs/design/ui_layout_plan.md](docs/design/ui_layout_plan.md)), which give the
-  screens PioSolver's layouts for familiarity (Browser first, three-column Browser, the tree-building tab in
-  Pio's order) and switch them to the tokens, then the v0.2 UI packages (Range Explorer, runouts, double grid,
-  range editor, tree editor, node locking window, browser extras, library;
-  [docs/design/gui.md](docs/design/gui.md) §6.3).
-* **Roadmap.** Postflop GUI (L1–L4, then the v0.2 UI packages); after v0.2, the opt-in 16-bit `cpu` storage
-  package. NLHE preflop MCCFR (`preflop_scope.md` M0–M5, [docs/design/preflop_scope.md](docs/design/preflop_scope.md);
-  M0 waits for the decisions in its §9.1) → PLO starts after `preflop_scope.md` M0–M5 (user, 2026-12-06;
-  [docs/design/plo_scope.md](docs/design/plo_scope.md) §8.4, §9.1).
+* **HU postflop engine.** On an M4 Pro, `cpu` reaches 1 / 0.5 / 0.3% pot exploitability 2.1–2.75× faster than
+  postflop-solver (Desktop Postflop's engine) on the same spots and `hybrid` (Metal) 2.45–3.4×
+  ([docs/PLAN.md](docs/PLAN.md) §0). On an RTX 5070 + Ryzen 7 9700X the CUDA `hybrid` beats postflop-solver by
+  4.1–5.3× in solve time and 4.6–6.7× including exploitability checks (S3 QsJh2d to 0.3% pot: 6.40 vs 37.34 s
+  with checks; [docs/design/pfs_box.md](docs/design/pfs_box.md)), with best responses on the GPU
+  ([docs/design/eng_gpu_br.md](docs/design/eng_gpu_br.md)). On that x86 box the `cpu` path only ties
+  postflop-solver because it is bound by DRAM bandwidth ([docs/design/eng_cpu_x86.md](docs/design/eng_cpu_x86.md)).
+  The v0.2 engine is complete: Full saves and continuing, hand categories, runout reports, tree edits, real
+  frequencies and EQR, node locking on every backend
+  ([docs/design/v02_wave_a.md](docs/design/v02_wave_a.md), [v02_wave_b.md](docs/design/v02_wave_b.md),
+  [v02_e10_integration.md](docs/design/v02_e10_integration.md)).
+* **GUI.** iSolver (Slint, C++) has v0.1 and v0.2 done: document windows, the tree-building tab, the Browser
+  in Pio's layouts on light / dark design tokens, Range Explorer, runouts, double grid, range and tree editors,
+  node locking, the library and Full saves ([docs/design/gui.md](docs/design/gui.md),
+  [docs/design/ui_v02_integration.md](docs/design/ui_v02_integration.md)). One app covers preflop and postflop
+  ([docs/design/unified_app.md](docs/design/unified_app.md)): preflop browsing with node locking, exact flop
+  solves started from a blueprint's heads-up pot, standalone 3-way postflop spots, custom rake and an abstraction
+  library.
+* **NLHE preflop** ([docs/design/preflop_scope.md](docs/design/preflop_scope.md)): push/fold charts (exact
+  for 2–3 seats, larger tables by MCCFR), 6-max / HU blueprints with abstracted postflop, local best response and
+  AIVAT head-to-head for evaluation. The 6-max production run (MC17) has not been run yet.
+* **PLO** ([docs/design/plo_scope.md](docs/design/plo_scope.md)): range grammar and equity, the exact HU
+  Omaha engine with save / open and hand queries, PLO card abstraction and PLO preflop. Next: the HU PLO
+  blueprint (PL10, PL11). PLO views in the GUI are designed and deferred.
+* **Platforms.** macOS (arm64) and Linux (x86-64, arm64), CPU everywhere, Metal on macOS, CUDA on Linux.
+  Windows is deprioritized (P5).
 
 ## Requirements
 
@@ -173,15 +144,24 @@ isolver info out.isol                       # spot, settings, exploitability, EV
 isolver info out.isol --open --browse-only  # open without regret region (less accounted memory)
 isolver pio import config.txt -o spot.json  # PioSOLVER tree configuration text -> gs.spot/2
 isolver pio export spot.json -o config.txt  # and back
+isolver chart preflop.isol                  # preflop charts (13 x 13 grids) from a preflop solution or a .pfref
+isolver eval blueprint.isol --path ...      # heads-up bridge checks of a blueprint's flop roots (MC11)
+isolver equity ...                          # all-in equity of hands (exact) or ranges (Monte Carlo), PLO and hold'em
+isolver range count ...                     # how many hands a range expression matches
 ```
+
+The engine is picked from the spot (`hu_postflop`, `nlhe_mccfr`, `pushfold_exact`, `hu_postflop_omaha`) unless
+`--engine` names one.
 
 Progress goes to stderr. Ctrl-C stops at the next batch and still saves. Exit codes: 0 ok, 1 error, 2 usage
 error. `isolver <command> --help` lists the options; docs/design/multiplatform.md §6 has the details.
 
 ## GUI
 
-iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). Waves S1, S2 and S3a
-are done, S3b / S3c are measured on macOS, and the UX-2a design tokens are in:
+iSolver is written in Slint (C++ API) on top of a toolkit-free app core (`src/app`). v0.1 (S0–S3) and v0.2
+(the layout packages L1–L4 and the U-packages, [docs/design/ui_v02_integration.md](docs/design/ui_v02_integration.md))
+are done, and the unified-app packages UA1–UA7 ([docs/design/unified_app.md](docs/design/unified_app.md)) added
+preflop and 3-way postflop documents. The v0.1 waves, for reference:
 
 * S1: one window per document (a spot `.ispot` / gs.spot/2 `.json`, or a solution `.isol` in browse mode),
   the full menu bar from one command catalog (later items disabled, never hidden), Build / Go / Stop with the
@@ -205,8 +185,8 @@ are done, S3b / S3c are measured on macOS, and the UX-2a design tokens are in:
   `ThemeSync` per window) and the ctest `isolver_token_lint` (`tools/isolver/lint_tokens.py`): raw colours and
   font sizes / weights outside the token files are errors (files present before UX-2a carry per-file baseline
   counts for these too, which may only go down and reach zero in L1–L4), raw layout `px` is ratcheted per
-  file against `tools/isolver/token_lint_baseline.json`. Until the layout packages migrate the screens, the defaults keep
-  today's look (Classic actions, standard heat, two-colour deck); Warm is selectable in Settings ▸ Appearance.
+  file against `tools/isolver/token_lint_baseline.json`. The layout packages moved every screen onto the tokens and made
+  Light and the Warm palette the defaults.
 
 It needs Rust (rustc >= 1.95 for Slint 1.19; Slint is fetched at a pinned tag) and, on Linux, fontconfig and
 xkbcommon headers. The first build compiles Slint (about 2 minutes on an M-series Mac).
@@ -243,8 +223,8 @@ Measurement scenarios (S3b; they need a display and real timing, so they are run
 [docs/design/gui.md](docs/design/gui.md); contracts:
 [docs/design/gui_contracts.md](docs/design/gui_contracts.md); results: gui_s0.md, gui_s1_core.md,
 gui_s1_shell.md, gui_s1_components.md, gui_s1_integration.md, gui_s2_u3.md, gui_s2_u4a.md, gui_s2_u4b.md,
-gui_s2_integration.md, gui_s3a.md, gui_s3b.md, ux_tokens.md (all in `docs/design/`); the layout plan for the
-next packages: [docs/design/ui_layout_plan.md](docs/design/ui_layout_plan.md).
+gui_s2_integration.md, gui_s3a.md, gui_s3b.md, ux_tokens.md, ui_layout_plan.md, ui_v02_integration.md and the
+ui_*.md / ua*.md package notes (all in `docs/design/`).
 
 ### Packaging and releases
 
@@ -291,7 +271,7 @@ arrays with no copies.
 ```
 include/gpusolver/      public headers; api/ is the gs::api facade (C1) the CLI and the GUI use
 src/core/               platform-neutral C++ (cards, ranges, tree, CPU solvers, hand_categories; in gs_poker
-                        also hand_eval, hand_indexer, showdown: MC2)
+                        also hand_eval, hand_indexer, showdown: MC2; Omaha evaluation, PLO ranges and equity)
 src/canon/              1,755-flop weights, board textures (E14); the Waugh canonicalizer moved to gs_poker
                         (hand_indexer, MC2; canonicalizer.hpp forwards)
 src/platform/           per-OS services (memory, thread QoS, topology): platform_{apple,linux}.cpp
@@ -299,6 +279,10 @@ src/hybrid/             portable hybrid orchestration HybridSolver<Device> and t
 src/metal/              Metal host code (Objective-C++), MetalDevice, and shaders/
 src/cuda/               CUDA kernels, their launch API and CudaDevice (GPUSOLVER_ENABLE_CUDA)
 src/api/, src/session/  the facade and the HU engine behind it (HuBackend, jobs, queries)
+src/mccfr/              MCCFR core: games, preflop rule compiler, trainer, store (MC3, MC4)
+src/mccfr_engine/       nlhe_mccfr: blueprints, postflop buckets, 3-way flop spots, LBR, AIVAT, backends
+src/pushfold/           pushfold_exact and the push/fold references (.pfref)
+src/abs/, src/equity/   card abstraction (gs.abs/1, hold'em and Omaha); equity tables
 src/spot/, src/nav/     spot schema (gs.spot/2), estimates, spot key v3; node navigation, outline
 src/gsol/, src/store/   .isol solution files (gs.sol/2); SQLite library index (Store, C11)
 src/app/                GUI app core (C3'): toolkit-free models over gs::api
@@ -309,7 +293,7 @@ cmake/                  build helpers
 tests/                  unit tests (tests/app: app core, tests/cuda: CUDA, tests/cli: isolver)
 bench/                  hardware probe and benchmarks (bench/solve: the benchmark driver)
 tools/                  isolver CLI, pfs baseline and references, PoC driver, schema, fixture and packaging tools
-docs/                   plan and design notes
+docs/                   plan and design notes (index: docs/design/README.md)
 ```
 
 ## License

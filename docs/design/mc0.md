@@ -90,7 +90,7 @@ terminals, 49 flop roots", the §2.3 numbers; its memory estimate is 1,125 × 16
 
 ## 6. Merge notes
 
-- Five commits on `mc/mc0-contracts`; nothing outside the files of §1 changed. Not pushed, not merged.
+- Five commits on `mc/mc0-contracts`; nothing outside the files of §1 changed. Not pushed, not merged at the time (merged to main 2026-12-07 as 67f172fb).
 - **Shared files:** `include/gpusolver/api/types.hpp` (three fields, additive), `tools/dump_fixtures/{main,api_json}.cpp`,
   `src/api/registry.cpp` (two internal factory ids), `cmake/GpusolverAPI.cmake` (stub sources, a private
   include of `third_party/json`, four CTests), `tests/api/CMakeLists.txt`. MC1 (core split) also edits CMake:
@@ -160,7 +160,7 @@ bench or HU code changed, so no bench gate was run.
 
 ### 7.4 Merge notes (additions to §6)
 
-- Nine commits on `mc/mc0-contracts`; not pushed, not merged.
+- Nine commits on `mc/mc0-contracts`; merged to main 2026-12-07 (67f172fb).
 - MC3 builds against `tree_counts.json` (31 cases, profile `limps` included), the 7 path vectors and the
   CTest `gpusolver_mccfr_rules_fuzz`, which its compiler should also pass (rules 1-7 of spot_v2.md §5.3).
 - If the user picks the §9.1 #15 alternative, `v1_3_short_bb` and its path vector are regenerated (the

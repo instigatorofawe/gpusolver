@@ -1,20 +1,14 @@
 # gpusolver: background, design, and plan
 
-Status: 2026-12-07. M0–M6 and the PoC are done (§0, §7). The engine runs on macOS and Linux, with a CUDA
-hybrid backend tuned on an RTX 5070, GPU-side best responses and predicted check schedule, and a same-machine
-comparison against postflop-solver on the Linux box (docs/design/multiplatform.md, eng_gpu_br.md, pfs_box.md;
-Windows, P5, is deprioritized). E14 (Waugh canonicalizer, 1,755-flop weights, textures, `spot_key` v2;
-e14_canon.md), the Metal runtime-shader fallback fix, and the whole v0.2 engine are merged: wave A (W1
-contracts, E6 categories, E9 runouts/outline/line frequency, E7b Full saves, browse-only open, SQLite `Store`;
-v02_wave_a.md), wave B (E7c hybrid continuation, Save As and typed build errors, E8 tree edits, E2b real
-frequency, EQR and in-run value refresh; v02_wave_b.md), E10 node locking (v02_e10_integration.md) and E8b /
-E10b (bet-size provenance, set-without-lock, exact lock symmetry; v02_e8b_e10b.md). The x86 `cpu` path was
-diagnosed as DRAM-bandwidth bound (eng_cpu_x86.md). The GUI (§9) is iSolver in Slint, with S0–S2 and S3a done,
-S3b / S3c measured on macOS and the UX-2a design tokens merged (docs/design/gui.md R3.4, gui_s3b.md,
-ux_tokens.md); the layout packages L1–L4 (ui_layout_plan.md) are next. Next items and roadmap: end of §10. The
-sections below keep the original plan and research; the design notes in docs/design/ record what was built.
+Status: 2026-12-12 (main ff955183). The PoC and M0-M6 are done (§0, §7). The exact HU postflop engine runs on
+macOS and Linux (`cpu`, Metal hybrid, CUDA hybrid) with GPU best responses, and the v0.2 engine and GUI are complete
+(iSolver in Slint, §9; docs/design/gui.md). Beyond this repo's first goal, the suite of §10 is under way: NLHE
+preflop MCCFR with abstracted HU and 3-way postflop (preflop_scope.md), one app for preflop and postflop
+(unified_app.md), and PLO (plo_scope.md; the exact Omaha engine, PLO preflop and card abstraction are built, the
+HU PLO blueprint is next). Windows (P5) is deprioritized. Current roadmap: end of §10. The sections below keep
+the original plan and research; the design notes in docs/design/ record what was built.
 
-## 0. Current priority: proof of concept
+## 0. Proof of concept (the first priority; done 2026-12-05)
 
 **Show that we beat Desktop Postflop (its engine, b-inary/postflop-solver) on the same spots, and that the
 GPU adds a measurable gain over our own CPU-only path.** Everything else (§9 GUI, §10 suite/database,
@@ -511,8 +505,8 @@ docs/                this plan, results
 | M4 | **✅ done (docs/design/m4.md, threading.md): ~2.3–2.4× faster per iteration than postflop-solver at 12 threads** `cpu`: optimized backend (Eigen node ops, M5 terminal kernels, arena allocation) | Faster than postflop-solver on S3; profile breakdown |
 | M6 | **✅ done (docs/design/m6.md): the GPU solves whole river subtrees for ~35% of river boards while the CPU solves the rest; ~16–22% faster than `cpu` on S3. The terminal-only pipeline (gpu_pipeline.md) is not used by the solver** `hybrid`: originally GPU-batched terminal evaluation, pipelined by turn-card chunks | Matches `cpu` within tolerance; S1–S4 time-to-exploitability vs `cpu` |
 | M7 | Optimization: move further stages to GPU only where measured faster; isomorphism; reduced precision if bandwidth-bound; optional `metal_full` | Time-to-exploitability table, CPU vs hybrid |
-| M8 | Usability: CLI with JSON config, strategy dump/query, save/load solved trees, scriptable command interface | — |
-| M9 | Native GUI emulating PioSolver's UX (§9) | Range/tree/board setup, live solve, strategy browser on par with PioSolver's core workflow |
+| M8 | **✅ done (the `isolver` CLI, multiplatform.md P2; gs.sol saves and Full saves, v02_e7b.md, v02_e7c.md)** Usability: CLI with JSON config, strategy dump/query, save/load solved trees, scriptable command interface | — |
+| M9 | **✅ v0.1 and v0.2 done (gui.md)** Native GUI emulating PioSolver's UX (§9) | Range/tree/board setup, live solve, strategy browser on par with PioSolver's core workflow |
 
 Follow-ups recorded at the M1/M2 merge (not blocking the PoC unless noted):
 - **GPU kernels need a per-row board index (needed for M6 with isomorphism).** River rows are runouts
@@ -662,9 +656,9 @@ This repo's exact HU postflop engine is **one engine in a larger suite**:
   (`schemas/gs.index.v1.sql`, `src/store/`, `gs::api::Store`), with `.isol` solution files (`gs.sol/1`; `gs.sol/2` since MC0b) as the
   source of truth.
 
-### Roadmap and next items (2026-12-07)
+### Landings of 2026-12-06/07 (history)
 
-Recent landings (since S2):
+Recorded at the time (since S2); the current roadmap follows.
 - **GPU best response + predicted check schedule** (`docs/design/eng_gpu_br.md`): done (CUDA resident-shard
   evaluations, `CheckSchedule`, `bench/solve` and `JobCore`). CUDA Graph replay stays a possible follow-up.
 - **E14 canonicalizer, 1,755-flop weights, textures, `spot_key` v2** (`docs/design/e14_canon.md`): done.
@@ -700,46 +694,78 @@ Recent landings (since S2):
   with per-action label ink, red–green heat, type scale, `ThemeSync`, the `isolver_token_lint` ratchet. The
   defaults flip to the light theme and Warm colours in the layout packages.
 
-Next items and user decisions (2026-12-06/07):
-1. **Layout packages L1–L4** (`docs/design/ui_layout_plan.md`, approved 2026-12-07; gui.md decision 16): L1
-   shell and chrome (0.25) → L2 Browser (1.25) ∥ L3 tree-building tab (1.1) → L4 dialogs (0.5); each migrates
-   its screens to the tokens (UX step 2b). Goal and IP rules: gui.md decision 17.
-2. **v0.2 UI packages with the revised specs** (`gui.md` §6.3; v0.2 total ≈ 17.15 cycles, engine and
-   contracts done): **U7** Range Explorer and **U10** runouts first (they fill L2's frames), then **U8**
-   double grid / small layout, **U6** range editor, **U9** tree editor (E8, E8b), **U11** node locking (E10,
-   E10b), **U15** browser extras, **U5** library.
-3. **S3b leftovers:** re-measure the S4 ⌘↓ burst and S4 `cpu` running navigation now that E7c answers queries
-   before the check (v02_wave_b.md §7 item 1); the Linux / CUDA half of S3b and a Linux port of `tools/gqos`
-   (gui_s3b.md last section). One run per configuration (§6).
-4. **16-bit strategy-state storage for the `cpu` path** (user decision 2026-12-07; eng_cpu_x86.md §8 item 1):
-   an opt-in option after v0.2, f32 stays the default; cumulative strategies first, then regrets; accuracy
-   against f32 and the pfs references; memory and speed on the box (bandwidth-bound) and the M4 Pro
-   (compute-bound); the format recorded in Full saves. Proposal for the user, not decided: a default of physical
-   cores for `cpu` on SMT x86 (8 threads give the box's 16-thread speed, eng_cpu_x86.md §8 item 2).
-5. **Engine follow-ups** (not scheduled): wave A's `summary/categories` contract and wiring and `Store`
-   indexing of `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 →
-   3.4 GB, `v02_e7b.md` open issue 4); the open issues of v02_wave_b.md §7, v02_e10_integration.md §6 (e.g. a
-   lock-aware CUDA best-response kernel, locks dropped on rebuild, compact CUDA lock tables) and
-   v02_e8b_e10b.md §8.2. Browse-only open (−48% accounted/committed memory on S3, 0% RSS) is accepted as
-   meeting v0.2's memory criterion.
-6. **NLHE preflop MCCFR (`preflop_scope.md` M0–M5):** `docs/design/preflop_scope.md`. M0 waits for the user's
-   decisions in `preflop_scope.md` §9.1.
-6b. **One app for preflop, postflop and later PLO** (`docs/design/unified_app.md`, scoped 2026-12-08 at the user's request, not scheduled): UA1 unified browser, UA2 solve the flop exactly in the GUI, UA3 one way to start; about 3.5-4.25 cycles after MC7b and MC11; its §8 recommendations accepted by the user 2026-12-08 (document window, linked exact window, flop roots first, blueprint by default with exact on demand, root values + Compare Nodes, v0.3, PLO only via neutral-code rules).
-6c. **Preflop node locking (MC18,** `preflop_scope.md` §8; added by the user 2026-12-08, not scheduled): exploitative preflop against pool tendencies (e.g. too few folds to 3-bets), on the E10 lock contract and U11's UI; validated against exact best responses on push/fold.
-6d. **Full-width blueprint trainer (MC11c,** `preflop_scope.md` §8; added by the user 2026-12-09): the blueprint trained full width (vector preflop over hand classes + MC11b's bucket-tied full-width postflop on the GPU) instead of ES sampling. Order agreed 2026-12-09: current set (MC7b, UA1, MC18 engine, MC11b, MC8) -> MC11 + UA2 (exact flop solves from a blueprint) -> MC11c -> UA3 + MC18's GUI.
-6e. **Trustworthy preflop EVs (MC19,** `preflop_scope.md` §8; added by the user 2026-12-09): node EVs estimated by expectation below the node and reach-weighted deals per class, with standard errors in the app; values for opened files. Runs with the next batch (MC11 + UA2).
-6f. **3-way postflop (MC14 + UA4,** `preflop_scope.md` §8; made a goal by the user 2026-12-09, abstracted is enough): MCCFR plays 3-way flops, turns and rivers over card buckets, in the blueprint and as standalone 3-way flop spots; UA4 browses and starts them in the app. Planned with MC11c (MC14), UA4 after it.
-7. **PLO (`docs/design/plo_scope.md`):** starts **after** `preflop_scope.md` M0–M5 (user, 2026-12-06;
-   `plo_scope.md` §8.4, §9.1). The layouts are built to extend to preflop and PLO (ui_layout_plan.md §1.3).
-8. **Later / deferred:** CUDA Graph replay (`multiplatform.md` §5.2: prototyped as gpures, below), macOS
-   Developer ID signing & notarization via `GPUSOLVER_CODESIGN_IDENTITY` and `packaging/macos/notarize.sh`
-   (ad-hoc stays the default), Windows (P5, deprioritized).
-   - **gpures (prototype, merged 2026-12-11; `docs/design/eng_gpu_resident.md`):** a
-     device-resident exact CUDA engine (`gs::cuda::ResidentSolver`, `bench/solve --backend resident`; whole arena
-     on the GPU, every street and the f64 chance sums on device, each iteration replayed as one CUDA Graph;
-     turn and flop roots), bitwise the CUDA hybrid at fraction 1. Box: idle box (§8.6): S2 0.206 ms/iteration (hybrid
-     0.34-0.41, `cpu` 0.191), 137 MB turn 1.900 vs hybrid 1.880 (level; the loaded-box lead was load), S3 QsJh2d
-     38.97 vs hybrid 32.90, S3 QsJh2h 23.17 vs 21.20; under CPU load it keeps its speed while the hybrid and `cpu`
-     slow 2-2.5x;
-     S4 does not fit and falls back. Follow-ups (idle-box sweep, wiring into HuBackend, resident + CPU share
-     for large flops, batching several trees per graph) in its §8; not a default.
+### Roadmap (status 2026-12-12, main ff955183)
+
+The package tables are the detailed record: GUI `docs/design/gui.md` §6, platforms `multiplatform.md`, NLHE
+preflop / MCCFR `preflop_scope.md` §8, the unified app `unified_app.md` §4, PLO `plo_scope.md` §8.2. Each
+package's design doc holds its results and open issues.
+
+**Done**
+- **Exact HU postflop engine:** `cpu`, Metal hybrid and CUDA hybrid (multiplatform.md P1-P4, mp_p4b.md), GPU best
+  response and the predicted check schedule (eng_gpu_br.md), E14 canonicalizer (e14_canon.md), the x86 `cpu`
+  diagnosis (DRAM-bandwidth bound; eng_cpu_x86.md), the same-machine postflop-solver comparison on the box
+  (pfs_box.md). Prototype, not a default: the device-resident CUDA engine with CUDA Graph replay
+  (eng_gpu_resident.md; follow-ups in its §8).
+- **v0.2 engine:** wave A (v02_wave_a.md), wave B (v02_wave_b.md), E10 node locking (v02_e10_integration.md),
+  E8b / E10b (v02_e8b_e10b.md).
+- **iSolver GUI:** S0-S3 (v0.1; gui_s3a.md, gui_s3b.md), UX-2a tokens (ux_tokens.md), layouts L1-L4
+  (ui_layout_plan.md), the v0.2 UI packages (ui_v02_integration.md). User decision 2026-12-07: the Default profile
+  keeps all cores, and S4's ~40 ms frame p95 while solving and its 638 ms `cpu` running navigation are accepted
+  as hardware exceptions (the ≤ 20 ms and 0.4 s criteria hold for S3-sized arenas).
+- **NLHE preflop / MCCFR:** MC0-MC12b (incl. MC0b's gs.spot/2 and gs.sol/2, MC5 / M1a exact push/fold, MC9
+  abstraction, MC10 blueprint postflop, MC11 HU bridge, MC12a/b LBR and AIVAT), MC14 three-way postflop
+  (abstracted), MC15a/b PCS vs ES (full width wins on single flops), MC18 preflop node locking, MC19 trustworthy
+  preflop EVs. MC11c (full-width blueprint trainer) is merged with a **negative result**: on the reduced
+  blueprint it plateaus at 104-111 mbb vs ES 90-95 (suspected: T0's unweighted, restarted postflop average;
+  mc11c.md).
+- **Unified app:** UA1-UA7 (one browser, exact flop solves from a blueprint, one way to start, 3-way postflop,
+  custom rake, stable layout, the abstraction library).
+- **PLO:** PL0-PL3, PL1m, PL3r, PL4 (+ PL4b), PL4v, PL4k, PL4g, PL5, PL6 (+ PL6w), PL8 (+ PL8b), PL9. PL4k missed
+  two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
+  opt-in (3.5x river, 4.1x turn on full ranges; loses below a few thousand hands).
+- **Code health:** health1.md (self-registering gate steps, globbed sources, deterministic JobCore test,
+  `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
+
+**Next** (in order)
+1. **PL10:** streaming exact best response (cross-checked against the exact Omaha engine), T0 on river / turn
+   roots, the PV5-PV7 harness (plo_scope.md §8.2). Its dependencies are merged.
+2. **PL11:** the HU PLO blueprint run and report.
+3. **PL14:** full width over buckets for the HU PLO blueprint on PL4g's kernel. It builds on MC11c's design,
+   so MC11c's negative result (above) needs an answer first: fix the T0 postflop average, or keep ES over
+   buckets (PL14's stated fallback).
+
+**Waiting on the user**
+- **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
+  tree (PL4g + PL4k), and MC14's deferred runs (mc14.md §11).
+- **MC17** (6-max production run and V8 report; about 10-15 min of training at B = 1,000 plus hours of report)
+  needs the user's OK. Whether it uses the 3-way postflop blueprint (mc14.md §8: 4.05 GB store, trained only as
+  a smoke so far) is open.
+- **`isolver pio`:** the CLI subcommand and its help name the commercial format (the no-product-names rule vs
+  interop).
+- **PL4k's remaining speed targets** need inexact math.
+- **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
+
+**Proposed, not scheduled**
+- **3-way flop game from a blueprint:** a game rooted at a blueprint's 3-way flop root with the preflop ranges
+  reaching it (mc14.md §7). It would give MC17 a quality measure for 3-way pots and the app a "Solve this 3-way
+  flop" command (today the ranges are copied by hand: Copy Range in the grid, paste into File ▸ New ▸ NLHE 3-way
+  postflop).
+- **MC11c follow-up:** weighted, non-restarted T0 postflop averaging (mc11c.md).
+
+**Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of
+`spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 → 3.4 GB, v02_e7b.md
+open issue 4); the open issues of v02_wave_b.md §7, v02_e10_integration.md §6 (e.g. a lock-aware CUDA
+best-response kernel, locks dropped on rebuild, compact CUDA lock tables) and v02_e8b_e10b.md §8.2; PL4g's
+remainder (flop roots, API option, copy overlap, batched turn-street folds; pl4g.md §6.4).
+
+**Deferred or options (by user decision unless noted)**
+- PL7 PLO GUI views (designed and accepted, plo_ui.md), PL12 6-max PLO, PL13 PLO5 / PLO6.
+- MC16 9/10-max scale-out; MC13 store seam and MC9g GPU k-means (options); CS-CFR and other three-handed
+  samplers (revisit once the real use case runs).
+- 16-bit strategy-state storage for the `cpu` path (opt-in, f32 stays the default; eng_cpu_x86.md §8 item 1).
+  Proposal, not decided: physical cores by default on SMT x86 (§8 item 2).
+- GPU capacity options (mapped-row counting, blocked hands per river board, regrets-only GPU tier): "leave it
+  alone for now".
+- gpures follow-ups (wiring into HuBackend, resident + CPU share, batching trees per graph).
+- macOS Developer ID signing and notarization (`GPUSOLVER_CODESIGN_IDENTITY`, `packaging/macos/notarize.sh`;
+  ad-hoc stays the default); Windows (P5).

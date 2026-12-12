@@ -12,7 +12,7 @@ four reviewed and fixed packages of wave A:
 | E9 | `v02/e9` (0eae399) | [v02_e9.md](v02_e9.md) | runout reports, `kLineFreq` / `line_freq`, `outline` / `spot_outline` |
 | E7b | `v02/e7b` (d5311cd) | [v02_e7b.md](v02_e7b.md) | Full saves and continuing, optional sections, browse-only open, SQLite Store |
 
-E6, E9 and E7b branched from W1. Not pushed, not merged to main.
+E6, E9 and E7b branched from W1. Merged to main 2026-12-06 (6bfcb097).
 
 ## 1. Commits
 

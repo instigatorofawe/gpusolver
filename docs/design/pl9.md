@@ -6,7 +6,7 @@ in PL1m's flush-dead merged class space (docs/design/pl1m.md), a hierarchical cl
 plo_scope.md §5.4, and bucket tables keyed by the merged index, with a lookup API for PL8's ES traversal, the
 browser and PL10's streaming best response.
 
-Status: **done on branch `pl/pl9`, not merged** (2026-12-11). Features, hierarchical clustering, merged-index gs.abs/1 tables and the lookup API are built and tested (G1-G7 pass, §8.1); the all-hand lookup takes 2.4-4.0 ms per board on a full-size PLO4 table (gate 200 ms); hold'em files and fingerprints are unchanged. The full-size PLO4 build did not fit the 30-minute budget on the shared box and is a documented follow-up (§8.1, §8.4).
+Status: **done, merged to main 2026-12-11** (460b8f47). Features, hierarchical clustering, merged-index gs.abs/1 tables and the lookup API are built and tested (G1-G7 pass, §8.1); the all-hand lookup takes 2.4-4.0 ms per board on a full-size PLO4 table (gate 200 ms); hold'em files and fingerprints are unchanged. The full-size PLO4 build did not fit the 30-minute budget on the shared box and is a documented follow-up (§8.1, §8.4).
 
 ## 1. Scope
 

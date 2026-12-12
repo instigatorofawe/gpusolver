@@ -7,7 +7,7 @@ the preflop rule compiler (MC3, `gs_mccfr_rules`) no-limit only, refusing `game.
 (`tools/mccfr/rules_tree.py`, the arbiter of the rule semantics, spot_v2.md §5), the C++ compiler, the fuzz
 and the goldens. PL8 (MCCFR variant plumbing) builds its PLO preflop game on the trees this package compiles.
 
-Status: **done on branch `pl/pl3r`, not merged** (2026-12-10). Design §1-§8, results §9.
+Status: **done, merged to main 2026-12-10** (09def0cf). Design §1-§8, results §9.
 
 ## 1. Scope
 
