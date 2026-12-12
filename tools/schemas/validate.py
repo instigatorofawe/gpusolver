@@ -202,6 +202,61 @@ for e in bad_edits:
     if v_spot.is_valid(s):
         print(f"NOT REJECTED: edit {e!r}")
         failures += 1
+# MC21a (spot_v2.md section 5.9): preflop tree edits on a rules tree validate ...
+PREFLOP_EDITS = [
+    {"op": "set_menu", "at": "UTG:F/HJ:F/CO:F/BTN:R", "allow": ["fold", "call", "raise"], "raise": ["11bb"],
+     "note": "no jam", "hint": "UTG:F/HJ:F/CO:F/BTN:R250"},
+    {"op": "add_size", "at": "F/F/F/R250/SB:F", "size": "3.5x"},
+    {"op": "remove_action", "at": "UTG:F/HJ:F/CO:F/BTN:R/SB:F/BB:R", "action": "R2of2"},
+    {"op": "remove_action", "at": "-", "action": "A"},
+    {"op": "set_menu", "when": {"level": 2, "aggressor_position": ["BB"], "opener_position": ["BTN", "CO"]},
+     "raise": []},
+    {"op": "add_size", "at": "UTG:R", "when": {"level": 2}, "size": "2.2x"},
+    {"op": "set_menu", "at": "-", "allow": ["fold", "max"]},
+]
+s = copy.deepcopy(by_name[SIX])
+s["tree"]["edits"] = PREFLOP_EDITS
+expect_valid("preflop edits example", s)
+s["tree"]["edits"] = []
+expect_valid("preflop edits: an empty list", s)
+for e in PREFLOP_EDITS:
+    s["tree"]["preflop"][0]["when"] = e.get("when", {"level": 0})
+    expect_valid(f"preflop rule when {json.dumps(s['tree']['preflop'][0]['when'])[:60]}", s)
+s = copy.deepcopy(by_name[SIX])
+# ... and malformed ones are rejected.
+bad_preflop_edits = [
+    {"op": "add_size", "size": "3x"},                                  # neither `at` nor `when`
+    {"op": "add_size", "at": "-"},                                     # no size
+    {"op": "add_size", "at": "-", "size": "3"},                        # a unit is required
+    {"op": "add_size", "at": "-", "size": "3x+1bb"},
+    {"op": "set_menu", "at": "-"},                                     # neither allow nor raise
+    {"op": "set_menu", "at": "-", "allow": []},
+    {"op": "set_menu", "at": "-", "allow": ["limp"]},
+    {"op": "set_menu", "at": "-", "raise": ["%dbb" % k for k in range(2, 11)]},  # at most 8 sizes
+    {"op": "set_menu", "at": "-", "raise": ["3x"], "size": "2x"},      # add_size's member
+    {"op": "remove_action", "at": "-"},                                # no action
+    {"op": "remove_action", "at": "-", "action": "R250"},              # chip steps are paths, not actions
+    {"op": "remove_action", "at": "-", "action": "R3of2x"},
+    {"op": "remove_action", "at": "-", "action": "R1of1"},             # R alone
+    {"op": "remove_action", "at": "-", "action": "BTN:F"},
+    {"op": "replace_sizes", "at": "-", "raise": "3x"},                 # an HU op
+    {"op": "add_size", "at": "UTG:F/", "size": "3x"},                  # an empty step
+    {"op": "add_size", "at": "UTG:Q", "size": "3x"},
+    {"op": "add_size", "at": "UTG:R1of1", "size": "3x"},
+    {"op": "add_size", "at": "D*", "size": "3x"},                      # no chance steps preflop
+    {"op": "add_size", "when": {"aggressor_position": ["MP"]}, "size": "3x"},
+    {"op": "add_size", "when": {"opener_position": []}, "size": "3x"},
+    {"op": "add_size", "at": "-", "size": "3x", "extra": 1},
+]
+for e in bad_preflop_edits:
+    s["tree"]["edits"] = [e]
+    if v_spot.is_valid(s):
+        print(f"NOT REJECTED: preflop edit {e!r}")
+        failures += 1
+s["tree"]["edits"] = [{"op": "add_size", "at": "-", "size": "3x"}] * 1025
+if v_spot.is_valid(s):
+    print("NOT REJECTED: 1025 preflop edits")
+    failures += 1
 # C11 (gui_contracts.md section 4.6): the Store JSON examples validate against gs.store.v1.json ...
 store = load(SCHEMAS / "gs.store.v1.json")
 jsonschema.Draft202012Validator.check_schema(store)

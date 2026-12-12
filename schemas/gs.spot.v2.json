@@ -294,6 +294,8 @@
         "position": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/position" }, "description": "the actor's canonical position is one of these" },
         "seat": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" }, "description": "the actor's seat id is one of these" },
         "ip_vs_aggressor": { "type": "boolean", "description": "the actor acts after the last aggressor postflop (true) or before it (false); never matches at level 0" },
+        "aggressor_position": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/position" }, "description": "the canonical position of the last aggressor is one of these; never matches at level 0 (MC21a)" },
+        "opener_position": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/position" }, "description": "the position of the seat that made the first raise is one of these; never matches at level 0 (MC21a)" },
         "in_pot_after_gte": { "type": "integer", "minimum": 1, "maximum": 10 },
         "in_pot_after_lte": { "type": "integer", "minimum": 1, "maximum": 10 },
         "limpers_gte": { "$ref": "#/$defs/count" },
@@ -317,6 +319,50 @@
         },
         "raise": { "type": "array", "uniqueItems": true, "maxItems": 8, "items": { "$ref": "#/$defs/preflop_size" }, "default": [] },
         "note": { "type": "string", "description": "free text for the rules editor; not part of the spot key" }
+      }
+    },
+    "edit_selector": {
+      "type": "string",
+      "pattern": "^(-|([A-Za-z][A-Za-z0-9_+]{0,15}:)?(F|X|C|A|R|R[1-9]of[2-9]|[RA](0|[1-9][0-9]{0,14}))(/([A-Za-z][A-Za-z0-9_+]{0,15}:)?(F|X|C|A|R|R[1-9]of[2-9]|[RA](0|[1-9][0-9]{0,14})))*)$",
+      "description": "an edit selector (node_paths.md section 9): - (the first decision) or steps [seat:]F, X, C, A (the node's fold, check, call, all-in), R (its only sized raise) or R<k>of<n> (the k-th smallest of its n sized raises, k <= n); also accepted as input: a C4 chip path (R250, A10000) and steps without seats, which normalization resolves to the selector with every seat"
+    },
+    "edit_action": { "type": "string", "pattern": "^(F|X|C|A|R|R[1-9]of[2-9])$", "description": "remove_action: a selector step without seat; pattern edits take F, X, C, A only" },
+    "preflop_edit": {
+      "description": "one preflop tree edit (spot_v2.md section 5.9, docs/design/mc21.md). Target: `at` only = that node; `when` only = every decision where it holds (a pattern); both = every decision at or below `at` where it holds. Order at a decision: the base (the cap, the first matching rule or the default), the patterns in list order, the node edits' menu ops in list order, the actions (rules 1, 4-7, section 5.4), the node raise removes",
+      "type": "object",
+      "required": ["op"],
+      "anyOf": [ { "required": ["at"] }, { "required": ["when"] } ],
+      "oneOf": [
+        {
+          "properties": { "op": { "const": "set_menu" } },
+          "anyOf": [ { "required": ["allow"] }, { "required": ["raise"] } ],
+          "propertyNames": { "enum": ["op", "at", "when", "note", "hint", "allow", "raise"] }
+        },
+        {
+          "properties": { "op": { "const": "add_size" } },
+          "required": ["size"],
+          "propertyNames": { "enum": ["op", "at", "when", "note", "hint", "size"] }
+        },
+        {
+          "properties": { "op": { "const": "remove_action" } },
+          "required": ["action"],
+          "propertyNames": { "enum": ["op", "at", "when", "note", "hint", "action"] }
+        }
+      ],
+      "properties": {
+        "op": { "enum": ["set_menu", "add_size", "remove_action"] },
+        "at": { "$ref": "#/$defs/edit_selector" },
+        "when": { "$ref": "#/$defs/preflop_when" },
+        "allow": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "enum": ["fold", "check", "call", "raise", "allin", "max"] },
+          "description": "set_menu: replaces the node's allowed kinds (the rule tokens)"
+        },
+        "raise": { "type": "array", "uniqueItems": true, "maxItems": 8, "items": { "$ref": "#/$defs/preflop_size" }, "description": "set_menu: replaces the node's raise sizes; a non-empty list also allows raise; [] removes the sized raises" },
+        "size": { "$ref": "#/$defs/preflop_size", "description": "add_size: one more raise size (and raise allowed); at most 8 sizes at a node" },
+        "action": { "$ref": "#/$defs/edit_action" },
+        "note": { "type": "string", "description": "display only; not in the normalized spot" },
+        "hint": { "type": "string", "description": "display only: the C4 path of the target when the edit was last applied (re-anchoring); not in the normalized spot" }
       }
     },
     "eqr_factor": { "type": "number", "exclusiveMinimum": 0, "maximum": 10 },
@@ -359,6 +405,7 @@
         "capped_raises": { "enum": ["allin", "rules"], "default": "allin", "description": "what an actor held by the cap rule may raise (spot_v2.md section 5.3, rule 1; docs/design/mc20a.md). allin (the default, and the only behaviour before MC20a): fold, check or all-in (under pot-limit the maximum raise). rules: also the raise sizes of the actor's matching rule when it allows raise (cold 4-bets and squeezes with sizes); calls stay capped either way, so no flop is multiway. Normalization writes the member only when it is rules, so spots without it keep their spot key" },
         "open_limps": { "type": "boolean", "default": false, "description": "limps beyond the small blind completing when folded to (spot_v2.md section 5.3, rule 4a). false (the default; user decision 2026-12-07): no open limps and no over-limps, whatever the rules allow; the SB may still complete when every other non-blind seat has folded, and the big blind may check or raise. true: every limp the rules allow, kept within the cap by rule 4b (general machinery for arbitrary trees, a later goal)" },
         "preflop": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/preflop_rule" }, "description": "first matching rule wins, after the cap rule; no match = fold / check / call only" },
+        "edits": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/preflop_edit" }, "description": "per-node and pattern edits over the rules (MC21a; spot_v2.md section 5.9): they change a decision's menu, never the rules 1, 4-7 or the sizes rules of section 5.4. Normalization omits an empty list (so no spot without edits changes its key), drops note and hint, writes `at` as a selector with every seat and orders the list: patterns in list order, then node edits by `at`" },
         "postflop": { "type": "array", "default": [], "items": { "$ref": "#/$defs/postflop_rule" }, "description": "first match wins per flop root; a root without a match is a leaf (valued by leaf_model)" },
         "leaf_model": {
           "type": "object",
