@@ -1512,7 +1512,87 @@ static json canonical_when(const mccfr::rules::When& w) {
     p.erase(std::unique(p.begin(), p.end()), p.end());
     o["seat"] = p;
   }
+  // MC21a: the aggressor's and the opener's positions, in table order as `position`.
+  const std::vector<std::string> order = mccfr::rules::position_names(mccfr::rules::kMaxSeats);
+  auto positions = [&](const char* key, std::vector<std::string> p) {
+    if (p.empty()) return;
+    auto rank = [&](const std::string& x) { return std::find(order.begin(), order.end(), x) - order.begin(); };
+    std::sort(p.begin(), p.end(), [&](const std::string& a, const std::string& b) {
+      return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+    });
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    o[key] = p;
+  };
+  positions("aggressor_position", w.aggressor_position);
+  positions("opener_position", w.opener_position);
   return o;
+}
+
+// MC21a: tree.edits in the normal form (spot_v2.md §7, §5.9; docs/design/mc21.md §6): `at` as a selector with
+// every seat (chip paths and seat-less steps resolved in the edited tree), `when` in the rule form, `allow` in
+// the order fold, check, call, raise, allin ("max" under pot-limit), sizes in canonical text, `note` and `hint`
+// dropped. Order: the patterns in list order, then the node edits stable-sorted by `at`, at each node the menu
+// ops (list order) before the raise removes (by rank, without repeats). No order change alters the tree.
+static json normalized_edits(const mccfr::rules::RulesSpot& r, const mccfr::rules::CompileResult& cr, bool pot_limit) {
+  namespace mr = mccfr::rules;
+  static const char* kAllow[] = {"fold", "check", "call", "raise", "allin"};
+  struct Item {
+    std::string at;
+    int cls = 0;   // 0 a pattern, 1 a node menu op, 2 a node raise remove
+    int rank = 0;  // raise removes: the rank
+    json e;
+  };
+  std::vector<Item> items;
+  for (size_t i = 0; i < r.edits.size(); ++i) {
+    const mr::PreflopEdit& x = r.edits[i];
+    json e = {{"op", mr::edit_op_name(x.op)}};
+    Item it;
+    if (x.has_at) {
+      it.at = cr.tree.selector(cr.edits[i].node);
+      e["at"] = it.at;
+    }
+    if (x.has_when) e["when"] = canonical_when(x.when);
+    switch (x.op) {
+      case mr::PreflopEdit::Op::kSetMenu:
+        if (x.has_allow) {
+          json allow = json::array();
+          for (int b = 0; b < 5; ++b)
+            if (x.allow & (1u << b)) allow.push_back(b == 4 && pot_limit ? "max" : kAllow[b]);
+          e["allow"] = allow;
+        }
+        if (x.has_raise) {
+          json rs = json::array();
+          for (const auto& z : x.raise) rs.push_back(mr::raise_size_text(z));
+          e["raise"] = rs;
+        }
+        break;
+      case mr::PreflopEdit::Op::kAddSize:
+        e["size"] = mr::raise_size_text(x.size);
+        break;
+      case mr::PreflopEdit::Op::kRemoveAction:
+        e["action"] = x.action.text();
+        break;
+    }
+    it.cls = x.pattern() ? 0 : x.raise_remove() ? 2 : 1;
+    it.rank = x.raise_remove() ? x.action.rank : 0;
+    it.e = std::move(e);
+    items.push_back(std::move(it));
+  }
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+    if ((a.cls == 0) != (b.cls == 0)) return a.cls == 0;
+    if (a.cls == 0) return false;  // patterns: list order
+    if (a.at != b.at) return a.at < b.at;
+    if (a.cls != b.cls) return a.cls < b.cls;
+    return a.cls == 2 && a.rank < b.rank;
+  });
+  json out = json::array();
+  for (size_t k = 0; k < items.size(); ++k) {
+    if (k > 0 && items[k].cls == 2 && items[k - 1].cls == 2 && items[k].at == items[k - 1].at &&
+        items[k].e == out.back())
+      continue;  // a repeated raise remove
+    out.push_back(std::move(items[k].e));
+  }
+  return out;
 }
 
 // MC6 / PL8: check_preflop and check_preflop_variant (the same since PL8's second slice lifted the PL3r refusals).
@@ -1717,6 +1797,8 @@ static CheckResult check_preflop_impl(const std::string& text) {
     }
   }
   t["preflop"] = pre;
+  // MC21a: omitted when empty, so no spot without edits changes its key.
+  if (!r.edits.empty()) t["edits"] = normalized_edits(r, cr, pot_limit);
   json post = json::array();
   if (const json* pj = tj ? member(*tj, "postflop") : nullptr; pj && pj->is_array())
     for (const json& x : *pj) {
