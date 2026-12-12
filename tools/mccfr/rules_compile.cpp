@@ -76,13 +76,21 @@ int batch(const std::string& file, size_t max_nodes) {
     if (line.empty()) continue;
     const CompileResult r = compile_json(line, o);
     json out;
-    if (r.too_large)
+    if (r.too_large) {
       out = {{"too_large", true}};
-    else if (!r.ok)
+    } else if (r.built && !r.edits.empty()) {
+      // MC21a: a spot with tree.edits answers its tree (stale or refused edits left out), the edits' statuses
+      // and the edit diagnostics; spots without edits answer exactly as before.
+      out = {{"counts", testing::counts_json(r.tree.counts())},
+             {"vectors", testing::path_vectors(r.tree, "")["nodes"]},
+             {"edits", testing::edit_statuses_json(r)},
+             {"edit_diagnostics", testing::edit_diagnostics_json(r)}};
+    } else if (!r.ok) {
       out = {{"diagnostics", testing::diagnostics_json(r.diagnostics)}};
-    else
+    } else {
       out = {{"counts", testing::counts_json(r.tree.counts())},
              {"vectors", testing::path_vectors(r.tree, "")["nodes"]}};
+    }
     std::cout << out.dump() << "\n";
   }
   return 0;

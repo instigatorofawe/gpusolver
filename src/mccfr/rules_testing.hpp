@@ -18,9 +18,14 @@ using nlohmann::json;
 json case_spot(const json& golden, const json& c);
 // rules_tree.py counts_json.
 json counts_json(const TreeCounts& c);
-// rules_tree.py path_vectors (gs.pathvectors/2 without the spot): every node in node-id order.
+// rules_tree.py path_vectors (gs.pathvectors/2 without the spot): every node in node-id order; with tree.edits
+// (MC21a) every node also carries its edit selector.
 json path_vectors(const PreflopTree& t, const std::string& name);
 json diagnostics_json(const Diagnostics& d);
+// MC21a, rules_tree.py walk's statuses and edit_diagnostics: per edit [status, decisions, changed, stale step],
+// and the sorted [severity, pointer] of the compiler's /tree/edits diagnostics (the parser's `when` warnings left out).
+json edit_statuses_json(const CompileResult& r);
+json edit_diagnostics_json(const CompileResult& r);
 // The keys of `expect` that differ from `got` ("key: expected X, got Y").
 std::vector<std::string> compare_expect(const json& expect, const json& got);
 

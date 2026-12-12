@@ -10,6 +10,9 @@ diagnostic pointer (a /tree or /tree/preflop error), or "too large" for both (mo
 --pl-pct percent of the spots are made pot-limit (game.limit "pl", half of them spelling "allin" as "max"; PL3r).
 --capped-rules-pct percent of the spots get tree.capped_raises "rules" (MC20a: a capped seat may raise its rule's
 sizes), the others "allin" or no member (the same trees), so the compiler is compared under both values.
+--edits-pct percent of the spots get 1-12 random tree.edits (MC21a, random_edits: node edits, patterns, anchored
+patterns, every op, stale selectors on purpose); their trees are compared with the node selectors, plus every
+edit's status and the /tree/edits diagnostics (severity and pointer).
 In --broken-pct percent of the spots the final catch-all rule allows one random action only, so profiles that
 offer nothing legal somewhere (the /tree/preflop diagnostic) are compared too. --wide-pct percent of the spots
 come from a third generator, `wide_spot`, instead: odd blinds (bb 2 to 250, sb anywhere from 0 to bb or left
@@ -18,7 +21,7 @@ list, 2-10 seats, caps 2-10 and postflop entries.
 
 Usage: compiler_diff.py --compiler build/<preset>/mccfr_rules [--seed 1] [--spots 3000] [--max-seats 10]
                         [--max-cap 5] [--max-nodes 3000] [--broken-pct 10] [--wide-pct 0] [--pl-pct 0]
-                        [--capped-rules-pct 50]
+                        [--capped-rules-pct 50] [--edits-pct 0]
 Standard library only. Exit 0 = every spot agrees.
 """
 import argparse
@@ -130,6 +133,117 @@ class TooLarge(Exception):
     pass
 
 
+EDIT_SIZES = ["2bb", "2.5bb", "3x", "4x", "2.2x", "3x+1bb/caller", "1c", "0.5bb", "500bb", "11bb", "13bb", "1.1x",
+              "9x", "250c", "2.25bb"]
+EDIT_POSITIONS = ["SB", "BB", "BTN", "CO", "HJ", "UTG", "LJ"]
+
+
+def random_when(r):
+    """A pattern's `when`: one to three predicates, MC21a's aggressor_position / opener_position among them."""
+    w = {}
+    keys = r.sample(["level", "facing", "position", "aggressor_position", "opener_position", "in_pot_after_lte",
+                     "ip_vs_aggressor", "callers_gte", "level_gte"], r.randint(1, 3))
+    for k in keys:
+        if k in ("level", "level_gte"):
+            w[k] = r.randint(0, 3)
+        elif k == "facing":
+            w[k] = r.sample(["unopened", "limp", "raise", "allin"], r.randint(1, 2))
+        elif k in ("position", "aggressor_position", "opener_position"):
+            w[k] = r.sample(EDIT_POSITIONS, r.randint(1, 3))
+        elif k == "in_pot_after_lte":
+            w[k] = r.randint(1, 3)
+        elif k == "ip_vs_aggressor":
+            w[k] = r.random() < 0.5
+        else:
+            w[k] = r.randint(0, 2)
+    return w
+
+
+def random_edits(rt, doc, r, max_nodes):
+    """MC21a: 1-12 random tree.edits drawn from a first walk of the spot's base tree: node edits (selectors, C4 chip
+    paths, seat-less steps), patterns and anchored patterns; set_menu, add_size and remove_action with sizes below the
+    minimum raise and beyond the all-in; about 10 % deliberately stale selectors (a raise rank of the wrong count, a
+    wrong seat, a step past the end). Edits drawn from the base tree go stale by themselves when an earlier edit
+    changes a raise count on their line. None when the base tree is too large or has no decision."""
+    spot = rt.Spot(doc)
+    decisions = []
+
+    def visit(kind, st, actor, acts):
+        if len(decisions) >= max_nodes:
+            raise TooLarge()
+        if kind == "decision":
+            decisions.append(("/".join(st.sel) or "-", "/".join(st.path) or "-", acts, spot.ids[actor]))
+
+    try:
+        rt.walk(spot, visit)
+    except (TooLarge, rt.TreeError):
+        return None
+    if not decisions:
+        return None
+    pl = doc["game"].get("limit") == "pl"
+    edits = []
+    for _ in range(r.randint(1, 12)):
+        sel, c4, acts, actor = r.choice(decisions)
+        e = {}
+        t = r.random()
+        node = t < 0.55
+        if node or t >= 0.85:
+            k = r.random()
+            if k < 0.15:
+                at = c4
+            elif k < 0.25:
+                at = "/".join(x.split(":", 1)[1] for x in sel.split("/")) if sel != "-" else "-"
+            else:
+                at = sel
+            if r.random() < 0.1:  # deliberately stale
+                steps = [] if at == "-" else at.split("/")
+                how = r.randint(0, 3)
+                if how == 0 and steps:
+                    i = r.randrange(len(steps))
+                    seat, _, tok = steps[i].rpartition(":")
+                    tok = {"R": "R2of2", "R1of2": "R", "R2of2": "R3of3"}.get(tok, "R2of3")
+                    steps[i] = (seat + ":" if seat else "") + tok
+                elif how == 1 and steps:
+                    i = r.randrange(len(steps))
+                    seat, _, tok = steps[i].rpartition(":")
+                    steps[i] = ("UTG+3:" if seat else "") + tok
+                else:
+                    steps.append(r.choice(["F", "C", "X", "R", "A", "R1of2"]))
+                at = "/".join(steps) if steps else "-"
+            e["at"] = at
+        if not node:
+            e["when"] = random_when(r)
+        pattern = "when" in e
+        op = r.random()
+        if op < 0.4:
+            e["op"] = "set_menu"
+            if r.random() < 0.7:
+                allow = r.sample(["fold", "check", "call", "raise", "allin"], r.randint(1, 4))
+                e["allow"] = ["max" if pl and a == "allin" and r.random() < 0.5 else a for a in allow]
+            if "allow" not in e or r.random() < 0.6:
+                e["raise"] = r.sample(EDIT_SIZES, r.randint(0, 3))
+        elif op < 0.7:
+            e["op"] = "add_size"
+            e["size"] = r.choice(EDIT_SIZES)
+        else:
+            e["op"] = "remove_action"
+            kinds = [a[0][0] for a in acts if a[1] != "raise"] or ["F"]
+            nraise = sum(1 for a in acts if a[1] == "raise")
+            if pattern or nraise == 0 or r.random() < 0.5:
+                e["action"] = r.choice(kinds + ["F", "X", "C", "A"]) if not pattern or r.random() < 0.9 else "A"
+            else:
+                if r.random() < 0.25:  # a count the node may not have (stale at /action)
+                    nraise = r.randint(1, 3)
+                k = r.randint(1, nraise)
+                e["action"] = "R" if nraise == 1 else "R%dof%d" % (k, nraise)
+        if r.random() < 0.1:
+            e["note"] = "random edit"
+        edits.append(e)
+    if r.random() < 0.03:  # more than 8 sizes somewhere: add_size refused
+        edits += [{"op": "add_size", "when": {}, "size": "%dbb" % (20 + k)} for k in range(9)]
+    return edits
+
+
 def interpret(rt, doc, max_nodes):
     """The interpreter's outcome: {"too_large"}, {"error": pointer} or {"counts", "vectors"} (path_vectors' nodes)."""
     spot = rt.Spot(doc)
@@ -147,6 +261,8 @@ def interpret(rt, doc, max_nodes):
             v["actions"] = [a[0] for a in acts]
         if kind == "flop":
             v["pot_type"] = rt.pot_type(st.level)
+        if spot.edits:
+            v["selector"] = "/".join(st.sel) or "-"
         nodes.append(v)
 
     try:
@@ -155,7 +271,11 @@ def interpret(rt, doc, max_nodes):
         return {"too_large": True}
     except rt.TreeError as e:
         return {"error": e.pointer}
-    return {"counts": rt.counts_json(counts), "vectors": nodes}
+    out = {"counts": rt.counts_json(counts), "vectors": nodes}
+    if spot.edits:
+        out["edits"] = counts.statuses
+        out["edit_diagnostics"] = [list(d) for d in counts.edit_diagnostics]
+    return out
 
 
 def compiled_outcome(line):
@@ -165,7 +285,11 @@ def compiled_outcome(line):
     if "diagnostics" in out:
         errors = [d["pointer"] for d in out["diagnostics"] if d["severity"] == "error"]
         return {"error": errors[0] if errors else "?"}
-    return {"counts": out["counts"], "vectors": out["vectors"]}
+    got = {"counts": out["counts"], "vectors": out["vectors"]}
+    if "edits" in out:
+        got["edits"] = out["edits"]
+        got["edit_diagnostics"] = out["edit_diagnostics"]
+    return got
 
 
 def first_difference(a, b):
@@ -182,6 +306,10 @@ def first_difference(a, b):
     for x, y in zip(a["vectors"], b["vectors"]):
         if x != y:
             return "node %s: %s vs %s" % (x["path"], json.dumps(x), json.dumps(y))
+    if a.get("edits") != b.get("edits"):
+        return "edit statuses %s vs %s" % (a.get("edits"), b.get("edits"))
+    if a.get("edit_diagnostics") != b.get("edit_diagnostics"):
+        return "edit diagnostics %s vs %s" % (a.get("edit_diagnostics"), b.get("edit_diagnostics"))
     return None
 
 
@@ -197,6 +325,7 @@ def main(argv):
     ap.add_argument("--wide-pct", type=float, default=0)
     ap.add_argument("--pl-pct", type=float, default=0)
     ap.add_argument("--capped-rules-pct", type=float, default=50)
+    ap.add_argument("--edits-pct", type=float, default=0)
     args = ap.parse_args(argv)
     rt = load_rules_tree()
 
@@ -224,6 +353,14 @@ def main(argv):
             elif rc.random() < 0.5:
                 d["tree"]["capped_raises"] = "allin"
 
+    if args.edits_pct > 0:  # MC21a: a stream of its own, drawn last, so the spots without edits stay the same
+        re_ = random.Random(args.seed * 7919 + 5)
+        for d in docs:
+            if re_.random() * 100 < args.edits_pct:
+                e = random_edits(rt, d, re_, args.max_nodes)
+                if e:
+                    d["tree"]["edits"] = e
+
     with tempfile.TemporaryDirectory() as tmp:
         spots = pathlib.Path(tmp) / "spots.jsonl"
         spots.write_text("".join(json.dumps(d, separators=(",", ":")) + "\n" for d in docs))
@@ -233,9 +370,10 @@ def main(argv):
         print("the compiler answered %d of %d spots" % (len(lines), len(docs)))
         return 1
 
-    bad = large = errors = nodes = rules = 0
+    bad = large = errors = nodes = rules = edited = stale = 0
     for doc, line in zip(docs, lines):
         rules += doc["tree"].get("capped_raises") == "rules"
+        edited += "edits" in doc["tree"]
         want = interpret(rt, doc, args.max_nodes)
         got = compiled_outcome(line)
         why = first_difference(want, got)
@@ -247,8 +385,10 @@ def main(argv):
         large += "too_large" in want
         errors += "error" in want
         nodes += len(want.get("vectors", []))
-    print("%d random spots (%d with capped_raises rules, %d too large for both, %d diagnostics in both), %d nodes "
-          "compared: %d mismatches" % (len(docs), rules, large, errors, nodes, bad))
+        stale += any(x[0] == "stale" for x in want.get("edits", []))
+    print("%d random spots (%d with capped_raises rules, %d with tree edits, %d of them with a stale edit, %d too "
+          "large for both, %d diagnostics in both), %d nodes compared: %d mismatches"
+          % (len(docs), rules, edited, stale, large, errors, nodes, bad))
     return 1 if bad else 0
 
 

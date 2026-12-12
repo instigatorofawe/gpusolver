@@ -74,6 +74,7 @@ json path_vectors(const PreflopTree& t, const std::string& name) {
       v["actions"] = acts;
     }
     if (nd.kind == NodeKind::kFlopRoot) v["pot_type"] = pot_type_name(nd.pot_type);
+    if (!t.spot().edits.empty()) v["selector"] = t.selector(id);  // MC21a
     nodes.push_back(std::move(v));
   }
   return {{"schema", "gs.pathvectors/2"},
@@ -91,6 +92,25 @@ json diagnostics_json(const Diagnostics& d) {
                                                                      : "info"},
                    {"pointer", x.pointer},
                    {"message", x.message}});
+  return out;
+}
+
+json edit_statuses_json(const CompileResult& r) {
+  json out = json::array();
+  for (const EditStatus& e : r.edits)
+    out.push_back({edit_status_name(e.status), e.decisions, e.changed, e.stale_step});
+  return out;
+}
+
+json edit_diagnostics_json(const CompileResult& r) {
+  std::vector<std::pair<std::string, std::string>> v;
+  for (const Diagnostic& d : r.diagnostics)
+    if (d.pointer.rfind("/tree/edits", 0) == 0 && d.pointer.find("/when") == std::string::npos)  // not the parser's
+      v.emplace_back(d.severity == Diagnostic::kError ? "error" : d.severity == Diagnostic::kWarning ? "warning" : "info",
+                     d.pointer);
+  std::sort(v.begin(), v.end());
+  json out = json::array();
+  for (const auto& [sev, ptr] : v) out.push_back({sev, ptr});
   return out;
 }
 
