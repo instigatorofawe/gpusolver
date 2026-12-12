@@ -141,19 +141,55 @@ export component PreflopTab inherits Rectangle {
                         ChoiceRow { label: "Seats"; id: "pf.seats"; value: PreflopState.seats; items: PreflopState.seat-items; allowed: PreflopState.seats-enabled; slot: 304; }
                         SetupField { report-probe: false; index: 0; label: "Stack (bb)"; label-width: Size.control-h * 4; placeholder: "100"; show-summary: false; }
                         ChoiceRow { label: "Betting"; id: "pf.profile"; value: PreflopState.profile; items: PreflopState.profile-items; allowed: PreflopState.game-enabled; slot: 305; }
+                        // MC20b: the standard profile's sizes in three groups (field index = PreflopTabModel::FieldId;
+                        // the per-position opens are kOpenAt0 = 22 + k, two to a row).
                         if PreflopState.profile == 0: Group {
-                            title: "Raise sizes";
+                            title: "Opens";
                             SetupField { report-probe: false; index: 1; label: "Open"; label-width: Size.control-h * 5; show-summary: false; }
+                            if PreflopState.open-positions.length > 0: VerticalLayout {
+                                spacing: Space.xs;
+                                for k in Math.ceil(PreflopState.open-positions.length / 2): HorizontalLayout {
+                                    spacing: Space.sm;
+                                    SetupField {
+                                        report-probe: false;
+                                        index: 22 + 2 * k;
+                                        label: PreflopState.open-positions[2 * k];
+                                        label-width: Size.control-h * 2;
+                                        placeholder: "as open (" + PreflopState.open-default + ")";
+                                        show-summary: false;
+                                    }
+                                    if 2 * k + 1 < PreflopState.open-positions.length: SetupField {
+                                        report-probe: false;
+                                        index: 23 + 2 * k;
+                                        label: PreflopState.open-positions[2 * k + 1];
+                                        label-width: Size.control-h * 2;
+                                        placeholder: "as open (" + PreflopState.open-default + ")";
+                                        show-summary: false;
+                                    }
+                                    if 2 * k + 1 >= PreflopState.open-positions.length: Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
                             SetupField { report-probe: false; index: 2; label: "SB open"; label-width: Size.control-h * 5; show-summary: false; }
                             SetupField { report-probe: false; index: 3; label: "BB vs SB limp"; label-width: Size.control-h * 5; show-summary: false; }
-                            SetupField { report-probe: false; index: 4; label: "3-bet"; label-width: Size.control-h * 5; show-summary: false; }
-                            SetupField { report-probe: false; index: 5; label: "3-bet (blinds)"; label-width: Size.control-h * 5; show-summary: false; }
-                            SetupField { report-probe: false; index: 6; label: "4-bet"; label-width: Size.control-h * 5; show-summary: false; }
+                        }
+                        if PreflopState.profile == 0: Group {
+                            title: "3-bets";
+                            SetupField { report-probe: false; index: 4; label: "In position"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 5; label: "SB"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 18; label: "BB"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 19; label: "Squeeze"; label-width: Size.control-h * 5; placeholder: "as 3-bet"; show-summary: false; }
+                        }
+                        if PreflopState.profile == 0: Group {
+                            title: "4-bets (facing a 4-bet: fold, call or all-in)";
+                            SetupField { report-probe: false; index: 6; label: "In position"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 20; label: "Out of position"; label-width: Size.control-h * 5; show-summary: false; }
+                            SetupField { report-probe: false; index: 21; label: "Cold 4-bet"; label-width: Size.control-h * 5; placeholder: "as 4-bet"; show-summary: false; }
                             Caption {
-                                text: "Sizes in big blinds (2.5bb) or as a multiple of the raise faced (3x). Facing a 4-bet: fold, call or all-in.";
+                                text: "2.5bb: big blinds; 3x: times the raise faced; lists: 4x, 5.5x; +1bb/caller: per caller.";
                                 wrap: word-wrap;
                             }
                         }
+                        if PreflopState.profile != 1: ChoiceRow { label: "Third player"; id: "pf.capped_raises"; value: PreflopState.capped; items: PreflopState.capped-items; allowed: PreflopState.capped-enabled; slot: 384; }
                         ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
                         FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }
                         Caption { text: PreflopState.cap-line; wrap: word-wrap; }

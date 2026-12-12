@@ -56,7 +56,7 @@ constexpr FieldSpec kFields[] = {
     {"pf.3bet_bb", "BB 3-bet", "5x", "The big blind's re-raise facing an open (often bigger than the small blind's)"},
     {"pf.squeeze", "Squeeze", "as 3-bet",
      "Re-raise facing an open and one or more callers, every seat; +1bb/caller adds a big blind per caller "
-     "(4x+2.5bb/caller). Empty: the seat's 3-bet sizes"},
+     "(4.5x+2.5bb/caller). Empty: the seat's 3-bet sizes"},
     {"pf.4bet_oop", "4-bet OOP", "2.5x", "Re-raise facing a 3-bet by a seat that acts before the 3-bettor postflop"},
     {"pf.cold_4bet", "Cold 4-bet", "as 4-bet",
      "Re-raise facing a 3-bet with a third player in: a seat not yet in the pot (a cold 4-bet), or the opener or "

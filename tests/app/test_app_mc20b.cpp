@@ -1,7 +1,7 @@
 // MC20b (docs/design/mc20b.md): the standard profile's size fields (opens per position, SB / BB / in-position
-// 3-bets, squeeze, 4-bets in / out of position and cold, several sizes per field) and tree.capped_raises "rules"
-// in the presets and new documents. The presets are compiled by the rule compiler (gs_mccfr_rules, linked into
-// this binary for the tests only) and representative lines are checked action by action.
+// 3-bets, squeeze, 4-bets in / out of position and cold, several sizes per field) and tree.capped_raises
+// "rules" in the presets and new documents. The presets are compiled by the rule compiler (gs_mccfr_rules,
+// linked into this binary for the tests only) and representative lines are checked action by action.
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -28,12 +28,14 @@ json spot_of(const std::string& text) {
 
 mr::CompileResult compile_setup(const PreflopSetup& s) { return mr::compile_json(preflop_spot_json(s)); }
 
-// The actions at the node a path reaches, as tokens ("F", "C", "R1250", "A10000"); {"<error>"} when it does not.
+// The actions at the node a path reaches, as tokens ("F", "C", "R1250", "A10000"); {"<error>"} when it does
+// not.
 std::string actions(const mr::PreflopTree& t, const std::string& path) {
   const mr::PathWalk w = t.walk(path);
   if (w.error != mr::PathWalk::kOk) return "<error>";
   std::string out;
-  for (const mr::Edge& e : t.edges(w.line.back())) out += (out.empty() ? "" : " ") + mr::PreflopTree::token(e);
+  for (const mr::Edge& e : t.edges(w.line.back()))
+    out += (out.empty() ? "" : " ") + mr::PreflopTree::token(e);
   return out;
 }
 
@@ -62,23 +64,27 @@ struct Harness {
 TEST(app_mc20b_sizes_grammar) {
   CHECK(check_size("3x+1bb/caller").empty() && check_size("4.5x+2.5bb/caller").empty() &&
         check_size("10bb+2bb/caller").empty());
-  CHECK(!check_size("3x+1bb").empty() && !check_size("3x+bb/caller").empty() && !check_size("+1bb/caller").empty() &&
-        !check_size("3x+0bb/caller").empty() && !check_size("3x+-1bb/caller").empty() && !check_size("250c").empty());
-  CHECK(check_sizes("4x, 5.5x").empty() && check_sizes(" 4x ,5.5x ").empty() && check_sizes("", true).empty());
+  CHECK(!check_size("3x+1bb").empty() && !check_size("3x+bb/caller").empty() &&
+        !check_size("+1bb/caller").empty() && !check_size("3x+0bb/caller").empty() &&
+        !check_size("3x+-1bb/caller").empty() && !check_size("250c").empty());
+  CHECK(check_sizes("4x, 5.5x").empty() && check_sizes(" 4x ,5.5x ").empty() &&
+        check_sizes("", true).empty());
   CHECK(!check_sizes("").empty() && !check_sizes("4x,,5x").empty() && !check_sizes("4x,").empty() &&
         !check_sizes("4x, big").empty());
-  CHECK(check_sizes("2x,3x,4x,5x,6x,7x,8x,9x").empty() && !check_sizes("2x,3x,4x,5x,6x,7x,8x,9x,10x").empty());
+  CHECK(check_sizes("2x,3x,4x,5x,6x,7x,8x,9x").empty() &&
+        !check_sizes("2x,3x,4x,5x,6x,7x,8x,9x,10x").empty());
   CHECK(check_sizes("4x, big").starts_with("big: "));
   CHECK((split_sizes(" 4x ,5.5x") == std::vector<std::string>{"4x", "5.5x"}));
   CHECK(split_sizes("  ").empty() && split_sizes("").empty());
   CHECK(sizes_text("4x,5.5x") == "4x, 5.5x" && sizes_text("3x + 1bb/caller") == "3x+1bb/caller");
   CHECK((open_positions(6) == std::vector<std::string>{"UTG", "HJ", "CO", "BTN"}));
   CHECK(open_positions(2).empty() && (open_positions(3) == std::vector<std::string>{"BTN"}));
-  CHECK(open_positions(10).size() == 8 && open_positions(10).front() == "UTG" && open_positions(10).back() == "BTN");
+  CHECK(open_positions(10).size() == 8 && open_positions(10).front() == "UTG" &&
+        open_positions(10).back() == "BTN");
 }
 
-// The presets compile, write capped_raises "rules" (push / fold: no member), round-trip, and their representative
-// lines offer the sizes of their fields; no flop root is multiway.
+// The presets compile, write capped_raises "rules" (push / fold: no member), round-trip, and their
+// representative lines offer the sizes of their fields; no flop root is multiway.
 TEST(app_mc20b_preset_lines) {
   for (const PreflopPreset& p : preflop_presets()) {
     const std::string text = preflop_spot_json(p.setup);
@@ -94,10 +100,11 @@ TEST(app_mc20b_preset_lines) {
     if (!r.ok) continue;
     for (const auto& d : r.diagnostics) CHECK(d.severity < mr::Diagnostic::kWarning);
     CHECK(max_flop_live(r.tree) <= 2);
-    // Tree sizes (decisions, flop roots; mc20b.md §5): 6-max as MC20a's golden v1_6_100bb_capped_rules (one size
-    // per rule: the same shape), heads-up as before MC20a (nobody is ever capped heads-up).
+    // Tree sizes (decisions, flop roots; mc20b.md §5): 6-max as MC20a's golden v1_6_100bb_capped_rules (one
+    // size per rule: the same shape), heads-up as before MC20a (nobody is ever capped heads-up).
     const mr::TreeCounts& c = r.tree.counts();
-    if (p.key.starts_with("6max_100bb")) CHECK(c.decisions == 1596 && c.flop_roots == 144 && c.flop_by_pot_type[3] == 91);
+    if (p.key.starts_with("6max_100bb"))
+      CHECK(c.decisions == 1596 && c.flop_roots == 144 && c.flop_by_pot_type[3] == 91);
     if (p.key.starts_with("hu_100bb")) CHECK(c.decisions == 14 && c.flop_roots == 7);
     if (p.key == "3max_100bb") CHECK(c.decisions == 57 && c.flop_roots == 17);
   }
@@ -106,20 +113,20 @@ TEST(app_mc20b_preset_lines) {
   const mr::CompileResult six = compile_setup(find_preflop_preset("6max_100bb")->setup);
   CHECK(six.ok);
   const mr::PreflopTree& t = six.tree;
-  CHECK(actions(t, "-") == "F R250");                          // UTG opens 2.5bb
-  CHECK(actions(t, "F/F/F/F") == "F C R300");                   // SB open 3bb (or complete)
-  CHECK(actions(t, "F/F/F/F/C") == "X R400");                   // BB vs SB limp 4x
-  CHECK(actions(t, "F/F/R250") == "F C R750 A10000");           // BTN vs CO open: 3-bet in position 3x
-  CHECK(actions(t, "F/F/F/R250") == "F C R1000 A10000");        // SB vs BTN open: SB 3-bet 4x
-  CHECK(actions(t, "F/F/F/R250/F") == "F C R1250 A10000");      // BB vs BTN open: BB 3-bet 5x
-  CHECK(actions(t, "F/F/R250/C") == "F R1375 A10000");          // SB squeeze vs CO open + BTN call: 4.5x + 2.5bb
-  CHECK(actions(t, "F/F/F/R250/C") == "F R1375 A10000");        // BB squeeze vs BTN open + SB call
-  CHECK(actions(t, "R250/C") == "F R1375 A10000");              // CO squeeze vs UTG open + HJ call (a second
-                                                               // caller would make three: capped)
-  CHECK(actions(t, "F/F/F/R250/R1000") == "F R2400 A10000");    // BB cold 4-bet vs BTN open + SB 3-bet: 2.4x
+  CHECK(actions(t, "-") == "F R250");                       // UTG opens 2.5bb
+  CHECK(actions(t, "F/F/F/F") == "F C R300");               // SB open 3bb (or complete)
+  CHECK(actions(t, "F/F/F/F/C") == "X R400");               // BB vs SB limp 4x
+  CHECK(actions(t, "F/F/R250") == "F C R750 A10000");       // BTN vs CO open: 3-bet in position 3x
+  CHECK(actions(t, "F/F/F/R250") == "F C R1000 A10000");    // SB vs BTN open: SB 3-bet 4x
+  CHECK(actions(t, "F/F/F/R250/F") == "F C R1250 A10000");  // BB vs BTN open: BB 3-bet 5x
+  CHECK(actions(t, "F/F/R250/C") == "F R1375 A10000");      // SB squeeze vs CO open + BTN call: 4.5x + 2.5bb
+  CHECK(actions(t, "F/F/F/R250/C") == "F R1375 A10000");    // BB squeeze vs BTN open + SB call
+  CHECK(actions(t, "R250/C") == "F R1375 A10000");          // CO squeeze vs UTG open + HJ call (a second
+                                                            // caller would make three: capped)
+  CHECK(actions(t, "F/F/F/R250/R1000") == "F R2400 A10000");  // BB cold 4-bet vs BTN open + SB 3-bet: 2.4x
   CHECK(actions(t, "F/F/F/R250/R1000/F") == "F C R2200 A10000");  // BTN 4-bet in position of the SB: 2.2x
   CHECK(actions(t, "F/F/R250/R750/F/F") == "F C R1875 A10000");   // CO 4-bet out of position of BTN: 2.5x
-  CHECK(actions(t, "F/F/F/R250/C/R1375") == "F R3300 A10000");    // BTN facing the BB's squeeze, SB live: 2.4x
+  CHECK(actions(t, "F/F/F/R250/C/R1375") == "F R3300 A10000");  // BTN facing the BB's squeeze, SB live: 2.4x
   CHECK(actions(t, "F/F/F/R250/R1000/F/R2200") == "F C A10000");  // facing a 4-bet: fold, call or all-in
   CHECK(actions(t, "F/F/F/R250/R1000/R2400") == "F A10000");      // BTN capped facing a cold 4-bet
 
@@ -135,17 +142,17 @@ TEST(app_mc20b_preset_lines) {
   // Heads-up (seats BB, SB; the SB is the button and acts first preflop).
   const mr::CompileResult hu = compile_setup(find_preflop_preset("hu_100bb")->setup);
   CHECK(hu.ok);
-  CHECK(actions(hu.tree, "-") == "F C R250");                  // the button opens 2.5bb
-  CHECK(actions(hu.tree, "R250") == "F C R1250 A10000");       // BB 3-bet 5x
+  CHECK(actions(hu.tree, "-") == "F C R250");                   // the button opens 2.5bb
+  CHECK(actions(hu.tree, "R250") == "F C R1250 A10000");        // BB 3-bet 5x
   CHECK(actions(hu.tree, "R250/R1250") == "F C R2750 A10000");  // the button's 4-bet in position 2.2x
-  CHECK(actions(hu.tree, "C/R400") == "F C R1600 A10000");     // SB 3-bet over the BB's raise of its limp: 4x
+  CHECK(actions(hu.tree, "C/R400") == "F C R1600 A10000");  // SB 3-bet over the BB's raise of its limp: 4x
   // 3-handed (SB, BB, BTN).
   const mr::CompileResult three = compile_setup(find_preflop_preset("3max_100bb")->setup);
   CHECK(three.ok);
-  CHECK(actions(three.tree, "R250") == "F C R1000 A10000");    // SB 3-bet
-  CHECK(actions(three.tree, "R250/C") == "F R1375 A10000");    // BB squeeze
+  CHECK(actions(three.tree, "R250") == "F C R1000 A10000");      // SB 3-bet
+  CHECK(actions(three.tree, "R250/C") == "F R1375 A10000");      // BB squeeze
   CHECK(actions(three.tree, "R250/R1000") == "F R2400 A10000");  // BB cold 4-bet
-  CHECK(actions(three.tree, "R250/F") == "F C R1250 A10000");  // BB 3-bet
+  CHECK(actions(three.tree, "R250/F") == "F C R1250 A10000");    // BB 3-bet
   CHECK(max_flop_live(three.tree) <= 2);
 
   // Several sizes per field and per-position opens: their own rules, before the general ones.
@@ -159,14 +166,16 @@ TEST(app_mc20b_preset_lines) {
         rules[3]["when"] == json({{"facing", "unopened"}}));
   const mr::CompileResult m = compile_setup(multi);
   CHECK(m.ok);
-  CHECK(actions(m.tree, "-") == "F R300" && actions(m.tree, "F/F/F") == "F R220" && actions(m.tree, "F") == "F R250");
+  CHECK(actions(m.tree, "-") == "F R300" && actions(m.tree, "F/F/F") == "F R220" &&
+        actions(m.tree, "F") == "F R250");
   CHECK(actions(m.tree, "F/F/F/R220/F") == "F C R880 R1210 A10000");  // BB: 4x and 5.5x of 2.2bb
   CHECK(max_flop_live(m.tree) <= 2);
   const auto mb = preflop_setup_from_spot(preflop_spot_json(multi));
   CHECK(mb && *mb == multi && mb->sizes.threebet_bb == "4x, 5.5x");
 
-  // The estimate the setup tab shows (nlhe_mccfr, the document's engine options), with and without postflop: the
-  // sized third-player raises cost memory (mc20b.md §5: 2.3 -> 7.1 MB preflop only, 1.07 -> 1.31 GB with postflop).
+  // The estimate the setup tab shows (nlhe_mccfr, the document's engine options), with and without postflop:
+  // the sized third-player raises cost memory (mc20b.md §5: 2.3 -> 7.1 MB preflop only, 1.07 -> 1.31 GB with
+  // postflop).
   auto estimate = [](PreflopSetup ps, bool capped) {
     ps.capped_rules = capped;
     const SpotDocument d = preflop_document(ps);
@@ -182,8 +191,9 @@ TEST(app_mc20b_preset_lines) {
   }
 }
 
-// Read-back: the seven-rule list of before MC20b (schemas/examples/v2/6max_100bb.ispot, capped_raises absent) is
-// still the standard profile and regenerates byte for byte; lists the fields cannot express stay custom, verbatim.
+// Read-back: the seven-rule list of before MC20b (schemas/examples/v2/6max_100bb.ispot, capped_raises absent)
+// is still the standard profile and regenerates byte for byte; lists the fields cannot express stay custom,
+// verbatim.
 TEST(app_mc20b_read_back) {
   const json legacy = spot_of(test::read_text(test::source_path("schemas/examples/v2/6max_100bb.ispot")));
   const auto s = preflop_setup_from_spot(legacy.dump());
@@ -250,7 +260,8 @@ TEST(app_mc20b_read_back) {
                                              {"raise", {"3bb"}}}));
   customs.push_back(absent_pos);
   json nine = base;  // nine sizes
-  nine["tree"]["preflop"][1]["raise"] = {"2bb", "2.1bb", "2.2bb", "2.3bb", "2.4bb", "2.5bb", "2.6bb", "2.7bb", "2.8bb"};
+  nine["tree"]["preflop"][1]["raise"] = {"2bb",   "2.1bb", "2.2bb", "2.3bb", "2.4bb",
+                                         "2.5bb", "2.6bb", "2.7bb", "2.8bb"};
   customs.push_back(nine);
   for (const json& c : customs) {
     const auto cs = preflop_setup_from_spot(c.dump());
@@ -276,7 +287,8 @@ TEST(app_mc20b_read_back) {
     CHECK(t3 && t3->profile == PreflopProfile::kStandard && t3->seats == 3);
     const json r3 = spot_of(*three_text)["tree"]["preflop"];
     bool hj = false;
-    for (const json& r : r3) hj |= r.contains("when") && r["when"].contains("position") && r["when"]["position"] == json({"HJ"});
+    for (const json& r : r3)
+      hj |= r.contains("when") && r["when"].contains("position") && r["when"]["position"] == json({"HJ"});
     CHECK(!hj);
   }
 }
@@ -291,11 +303,13 @@ TEST(app_mc20b_tab_fields) {
   auto text = [&](int i) { return m.fields()[size_t(i)].text; };
   auto rules = [&] { return spot_of(w.document().doc().spot_json)["tree"]["preflop"]; };
   CHECK(text(PreflopTabModel::kThreebetIp) == "3x" && text(PreflopTabModel::kThreebetSb) == "4x" &&
-        text(PreflopTabModel::kThreebetBb) == "5x" && text(PreflopTabModel::kSqueeze) == "4.5x+2.5bb/caller" &&
+        text(PreflopTabModel::kThreebetBb) == "5x" &&
+        text(PreflopTabModel::kSqueeze) == "4.5x+2.5bb/caller" &&
         text(PreflopTabModel::kFourbetIp) == "2.2x" && text(PreflopTabModel::kFourbetOop) == "2.5x" &&
         text(PreflopTabModel::kColdFourbet) == "2.4x");
   CHECK((m.open_positions() == std::vector<std::string>{"UTG", "HJ", "CO", "BTN"}));
-  CHECK(m.fields()[PreflopTabModel::kOpenAt0].label == "UTG open" && m.fields()[PreflopTabModel::kOpenAt0 + 3].enabled &&
+  CHECK(m.fields()[PreflopTabModel::kOpenAt0].label == "UTG open" &&
+        m.fields()[PreflopTabModel::kOpenAt0 + 3].enabled &&
         !m.fields()[PreflopTabModel::kOpenAt0 + 4].enabled && text(PreflopTabModel::kOpenAt0).empty());
   CHECK(m.choice("pf.capped_raises") == 1 && m.choice_enabled("pf.capped_raises"));
   CHECK(m.rule_lines().size() == 11);
@@ -304,23 +318,27 @@ TEST(app_mc20b_tab_fields) {
   m.edit_field(PreflopTabModel::kThreebetBb, "4x,5.5x");
   m.commit_field(PreflopTabModel::kThreebetBb);
   CHECK(text(PreflopTabModel::kThreebetBb) == "4x, 5.5x");
-  CHECK(rules()[5]["when"] == json({{"level", 1}, {"position", {"BB"}}}) && rules()[5]["raise"] == json({"4x", "5.5x"}));
+  CHECK(rules()[5]["when"] == json({{"level", 1}, {"position", {"BB"}}}) &&
+        rules()[5]["raise"] == json({"4x", "5.5x"}));
   CHECK(w.document().undo_stack().undo_title() == "Undo Edit BB 3-bet");
   CHECK(m.preset_selected() == -1);
   CHECK(w.perform("edit.undo").ok());
   m.sync();
   CHECK(text(PreflopTabModel::kThreebetBb) == "5x" && m.preset_selected() == 0);
-  // Invalid drafts: too many sizes, a bad per-caller term, an empty required field; Build blocked, document kept.
+  // Invalid drafts: too many sizes, a bad per-caller term, an empty required field; Build blocked, document
+  // kept.
   const std::string before = w.document().doc().spot_json;
-  for (const auto& [i, bad] : std::vector<std::pair<int, std::string>>{
-           {PreflopTabModel::kThreebetBb, "2x,3x,4x,5x,6x,7x,8x,9x,10x"},
-           {PreflopTabModel::kSqueeze, "4x+1bb"},
-           {PreflopTabModel::kFourbetOop, ""}}) {
+  for (const auto& [i, bad] :
+       std::vector<std::pair<int, std::string>>{{PreflopTabModel::kThreebetBb, "2x,3x,4x,5x,6x,7x,8x,9x,10x"},
+                                                {PreflopTabModel::kSqueeze, "4x+1bb"},
+                                                {PreflopTabModel::kFourbetOop, ""}}) {
     m.edit_field(i, bad);
     m.commit_field(i);
     CHECK(m.fields()[size_t(i)].error && !m.can_build());
     CHECK(m.blocked_text().starts_with(m.fields()[size_t(i)].label + ":"));
-    m.edit_field(i, i == PreflopTabModel::kThreebetBb ? "5x" : i == PreflopTabModel::kSqueeze ? "4.5x+2.5bb/caller" : "2.5x");
+    m.edit_field(i, i == PreflopTabModel::kThreebetBb ? "5x"
+                    : i == PreflopTabModel::kSqueeze  ? "4.5x+2.5bb/caller"
+                                                      : "2.5x");
     m.commit_field(i);
     CHECK(!m.fields()[size_t(i)].error);
   }
@@ -343,12 +361,15 @@ TEST(app_mc20b_tab_fields) {
   // A per-position open: its rule, before the general open; empty removes it.
   m.edit_field(PreflopTabModel::kOpenAt0 + 3, "2.2bb");  // BTN
   m.commit_field(PreflopTabModel::kOpenAt0 + 3);
-  CHECK(rules()[1]["when"] == json({{"facing", "unopened"}, {"position", {"BTN"}}}) && rules()[1]["raise"] == json({"2.2bb"}));
-  CHECK(w.document().undo_stack().undo_title() == "Undo Edit BTN open" && text(PreflopTabModel::kOpenAt0 + 3) == "2.2bb");
+  CHECK(rules()[1]["when"] == json({{"facing", "unopened"}, {"position", {"BTN"}}}) &&
+        rules()[1]["raise"] == json({"2.2bb"}));
+  CHECK(w.document().undo_stack().undo_title() == "Undo Edit BTN open" &&
+        text(PreflopTabModel::kOpenAt0 + 3) == "2.2bb");
   // The seat count relabels the slots and drops an override whose position goes; drafts of the slots go too.
   m.edit_field(PreflopTabModel::kOpenAt0 + 1, "bad");  // an invalid HJ draft
-  m.set_choice("pf.seats", 1);                           // 3 seats: BTN only
-  CHECK((m.open_positions() == std::vector<std::string>{"BTN"}) && m.fields()[PreflopTabModel::kOpenAt0].label == "BTN open");
+  m.set_choice("pf.seats", 1);                         // 3 seats: BTN only
+  CHECK((m.open_positions() == std::vector<std::string>{"BTN"}) &&
+        m.fields()[PreflopTabModel::kOpenAt0].label == "BTN open");
   CHECK(text(PreflopTabModel::kOpenAt0) == "2.2bb" && !m.fields()[PreflopTabModel::kOpenAt0 + 1].enabled);
   CHECK(m.can_build());
   m.set_choice("pf.seats", 0);  // heads-up: no position of its own; the BTN override goes
@@ -356,24 +377,30 @@ TEST(app_mc20b_tab_fields) {
   // The third-player setting: one undo step each way; "allin" removes the member.
   m.set_choice("pf.seats", 4);
   m.set_choice("pf.capped_raises", 0);
-  CHECK(!spot_of(w.document().doc().spot_json)["tree"].contains("capped_raises") && m.choice("pf.capped_raises") == 0);
+  CHECK(!spot_of(w.document().doc().spot_json)["tree"].contains("capped_raises") &&
+        m.choice("pf.capped_raises") == 0);
   CHECK(w.document().undo_stack().undo_title() == "Undo Third-Player Raises All-In Only");
   CHECK(m.cap_line().find("all-in only") != std::string::npos);
   CHECK(w.perform("edit.undo").ok());
   m.sync();
-  CHECK(spot_of(w.document().doc().spot_json)["tree"]["capped_raises"] == "rules" && m.choice("pf.capped_raises") == 1);
-  // Push / fold: the setting goes (no sized raises) and is disabled; back to the standard profile: sized again.
+  CHECK(spot_of(w.document().doc().spot_json)["tree"]["capped_raises"] == "rules" &&
+        m.choice("pf.capped_raises") == 1);
+  // Push / fold: the setting goes (no sized raises) and is disabled; back to the standard profile: sized
+  // again.
   m.set_choice("pf.profile", 1);
-  CHECK(!spot_of(w.document().doc().spot_json)["tree"].contains("capped_raises") && !m.choice_enabled("pf.capped_raises"));
+  CHECK(!spot_of(w.document().doc().spot_json)["tree"].contains("capped_raises") &&
+        !m.choice_enabled("pf.capped_raises"));
   CHECK(!m.fields()[PreflopTabModel::kSqueeze].enabled && !m.fields()[PreflopTabModel::kOpenAt0].enabled);
   m.set_choice("pf.profile", 0);
-  CHECK(spot_of(w.document().doc().spot_json)["tree"]["capped_raises"] == "rules" && m.choice("pf.capped_raises") == 1);
+  CHECK(spot_of(w.document().doc().spot_json)["tree"]["capped_raises"] == "rules" &&
+        m.choice("pf.capped_raises") == 1);
   // A custom list keeps the setting editable (it is the tree's, not the list's).
   json c = spot_of(w.document().doc().spot_json);
   c["tree"]["preflop"][0]["note"] = "mine";
   CHECK(w.edit_spot("Paste", c.dump()));
   m.sync();
-  CHECK(m.choice("pf.profile") == 2 && m.choice_enabled("pf.capped_raises") && !m.fields()[PreflopTabModel::kThreebetBb].enabled);
+  CHECK(m.choice("pf.profile") == 2 && m.choice_enabled("pf.capped_raises") &&
+        !m.fields()[PreflopTabModel::kThreebetBb].enabled);
   m.set_choice("pf.capped_raises", 0);
   const json cj = spot_of(w.document().doc().spot_json);
   CHECK(!cj["tree"].contains("capped_raises") && cj["tree"]["preflop"] == c["tree"]["preflop"]);

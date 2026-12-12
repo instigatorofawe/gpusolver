@@ -153,7 +153,7 @@ void add_mc7_steps(const GateHooks& hooks) {
             "every preset listed, the default selected");
     u->need(u->field(gs::app::PreflopTabModel::kStack) == "100" && u->field(gs::app::PreflopTabModel::kOpen) == "2.5bb",
             "stack 100, open 2.5bb");
-    u->need(MC7::rows(u->ps().get_rule_lines()) == 7, "seven rule lines");
+    u->need(MC7::rows(u->ps().get_rule_lines()) == 11, "eleven rule lines (MC20b's sizes)");
     u->need(u->ps().get_target_unit() == "mbb/hand", "targets in mbb/hand");
     u->need(u->probe(pf_slot::kBuild).x >= 0 && u->probe(pf_slot::kPreset0).x >= 0, "Build and presets on screen");
     u->h.record("mc7-setup", u->ok,
