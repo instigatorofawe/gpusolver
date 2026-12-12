@@ -75,12 +75,6 @@ json rule(json when, std::vector<std::string> allow, std::vector<std::string> ra
   return r;
 }
 
-json size_list(const std::string& text) {
-  json a = json::array();
-  for (const std::string& z : split_sizes(text)) a.push_back(z);
-  return a;
-}
-
 const std::vector<std::string> kRaiseAllin = {"fold", "call", "raise", "allin"};
 
 // The standard profile's rule list (MC20b; docs/design/mc20b.md §2). First match wins, so the narrower rules
