@@ -441,7 +441,7 @@ void PreflopTabModel::read_tree_edits() {
 }
 
 bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
-  if (!readable_) return false;
+  if (!readable_ || prompt_) return false;  // an open prompt holds the setup (its answer writes a snapshot)
   // MC21b (mc21.md §8.4): a change that leaves node edits without their spot asks first; so does a seat count with
   // node edits (they go, patterns stay: decision 7).
   const std::string& cur = ws_.document().doc().spot_json;
@@ -449,11 +449,14 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
   if (!edits.empty()) {
     if (s.seats != setup_.seats) {
       std::vector<std::string> patterns;
-      for (const std::string& e : edits)
-        if (json::parse(e, nullptr, false).contains("when")) patterns.push_back(e);
+      // Patterns without an anchor stay; an anchored pattern names seats in its `at`, as a node edit does.
+      for (const std::string& e : edits) {
+        const json j = json::parse(e, nullptr, false);
+        if (j.contains("when") && !j.contains("at")) patterns.push_back(e);
+      }
       const size_t nodes = edits.size() - patterns.size();
       if (nodes > 0) {
-        pending_ = PendingChange{label, s, patterns, {}, 0};
+        pending_ = PendingChange{label, s, patterns, {}, 0, cur};
         Prompt p;
         p.kind = Prompt::Kind::kSeats;
         p.title = "Change the Seat Count";
@@ -480,7 +483,8 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
         if (after.edits[i].status == "stale" && before.edits[i].status != "stale") fresh.push_back(i);
       }
       if (!fresh.empty()) {
-        const std::vector<StaleEditInfo> info = stale_edits(*cand, edits, after, old_paths);
+        // A few outline queries at most on the UI thread (10-max: ~23 ms each); the rest stay for the editor.
+        const std::vector<StaleEditInfo> info = stale_edits(*cand, edits, after, old_paths, 3);
         std::vector<std::string> keep = edits, reanchor = edits;
         std::string list;
         bool any = false;
@@ -494,6 +498,9 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
             reanchor = reanchored(reanchor, i, x->candidates[size_t(x->preselect)]);
             line += ": " + x->candidates[size_t(x->preselect)].label;
             any = true;
+          } else if (x && x->unresolved) {
+            line += ": kept as it is (re-anchor it in the Preflop Tree Editor)";
+            any = true;
           } else {
             drop.push_back(i);
             line += ": no spot to move it to (removed)";
@@ -502,7 +509,7 @@ bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
         }
         for (auto it = drop.rbegin(); it != drop.rend(); ++it) reanchor.erase(reanchor.begin() + long(*it));
         for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) keep.erase(keep.begin() + long(*it));
-        pending_ = PendingChange{label, s, normal_edit_order(reanchor), keep, 0};
+        pending_ = PendingChange{label, s, normal_edit_order(reanchor), keep, 0, cur};
         Prompt p;
         p.kind = Prompt::Kind::kStale;
         p.title = "Tree Edits Lose Their Spot";
@@ -526,6 +533,10 @@ void PreflopTabModel::answer_prompt(int choice) {
   prompt_.reset();
   const PendingChange c = std::move(pending_);
   pending_ = PendingChange{};
+  if (ws_.document().doc().spot_json != c.spot) {  // the document changed under the prompt: the answer is stale
+    sync();
+    return;
+  }
   switch (p.kind) {
     case Prompt::Kind::kStale:
       if (choice == 0) write(c.label, c.setup, &c.accept_edits);
@@ -838,9 +849,11 @@ void PreflopTabModel::load_preset(size_t i) {
   const auto& p = preflop_presets();
   if (ws_.browse_mode() || i >= p.size()) return;
   // MC21b: a preset sets the rules and has no tree edits: the document's edits go, after asking (mc21.md §8.4).
+  if (prompt_) return;
   if (const size_t n = spot_tree_edits(ws_.document().doc().spot_json).size(); n > 0) {
     pending_ = PendingChange{};
     pending_.preset = i;
+    pending_.spot = ws_.document().doc().spot_json;
     Prompt q;
     q.kind = Prompt::Kind::kPreset;
     q.title = "Load Preset";

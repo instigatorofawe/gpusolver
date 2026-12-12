@@ -251,6 +251,7 @@ class PreflopTabModel {
     PreflopSetup setup;
     std::vector<std::string> accept_edits, destructive_edits;  // the tree.edits each answer writes
     size_t preset = 0;
+    std::string spot;  // the document's spot when asked: an answer after it changed is dropped
   } pending_;
 };
 

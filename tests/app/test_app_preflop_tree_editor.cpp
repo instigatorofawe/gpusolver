@@ -225,9 +225,22 @@ TEST(app_mc21b_editor_patterns) {
   CHECK(m.scope_text() == "similar = BB · facing an open · from BTN · heads-up   matches 1 decision");
   m.set_term(2, false);  // any opener
   wait_idle(m, ui);
-  CHECK(m.scope_text().ends_with("matches 5 decisions"));  // the opens of UTG, HJ, CO, BTN and SB
+  // The dropped term stays dropped once the answer arrives (review finding 1): chip off, count and `when` agree.
+  CHECK(!m.terms()[2].on && m.terms()[0].on);
+  CHECK(m.scope_text() == "similar = BB · facing an open · heads-up   matches 5 decisions");  // UTG .. SB opens
+  CHECK(m.add_size("14bb"));
+  wait_idle(m, ui);
+  CHECK(m.edits().size() == 1 && !m.terms()[2].on);
+  {
+    const json w = json::parse(m.edits()[0])["when"];
+    CHECK(!w.contains("aggressor_position") && w["position"] == json({"BB"}) && w["level"] == 1);
+    CHECK(m.edit_rows()[0].status == "applied at 5 spots");
+  }
+  CHECK(m.undo());
+  wait_idle(m, ui);
   m.set_term(2, true);
   wait_idle(m, ui);
+  CHECK(m.terms()[2].on && m.scope_text().ends_with("matches 1 decision"));
   CHECK(m.add_size("13bb"));
   wait_idle(m, ui);
   CHECK(m.edits().size() == 1);
@@ -248,14 +261,14 @@ TEST(app_mc21b_editor_patterns) {
   // In this line: the anchor is the line's first raise (BTN's open), written as `at` with the `when`.
   m.set_scope(PfEditScope::kInLine);
   wait_idle(m, ui);
-  CHECK(m.anchors().size() == 2 && m.anchors()[0].selector == "UTG:F/HJ:F/CO:F" &&
+  CHECK(m.anchors().size() == 2 && m.anchors()[0].selector == "UTG:F/HJ:F/CO:F/BTN:R" &&
         m.anchors()[0].label == "From BTN's open to 2.5bb");
   CHECK(m.toggle_action(size_t(row_starting(m, 'A'))));  // no all-in at every similar spot in this line
   wait_idle(m, ui);
   bool anchored = false;
   for (const auto& x : m.edits()) {
     const json j = json::parse(x);
-    anchored = anchored || (j.contains("when") && j.value("at", "") == "UTG:F/HJ:F/CO:F" && j["action"] == "A");
+    anchored = anchored || (j.contains("when") && j.value("at", "") == "UTG:F/HJ:F/CO:F/BTN:R" && j["action"] == "A");
   }
   CHECK(anchored && row_starting(m, 'A') >= 0 && m.rows()[size_t(row_starting(m, 'A'))].struck);
   CHECK(m.clear_all());
@@ -352,11 +365,20 @@ TEST(app_mc21b_editor_limps_cap_readonly_spots) {
   limp = -1;
   for (size_t i = 0; i < m.rows().size(); ++i)
     if (m.rows()[i].label == "Limp") limp = int(i);
-  CHECK(limp >= 0 && !m.rows()[size_t(limp)].disabled_row && m.rows()[size_t(limp)].enabled);
-  CHECK(m.toggle_action(size_t(limp)));
+  // The rules for open limps (as the setup tab's checkbox writes them) give UTG its limp; the spot stays the
+  // standard profile (review finding 3: the flag alone read as a custom rule list).
+  CHECK(row_starting(m, 'C') == limp && limp >= 0 && !m.rows()[size_t(limp)].disabled_row &&
+        m.rows()[size_t(limp)].offered && m.rows()[size_t(limp)].source.starts_with("Rule ") &&
+        m.rows()[size_t(row_starting(m, 'C'))].enabled);
+  {
+    const std::string applied = m.applied_spot_json();
+    CHECK(json::parse(applied)["tree"]["open_limps"] == true);
+    const auto st = preflop_setup_from_spot(applied);
+    CHECK(st && st->profile == PreflopProfile::kStandard && st->open_limps);
+  }
+  CHECK(m.toggle_action(size_t(row_starting(m, 'C'))));  // no limp at this spot after all
   wait_idle(m, ui);
-  CHECK(row_starting(m, 'C') >= 0 && m.rows()[size_t(row_starting(m, 'C'))].offered);
-  CHECK(json::parse(m.applied_spot_json())["tree"]["open_limps"] == true);
+  CHECK(row_starting(m, 'C') >= 0 && m.rows()[size_t(row_starting(m, 'C'))].struck && m.edits().size() == 1);
   // The cap: BTN opens, SB calls, the BB facing an open and a caller may not call (heads-up cap): a disabled row.
   CHECK(m.revert());
   wait_idle(m, ui);
@@ -501,4 +523,143 @@ TEST(app_mc21b_ten_max_bounded) {
   std::printf("  10-max: %lld decisions; open %.1f ms, step + edit %.1f ms, setup read %.1f ms\n",
               (long long)m.decisions(), open_ms, edit_ms, tab_ms);
   CHECK(open_ms < 2000 && edit_ms < 4000 && tab_ms < 1000);
+}
+
+// Review fixes: raise removes ranked over the same list as the engine (offered and struck sizes, added ones
+// included) and renamed when a size is added or its add goes; ops wait for a question and for the view; a
+// refresh's callback survives later queries; chip clicks wait for the answer.
+TEST(app_mc21b_review_ranks_and_gates) {
+  ManualPoster ui;
+  PreflopTreeEditorModel m(ui.poster());
+  m.open(preset_spot("6max_100bb"), false);
+  wait_idle(m, ui);
+  // A second click before the first step's answer is refused (it would append a token of the old node).
+  {
+    const int f = row_of(m, "F");
+    CHECK(f >= 0 && m.take_action(size_t(f)));
+    CHECK(!m.take_action(size_t(f)));
+    wait_idle(m, ui);
+    CHECK(m.path() == "F");
+    CHECK(m.root());
+    wait_idle(m, ui);
+  }
+  CHECK(to_bb_vs_btn(m, ui));
+  auto remove_actions = [&] {
+    std::vector<std::string> v;
+    for (const auto& e : m.edits()) {
+      const json j = json::parse(e);
+      if (j["op"] == "remove_action") v.push_back(j["action"]);
+    }
+    return v;
+  };
+  // Add 11bb, uncheck the rules' 12.5bb (R2of2 of [11bb, 12.5bb]), re-check it: the remove goes, no add_size.
+  CHECK(m.add_size("11bb"));
+  wait_idle(m, ui);
+  CHECK(m.toggle_action(size_t(row_of(m, "R1250"))));
+  wait_idle(m, ui);
+  CHECK((remove_actions() == std::vector<std::string>{"R2of2"}) && m.rows()[size_t(row_of(m, "R1250"))].struck);
+  CHECK(m.toggle_action(size_t(row_of(m, "R1250"))));
+  wait_idle(m, ui);
+  CHECK(m.edits().size() == 1 && remove_actions().empty() && m.rows()[size_t(row_of(m, "R1250"))].offered);
+  CHECK(m.clear_all());
+  wait_idle(m, ui);
+  // Uncheck 12.5bb first ("R": the one size), then add 11bb: the remove becomes R2of2 and still names 12.5bb.
+  CHECK(m.toggle_action(size_t(row_of(m, "R1250"))));
+  wait_idle(m, ui);
+  CHECK((remove_actions() == std::vector<std::string>{"R"}));
+  CHECK(m.add_size("11bb"));
+  wait_idle(m, ui);
+  CHECK((remove_actions() == std::vector<std::string>{"R2of2"}));
+  CHECK(m.stale_count() == 0 && m.error_text().empty() && row_of(m, "R1100") >= 0 &&
+        m.rows()[size_t(row_of(m, "R1100"))].offered && m.rows()[size_t(row_of(m, "R1250"))].struck);
+  CHECK(m.add_size("15bb"));
+  wait_idle(m, ui);
+  CHECK((remove_actions() == std::vector<std::string>{"R2of3"}) && m.rows()[size_t(row_of(m, "R1500"))].offered);
+  // Unchecking the added 11bb drops its add_size: [12.5bb, 15bb], the remove is R1of2 again on 12.5bb.
+  CHECK(m.toggle_action(size_t(row_of(m, "R1100"))));
+  wait_idle(m, ui);
+  CHECK((remove_actions() == std::vector<std::string>{"R1of2"}) && m.rows()[size_t(row_of(m, "R1250"))].struck &&
+        m.stale_count() == 0);
+  CHECK(m.clear_all());
+  wait_idle(m, ui);
+  // A refresh's callback is answered even when a size preview supersedes its query (Apply after a rebase).
+  bool called = false, ok = false;
+  m.refresh_base(m.draft_spot_json(), [&](bool r) {
+    called = true;
+    ok = r;
+  });
+  m.preview_size("12bb");
+  wait_idle(m, ui);
+  CHECK(called && ok);
+}
+
+// Delete's question holds the list: no op runs while it is open, and the answer applies to the edit asked about.
+TEST(app_mc21b_review_question_blocks) {
+  ManualPoster ui;
+  PreflopTreeEditorModel m(ui.poster());
+  m.open(preset_spot("6max_100bb"), false);
+  wait_idle(m, ui);
+  CHECK(m.add_size("3bb"));
+  wait_idle(m, ui);
+  CHECK(step(m, ui, "R300"));
+  CHECK(m.toggle_action(size_t(row_starting(m, 'C'))));
+  wait_idle(m, ui);
+  CHECK(m.root());
+  wait_idle(m, ui);
+  CHECK(to_bb_vs_btn(m, ui));
+  m.set_scope(PfEditScope::kSimilar);
+  wait_idle(m, ui);
+  CHECK(m.add_size("13bb"));  // a pattern: index 0, the root's add 1, the remove below it 2
+  wait_idle(m, ui);
+  CHECK(m.edits().size() == 3 && json::parse(m.edits()[1])["at"] == "-");
+  const std::string first = m.edits()[1];
+  CHECK(m.delete_edit(1));
+  wait_idle(m, ui);
+  CHECK(m.question().has_value());
+  CHECK(!m.can_edit() && !m.undo() && !m.add_size("5bb") && !m.delete_edit(0) && !m.remove_edits({2}) &&
+        !m.clear_all() && !m.can_undo());
+  CHECK(m.edits().size() == 3 && m.edits()[1] == first);
+  CHECK(m.root());  // navigating meanwhile is fine; the answer lands while the view query is in flight
+  m.answer(2);      // only this one
+  wait_idle(m, ui);
+  CHECK(m.edits().size() == 2 && std::find(m.edits().begin(), m.edits().end(), first) == m.edits().end());
+}
+
+// Review fixes in the setup tab: an anchored pattern names seats (a seat count asks, as for node edits); an open
+// prompt holds further changes; an answer after the document changed is dropped.
+TEST(app_mc21b_review_setup_prompts) {
+  test::TempDir tmp("mc21b_review");
+  Harness h;
+  SpotDocument doc = preflop_document(find_preflop_preset("6max_100bb")->setup);
+  doc.spot_json = *with_tree_edits(
+      doc.spot_json,
+      {R"({"op":"remove_action","at":"UTG:F/HJ:F/CO:F/BTN:R","when":{"position":["BB"]},"action":"A"})"});
+  Workspace w(h.env(tmp / "lib"), Settings{}, doc);
+  PreflopTabModel m(w);
+  m.set_choice("pf.seats", 7);  // 9 seats
+  CHECK(m.prompt() && m.prompt()->kind == PreflopTabModel::Prompt::Kind::kSeats);
+  // Held: another change and a preset do nothing while it is open.
+  const size_t undo0 = w.document().undo_stack().size();
+  m.edit_field(PreflopTabModel::kThreebetBb, "4x");
+  m.commit_field(PreflopTabModel::kThreebetBb);
+  m.load_preset(1);
+  CHECK(w.document().undo_stack().size() == undo0 && m.prompt()->kind == PreflopTabModel::Prompt::Kind::kSeats);
+  // The document changes under the prompt (another window's Apply): the answer is dropped.
+  w.document().update("Elsewhere", [](SpotDocument& d) {
+    d.spot_json = *with_tree_edits(d.spot_json, {R"({"op":"remove_action","when":{"position":["BB"]},"action":"A"})"});
+  });
+  m.answer_prompt(0);
+  CHECK(!m.prompt() && m.setup().seats == 6 && edits_of(w.document().doc().spot_json).size() == 1);
+  // An unanchored pattern alone does not ask; with the anchored one back, the seat count asks, and accepting drops
+  // the anchored one and keeps the plain pattern.
+  w.document().update("Both", [](SpotDocument& d) {
+    d.spot_json = *with_tree_edits(
+        d.spot_json, {R"({"op":"remove_action","at":"UTG:F/HJ:F/CO:F/BTN:R","when":{"position":["BB"]},"action":"A"})",
+                      R"({"op":"remove_action","when":{"position":["BB"]},"action":"A"})"});
+  });
+  m.set_choice("pf.seats", 7);
+  CHECK(m.prompt().has_value());
+  m.answer_prompt(0);
+  CHECK(m.setup().seats == 9 && edits_of(w.document().doc().spot_json).size() == 1 &&
+        !edits_of(w.document().doc().spot_json)[0].contains("at"));
 }

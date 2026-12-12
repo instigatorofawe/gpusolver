@@ -389,6 +389,8 @@ void PreflopTreeEditorController::push() {
 
   // Spots ▾ (headers interleaved; spot_index_ maps a shown row to the model's entry).
   w.set_spots_open(spots_open_);
+  // An open list follows the draft: a staged edit, undo or redo asks again (one walk at a time).
+  if (spots_open_ && !model_.spots_ready() && !model_.spots_busy()) model_.request_spots();
   if (spots_open_) {
     std::vector<PreflopSpotRow> srows;
     spot_index_.clear();

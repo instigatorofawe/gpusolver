@@ -325,8 +325,19 @@ TreeEditsSummary summarize_tree_edits(const std::vector<std::string>& edits, con
 // ---- Re-anchoring -----------------------------------------------------------------------------------------------
 
 std::vector<StaleEditInfo> stale_edits(const std::string& spot_json, const std::vector<std::string>& edits,
-                                       const gs::api::TreeDescription& d, const std::vector<std::string>& old_paths) {
+                                       const gs::api::TreeDescription& d, const std::vector<std::string>& old_paths,
+                                       size_t max_queries) {
   std::vector<StaleEditInfo> out;
+  std::map<std::string, gs::api::TreeOutline> outlines;  // by node: one compile each
+  bool over = false;
+  auto outline = [&](const std::string& from) -> const gs::api::TreeOutline* {
+    if (const auto it = outlines.find(from); it != outlines.end()) return &it->second;
+    if (outlines.size() >= max_queries) {
+      over = true;
+      return nullptr;
+    }
+    return &outlines.emplace(from, gs::api::spot_outline(spot_json, from, 0)).first->second;
+  };
   const double bb = spot_big_blind(spot_json);
   auto amount_text = [&](int64_t chips) { return num_text(double(chips) / (bb > 0 ? bb : 100.0)) + "bb"; };
   for (size_t i = 0; i < d.edits.size() && i < edits.size(); ++i) {
@@ -348,7 +359,14 @@ std::vector<StaleEditInfo> stale_edits(const std::string& spot_json, const std::
         continue;
       }
       std::vector<PfStep> prefix(steps.begin(), steps.begin() + long(k));
-      const gs::api::TreeOutline o = gs::api::spot_outline(spot_json, pf_selector_text(prefix), 0);
+      over = false;
+      const gs::api::TreeOutline* op = outline(pf_selector_text(prefix));
+      if (!op) {
+        info.unresolved = over;
+        out.push_back(std::move(info));
+        continue;
+      }
+      const gs::api::TreeOutline& o = *op;
       const PfStep& bad = steps[k];
       if (!o.nodes.empty() && o.nodes[0].kind == NodeKind::kDecision && (bad.kind == 'R' || bad.kind == 'A')) {
         const gs::api::OutlineNode& n = o.nodes[0];
@@ -398,8 +416,11 @@ std::vector<StaleEditInfo> stale_edits(const std::string& spot_json, const std::
       }
     } else if (!st.path.empty() && str_member(e, "op") == "remove_action") {
       // The node resolves; its raise remove names a rank it does not have: the node's raises now.
-      const gs::api::TreeOutline o = gs::api::spot_outline(spot_json, st.path, 0);
-      if (!o.nodes.empty() && o.nodes[0].kind == NodeKind::kDecision) {
+      over = false;
+      const gs::api::TreeOutline* op = outline(st.path);
+      if (!op) info.unresolved = over;
+      if (op && !op->nodes.empty() && op->nodes[0].kind == NodeKind::kDecision) {
+        const gs::api::TreeOutline& o = *op;
         const gs::api::OutlineNode& n = o.nodes[0];
         // Ranks count the node's raises before raise removes: the other removes at this node take theirs.
         std::set<int> taken;
@@ -520,7 +541,45 @@ void PreflopTreeEditorModel::parse_spot_meta() {
         rule_words_.push_back(w);
       }
   }
+  // Open limps turned on in the window: the standard profile's rules depend on the setting, so the draft builds on
+  // the rules the setup tab's checkbox would write (patch_preflop_spot keeps tree.edits); a custom rule list only
+  // gets the flag.
+  limps_spot_.clear();
+  limps_rule_words_.clear();
+  if (!open_limps_base_)
+    if (const auto st = preflop_setup_from_spot(base_spot_); st && st->profile != PreflopProfile::kCustom) {
+      PreflopSetup on = *st;
+      on.open_limps = true;
+      if (const auto p = patch_preflop_spot(base_spot_, on)) {
+        limps_spot_ = *p;
+        const json lj = json::parse(limps_spot_, nullptr, false);
+        const json* ls = lj.is_object() && lj.contains("spot") && lj["spot"].is_object() ? &lj["spot"] : &lj;
+        if (ls->is_object() && ls->contains("tree") && (*ls)["tree"].contains("preflop"))
+          for (const auto& r : (*ls)["tree"]["preflop"]) {
+            std::string w = preflop_rule_text(r.dump());
+            if (const size_t c = w.rfind(": "); c != std::string::npos) w.erase(c);
+            limps_rule_words_.push_back(w);
+          }
+      }
+    }
 }
+
+// The draft's spot for a list of edits: the document's spot (or its open-limps rules when the window turned open
+// limps on) with those edits.
+std::string PreflopTreeEditorModel::spot_for(const std::vector<std::string>& edits) const {
+  std::optional<bool> limps = draft_.open_limps;
+  if (limps && *limps == open_limps_base_) limps.reset();
+  if (limps && *limps && !limps_spot_.empty())
+    return with_tree_edits(limps_spot_, edits, std::nullopt).value_or(limps_spot_);
+  return with_tree_edits(base_spot_, edits, limps).value_or(base_spot_);
+}
+
+const std::vector<std::string>& PreflopTreeEditorModel::draft_rule_words() const {
+  return draft_.open_limps.value_or(false) && !open_limps_base_ && !limps_spot_.empty() ? limps_rule_words_
+                                                                                        : rule_words_;
+}
+
+bool PreflopTreeEditorModel::can_edit() const { return !read_only_ && !view_pending_ && !checking_ && !question_; }
 
 // A browser path below the flop (a deal step "D…", then postflop actions): the preflop decision that led there
 // (the last preflop action's node). Selectors and preflop paths pass through.
@@ -549,6 +608,9 @@ void PreflopTreeEditorModel::open(const std::string& spot_json, bool read_only, 
   past_.clear();
   future_.clear();
   question_.reset();
+  waiting_.clear();
+  checking_ = false;
+  terms_.clear();
   scope_ = PfEditScope::kThisSpot;
   anchor_ = 0;
   preview_size_.clear();
@@ -577,13 +639,14 @@ void PreflopTreeEditorModel::refresh_base(const std::string& spot_json, std::fun
     draft_ = original_;
     past_.clear();
     future_.clear();
+    question_.reset();  // its indices were the old list's
   }
   ++revision_draft_;
   submit(std::move(on_done));
 }
 
 std::string PreflopTreeEditorModel::draft_spot_json() const {
-  return with_tree_edits(base_spot_, draft_.edits, draft_.open_limps).value_or(base_spot_);
+  return spot_for(draft_.edits);
 }
 
 bool PreflopTreeEditorModel::dirty() const { return !(draft_ == original_); }
@@ -593,9 +656,7 @@ bool PreflopTreeEditorModel::can_apply() const {
 }
 
 std::string PreflopTreeEditorModel::applied_spot_json() const {
-  std::optional<bool> limps = draft_.open_limps;
-  if (limps && *limps == open_limps_base_) limps.reset();
-  return with_tree_edits(base_spot_, with_hints(draft_.edits, statuses_), limps).value_or(base_spot_);
+  return spot_for(with_hints(draft_.edits, statuses_));
 }
 
 std::string PreflopTreeEditorModel::applied_summary() const {
@@ -623,7 +684,7 @@ void PreflopTreeEditorModel::submit(std::function<void(bool)> on_done, bool prev
       if (!at.empty()) probe["at"] = at;
       std::vector<std::string> e = draft_.edits;
       e.push_back(probe.dump());
-      j.probe_spot = with_tree_edits(base_spot_, e, draft_.open_limps).value_or(std::string());
+      j.probe_spot = spot_for(e);
     }
   }
   const std::string size = trim(preview_size_);
@@ -635,7 +696,7 @@ void PreflopTreeEditorModel::submit(std::function<void(bool)> on_done, bool prev
     if (!at.empty()) add["at"] = at;
     std::vector<std::string> e = draft_.edits;
     e.push_back(add.dump());
-    j.preview_spot = with_tree_edits(base_spot_, e, draft_.open_limps).value_or(std::string());
+    j.preview_spot = spot_for(e);
   }
   busy_ = true;
   if (!preview_only) view_pending_ = true;  // a preview leaves the view (and the ops on it) as they are
@@ -643,8 +704,8 @@ void PreflopTreeEditorModel::submit(std::function<void(bool)> on_done, bool prev
   if (on_changed) on_changed();
   std::shared_ptr<Shared> sh = shared_;
   UiPoster post = post_;
-  auto done = std::make_shared<std::function<void(bool)>>(std::move(on_done));
-  worker_->submit([this, sh, post, j = std::move(j), done]() mutable {
+  if (on_done) waiting_.push_back(std::move(on_done));  // answered by the next settled result, whichever job
+  worker_->submit([this, sh, post, j = std::move(j)]() mutable {
     if (!sh->alive || sh->epoch != j.epoch) return;
     Result r;
     r.epoch = j.epoch;
@@ -677,16 +738,19 @@ void PreflopTreeEditorModel::submit(std::function<void(bool)> on_done, bool prev
     for (const auto& s : r.draft.edits) any_stale = any_stale || s.status == "stale";
     if (any_stale && sh->alive && sh->epoch == j.epoch) r.stale = stale_edits(j.draft_spot, j.edits, r.draft);
     if (!sh->alive || sh->epoch != j.epoch) return;
-    post([this, sh, r = std::move(r), done]() mutable {
+    post([this, sh, r = std::move(r)]() mutable {
       if (!sh->alive || sh->epoch != r.epoch) return;
       const bool ok = r.draft.total_nodes > 0;
-      apply_result(std::move(r));
-      if (*done) (*done)(ok);
+      if (!apply_result(std::move(r))) return;  // resubmitted (normal form): the next result answers
+      std::vector<std::function<void(bool)>> w = std::move(waiting_);
+      waiting_.clear();
+      for (auto& f : w)
+        if (f) f(ok);
     });
   });
 }
 
-void PreflopTreeEditorModel::apply_result(Result r) {
+bool PreflopTreeEditorModel::apply_result(Result r) {
   busy_ = false;
   view_pending_ = false;
   // Open: a list that is not in the normal form takes it (indices then are the file's after the next Apply).
@@ -696,7 +760,7 @@ void PreflopTreeEditorModel::apply_result(Result r) {
       draft_.edits = n;
       original_.edits = n;
       submit();
-      return;
+      return false;
     }
   }
   const gs::api::TreeDescription& d = r.draft;
@@ -707,7 +771,7 @@ void PreflopTreeEditorModel::apply_result(Result r) {
     if (!d.status.location.empty()) error_text_ = "At " + d.status.location + ": " + error_text_;
     ++revision_;
     if (on_changed) on_changed();
-    return;
+    return true;
   }
   draft_ok_ = d.status.ok();
   error_text_.clear();
@@ -804,6 +868,7 @@ void PreflopTreeEditorModel::apply_result(Result r) {
   rebuild_edit_rows();
   ++revision_;
   if (on_changed) on_changed();
+  return true;
 }
 
 // ---- The line, the seats, the scope -------------------------------------------------------------------------------
@@ -990,6 +1055,7 @@ void PreflopTreeEditorModel::rebuild_scope() {
     seats_.push_back(std::move(c));
   }
   // Terms of "similar" (mc21.md §8.2): the actor's position, the situation, the aggressor, the opener, players in.
+  const std::vector<PfScopeTerm> before = std::move(terms_);
   terms_.clear();
   term_json_.clear();
   anchors_.clear();
@@ -1025,10 +1091,18 @@ void PreflopTreeEditorModel::rebuild_scope() {
     }
   }
   // Keep the user's dropped terms while the node keeps its terms (labels equal).
+  if (before.size() == terms_.size()) {
+    bool same = true;
+    for (size_t i = 0; i < terms_.size() && same; ++i) same = before[i].label == terms_[i].label;
+    if (same)
+      for (size_t i = 0; i < terms_.size(); ++i) terms_[i].on = before[i].on;
+  }
   // Anchors of "in this line": the raises on the line (default the first), then this spot.
   for (size_t i = 0; i < s.steps.size(); ++i) {
     if (!s.steps[i].raised) continue;
-    std::vector<PfStep> prefix(steps.begin(), steps.begin() + long(i));
+    // The node after the raise: the subtree of that raise size only (the raiser's decision would also cover its
+    // other sizes).
+    std::vector<PfStep> prefix(steps.begin(), steps.begin() + long(i + 1));
     PfAnchor a;
     a.selector = pf_selector_text(prefix);
     a.label = "From " + seat_pos(s.steps[i].seat) + "'s " +
@@ -1159,7 +1233,7 @@ void PreflopTreeEditorModel::rebuild_rows() {
       switch (s.kind) {
         case gs::api::SizeSourceKind::kPreflopRule:
           x = s.rule_index >= 0 ? "Rule " + std::to_string(s.rule_index + 1) +
-                                      (size_t(s.rule_index) < rule_words_.size() ? " · " + rule_words_[size_t(s.rule_index)]
+                                      (size_t(s.rule_index) < draft_rule_words().size() ? " · " + draft_rule_words()[size_t(s.rule_index)]
                                                                                  : std::string())
                                 : std::string("Default rule");
           break;
@@ -1394,7 +1468,7 @@ int PreflopTreeEditorModel::stale_count() const {
 // ---- Navigation ----------------------------------------------------------------------------------------------------
 
 bool PreflopTreeEditorModel::take_action(size_t row) {
-  if (row >= rows_.size() || !rows_[row].offered || !rows_[row].steppable) return false;
+  if (view_pending_ || row >= rows_.size() || !rows_[row].offered || !rows_[row].steppable) return false;
   path_ = path_ == "-" ? rows_[row].token : path_ + "/" + rows_[row].token;
   selector_ = path_;  // resolved by the answer
   preview_size_.clear();
@@ -1532,7 +1606,7 @@ std::optional<std::string> PreflopTreeEditorModel::op_json(std::string op, const
 }
 
 bool PreflopTreeEditorModel::toggle_action(size_t row) {
-  if (read_only_ || view_pending_ || row >= rows_.size() || node_kind_ != NodeKind::kDecision) return false;
+  if (!can_edit() || row >= rows_.size() || node_kind_ != NodeKind::kDecision) return false;
   const PfActionRow r = rows_[row];
   if (r.disabled_row) return r.offer_open_limps ? turn_on_open_limps() : false;
   if (!r.enabled) return false;
@@ -1544,26 +1618,13 @@ bool PreflopTreeEditorModel::toggle_action(size_t row) {
     const ojson e = parse_obj(draft_.edits[i]);
     if (!e.contains("when") && i < statuses_.size() && statuses_[i].selector == selector_) node_ops.push_back(i);
   }
-  // The rank of each offered sized raise in the node's list before raise removes (the removes' own ranks skipped).
-  std::set<int> removed;
-  for (const size_t i : node_ops) {
-    const ojson e = parse_obj(draft_.edits[i]);
-    if (str_member(e, "op") == "remove_action") {
-      const int rk = action_rank(str_member(e, "action"));
-      if (rk > 0) removed.insert(rk);
-    }
-  }
-  std::vector<std::string> sized;  // offered sized raises in order
-  for (const auto& a : node_actions_)
-    if (a.kind == ActionKind::kRaise) sized.push_back(a.token);
-  const int n4 = int(sized.size() + removed.size());
+  // Raise removes name a rank among the node's sized raises before raise removes (spot_v2.md §5.9 step 5): the
+  // offered ones and the struck ones, edit-added sizes included.
+  const std::vector<std::string> step4 = step4_raises();
+  const int n4 = int(step4.size());
   auto rank_of = [&](const std::string& token) {
-    int next_rank = 1;
-    for (const auto& t : sized) {
-      while (removed.count(next_rank)) ++next_rank;
-      if (t == token) return next_rank;
-      ++next_rank;
-    }
+    for (size_t i = 0; i < step4.size(); ++i)
+      if (step4[i] == token) return int(i) + 1;
     return 0;
   };
   auto remove_action_text = [&](int rank) { return n4 == 1 ? std::string("R") : "R" + std::to_string(rank) + "of" + std::to_string(n4); };
@@ -1580,7 +1641,7 @@ bool PreflopTreeEditorModel::toggle_action(size_t row) {
         only_add = node_prov_[idx].sources[0].edit_index;
       if (only_add >= 0 && std::find(node_ops.begin(), node_ops.end(), size_t(only_add)) != node_ops.end()) {
         next.edits.erase(next.edits.begin() + only_add);
-        status = "Removed " + r.label + " (its Add size edit went)";
+        return stage_keeping_ranks(std::move(next), "Removed " + r.label + " (its Add size edit went)");
       } else {
         const std::string action = k == 'R' ? remove_action_text(rank_of(r.token)) : std::string(1, k);
         const auto e = op_json("remove_action", "action", json(action).dump());
@@ -1626,16 +1687,7 @@ bool PreflopTreeEditorModel::toggle_action(size_t row) {
       if (str_member(e, "op") != "remove_action") continue;
       const std::string a = str_member(e, "action");
       if (k != 'R' && a == std::string(1, k)) found = int(i);
-      if (k == 'R' && action_rank(a) > 0 && r.struck) {
-        // The struck raise's rank: its place among the rules' raises (base_actions) before removes.
-        int rk = 0, c = 0;
-        for (const auto& b : node_base_actions_)
-          if (b.kind == ActionKind::kRaise) {
-            ++c;
-            if (b.token == r.token) rk = c;
-          }
-        if (rk == action_rank(a)) found = int(i);
-      }
+      if (k == 'R' && action_rank(a) > 0 && r.struck && rank_of(r.token) == action_rank(a)) found = int(i);
     }
     if (found >= 0) {
       next.edits.erase(next.edits.begin() + found);
@@ -1654,6 +1706,7 @@ bool PreflopTreeEditorModel::toggle_action(size_t row) {
         e["allow"] = ojson::parse(allow.dump());
       }
       next.edits.push_back(e.dump());
+      if (k == 'R') return stage_keeping_ranks(std::move(next), "Added " + r.label + " at this spot");
       status = "Added " + r.label + " at this spot";
     }
   }
@@ -1661,8 +1714,75 @@ bool PreflopTreeEditorModel::toggle_action(size_t row) {
   return true;
 }
 
+// The node's sized raises before raise removes, by amount: the offered ones and the struck ones.
+std::vector<std::string> PreflopTreeEditorModel::step4_raises() const {
+  std::vector<std::pair<int64_t, std::string>> v;
+  for (const auto& a : node_actions_)
+    if (a.kind == ActionKind::kRaise) v.push_back({token_amount(a.token), a.token});
+  for (const auto& r : rows_)
+    if (r.struck && !r.token.empty() && r.token[0] == 'R') v.push_back({token_amount(r.token), r.token});
+  std::sort(v.begin(), v.end());
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+  std::vector<std::string> out;
+  for (auto& x : v) out.push_back(std::move(x.second));
+  return out;
+}
+
+// Stages a change of the node's sizes (an add, an add removed) with the node's raise removes renamed for the new
+// list, so each keeps naming the size it removed (mc21b review: an added size shifts R<k>of<n>). The new list is
+// compiled on the worker (one depth-0 query), then the change is staged.
+bool PreflopTreeEditorModel::stage_keeping_ranks(Draft next, const std::string& status) {
+  const std::vector<std::string> step4 = step4_raises();
+  std::vector<std::pair<size_t, int64_t>> targets;  // index in next.edits -> the amount it removes
+  std::vector<std::string> without;
+  for (size_t i = 0; i < next.edits.size(); ++i) {
+    const ojson e = parse_obj(next.edits[i]);
+    const int rk = action_rank(str_member(e, "action"));
+    if (!e.contains("when") && str_member(e, "op") == "remove_action" && str_member(e, "at") == selector_ && rk > 0 &&
+        size_t(rk) <= step4.size()) {
+      targets.push_back({i, token_amount(step4[size_t(rk) - 1])});
+      continue;
+    }
+    without.push_back(next.edits[i]);
+  }
+  if (targets.empty()) {
+    stage(std::move(next), status);
+    return true;
+  }
+  checking_ = true;
+  const uint64_t rev = revision_draft_;
+  const std::string spot = spot_for(without), at = selector_;
+  std::shared_ptr<Shared> sh = shared_;
+  UiPoster post = post_;
+  ++revision_;
+  if (on_changed) on_changed();
+  worker_->submit([this, sh, post, spot, at, rev, next = std::move(next), targets, status]() mutable {
+    if (!sh->alive) return;
+    const gs::api::TreeDescription d = gs::api::describe_tree(spot, at, 0);
+    std::vector<int64_t> list;
+    if (!d.outline.nodes.empty())
+      for (const auto& a : d.outline.nodes[0].actions)
+        if (a.kind == ActionKind::kRaise) list.push_back(token_amount(a.token));
+    for (const auto& [i, amount] : targets) {
+      const auto it = std::find(list.begin(), list.end(), amount);
+      if (it == list.end()) continue;  // the size is gone: the remove goes stale (Re-anchor ▾)
+      const int rank = int(it - list.begin()) + 1, n = int(list.size());
+      ojson e = parse_obj(next.edits[i]);
+      e["action"] = n == 1 ? std::string("R") : "R" + std::to_string(rank) + "of" + std::to_string(n);
+      next.edits[i] = e.dump();
+    }
+    post([this, sh, rev, next = std::move(next), status]() mutable {
+      if (!sh->alive) return;
+      checking_ = false;
+      if (revision_draft_ != rev) return;
+      stage(std::move(next), status);
+    });
+  });
+  return true;
+}
+
 bool PreflopTreeEditorModel::add_size(const std::string& text) {
-  if (read_only_ || view_pending_ || node_kind_ != NodeKind::kDecision) return false;
+  if (!can_edit() || node_kind_ != NodeKind::kDecision) return false;
   const std::string t = trim(text);
   if (const std::string err = check_size(t); !err.empty()) {
     status_text_ = "Add size: " + err;
@@ -1683,8 +1803,8 @@ bool PreflopTreeEditorModel::add_size(const std::string& text) {
   next.edits.push_back(*e);
   preview_size_.clear();
   preview_text_.clear();
-  stage(std::move(next), "Added " + t + (scope_ == PfEditScope::kThisSpot ? " at this spot" : " at every similar spot"));
-  return true;
+  return stage_keeping_ranks(std::move(next),
+                             "Added " + t + (scope_ == PfEditScope::kThisSpot ? " at this spot" : " at every similar spot"));
 }
 
 void PreflopTreeEditorModel::preview_size(const std::string& text) {
@@ -1711,7 +1831,7 @@ void PreflopTreeEditorModel::preview_size(const std::string& text) {
 }
 
 bool PreflopTreeEditorModel::reset_spot() {
-  if (read_only_ || view_pending_) return false;
+  if (!can_edit()) return false;
   Draft next = draft_;
   std::vector<std::string> keep;
   for (size_t i = 0; i < draft_.edits.size(); ++i) {
@@ -1727,7 +1847,7 @@ bool PreflopTreeEditorModel::reset_spot() {
 }
 
 bool PreflopTreeEditorModel::turn_on_open_limps() {
-  if (read_only_ || view_pending_ || draft_.open_limps.value_or(open_limps_base_)) return false;
+  if (!can_edit() || draft_.open_limps.value_or(open_limps_base_)) return false;
   Draft next = draft_;
   next.open_limps = true;
   stage(std::move(next), "Open limps on (written with Apply)");
@@ -1735,7 +1855,13 @@ bool PreflopTreeEditorModel::turn_on_open_limps() {
 }
 
 bool PreflopTreeEditorModel::remove_edits(std::vector<size_t> indices) {
-  if (read_only_ || view_pending_ || indices.empty()) return false;
+  if (!can_edit()) return false;
+  return remove_now(std::move(indices));
+}
+
+// By index, so it holds while a view query is in flight (the question's answer: the list did not change).
+bool PreflopTreeEditorModel::remove_now(std::vector<size_t> indices) {
+  if (read_only_ || indices.empty()) return false;
   std::sort(indices.begin(), indices.end());
   indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
   Draft next = draft_;
@@ -1748,33 +1874,34 @@ bool PreflopTreeEditorModel::remove_edits(std::vector<size_t> indices) {
 }
 
 bool PreflopTreeEditorModel::delete_edit(size_t index) {
-  if (read_only_ || view_pending_ || index >= draft_.edits.size()) return false;
+  if (!can_edit() || index >= draft_.edits.size()) return false;
   // Edits that resolve now but would go stale without this one sit below a size it adds: ask (mc21.md §8.3).
   std::vector<std::string> cand = draft_.edits;
   cand.erase(cand.begin() + long(index));
-  const std::string spot = with_tree_edits(base_spot_, cand, draft_.open_limps).value_or(std::string());
+  const std::string spot = spot_for(cand);
   std::vector<bool> was_stale(draft_.edits.size(), false);
   for (size_t i = 0; i < statuses_.size() && i < was_stale.size(); ++i)
     was_stale[i] = statuses_[i].status == "stale" || statuses_[i].status == "error";
-  busy_ = true;
-  view_pending_ = true;
-  const uint64_t epoch = ++shared_->epoch;
+  // Its own check (not the view's epoch): navigating or typing a size meanwhile does not drop the delete; the edits
+  // cannot change meanwhile (can_edit()).
+  checking_ = true;
+  const uint64_t rev = revision_draft_;
   std::shared_ptr<Shared> sh = shared_;
   UiPoster post = post_;
   ++revision_;
   if (on_changed) on_changed();
-  worker_->submit([this, sh, post, spot, index, was_stale, epoch] {
-    if (!sh->alive || sh->epoch != epoch) return;
+  worker_->submit([this, sh, post, spot, index, was_stale, rev] {
+    if (!sh->alive) return;
     const gs::api::TreeDescription d = gs::api::describe_tree(spot, "-", 0);
     std::vector<size_t> also;
     for (size_t j = 0; j < d.edits.size(); ++j) {
       const size_t orig = j < index ? j : j + 1;
       if ((d.edits[j].status == "stale") && orig < was_stale.size() && !was_stale[orig]) also.push_back(orig);
     }
-    post([this, sh, epoch, index, also] {
-      if (!sh->alive || sh->epoch != epoch) return;
-      busy_ = false;
-      view_pending_ = false;
+    post([this, sh, rev, index, also] {
+      if (!sh->alive) return;
+      checking_ = false;
+      if (revision_draft_ != rev) return;
       if (also.empty()) {
         remove_edits({index});
         return;
@@ -1803,9 +1930,9 @@ void PreflopTreeEditorModel::answer(int choice) {
   if (choice == 0) {
     std::vector<size_t> all = q.also;
     all.push_back(q.index);
-    remove_edits(all);
+    remove_now(all);
   } else if (choice == 2) {
-    remove_edits({q.index});
+    remove_now({q.index});
   } else {
     ++revision_;
     if (on_changed) on_changed();
@@ -1813,7 +1940,7 @@ void PreflopTreeEditorModel::answer(int choice) {
 }
 
 bool PreflopTreeEditorModel::reanchor(size_t index, size_t candidate) {
-  if (read_only_ || view_pending_) return false;
+  if (!can_edit()) return false;
   for (const auto& s : stale_) {
     if (s.index != int(index) || candidate >= s.candidates.size()) continue;
     Draft next = draft_;
@@ -1825,7 +1952,7 @@ bool PreflopTreeEditorModel::reanchor(size_t index, size_t candidate) {
 }
 
 bool PreflopTreeEditorModel::undo() {
-  if (read_only_ || past_.empty()) return false;
+  if (!can_edit() || past_.empty()) return false;
   future_.push_back(draft_);
   draft_ = past_.back();
   past_.pop_back();
@@ -1836,7 +1963,7 @@ bool PreflopTreeEditorModel::undo() {
 }
 
 bool PreflopTreeEditorModel::redo() {
-  if (read_only_ || future_.empty()) return false;
+  if (!can_edit() || future_.empty()) return false;
   past_.push_back(draft_);
   draft_ = future_.back();
   future_.pop_back();
@@ -1847,13 +1974,13 @@ bool PreflopTreeEditorModel::redo() {
 }
 
 bool PreflopTreeEditorModel::clear_all() {
-  if (read_only_ || view_pending_ || (draft_.edits.empty() && !draft_.open_limps)) return false;
+  if (!can_edit() || (draft_.edits.empty() && !draft_.open_limps)) return false;
   stage(Draft{}, "Cleared every tree edit");
   return true;
 }
 
 bool PreflopTreeEditorModel::revert() {
-  if (read_only_ || view_pending_ || !dirty()) return false;
+  if (!can_edit() || !dirty()) return false;
   stage(original_, "Back to the document's edits");
   return true;
 }

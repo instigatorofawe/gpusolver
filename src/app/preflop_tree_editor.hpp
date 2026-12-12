@@ -83,14 +83,18 @@ struct StaleEditInfo {
   std::string message;
   std::vector<ReanchorCandidate> candidates;
   int preselect = -1;  // the one exact candidate, else the nearest amount (-1 when no reference amount)
+  bool unresolved = false;  // past the query budget: no candidates looked up (the editor lists them)
 };
 inline constexpr size_t kMaxStaleCandidates = 16;  // stale edits examined per query (one outline each)
 // The stale edits of a described spot (`d` from describe_tree of `spot_json`, whose tree.edits are `edits`) with
 // their candidates: the raises at the node the stale step names. `old_paths` (optional, per edit): the C4 path the
 // edit resolved to before a change (the setup tab's prompt), else the edit's `hint`, gives the reference amount.
+// One outline query per distinct node (edits stranded by one change share it); past `max_queries` distinct nodes the
+// edits are `unresolved` (the setup tab asks on the UI thread: it passes a small budget).
 std::vector<StaleEditInfo> stale_edits(const std::string& spot_json, const std::vector<std::string>& edits,
                                        const gs::api::TreeDescription& d,
-                                       const std::vector<std::string>& old_paths = {});
+                                       const std::vector<std::string>& old_paths = {},
+                                       size_t max_queries = kMaxStaleCandidates);
 // `edits` with edit `index` re-anchored to `c` (its `at` or `action` replaced, its hint dropped).
 std::vector<std::string> reanchored(const std::vector<std::string>& edits, size_t index, const ReanchorCandidate& c);
 
@@ -203,8 +207,8 @@ class PreflopTreeEditorModel {
   bool redo();
   bool clear_all();
   bool revert();
-  bool can_undo() const { return !past_.empty() && !read_only_; }
-  bool can_redo() const { return !future_.empty() && !read_only_; }
+  bool can_undo() const { return !past_.empty() && !read_only_ && !question_; }
+  bool can_redo() const { return !future_.empty() && !read_only_ && !question_; }
   const std::optional<PfQuestion>& question() const { return question_; }
   // 0 accept (remove them too), 1 cancel, 2 destructive (only this one).
   void answer(int choice);
@@ -229,8 +233,10 @@ class PreflopTreeEditorModel {
   bool node_capped() const { return node_capped_; }  // more players in after the actor than the flop allows
   const std::string& error_text() const { return error_text_; }
   const std::string& status_text() const { return status_text_; }
-  bool busy() const { return busy_; }
-  bool idle() const { return !busy_ && !spots_busy_ && (!worker_ || worker_->idle()); }
+  bool busy() const { return busy_ || checking_; }
+  bool idle() const { return !busy_ && !checking_ && !spots_busy_ && (!worker_ || worker_->idle()); }
+  // Ops take effect: not read-only, the view answered, no check in flight, no question open (its indices hold).
+  bool can_edit() const;
   bool read_only() const { return read_only_; }
   bool dirty() const;
   bool open_limps_pending() const { return draft_.open_limps.has_value(); }
@@ -255,7 +261,12 @@ class PreflopTreeEditorModel {
 
   void stage(Draft next, const std::string& status);
   void submit(std::function<void(bool)> on_done = {}, bool preview_only = false);
-  void apply_result(Result r);
+  bool apply_result(Result r);  // false: resubmitted (the normal form on open)
+  std::string spot_for(const std::vector<std::string>& edits) const;
+  const std::vector<std::string>& draft_rule_words() const;
+  std::vector<std::string> step4_raises() const;
+  bool stage_keeping_ranks(Draft next, const std::string& status);
+  bool remove_now(std::vector<size_t> indices);
   void rebuild_rows();
   void rebuild_edit_rows();
   void rebuild_scope();
@@ -275,6 +286,8 @@ class PreflopTreeEditorModel {
   bool read_only_ = false;
   bool busy_ = false;          // a query in flight
   bool view_pending_ = false;  // ... one that changes the view (not a size preview): ops wait for it
+  bool checking_ = false;      // a delete's dependency check or a rank rewrite on the worker
+  std::vector<std::function<void(bool)>> waiting_;  // refresh_base's callers: the next settled result answers
   uint64_t revision_ = 0, revision_draft_ = 0, spots_rev_ = ~uint64_t(0);
 
   std::string base_spot_;    // the document's spot (its edits are the "original")
@@ -284,6 +297,8 @@ class PreflopTreeEditorModel {
 
   // The spot's seats: ids, positions, bb.
   std::vector<std::string> seat_ids_, seat_pos_;
+  std::string limps_spot_;  // the document's spot with the standard rules for open limps on ("" when n/a)
+  std::vector<std::string> limps_rule_words_;
   std::vector<std::string> rule_words_;  // tree.preflop[i] in words, without its menu ("Facing an open, SB / BB")
   double bb_ = 100;
   bool open_limps_base_ = false;
