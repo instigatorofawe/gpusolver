@@ -16,12 +16,23 @@ namespace gs::api::detail {
 namespace mc = gs::mccfr::rules;
 using nlohmann::json;
 
+namespace {
+
+// The gs.spot/2 of a gs.spot/2 or gs.spotdoc/2 text (null if neither parses as an object).
+json spot_of(const std::string& text) {
+  json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (!j.is_object()) return json();
+  if (j.contains("schema") && j["schema"] == "gs.spotdoc/2" && j.contains("spot") && j["spot"].is_object())
+    return std::move(j["spot"]);
+  return j;
+}
+
+}  // namespace
+
 bool preflop_rooted_spot(const std::string& text) {
-  const json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
+  const json j = spot_of(text);
   if (!j.is_object()) return false;
   const json* s = &j;
-  if (j.contains("schema") && j["schema"] == "gs.spotdoc/2" && j.contains("spot") && j["spot"].is_object())
-    s = &j["spot"];
   const json* st = s->contains("start") && (*s)["start"].is_object() ? &(*s)["start"] : nullptr;
   const json* tr = s->contains("tree") && (*s)["tree"].is_object() ? &(*s)["tree"] : nullptr;
   const bool has_street = st && st->contains("street");
@@ -112,7 +123,7 @@ TreeDescription describe_preflop(const std::string& spot_json, const std::string
     first = {c.legacy ? Code::kFormat : Code::kInvalidArgument, e->message, e->pointer};
   mc::CompileOptions o;
   o.provenance = true;
-  const mc::CompileResult cr = mc::compile_json(spot_json, o);
+  const mc::CompileResult cr = mc::compile_json(spot_of(spot_json).dump(), o);
   if (!cr.built) {
     d.status = first.ok() ? Status{Code::kInvalidArgument, "the preflop tree could not be built", "/tree"} : first;
     d.outline.status = d.status;

@@ -288,8 +288,8 @@ TEST(pl3r_limit_and_variant_parse) {
 // it; when the no-limit tree has an edge above the maximum the trees differ.
 TEST(pl3r_nl_equivalence) {
   std::vector<json> spots;
-  for (const json& c : golden()["cases"])
-    if (!c.contains("game")) spots.push_back(testing::case_spot(golden(), c));
+  for (const json& c : golden()["cases"])  // MC21a: not the cases with tree.edits (their selectors name the NL tree)
+    if (!c.contains("game") && !c.contains("edits")) spots.push_back(testing::case_spot(golden(), c));
   testing::FuzzOptions fo;
   fo.max_seats = 6;
   for (uint64_t i = 0; i < 2000; ++i) spots.push_back(testing::random_spot(71, i, fo));

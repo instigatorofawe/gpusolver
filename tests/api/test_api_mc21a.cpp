@@ -70,6 +70,12 @@ TEST(api_mc21a_describe_preflop_no_edits) {
   CHECK(o.status.ok());
   CHECK_EQ(o.nodes.size(), sub.outline.nodes.size());
   CHECK(api::spot_outline(s.dump(), "F/F/F/R999", 1).status.code == api::Code::kNotFound);
+  // A gs.spotdoc/2 (the .ispot file) answers the same.
+  std::ifstream f(std::string(GPUSOLVER_SOURCE_DIR) + "/schemas/examples/v2/6max_100bb.ispot");
+  std::stringstream doc;
+  doc << f.rdbuf();
+  const api::TreeDescription dd = api::describe_tree(doc.str(), "-", 0);
+  CHECK(dd.status.ok() && dd.preflop && dd.decision_nodes == d.decision_nodes);
 }
 
 TEST(api_mc21a_describe_preflop_edits) {

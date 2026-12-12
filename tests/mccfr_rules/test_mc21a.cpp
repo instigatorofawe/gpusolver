@@ -133,6 +133,41 @@ TEST(mccfr_rules_edits_follow_and_stale) {
   CHECK(has(r.diagnostics, Diagnostic::kError, "/tree/edits/0/action"));
 }
 
+// mc21.md §4.5 examples 1-3 and a seat-count change: value changes follow, structural ones go stale.
+TEST(mccfr_rules_edits_worked_examples) {
+  const json base = case_spot("v1_6_100bb");
+  const json bb_vs_btn = json::parse(R"([{"op": "set_menu", "at": "UTG:F/HJ:F/CO:F/BTN:R/SB:F",
+                                          "raise": ["11bb", "13bb"]}])");
+  // 1. BB vs BTN open: two 3-bet sizes; the BTN facing the 13bb 3-bet is .../BB:R2of2 (2.2x: R2860).
+  const CompileResult one = compile_doc(with_edits(base, bb_vs_btn));
+  CHECK(one.ok);
+  CHECK_TOK(one.tree, "F/F/F/R250/F", {"F", "C", "R1100", "R1300", "A10000"});
+  CHECK_STR(one.tree.selector_of_path("F/F/F/R250/F/R1300"), "UTG:F/HJ:F/CO:F/BTN:R/SB:F/BB:R2of2");
+  CHECK_TOK(one.tree, "F/F/F/R250/F/R1300", {"F", "C", "R2860", "A10000"});
+  // 2. The open 2.5bb -> 2.3bb (the rule's size): the edit follows, the bb sizes stay.
+  json open23 = base;
+  open23["tree"]["preflop"][1]["raise"] = {"2.3bb"};
+  const CompileResult two = compile_doc(with_edits(open23, bb_vs_btn));
+  CHECK(two.ok);
+  CHECK_TOK(two.tree, "F/F/F/R230/F", {"F", "C", "R1100", "R1300", "A10000"});
+  // 3. Stacks 25bb: 2.2 x 13bb is above the all-in, so the BTN has no sized raise there; an edit at
+  // .../BB:R2of2/BTN:R is stale and names the step.
+  json short25 = with_edits(base, bb_vs_btn);
+  for (json& s : short25["seats"]) s["stack"] = 2500;
+  short25["tree"]["edits"].push_back(json::parse(R"({"op": "remove_action",
+      "at": "UTG:F/HJ:F/CO:F/BTN:R/SB:F/BB:R2of2/BTN:R", "action": "C"})"));
+  const CompileResult three = compile_doc(short25);
+  CHECK(!three.ok && three.built);
+  CHECK(three.edits[0].status == EditStatus::kApplied);
+  CHECK(three.edits[1].status == EditStatus::kStale && three.edits[1].stale_step == 6);
+  CHECK(has(three.diagnostics, Diagnostic::kError, "/tree/edits/1/at", "BTN:R"));
+  CHECK_TOK(three.tree, "F/F/F/R250/F/R1300", {"F", "C", "A2500"});
+  // 6 -> 9 seats: the seat prefixes no longer match the actors.
+  json nine = case_spot("v1_9_100bb");
+  const CompileResult four = compile_doc(with_edits(nine, bb_vs_btn));
+  CHECK(!four.ok && four.edits[0].status == EditStatus::kStale && four.edits[0].stale_step == 1);
+}
+
 // Chip paths and seat-less steps are input forms of the same selector; raise removes count the node's raises
 // after the menu ops (step 4 of the pipeline).
 TEST(mccfr_rules_edits_selector_forms) {
