@@ -306,11 +306,13 @@ std::string format_size_source_label(const gs::api::SizeSource& s, const gs::api
       return "Edit #" + std::to_string(s.edit_index + 1) + " (add size)";
     case K::kEditReplaceSizes:
       return "Edit #" + std::to_string(s.edit_index + 1) + " (replace sizes)";
-    // MC21a: preflop sources (the HU tree editor never sees them; MC21b's preflop editor labels its own).
+    // MC21a: preflop sources. The HU tree editor never sees them; MC21b's Preflop Tree Editor writes its own words
+    // (preflop_tree_editor.cpp: the rule in words, "this spot", the pattern's terms); these are the short forms
+    // in the same vocabulary for any other reader.
     case K::kPreflopRule: return s.rule_index >= 0 ? "Rule " + std::to_string(s.rule_index + 1) : "Default rule";
-    case K::kPreflopCap: return "Betting cap";
-    case K::kEditSetMenu: return "Edit #" + std::to_string(s.edit_index + 1) + " (set menu)";
-    case K::kEditPattern: return "Edit #" + std::to_string(s.edit_index + 1) + " (pattern)";
+    case K::kPreflopCap: return "Players cap";
+    case K::kEditSetMenu: return "Edit #" + std::to_string(s.edit_index + 1) + " · this spot (menu)";
+    case K::kEditPattern: return "Edit #" + std::to_string(s.edit_index + 1) + " · every similar spot";
   }
   return "Configured size";
 }

@@ -7,6 +7,7 @@
 
 #include "app/format.hpp"
 #include "app/live_fields.hpp"  // UA7: the build's ETA
+#include "app/preflop_tree_editor.hpp"  // MC21b: tree.edits helpers
 #include "gpusolver/api/engine.hpp"
 
 namespace gs::app {
@@ -239,6 +240,35 @@ void PreflopTabModel::sync() {
     f.error = false;
     f.message.clear();
   }
+  // MC21b: the Tree edits row and the "edited at N spots" marks of the size fields.
+  read_tree_edits();
+  for (int i = 0; i < kFieldCount; ++i) {
+    fields_[size_t(i)].mark.clear();
+    fields_[size_t(i)].mark_path.clear();
+  }
+  for (size_t k = 0; k < edits_.marks.size(); ++k) {
+    const std::string& key = edits_.marks[k].first;
+    int f = key == "open"           ? kOpen
+            : key == "sb_open"      ? kSbOpen
+            : key == "bb_vs_limp"   ? kBbVsLimp
+            : key == "threebet_ip"  ? kThreebetIp
+            : key == "threebet_sb"  ? kThreebetSb
+            : key == "threebet_bb"  ? kThreebetBb
+            : key == "squeeze"      ? kSqueeze
+            : key == "fourbet_ip"   ? kFourbetIp
+            : key == "fourbet_oop"  ? kFourbetOop
+            : key == "cold_fourbet" ? kColdFourbet
+                                    : -1;
+    if (key.starts_with("open_at:")) {
+      const std::vector<std::string> pos = open_positions();
+      const auto it = std::find(pos.begin(), pos.end(), key.substr(8));
+      if (it != pos.end()) f = kOpenAt0 + int(it - pos.begin());
+    }
+    if (f < 0) continue;
+    const int n = edits_.mark_count[k];
+    fields_[size_t(f)].mark = "edited at " + std::to_string(n) + (n == 1 ? " spot" : " spots");
+    fields_[size_t(f)].mark_path = edits_.marks[k].second;
+  }
   diag_.clear();
   for (const auto& dg : preflop_diagnostics(d.spot_json))
     if (dg.severity >= 1) {
@@ -381,11 +411,142 @@ void PreflopTabModel::set_blueprint_engine(SpotDocument& d, const PreflopSetup& 
   d.engine = e;
 }
 
+void PreflopTabModel::read_tree_edits() {
+  const std::string& spot = ws_.document().doc().spot_json;
+  if (spot == edits_.key) return;
+  edits_ = EditsRead{};
+  edits_.key = spot;
+  const std::vector<std::string> list = spot_tree_edits(spot);
+  edits_.total = int(list.size());
+  if (list.empty() || !readable_) return;
+  // One compile: the edit statuses and the decisions edits apply at (whatever the tree's size: depth 0).
+  const gs::api::TreeDescription d = gs::api::describe_tree(spot, "-", 0);
+  const TreeEditsSummary sum = summarize_tree_edits(list, d);
+  edits_.text = sum.text;
+  edits_.error = sum.error;
+  // A field's rule overridden at a decision (its actions differ from the rules alone).
+  const std::vector<std::vector<std::string>> keys = standard_rule_keys(setup_);
+  for (const auto& n : d.edited) {
+    if (!n.changed || n.rule < 0 || size_t(n.rule) >= keys.size()) continue;
+    for (const std::string& k : keys[size_t(n.rule)]) {
+      size_t at = 0;
+      while (at < edits_.marks.size() && edits_.marks[at].first != k) ++at;
+      if (at == edits_.marks.size()) {
+        edits_.marks.push_back({k, n.path});
+        edits_.mark_count.push_back(0);
+      }
+      ++edits_.mark_count[at];
+    }
+  }
+}
+
 bool PreflopTabModel::apply(const std::string& label, const PreflopSetup& s) {
+  if (!readable_) return false;
+  // MC21b (mc21.md §8.4): a change that leaves node edits without their spot asks first; so does a seat count with
+  // node edits (they go, patterns stay: decision 7).
+  const std::string& cur = ws_.document().doc().spot_json;
+  const std::vector<std::string> edits = spot_tree_edits(cur);
+  if (!edits.empty()) {
+    if (s.seats != setup_.seats) {
+      std::vector<std::string> patterns;
+      for (const std::string& e : edits)
+        if (json::parse(e, nullptr, false).contains("when")) patterns.push_back(e);
+      const size_t nodes = edits.size() - patterns.size();
+      if (nodes > 0) {
+        pending_ = PendingChange{label, s, patterns, {}, 0};
+        Prompt p;
+        p.kind = Prompt::Kind::kSeats;
+        p.title = "Change the Seat Count";
+        p.message = "Changing to " + std::to_string(s.seats) + " seats removes the " + std::to_string(nodes) +
+                    (nodes == 1 ? " tree edit made at one spot." : " tree edits made at single spots.");
+        p.detail = patterns.empty() ? "Their spots name seats that move with the seat count. Undo takes the change back."
+                                    : "Their spots name seats that move with the seat count. The " +
+                                          std::to_string(patterns.size()) +
+                                          (patterns.size() == 1 ? " pattern edit is" : " pattern edits are") +
+                                          " kept. Undo takes the change back.";
+        p.accept = "Change Seats";
+        p.destructive = "";
+        prompt_ = p;
+        ++revision_;
+        return false;
+      }
+    } else if (const std::optional<std::string> cand = patch_preflop_spot(cur, s)) {
+      const gs::api::TreeDescription before = gs::api::describe_tree(cur, "-", 0);
+      const gs::api::TreeDescription after = gs::api::describe_tree(*cand, "-", 0);
+      std::vector<size_t> fresh;  // edits this change leaves stale
+      std::vector<std::string> old_paths(edits.size());
+      for (size_t i = 0; i < edits.size() && i < after.edits.size() && i < before.edits.size(); ++i) {
+        old_paths[i] = before.edits[i].path;
+        if (after.edits[i].status == "stale" && before.edits[i].status != "stale") fresh.push_back(i);
+      }
+      if (!fresh.empty()) {
+        const std::vector<StaleEditInfo> info = stale_edits(*cand, edits, after, old_paths);
+        std::vector<std::string> keep = edits, reanchor = edits;
+        std::string list;
+        bool any = false;
+        std::vector<size_t> drop;
+        for (const size_t i : fresh) {
+          const StaleEditInfo* x = nullptr;
+          for (const auto& y : info)
+            if (y.index == int(i)) x = &y;
+          std::string line = "#" + std::to_string(i + 1) + " at " + (old_paths[i].empty() ? "its spot" : old_paths[i]);
+          if (x && x->preselect >= 0) {
+            reanchor = reanchored(reanchor, i, x->candidates[size_t(x->preselect)]);
+            line += ": " + x->candidates[size_t(x->preselect)].label;
+            any = true;
+          } else {
+            drop.push_back(i);
+            line += ": no spot to move it to (removed)";
+          }
+          list += (list.empty() ? "" : "\n") + line;
+        }
+        for (auto it = drop.rbegin(); it != drop.rend(); ++it) reanchor.erase(reanchor.begin() + long(*it));
+        for (auto it = fresh.rbegin(); it != fresh.rend(); ++it) keep.erase(keep.begin() + long(*it));
+        pending_ = PendingChange{label, s, normal_edit_order(reanchor), keep, 0};
+        Prompt p;
+        p.kind = Prompt::Kind::kStale;
+        p.title = "Tree Edits Lose Their Spot";
+        p.message = label + " leaves " + std::to_string(fresh.size()) +
+                    (fresh.size() == 1 ? " tree edit without its spot." : " tree edits without their spot.");
+        p.detail = list + "\n\nRe-anchor moves them as listed; Remove Them deletes them. Either way it is one undo step.";
+        p.accept = any ? "Re-anchor" : "";
+        p.destructive = "Remove Them";
+        prompt_ = p;
+        ++revision_;
+        return false;
+      }
+    }
+  }
+  return write(label, s, nullptr);
+}
+
+void PreflopTabModel::answer_prompt(int choice) {
+  if (!prompt_) return;
+  const Prompt p = *prompt_;
+  prompt_.reset();
+  const PendingChange c = std::move(pending_);
+  pending_ = PendingChange{};
+  switch (p.kind) {
+    case Prompt::Kind::kStale:
+      if (choice == 0) write(c.label, c.setup, &c.accept_edits);
+      if (choice == 2) write(c.label, c.setup, &c.destructive_edits);
+      break;
+    case Prompt::Kind::kSeats:
+      if (choice == 0) write(c.label, c.setup, &c.accept_edits);
+      break;
+    case Prompt::Kind::kPreset:
+      if (choice == 0) load_preset_now(c.preset);
+      break;
+  }
+  sync();
+}
+
+bool PreflopTabModel::write(const std::string& label, const PreflopSetup& s, const std::vector<std::string>* edits) {
   if (!readable_) return false;
   // Patch the document's spot: only the keys the change touches (ids, ranges, antes, leaf_model, postflop,
   // the chip scale and unknown keys stay as the file has them).
-  const std::optional<std::string> spot = patch_preflop_spot(ws_.document().doc().spot_json, s);
+  std::optional<std::string> spot = patch_preflop_spot(ws_.document().doc().spot_json, s);
+  if (spot && edits) spot = with_tree_edits(*spot, *edits);
   if (!spot) return false;
   const std::string old_title = setup_.title();
   const PreflopSetup now = preflop_setup_from_spot(*spot).value_or(s);
@@ -674,6 +835,27 @@ int PreflopTabModel::preset_selected() const {
 }
 
 void PreflopTabModel::load_preset(size_t i) {
+  const auto& p = preflop_presets();
+  if (ws_.browse_mode() || i >= p.size()) return;
+  // MC21b: a preset sets the rules and has no tree edits: the document's edits go, after asking (mc21.md §8.4).
+  if (const size_t n = spot_tree_edits(ws_.document().doc().spot_json).size(); n > 0) {
+    pending_ = PendingChange{};
+    pending_.preset = i;
+    Prompt q;
+    q.kind = Prompt::Kind::kPreset;
+    q.title = "Load Preset";
+    q.message = n == 1 ? "Discard the tree edit?" : "Discard the " + std::to_string(n) + " tree edits?";
+    q.detail = "The preset “" + p[i].title + "” sets the rules and has no tree edits. Undo takes the preset back.";
+    q.accept = "Discard and Load";
+    q.destructive = "";
+    prompt_ = q;
+    ++revision_;
+    return;
+  }
+  load_preset_now(i);
+}
+
+void PreflopTabModel::load_preset_now(size_t i) {
   const auto& p = preflop_presets();
   if (ws_.browse_mode() || i >= p.size()) return;
   for (auto& d : drafts_) d.reset();

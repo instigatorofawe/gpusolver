@@ -400,3 +400,75 @@ TEST(app_mc21b_pushfold_routing) {
   CHECK(engine_runs_spot("nlhe_mccfr_stub", edited) == engine_runs_spot("nlhe_mccfr_stub", spot));
 }
 
+
+// The setup tab (mc21.md §8.4): the Tree edits row, the field marks, the prompts before a change that leaves edits
+// without their spot (Re-anchor / Remove them / Cancel), a seat count over node edits, a preset over edits; each
+// answer one undo step.
+TEST(app_mc21b_setup_tab) {
+  test::TempDir tmp("mc21b");
+  Harness h;
+  SpotDocument doc = preflop_document(find_preflop_preset("6max_100bb")->setup);
+  const std::string node = "UTG:F/HJ:F/CO:F/BTN:R/SB:F";
+  doc.spot_json = *with_tree_edits(
+      doc.spot_json, {R"({"op":"add_size","at":")" + node + R"(","size":"11bb","hint":"F/F/F/R250/F"})",
+                      R"({"op":"set_menu","when":{"position":["SB"],"level":0},"raise":["3.5bb"]})"});
+  Workspace w(h.env(tmp / "lib"), Settings{}, doc);
+  PreflopTabModel m(w);
+  CHECK(m.tree_edits_text() == "1 spot, 1 pattern edited" && !m.tree_edits_error() && m.tree_edit_count() == 2);
+  CHECK(m.fields()[PreflopTabModel::kThreebetBb].mark == "edited at 1 spot" &&
+        m.fields()[PreflopTabModel::kThreebetBb].mark_path == "F/F/F/R250/F");
+  CHECK(m.fields()[PreflopTabModel::kSbOpen].mark == "edited at 1 spot");
+  CHECK(m.fields()[PreflopTabModel::kOpen].mark.empty() && m.fields()[PreflopTabModel::kThreebetIp].mark.empty());
+  // A change that keeps every edit's spot does not ask.
+  const size_t undo0 = w.document().undo_stack().size();
+  m.edit_field(PreflopTabModel::kThreebetBb, "4x");
+  m.commit_field(PreflopTabModel::kThreebetBb);
+  CHECK(!m.prompt() && w.document().undo_stack().size() == undo0 + 1);
+  // BTN opens 2bb and 2.5bb: BTN:R no longer names one node; the prompt lists the edit and its re-anchor.
+  m.edit_field(PreflopTabModel::kOpenAt0 + 3, "2bb, 2.5bb");
+  m.commit_field(PreflopTabModel::kOpenAt0 + 3);
+  CHECK(m.prompt().has_value() && m.prompt()->kind == PreflopTabModel::Prompt::Kind::kStale);
+  CHECK(m.prompt()->message.find("1 tree edit without its spot") != std::string::npos &&
+        m.prompt()->detail.find("BTN:R → BTN:R2of2 (Raise 2.5bb, the same amount)") != std::string::npos && m.prompt()->accept == "Re-anchor");
+  CHECK(w.document().undo_stack().size() == undo0 + 1);  // nothing written yet
+  m.answer_prompt(1);                                     // Cancel: nothing changes
+  CHECK(!m.prompt() && w.document().undo_stack().size() == undo0 + 1 && m.fields()[PreflopTabModel::kOpenAt0 + 3].text.empty());
+  m.edit_field(PreflopTabModel::kOpenAt0 + 3, "2bb, 2.5bb");
+  m.commit_field(PreflopTabModel::kOpenAt0 + 3);
+  m.answer_prompt(0);  // Re-anchor: the field and the moved edit in one step
+  CHECK(w.document().undo_stack().size() == undo0 + 2);
+  json e = edits_of(w.document().doc().spot_json);
+  CHECK(e.size() == 2 && e[1]["at"] == "UTG:F/HJ:F/CO:F/BTN:R2of2/SB:F");
+  CHECK(m.tree_edits_text() == "1 spot, 1 pattern edited");
+  w.document().undo();
+  m.sync();
+  CHECK(edits_of(w.document().doc().spot_json)[0]["at"] == node && m.fields()[PreflopTabModel::kOpenAt0 + 3].text.empty());
+  // Remove them: the field written, the edit gone, one step.
+  m.edit_field(PreflopTabModel::kOpenAt0 + 3, "2bb, 2.5bb");
+  m.commit_field(PreflopTabModel::kOpenAt0 + 3);
+  m.answer_prompt(2);
+  e = edits_of(w.document().doc().spot_json);
+  CHECK(e.size() == 1 && e[0].contains("when") && w.document().undo_stack().size() == undo0 + 2);
+  w.document().undo();
+  m.sync();
+  // The seat count: node edits go, patterns stay (asked up front).
+  m.set_choice("pf.seats", 7);  // 9 seats
+  CHECK(m.prompt() && m.prompt()->kind == PreflopTabModel::Prompt::Kind::kSeats &&
+        m.prompt()->detail.find("1 pattern edit is kept") != std::string::npos);
+  m.answer_prompt(0);
+  e = edits_of(w.document().doc().spot_json);
+  CHECK(e.size() == 1 && e[0].contains("when") && m.setup().seats == 9);
+  w.document().undo();
+  m.sync();
+  CHECK(m.setup().seats == 6 && edits_of(w.document().doc().spot_json).size() == 2);
+  // A preset over edits: "Discard the 2 tree edits?"; Cancel keeps them, accept loads in one step.
+  m.load_preset(0);
+  CHECK(m.prompt() && m.prompt()->message == "Discard the 2 tree edits?");
+  m.answer_prompt(1);
+  CHECK(edits_of(w.document().doc().spot_json).size() == 2);
+  const size_t before = w.document().undo_stack().size();
+  m.load_preset(1);
+  m.answer_prompt(0);
+  CHECK(edits_of(w.document().doc().spot_json).empty() && w.document().undo_stack().size() == before + 1 &&
+        m.tree_edits_text() == "No edits");
+}

@@ -57,6 +57,8 @@ class PreflopTabModel {
   }
   struct Field {
     std::string id, label, text, placeholder, tip, message;
+    std::string mark;  // MC21b: "edited at 2 spots" (a size field whose rule tree edits override somewhere)
+    std::string mark_path;  // the first such spot (C4), where the editor opens
     bool enabled = true;
     bool error = false;
     int rev = 0;  // moves when the text is pushed from the document (the view replaces its text then)
@@ -164,6 +166,20 @@ class PreflopTabModel {
   std::vector<InfoRow> lock_rows() const;
   std::string seat_name(int seat) const;  // the seat's position ("BTN"); "Seat 3" past the setup
 
+  // ---- MC21b (mc21.md §8.1, §8.4): the Tree edits row, and the prompts before a change that would leave node edits
+  // without their spot (Re-anchor / Remove them / Cancel), a seat-count change with node edits (they go, patterns
+  // stay) and a preset over edits (Discard). A change that asks is not written until answer_prompt; each answer
+  // that writes is one undo step.
+  std::string tree_edits_text() const { return edits_.text; }  // "No edits", "3 spots, 1 pattern edited", ...
+  bool tree_edits_error() const { return edits_.error; }        // edits no longer match (Build is blocked)
+  int tree_edit_count() const { return edits_.total; }
+  struct Prompt {
+    enum class Kind : uint8_t { kStale, kSeats, kPreset } kind = Kind::kStale;
+    std::string title, message, detail, accept, destructive, cancel = "Cancel";
+  };
+  const std::optional<Prompt>& prompt() const { return prompt_; }
+  void answer_prompt(int choice);  // 0 accept (re-anchor; change seats; discard), 1 cancel, 2 destructive (remove them)
+
   bool can_build() const;      // no invalid draft and no rule error
   std::string blocked_text() const;
 
@@ -175,6 +191,9 @@ class PreflopTabModel {
   void set_field_text(int i, const std::string& text);
   static void set_blueprint_engine(SpotDocument& d, const PreflopSetup& s);  // MC7b: engine options follow tree.postflop
   bool apply(const std::string& label, const PreflopSetup& s);
+  bool write(const std::string& label, const PreflopSetup& s, const std::vector<std::string>* edits);  // MC21b
+  void read_tree_edits();  // MC21b: the Tree edits row and the field marks (cached per spot text)
+  void load_preset_now(size_t i);
   bool commit_targets(int i, const std::string& text, std::string& msg);
   std::string field_text_from_doc(int i) const;
   std::string validate(int i, const std::string& text) const;
@@ -217,6 +236,22 @@ class PreflopTabModel {
   uint64_t revision_ = 0;
   std::string diag_;
   mutable std::string est_key_, est_text_;  // tree_rows(): the estimate of the spot it was asked for
+  // MC21b: the spot's tree edits as the row shows them (read once per spot text), the change waiting on a prompt.
+  struct EditsRead {
+    std::string key;  // the spot text read
+    std::string text = "No edits";
+    bool error = false;
+    int total = 0;
+    std::vector<std::pair<std::string, std::string>> marks;  // field key ("open", "threebet_bb", ...) -> mark, path
+    std::vector<int> mark_count;
+  } edits_;
+  std::optional<Prompt> prompt_;
+  struct PendingChange {
+    std::string label;
+    PreflopSetup setup;
+    std::vector<std::string> accept_edits, destructive_edits;  // the tree.edits each answer writes
+    size_t preset = 0;
+  } pending_;
 };
 
 }  // namespace gs::app

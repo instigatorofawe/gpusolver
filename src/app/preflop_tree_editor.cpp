@@ -522,6 +522,21 @@ void PreflopTreeEditorModel::parse_spot_meta() {
   }
 }
 
+// A browser path below the flop (a deal step "D…", then postflop actions): the preflop decision that led there
+// (the last preflop action's node). Selectors and preflop paths pass through.
+std::string PreflopTreeEditorModel::preflop_target(const std::string& at) {
+  if (at.empty() || at == "-" || at.find(':') != std::string::npos) return at.empty() ? "-" : at;
+  std::vector<std::string> toks = path_tokens(at);
+  for (size_t i = 0; i < toks.size(); ++i)
+    if (!toks[i].empty() && toks[i][0] == 'D') {
+      toks.resize(i > 0 ? i - 1 : 0);
+      break;
+    }
+  std::string target;
+  for (const auto& t : toks) target += (target.empty() ? "" : "/") + t;
+  return target.empty() ? "-" : target;
+}
+
 void PreflopTreeEditorModel::open(const std::string& spot_json, bool read_only, const std::string& at) {
   ++shared_->epoch;
   busy_ = false;
@@ -546,17 +561,7 @@ void PreflopTreeEditorModel::open(const std::string& spot_json, bool read_only, 
   stale_.clear();
   rows_.clear();
   edit_rows_.clear();
-  // A browser path below the flop (a deal step "D…"): the preflop decision that led there.
-  std::vector<std::string> toks = path_tokens(at);
-  for (size_t i = 0; i < toks.size(); ++i)
-    if (!toks[i].empty() && toks[i][0] == 'D') {
-      toks.resize(i > 0 ? i - 1 : 0);
-      break;
-    }
-  std::string target;
-  for (const auto& t : toks) target += (target.empty() ? "" : "/") + t;
-  if (target.empty()) target = at.find(':') != std::string::npos ? at : "-";
-  path_ = selector_ = target;
+  path_ = selector_ = preflop_target(at);
   ++revision_draft_;
   submit();
   // First answer: adopt the engine's normal form of a hand-written list (indices then match the file's).
@@ -1408,7 +1413,7 @@ bool PreflopTreeEditorModel::root() {
 
 bool PreflopTreeEditorModel::navigate(const std::string& where) {
   if (where.empty()) return false;
-  path_ = selector_ = where;
+  path_ = selector_ = preflop_target(where);
   preview_size_.clear();
   preview_text_.clear();
   submit();

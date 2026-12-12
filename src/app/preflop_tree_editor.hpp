@@ -163,6 +163,7 @@ class PreflopTreeEditorModel {
   void refresh_base(const std::string& spot_json, std::function<void(bool)> on_done = {});
   // Two spots equal but for tree.edits and tree.open_limps (the editor's own keys).
   static bool same_base(const std::string& a, const std::string& b);
+  static std::string preflop_target(const std::string& at);  // a browser path -> the preflop node it went through
   bool base_matches(const std::string& spot_json) const { return same_base(base_spot_, spot_json); }
 
   // ---- Navigation.
