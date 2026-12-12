@@ -8,6 +8,8 @@ both: tools/mccfr/rules_tree.py (the arbiter of the rule semantics, spot_v2.md s
 kind, pot, commitments, stacks, live seats, actor, action tokens and pot type, in node-id order), the same
 diagnostic pointer (a /tree or /tree/preflop error), or "too large" for both (more than --max-nodes nodes).
 --pl-pct percent of the spots are made pot-limit (game.limit "pl", half of them spelling "allin" as "max"; PL3r).
+--capped-rules-pct percent of the spots get tree.capped_raises "rules" (MC20a: a capped seat may raise its rule's
+sizes), the others "allin" or no member (the same trees), so the compiler is compared under both values.
 In --broken-pct percent of the spots the final catch-all rule allows one random action only, so profiles that
 offer nothing legal somewhere (the /tree/preflop diagnostic) are compared too. --wide-pct percent of the spots
 come from a third generator, `wide_spot`, instead: odd blinds (bb 2 to 250, sb anywhere from 0 to bb or left
@@ -16,6 +18,7 @@ list, 2-10 seats, caps 2-10 and postflop entries.
 
 Usage: compiler_diff.py --compiler build/<preset>/mccfr_rules [--seed 1] [--spots 3000] [--max-seats 10]
                         [--max-cap 5] [--max-nodes 3000] [--broken-pct 10] [--wide-pct 0] [--pl-pct 0]
+                        [--capped-rules-pct 50]
 Standard library only. Exit 0 = every spot agrees.
 """
 import argparse
@@ -193,6 +196,7 @@ def main(argv):
     ap.add_argument("--broken-pct", type=float, default=10)
     ap.add_argument("--wide-pct", type=float, default=0)
     ap.add_argument("--pl-pct", type=float, default=0)
+    ap.add_argument("--capped-rules-pct", type=float, default=50)
     args = ap.parse_args(argv)
     rt = load_rules_tree()
 
@@ -212,6 +216,13 @@ def main(argv):
         for d in docs:
             if rp.random() * 100 < args.pl_pct:
                 rt.make_pot_limit(d, rp)
+    if args.capped_rules_pct > 0:  # MC20a: a stream of its own as well
+        rc = random.Random(args.seed * 7919 + 3)
+        for d in docs:
+            if rc.random() * 100 < args.capped_rules_pct:
+                d["tree"]["capped_raises"] = "rules"
+            elif rc.random() < 0.5:
+                d["tree"]["capped_raises"] = "allin"
 
     with tempfile.TemporaryDirectory() as tmp:
         spots = pathlib.Path(tmp) / "spots.jsonl"
@@ -222,8 +233,9 @@ def main(argv):
         print("the compiler answered %d of %d spots" % (len(lines), len(docs)))
         return 1
 
-    bad = large = errors = nodes = 0
+    bad = large = errors = nodes = rules = 0
     for doc, line in zip(docs, lines):
+        rules += doc["tree"].get("capped_raises") == "rules"
         want = interpret(rt, doc, args.max_nodes)
         got = compiled_outcome(line)
         why = first_difference(want, got)
@@ -235,8 +247,8 @@ def main(argv):
         large += "too_large" in want
         errors += "error" in want
         nodes += len(want.get("vectors", []))
-    print("%d random spots (%d too large for both, %d diagnostics in both), %d nodes compared: %d mismatches"
-          % (len(docs), large, errors, nodes, bad))
+    print("%d random spots (%d with capped_raises rules, %d too large for both, %d diagnostics in both), %d nodes "
+          "compared: %d mismatches" % (len(docs), rules, large, errors, nodes, bad))
     return 1 if bad else 0
 
 

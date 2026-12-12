@@ -392,6 +392,8 @@ const char* facing_name(Facing f) {
   return "?";
 }
 
+const char* capped_raises_name(CappedRaises c) { return c == CappedRaises::kRules ? "rules" : "allin"; }
+
 const char* pot_type_name(PotType t) {
   switch (t) {
     case PotType::kLimped:
@@ -621,8 +623,8 @@ ParsedSpot parse_rules_spot(std::string_view text) {
   const json& t = doc["tree"];
   const std::string tp = base + "/tree";
   for (const auto& [k, v] : t.items())
-    if (k != "kind" && k != "max_postflop_players" && k != "open_limps" && k != "preflop" &&
-        k != "postflop" && k != "leaf_model")
+    if (k != "kind" && k != "max_postflop_players" && k != "open_limps" && k != "capped_raises" &&
+        k != "preflop" && k != "postflop" && k != "leaf_model")
       add(d, Diagnostic::kError, tp + "/" + k, "unknown member `" + k + "` of a rules tree");
   rd.integer(t, "max_postflop_players", tp, sp.max_postflop_players, 2, kMaxSeats);
   if (t.contains("open_limps")) {
@@ -630,6 +632,16 @@ ParsedSpot parse_rules_spot(std::string_view text) {
       add(d, Diagnostic::kError, tp + "/open_limps", "open_limps must be true or false");
     else
       sp.open_limps = t["open_limps"].get<bool>();
+  }
+  // MC20a: rule 1's raises; absent = "allin" (the trees from before MC20a).
+  if (t.contains("capped_raises")) {
+    if (is_str(t, "capped_raises", "allin"))
+      sp.capped_raises = CappedRaises::kAllIn;
+    else if (is_str(t, "capped_raises", "rules"))
+      sp.capped_raises = CappedRaises::kRules;
+    else
+      add(d, Diagnostic::kError, tp + "/capped_raises",
+          "capped_raises must be \"allin\" (a capped seat raises all-in only) or \"rules\" (also its rule's sizes)");
   }
   if (!t.contains("preflop") || !t["preflop"].is_array()) {
     add(d, Diagnostic::kError, tp + "/preflop", "a rules tree needs a `preflop` rule list");

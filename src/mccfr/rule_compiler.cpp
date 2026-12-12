@@ -273,19 +273,26 @@ class RuleCompiler {
     uint8_t allow = kAllowFold | kAllowCheck | kAllowCall;  // rule 3: no match, passive options only
     const std::vector<RaiseSize>* sizes = nullptr;
     rule = kRuleDefault;
+    for (size_t r = 0; r < sp_.preflop.size(); ++r)
+      if (matches(s, p, r)) {
+        allow = sp_.preflop[r].allow;
+        sizes = &sp_.preflop[r].raise;
+        rule = int16_t(r);
+        break;
+      }
     if (capped) {
-      allow = kAllowFold | kAllowCheck | kAllowAllIn;  // rule 1
-      rule = kRuleCap;
-    } else {
-      for (size_t r = 0; r < sp_.preflop.size(); ++r)
-        if (matches(s, p, r)) {
-          allow = sp_.preflop[r].allow;
-          sizes = &sp_.preflop[r].raise;
-          rule = int16_t(r);
-          rule_used_[r] = 1;
-          break;
-        }
+      // Rule 1: fold, check or all-in. With capped_raises "rules" (MC20a) also the raise sizes of the matching
+      // rule when it allows `raise` (the node keeps that rule's index): a raise never closes the round, so it
+      // cannot make a multiway flop, and the calls stay capped (rules 1, 5, 6).
+      if (sp_.capped_raises == CappedRaises::kRules && rule >= 0 && (allow & kAllowRaise)) {
+        allow = kAllowFold | kAllowCheck | kAllowAllIn | kAllowRaise;
+      } else {
+        allow = kAllowFold | kAllowCheck | kAllowAllIn;
+        sizes = nullptr;
+        rule = kRuleCap;
+      }
     }
+    if (rule >= 0) rule_used_[size_t(rule)] = 1;
     const bool can_raise = s.bit(s.can_raise, p);
     bool fold_ok = (allow & kAllowFold) && to_call > 0;
     bool check_ok = (allow & kAllowCheck) && to_call == 0;

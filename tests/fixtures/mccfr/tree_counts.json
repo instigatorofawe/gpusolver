@@ -1843,6 +1843,595 @@
     },
     "max_actions": 4
    }
+  },
+  {
+   "name": "v1_2_100bb_capped_rules",
+   "profile": "v1",
+   "seats": 2,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "HU: no seat is ever capped, the tree of v1_2_100bb",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 14,
+    "actions": 39,
+    "infosets": 2366,
+    "infoset_actions": 6591,
+    "fold_terminals": 13,
+    "allin_terminals": 6,
+    "allin_terminals_by_players": {
+     "2": 6
+    },
+    "flop_roots": 7,
+    "flop_roots_by_pot_type": {
+     "3bp": 2,
+     "4bp": 2,
+     "limped": 1,
+     "srp": 2
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_100bb_capped_rules",
+   "profile": "v1",
+   "seats": 3,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "3-max: the BB may squeeze 4x behind a BTN open and the SB's call (F/R250/C/R1000) and cold 4-bet 2.2x over a BTN open and an SB 3-bet (R250/R1000/R2200); the opener then faces it capped (fold, its rule's raise or all-in, no call)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 57,
+    "actions": 143,
+    "infosets": 9633,
+    "infoset_actions": 24167,
+    "fold_terminals": 37,
+    "allin_terminals": 33,
+    "allin_terminals_by_players": {
+     "2": 27,
+     "3": 6
+    },
+    "flop_roots": 17,
+    "flop_roots_by_pot_type": {
+     "3bp": 5,
+     "4bp": 7,
+     "limped": 1,
+     "srp": 4
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_100bb_capped_rules",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "the 6-max 100bb blueprint profile (schemas/examples/v2/6max_100bb_blueprint.ispot without postflop): cold seats facing a 3-bet get fold / raise 2.2x / all-in at 35 nodes (fold / all-in only at 20 with \"allin\"), squeezes 3x or 4x at 20; no multiway flop",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 1596,
+    "actions": 3463,
+    "infosets": 269724,
+    "infoset_actions": 585247,
+    "fold_terminals": 443,
+    "allin_terminals": 1281,
+    "allin_terminals_by_players": {
+     "2": 595,
+     "3": 435,
+     "4": 194,
+     "5": 51,
+     "6": 6
+    },
+    "flop_roots": 144,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 91,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_10_100bb_capped_rules",
+   "profile": "v1",
+   "seats": 10,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "10-max",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 39082,
+    "actions": 79775,
+    "infosets": 6604858,
+    "infoset_actions": 13481975,
+    "fold_terminals": 3313,
+    "allin_terminals": 36552,
+    "allin_terminals_by_players": {
+     "2": 6600,
+     "3": 8778,
+     "4": 8745,
+     "5": 6622,
+     "6": 3751,
+     "7": 1541,
+     "8": 434,
+     "9": 75,
+     "10": 6
+    },
+    "flop_roots": 829,
+    "flop_roots_by_pot_type": {
+     "3bp": 166,
+     "4bp": 616,
+     "limped": 1,
+     "srp": 46
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_2sizes_6_100bb_capped_rules",
+   "profile": "v1_2sizes",
+   "seats": 6,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "two sizes per level: a capped seat gets both sizes of its rule",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 9038,
+    "actions": 19859,
+    "infosets": 1527422,
+    "infoset_actions": 3356171,
+    "fold_terminals": 2777,
+    "allin_terminals": 7140,
+    "allin_terminals_by_players": {
+     "2": 3486,
+     "3": 2374,
+     "4": 1002,
+     "5": 250,
+     "6": 28
+    },
+    "flop_roots": 905,
+    "flop_roots_by_pot_type": {
+     "3bp": 144,
+     "4bp": 728,
+     "limped": 1,
+     "srp": 32
+    },
+    "max_actions": 5
+   }
+  },
+  {
+   "name": "alt_6_100bb_capped_rules",
+   "profile": "alt",
+   "seats": 6,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "the second golden profile",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 1654,
+    "actions": 3585,
+    "infosets": 279526,
+    "infoset_actions": 605865,
+    "fold_terminals": 449,
+    "allin_terminals": 1339,
+    "allin_terminals_by_players": {
+     "2": 611,
+     "3": 455,
+     "4": 209,
+     "5": 57,
+     "6": 7
+    },
+    "flop_roots": 144,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 91,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_100bb_cap3",
+   "profile": "v1",
+   "seats": 3,
+   "stack_bb": 100,
+   "max_postflop_players": 3,
+   "note": "3 seats, cap 3: no seat is ever capped (in_pot_after is at most 3)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 93,
+    "actions": 232,
+    "infosets": 15717,
+    "infoset_actions": 39208,
+    "fold_terminals": 49,
+    "allin_terminals": 59,
+    "allin_terminals_by_players": {
+     "2": 45,
+     "3": 14
+    },
+    "flop_roots": 32,
+    "flop_roots_by_pot_type": {
+     "3bp": 9,
+     "4bp": 17,
+     "limped": 1,
+     "srp": 5
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_100bb_cap3_capped_rules",
+   "profile": "v1",
+   "seats": 3,
+   "stack_bb": 100,
+   "max_postflop_players": 3,
+   "capped_raises": "rules",
+   "note": "3 seats, cap 3: no seat is ever capped, so the tree of v1_3_100bb_cap3",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 93,
+    "actions": 232,
+    "infosets": 15717,
+    "infoset_actions": 39208,
+    "fold_terminals": 49,
+    "allin_terminals": 59,
+    "allin_terminals_by_players": {
+     "2": 45,
+     "3": 14
+    },
+    "flop_roots": 32,
+    "flop_roots_by_pot_type": {
+     "3bp": 9,
+     "4bp": 17,
+     "limped": 1,
+     "srp": 5
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_100bb_cap3",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "max_postflop_players": 3,
+   "note": "6-max, cap 3, capped seats raise all-in only (the reference for v1_6_100bb_cap3_capped_rules)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 2346,
+    "actions": 5273,
+    "infosets": 396474,
+    "infoset_actions": 891137,
+    "fold_terminals": 647,
+    "allin_terminals": 1852,
+    "allin_terminals_by_players": {
+     "2": 942,
+     "3": 623,
+     "4": 221,
+     "5": 59,
+     "6": 7
+    },
+    "flop_roots": 429,
+    "flop_roots_by_pot_type": {
+     "3bp": 116,
+     "4bp": 276,
+     "limped": 1,
+     "srp": 36
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_100bb_cap3_capped_rules",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "max_postflop_players": 3,
+   "capped_raises": "rules",
+   "note": "6-max, cap 3 (MC14's three-way flops): the fourth seat in may raise its rule's sizes; no flop root above three players",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 4328,
+    "actions": 9651,
+    "infosets": 731432,
+    "infoset_actions": 1631019,
+    "fold_terminals": 1152,
+    "allin_terminals": 3440,
+    "allin_terminals_by_players": {
+     "2": 1739,
+     "3": 1179,
+     "4": 411,
+     "5": 100,
+     "6": 11
+    },
+    "flop_roots": 732,
+    "flop_roots_by_pot_type": {
+     "3bp": 161,
+     "4bp": 534,
+     "limped": 1,
+     "srp": 36
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_3_short_bb_capped_rules",
+   "profile": "v1",
+   "seats": 3,
+   "stacks_bb": [
+    100,
+    3.5,
+    100
+   ],
+   "capped_raises": "rules",
+   "note": "a 3.5bb BB: its all-in over an open and a call (R250/C/A350) is an incomplete raise that does not reopen betting, so the opener may still only call or fold, as with \"allin\"; when it calls all-in behind an open and a 3-bet (R250/R1000/C), the capped opener may 4-bet 2.2x (R2200), and the 3-bettor then has fold / all-in only (a call would see a three-way flop with the all-in BB, rule 5)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 24,
+    "actions": 55,
+    "infosets": 4056,
+    "infoset_actions": 9295,
+    "fold_terminals": 11,
+    "allin_terminals": 15,
+    "allin_terminals_by_players": {
+     "2": 12,
+     "3": 3
+    },
+    "flop_roots": 6,
+    "flop_roots_by_pot_type": {
+     "3bp": 1,
+     "4bp": 1,
+     "limped": 1,
+     "srp": 3
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_short_co_capped_rules",
+   "profile": "v1",
+   "seats": 6,
+   "stacks_bb": [
+    100,
+    100,
+    100,
+    100,
+    2,
+    100
+   ],
+   "capped_raises": "rules",
+   "note": "a 2bb CO (rule 6) with capped raises",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 852,
+    "actions": 1870,
+    "infosets": 143988,
+    "infoset_actions": 316030,
+    "fold_terminals": 222,
+    "allin_terminals": 718,
+    "allin_terminals_by_players": {
+     "2": 337,
+     "3": 245,
+     "4": 106,
+     "5": 27,
+     "6": 3
+    },
+    "flop_roots": 79,
+    "flop_roots_by_pot_type": {
+     "3bp": 21,
+     "4bp": 46,
+     "limped": 1,
+     "srp": 11
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_short_utg_capped_rules",
+   "profile": "v1",
+   "seats": 6,
+   "stacks_bb": [
+    100,
+    100,
+    12,
+    100,
+    100,
+    100
+   ],
+   "capped_raises": "rules",
+   "note": "a 12bb UTG: sizes at or above its effective all-in are dropped (the all-in covers them)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 1506,
+    "actions": 3253,
+    "infosets": 254514,
+    "infoset_actions": 549757,
+    "fold_terminals": 383,
+    "allin_terminals": 1236,
+    "allin_terminals_by_players": {
+     "2": 560,
+     "3": 425,
+     "4": 194,
+     "5": 51,
+     "6": 6
+    },
+    "flop_roots": 129,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 76,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_20bb",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 20,
+   "note": "20bb, capped seats raise all-in only (the reference for v1_6_20bb_capped_rules)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 502,
+    "actions": 1065,
+    "infosets": 84838,
+    "infoset_actions": 179985,
+    "fold_terminals": 107,
+    "allin_terminals": 418,
+    "allin_terminals_by_players": {
+     "2": 168,
+     "3": 147,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 39,
+    "flop_roots_by_pot_type": {
+     "3bp": 16,
+     "4bp": 6,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "v1_6_20bb_capped_rules",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 20,
+   "capped_raises": "rules",
+   "note": "20bb: a cold 4-bet of 2.2x over a blind's 3-bet to 10bb (22bb) is above the all-in and dropped, so that seat keeps fold / all-in (F/F/F/R250/R1000); over an in-position 3-bet to 7.5bb it may 4-bet to 16.5bb (F/F/R250/R750)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 1340,
+    "actions": 2847,
+    "infosets": 226460,
+    "infoset_actions": 481143,
+    "fold_terminals": 307,
+    "allin_terminals": 1109,
+    "allin_terminals_by_players": {
+     "2": 473,
+     "3": 391,
+     "4": 188,
+     "5": 51,
+     "6": 6
+    },
+    "flop_roots": 92,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 39,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "limps_6_100bb_capped_rules",
+   "profile": "limps",
+   "seats": 6,
+   "stack_bb": 100,
+   "capped_raises": "rules",
+   "note": "open limps on: capped iso-raises and over-limp raises with the rule's sizes, still no multiway limped flop (rule 4b)",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 5674,
+    "actions": 11383,
+    "infosets": 958906,
+    "infoset_actions": 1923727,
+    "fold_terminals": 1614,
+    "allin_terminals": 4061,
+    "allin_terminals_by_players": {
+     "2": 1805,
+     "3": 1530,
+     "4": 579,
+     "5": 133,
+     "6": 14
+    },
+    "flop_roots": 35,
+    "flop_roots_by_pot_type": {
+     "limped": 5,
+     "srp": 30
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "plo_menu_6_100bb_capped_rules",
+   "profile": "plo_menu",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "capped_raises": "rules",
+   "note": "pot-limit: a capped seat raises its rule's sizes (above the maximum they play as it) or the maximum",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 4321,
+    "actions": 9478,
+    "infosets": 730249,
+    "infoset_actions": 1601782,
+    "fold_terminals": 1609,
+    "allin_terminals": 2786,
+    "allin_terminals_by_players": {
+     "2": 1481,
+     "3": 883,
+     "4": 337,
+     "5": 77,
+     "6": 8
+    },
+    "flop_roots": 763,
+    "flop_roots_by_pot_type": {
+     "3bp": 139,
+     "4bp": 359,
+     "5bp+": 233,
+     "limped": 1,
+     "srp": 31
+    },
+    "max_actions": 4
+   }
+  },
+  {
+   "name": "plo_pot_6_100bb_capped_rules",
+   "profile": "plo_pot",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "capped_raises": "rules",
+   "note": "pot-limit, no sized raises in the profile: the tree of plo_pot_6_100bb",
+   "source": "rules_tree.py and the rule compiler (MC20a, docs/design/mc20a.md)",
+   "expect": {
+    "decision_nodes": 945,
+    "actions": 2036,
+    "infosets": 159705,
+    "infoset_actions": 344084,
+    "fold_terminals": 318,
+    "allin_terminals": 628,
+    "allin_terminals_by_players": {
+     "2": 322,
+     "3": 204,
+     "4": 81,
+     "5": 19,
+     "6": 2
+    },
+    "flop_roots": 146,
+    "flop_roots_by_pot_type": {
+     "3bp": 36,
+     "4bp": 91,
+     "5bp+": 2,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 3
+   }
   }
  ]
 }

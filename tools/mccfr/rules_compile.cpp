@@ -6,10 +6,11 @@
 //   mccfr_rules --check GOLDEN                 every case of tests/fixtures/mccfr/tree_counts.json
 //   mccfr_rules --batch SPOTS.jsonl [MAX]      one line per spot: {"counts", "vectors"} or {"diagnostics"};
 //                                              MAX nodes (default 3000), past it {"too_large": true}
-//   mccfr_rules --fuzz SEED N [SEATS [CAP [PL]]] N random spots (2..SEATS seats, caps 2..CAP, PL percent
-//                                              pot-limit): every tree has the properties of spot_v2.md
-//                                              §5.3-5.5 (rules_testing.hpp)
-//   mccfr_rules --emit SEED N [SEATS [CAP [PL]]] the --fuzz spots as JSON lines
+//   mccfr_rules --fuzz SEED N [SEATS [CAP [PL [CR]]]] N random spots (2..SEATS seats, caps 2..CAP, PL percent
+//                                              pot-limit, CR percent with tree.capped_raises "rules", MC20a):
+//                                              every tree has the properties of spot_v2.md §5.3-5.5
+//                                              (rules_testing.hpp)
+//   mccfr_rules --emit SEED N [SEATS [CAP [PL [CR]]]] the --fuzz spots as JSON lines
 //   mccfr_rules --bench SPOT [REPS]            compile time (median of REPS, default 20)
 // SPOT may be a gs.spot/2 or gs.spotdoc/2 file. Exit 0 = ok, 1 = a mismatch, violation or spot error.
 #include <algorithm>
@@ -90,7 +91,7 @@ int batch(const std::string& file, size_t max_nodes) {
 int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emit) {
   CompileOptions o;
   o.max_nodes = 200000;
-  uint64_t bad = 0, large = 0, nodes = 0, multiway_caps = 0;
+  uint64_t bad = 0, large = 0, nodes = 0, multiway_caps = 0, capped_rules = 0;
   const auto t0 = std::chrono::steady_clock::now();
   for (uint64_t i = 0; i < count; ++i) {
     const json doc = testing::random_spot(seed, i, fo);
@@ -115,13 +116,15 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
     }
     nodes += r.tree.size();
     multiway_caps += doc["tree"]["max_postflop_players"].get<int>() > 2;
+    capped_rules += doc["tree"].value("capped_raises", "allin") == "rules";
   }
   if (emit) return 0;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   std::printf(
-      "%llu random spots (%llu with a cap above 2, %llu skipped past 200k nodes), %llu nodes, %.2f s: "
-      "%llu failures\n",
-      (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)large,
+      "%llu random spots (%llu with a cap above 2, %llu with capped_raises rules, %llu skipped past 200k nodes), "
+      "%llu nodes, %.2f s: %llu failures\n",
+      (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)capped_rules,
+      (unsigned long long)large,
       (unsigned long long)nodes, s, (unsigned long long)bad);
   return bad ? 1 : 0;
 }
@@ -167,6 +170,7 @@ int main(int argc, char** argv) {
       if (a.size() >= 4) fo.max_seats = std::stoi(a[3]);
       if (a.size() >= 5) fo.max_cap = std::stoi(a[4]);
       if (a.size() >= 6) fo.pot_limit_pct = std::stod(a[5]);
+      if (a.size() >= 7) fo.capped_rules_pct = std::stod(a[6]);
       return fuzz(std::stoull(a[1]), std::stoull(a[2]), fo, a[0] == "--emit");
     }
     if (a.size() >= 2 && a[0] == "--bench") return bench(a[1], a.size() >= 3 ? std::stoi(a[2]) : 20);
@@ -177,6 +181,7 @@ int main(int argc, char** argv) {
   std::fprintf(stderr,
                "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
                "SPOTS.jsonl [MAX]"
-               " | --fuzz SEED N [SEATS [CAP [PL]]] | --emit SEED N [SEATS [CAP [PL]]] | --bench SPOT [REPS]\n");
+               " | --fuzz SEED N [SEATS [CAP [PL [CR]]]] | --emit SEED N [SEATS [CAP [PL [CR]]]] | --bench SPOT "
+               "[REPS]\n");
   return 2;
 }

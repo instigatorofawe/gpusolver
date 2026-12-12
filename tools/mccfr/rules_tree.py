@@ -18,6 +18,7 @@ Usage:
   rules_tree.py --fuzz SEED N [--pl]                                N random profiles, stacks, blinds and antes: no
                                                                     multiway flop, no empty decision (section 5.5) and,
                                                                     without open_limps, no limp but the SB's completion;
+                                                                    tree.capped_raises "rules" in half the spots (MC20a);
                                                                     --pl: every spot pot-limit (no raise or all-in
                                                                     above the pot-limit maximum)
 
@@ -133,6 +134,11 @@ class Spot:
             raise ValueError("game.limit must be nl or pl")
         self.max_post = tree.get("max_postflop_players", 2)
         self.open_limps = tree.get("open_limps", False)
+        # MC20a: what a capped actor (rule 1) may raise. "allin" (the default): only the all-in. "rules": also
+        # the raise sizes of its matching rule, when that rule allows "raise" (docs/design/mc20a.md).
+        self.capped_raises = tree.get("capped_raises", "allin")
+        if self.capped_raises not in ("allin", "rules"):
+            raise ValueError("tree.capped_raises must be allin or rules")
         self.rules = tree.get("preflop", [])
         self.sb_seat, self.bb_seat = blind_seats(self.n)
 
@@ -327,17 +333,21 @@ def legal_actions(spot, st, p):
     to_call = st.current_bet - st.commit[p]
     allin_to = eff_allin(spot, st, p)
     capped = st.in_pot_after(p) > spot.max_post
+    allow, sizes = {"fold", "check", "call"}, []  # rule 3: no matching rule, passive options only
+    for r in spot.rules:
+        if matches(spot, st, p, r.get("when")):
+            # "max" (the largest legal raise) and "allin" are one action kind: under no-limit the all-in,
+            # under pot-limit the pot-limit maximum, an all-in only when the stack is at most that maximum.
+            allow = {"allin" if a == "max" else a for a in r["allow"]}
+            sizes = list(r.get("raise", []))
+            break
     if capped:
-        allow, sizes = {"fold", "check", "allin"}, []  # rule 1
-    else:
-        allow, sizes = {"fold", "check", "call"}, []  # rule 3: no matching rule, passive options only
-        for r in spot.rules:
-            if matches(spot, st, p, r.get("when")):
-                # "max" (the largest legal raise) and "allin" are one action kind: under no-limit the all-in,
-                # under pot-limit the pot-limit maximum, an all-in only when the stack is at most that maximum.
-                allow = {"allin" if a == "max" else a for a in r["allow"]}
-                sizes = list(r.get("raise", []))
-                break
+        # Rule 1: fold, check or all-in. With capped_raises "rules" (MC20a) also the raise sizes of the matching
+        # rule: a raise never closes the round, so it cannot make a multiway flop; the calls stay capped.
+        if spot.capped_raises == "rules" and "raise" in allow:
+            allow = {"fold", "check", "allin", "raise"}
+        else:
+            allow, sizes = {"fold", "check", "allin"}, []
     fold_ok = "fold" in allow and to_call > 0
     check_ok = "check" in allow and to_call == 0
     # A call, or an all-in that does not exceed the current bet (the all-in *is* the call).
@@ -553,6 +563,8 @@ def case_spot(golden, case):
     tree = prof["tree"]
     if "max_postflop_players" in case:
         tree = dict(tree, max_postflop_players=case["max_postflop_players"])
+    if "capped_raises" in case:  # MC20a
+        tree = dict(tree, capped_raises=case["capped_raises"])
     return {
         "schema": "gs.spot/2",
         "game": game,
@@ -693,6 +705,18 @@ def pot_limit_violation(spot, kind, st, actor, acts):
     return None
 
 
+def capped_raise_violation(spot, kind, st, actor, acts):
+    """With capped_raises "allin" (rule 1 as before MC20a): a sized raise by a capped actor (under pot-limit
+    only the raise to the maximum). Either value: a multiway flop root is a TreeError of walk()."""
+    if kind != "decision" or spot.capped_raises != "allin" or st.in_pot_after(actor) <= spot.max_post:
+        return None
+    pmax = pot_limit_max(spot, st, actor)
+    for tok, k, to in acts:
+        if k == "raise" and to != pmax:
+            return "sized raise %s by a capped seat at %s" % (tok, "/".join(st.path) or "-")
+    return None
+
+
 def variant_failures():
     """The variant checks the compiler's parser makes (rules.cpp validate()): the interpreter refuses an unknown
     or non-string variant and more seats than one deck deals, and defaults the limit by variant."""
@@ -721,15 +745,27 @@ def variant_failures():
     return bad
 
 
+def draw_capped_raises(doc, r):
+    """MC20a: tree.capped_raises "rules" in half the spots, else "allin" or absent (the same trees)."""
+    k = r.random()
+    if k < 0.5:
+        doc["tree"]["capped_raises"] = "rules"
+    elif k < 0.75:
+        doc["tree"]["capped_raises"] = "allin"
+    return doc
+
+
 def fuzz(seed, count, max_nodes=3000, pot_limit=False):
     r = random.Random(seed)
     rp = random.Random(seed * 7919 + 1)  # a separate stream: the no-limit spots stay those of earlier runs
+    rc = random.Random(seed * 7919 + 4)  # MC20a: capped_raises, a stream of its own for the same reason
     bad = variant_failures() if pot_limit else 0
     done = 0
     while done < count:
         doc = random_spot(r)
         if pot_limit:
             make_pot_limit(doc, rp)
+        draw_capped_raises(doc, rc)
         spot = Spot(doc)
         seen = [0]
 
@@ -740,7 +776,8 @@ def fuzz(seed, count, max_nodes=3000, pot_limit=False):
             seen[0] += 1
             if seen[0] > max_nodes:
                 raise Big()
-            why = limp_violation(spot, kind, st, actor, acts) or pot_limit_violation(spot, kind, st, actor, acts)
+            why = limp_violation(spot, kind, st, actor, acts) or pot_limit_violation(spot, kind, st, actor, acts) \
+                or capped_raise_violation(spot, kind, st, actor, acts)
             if why:
                 raise TreeError(why, "/tree/preflop")
         try:

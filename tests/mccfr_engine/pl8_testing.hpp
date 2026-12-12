@@ -112,6 +112,7 @@ inline json case_spot(const json& golden, const json& c) {
     game["ante"] = {{"mode", c.value("ante_mode", "each")}, {"amount", std::llround(c["ante_bb"].get<double>() * bb)}};
   json tree = golden.at("profiles").at(c.at("profile").get<std::string>()).at("tree");
   if (c.contains("max_postflop_players")) tree["max_postflop_players"] = c["max_postflop_players"];
+  if (c.contains("capped_raises")) tree["capped_raises"] = c["capped_raises"];  // MC20a
   return {{"schema", "gs.spot/2"}, {"game", game}, {"seats", seats}, {"start", {{"street", "preflop"}}}, {"tree", tree}};
 }
 

@@ -2,7 +2,7 @@
 //
 // MC3 (docs/design/mc3.md). A RulesSpot is the game (blinds, antes, chip unit), the seats (ids and starting
 // stacks, in postflop action order with the button last) and the `tree` object of a preflop-rooted gs.spot/2
-// document with tree.kind "rules": the settings (`max_postflop_players`, `open_limps`), the preflop rule list
+// document with tree.kind "rules": the settings (`max_postflop_players`, `open_limps`, `capped_raises`), the preflop rule list
 // and the postflop matchers. Nothing here assumes a seat count: 2 to 10 seats, any cap, open limps on or off.
 // The executable reference of the semantics is tools/mccfr/rules_tree.py; preflop_tree.hpp compiles a
 // RulesSpot into the public preflop tree.
@@ -148,6 +148,13 @@ void eqr_split(int n, const double* factor, const double* equity, double* share)
 
 enum class AnteMode : uint8_t { kNone, kEach, kBb };
 
+// tree.capped_raises (MC20a, docs/design/mc20a.md): what an actor held by the cap (rule 1 of spot_v2.md §5.3)
+// may raise. kAllIn ("allin", the default when absent): only the all-in (under pot-limit the maximum), the rule
+// as it was before MC20a. kRules ("rules"): also the raise sizes of its matching rule when that rule allows
+// `raise` (cold 4-bets and squeezes with sizes); calls stay capped either way.
+enum class CappedRaises : uint8_t { kAllIn, kRules };
+const char* capped_raises_name(CappedRaises c);  // "allin", "rules"
+
 struct RulesSpot {
   // game (chips are integers for preflop-rooted spots; bb = 100 chips in the preflop profiles)
   int64_t chip_unit = 1, bb = 100, sb = 50, ante = 0;
@@ -161,6 +168,7 @@ struct RulesSpot {
   // tree (kind "rules"); the two settings default to the user's decisions of 2026-12-07
   int max_postflop_players = 2;  // the cap of rule 1; 3 is MC14's option, larger values a later goal
   bool open_limps = false;       // rule 4a: false = only the SB completes when folded to
+  CappedRaises capped_raises = CappedRaises::kAllIn;  // rule 1's raises (MC20a); absent = "allin"
   std::vector<PreflopRule> preflop;
   std::vector<PostflopRule> postflop;
   LeafModel leaf;  // tree.leaf_model (MC8)

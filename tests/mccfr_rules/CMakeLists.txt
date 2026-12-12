@@ -4,6 +4,7 @@
 target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_rule_compiler.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_pl3r.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_mc20a.cpp
   ${PROJECT_SOURCE_DIR}/src/mccfr/rules_testing.cpp)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
@@ -11,8 +12,9 @@ target_link_libraries(gpusolver_tests PRIVATE gs_mccfr_rules)
 
 set(_golden ${PROJECT_SOURCE_DIR}/tests/fixtures/mccfr/tree_counts.json)
 add_test(NAME gpusolver_mccfr_rules_goldens COMMAND mccfr_rules --check ${_golden})
-# 5,000 random spots, 2-10 seats, caps 2-5 (the schema allows 3; the compiler any value): about 4 s.
-add_test(NAME gpusolver_mccfr_rules_fuzz_cpp COMMAND mccfr_rules --fuzz 1 5000 10 5)
+# 5,000 random spots, 2-10 seats, caps 2-5 (the schema allows 3; the compiler any value), half with
+# tree.capped_raises "rules" (MC20a; the larger trees of capped sized raises): about 7 s (M4 Pro).
+add_test(NAME gpusolver_mccfr_rules_fuzz_cpp COMMAND mccfr_rules --fuzz 1 5000 10 5 0 50)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff
@@ -28,8 +30,9 @@ endif()
 
 # PL3r (docs/design/pl3r.md §7): the same checks with every spot pot-limit. Release on the box (Ryzen 9700X):
 # about 8 s (C++ fuzz), 10-14 s (diff), 1.5 s (interpreter fuzz); under ASan+UBSan the C++ fuzz takes ~47 s and
-# is left out of the sanitizer fast subset (tools/sanitizers/fast_skip.txt).
-add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_pl COMMAND mccfr_rules --fuzz 3 5000 10 5 100)
+# is left out of the sanitizer fast subset (tools/sanitizers/fast_skip.txt). MC20a: half the C++ fuzz spots
+# with capped_raises "rules" (about 10 s on the M4 Pro); the diffs draw it in half their spots by default.
+add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_pl COMMAND mccfr_rules --fuzz 3 5000 10 5 100 50)
 if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff_pl
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py

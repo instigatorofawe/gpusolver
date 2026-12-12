@@ -29,6 +29,8 @@ struct FuzzOptions {
   int max_cap = 3;            // max_postflop_players 2 .. max_cap (2 in half the spots)
   double open_limps_p = 0.3;  // probability of open_limps: true
   double pot_limit_pct = 0;   // PL3r: percent of spots with game.limit "pl" (half spell "allin" as "max")
+  double capped_rules_pct = 0;  // MC20a: percent of spots with tree.capped_raises "rules" (the rest: half
+                                // "allin", half absent); 0 = never drawn (the spots of before MC20a)
 };
 // A deterministic random preflop-rooted spot (index-th of the stream `seed`), the shape of rules_tree.py
 // random_spot with more seats, caps, predicates and chip units (1, 10, 25): stacks 0.1-200bb, sb up to bb,
@@ -41,7 +43,9 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o);
 // max_postflop_players live seats that have all matched, legal action menus in canonical order (fold only
 // facing a bet, check only when not, raises strictly between the bet and the effective all-in), without
 // open_limps no limp but the SB completing when folded to and no limped flop beyond the blinds, and every
-// node's path walking back to it; under pot-limit no raise above the maximum and no all-in above it (PL3r).
+// node's path walking back to it; under pot-limit no raise above the maximum and no all-in above it (PL3r);
+// with capped_raises "allin" no sized raise by a capped seat (rule 1; MC20a), with either value no flop root
+// above the cap.
 // Empty if all hold, else the first violation.
 std::string check_properties(const PreflopTree& t);
 
