@@ -147,6 +147,91 @@ struct Rng {
   }
 };
 
+// MC21a (compiler_diff.py random_edits): 1-12 edits drawn from the base tree's decisions.
+json random_edits(const json& doc, Rng& r) {
+  CompileOptions co;
+  co.max_nodes = 20000;
+  const CompileResult base = compile_json(doc.dump(), co);
+  if (!base.ok || base.tree.decision_nodes().empty()) return json::array();
+  const PreflopTree& t = base.tree;
+  const bool pl = doc["game"].value("limit", "nl") == "pl";
+  const std::vector<std::string> sizes{"2bb", "2.5bb", "3x", "4x", "2.2x", "3x+1bb/caller", "1c", "0.5bb", "500bb",
+                                       "11bb", "13bb", "1.1x", "9x", "250c"};
+  const std::vector<std::string> positions{"SB", "BB", "BTN", "CO", "HJ", "UTG", "LJ"};
+  const std::vector<std::string> facings{"unopened", "limp", "raise", "allin"};
+  const std::vector<std::string> acts{"fold", "check", "call", "raise", "allin"};
+  auto when = [&]() {
+    json w = json::object();
+    const int k = r.range(1, 3);
+    for (int i = 0; i < k; ++i) switch (r.range(0, 7)) {
+        case 0: w["level"] = r.range(0, 3); break;
+        case 1: w["facing"] = r.sample(facings, r.range(1, 2)); break;
+        case 2: w["position"] = r.sample(positions, r.range(1, 3)); break;
+        case 3: w["aggressor_position"] = r.sample(positions, r.range(1, 3)); break;
+        case 4: w["opener_position"] = r.sample(positions, r.range(1, 3)); break;
+        case 5: w["in_pot_after_lte"] = r.range(1, 3); break;
+        case 6: w["ip_vs_aggressor"] = r.uniform() < 0.5; break;
+        default: w["level_gte"] = r.range(0, 3); break;
+      }
+    return w;
+  };
+  json edits = json::array();
+  const int n = r.range(1, 12);
+  for (int k = 0; k < n; ++k) {
+    const int32_t id = r.pick(t.decision_nodes());
+    json e = json::object();
+    const double tgt = r.uniform();
+    const bool node = tgt < 0.55;
+    if (node || tgt >= 0.85) {
+      std::string at = t.selector(id);
+      const double f = r.uniform();
+      if (f < 0.15) {
+        at = t.path(id);
+      } else if (f < 0.25 && at != "-") {  // steps without seats
+        std::string x;
+        size_t b = 0;
+        while (b <= at.size()) {
+          const size_t end = std::min(at.find('/', b), at.size());
+          const std::string step = at.substr(b, end - b);
+          x += (x.empty() ? "" : "/") + step.substr(step.find(':') + 1);
+          b = end + 1;
+        }
+        at = x;
+      }
+      if (r.uniform() < 0.1) at = at == "-" ? "R2of2" : at + "/" + r.pick(std::vector<std::string>{"F", "R", "R1of2", "A"});
+      e["at"] = at;
+    }
+    if (!node) e["when"] = when();
+    const double op = r.uniform();
+    if (op < 0.4) {
+      e["op"] = "set_menu";
+      if (r.uniform() < 0.7) {
+        json allow = r.sample(acts, r.range(1, 4));
+        for (json& a : allow)
+          if (pl && a == "allin" && r.uniform() < 0.5) a = "max";
+        e["allow"] = allow;
+      }
+      if (!e.contains("allow") || r.uniform() < 0.6) e["raise"] = r.sample(sizes, r.range(0, 3));
+    } else if (op < 0.7) {
+      e["op"] = "add_size";
+      e["size"] = r.pick(sizes);
+    } else {
+      e["op"] = "remove_action";
+      int nraise = 0;
+      for (const Edge& x : t.edges(id)) nraise += x.kind == ActKind::kRaise;
+      if (e.contains("when") || nraise == 0 || r.uniform() < 0.5) {
+        e["action"] = r.pick(std::vector<std::string>{"F", "X", "C", "A"});
+      } else {
+        if (r.uniform() < 0.25) nraise = r.range(1, 3);
+        const int rank = r.range(1, nraise);
+        e["action"] = nraise == 1 ? std::string("R") : "R" + std::to_string(rank) + "of" + std::to_string(nraise);
+      }
+    }
+    edits.push_back(std::move(e));
+  }
+  return edits;
+}
+
 }  // namespace
 
 json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o) {
@@ -230,6 +315,11 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o) {
     else if (r.uniform() < 0.5)
       doc["tree"]["capped_raises"] = "allin";
   }
+  // MC21a: tree.edits, drawn after everything else (and only when asked).
+  if (o.edits_pct > 0 && r.uniform() * 100 < o.edits_pct) {
+    json e = random_edits(doc, r);
+    if (!e.empty()) doc["tree"]["edits"] = std::move(e);
+  }
   return doc;
 }
 
@@ -241,6 +331,18 @@ std::string check_properties(const PreflopTree& t) {
   // Per node, the seats that have acted other than by folding on the line to it (rules_tree.py State.vol;
   // node ids are pre-order, so a parent's entry is set before its children's).
   std::vector<uint16_t> vol(t.size(), 0);
+  // MC21a: per node the reopening state (rules_tree.py apply): seats that may raise, seats that acted since the
+  // last raise, the last full raise increment, the current bet.
+  struct Open {
+    uint16_t can_raise = 0, acted = 0;
+    int64_t mri = 0, cur = 0;
+  };
+  std::vector<Open> op(t.size());
+  const uint16_t all = uint16_t((1u << n) - 1);
+  op[0].can_raise = all;
+  op[0].mri = sp.bb;
+  op[0].cur = sp.bb;
+  for (int q = 0; q < n; ++q) op[0].cur = std::max(op[0].cur, t.commit(0)[size_t(q)]);
   for (int32_t id = 1; id < int32_t(t.size()); ++id) {
     const Node& nd = t.node(id);
     const Node& par = t.node(nd.parent);
@@ -248,7 +350,26 @@ std::string check_properties(const PreflopTree& t) {
     if (nd.parent < id && nd.index_in_parent < par.num_edges &&
         t.edges(nd.parent)[nd.index_in_parent].kind != ActKind::kFold)
       vol[size_t(id)] |= uint16_t(1u << par.actor);
+    if (nd.parent >= id || nd.index_in_parent >= par.num_edges) continue;  // reported below
+    Open o = op[size_t(nd.parent)];
+    const Edge& e = t.edges(nd.parent)[nd.index_in_parent];
+    const uint16_t pb = uint16_t(1u << par.actor);
+    if (e.kind != ActKind::kFold && e.to > o.cur) {
+      const int64_t inc = e.to - o.cur;
+      const bool full = inc >= o.mri;
+      const uint16_t others = uint16_t(all & ~pb);
+      if (full)
+        o.can_raise |= others;
+      else
+        o.can_raise &= uint16_t(~(o.acted & others));
+      o.acted &= pb;
+      if (full) o.mri = inc;
+      o.cur = e.to;
+    }
+    o.acted |= pb;
+    op[size_t(id)] = o;
   }
+  const bool edited = !sp.edits.empty();
   for (int32_t id = 0; id < int32_t(t.size()); ++id) {
     const Node& nd = t.node(id);
     const auto c = t.commit(id);
@@ -274,6 +395,11 @@ std::string check_properties(const PreflopTree& t) {
     const PathWalk w = t.walk(t.path(id));
     if (w.error != PathWalk::kOk || w.line.back() != id)
       return where(id, "the path does not walk back to the node");
+    if (edited) {  // MC21a: the selector walks back too
+      std::vector<SelStep> sel;
+      const SelectorWalk sw = parse_selector(t.selector(id), sel) ? t.walk_selector(sel) : SelectorWalk{};
+      if (!sw.ok || sw.line.back() != id) return where(id, "the selector " + t.selector(id) + " does not walk back");
+    }
     switch (nd.kind) {
       case NodeKind::kFold:
         if (live != 1) return where(id, "fold terminal with " + std::to_string(live) + " live seats");
@@ -315,9 +441,22 @@ std::string check_properties(const PreflopTree& t) {
           in_pot_after +=
               t.is_live(id, q) && (((vol[size_t(id)] >> q) & 1) || t.behind(id, q) == 0 || q == p);
         const bool capped = in_pot_after > sp.max_postflop_players;
+        const bool may_raise = (op[size_t(id)].can_raise >> p) & 1;
+        // Other live seats with chips behind that have matched the current bet (rules 5-6).
+        int matched = 0;
+        for (int q = 0; q < n; ++q)
+          matched += q != p && t.is_live(id, q) && t.behind(id, q) > 0 && c[size_t(q)] >= cur;
+        const bool node_edited = t.has_provenance() && !t.edits_at(id).empty();
+        int raises = 0;
         int last_kind = -1;
         int64_t last_raise = cur;
         for (const Edge& e : t.edges(id)) {
+          if ((e.kind == ActKind::kRaise || e.kind == ActKind::kAllIn) && !may_raise)
+            return where(id, "a raise or all-in by a seat for which betting is not reopened");
+          raises += e.kind == ActKind::kRaise;
+          if (capped && e.kind == ActKind::kCall &&
+              (c[size_t(p)] + t.behind(id, p) > e.to ? matched != 0 : matched > 1))
+            return where(id, "a capped call that rules 5-6 forbid");
           if (int(e.kind) < last_kind || (int(e.kind) == last_kind && e.kind != ActKind::kRaise))
             return where(id, "actions out of canonical order");
           last_kind = int(e.kind);
@@ -335,7 +474,8 @@ std::string check_properties(const PreflopTree& t) {
             case ActKind::kRaise:
               if (e.to <= last_raise || e.to >= allin_to) return where(id, "raise outside (bet, all-in)");
               if (e.to > pmax) return where(id, "raise above the pot-limit maximum");
-              if (capped && sp.capped_raises == CappedRaises::kAllIn && e.to != pmax)
+              if (capped && sp.capped_raises == CappedRaises::kAllIn && e.to != pmax && !node_edited &&
+                  !(edited && !t.has_provenance()))
                 return where(id, "a sized raise by a capped seat (capped_raises \"allin\")");
               last_raise = e.to;
               break;
@@ -344,6 +484,8 @@ std::string check_properties(const PreflopTree& t) {
               if (allin_to > pmax) return where(id, "all-in above the pot-limit maximum");
               break;
           }
+          if (raises > kMaxRaiseSizes + (sp.limit == Limit::kPotLimit ? 1 : 0))
+            return where(id, "more sized raises than 8 sizes (and the pot-limit maximum) give");
           if (!sp.open_limps && (e.kind == ActKind::kCall || e.kind == ActKind::kCheck) && nd.level == 0 &&
               p != bb) {
             // rules_tree.py is_limp / folded_to_sb (rule 4a)

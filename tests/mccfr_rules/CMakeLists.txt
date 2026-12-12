@@ -15,17 +15,20 @@ add_test(NAME gpusolver_mccfr_rules_goldens COMMAND mccfr_rules --check ${_golde
 # 5,000 random spots, 2-10 seats, caps 2-5 (the schema allows 3; the compiler any value), half with
 # tree.capped_raises "rules" (MC20a; the larger trees of capped sized raises): about 7 s (M4 Pro).
 add_test(NAME gpusolver_mccfr_rules_fuzz_cpp COMMAND mccfr_rules --fuzz 1 5000 10 5 0 50)
+# MC21a: 5,000 more with random tree.edits in half of them (node edits, patterns, stale selectors): the properties
+# on edited trees, and on the trees with stale or refused edits left out.
+add_test(NAME gpusolver_mccfr_rules_fuzz_cpp_edits COMMAND mccfr_rules --fuzz 4 5000 10 5 0 50 50)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
-            --compiler $<TARGET_FILE:mccfr_rules> --seed 1 --spots 3000 --max-seats 10 --max-cap 5)
+            --compiler $<TARGET_FILE:mccfr_rules> --seed 1 --spots 3000 --max-seats 10 --max-cap 5 --edits-pct 50)
   # Fewer spots with a larger node budget, so 7-10 seat trees are compared node by node too, and a third of
   # them from the wide generator (odd blinds, chip units and integer stacks; caps up to 10): about 4 s.
   add_test(NAME gpusolver_mccfr_compiler_diff_wide
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
             --compiler $<TARGET_FILE:mccfr_rules> --seed 2 --spots 600 --max-seats 10 --max-cap 5
-            --max-nodes 20000 --wide-pct 34)
+            --max-nodes 20000 --wide-pct 34 --edits-pct 50)
 endif()
 
 # PL3r (docs/design/pl3r.md §7): the same checks with every spot pot-limit. Release on the box (Ryzen 9700X):
@@ -37,7 +40,7 @@ if(Python3_FOUND)
   add_test(NAME gpusolver_mccfr_compiler_diff_pl
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/compiler_diff.py
             --compiler $<TARGET_FILE:mccfr_rules> --seed 3 --spots 1500 --max-seats 10 --max-cap 5
-            --max-nodes 4000 --wide-pct 34 --pl-pct 100)
+            --max-nodes 4000 --wide-pct 34 --pl-pct 100 --edits-pct 50)
   add_test(NAME gpusolver_mccfr_rules_fuzz_pl
     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/mccfr/rules_tree.py --fuzz 2 3000 --pl)
 endif()

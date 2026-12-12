@@ -36,6 +36,8 @@ struct FuzzOptions {
   double pot_limit_pct = 0;   // PL3r: percent of spots with game.limit "pl" (half spell "allin" as "max")
   double capped_rules_pct = 0;  // MC20a: percent of spots with tree.capped_raises "rules" (the rest: half
                                 // "allin", half absent); 0 = never drawn (the spots of before MC20a)
+  double edits_pct = 0;  // MC21a: percent of spots with 1-12 random tree.edits drawn from the base tree (node
+                         // edits, patterns, anchored patterns, stale selectors); 0 = never drawn
 };
 // A deterministic random preflop-rooted spot (index-th of the stream `seed`), the shape of rules_tree.py
 // random_spot with more seats, caps, predicates and chip units (1, 10, 25): stacks 0.1-200bb, sb up to bb,
@@ -49,8 +51,10 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o);
 // facing a bet, check only when not, raises strictly between the bet and the effective all-in), without
 // open_limps no limp but the SB completing when folded to and no limped flop beyond the blinds, and every
 // node's path walking back to it; under pot-limit no raise above the maximum and no all-in above it (PL3r);
-// with capped_raises "allin" no sized raise by a capped seat (rule 1; MC20a), with either value no flop root
-// above the cap.
+// with capped_raises "allin" no sized raise by a capped seat (rule 1; MC20a) unless an edit gave it one (MC21a,
+// needs the tree's provenance), with either value no flop root above the cap. MC21a: no raise or all-in by a seat
+// for which betting is not reopened, capped calls only as rules 5-6 allow, at most 8 sized raises (9 under
+// pot-limit: the maximum), and with tree.edits every node's selector walks back to it.
 // Empty if all hold, else the first violation.
 std::string check_properties(const PreflopTree& t);
 

@@ -6,11 +6,12 @@
 //   mccfr_rules --check GOLDEN                 every case of tests/fixtures/mccfr/tree_counts.json
 //   mccfr_rules --batch SPOTS.jsonl [MAX]      one line per spot: {"counts", "vectors"} or {"diagnostics"};
 //                                              MAX nodes (default 3000), past it {"too_large": true}
-//   mccfr_rules --fuzz SEED N [SEATS [CAP [PL [CR]]]] N random spots (2..SEATS seats, caps 2..CAP, PL percent
-//                                              pot-limit, CR percent with tree.capped_raises "rules", MC20a):
+//   mccfr_rules --fuzz SEED N [SEATS [CAP [PL [CR [ED]]]]] N random spots (2..SEATS seats, caps 2..CAP, PL percent
+//                                              pot-limit, CR percent with tree.capped_raises "rules", MC20a; ED
+//                                              percent with random tree.edits, MC21a):
 //                                              every tree has the properties of spot_v2.md §5.3-5.5
 //                                              (rules_testing.hpp)
-//   mccfr_rules --emit SEED N [SEATS [CAP [PL [CR]]]] the --fuzz spots as JSON lines
+//   mccfr_rules --emit SEED N [SEATS [CAP [PL [CR [ED]]]]] the --fuzz spots as JSON lines
 //   mccfr_rules --bench SPOT [REPS]            compile time (median of REPS, default 20)
 // SPOT may be a gs.spot/2 or gs.spotdoc/2 file. Exit 0 = ok, 1 = a mismatch, violation or spot error.
 #include <algorithm>
@@ -99,7 +100,7 @@ int batch(const std::string& file, size_t max_nodes) {
 int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emit) {
   CompileOptions o;
   o.max_nodes = 200000;
-  uint64_t bad = 0, large = 0, nodes = 0, multiway_caps = 0, capped_rules = 0;
+  uint64_t bad = 0, large = 0, nodes = 0, multiway_caps = 0, capped_rules = 0, edited_spots = 0, stale = 0, emptied = 0;
   const auto t0 = std::chrono::steady_clock::now();
   for (uint64_t i = 0; i < count; ++i) {
     const json doc = testing::random_spot(seed, i, fo);
@@ -107,9 +108,29 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
       std::cout << doc.dump() << "\n";
       continue;
     }
+    const bool edited = doc["tree"].contains("edits");
+    o.provenance = edited;  // MC21a: check_properties tells edited nodes apart
     const CompileResult r = compile_json(doc.dump(), o);
     if (r.too_large) {
       ++large;
+      continue;
+    }
+    if (edited && !r.built) {  // an edited decision left without an action: the edits' error, not a bug
+      bool edits_error = false;
+      for (const Diagnostic& d : r.diagnostics)
+        edits_error |= d.severity == Diagnostic::kError && d.pointer.rfind("/tree/edits/", 0) == 0;
+      if (edits_error) {
+        ++emptied;
+        continue;
+      }
+    }
+    if (edited && r.built && !r.ok) {  // stale or refused edits: the tree without them must hold too
+      ++stale;
+      const std::string why = testing::check_properties(r.tree);
+      if (!why.empty()) {
+        ++bad;
+        std::printf("FAIL %s: %s\n", why.c_str(), doc.dump().c_str());
+      }
       continue;
     }
     std::string why;
@@ -125,6 +146,7 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
     nodes += r.tree.size();
     multiway_caps += doc["tree"]["max_postflop_players"].get<int>() > 2;
     capped_rules += doc["tree"].value("capped_raises", "allin") == "rules";
+    edited_spots += edited;
   }
   if (emit) return 0;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -134,6 +156,10 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
       "%llu nodes, %.2f s: %llu failures\n",
       (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)capped_rules,
       (unsigned long long)large, (unsigned long long)nodes, s, (unsigned long long)bad);
+  if (fo.edits_pct > 0)
+    std::printf("tree edits: %llu spots built with every edit applied, %llu with stale or refused edits (checked "
+                "without them), %llu refused (an edited decision without an action)\n",
+                (unsigned long long)edited_spots, (unsigned long long)stale, (unsigned long long)emptied);
   return bad ? 1 : 0;
 }
 
@@ -179,6 +205,7 @@ int main(int argc, char** argv) {
       if (a.size() >= 5) fo.max_cap = std::stoi(a[4]);
       if (a.size() >= 6) fo.pot_limit_pct = std::stod(a[5]);
       if (a.size() >= 7) fo.capped_rules_pct = std::stod(a[6]);
+      if (a.size() >= 8) fo.edits_pct = std::stod(a[7]);
       return fuzz(std::stoull(a[1]), std::stoull(a[2]), fo, a[0] == "--emit");
     }
     if (a.size() >= 2 && a[0] == "--bench") return bench(a[1], a.size() >= 3 ? std::stoi(a[2]) : 20);
@@ -190,7 +217,7 @@ int main(int argc, char** argv) {
       stderr,
       "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
       "SPOTS.jsonl [MAX]"
-      " | --fuzz SEED N [SEATS [CAP [PL [CR]]]] | --emit SEED N [SEATS [CAP [PL [CR]]]] | --bench SPOT "
+      " | --fuzz SEED N [SEATS [CAP [PL [CR [ED]]]]] | --emit SEED N [SEATS [CAP [PL [CR [ED]]]]] | --bench SPOT "
       "[REPS]\n");
   return 2;
 }
