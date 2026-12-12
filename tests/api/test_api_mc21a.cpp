@@ -136,3 +136,42 @@ TEST(api_mc21a_describe_preflop_stale) {
   CHECK(d.spot_key.empty());
   CHECK(api::check_spot(s.dump()).status.location == "/tree/edits/1/at");
 }
+
+// MC21b: per outline node its subtree's decisions and flop roots (the root's are the tree's), and the decisions
+// edits apply at (whole tree, whatever the depth asked), with `changed` where the actions differ from the rules'.
+TEST(api_mc21b_describe_subtree_counts_and_edited) {
+  json s = six_max();
+  const api::TreeDescription full = api::describe_tree(s.dump(), "-", -1);
+  CHECK(full.status.ok());
+  const api::OutlineNode& root = full.outline.nodes[0];
+  CHECK_EQ(root.subtree_decisions, full.decision_nodes);
+  CHECK_EQ(root.subtree_flop_roots, int64_t(49));
+  // A child's counts sum to its parent's (less the parent's own decision).
+  int64_t sum = 0, flops = 0;
+  for (const api::OutlineNode& n : full.outline.nodes)
+    if (n.parent == 0) {
+      sum += n.subtree_decisions;
+      flops += n.subtree_flop_roots;
+    }
+  CHECK_EQ(sum + 1, root.subtree_decisions);
+  CHECK_EQ(flops, root.subtree_flop_roots);
+  CHECK(full.edited.empty());
+  s["tree"]["edits"] = json::array(
+      {json{{"op", "add_size"}, {"at", "UTG:F/HJ:F/CO:F/BTN:R/SB:F"}, {"size", "11bb"}},
+       json{{"op", "remove_action"}, {"when", {{"position", {"BB"}}, {"facing", "raise"}}}, {"action", "A"}},
+       json{{"op", "add_size"}, {"at", "UTG:F/HJ:F/CO:F/BTN:R/SB:F"}, {"size", "5x"}}});  // the rules' own 3-bet
+  const api::TreeDescription d = api::describe_tree(s.dump(), "-", 0);
+  CHECK(d.status.ok());
+  CHECK(d.outline.nodes.size() == size_t(1));
+  CHECK(d.edited.size() > size_t(1));  // the pattern's decisions too, though depth 0
+  bool node = false;
+  for (const api::PreflopEditedNode& n : d.edited) {
+    CHECK(!n.edits.empty() && n.actor >= 0 && n.rule >= -2);  // -1 the default rule, -2 the cap
+    if (n.selector == "UTG:F/HJ:F/CO:F/BTN:R/SB:F") {
+      node = true;
+      CHECK(n.path == "F/F/F/R250/F" && n.changed && n.edits.size() == size_t(3));
+    }
+  }
+  CHECK(node);
+  CHECK_EQ(d.outline.nodes[0].subtree_decisions, d.decision_nodes);
+}

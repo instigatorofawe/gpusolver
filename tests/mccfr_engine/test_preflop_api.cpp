@@ -291,6 +291,73 @@ TEST(mc6_nlhe_mccfr_job_save_open_resume) {
   CHECK(json::parse(fc.provenance_json).contains("parent_solution_id"));
 }
 
+// MC21b (mc21.md §9 "Round trips"): a spot with tree.edits (a node edit at the root, a pattern for the BB) saves
+// Full, opens with the edited tree (the added raise at the root) and its edits in the header's spot, and continues
+// bit for bit like an uninterrupted run (2 + 2 = 4 rounds).
+TEST(mc21b_nlhe_mccfr_edited_save_open_resume) {
+  const EquityDirScope equity_dir;
+  json sj = json::parse(hu_pushfold(10));
+  sj["tree"]["edits"] = json::array(
+      {json{{"op", "add_size"}, {"at", "-"}, {"size", "2.5bb"}},
+       json{{"op", "remove_action"}, {"when", {{"position", {"BB"}}, {"facing", "raise"}}}, {"action", "C"}}});
+  const std::string spot = sj.dump();
+  const auto chk = check_spot(spot);
+  CHECK(chk.status.ok());
+  const fs::path full = scratch("mc21b_full.gsol"), cont = scratch("mc21b_cont.gsol"), ref = scratch("mc21b_ref.gsol");
+  Status st;
+  JobRef a(job_create("nlhe_mccfr", st));
+  CHECK(a && st.ok());
+  if (!a) return;
+  const std::string opts = kDet + R"(,"tables_dir":")" + kTables.string() + "\"}";
+  Progress p = run(*a.p, spot, "nlhe_mccfr", opts, 2);
+  CHECK(p.state == JobState::kFinished);
+  if (p.state != JobState::kFinished) std::printf("  edited run failed: %s\n", p.error.message.c_str());
+  CHECK(a->save(full.string(), SaveMode::kFull).status.ok());
+  SolRef opened(solution_open(full.string(), kLoadDefault, st));
+  CHECK(opened && st.ok());
+  if (opened) {
+    NodeQuery q;
+    q.path = "-";
+    q.fields = kStrategy;
+    const NavResult nr = opened->navigate(q);
+    std::string toks;
+    for (const Action& x : nr.node.header.actions) toks += (toks.empty() ? "" : ",") + x.token;
+    CHECK(nr.status.ok() && toks == "F,R250,A1000");
+    // At the BB facing the 2.5bb raise the pattern removed the call.
+    q.path = "R250";
+    const NavResult bb = opened->navigate(q);
+    toks.clear();
+    for (const Action& x : bb.node.header.actions) toks += (toks.empty() ? "" : ",") + x.token;
+    CHECK(bb.status.ok() && toks == "F,A1000");
+  }
+  const auto fa = gs::mccfr_engine::read_preflop_header(full.string());
+  {
+    const json fs_spot = json::parse(fa.spot_json);
+    CHECK(fs_spot["tree"].contains("edits") && fs_spot["tree"]["edits"].size() == 2);
+  }
+  JobRef b(job_create("nlhe_mccfr", st));
+  CHECK(b && b->build_from_file(full.string(), {"nlhe_mccfr", 3, Performance::kBalanced, ""}).ok());
+  Progress pb = wait_for(*b.p, JobState::kReady);
+  if (pb.state != JobState::kReady) std::printf("  resume failed: %s\n", pb.error.message.c_str());
+  CHECK(pb.state == JobState::kReady);
+  CHECK_EQ(pb.iteration, 2u);
+  Targets t;
+  t.target_metric = 0;
+  t.max_iterations = 4;
+  b->go(t);
+  pb = wait_for(*b.p, JobState::kFinished);
+  CHECK_EQ(pb.iteration, 4u);
+  CHECK(b->save(cont.string(), SaveMode::kFull).status.ok());
+  JobRef c(job_create("nlhe_mccfr", st));
+  const Progress pc = run(*c.p, spot, "nlhe_mccfr", opts, 4, 1);
+  CHECK(pc.state == JobState::kFinished);
+  CHECK(c->save(ref.string(), SaveMode::kFull).status.ok());
+  const auto fc = gs::mccfr_engine::read_preflop_header(cont.string());
+  const auto fr = gs::mccfr_engine::read_preflop_header(ref.string());
+  for (const char* sec : {"strategy/preflop", "state/regrets", "state/averages"})
+    CHECK(gs::mccfr_engine::raw_section(fc, sec) == gs::mccfr_engine::raw_section(fr, sec));
+}
+
 // pushfold_exact: the engine's iterations are MC5's solve() bit for bit; NashConv is the primary metric.
 TEST(mc6_pushfold_exact_job_equals_solve) {
   const std::string spot = hu_pushfold(10);
