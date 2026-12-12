@@ -2,10 +2,10 @@
 //
 // MC3 (docs/design/mc3.md). A RulesSpot is the game (blinds, antes, chip unit), the seats (ids and starting
 // stacks, in postflop action order with the button last) and the `tree` object of a preflop-rooted gs.spot/2
-// document with tree.kind "rules": the settings (`max_postflop_players`, `open_limps`, `capped_raises`), the preflop rule list
-// and the postflop matchers. Nothing here assumes a seat count: 2 to 10 seats, any cap, open limps on or off.
-// The executable reference of the semantics is tools/mccfr/rules_tree.py; preflop_tree.hpp compiles a
-// RulesSpot into the public preflop tree.
+// document with tree.kind "rules": the settings (`max_postflop_players`, `open_limps`, `capped_raises`), the
+// preflop rule list and the postflop matchers. Nothing here assumes a seat count: 2 to 10 seats, any cap,
+// open limps on or off. The executable reference of the semantics is tools/mccfr/rules_tree.py;
+// preflop_tree.hpp compiles a RulesSpot into the public preflop tree.
 //
 // Standard library only (the JSON front end keeps nlohmann private), so the MCCFR engine, tools and the
 // stub can use it without the heads-up engine (CTest gs_core_header_check_gs_mccfr_rules).
@@ -149,9 +149,9 @@ void eqr_split(int n, const double* factor, const double* equity, double* share)
 enum class AnteMode : uint8_t { kNone, kEach, kBb };
 
 // tree.capped_raises (MC20a, docs/design/mc20a.md): what an actor held by the cap (rule 1 of spot_v2.md §5.3)
-// may raise. kAllIn ("allin", the default when absent): only the all-in (under pot-limit the maximum), the rule
-// as it was before MC20a. kRules ("rules"): also the raise sizes of its matching rule when that rule allows
-// `raise` (cold 4-bets and squeezes with sizes); calls stay capped either way.
+// may raise. kAllIn ("allin", the default when absent): only the all-in (under pot-limit the maximum), the
+// rule as it was before MC20a. kRules ("rules"): also the raise sizes of its matching rule when that rule
+// allows `raise` (cold 4-bets and squeezes with sizes); calls stay capped either way.
 enum class CappedRaises : uint8_t { kAllIn, kRules };
 const char* capped_raises_name(CappedRaises c);  // "allin", "rules"
 

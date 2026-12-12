@@ -1188,9 +1188,9 @@ TEST(spot_ua5_cap_tiers_heads_up_round_trip) {
   CHECK_STR(gs::api::check_spot(doc.dump()).status.location, "/spot/game/rake/cap_tiers/by");
 }
 
-// MC20a (docs/design/mc20a.md): tree.capped_raises. Absent and "allin" normalize to the same text and spot key as
-// before MC20a (the member is written only when it is "rules"; the key is pinned to main d46b6cd4's); "rules" is
-// kept, a fixed point, and a different key; a bad value is an error at its pointer.
+// MC20a (docs/design/mc20a.md): tree.capped_raises. Absent and "allin" normalize to the same text and spot
+// key as before MC20a (the member is written only when it is "rules"; the key is pinned to main d46b6cd4's);
+// "rules" is kept, a fixed point, and a different key; a bad value is an error at its pointer.
 TEST(spot_mc20a_capped_raises_key) {
   json s = preflop6();
   CHECK(!s["tree"].contains("capped_raises"));

@@ -281,9 +281,9 @@ class RuleCompiler {
         break;
       }
     if (capped) {
-      // Rule 1: fold, check or all-in. With capped_raises "rules" (MC20a) also the raise sizes of the matching
-      // rule when it allows `raise` (the node keeps that rule's index): a raise never closes the round, so it
-      // cannot make a multiway flop, and the calls stay capped (rules 1, 5, 6).
+      // Rule 1: fold, check or all-in. With capped_raises "rules" (MC20a) also the raise sizes of the
+      // matching rule when it allows `raise` (the node keeps that rule's index): a raise never closes the
+      // round, so it cannot make a multiway flop, and the calls stay capped (rules 1, 5, 6).
       if (sp_.capped_raises == CappedRaises::kRules && rule >= 0 && (allow & kAllowRaise)) {
         allow = kAllowFold | kAllowCheck | kAllowAllIn | kAllowRaise;
       } else {

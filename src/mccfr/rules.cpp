@@ -641,7 +641,8 @@ ParsedSpot parse_rules_spot(std::string_view text) {
       sp.capped_raises = CappedRaises::kRules;
     else
       add(d, Diagnostic::kError, tp + "/capped_raises",
-          "capped_raises must be \"allin\" (a capped seat raises all-in only) or \"rules\" (also its rule's sizes)");
+          "capped_raises must be \"allin\" (a capped seat raises all-in only) or \"rules\" (also its rule's "
+          "sizes)");
   }
   if (!t.contains("preflop") || !t["preflop"].is_array()) {
     add(d, Diagnostic::kError, tp + "/preflop", "a rules tree needs a `preflop` rule list");

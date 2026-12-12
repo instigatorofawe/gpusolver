@@ -121,11 +121,11 @@ int fuzz(uint64_t seed, uint64_t count, const testing::FuzzOptions& fo, bool emi
   if (emit) return 0;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   std::printf(
-      "%llu random spots (%llu with a cap above 2, %llu with capped_raises rules, %llu skipped past 200k nodes), "
+      "%llu random spots (%llu with a cap above 2, %llu with capped_raises rules, %llu skipped past 200k "
+      "nodes), "
       "%llu nodes, %.2f s: %llu failures\n",
       (unsigned long long)count, (unsigned long long)multiway_caps, (unsigned long long)capped_rules,
-      (unsigned long long)large,
-      (unsigned long long)nodes, s, (unsigned long long)bad);
+      (unsigned long long)large, (unsigned long long)nodes, s, (unsigned long long)bad);
   return bad ? 1 : 0;
 }
 
@@ -178,10 +178,11 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "mccfr_rules: %s\n", e.what());
     return 2;
   }
-  std::fprintf(stderr,
-               "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
-               "SPOTS.jsonl [MAX]"
-               " | --fuzz SEED N [SEATS [CAP [PL [CR]]]] | --emit SEED N [SEATS [CAP [PL [CR]]]] | --bench SPOT "
-               "[REPS]\n");
+  std::fprintf(
+      stderr,
+      "usage: mccfr_rules --counts SPOT | --paths SPOT [--name N] | --check GOLDEN | --batch "
+      "SPOTS.jsonl [MAX]"
+      " | --fuzz SEED N [SEATS [CAP [PL [CR]]]] | --emit SEED N [SEATS [CAP [PL [CR]]]] | --bench SPOT "
+      "[REPS]\n");
   return 2;
 }

@@ -202,8 +202,8 @@ json random_spot(uint64_t seed, uint64_t index, const FuzzOptions& o) {
       for (json& a : x["allow"])
         if (spell_max && a == "allin") a = "max";
   }
-  // MC20a: tree.capped_raises, drawn last (and only when asked) so the earlier draws are those of before MC20a:
-  // "rules" in capped_rules_pct percent of the spots, the rest absent or "allin" (the same trees).
+  // MC20a: tree.capped_raises, drawn last (and only when asked) so the earlier draws are those of before
+  // MC20a: "rules" in capped_rules_pct percent of the spots, the rest absent or "allin" (the same trees).
   if (o.capped_rules_pct > 0) {
     if (r.uniform() * 100 < o.capped_rules_pct)
       doc["tree"]["capped_raises"] = "rules";
@@ -286,12 +286,14 @@ std::string check_properties(const PreflopTree& t) {
         // Pot-limit (pl3r.md §2): no raise above the maximum, an all-in only where it is at most the maximum.
         const int64_t pmax = sp.limit == Limit::kPotLimit ? pot_limit_max(cur, pot, c[size_t(p)])
                                                           : std::numeric_limits<int64_t>::max();
-        // Rule 1 (spot_v2.md §5.3): an actor whose entry would put more than max_postflop_players seats in the
-        // pot (live and entered, or all-in) raises only all-in (under pot-limit: the maximum) unless
-        // capped_raises is "rules" (MC20a); either way no flop root above the cap (checked at the roots above).
+        // Rule 1 (spot_v2.md §5.3): an actor whose entry would put more than max_postflop_players seats in
+        // the pot (live and entered, or all-in) raises only all-in (under pot-limit: the maximum) unless
+        // capped_raises is "rules" (MC20a); either way no flop root above the cap (checked at the roots
+        // above).
         int in_pot_after = 0;
         for (int q = 0; q < n; ++q)
-          in_pot_after += t.is_live(id, q) && (((vol[size_t(id)] >> q) & 1) || t.behind(id, q) == 0 || q == p);
+          in_pot_after +=
+              t.is_live(id, q) && (((vol[size_t(id)] >> q) & 1) || t.behind(id, q) == 0 || q == p);
         const bool capped = in_pot_after > sp.max_postflop_players;
         int last_kind = -1;
         int64_t last_raise = cur;

@@ -77,8 +77,8 @@ json records() {
   for (const json& c : g["cases"]) {
     if (c.contains("game") && (c["game"].value("limit", "nl") != "nl" || c["game"].value("variant", "nlhe") != "nlhe"))
       continue;
-    // MC20a's cases (capped_raises and its reference cases) postdate the pinned main; the existing records must
-    // stay byte for byte, which is what this test pins.
+    // MC20a's cases (capped_raises and its reference cases) postdate the pinned main; the existing records
+    // must stay byte for byte, which is what this test pins.
     if (c.value("source", "").find("MC20a") != std::string::npos) continue;
     out.push_back(record(c["name"].get<std::string>(), pl8test::case_spot(g, c), false));
   }

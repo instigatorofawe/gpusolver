@@ -1,8 +1,8 @@
-// MC20a (docs/design/mc20a.md): tree.capped_raises. "allin" (the default when absent) is rule 1 of spot_v2.md §5.3
-// as before MC20a: a capped actor folds, checks or goes all-in. "rules": it may also raise the sizes of its matching
-// rule (cold 4-bets, squeezes); calls stay capped, so no flop root is above the cap. The goldens of both values run
-// in mccfr_rules_tree_counts; the node-for-node comparison with tools/mccfr/rules_tree.py is the CTest
-// gpusolver_mccfr_compiler_diff (half its spots draw "rules").
+// MC20a (docs/design/mc20a.md): tree.capped_raises. "allin" (the default when absent) is rule 1 of spot_v2.md
+// §5.3 as before MC20a: a capped actor folds, checks or goes all-in. "rules": it may also raise the sizes of
+// its matching rule (cold 4-bets, squeezes); calls stay capped, so no flop root is above the cap. The goldens
+// of both values run in mccfr_rules_tree_counts; the node-for-node comparison with tools/mccfr/rules_tree.py
+// is the CTest gpusolver_mccfr_compiler_diff (half its spots draw "rules").
 #include <fstream>
 #include <sstream>
 
@@ -45,7 +45,8 @@ CompileResult compile_doc(const json& doc) { return compile_json(doc.dump()); }
 
 bool has(const Diagnostics& d, int32_t severity, const std::string& pointer, const std::string& text = "") {
   for (const Diagnostic& x : d)
-    if (x.severity == severity && x.pointer == pointer && x.message.find(text) != std::string::npos) return true;
+    if (x.severity == severity && x.pointer == pointer && x.message.find(text) != std::string::npos)
+      return true;
   return false;
 }
 
@@ -93,8 +94,8 @@ TEST(mc20a_capped_raises_parse) {
   CHECK(has(compile_json(doc.dump()).diagnostics, Diagnostic::kError, "/spot/tree/capped_raises"));
 }
 
-// The 6-max blueprint profile: squeezes and cold 4-bets get their rule's sizes; the opener facing them is capped
-// too (no call); once the opener folds the pot is heads-up again and the 3-bettor may call or 5-bet.
+// The 6-max blueprint profile: squeezes and cold 4-bets get their rule's sizes; the opener facing them is
+// capped too (no call); once the opener folds the pot is heads-up again and the 3-bettor may call or 5-bet.
 TEST(mc20a_squeeze_and_cold_4bet) {
   using V = std::vector<std::string>;
   const json spot = case_spot("v1_6_100bb");
@@ -142,7 +143,8 @@ TEST(mc20a_squeeze_and_cold_4bet) {
   CHECK(hu.ok && hu.tree.counts().decisions == 14 && hu.tree.counts().flop_roots == 7);
 }
 
-// Pot-limit: a capped seat raises its rule's sizes, clamped to the maximum (with the warning), or the maximum.
+// Pot-limit: a capped seat raises its rule's sizes, clamped to the maximum (with the warning), or the
+// maximum.
 TEST(mc20a_pot_limit) {
   using V = std::vector<std::string>;
   const json spot = case_spot("plo_menu_6_100bb");
@@ -165,7 +167,8 @@ TEST(mc20a_pot_limit) {
         p0.tree.counts().actions == p1.tree.counts().actions);
 }
 
-// Caps 3 and 4: three- and four-way flop roots at most; with 3 seats and cap 3 nobody is capped (the same tree).
+// Caps 3 and 4: three- and four-way flop roots at most; with 3 seats and cap 3 nobody is capped (the same
+// tree).
 TEST(mc20a_caps_and_short_stacks) {
   using V = std::vector<std::string>;
   for (int cap : {3, 4}) {
@@ -187,8 +190,8 @@ TEST(mc20a_caps_and_short_stacks) {
   CHECK(sa.ok && sr.ok);
   CHECK(tokens(sa.tree, "R250/C/A350") == (V{"F", "C"}));
   CHECK(tokens(sr.tree, "R250/C/A350") == (V{"F", "C"}));
-  // It calls all-in behind an open and a 3-bet: the capped opener may 4-bet; the 3-bettor then may not call (a
-  // three-way flop with the all-in BB, rule 5).
+  // It calls all-in behind an open and a 3-bet: the capped opener may 4-bet; the 3-bettor then may not call
+  // (a three-way flop with the all-in BB, rule 5).
   CHECK(tokens(sa.tree, "R250/R1000/C") == (V{"F", "A10000"}));
   CHECK(tokens(sr.tree, "R250/R1000/C") == (V{"F", "R2200", "A10000"}));
   CHECK(tokens(sr.tree, "R250/R1000/C/R2200") == (V{"F", "A10000"}));
