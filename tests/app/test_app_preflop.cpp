@@ -93,11 +93,17 @@ TEST(app_preflop_positions) {
 }
 
 TEST(app_preflop_default_preset_is_the_users_game) {
-  // The default preset compiles to exactly the spot of schemas/examples/v2/6max_100bb.ispot (the user's game).
+  // The default preset is the spot of schemas/examples/v2/6max_100bb.ispot (the user's game) with MC20b's sizes:
+  // the same game and seats, the rules with SB / BB 3-bets, squeeze, 4-bets in / out of position and cold, and
+  // tree.capped_raises "rules" (the example keeps MC7's seven rules: golden profile v1; test_app_mc20b.cpp).
   const auto& presets = preflop_presets();
   CHECK(!presets.empty() && presets.front().key == "6max_100bb");
   const json example = spot_of(test::read_text(test::source_path("schemas/examples/v2/6max_100bb.ispot")));
-  CHECK(json::parse(preflop_spot_json(presets.front().setup)) == example);
+  json preset = json::parse(preflop_spot_json(presets.front().setup));
+  CHECK(preset["tree"]["capped_raises"] == "rules" && preset["tree"]["preflop"].size() == 11);
+  preset["tree"].erase("capped_raises");
+  preset["tree"]["preflop"] = example["tree"]["preflop"];
+  CHECK(preset == example);
   CHECK(presets.front().title == "6-max 100bb, rake-free");
   // Every preset reads back as itself and compiles without errors.
   for (const auto& p : presets) {
@@ -130,9 +136,10 @@ TEST(app_preflop_setup_round_trip_and_custom) {
   const json lj = json::parse(preflop_spot_json(s));
   CHECK(lj["tree"]["open_limps"] == true && lj["tree"]["max_postflop_players"] == 2);
   CHECK(preflop_setup_from_spot(lj.dump()) == s);
-  // A rule list that is no profile: custom, kept verbatim.
+  // A rule list that is no profile: custom, kept verbatim (MC20b: several sizes are the profile's; a note is not).
   json c = json::parse(preflop_spot_json(PreflopSetup{}));
   c["tree"]["preflop"][1]["raise"] = {"2.5bb", "3bb"};
+  c["tree"]["preflop"][1]["note"] = "two opens";
   const auto cs = preflop_setup_from_spot(c.dump());
   CHECK(cs && cs->profile == PreflopProfile::kCustom);
   CHECK(json::parse(preflop_spot_json(*cs)) == c);
@@ -300,7 +307,7 @@ TEST(app_preflop_spot_list) {
   size_t unopened = 0;
   for (const auto& e : spots) unopened += e.group == "Unopened";
   CHECK(unopened == 5);  // UTG, HJ, CO, BTN, SB
-  CHECK(spots.size() == 197);
+  CHECK(spots.size() == 363);  // MC20b: squeezes and cold 4-bets with sizes (197 with all-in only)
   // Groups in order.
   CHECK(std::is_sorted(spots.begin(), spots.end(), [](const SpotEntry& a, const SpotEntry& b) {
     auto rank = [](const std::string& g) {
@@ -348,7 +355,8 @@ TEST(app_preflop_spot_list) {
   CHECK(p3s.size() == 6);
   CHECK(find_in(p3s, "A1000/F") && find_in(p3s, "A1000/F")->title == "BB vs BTN all-in");
   CHECK(find_in(p3s, "F/A1000") && find_in(p3s, "F/A1000")->title == "BB vs SB all-in");
-  // The walk stays well under its query cap at 10 seats (1337 queries on the stub).
+  // The walk stays under its query cap at 10 seats (MC20b: 3,599 queries of 4,000 on the stub with sized
+  // third-player raises; 1,337 with all-in only).
   PreflopSetup ten;
   ten.seats = 10;
   SpotDocument td = preflop_document(ten);
@@ -362,7 +370,7 @@ TEST(app_preflop_spot_list) {
     ++queries;
     return s10->line(p);
   });
-  CHECK(tens.size() == 976 && queries == 1337);
+  CHECK(tens.size() == 2668 && queries == 3599);
 }
 
 TEST(app_preflop_tab_model) {
@@ -376,7 +384,7 @@ TEST(app_preflop_tab_model) {
   CHECK(m.choice("pf.seats") == 4 && m.choice("pf.rake") == 0 && m.choice("pf.profile") == 0);
   CHECK(m.can_build());
   CHECK(m.seats_line() == "UTG 100bb · HJ 100bb · CO 100bb · BTN 100bb · SB 100bb · BB 100bb");
-  CHECK(m.rule_lines().size() == 7 && m.rule_lines().front() == "Unopened, SB: fold, call, raise 3bb");
+  CHECK(m.rule_lines().size() == 11 && m.rule_lines().front() == "Unopened, SB: fold, call, raise 3bb");
   CHECK(m.cap_line().find("max players postflop 2") != std::string::npos);
   // Stack: typing keeps a draft; Return commits one undo step.
   m.edit_field(PreflopTabModel::kStack, "40");
@@ -423,6 +431,7 @@ TEST(app_preflop_tab_model) {
   // A custom rule list: shown, kept, seats locked.
   json c = spot_of(w.document().doc().spot_json);
   c["tree"]["preflop"][0]["raise"] = {"3bb", "4bb"};
+  c["tree"]["preflop"][1]["note"] = "mine";  // MC20b: several sizes are the profile's; a note is not
   CHECK(w.edit_spot("Paste", c.dump()));
   m.sync();
   CHECK(m.choice("pf.profile") == 2 && !m.choice_enabled("pf.seats") && !m.custom_note().empty());
