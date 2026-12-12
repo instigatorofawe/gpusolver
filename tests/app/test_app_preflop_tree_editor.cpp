@@ -474,3 +474,31 @@ TEST(app_mc21b_setup_tab) {
   CHECK(edits_of(w.document().doc().spot_json).empty() && w.document().undo_stack().size() == before + 1 &&
         m.tree_edits_text() == "No edits");
 }
+
+// 10-max (the largest standard tree): opening, a step, an edit and the setup tab's reading stay bounded (depth-1
+// queries; the whole outline only for Spots ▾). Prints the times; the bound is loose (a slow CI machine).
+TEST(app_mc21b_ten_max_bounded) {
+  PreflopSetup s = find_preflop_preset("6max_100bb")->setup;
+  s.seats = 10;
+  const std::string spot = preflop_spot_json(s);
+  ManualPoster ui;
+  PreflopTreeEditorModel m(ui.poster());
+  auto t0 = std::chrono::steady_clock::now();
+  m.open(spot, false);
+  wait_idle(m, ui);
+  const double open_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(m.error_text().empty() && m.seats().size() == 10 && m.decisions() > 10000);
+  t0 = std::chrono::steady_clock::now();
+  CHECK(step(m, ui, "F"));
+  CHECK(m.add_size("3bb"));
+  wait_idle(m, ui);
+  const double edit_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(m.edits().size() == 1);
+  t0 = std::chrono::steady_clock::now();
+  const gs::api::TreeDescription d = gs::api::describe_tree(m.applied_spot_json(), "-", 0);
+  const double tab_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(d.status.ok() && d.edited.size() == 1);
+  std::printf("  10-max: %lld decisions; open %.1f ms, step + edit %.1f ms, setup read %.1f ms\n",
+              (long long)m.decisions(), open_ms, edit_ms, tab_ms);
+  CHECK(open_ms < 2000 && edit_ms < 4000 && tab_ms < 1000);
+}
