@@ -1689,6 +1689,9 @@ static CheckResult check_preflop_impl(const std::string& text) {
   t["kind"] = "rules";
   t["max_postflop_players"] = r.max_postflop_players;
   t["open_limps"] = r.open_limps;
+  // MC20a: tree.capped_raises is written only when it is "rules". "allin" is the default and the only behaviour
+  // before MC20a, so a spot without the member or with "allin" normalizes (and keys) exactly as before.
+  if (r.capped_raises == mccfr::rules::CappedRaises::kRules) t["capped_raises"] = "rules";
   const json* tj = member(s, "tree");
   json pre = json::array();
   static const char* kAllow[] = {"fold", "check", "call", "raise", "allin"};

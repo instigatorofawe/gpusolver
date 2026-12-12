@@ -1188,6 +1188,34 @@ TEST(spot_ua5_cap_tiers_heads_up_round_trip) {
   CHECK_STR(gs::api::check_spot(doc.dump()).status.location, "/spot/game/rake/cap_tiers/by");
 }
 
+// MC20a (docs/design/mc20a.md): tree.capped_raises. Absent and "allin" normalize to the same text and spot key as
+// before MC20a (the member is written only when it is "rules"; the key is pinned to main d46b6cd4's); "rules" is
+// kept, a fixed point, and a different key; a bad value is an error at its pointer.
+TEST(spot_mc20a_capped_raises_key) {
+  json s = preflop6();
+  CHECK(!s["tree"].contains("capped_raises"));
+  const auto a = gs::api::check_spot(s.dump());
+  CHECK(a.status.ok());
+  CHECK_STR(a.spot_key, "3:0e45e6fee2d17965d126ceebd7cfdf37");
+  CHECK(!json::parse(a.normalized_json)["tree"].contains("capped_raises"));
+  s["tree"]["capped_raises"] = "allin";
+  const auto b = gs::api::check_spot(s.dump());
+  CHECK_STR(b.normalized_json, a.normalized_json);
+  CHECK_STR(b.spot_key, a.spot_key);
+  s["tree"]["capped_raises"] = "rules";
+  const auto c = gs::api::check_spot(s.dump());
+  CHECK(c.status.ok());
+  CHECK(c.spot_key != a.spot_key);
+  CHECK(json::parse(c.normalized_json)["tree"]["capped_raises"] == "rules");
+  const auto c2 = gs::api::check_spot(c.normalized_json);
+  CHECK_STR(c2.normalized_json, c.normalized_json);
+  CHECK_STR(c2.spot_key, c.spot_key);
+  s["tree"]["capped_raises"] = "sizes";
+  const auto bad = gs::api::check_spot(s.dump());
+  CHECK(!bad.status.ok());
+  CHECK(find_diag(bad.diagnostics, "/tree/capped_raises", 2) != nullptr);
+}
+
 // Preflop-rooted spots: tiers by players dealt in or who saw the flop, checked and normalized (canonical member
 // order, numbers as written); RakeRule from the normalized rake picks the tier as the core does.
 TEST(spot_ua5_cap_tiers_preflop_and_rule) {

@@ -101,6 +101,8 @@ bad = [
     (SIX, ["tree", "preflop"], []),
     (SIX, ["tree", "max_postflop_players"], 4),
     (SIX, ["tree", "open_limps"], "yes"),
+    (SIX, ["tree", "capped_raises"], "sizes"),         # MC20a: allin or rules
+    (SIX, ["tree", "capped_raises"], True),
     (SIX, ["tree", "preflop", 0, "allow"], ["limp"]),
     (SIX, ["tree", "preflop", 0, "allow"], []),
     (SIX, ["tree", "preflop", 0, "raise"], ["2.5"]),   # a unit is required
@@ -152,6 +154,8 @@ good = [
                                                               "three_way": {"5bp+": [1, 1, 1]}}}),
     (SIX, ["tree", "max_postflop_players"], 3),
     (SIX, ["tree", "open_limps"], True),
+    (SIX, ["tree", "capped_raises"], "rules"),
+    (SIX, ["tree", "capped_raises"], "allin"),
     (HU, ["tree", "edits"], [{"op": "add_size", "at": "X/B18", "size": "120c"}]),
 ]
 for name, path, value in good:
