@@ -2432,6 +2432,487 @@
     },
     "max_actions": 3
    }
+  },
+  {
+   "name": "v1_6_100bb_edit_node",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "edits": [
+    {
+     "op": "add_size",
+     "at": "UTG:F/HJ:F/CO:F",
+     "size": "2bb"
+    },
+    {
+     "op": "set_menu",
+     "at": "UTG:F/HJ:F/CO:F/BTN:R2of2",
+     "allow": [
+      "fold",
+      "call",
+      "raise"
+     ],
+     "raise": [
+      "3.5x"
+     ]
+    },
+    {
+     "op": "remove_action",
+     "at": "UTG:F/HJ:F/CO:F/BTN:R1of2/SB:F",
+     "action": "A"
+    },
+    {
+     "op": "remove_action",
+     "at": "F/F/F/R250/SB:R/BB:F",
+     "action": "C"
+    }
+   ],
+   "note": "node edits (mc21.md §4.5): the BTN open gets a second size (2bb, so the 2.5bb open is R2of2), the SB facing the 2.5bb open folds, calls or 3-bets 3.5x (no all-in), the BB facing the 2bb open after an SB fold has no all-in, and the BTN facing an SB 3-bet (chip path input) cannot call",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 540,
+    "actions": 1169,
+    "infosets": 91260,
+    "infoset_actions": 197561,
+    "fold_terminals": 138,
+    "allin_terminals": 438,
+    "allin_terminals_by_players": {
+     "2": 186,
+     "3": 149,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 54,
+    "flop_roots_by_pot_type": {
+     "3bp": 17,
+     "4bp": 18,
+     "limped": 1,
+     "srp": 18
+    },
+    "max_actions": 4
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "v1_6_100bb_edit_remove_raise",
+   "profile": "v1_2sizes",
+   "seats": 6,
+   "stack_bb": 100,
+   "edits": [
+    {
+     "op": "remove_action",
+     "at": "-",
+     "action": "R1of2"
+    },
+    {
+     "op": "remove_action",
+     "at": "UTG:R",
+     "action": "R1of2"
+    }
+   ],
+   "note": "raise removes counted on the node's own raises: the UTG open keeps only its larger size; HJ facing it loses the smaller 3-bet",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 1130,
+    "actions": 2611,
+    "infosets": 190970,
+    "infoset_actions": 441259,
+    "fold_terminals": 443,
+    "allin_terminals": 852,
+    "allin_terminals_by_players": {
+     "2": 442,
+     "3": 261,
+     "4": 117,
+     "5": 29,
+     "6": 3
+    },
+    "flop_roots": 187,
+    "flop_roots_by_pot_type": {
+     "3bp": 53,
+     "4bp": 106,
+     "limped": 1,
+     "srp": 27
+    },
+    "max_actions": 5
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "v1_6_100bb_edit_patterns",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "edits": [
+    {
+     "op": "set_menu",
+     "when": {
+      "level": 2,
+      "aggressor_position": [
+       "SB",
+       "BB"
+      ]
+     },
+     "raise": [
+      "2.5x"
+     ]
+    },
+    {
+     "op": "remove_action",
+     "when": {
+      "level": 1,
+      "opener_position": [
+       "UTG"
+      ]
+     },
+     "action": "C"
+    },
+    {
+     "op": "add_size",
+     "at": "UTG:R",
+     "when": {
+      "level": 1
+     },
+     "size": "2.5x"
+    }
+   ],
+   "note": "pattern edits: 4-bets against a blind 3-bettor are 2.5x (aggressor_position), seats facing an UTG open never flat (opener_position), and every 3-bet decision after an UTG open adds 2.5x (an anchored pattern)",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 572,
+    "actions": 1250,
+    "infosets": 96668,
+    "infoset_actions": 211250,
+    "fold_terminals": 162,
+    "allin_terminals": 458,
+    "allin_terminals_by_players": {
+     "2": 203,
+     "3": 152,
+     "4": 77,
+     "5": 23,
+     "6": 3
+    },
+    "flop_roots": 59,
+    "flop_roots_by_pot_type": {
+     "3bp": 21,
+     "4bp": 26,
+     "limped": 1,
+     "srp": 11
+    },
+    "max_actions": 4
+   },
+   "expect_edits": [
+    [
+     "applied",
+     74,
+     17,
+     -1
+    ],
+    [
+     "applied",
+     5,
+     5,
+     -1
+    ],
+    [
+     "applied",
+     5,
+     5,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "v1_6_100bb_edit_capped_squeeze",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "edits": [
+    {
+     "op": "add_size",
+     "at": "UTG:R/HJ:C",
+     "size": "4x"
+    },
+    {
+     "op": "set_menu",
+     "at": "UTG:R/HJ:C/CO:F",
+     "allow": [
+      "fold",
+      "call",
+      "raise"
+     ],
+     "raise": [
+      "3.5x"
+     ]
+    }
+   ],
+   "note": "capped_raises \"allin\": a node edit gives the capped CO a 4x squeeze over UTG open / HJ call (MC21 §11: edits may give capped seats raise sizes, never calls)",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 603,
+    "actions": 1294,
+    "infosets": 101907,
+    "infoset_actions": 218686,
+    "fold_terminals": 141,
+    "allin_terminals": 498,
+    "allin_terminals_by_players": {
+     "2": 201,
+     "3": 171,
+     "4": 93,
+     "5": 29,
+     "6": 4
+    },
+    "flop_roots": 53,
+    "flop_roots_by_pot_type": {
+     "3bp": 18,
+     "4bp": 18,
+     "limped": 1,
+     "srp": 16
+    },
+    "max_actions": 4
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "v1_6_100bb_edit_limp",
+   "profile": "v1",
+   "seats": 6,
+   "stack_bb": 100,
+   "open_limps": true,
+   "edits": [
+    {
+     "op": "set_menu",
+     "at": "-",
+     "allow": [
+      "fold",
+      "call",
+      "raise"
+     ]
+    }
+   ],
+   "note": "an edit-added open limp needs tree.open_limps (MC21 §11; open_limps on in the case, the v1 rules never limp): the UTG may limp, the BB facing it checks or raises 4x (the profile's rule)",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 589,
+    "actions": 1265,
+    "infosets": 99541,
+    "infoset_actions": 213785,
+    "fold_terminals": 137,
+    "allin_terminals": 487,
+    "allin_terminals_by_players": {
+     "2": 195,
+     "3": 167,
+     "4": 92,
+     "5": 29,
+     "6": 4
+    },
+    "flop_roots": 53,
+    "flop_roots_by_pot_type": {
+     "3bp": 17,
+     "4bp": 17,
+     "limped": 2,
+     "srp": 17
+    },
+    "max_actions": 4
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "plo_menu_6_100bb_edit_clamp",
+   "profile": "plo_menu",
+   "seats": 6,
+   "stack_bb": 100,
+   "game": {
+    "limit": "pl"
+   },
+   "edits": [
+    {
+     "op": "set_menu",
+     "at": "UTG:R1of2",
+     "raise": [
+      "2x",
+      "50bb"
+     ]
+    },
+    {
+     "op": "add_size",
+     "when": {
+      "level": 2
+     },
+     "size": "2.2x"
+    }
+   ],
+   "note": "pot-limit: an edit size above the maximum is played as the maximum (one action, a warning); a 2.2x 4-bet added at the cutoff's 3-bet node",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 6602,
+    "actions": 14649,
+    "infosets": 1115738,
+    "infoset_actions": 2475681,
+    "fold_terminals": 2519,
+    "allin_terminals": 4366,
+    "allin_terminals_by_players": {
+     "2": 2336,
+     "3": 1377,
+     "4": 523,
+     "5": 118,
+     "6": 12
+    },
+    "flop_roots": 1163,
+    "flop_roots_by_pot_type": {
+     "3bp": 99,
+     "4bp": 498,
+     "5bp+": 534,
+     "limped": 1,
+     "srp": 31
+    },
+    "max_actions": 4
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     249,
+     249,
+     -1
+    ]
+   ]
+  },
+  {
+   "name": "v1_3_100bb_edits",
+   "profile": "v1",
+   "seats": 3,
+   "stack_bb": 100,
+   "edits": [
+    {
+     "op": "add_size",
+     "at": "-",
+     "size": "2bb"
+    },
+    {
+     "op": "add_size",
+     "when": {
+      "level": 1,
+      "position": [
+       "BB"
+      ],
+      "opener_position": [
+       "BTN"
+      ]
+     },
+     "size": "5x"
+    },
+    {
+     "op": "remove_action",
+     "at": "BTN:R2of2",
+     "action": "A"
+    }
+   ],
+   "note": "3-handed with edits (its path vectors carry the selector column): the BTN opens 2bb or 2.5bb, the BB facing a BTN open after an SB fold adds a 5x 3-bet (pattern), the SB facing the 2.5bb open has no all-in",
+   "source": "rules_tree.py and the rule compiler (MC21a, docs/design/mc21.md)",
+   "expect": {
+    "decision_nodes": 80,
+    "actions": 207,
+    "infosets": 13520,
+    "infoset_actions": 34983,
+    "fold_terminals": 56,
+    "allin_terminals": 45,
+    "allin_terminals_by_players": {
+     "2": 38,
+     "3": 7
+    },
+    "flop_roots": 27,
+    "flop_roots_by_pot_type": {
+     "3bp": 10,
+     "4bp": 10,
+     "limped": 1,
+     "srp": 6
+    },
+    "max_actions": 5
+   },
+   "expect_edits": [
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ],
+    [
+     "applied",
+     4,
+     4,
+     -1
+    ],
+    [
+     "applied",
+     1,
+     1,
+     -1
+    ]
+   ]
   }
  ]
 }

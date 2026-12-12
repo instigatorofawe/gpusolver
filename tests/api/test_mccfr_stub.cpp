@@ -46,6 +46,8 @@ json case_spot(const json& golden, const json& c) {
   json tree = golden["profiles"][c["profile"].get<std::string>()]["tree"];
   if (c.contains("max_postflop_players")) tree["max_postflop_players"] = c["max_postflop_players"];
   if (c.contains("capped_raises")) tree["capped_raises"] = c["capped_raises"];  // MC20a
+  if (c.contains("open_limps")) tree["open_limps"] = c["open_limps"];  // MC21a
+  if (c.contains("edits")) tree["edits"] = c["edits"];
   return {{"schema", "gs.spot/2"},
           {"game", game},
           {"seats", seats},

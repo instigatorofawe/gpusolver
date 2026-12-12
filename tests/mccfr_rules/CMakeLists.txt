@@ -5,6 +5,7 @@ target_sources(gpusolver_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/test_rule_compiler.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_pl3r.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_mc20a.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_mc21a.cpp
   ${PROJECT_SOURCE_DIR}/src/mccfr/rules_testing.cpp)
 target_include_directories(gpusolver_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_include_directories(gpusolver_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

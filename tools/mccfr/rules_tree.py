@@ -947,6 +947,9 @@ def case_spot(golden, case):
         tree = dict(tree, max_postflop_players=case["max_postflop_players"])
     if "capped_raises" in case:  # MC20a
         tree = dict(tree, capped_raises=case["capped_raises"])
+    for k in ("open_limps", "edits"):  # MC21a
+        if k in case:
+            tree = dict(tree, **{k: case[k]})
     return {
         "schema": "gs.spot/2",
         "game": game,
@@ -960,9 +963,12 @@ def check(golden_file):
     golden = json.loads(pathlib.Path(golden_file).read_text())
     bad = 0
     for case in golden["cases"]:
-        got = counts_json(walk(Spot(case_spot(golden, case))))
+        counts = walk(Spot(case_spot(golden, case)))
+        got = counts_json(counts)
         exp = case["expect"]
         diff = {k: (v, got.get(k)) for k, v in exp.items() if got.get(k) != v}
+        if "expect_edits" in case and [list(x) for x in counts.statuses] != case["expect_edits"]:  # MC21a
+            diff["edits"] = (case["expect_edits"], [list(x) for x in counts.statuses])
         status = "ok" if not diff else "MISMATCH %s" % diff
         print("%-28s %s" % (case["name"], status))
         bad += bool(diff)

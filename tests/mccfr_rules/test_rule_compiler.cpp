@@ -121,6 +121,9 @@ TEST(mccfr_rules_tree_counts) {
       CHECK(d.empty());
       std::cerr << "    " << c["name"].get<std::string>() << " " << d << "\n";
     }
+    if (c.contains("expect_edits")) {  // MC21a: [status, decisions, changed, stale step] per edit
+      CHECK(testing::edit_statuses_json(r) == c["expect_edits"]);
+    }
   }
 }
 

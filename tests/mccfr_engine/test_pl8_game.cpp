@@ -461,6 +461,8 @@ TEST(pl8_game_infoset_goldens) {
       // MC20a: capped_raises "rules" (docs/design/mc20a.md)
       {"plo_menu_6_100bb_capped_rules", 71002672ull, 155742496ull, 580997339ull, 1274402402ull},
       {"plo_pot_6_100bb_capped_rules", 15528240ull, 33455552ull, 127063755ull, 273758524ull},
+      // MC21a: tree.edits (docs/design/mc21.md)
+      {"plo_menu_6_100bb_edit_clamp", 108484064ull, 240712368ull, 887698318ull, 1969689891ull},
   };
   std::ifstream f(fs::path(GPUSOLVER_SOURCE_DIR) / "tests" / "fixtures" / "mccfr" / "tree_counts.json");
   std::stringstream ss;

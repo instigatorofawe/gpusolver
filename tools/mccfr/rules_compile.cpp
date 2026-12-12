@@ -55,7 +55,9 @@ int check(const std::string& file) {
     if (!r.ok) {
       status = "SPOT ERROR " + testing::diagnostics_json(r.diagnostics).dump();
     } else {
-      const auto diff = testing::compare_expect(c["expect"], testing::counts_json(r.tree.counts()));
+      auto diff = testing::compare_expect(c["expect"], testing::counts_json(r.tree.counts()));
+      if (c.contains("expect_edits") && testing::edit_statuses_json(r) != c["expect_edits"])  // MC21a
+        diff.push_back("edits: expected " + c["expect_edits"].dump() + ", got " + testing::edit_statuses_json(r).dump());
       if (!diff.empty()) {
         status = "MISMATCH";
         for (const std::string& x : diff) status += " | " + x;

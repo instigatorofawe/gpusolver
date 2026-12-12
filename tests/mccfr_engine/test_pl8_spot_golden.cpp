@@ -77,9 +77,10 @@ json records() {
   for (const json& c : g["cases"]) {
     if (c.contains("game") && (c["game"].value("limit", "nl") != "nl" || c["game"].value("variant", "nlhe") != "nlhe"))
       continue;
-    // MC20a's cases (capped_raises and its reference cases) postdate the pinned main; the existing records
-    // must stay byte for byte, which is what this test pins.
+    // MC20a's cases (capped_raises and its reference cases) and MC21a's (tree.edits) postdate the pinned main;
+    // the existing records must stay byte for byte, which is what this test pins.
     if (c.value("source", "").find("MC20a") != std::string::npos) continue;
+    if (c.value("source", "").find("MC21a") != std::string::npos) continue;
     out.push_back(record(c["name"].get<std::string>(), pl8test::case_spot(g, c), false));
   }
   json ranged = pl8test::spot("nlhe", "nl", {2333, 1517, 901}, pl8test::menu_rules(), 7, true);
