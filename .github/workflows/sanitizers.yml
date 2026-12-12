@@ -38,7 +38,7 @@ jobs:
   asan-ubsan:
     name: asan+ubsan (linux x86-64 clang, ${{ (github.event_name == 'schedule' || inputs.full) && 'full' || 'fast subset' }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 150
     env:
       FULL: ${{ (github.event_name == 'schedule' || inputs.full) && '1' || '0' }}
     steps:
@@ -75,13 +75,14 @@ jobs:
         run: cmake --build --preset linux-clang-asan
 
       # The test preset sets ASAN_OPTIONS / UBSAN_OPTIONS / LSAN_OPTIONS and GPUSOLVER_TEST_TIME_SCALE.
-      # GPUSOLVER_TEST_TIMES: each case's wall time (-V shows it for passing entries too). Measuring run: the limits
-      # are raised until gpusolver_tests' slow cases are split out (it timed out at 3600 s on 2026-12-12).
+      # GPUSOLVER_TEST_TIMES: each case's wall time (-V shows it for passing entries too). gpusolver_tests and
+      # gpusolver_mccfr_tests run as four shards each in this build (gs_add_suite_test): whole, they took 5,053 s
+      # and 4,640 s on 2026-12-12, past the 3,600 s limit.
       - name: Test (full suite)
         if: env.FULL == '1'
         env:
           GPUSOLVER_TEST_TIMES: '1'
-        run: ctest --preset linux-clang-asan -j 3 --timeout 9000 -V
+        run: ctest --preset linux-clang-asan -j 3 --timeout 3600 -V
 
       - name: Test (fast subset)
         if: env.FULL != '1'

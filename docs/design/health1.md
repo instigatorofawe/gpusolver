@@ -329,7 +329,12 @@ cases 213-484 s, `pl8b_adapter_equals_street_buckets` 102 s). They moved to thei
 `tsan_gpusolver_mccfr_tests_nightly`, label `tsan-nightly`, which the workflow runs on its schedule and on manual
 dispatch; every push and pull request runs label `tsan` (about 9 minutes of tests). The nightly full ASan run also
 found a leak in `tools/mccfr/mc19_evlive.cpp` (the job and solution were never released; the MC19 gate runs it),
-fixed there.
+fixed there. That run also showed the full suite's two largest binaries past the 3,600 s limit (it had happened
+the night before too): under ASan + UBSan `gpusolver_tests` takes 5,053 s (627 cases, the slowest the PLO save /
+open round trips at 110-326 s) and `gpusolver_mccfr_tests` 4,640 s (189 cases, 190-466 s at the top), spread
+over many cases. The runner gained `--shard i/n` (every n-th selected case), and in ASan / UBSan builds both
+binaries are four ctest entries, `<binary>_shard<i>of4` (`gs_add_suite_test`, cmake/GpusolverSanitize.cmake);
+plain and TSan builds keep one entry each.
 
 ```
 cmake --preset macos-asan -G Ninja && cmake --build build/macos-asan -j6 && ctest --preset macos-asan -j3

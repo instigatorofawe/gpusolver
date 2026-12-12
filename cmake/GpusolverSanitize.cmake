@@ -20,6 +20,20 @@ set(GPUSOLVER_SANITIZE "" CACHE STRING
   "Sanitizers to build with: '' (off), 'address,undefined', 'address', 'undefined' or 'thread'")
 set_property(CACHE GPUSOLVER_SANITIZE PROPERTY STRINGS "" "address,undefined" "address" "undefined" "thread")
 
+# gs_add_suite_test(<target>): the ctest entry of a self-registering test binary (tests/test_main.cpp). In an
+# ASan / UBSan build, where the large binaries outgrew one entry's time limit (gpusolver_tests 5,053 s and
+# gpusolver_mccfr_tests 4,640 s in the nightly full run, 2026-12-12), it is four entries <target>_shard<i>of4,
+# each running every fourth case (`--shard i/4`), which ctest -j can also run side by side.
+function(gs_add_suite_test target)
+  if(GPUSOLVER_SANITIZE MATCHES "address|undefined")
+    foreach(i RANGE 0 3)
+      add_test(NAME ${target}_shard${i}of4 COMMAND ${target} --shard ${i}/4)
+    endforeach()
+  else()
+    add_test(NAME ${target} COMMAND ${target})
+  endif()
+endfunction()
+
 if(GPUSOLVER_SANITIZE STREQUAL "")
   return()
 endif()

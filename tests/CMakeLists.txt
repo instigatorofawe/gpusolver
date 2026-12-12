@@ -18,7 +18,7 @@ target_link_libraries(gpusolver_tests PRIVATE gpusolver_gpu gpusolver_canon)  # 
 # Lets tests read checked-in data files (e.g. bench/data/).
 target_compile_definitions(gpusolver_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
-add_test(NAME gpusolver_tests COMMAND gpusolver_tests)
+gs_add_suite_test(gpusolver_tests)  # four shards in ASan / UBSan builds (cmake/GpusolverSanitize.cmake)
 
 # gs::api / session / contract tests (docs/design/gui.md §6.1): tests/api, compiled into gpusolver_tests (prefix api_).
 if(GPUSOLVER_BUILD_API)
