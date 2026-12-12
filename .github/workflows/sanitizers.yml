@@ -2,7 +2,8 @@
 #   asan-ubsan  AddressSanitizer + UndefinedBehaviorSanitizer (+ LeakSanitizer, Linux only) over ctest. Push to
 #               main and pull requests: the fast subset (tools/sanitizers/fast_skip.txt leaves out the slowest
 #               ctest entries and test cases). Nightly and manual dispatch: the full suite (about an hour).
-#   tsan        ThreadSanitizer over the concurrency tests (ctest -L tsan: tests/CMakeLists.txt), every event.
+#   tsan        ThreadSanitizer over the concurrency tests (ctest -L '^tsan$': tests/CMakeLists.txt), every event;
+#               nightly and manual dispatch also the slow numeric cases (label tsan-nightly, about 45 min).
 # Separate from ci.yml: a sanitizer report never hides the plain build's result, and the jobs can be re-run alone.
 name: Sanitizers
 
@@ -86,9 +87,9 @@ jobs:
           ctest --preset linux-clang-asan -j 3 --timeout 1800 -E "$exclude"
 
   tsan:
-    name: tsan (linux x86-64 clang, concurrency tests)
+    name: tsan (linux x86-64 clang, concurrency tests${{ github.event_name != 'push' && github.event_name != 'pull_request' && ' + nightly' || '' }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -117,8 +118,15 @@ jobs:
 
       # The test preset sets TSAN_OPTIONS (halt on the first report, tools/sanitizers/tsan.supp) and
       # GPUSOLVER_TEST_TIME_SCALE.
-      # GPUSOLVER_TEST_TIMES: each case's wall time, and the running case's name if ctest kills a binary.
+      # GPUSOLVER_TEST_TIMES: each case's wall time, and the running case's name if ctest kills a binary (-V shows
+      # them for passing entries too).
       - name: Test
         env:
           GPUSOLVER_TEST_TIMES: '1'
-        run: ctest --preset linux-clang-tsan -L tsan --timeout 6000 -V
+        run: ctest --preset linux-clang-tsan -L '^tsan$' --timeout 1800 -V
+
+      - name: Test (nightly cases)
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        env:
+          GPUSOLVER_TEST_TIMES: '1'
+        run: ctest --preset linux-clang-tsan -L '^tsan-nightly$' --timeout 4500 -V

@@ -320,9 +320,20 @@ runs need: several filters (a case runs when its name contains any of them), `-n
 `GPUSOLVER_TEST_SKIP=a,b,...` (more exclusions, from the environment, so ctest entries stay as they are) and
 `GPUSOLVER_TEST_TIMES=1` (each case's wall time after its line).
 
+**Follow-up, 2026-12-12 (branch `ci/sanitizer-fixes`).** The runner now flushes its output after every case, and
+with `GPUSOLVER_TEST_TIMES` it prints `[ RUN ]  name` before each case. Before, a binary that ctest killed at its
+timeout showed only the cases that happened to be flushed, so the TSan timeouts of `tsan_gpusolver_mccfr_tests`
+(4 of 5 runs on main on 2026-12-11/12, 2,400 s limit) could not be located. A timing run (2,916 s in all) put
+2,650 s in eight multi-threaded numeric cases (`chip_unit_es_evaluator_lbr_match_unit_1` 853 s, six `mc11c_fw_*`
+cases 213-484 s, `pl8b_adapter_equals_street_buckets` 102 s). They moved to their own entry,
+`tsan_gpusolver_mccfr_tests_nightly`, label `tsan-nightly`, which the workflow runs on its schedule and on manual
+dispatch; every push and pull request runs label `tsan` (about 9 minutes of tests). The nightly full ASan run also
+found a leak in `tools/mccfr/mc19_evlive.cpp` (the job and solution were never released; the MC19 gate runs it),
+fixed there.
+
 ```
 cmake --preset macos-asan -G Ninja && cmake --build build/macos-asan -j6 && ctest --preset macos-asan -j3
-cmake --preset macos-tsan -G Ninja && cmake --build build/macos-tsan -j6 && ctest --preset macos-tsan -L tsan -j2
+cmake --preset macos-tsan -G Ninja && cmake --build build/macos-tsan -j6 && ctest --preset macos-tsan -L '^tsan$' -j2   # -L '^tsan-nightly$': the slow cases
 ```
 
 ### 2. What runs where

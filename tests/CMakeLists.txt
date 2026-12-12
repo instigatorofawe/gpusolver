@@ -168,7 +168,8 @@ add_subdirectory(abs)
 # backend's shards and syncs, the MCCFR trainers in Hogwild and deterministic mode, the preflop / flop engines'
 # jobs, the app's job model and query worker) and by time: TSan runs them 5-15x slower, so the long numeric
 # cases (brute-force references, multi-minute solves) stay with the ASan job. The plain entries above still
-# exist in the TSan build; run them with ctest -LE tsan when there is time.
+# exist in the TSan build; run them with ctest -LE tsan when there is time. The slowest multi-threaded numeric
+# cases have their own entry, label tsan-nightly (run on the workflow's schedule).
 if(GPUSOLVER_SANITIZE STREQUAL "thread")
   add_test(NAME tsan_gpusolver_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_tests> COMMAND gpusolver_tests
     thread_pool
@@ -200,7 +201,19 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread")
     -mc14_flop_sampled_best_response -mc14_river_exact_best_response -mc14_api_three_way_flop_solve_save_open
     -mc19_values_hu_equity_leaves_exact -mc19_values_3way_pushfold_vs_brute_force -mc8_class_game_leaves_match_es_game
     -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown
-    -pl8_classes_plo5_orbits)  # PL8: a single-threaded brute force over 2.6M hands x 24 suit permutations
+    -pl8_classes_plo5_orbits  # PL8: a single-threaded brute force over 2.6M hands x 24 suit permutations
+    # The nightly entry's cases (below): about 2,650 s of the binary's 2,916 s under TSan (CI, 2026-12-12).
+    -chip_unit_es_evaluator_lbr_match_unit_1 -mc11c_fw_coupling_values_match_evaluator
+    -mc11c_fw_coupling_flop_sampling -mc11c_fw_preflop_reaches_reference -mc11c_fw_harness_reduced_game
+    -mc11c_fw_coupling_nashconv_falls -mc11c_fw_gpu_host_device_parity -pl8b_adapter_equals_street_buckets)
+  # Label tsan-nightly: the multi-threaded numeric cases too slow for every push (52-853 s each under TSan); the
+  # sanitizers workflow runs them on its schedule and on manual dispatch (ctest -L '^tsan-nightly$').
+  add_test(NAME tsan_gpusolver_mccfr_tests_nightly WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_mccfr_tests>
+    COMMAND gpusolver_mccfr_tests
+    chip_unit_es_evaluator_lbr_match_unit_1 mc11c_fw_coupling_values_match_evaluator
+    mc11c_fw_coupling_flop_sampling mc11c_fw_preflop_reaches_reference mc11c_fw_harness_reduced_game
+    mc11c_fw_coupling_nashconv_falls mc11c_fw_gpu_host_device_parity pl8b_adapter_equals_street_buckets)
+  set_tests_properties(tsan_gpusolver_mccfr_tests_nightly PROPERTIES LABELS tsan-nightly)
   # The app core: JobModel, the query worker, loaders, the registry, workspaces; not the real-engine exact solve.
   add_test(NAME tsan_gpusolver_app_tests WORKING_DIRECTORY $<TARGET_FILE_DIR:gpusolver_app_tests> COMMAND gpusolver_app_tests -app_ua2_real_engine)
   # The ES trainer's deterministic mode at 6 seats on several threads, against the same game relabeled.
