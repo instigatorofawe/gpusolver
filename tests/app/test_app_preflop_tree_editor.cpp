@@ -154,6 +154,8 @@ TEST(app_mc21b_editor_node_ops) {
   m.preview_size("11bb");
   wait_idle(m, ui);
   CHECK(m.size_preview() == "→ Raise 11bb" && !m.size_preview_error());
+  m.preview_size("11.5bb");  // a preview in flight does not hold an op back (typing, then Return)
+  CHECK(m.busy());
   CHECK(m.add_size("11bb"));
   wait_idle(m, ui);
   CHECK(m.edits().size() == 1 && m.dirty() && m.can_apply());

@@ -254,7 +254,7 @@ class PreflopTreeEditorModel {
   struct Shared;
 
   void stage(Draft next, const std::string& status);
-  void submit(std::function<void(bool)> on_done = {});
+  void submit(std::function<void(bool)> on_done = {}, bool preview_only = false);
   void apply_result(Result r);
   void rebuild_rows();
   void rebuild_edit_rows();
@@ -273,7 +273,8 @@ class PreflopTreeEditorModel {
   UiPoster post_;
   std::shared_ptr<Shared> shared_;
   bool read_only_ = false;
-  bool busy_ = false;
+  bool busy_ = false;          // a query in flight
+  bool view_pending_ = false;  // ... one that changes the view (not a size preview): ops wait for it
   uint64_t revision_ = 0, revision_draft_ = 0, spots_rev_ = ~uint64_t(0);
 
   std::string base_spot_;    // the document's spot (its edits are the "original")
