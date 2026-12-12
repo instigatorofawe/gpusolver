@@ -33,15 +33,28 @@ class PreflopTabModel {
   explicit PreflopTabModel(Workspace& ws);
 
   // ---- Text fields (index = PreflopTabModel::Field order; the .slint side binds by index).
+  // The game's size fields are lists ("4x, 5.5x"; PreflopSizes). MC20b appended its fields after UA3's, so the
+  // indices of the earlier fields stay (index 5 was the blinds' 3-bet, now the SB's; 6 the 4-bet, now in position).
   enum FieldId : int {
-    kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetOop, kFourbet,  // the game
-    kMaxSeconds, kMaxIterations, kTarget, kThreads,                              // the calculation
+    kStack = 0, kOpen, kSbOpen, kBbVsLimp, kThreebetIp, kThreebetSb, kFourbetIp,  // the game
+    kMaxSeconds, kMaxIterations, kTarget, kThreads,                               // the calculation
     // UA3: the Postflop section (tree.postflop's sizes, both roles; the betting cap of every street, in bets:
     // tree.raise_cap + 1, as the HU tree tab shows it).
     kPostflopFlopBet, kPostflopFlopRaise, kPostflopTurnBet, kPostflopTurnRaise, kPostflopRiverBet,
     kPostflopRiverRaise, kPostflopRaiseCap,
+    // MC20b: the BB's 3-bet, the squeeze, the 4-bet out of position, the cold 4-bet ("" = the general sizes for
+    // the optional ones), and one open per non-blind position (slot k = the k-th of open_positions(seats): UTG ..
+    // BTN; "" = the default open; disabled past the seat count).
+    kThreebetBb, kSqueeze, kFourbetOop, kColdFourbet,
+    kOpenAt0, kOpenAtLast = kOpenAt0 + 7,
     kFieldCount
   };
+  static bool size_field(int i) {
+    return (i >= kOpen && i <= kFourbetIp) || (i >= kThreebetBb && i <= kOpenAtLast);
+  }
+  static bool optional_size_field(int i) {  // "" = no rule of its own
+    return i == kSqueeze || i == kColdFourbet || (i >= kOpenAt0 && i <= kOpenAtLast);
+  }
   struct Field {
     std::string id, label, text, placeholder, tip, message;
     bool enabled = true;
@@ -54,7 +67,8 @@ class PreflopTabModel {
   void commit_field(int index);
 
   // ---- Choices and flags (ids: "pf.profile", "pf.seats", "pf.rake", "pf.mode", "pf.perf", "pf.abstraction" (UA3),
-  // "pf.stop_on" (MC18); "pf.open_limps", "pf.postflop"). MC18: "pf.stop_on" is the stop metric, Targets::target_seat:
+  // "pf.stop_on" (MC18), "pf.capped_raises" (MC20b: tree.capped_raises, item 0 "allin" / absent, 1 "rules"; not
+  // for push / fold); "pf.open_limps", "pf.postflop"). MC18: "pf.stop_on" is the stop metric, Targets::target_seat:
   // item 0 the primary metric, then one item per seat whose best-response gain the job reports (gain_pct_seat<s>:
   // locks on an exact game, the seats it covers; stop_on_seats()). A chosen seat whose gain is not reported keeps its
   // item, marked "not reported" (the job then stops on the primary metric, and the target's label and unit say so).
@@ -75,6 +89,9 @@ class PreflopTabModel {
   const PreflopSetup& setup() const { return setup_; }
   bool readable() const { return readable_; }  // false: not a preflop spot this tab reads (controls disabled)
   std::string seats_line() const;                // "UTG 100bb · HJ 100bb · ... · BB 100bb" (preflop order)
+  // MC20b: the positions of the per-position open fields (kOpenAt0 + k), open_positions(seats); empty heads-up
+  // and when the spot is not readable.
+  std::vector<std::string> open_positions() const;
   std::vector<std::string> rule_lines() const;   // the rules tree in words, one line per rule
   std::string cap_line() const;                  // the heads-up cap and open limps as settings
   std::string custom_note() const;               // why a profile / rake is "custom", "" otherwise
@@ -195,7 +212,8 @@ class PreflopTabModel {
   uint64_t pending_build_ = 0;
   bool readable_ = true;  // the document's spot is a preflop spot the setup reads
   std::vector<Field> fields_;
-  std::vector<std::optional<std::string>> drafts_;  // an uncommitted (or invalid) text per field
+  std::vector<std::optional<std::string>> drafts_;
+  int open_seats_ = -1;  // the seat count the per-position open fields were last labelled for  // an uncommitted (or invalid) text per field
   uint64_t revision_ = 0;
   std::string diag_;
   mutable std::string est_key_, est_text_;  // tree_rows(): the estimate of the spot it was asked for

@@ -60,7 +60,8 @@ if(GPUSOLVER_BUILD_TESTS)
   add_executable(gpusolver_app_tests tests/test_main.cpp ${_gs_app_test_sources})
   target_include_directories(gpusolver_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests ${PROJECT_SOURCE_DIR}/tests/app)
   target_include_directories(gpusolver_app_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
-  target_link_libraries(gpusolver_app_tests PRIVATE gpusolver_app gpusolver_options)
+  # MC20b: the preset tests walk the compiled rules tree (gs_mccfr_rules' PreflopTree; src/app itself stays on gs::api).
+  target_link_libraries(gpusolver_app_tests PRIVATE gpusolver_app gpusolver_options gs_mccfr_rules)
   target_compile_definitions(gpusolver_app_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   add_test(NAME gpusolver_app_tests COMMAND gpusolver_app_tests)
   # The macOS CI runner takes 101-110 s for this binary on main (2026-12-11) and UA7's tests add about 10 s;

@@ -24,13 +24,16 @@ struct FieldSpec {
 constexpr FieldSpec kFields[] = {
     {"pf.stack", "Stack", "100", "Every seat's stack in big blinds (equal stacks); blinds 0.5 / 1"},
     {"pf.open", "Open", "2.5bb",
-     "First raise of the seats after the blinds, in bb (2.5bb) or as a multiple (3x)"},
-    {"pf.sb_open", "SB open", "3bb", "The small blind's raise when folded to"},
+     "First raise of the seats after the blinds, in bb (2.5bb) or as a multiple (3x); several sizes: 2.2bb, 3bb"},
+    {"pf.sb_open", "SB open", "3bb", "The small blind's raise when folded to (heads-up: the button's open)"},
     {"pf.bb_vs_limp", "BB vs limp", "4x", "The big blind's raise over the small blind's limp"},
-    {"pf.3bet_ip", "3-bet", "3x",
-     "Re-raise of a seat after the blinds facing an open (a multiple of the open)"},
-    {"pf.3bet_oop", "3-bet from the blinds", "4x", "Re-raise of the small and big blind facing an open"},
-    {"pf.4bet", "4-bet", "2.2x", "Re-raise facing a 3-bet; after it only fold, call or all-in"},
+    {"pf.3bet_ip", "3-bet IP", "3x",
+     "Re-raise of a seat after the blinds facing an open (a multiple of the open; several: 3x, 4x)"},
+    {"pf.3bet_sb", "SB 3-bet", "4x",
+     "The small blind's re-raise facing an open (also over the big blind's raise of its limp)"},
+    {"pf.4bet_ip", "4-bet IP", "2.2x",
+     "Re-raise facing a 3-bet by a seat that acts after the 3-bettor postflop; facing a 4-bet only fold, call or "
+     "all-in"},
     {"pf.max_seconds", "Stop after", "none", "Stop the solve after this many seconds (empty: no time limit)"},
     {"pf.max_iter", "Max iterations", "none",
      "Stop after this many iterations (rounds of sampled traversals per seat; empty: no limit)"},
@@ -49,6 +52,23 @@ constexpr FieldSpec kFields[] = {
     {"pf.post.raise_cap", "Betting cap", "none",
      "Bets a street, the opening bet included; the last one allowed is all-in only (3: a bet, a raise, then an "
      "all-in; 1: every bet is all-in). One number for every street, or flop / turn / river; empty: no cap"},
+    // MC20b.
+    {"pf.3bet_bb", "BB 3-bet", "5x", "The big blind's re-raise facing an open (often bigger than the small blind's)"},
+    {"pf.squeeze", "Squeeze", "as 3-bet",
+     "Re-raise facing an open and one or more callers, every seat; +1bb/caller adds a big blind per caller "
+     "(4x+2.5bb/caller). Empty: the seat's 3-bet sizes"},
+    {"pf.4bet_oop", "4-bet OOP", "2.5x", "Re-raise facing a 3-bet by a seat that acts before the 3-bettor postflop"},
+    {"pf.cold_4bet", "Cold 4-bet", "as 4-bet",
+     "Re-raise facing a 3-bet with a third player in: a seat not yet in the pot (a cold 4-bet), or the opener or "
+     "caller facing a squeeze. Empty: the 4-bet sizes in or out of position"},
+    {"pf.open.0", "Open 1", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.1", "Open 2", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.2", "Open 3", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.3", "Open 4", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.4", "Open 5", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.5", "Open 6", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.6", "Open 7", "", "This position's open; empty: the Open sizes"},
+    {"pf.open.7", "Open 8", "", "This position's open; empty: the Open sizes"},
 };
 static_assert(std::size(kFields) == PreflopTabModel::kFieldCount);
 
@@ -77,6 +97,7 @@ std::string num_text(double v) {
   return s;
 }
 
+// The size field `i` of the sizes (not the per-position opens).
 std::string& size_of(PreflopSizes& z, int i) {
   switch (i) {
     case PreflopTabModel::kOpen:
@@ -87,10 +108,18 @@ std::string& size_of(PreflopSizes& z, int i) {
       return z.bb_vs_limp;
     case PreflopTabModel::kThreebetIp:
       return z.threebet_ip;
-    case PreflopTabModel::kThreebetOop:
-      return z.threebet_oop;
+    case PreflopTabModel::kThreebetSb:
+      return z.threebet_sb;
+    case PreflopTabModel::kThreebetBb:
+      return z.threebet_bb;
+    case PreflopTabModel::kSqueeze:
+      return z.squeeze;
+    case PreflopTabModel::kFourbetOop:
+      return z.fourbet_oop;
+    case PreflopTabModel::kColdFourbet:
+      return z.cold_fourbet;
     default:
-      return z.fourbet;
+      return z.fourbet_ip;
   }
 }
 
@@ -101,31 +130,46 @@ std::string engine_mode(const SpotDocument& d) {
   return o.is_object() && m != o.end() && m->is_string() ? m->get<std::string>() : std::string();
 }
 
-// One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb").
+// One rule of the rules tree in words ("Unopened, SB: fold, call, raise 3bb"; "Facing a 3-bet, in position: ...").
+// The predicates in a fixed order: the situation (facing, level), then callers, players, position relative to the
+// aggressor, the positions, then any other in JSON.
 std::string rule_text(const json& r) {
   std::string when;
   auto add = [&](const std::string& t) { when += (when.empty() ? "" : ", ") + t; };
   if (!r.is_object()) return r.dump();
   const json w = r.contains("when") ? r["when"] : json::object();
   if (w.is_object()) {
-    for (const auto& [k, v] : w.items()) {
+    static const char* kOrder[] = {"facing", "level", "callers_gte", "in_pot_after_gte", "ip_vs_aggressor",
+                                   "position", "seat"};
+    auto text = [](const std::string& k, const json& v) -> std::string {
       if (k == "facing" && v.is_string()) {
         const std::string f = v;
-        add(f == "unopened" ? "Unopened" : f == "limp" ? "Facing a limp" : f == "raise" ? "Facing a raise"
-                                                                           : f == "allin" ? "Facing an all-in" : f);
-      } else if (k == "level" && v.is_number_integer()) {
+        return f == "unopened" ? "Unopened" : f == "limp" ? "Facing a limp" : f == "raise" ? "Facing a raise"
+                                                                          : f == "allin" ? "Facing an all-in" : f;
+      }
+      if (k == "level" && v.is_number_integer()) {
         static const char* kLevel[] = {"Unopened", "Facing an open", "Facing a 3-bet", "Facing a 4-bet"};
         const int l = v.get<int>();
-        add(l >= 0 && l < 4 ? kLevel[l] : "Facing a " + std::to_string(l + 1) + "-bet");
-      } else if ((k == "position" || k == "seat") && v.is_array()) {
+        return l >= 0 && l < 4 ? kLevel[l] : "Facing a " + std::to_string(l + 1) + "-bet";
+      }
+      if (k == "callers_gte" && v.is_number_integer())  // MC20b: the squeeze rule
+        return v.get<int>() == 1 ? "a caller or more" : std::to_string(v.get<int>()) + " callers or more";
+      if (k == "in_pot_after_gte" && v.is_number_integer())  // MC20b: the cold 4-bet rule
+        return v.get<int>() == 3 ? "a third player in" : std::to_string(v.get<int>()) + " players in or more";
+      if (k == "ip_vs_aggressor" && v.is_boolean()) return v.get<bool>() ? "in position" : "out of position";
+      if ((k == "position" || k == "seat") && v.is_array()) {
         std::string p;
         for (const auto& x : v)
           if (x.is_string()) p += (p.empty() ? "" : " / ") + x.get<std::string>();
-        add(p);
-      } else {
-        add(k + " " + v.dump());
+        return p;
       }
-    }
+      return k + " " + v.dump();
+    };
+    for (const char* k : kOrder)
+      if (w.contains(k)) add(text(k, w[k]));
+    for (const auto& [k, v] : w.items())
+      if (std::find_if(std::begin(kOrder), std::end(kOrder), [&](const char* x) { return k == x; }) == std::end(kOrder))
+        add(text(k, v));
   }
   std::string allow;
   const json a = r.contains("allow") && r["allow"].is_array() ? r["allow"] : json::array();
@@ -173,8 +217,12 @@ std::string PreflopTabModel::field_text_from_doc(int i) const {
     case kSbOpen:
     case kBbVsLimp:
     case kThreebetIp:
-    case kThreebetOop:
-    case kFourbet: {
+    case kThreebetSb:
+    case kFourbetIp:
+    case kThreebetBb:
+    case kSqueeze:
+    case kFourbetOop:
+    case kColdFourbet: {
       PreflopSizes z = setup_.sizes;
       return setup_.profile == PreflopProfile::kStandard ? size_of(z, i) : std::string();
     }
@@ -197,8 +245,18 @@ std::string PreflopTabModel::field_text_from_doc(int i) const {
     case kPostflopRaiseCap:
       return menu_ ? betting_cap_text(menu_->raise_cap) : std::string();
     default:
+      if (i >= kOpenAt0 && i <= kOpenAtLast && setup_.profile == PreflopProfile::kStandard) {
+        const std::vector<std::string> pos = gs::app::open_positions(setup_.seats);
+        if (size_t(i - kOpenAt0) >= pos.size()) return {};
+        const auto it = setup_.sizes.open_at.find(pos[size_t(i - kOpenAt0)]);
+        return it != setup_.sizes.open_at.end() ? it->second : std::string();
+      }
       return {};
   }
+}
+
+std::vector<std::string> PreflopTabModel::open_positions() const {
+  return readable_ ? gs::app::open_positions(setup_.seats) : std::vector<std::string>{};
 }
 
 void PreflopTabModel::sync() {
@@ -210,15 +268,27 @@ void PreflopTabModel::sync() {
   setup_ = read.value_or(PreflopSetup{});
   menu_ = readable_ && setup_.postflop ? gs::app::postflop_menu(d.spot_json) : std::nullopt;
   const bool standard = setup_.profile == PreflopProfile::kStandard;
+  // MC20b: the per-position opens are labelled by the seat count's positions; a draft of a slot whose position
+  // changes with the seat count is dropped (it was typed for another seat).
+  const std::vector<std::string> positions = open_positions();
+  const bool seats_changed = open_seats_ != (readable_ ? setup_.seats : -1);
+  open_seats_ = readable_ ? setup_.seats : -1;
+  for (int k = 0; k <= kOpenAtLast - kOpenAt0; ++k) {
+    Field& f = fields_[size_t(kOpenAt0 + k)];
+    f.label = size_t(k) < positions.size() ? positions[size_t(k)] + " open" : kFields[kOpenAt0 + k].label;
+    if (seats_changed) drafts_[size_t(kOpenAt0 + k)].reset();
+  }
   for (int i = 0; i < kFieldCount; ++i) {
     Field& f = fields_[size_t(i)];
-    const bool game = i <= kFourbet;
-    f.enabled = !ws_.browse_mode() && (i == kStack       ? readable_ && setup_.equal_stacks
-                                       : game            ? readable_ && standard
+    const bool game = size_field(i);
+    const bool slot = i < kOpenAt0 || size_t(i - kOpenAt0) < positions.size();  // a position at this seat count
+    f.enabled = !ws_.browse_mode() && (i == kStack         ? readable_ && setup_.equal_stacks
+                                       : game              ? readable_ && standard && slot
                                        : postflop_field(i) ? postflop_editable()
-                                                         : true);
+                                                           : true);
     // A postflop draft goes with the section (postflop turned off, a push/fold preset): it would block Build unseen.
-    if (postflop_field(i) && !f.enabled) drafts_[size_t(i)].reset();
+    // So does a size draft whose field the profile no longer shows (push / fold, custom) or a slot past the seats.
+    if ((postflop_field(i) || game) && !f.enabled) drafts_[size_t(i)].reset();
     if (drafts_[size_t(i)]) continue;  // the user's text stays until committed or replaced
     const std::string t = field_text_from_doc(i);
     if (t != f.text) {
@@ -248,7 +318,7 @@ std::string PreflopTabModel::validate(int i, const std::string& raw) const {
       return "a whole number of chips (" + num_text(setup_.bb) + " chips per bb)";
     return {};
   }
-  if (i >= kOpen && i <= kFourbet) return check_size(t);
+  if (size_field(i)) return check_sizes(t, optional_size_field(i));
   if (postflop_field(i)) {
     if (i == kPostflopRaiseCap) {
       std::string err;
@@ -292,7 +362,7 @@ void PreflopTabModel::commit_field(int i) {
   drafts_[size_t(i)].reset();
   if (postflop_field(i)) {
     commit_postflop(i, text);
-  } else if (i == kStack || (i >= kOpen && i <= kFourbet)) {
+  } else if (i == kStack || size_field(i)) {
     if (!readable_ || !fields_[size_t(i)].enabled) {
       sync();
       ++fields_[size_t(i)].rev;
@@ -301,10 +371,19 @@ void PreflopTabModel::commit_field(int i) {
     PreflopSetup s = setup_;
     if (i == kStack) {
       s.stack_bb = *number(text);
+    } else if (i >= kOpenAt0) {
+      // A position's open: "" removes its rule (the default open applies).
+      const std::vector<std::string> pos = open_positions();
+      if (size_t(i - kOpenAt0) < pos.size()) {
+        if (const std::string z = sizes_text(text); z.empty())
+          s.sizes.open_at.erase(pos[size_t(i - kOpenAt0)]);
+        else
+          s.sizes.open_at[pos[size_t(i - kOpenAt0)]] = z;
+      }
     } else {
-      size_of(s.sizes, i) = text;
+      size_of(s.sizes, i) = sizes_text(text);  // canonical: "4x, 5.5x"
     }
-    if (!(s == setup_)) apply(std::string("Edit ") + kFields[i].label, s);
+    if (!(s == setup_)) apply("Edit " + fields_[size_t(i)].label, s);
   } else {
     std::string msg;
     commit_targets(i, text, msg);
@@ -406,6 +485,8 @@ const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view
          PreflopSetup s = m.setup_;
          s.profile = PreflopProfile(index);
          s.custom_rules_json.clear();
+         // MC20b: a standard profile comes with sized third-player raises, as a new document; push / fold has none.
+         s.capped_rules = s.profile == PreflopProfile::kStandard;
          m.apply("Change Betting Rules", s);
          return true;
        }},
@@ -453,6 +534,19 @@ const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view
          } else if (const std::optional<RakeStructure> r = m.rake_item(index)) {
            m.apply_rake(*r);  // UA5: a structure of the library; the file's item and Custom... write nothing
          }
+         return true;
+       }},
+      {"pf.capped_raises",  // MC20b: tree.capped_raises (MC20a); push / fold has no sized raises
+       [](const PreflopTabModel&) -> std::vector<std::string> {
+         return {"All-in only", "With sizes (squeeze, cold 4-bet)"};
+       },
+       [](const PreflopTabModel& m) { return m.readable_ && m.setup_.capped_rules ? 1 : 0; },
+       [](const PreflopTabModel& m) { return m.readable_ && m.setup_.profile != PreflopProfile::kPushFold; },
+       [](PreflopTabModel& m, int index) {
+         if (index > 1) return false;
+         PreflopSetup s = m.setup_;
+         s.capped_rules = index == 1;
+         m.apply(index == 1 ? "Size Third-Player Raises" : "Third-Player Raises All-In Only", s);
          return true;
        }},
       {"pf.mode",
@@ -697,15 +791,20 @@ std::vector<std::string> PreflopTabModel::rule_lines() const {
 std::string PreflopTabModel::cap_line() const {
   if (!readable_) return {};
   std::string t = setup_.max_postflop_players == 2
-                      ? "Heads-up pots only: once two players are in, a third may only fold or go all-in "
+                      ? "Heads-up pots only: once two players are in, a third may not call, only fold or raise "
                         "(max players postflop 2)."
                       : "Up to " + std::to_string(setup_.max_postflop_players) +
                             " players postflop (max players postflop " + std::to_string(setup_.max_postflop_players) + ").";
+  if (setup_.profile != PreflopProfile::kPushFold)
+    t += setup_.capped_rules
+             ? " Third-player raises: with sizes (a squeeze or a cold 4-bet takes its rule's sizes; calls stay "
+               "blocked)."
+             : " Third-player raises: all-in only (the squeeze and cold 4-bet sizes are not used).";
   t += setup_.open_limps
            ? " Open limps: on (every seat may limp where the rules allow a call; facing a limp, a "
              "seat may iso-raise to 3x plus 1bb per limper)."
            : " Open limps: off (only the small blind completes when folded to).";
-  t += " Both are settings of the spot's rules, not of the tree's shape.";
+  t += " These are settings of the spot's rules, not of the tree's shape.";
   t += setup_.postflop
            ? " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; its sizes and card "
              "abstraction are in the Postflop section)."
