@@ -73,7 +73,9 @@ component SmallLink inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> tip;
     callback clicked();
+    horizontal-stretch: 0;
     min-width: lbl.preferred-width + Space.md;
+    preferred-width: self.min-width;
     height: Size.control-h;
     border-radius: Radius.control;
     background: area.has-hover && enabled ? Surface.control : transparent;

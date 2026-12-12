@@ -244,6 +244,11 @@ void add_mc21b_steps(const GateHooks& hooks) {
     u->need(u->m().edits().size() == 2 && u->win()->get_can_redo(), "Undo in the window: two edits, Redo enabled");
     u->win()->invoke_redo();
     u->need(u->m().edits().size() == 3, "Redo: three");
+    return true;
+  });
+  add("mc21b-apply-commit", [u] {
+    if (u->lost("mc21b-apply") || !u->win()) return true;
+    if (!u->m().idle()) return false;
     const size_t before = u->P->workspace()->document().undo_stack().size();
     u->ed().commit();
     if (!u->ed().visible()) {
@@ -265,13 +270,19 @@ void add_mc21b_steps(const GateHooks& hooks) {
     u->h.record("mc21b-apply", u->ok, u->verdict("Apply: " + std::string(u->ps().get_tree_edits_text())));
     u->h.shot(u->P->window()->window(), "mc21b_setup_edited_light.png");
     // The BTN opens 2bb and 2.5bb: the BB's node edit loses its spot; the tab asks.
+    u->h.clear_events();
     u->set_field(PreflopTabModel::kOpenAt0 + 3, "2bb, 2.5bb");
     return true;
   });
   add("mc21b-stale-prompt", [u] {
     if (u->lost("mc21b-stale-prompt")) return true;
-    if (!u->h.app->confirm_dialog() || u->h.waited() < 2) return u->h.waited() >= 10 ? (u->h.record("mc21b-stale-prompt", false, "no prompt"), true) : false;
+    if (u->h.waited() < 2) return false;
     u->start();
+    if (!u->h.saw("pf-prompt:Tree Edits Lose Their Spot") || !u->h.app->confirm_dialog()) {
+      u->h.record("mc21b-stale-prompt", false, "no prompt after the BTN open change (row '" +
+                                                   std::string(u->ps().get_tree_edits_text()) + "')");
+      return true;
+    }
     const auto& d = **u->h.app->confirm_dialog();
     const std::string msg(d.get_message());
     u->need(msg.find("without their spot") != std::string::npos || msg.find("without its spot") != std::string::npos,
@@ -343,6 +354,13 @@ void add_mc21b_steps(const GateHooks& hooks) {
   add("mc21b-solve", [u] {
     if (u->lost("mc21b-solve")) return true;
     const auto st = u->P->workspace()->job().state();
+    if (st == gs::api::JobState::kEmpty && u->h.waited() >= 40) {
+      u->h.record("mc21b-solve", false, "Build ran nothing (blocked '" + std::string(u->ts().get_blocked_text()) +
+                                            "', row '" + std::string(u->ps().get_tree_edits_text()) + "')");
+      u->P->close_now();
+      u->P = nullptr;
+      return true;
+    }
     if (st == gs::api::JobState::kReady && !u->h.saw("command:solver.go")) {
       u->P->command("solver.go");
       return false;
