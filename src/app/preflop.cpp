@@ -75,23 +75,116 @@ json rule(json when, std::vector<std::string> allow, std::vector<std::string> ra
   return r;
 }
 
-// The standard profile's rule list (spot_v2.md §5.7, schemas/examples/v2/6max_100bb.ispot). With open limps
-// the seats facing a limp get their own rule (iso-raise, kIsoRaise) after the big blind's.
-json standard_rules(const PreflopSizes& z, bool open_limps) {
+json size_list(const std::string& text) {
+  json a = json::array();
+  for (const std::string& z : split_sizes(text)) a.push_back(z);
+  return a;
+}
+
+const std::vector<std::string> kRaiseAllin = {"fold", "call", "raise", "allin"};
+
+// The standard profile's rule list (MC20b; docs/design/mc20b.md §2). First match wins, so the narrower rules
+// (per-position opens, squeeze, cold 4-bet) come before the general ones. Equal SB and BB 3-bets are one rule
+// {level 1, position [SB, BB]} and equal 4-bets one rule {level 2}: with the optional fields empty this is
+// spot_v2.md §5.7's seven-rule profile (schemas/examples/v2/6max_100bb.ispot), so those spots read back as the
+// standard profile. With open limps the seats facing a limp get their own rule (iso-raise, kIsoRaise) after the
+// big blind's. Per-position opens of positions the seat count does not have are left out.
+json standard_rules(const PreflopSizes& z, bool open_limps, int seats) {
   json rules = json::array();
-  rules.push_back(rule({{"facing", "unopened"}, {"position", {"SB"}}}, {"fold", "call", "raise"}, {z.sb_open}));
-  rules.push_back(rule({{"facing", "unopened"}},
-                       open_limps ? std::vector<std::string>{"fold", "call", "raise"}
-                                  : std::vector<std::string>{"fold", "raise"},
-                       {z.open}));
-  rules.push_back(rule({{"facing", "limp"}, {"position", {"BB"}}}, {"check", "raise"}, {z.bb_vs_limp}));
-  if (open_limps)
-    rules.push_back(rule({{"facing", "limp"}}, {"fold", "call", "raise", "allin"}, {std::string(kIsoRaise)}));
-  rules.push_back(rule({{"level", 1}, {"position", {"SB", "BB"}}}, {"fold", "call", "raise", "allin"}, {z.threebet_oop}));
-  rules.push_back(rule({{"level", 1}}, {"fold", "call", "raise", "allin"}, {z.threebet_ip}));
-  rules.push_back(rule({{"level", 2}}, {"fold", "call", "raise", "allin"}, {z.fourbet}));
+  const std::vector<std::string> open_allow =
+      open_limps ? std::vector<std::string>{"fold", "call", "raise"} : std::vector<std::string>{"fold", "raise"};
+  rules.push_back(rule({{"facing", "unopened"}, {"position", {"SB"}}}, {"fold", "call", "raise"}, split_sizes(z.sb_open)));
+  for (const std::string& pos : open_positions(seats))
+    if (const auto it = z.open_at.find(pos); it != z.open_at.end() && !split_sizes(it->second).empty())
+      rules.push_back(rule({{"facing", "unopened"}, {"position", {pos}}}, open_allow, split_sizes(it->second)));
+  rules.push_back(rule({{"facing", "unopened"}}, open_allow, split_sizes(z.open)));
+  rules.push_back(rule({{"facing", "limp"}, {"position", {"BB"}}}, {"check", "raise"}, split_sizes(z.bb_vs_limp)));
+  if (open_limps) rules.push_back(rule({{"facing", "limp"}}, kRaiseAllin, {std::string(kIsoRaise)}));
+  if (!split_sizes(z.squeeze).empty())
+    rules.push_back(rule({{"level", 1}, {"callers_gte", 1}}, kRaiseAllin, split_sizes(z.squeeze)));
+  if (split_sizes(z.threebet_sb) == split_sizes(z.threebet_bb)) {
+    rules.push_back(rule({{"level", 1}, {"position", {"SB", "BB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)));
+  } else {
+    rules.push_back(rule({{"level", 1}, {"position", {"SB"}}}, kRaiseAllin, split_sizes(z.threebet_sb)));
+    rules.push_back(rule({{"level", 1}, {"position", {"BB"}}}, kRaiseAllin, split_sizes(z.threebet_bb)));
+  }
+  rules.push_back(rule({{"level", 1}}, kRaiseAllin, split_sizes(z.threebet_ip)));
+  if (!split_sizes(z.cold_fourbet).empty())
+    rules.push_back(rule({{"level", 2}, {"in_pot_after_gte", 3}}, kRaiseAllin, split_sizes(z.cold_fourbet)));
+  if (split_sizes(z.fourbet_ip) == split_sizes(z.fourbet_oop)) {
+    rules.push_back(rule({{"level", 2}}, kRaiseAllin, split_sizes(z.fourbet_ip)));
+  } else {
+    rules.push_back(rule({{"level", 2}, {"ip_vs_aggressor", true}}, kRaiseAllin, split_sizes(z.fourbet_ip)));
+    rules.push_back(rule({{"level", 2}, {"ip_vs_aggressor", false}}, kRaiseAllin, split_sizes(z.fourbet_oop)));
+  }
   rules.push_back(rule(json::object(), {"fold", "call", "allin"}));
   return rules;
+}
+
+// The sizes a standard rule list was generated from: each rule's `when` names its field (the inverse of
+// standard_rules, loose on purpose: the caller regenerates the list from them and compares). nullopt when a rule
+// has a `when` no field writes or sizes the fields cannot hold (chips "250c", a size list too long, not text).
+std::optional<PreflopSizes> sizes_of_rules(const json& rules, int seats) {
+  if (!rules.is_array()) return std::nullopt;
+  PreflopSizes z;
+  z.open_at.clear();
+  z.squeeze.clear();
+  z.cold_fourbet.clear();
+  std::string* targets[2] = {nullptr, nullptr};
+  const std::vector<std::string> positions = open_positions(seats);
+  for (const json& r : rules) {
+    if (!r.is_object()) return std::nullopt;
+    const json w = r.contains("when") ? r["when"] : json::object();
+    targets[0] = targets[1] = nullptr;
+    auto when_is = [&](const json& t) { return w == t; };
+    if (when_is(json::object())) continue;  // the catch-all: no sizes
+    if (when_is({{"facing", "unopened"}, {"position", {"SB"}}})) {
+      targets[0] = &z.sb_open;
+    } else if (when_is({{"facing", "unopened"}})) {
+      targets[0] = &z.open;
+    } else if (when_is({{"facing", "limp"}, {"position", {"BB"}}})) {
+      targets[0] = &z.bb_vs_limp;
+    } else if (when_is({{"facing", "limp"}})) {
+      continue;  // the iso-raise rule of open limps (fixed sizes; the comparison checks them)
+    } else if (when_is({{"level", 1}, {"callers_gte", 1}})) {
+      targets[0] = &z.squeeze;
+    } else if (when_is({{"level", 1}, {"position", {"SB", "BB"}}})) {
+      targets[0] = &z.threebet_sb, targets[1] = &z.threebet_bb;
+    } else if (when_is({{"level", 1}, {"position", {"SB"}}})) {
+      targets[0] = &z.threebet_sb;
+    } else if (when_is({{"level", 1}, {"position", {"BB"}}})) {
+      targets[0] = &z.threebet_bb;
+    } else if (when_is({{"level", 1}})) {
+      targets[0] = &z.threebet_ip;
+    } else if (when_is({{"level", 2}, {"in_pot_after_gte", 3}})) {
+      targets[0] = &z.cold_fourbet;
+    } else if (when_is({{"level", 2}, {"ip_vs_aggressor", true}})) {
+      targets[0] = &z.fourbet_ip;
+    } else if (when_is({{"level", 2}, {"ip_vs_aggressor", false}})) {
+      targets[0] = &z.fourbet_oop;
+    } else if (when_is({{"level", 2}})) {
+      targets[0] = &z.fourbet_ip, targets[1] = &z.fourbet_oop;
+    } else if (w.is_object() && w.size() == 2 && w.contains("facing") && w["facing"] == "unopened" &&
+               w.contains("position") && w["position"].is_array() && w["position"].size() == 1 &&
+               w["position"][0].is_string() &&
+               std::find(positions.begin(), positions.end(), w["position"][0].get<std::string>()) != positions.end()) {
+      targets[0] = &z.open_at[w["position"][0].get<std::string>()];
+    } else {
+      return std::nullopt;
+    }
+    const auto it = r.find("raise");
+    if (it == r.end() || !it->is_array() || it->empty() || it->size() > size_t(kMaxPreflopSizes)) return std::nullopt;
+    std::string text;
+    for (const json& x : *it) {
+      if (!x.is_string() || !check_size(x.get<std::string>()).empty() ||
+          x.get<std::string>().find(',') != std::string::npos)
+        return std::nullopt;
+      text += (text.empty() ? "" : ", ") + x.get<std::string>();
+    }
+    for (std::string* t : targets)
+      if (t) *t = text;
+  }
+  return z;
 }
 
 json pushfold_rules() {
@@ -126,15 +219,11 @@ json plain_seats_json(int n, double stack_bb, double bb) {
 
 // The rule list of a profile (kCustom: none; the caller keeps the spot's).
 json profile_rules(const PreflopSetup& s) {
-  return s.profile == PreflopProfile::kPushFold ? pushfold_rules() : standard_rules(s.sizes, s.open_limps);
+  return s.profile == PreflopProfile::kPushFold ? pushfold_rules() : standard_rules(s.sizes, s.open_limps, s.seats);
 }
 
-// The first size of a rule's raise list, "" when absent.
-std::string first_raise(const json& r) {
-  const auto it = r.find("raise");
-  if (it == r.end() || !it->is_array() || it->empty() || !(*it)[0].is_string()) return {};
-  return (*it)[0].get<std::string>();
-}
+// tree.capped_raises "rules" is written for sized raises only (push / fold has none: no member, as before MC20a).
+bool writes_capped_rules(const PreflopSetup& s) { return s.capped_rules && s.profile != PreflopProfile::kPushFold; }
 
 std::string trim_number(double v) {
   std::string s = NumberFormat::fixed(v, 2);
@@ -317,6 +406,7 @@ std::string preflop_spot_json(const PreflopSetup& s) {
   }
   json tree = {{"kind", "rules"}, {"max_postflop_players", s.max_postflop_players}};
   if (s.open_limps) tree["open_limps"] = true;
+  if (writes_capped_rules(s)) tree["capped_raises"] = "rules";  // MC20b; absent = "allin" (MC20a)
   json rules = profile_rules(s);
   if (s.profile == PreflopProfile::kCustom) {
     const json r = json::parse(s.custom_rules_json, nullptr, false);
@@ -383,8 +473,18 @@ std::optional<std::string> patch_preflop_spot(std::string_view text, const Prefl
     else
       tree.erase("postflop");
   }
-  const bool rules_change =
-      to.profile != from->profile || to.sizes != from->sizes || to.open_limps != from->open_limps;
+  // MC20b: tree.capped_raises, written as "rules" or removed (absent = "allin", the spot key of before MC20a); a
+  // file's explicit "allin" stays while the setting does not change.
+  if (writes_capped_rules(to) != writes_capped_rules(*from)) {
+    if (writes_capped_rules(to))
+      tree["capped_raises"] = "rules";
+    else
+      tree.erase("capped_raises");
+  }
+  // The seat count rewrites a standard list too: per-position opens of positions it no longer has go.
+  const bool rules_change = to.profile != from->profile || to.sizes != from->sizes ||
+                            to.open_limps != from->open_limps ||
+                            (to.seats != from->seats && to.profile == PreflopProfile::kStandard);
   if (rules_change && to.profile != PreflopProfile::kCustom)
     tree["preflop"] = ojson::parse(profile_rules(to).dump());
   return doc.dump();
@@ -442,33 +542,21 @@ std::optional<PreflopSetup> preflop_setup_from_spot(std::string_view text) {
     p.postflop = true;
     if (*pf != json::parse(default_postflop_json())) p.custom_postflop_json = pf->dump();
   }
+  // MC20a: absent and "allin" are the same tree (a capped seat folds or goes all-in); "rules" sizes its raises.
+  p.capped_rules = str_of(tree, "capped_raises") == "rules";
   const json rules = array_of(tree, "preflop");
-  // Which profile: push/fold, the standard list with its sizes read back, else custom (kept verbatim). Sizes
-  // the tab cannot edit (chip sizes "250c", per-caller terms) make the list custom.
+  // Which profile: push/fold, the standard list with its sizes read back (MC20b: any list standard_rules writes,
+  // the seven-rule list of before MC20b included), else custom (kept verbatim). Sizes the tab cannot edit (chip
+  // sizes "250c") and rules it does not write make the list custom.
   if (rules == pushfold_rules()) {
     p.profile = PreflopProfile::kPushFold;
+  } else if (const std::optional<PreflopSizes> z = sizes_of_rules(rules, p.seats);
+             z && rules == standard_rules(*z, p.open_limps, p.seats)) {
+    p.profile = PreflopProfile::kStandard;
+    p.sizes = *z;
   } else {
-    PreflopSizes z;
-    const size_t n = p.open_limps ? 8 : 7;
-    if (rules.is_array() && rules.size() == n) {
-      const size_t o = p.open_limps ? 1 : 0;  // the iso-raise rule sits after the big blind's
-      z.sb_open = first_raise(rules[0]);
-      z.open = first_raise(rules[1]);
-      z.bb_vs_limp = first_raise(rules[2]);
-      z.threebet_oop = first_raise(rules[3 + o]);
-      z.threebet_ip = first_raise(rules[4 + o]);
-      z.fourbet = first_raise(rules[5 + o]);
-    }
-    const bool editable = check_size(z.sb_open).empty() && check_size(z.open).empty() &&
-                          check_size(z.bb_vs_limp).empty() && check_size(z.threebet_oop).empty() &&
-                          check_size(z.threebet_ip).empty() && check_size(z.fourbet).empty();
-    if (editable && rules == standard_rules(z, p.open_limps)) {
-      p.profile = PreflopProfile::kStandard;
-      p.sizes = z;
-    } else {
-      p.profile = PreflopProfile::kCustom;
-      p.custom_rules_json = rules.dump();
-    }
+    p.profile = PreflopProfile::kCustom;
+    p.custom_rules_json = rules.dump();
   }
   return p;
 }
@@ -522,6 +610,21 @@ std::string check_size(std::string_view text) {
   while (!t.empty() && t.back() == ' ') t.pop_back();
   while (!t.empty() && t.front() == ' ') t.erase(t.begin());
   if (t.empty()) return "a size is needed, e.g. 2.5bb or 3x";
+  // MC20b: an optional per-caller term, "+Mbb/caller" (M > 0; spot_v2.md §5.4): squeezes and iso-raises.
+  if (const size_t plus = t.find('+'); plus != std::string::npos) {
+    std::string per = t.substr(plus + 1);
+    t.erase(plus);
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    while (!per.empty() && per.front() == ' ') per.erase(per.begin());
+    if (!per.ends_with("bb/caller") || per.size() <= 9)
+      return "write a per-caller term as +1bb/caller (big blinds per caller)";
+    const std::string m = per.substr(0, per.size() - 9);
+    char* end = nullptr;
+    const double v = std::strtod(m.c_str(), &end);
+    if (!end || *end || !std::isfinite(v) || std::isspace(static_cast<unsigned char>(m.front())) || v <= 0)
+      return "the per-caller term must be a positive number of bb: " + m;
+    if (t.empty()) return "a size is needed before the per-caller term, e.g. 3x+1bb/caller";
+  }
   std::string unit;
   if (t.size() > 2 && t.ends_with("bb"))
     unit = "bb";
@@ -532,10 +635,52 @@ std::string check_size(std::string_view text) {
   const std::string num = t.substr(0, t.size() - unit.size());
   char* end = nullptr;
   const double v = std::strtod(num.c_str(), &end);
-  if (num.empty() || !end || *end || !std::isfinite(v)) return "not a number: " + num;
+  if (num.empty() || !end || *end || !std::isfinite(v) || std::isspace(static_cast<unsigned char>(num.front())))
+    return "not a number: " + num;
   if (v <= 0) return "the size must be positive";
   if (unit == "x" && v <= 1) return "a raise multiple must be above 1x";
   return {};
+}
+
+std::vector<std::string> split_sizes(std::string_view text) {
+  // Every comma separates two sizes (an empty one is kept, for check_sizes to name); a blank text is no size.
+  std::vector<std::string> out;
+  if (std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c); })) return out;
+  size_t i = 0;
+  while (true) {
+    const size_t j = std::min(text.find(',', i), text.size());
+    std::string part(text.substr(i, j - i));
+    // Blanks never mean anything in a size ("3x + 1bb/caller" is "3x+1bb/caller").
+    part.erase(std::remove_if(part.begin(), part.end(), [](unsigned char c) { return std::isspace(c); }), part.end());
+    out.push_back(std::move(part));
+    if (j == text.size()) break;
+    i = j + 1;
+  }
+  return out;
+}
+
+std::string sizes_text(std::string_view text) {
+  std::string t;
+  for (const std::string& z : split_sizes(text)) t += (t.empty() ? "" : ", ") + z;
+  return t;
+}
+
+std::string check_sizes(std::string_view text, bool optional) {
+  const std::vector<std::string> v = split_sizes(text);
+  if (v.empty()) return optional ? std::string() : "a size is needed, e.g. 2.5bb or 3x (several: 4x, 5.5x)";
+  if (v.size() > size_t(kMaxPreflopSizes))
+    return "at most " + std::to_string(kMaxPreflopSizes) + " sizes (" + std::to_string(v.size()) + " given)";
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (v[i].empty()) return "an empty size in the list (two commas, or one at the end)";
+    if (std::string e = check_size(v[i]); !e.empty()) return v.size() > 1 ? v[i] + ": " + e : e;
+  }
+  return {};
+}
+
+std::vector<std::string> open_positions(int seats) {
+  std::vector<std::string> names = position_names(seats);
+  if (seats < 3) return {};
+  return {names.begin() + 2, names.end()};
 }
 
 namespace {
@@ -556,8 +701,9 @@ const std::vector<PreflopPreset>& preflop_presets() {
       v.push_back({std::move(key), s.title(), std::move(tip), s});
     };
     standard("6max_100bb", 6,
-             "The default game: 6 seats, 100bb, blinds 0.5/1, no ante, open 2.5bb (SB 3bb), SB completes when folded "
-             "to, rake-free; pots that reach the flop are heads-up");
+             "The default game: 6 seats, 100bb, blinds 0.5/1, no ante, open 2.5bb (SB 3bb); 3-bets 3x in position, "
+             "SB 4x, BB 5x, squeeze 4.5x + 2.5bb a caller; 4-bets 2.2x in position, 2.5x out of position, cold 2.4x; "
+             "SB completes when folded to, rake-free; pots that reach the flop are heads-up");
     // Heads-up the SB is the button: it opens 2.5bb like the other seats' opens (user decision 2026-12-08).
     standard("hu_100bb", 2, "Heads-up, 100bb, blinds 0.5/1, the button (SB) opens 2.5bb, the other sizes as 6-max",
              "2.5bb");
@@ -576,6 +722,7 @@ const std::vector<PreflopPreset>& preflop_presets() {
     auto pushfold = [&](int seats, double bb) {
       PreflopSetup s;
       s.profile = PreflopProfile::kPushFold;
+      s.capped_rules = false;  // no sized raises: push / fold writes no tree.capped_raises (MC20b)
       s.seats = seats;
       s.stack_bb = bb;
       v.push_back({"pf_" + std::to_string(seats) + "_" + trim_number(bb) + "bb", s.title(),

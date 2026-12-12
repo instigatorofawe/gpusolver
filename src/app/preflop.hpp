@@ -2,16 +2,19 @@
 //
 // * Spot shape and engine routing: a preflop-rooted gs.spot/2 (spot_v2.md §2) runs on an N-seat engine
 //   (nlhe_mccfr, or the synthetic nlhe_mccfr_stub), a postflop-rooted one on the HU engine.
-// * PreflopSetup: the presets of the preflop setup tab compiled to a gs.spot/2 spot (spot_v2.md §5.7 profile:
-//   open 2.5bb, SB 3bb, 3-bet 3x in position and 4x from the blinds, 4-bet 2.2x, then all-in; or push/fold),
-//   and read back from a spot (a rule list that is not one of the profiles is "custom": kept as it is).
-//   Restrictions stay settings of the spot's rules tree (max_postflop_players, open_limps), never structure.
+// * PreflopSetup: the presets of the preflop setup tab compiled to a gs.spot/2 spot (the standard profile: opens,
+//   per-position opens, 3-bets in position / SB / BB, squeeze, 4-bets in / out of position and cold, then fold,
+//   call or all-in (MC20b; before it spot_v2.md §5.7's seven rules, still read back as the standard profile); or
+//   push/fold), and read back from a spot (a rule list that is not one of the profiles is "custom": kept as it
+//   is). Restrictions stay settings of the spot's rules tree (max_postflop_players, open_limps, capped_raises),
+//   never structure.
 // * Engine metrics for display (capability-gated calculation column): label and unit of the primary metric.
 //
 // gs::api and the standard library only (gui_contracts.md §1); the .cpp uses the vendored nlohmann json.
 #pragma once
 
 #include <array>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,16 +61,36 @@ enum class PreflopProfile : uint8_t { kStandard, kPushFold, kCustom };
 enum class RakePreset : uint8_t { kNone, kLow, kHigh, kCustom };  // none / 5% cap 4bb (50NL) / 5% cap 0.6bb (500NL)
 std::string_view rake_preset_title(RakePreset r);                  // "None", "5%, cap 4bb (50NL)", ...
 
-// The raise sizes of the standard profile, in the gs.spot/2 size grammar ("2.5bb", "3x").
+// The raise sizes of the standard profile (MC20b, docs/design/mc20b.md). Each field is a list of sizes in the
+// gs.spot/2 size grammar ("2.5bb", "3x", "3x+1bb/caller"; spot_v2.md §5.4), comma-separated ("4x, 5.5x"; at most
+// kMaxPreflopSizes), as the rule's `raise` list. The optional fields may be "": no rule of their own, so the
+// general field's rule applies (open_at: the default open; squeeze: the 3-bets; cold_fourbet: the 4-bets).
+// The rule list (first match wins): SB open, per-position opens, open, BB vs limp, [iso-raise], squeeze, SB and BB
+// 3-bets (one rule when equal), in-position 3-bet, cold 4-bet, 4-bets in / out of position (one rule when
+// equal), then fold / call / all-in facing a 4-bet and more.
 struct PreflopSizes {
-  std::string open = "2.5bb";       // non-SB seats when unopened
-  std::string sb_open = "3bb";      // the SB when folded to
-  std::string bb_vs_limp = "4x";    // the BB over the SB's limp
-  std::string threebet_ip = "3x";   // level 1 (facing an open), non-blind seats
-  std::string threebet_oop = "4x";  // level 1 from the blinds
-  std::string fourbet = "2.2x";     // level 2; level 3 and up: fold, call or all-in
+  // Opens.
+  std::string open = "2.5bb";  // non-SB seats when unopened (heads-up: none; the SB is the button)
+  std::map<std::string, std::string> open_at;  // per non-blind position ("UTG" -> "3bb"); absent = `open`
+  std::string sb_open = "3bb";    // the SB when folded to
+  std::string bb_vs_limp = "4x";  // the BB over the SB's limp
+  // 3-bets: level 1 (facing an open).
+  std::string threebet_ip = "3x";  // non-blind seats (in position of the opener postflop)
+  std::string threebet_sb = "4x";  // the SB (also over the BB's raise of its limp)
+  std::string threebet_bb = "5x";  // the BB: bigger, a more polar range than the SB's linear one
+  // Facing an open and at least one caller (callers_gte 1), every seat; "" = the 3-bet of the seat.
+  std::string squeeze = "4.5x+2.5bb/caller";
+  // 4-bets: level 2 (facing a 3-bet); level 3 and up: fold, call or all-in.
+  std::string fourbet_ip = "2.2x";   // in position of the 3-bettor (ip_vs_aggressor)
+  std::string fourbet_oop = "2.5x";  // out of position of the 3-bettor
+  // A third player in the pot after the actor (in_pot_after_gte 3): a cold 4-bet by a seat not yet in, and under
+  // the heads-up cap also the opener or the caller facing a squeeze. "" = the in / out of position 4-bets.
+  std::string cold_fourbet = "2.4x";
   bool operator==(const PreflopSizes&) const = default;
 };
+inline constexpr int kMaxPreflopSizes = 8;  // per rule (gs.spot/2 `raise` maxItems)
+// The positions that may have an open of their own at `seats` (the non-blind seats in seat order: UTG .. BTN).
+std::vector<std::string> open_positions(int seats);
 // With open limps on, the standard profile adds one rule after the big blind's: a seat facing a limp may
 // fold, over-limp (where rule 4b allows it), iso-raise to 3x + 1bb per limper, or go all-in (spot_v2.md
 // §5.4).
@@ -81,6 +104,10 @@ struct PreflopSetup {
   RakePreset rake = RakePreset::kNone;
   bool open_limps = false;          // tree.open_limps (spot_v2.md §5.3 rule 4a); off: only the SB completes
   int max_postflop_players = 2;     // tree.max_postflop_players (the heads-up cap); shown, not edited
+  // MC20b: tree.capped_raises "rules" (true: a third player raises its rule's sizes: squeezes, cold 4-bets; MC20a)
+  // or "allin" / absent (false: it folds or goes all-in). New documents and the presets with sized raises write
+  // "rules"; push / fold writes no member (no sized raises: both values give the same tree).
+  bool capped_rules = true;
   // MC7b: heads-up pots play an abstracted postflop (an MC10 blueprint: tree.postflop, the default menu
   // default_postflop_json, and the engine's default abstraction) instead of being paid at equity on the flop.
   bool postflop = false;
@@ -183,8 +210,14 @@ bool engine_runs_preflop(std::string_view engine_id, int seats);
 // engine_runs_preflop for the spot's seat count, and for `pushfold_exact` also the game it solves: the
 // push/fold profile, no rake, no seat ranges (a document edited into another game falls back).
 bool engine_runs_spot(std::string_view engine_id, std::string_view spot_or_doc_json);
-// Validates one size of the grammar ("2.5bb", "3x"; positive). Empty = valid; else the message.
+// Validates one size of the grammar ("2.5bb", "3x", "3x+1bb/caller"; positive, a multiple above 1). Empty = valid;
+// else the message.
 std::string check_size(std::string_view text);
+// MC20b: a comma-separated list of sizes (at most kMaxPreflopSizes). `optional`: "" is valid (no rule of its own).
+std::string check_sizes(std::string_view text, bool optional = false);
+// The list split and trimmed ("4x ,5.5x" -> {"4x", "5.5x"}); its canonical text joins with ", ".
+std::vector<std::string> split_sizes(std::string_view text);
+std::string sizes_text(std::string_view text);
 
 struct PreflopPreset {
   std::string key;    // "6max_100bb", "hu_100bb", "pf_6max_10bb", ...

@@ -117,6 +117,7 @@ void PreflopTabController::bind() {
   p.set_seat_items(strings(model_->choice_items("pf.seats")));
   p.set_rake_items(strings(model_->choice_items("pf.rake")));
   p.set_mode_items(strings(model_->choice_items("pf.mode")));
+  p.set_capped_items(strings(model_->choice_items("pf.capped_raises")));  // MC20b
 
   std::weak_ptr<bool> alive = alive_;
   auto live = [this, alive] { return alive.lock() && ws_ && model_; };
@@ -326,6 +327,12 @@ void PreflopTabController::push() {
   p.set_mode(model_->choice("pf.mode"));
   p.set_perf(model_->choice("pf.perf"));
   p.set_open_limps(model_->flag("pf.open_limps"));
+  // MC20b: third-player raises and the per-position opens (labelled by the seat count's positions; their empty
+  // fields show the default open).
+  p.set_capped(model_->choice("pf.capped_raises"));
+  p.set_capped_enabled(model_->choice_enabled("pf.capped_raises"));
+  sync_strings(window_, p.get_open_positions(), model_->open_positions(), [&](auto m) { p.set_open_positions(m); });
+  p.set_open_default(ss(model_->fields()[size_t(PreflopTabModel::kOpen)].text));
   p.set_postflop(model_->flag("pf.postflop"));
   p.set_postflop_enabled(model_->choice_enabled("pf.postflop"));
   // UA3: the Postflop section (the abstraction's build state also refreshes on its own, push_abstraction_state).
