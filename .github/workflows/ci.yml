@@ -68,7 +68,9 @@ jobs:
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # 45 -> 60 (2026-12-12): a cold-cache build (11 min) plus a slow runner's tests (34+ min) passed 45 on
+    # integ/mc20-mc21 at test 112 of 142; warm runs take about 30.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
