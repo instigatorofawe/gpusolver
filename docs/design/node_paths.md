@@ -229,8 +229,9 @@ Status: **contract, MC0 (2026-12-07)**; additive, the grammar of §1 is unchange
 **Vectors (`tests/fixtures/path/preflop/<name>.json`, `gs.pathvectors/2`).** Written by
 `tools/mccfr/rules_tree.py --case-paths` from the golden cases of `tests/fixtures/mccfr/tree_counts.json`:
 `pushfold_2_10bb`, `pushfold_3_10bb`, `pushfold_6_10bb`, `v1_2_100bb`, `v1_3_short_bb`, since the MC0
-review `v1_3_bb_short` (a big blind all-in for less) and `limps_3_covering_jam` (limps, a covering all-in), and
-since MC3 `pushfold_3_short_sb_btn` (two all-in calls for less than the big blind, spot_v2.md §5.3 rule 4b).
+review `v1_3_bb_short` (a big blind all-in for less) and `limps_3_covering_jam` (limps, a covering all-in),
+since MC3 `pushfold_3_short_sb_btn` (two all-in calls for less than the big blind, spot_v2.md §5.3 rule 4b), and
+since MC21a `v1_3_100bb_edits` (a spot with `tree.edits`: every node also carries its `selector`, §9).
 Top level: `schema`,
 `name`, `spot` (the gs.spot/2 spot), `seats`, `positions`, `nodes`. One entry per node in depth-first order
 with children in action order: `path`, `kind` (`N` decision, `F` fold terminal, `S` all-in showdown, `D` flop
@@ -241,3 +242,30 @@ regenerates and compares), C++ `mccfr_rules_path_vectors` (MC3's rule compiler r
 for field) and `api_mccfr_stub_path_vectors` (the stub, whose tree is the compiler's). Regenerate after a semantics change (and review the diff):
 `python3 tools/mccfr/rules_tree.py --case-paths tests/fixtures/mccfr/tree_counts.json <case> > tests/fixtures/path/preflop/<case>.json`.
 These files live in their own directory so the HU tests that glob `tests/fixtures/path/*.json` never see them.
+
+## 9. Edit selectors (MC21a, docs/design/mc21.md §4; preflop tree edits only)
+
+Preflop tree edits (spot_v2.md §5.9) name their node with a **selector**, a chip-free form of the preflop path, so an
+edit follows its node when a size value, the stacks or the antes change, and goes **stale** (an error that names
+the step) when the line's structure changes. Selectors are an edit-only form: every other node path (saved state,
+links, locks, the browser) stays the C4 path of §8.
+
+```
+selector := "-" | sstep ("/" sstep)*
+sstep    := [seat ":"] sact                 ; normal form: the seat id always written
+sact     := "F" | "X" | "C" | "A" | "R" | "R" k "of" n    ; k = 1..n, n = 2..9, one digit each
+```
+
+- `-` is the first decision. `F`, `X`, `C`, `A` name the node's fold, check, call (a call for less included) and
+  all-in (under pot-limit the maximum is a sized raise unless it is the all-in). `R` is the node's only sized raise;
+  `R<k>of<n>` the k-th smallest of its n sized raises (n is at most 9: 8 sizes plus the pot-limit maximum). A step
+  counts the node's **final** actions (after its raise removes: the tree the user sees). `R` at a node with two
+  sized raises, `R2of3` at a node with two, a kind the node lacks, a seat that is not the actor, a step past a
+  terminal or flop root, are stale.
+- **Input forms.** Readers also accept C4 steps (`R250`, `A10000`, as the browser copies a path) and steps
+  without seats; normalization resolves them in the edited tree and writes the selector with every seat.
+- `PreflopTree::selector(id)`, `walk_selector`, `selector_of_path`; `rules_tree.py` (`parse_selector`,
+  `edge_steps`). Example (6-max 100bb, v1, a 2bb BTN open added): C4 `F/F/F/R250/F` is
+  `UTG:F/HJ:F/CO:F/BTN:R2of2/SB:F`; without the added size it is `UTG:F/HJ:F/CO:F/BTN:R/SB:F`.
+- `describe_tree` / `spot_outline` of a preflop-rooted spot give each node its `selector` and accept one as
+  `from_path`.

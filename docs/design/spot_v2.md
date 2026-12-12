@@ -161,7 +161,9 @@ or the BB checking its option; posting a blind is not), `acted` (since the last 
 `seat` (seat ids); `ip_vs_aggressor` (the actor's seat index is greater than the last aggressor's, i.e. it
 acts after it postflop; never matches at level 0); `in_pot_after_gte` / `_lte`; `limpers_gte`;
 `callers_gte`; `eff_bb_lte` / `_gte` (min(own starting stack, largest starting stack among the other live
-seats) / bb). An absent `when` matches every node.
+seats) / bb); `aggressor_position` (MC21a: the canonical position of `last_aggressor` is listed; never matches at
+level 0); `opener_position` (MC21a: the position of the seat that made the first raise, the open or the iso-raise,
+is listed; never matches at level 0). An absent `when` matches every node.
 
 ### 5.3 Rule choice and the cap
 
@@ -313,10 +315,53 @@ assumptions of the format, the interpreter or the stub:
 | `open_limps` | false: the SB completes when folded to, nobody else limps (rule 4a) | true: open limps and over-limps wherever the rules allow them, kept within the cap by rule 4b; iso-raise sizes (`+Mbb/caller`) and `limpers_gte` address them (golden profile `limps`) |
 | `capped_raises` (MC20a) | `"allin"`: a capped actor (rule 1) folds, checks or goes all-in (under pot-limit: the maximum); every case before MC20a | `"rules"`: a capped actor also raises its matching rule's sizes (cold 4-bets, squeezes); calls stay capped, so flop roots stay within `max_postflop_players` (goldens `*_capped_rules`, docs/design/mc20a.md). New documents and presets write `"rules"` (MC20b) |
 
-**Arbitrary trees** (open limps, multiway postflop pots, later also straddles and per-node menus) are a later
-goal. The machinery they need stays in the rule layer and is tested while the default profiles do not use
+**Arbitrary trees** (open limps, multiway postflop pots, later also straddles) are a later goal; per-node menus
+are `tree.edits` (§5.9, MC21a). The machinery they need stays in the rule layer and is tested while the default profiles do not use
 it: rule 4b, `limpers_gte`, per-caller sizes and the cap value, with the `limps_*` goldens and the fuzz
 (random `open_limps` and caps 2 and 3).
+
+### 5.9 Tree edits (`tree.edits`; MC21a, docs/design/mc21.md; normative)
+
+A rules tree may carry `edits`: at most 1,024 edits that change decisions' menus over the rules. Executable form:
+`rules_tree.py` (`Edit`, `base_menu`, `apply_menu_op`, `build_actions`, `walk`); the compiler matches it node for
+node (`gpusolver_mccfr_compiler_diff*`, with random edits).
+
+**Edit.** `op` and its fields, a target, and the display-only `note` and `hint` (the C4 path of the target when the
+app last applied it):
+
+| Op | Fields | Effect on the menu `(allow, sizes)` |
+|---|---|---|
+| `set_menu` | `allow` and / or `raise` (one at least) | each given field replaces the menu's (`allow`: the rule tokens; `raise`: at most 8 sizes in the grammar of §5.4); a non-empty `raise` also allows `raise` |
+| `add_size` | `size` | appends the size and allows `raise`; an expression the menu already lists adds nothing; a 9th size is refused (error) |
+| `remove_action` | `action`: `F`, `X`, `C`, `A`, `R`, `R<k>of<n>` | `F`, `X`, `C`, `A` take the kind out of `allow` (a menu op); `R`, `R<k>of<n>` remove one raise from the built actions (step 5) |
+
+**Target.** `at` (a selector, node_paths.md §9) only: that decision. `when` (a §5.2 predicate object) only: every
+decision where it holds (a *pattern*). Both: every decision at or below `at` where `when` holds. Pattern edits
+take only the kinds `F`, `X`, `C`, `A` as `action`.
+
+**The menu pipeline at a decision** (whatever the list order):
+
+1. the base: the cap (rule 1, with `capped_raises` as §5.8), else the first matching rule, else the default (rule 3);
+2. pattern edits that hold here, in list order;
+3. node edits at this decision (`at` names it, no `when`): menu ops (`set_menu`, `add_size`, kind removes) in list
+   order;
+4. the actions: §5.4 and rules 1, 4-7 applied to the edited menu exactly as to a rule's. So the cap holds (a capped
+   seat never calls; an edit may give it raise sizes also under `capped_raises: "allin"`), a limp needs `open_limps`
+   (rule 4a), betting not reopened stays closed, rule 7 restores fold or the all-in, sizes clamp to the minimum raise
+   and the pot-limit maximum, merge on equal amounts and drop at the effective all-in;
+5. node raise removes: `R` the node's only sized raise, `R<k>of<n>` the k-th smallest of its n, counted on the
+   step-4 list.
+
+A decision left with no action is an error at `/tree/edits/<i>` (i the last edit applied there). A selector step
+names the **final** actions of its node (after step 5), so every `at` resolves top-down against the edited tree in
+one pass, and node edits commute: normalization may sort them (§7).
+
+**Status.** Every edit is `applied` (it changed at least one decision), `no_effect` (it matched, nothing changed:
+info), `unmatched` (a pattern no decision matches: warning), `stale` (a selector step no action of its node
+matches, a step past a terminal or flop root, a seat that is not the actor, a target that is not a decision; or a
+raise remove naming no raise: error) or `error` (refused: a 9th size). The tree is built without stale and refused
+edits so tools can show it, but the spot has errors (Build is blocked). An empty or absent list builds the tree of
+before MC21a, bit for bit.
 
 ## 6. Postflop-rooted HU spots
 
@@ -353,6 +398,13 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
   default explicit": `tree.capped_raises` (MC20a) is written only when it is `"rules"`; absent and `"allin"`
   normalize to the same text, so every spot from before MC20a keeps its normalized form and spot key (saved
   solutions, library rows and fixtures stay valid; mc20a.md §3).
+- `tree.edits` (MC21a, §5.9) is written only when non-empty (`[]` normalizes to absent: no key of a spot without
+  edits changes). Each edit drops `note` and `hint`; `at` is written as the selector with every seat (C4 chip paths
+  and seat-less steps resolved in the edited tree); `when` as a rule's (plus `aggressor_position` and
+  `opener_position` in table order); `allow` in the order fold, check, call, raise, allin (`max` under pot-limit);
+  sizes in canonical text. Order: the patterns in list order, then the node edits stable-sorted by `at` (string
+  order), at each node the menu ops in list order before the raise removes, these by rank without repeats. This
+  order changes no tree (§5.9), so equal edit sets share a key; normalization is idempotent.
 - **Spot key version 3** (`spot_key_v` = 3 in gs.index/1): `"3:<first 32 hex digits of SHA-256>"` of the
   canonical JSON of the normalized gs.spot/2. Versions 1 (hash of the normalized gs.spot/1) and 2 (E14's
   canonical-board key) belonged to gs.spot/1 and went away with it in MC0b (src/spot/spot_key.hpp computes
@@ -391,6 +443,12 @@ OOP, IP order (v1's `to_act` seat first); `ranges[id]` → `seats[i].range`; `st
 | `/seats` (rules trees) | more seats than one deck deals for the variant (PLO5 9, PLO6 7; plo.md §2.3) |
 | `/tree/preflop/<r>/raise/<j>` | warning (pot-limit): the size is above the pot-limit maximum at N decisions and plays as the maximum there (PL3r) |
 | `/tree/preflop/<r>/allow/<i>` | info (pot-limit): `allin` plays as the pot-limit maximum (`max` says the same) |
+| `/tree/edits/<i>/at` | error (MC21a, §5.9): a stale or malformed selector; the message names the step and what the node offers ("step 4 `BTN:R`: BTN has 2 sized raises here; the edit was written for one (F, R200, R250 at F/F/F)") |
+| `/tree/edits/<i>/action` | error: a raise remove naming no raise of its node; a rank in a pattern edit; not a selector step |
+| `/tree/edits/<i>` | error: no target, `set_menu` with neither field, a decision left without an action (names the path); warning: a pattern matching no decision; info: no effect |
+| `/tree/edits/<i>/op`, `/size`, `/raise/<j>`, `/allow/<j>`, `/when/...` | error: unknown op or member, a bad size, a bad token, as rule predicates; `/size` also a 9th size at a node (refused) |
+| `/tree/edits/<i>/allow/<j>` | warning (node edit) or info with a count (pattern): the kind is not offered (the cap, open limps off, betting not reopened, nothing to fold to) |
+| `/tree/edits/<i>/raise/<j>`, `/size` | info: raised to the minimum raise, or dropped at the all-in where the menu allows it; warning: above the pot-limit maximum (plays as it), or dropped at the all-in where it is not allowed |
 
 ## 9. gs.spotdoc/2
 
@@ -409,9 +467,9 @@ ViewState string of node_paths.md §6).
 | `schemas/gs.spot.v2.json`, `schemas/gs.spotdoc.v2.json` | the schemas |
 | `schemas/examples/v2/*.ispot` | goldens: S3 QsJh2h (HU postflop), 6-max 100bb (the user's first game), push/fold 6-max 10bb with antes, HU 100bb blueprint with config-B postflop trees by role |
 | `tests/fixtures/mccfr/tree_counts.json` | tree-count goldens (preflop_scope.md §2.3) as rule profiles × seat counts |
-| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 10 small trees (node_paths.md §8) |
+| `tests/fixtures/path/preflop/*.json` | gs.pathvectors/2: every node of 11 small trees (node_paths.md §8); a spot with `tree.edits` adds each node's selector (`v1_3_100bb_edits`, MC21a) |
 | `tools/mccfr/rules_tree.py` | the reference interpreter (`--check`, `--counts`, `--paths`, `--case-paths`, `--check-paths`, `--spot`) |
-| `tools/schemas/validate.py` | validates the goldens, the HU templates (`schemas/examples/*.ispot`), every golden profile and path-vector spot, rejects 50 broken variants (MC0b folded validate_v2.py into it) |
+| `tools/schemas/validate.py` | validates the goldens, the HU templates (`schemas/examples/*.ispot`), every golden profile and path-vector spot, rejects 50 broken variants (MC0b folded validate_v2.py into it) and 23 broken preflop edits (MC21a) |
 
 CTests: `gpusolver_schema_validate` (skipped without `jsonschema`), `gpusolver_mccfr_tree_counts`,
 `gpusolver_mccfr_path_vectors`, `gpusolver_mccfr_rules_fuzz`; MC3's rule compiler

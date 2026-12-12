@@ -163,8 +163,10 @@ solution, off the UI thread.
 - Multiway value weights: products over several opponents' reach with card removal. mccfr.md §7 has the
   engines send no `matchups` rows multiway and weight range-level aggregates by reach alone, so the app does
   the same today; it uses `matchups` rows at any seat count if a later contract adds them.
-- A per-rule editor for custom rule lists (add / remove a rule, `when` conditions), with the rule compiler's
-  diagnostics on the row.
+- ~~A per-rule editor for custom rule lists (add / remove a rule, `when` conditions), with the rule compiler's
+  diagnostics on the row.~~ Superseded by MC21 (docs/design/mc21.md): pattern edits in `tree.edits` ("every
+  similar spot") customize the rules without turning the profile into a custom rule list; MC21a shipped the
+  engine side, MC21b the editor.
 - Unequal-stack push / fold presets and charts (the user limited this to equal stacks for now).
 - Spot list names for cold-call lines and for second calls of an all-in, and a filter box when lists grow past
   ~100 entries (9–10 seats).

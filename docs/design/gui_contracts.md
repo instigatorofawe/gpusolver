@@ -413,6 +413,7 @@ tests, as for C1–C9 (gui.md §6).
 | `Fields::kMatchups`, `action_freq_real`, EQR fields; `ValueRefreshOptions`, `Job::set_value_refresh`, `Progress::auto_value_pass*` | types.hpp, engine.hpp | **implemented (E2b)** (`v02_e2b.md`, §4.12) | E2b | U15 |
 | Node locking: `check_locks` / `apply_locks` / `clear_locks` / `get_locks`, `LockResult`, `LockError`, `adjust_lock_strategy`, `Targets::target_seat`, gs.sol `locks` | engine.hpp, types.hpp, `schemas/gs.locks.v1.json` | **implemented (E10, E10b)** (`v02_e10_integration.md`, `v02_e8b_e10b.md`, §4.13) | E10, E10b | U11 |
 | Bet-size provenance: `SizeSource`, `SizeSourceKind`, `ActionProvenance`, `OutlineNode::action_provenance`, gs.sol `tree_provenance` | types.hpp, `schemas/gs.tree_provenance.v1.json` | **implemented (E8b)** (`v02_e8b_e10b.md`, §4.11.1) | E8b | U9 |
+| Preflop `describe_tree` / `spot_outline` (rules trees with `tree.edits`): `OutlineNode::selector`, `rule`, `edits`, `base_actions`, `pot_type`; `SizeSource::rule_index`, `clamped_max`; `SizeSourceKind::kPreflopRule`, `kPreflopCap`, `kEditSetMenu`, `kEditPattern`; `PreflopEditStatus`, `TreeDescription::preflop`, `edits`, `flop_roots_by_pot_type`, `allin_by_players` | types.hpp, engine.hpp | **implemented (MC21a, 2026-12-12)** (`mc21.md` §7.2, §4.11.2) | MC21a | MC21b (the Preflop Tree Editor) |
 | `NodeFlags`, `PostflopState`, `NodeView::flags` / `live_seats`, `ChanceView::postflop*`; `live_seat_view()` | types.hpp, poker.hpp | **implemented (UA1 stage 1, 2026-12-09)** (`ua1.md`, §4.15) | UA1 | UA1 stage 2 |
 | `OpenOptions`, `solution_open(file, OpenOptions, out)` | engine.hpp | **implemented (UA1 stage 2, 2026-12-09)** (`ua1.md` §2, §4.15) | UA1 | File ▸ Find Abstraction File… |
 | `NodeView::ev_se`, `NodeView::action_ev_se` | types.hpp | **implemented (MC19, 2026-12-09)** (`mc19.md`, §4.17) | MC19 | the app's ± and uncertain EVs |
@@ -844,6 +845,34 @@ Additive C1 / gs.sol contract (`docs/design/v02_e8b_e10b.md`) reporting every in
 * **gs.sol `tree_provenance` section (optional, codec `json`, schema `gs.tree_provenance/1`).**
   * Written by `HuBackend::save` (all save modes) whenever the built `ActionTree` has provenance, kept by Save As of an opened `.isol`, and loaded by `LoadedSolution` and `HuBackend::build_from_file`.
   * Stores the deduplicated interned `pool` of `ActionProvenance` entries and per-node `nodes` index array (`-1` for non-bet / non-provenance nodes). Does not alter the `tree` section or `tree.fingerprint`. Absent in older `.isol` files, which load cleanly with `action_provenance` empty.
+
+#### 4.11.2 Preflop trees (MC21a, for MC21b)
+
+`describe_tree` and `spot_outline` accept a **preflop-rooted** spot (`start.street: "preflop"`, or a rules tree
+without a street: `check_spot`'s routing). They compile the rules tree with `tree.edits` applied (spot_v2.md §5.9)
+and provenance, without hands or an engine:
+
+* **Outline.** Nodes in depth-first order with C4 paths (node_paths.md §8); fold terminals `kTerminalFold`, all-in
+  showdowns `kTerminalShowdown`, flop roots `kChance` with no child (`child_count` 0) and `pot_type` (`limped`,
+  `srp`, `3bp`, `4bp`, `5bp+`). `street` is `kPreflop`; `committed` includes antes. `from_path` is a C4 path or an
+  edit selector (node_paths.md §9); `outline.from_path` is answered as the C4 path.
+* **Per decision** (`OutlineNode`): `selector` (the edit selector with every seat), `rule` (the `tree.preflop`
+  index of the base menu; `-1` the default rule 3; `-2` the cap), `edits` (the `tree.edits` indices applied here:
+  matching patterns, node menu ops, raise removes), `base_actions` (filled only where an edit changed the node: the
+  actions the rules alone give, so the editor can strike out removed ones), and `action_provenance` for **every**
+  action, fold, check and call included: `kPreflopRule` (`rule_index`, `expr` for a sized raise; also MC20a's capped
+  raise sizes), `kPreflopCap` (the cap's fold / check / all-in, rule 7's fold or all-in), `kEditSetMenu`,
+  `kEditAddSize` (node edits) and `kEditPattern` (any op of a pattern edit), with `edit_index` and `expr`. A raise
+  that several sizes give lists each source (`merged` on the later ones); `clamped_min` marks a size raised to the
+  minimum raise, `clamped_max` one above the pot-limit maximum that plays as it.
+* **TreeDescription.** `preflop` true; `edits` (`PreflopEditStatus` per edit in list order: `status` `applied`,
+  `no_effect`, `unmatched`, `stale` or `error`; `decisions` matched, `changed`; `path` and `selector` of the node a
+  node edit names (an anchored pattern: its anchor); `stale_step` (0-based) and `message` of the diagnostic);
+  `streets` one preflop entry; `chance_nodes` the flop roots; `flop_roots_by_pot_type`, `allin_by_players`.
+* **Errors.** A spot whose tree builds but has errors (stale or refused edits) answers the first error in `status`
+  (`kInvalidArgument`, location = its pointer, as `check_spot`) **and** the description of the tree without those
+  edits, with their statuses, so the editor can show where an edit went stale; `spot_key` and `normalized_json`
+  are then empty. A spot that does not build answers the error only. `spot_outline` answers the outline part.
 
 ### 4.12 Values v0.2: `kMatchups` ("real" frequency), EQR fields and automatic in-run value refresh (C1 / C5, E2b, for U15)
 
