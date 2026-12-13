@@ -125,8 +125,16 @@ class TiedAccess {
   virtual std::span<const float> root_cfv(int p) const;
 };
 
+enum class TiedAverageMode : uint8_t {
+  kLegacyUnweighted,  // MC11b default: C = keep ? C * gamma_t + sigma : sigma (honors dcfr.reset_at_powers_of_4)
+  kLinear,            // Non-restarted linear: C += (t + 1) * sigma
+  kDcfrWeighted,      // Non-restarted DCFR gamma-weighted: C += (t + 1)^dcfr.gamma * sigma
+  kReachWeighted,     // Non-restarted own-reach x (t + 1)^dcfr.gamma: C += (t + 1)^gamma * own_reach(n,k) * sigma
+};
+
 struct TiedOptions {
   DcfrParams dcfr;
+  TiedAverageMode average_mode = TiedAverageMode::kLegacyUnweighted;  // preserves 100% bitwise MC11b compat
   // Flops trained per iteration: 0 (default) = every flop (full width over the flops); m > 0 = m flops drawn
   // in proportion to their weights, with replacement (a flop drawn twice counts twice), each at full width.
   int flops_per_iteration = 0;
@@ -172,6 +180,9 @@ class TiedTrainer {
     std::function<bool(int member)> skip;
     std::function<bool(int member, TiedAccess& access)> before;
     std::function<void(int member, double weight, TiedAccess& access)> after;
+    // Optional (for kReachWeighted): returns player p's own root reach (num_hands(p) floats) for member `member`.
+    // If unset or returning an empty span, falls back to member.solver->initial_weights(p).
+    std::function<std::span<const float>(int member, int player)> own_root_reach;
   };
   // Throws std::invalid_argument on bad arguments and std::logic_error if a solver cannot train tied.
   TiedTrainer(const ActionTree& tree, std::vector<double> weights, Factory make,

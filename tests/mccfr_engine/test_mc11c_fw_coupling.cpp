@@ -40,6 +40,7 @@
 #include "mccfr_engine/blueprint.hpp"
 #include "mccfr_engine/buckets.hpp"
 #include "mccfr_engine/fw_coupling.hpp"
+#include "mccfr_engine/fw_trainer.hpp"
 #include "mccfr_engine/hu_flops_eval.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
 #include "spot/spot.hpp"
@@ -527,6 +528,92 @@ TEST(mc11c_fw_coupling_nashconv_falls) {
   }
   CHECK(nc[1] < nc[0]);
   CHECK(nc[2] < 0.5 * nc[0]);
+}
+
+// MC11c T0 averaging fix: FullWidthTrainer (which passes preflop own_reach to TiedRootValues) with
+// kReachWeighted and kDcfrWeighted eliminates the power-of-4 restart discontinuity across t = 16 -> 17,
+// actively wires own_reach into the postflop average, converges smoothly on game (c), and is bitwise
+// thread-count deterministic.
+TEST(mc11c_fw_coupling_averaging_modes) {
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
+  FwGame gm(5, true, synth(8), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+  const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
+
+  auto make_fw = [&](gs::TiedAverageMode mode, double gamma, bool reset_p4, int threads = 4) {
+    nlhe::FwOptions fo;
+    fo.postflop.average_mode = mode;
+    fo.postflop.dcfr.gamma = gamma;
+    fo.postflop.dcfr.reset_at_powers_of_4 = reset_p4;
+    fo.postflop.threads = threads;
+    fo.postflop.engines.threads = threads;
+    return std::make_unique<nlhe::FullWidthTrainer>(*gm.tree, gm.settings, gm.tables, fo);
+  };
+
+  auto eval_ir4 = [&](const nlhe::FullWidthTrainer& tr) {
+    const nlhe::TablePolicy tp(*gm.game, tr.average_postflop());
+    nlhe::FlopsEvalOptions o;
+    o.pr_best_response = false;
+    o.ir_sweeps = 4;
+    return ev.evaluate(nlhe::Policy{tr.average_profile(), &tp}, o).nash_conv_ir();
+  };
+
+  auto legacy = make_fw(gs::TiedAverageMode::kLegacyUnweighted, 3.0, true);
+  auto dcfr = make_fw(gs::TiedAverageMode::kDcfrWeighted, 2.0, false);
+  auto reach = make_fw(gs::TiedAverageMode::kReachWeighted, 2.0, false);
+
+  reach->iterate(1);
+  const double rch1 = eval_ir4(*reach);
+  reach->iterate(15);
+  legacy->iterate(16);
+  dcfr->iterate(16);
+  const double leg16 = eval_ir4(*legacy), dcfr16 = eval_ir4(*dcfr), rch16 = eval_ir4(*reach);
+
+  // Step across the t = 16 power-of-4 restart boundary.
+  legacy->iterate(1);
+  dcfr->iterate(1);
+  reach->iterate(1);
+  const double leg17 = eval_ir4(*legacy), dcfr17 = eval_ir4(*dcfr), rch17 = eval_ir4(*reach);
+
+  legacy->iterate(15);
+  dcfr->iterate(15);
+  reach->iterate(15);
+  const double leg32 = eval_ir4(*legacy), dcfr32 = eval_ir4(*dcfr), rch32 = eval_ir4(*reach);
+
+  std::printf("  IR NashConv (4 sweeps, chips): rch1=%.4f; t=16/17/32: legacy %.4f / %.4f / %.4f; "
+              "dcfr %.4f / %.4f / %.4f; reach %.4f / %.4f / %.4f\n",
+              rch1, leg16, leg17, leg32, dcfr16, dcfr17, dcfr32, rch16, rch17, rch32);
+  // Significant convergence from iteration 1 and monotone progress across 16 -> 32.
+  CHECK(rch16 < 0.5 * rch1);
+  CHECK(rch32 < rch16);
+  CHECK(dcfr32 < dcfr16);
+  // Smoothness across the t = 16 -> 17 power-of-4 boundary (far smaller jump than legacy's reset).
+  CHECK(std::fabs(rch17 - rch16) < std::fabs(leg17 - leg16));
+  CHECK(std::fabs(dcfr17 - dcfr16) < std::fabs(leg17 - leg16));
+  // Own-reach weighting produces a distinct postflop average from unweighted dcfr.
+  CHECK(reach->average_postflop() != dcfr->average_postflop());
+
+  // Bitwise thread-count determinism (1 vs 4 threads) for kReachWeighted through FullWidthTrainer.
+  {
+    auto t1 = make_fw(gs::TiedAverageMode::kReachWeighted, 2.0, false, 1);
+    auto t4 = make_fw(gs::TiedAverageMode::kReachWeighted, 2.0, false, 4);
+    t1->iterate(6);
+    t4->iterate(6);
+    CHECK(t1->average_profile() == t4->average_profile());
+    CHECK(t1->average_postflop() == t4->average_postflop());
+  }
+
+  // set_own_reach validation refusals.
+  nlhe::FwPostflopOptions po;
+  po.threads = 1;
+  po.engines.threads = 1;
+  nlhe::TiedRootValues rv(*gm.cg, gm.settings, po);
+  std::vector<double> own(size_t(rv.roots()) * K, 1.0);
+  CHECK(fw_throws([&] { rv.set_own_reach(2, own); }));
+  CHECK(fw_throws([&] { rv.set_own_reach(0, std::span<const double>(own).subspan(1)); }));
+  own[0] = -0.1;
+  CHECK(fw_throws([&] { rv.set_own_reach(0, own); }));
+  own[0] = std::nan("");
+  CHECK(fw_throws([&] { rv.set_own_reach(0, own); }));
 }
 
 // Gate 5: flop sampling. A draw (m = 3 of two flops) that holds both flops is, for that iteration, full width over

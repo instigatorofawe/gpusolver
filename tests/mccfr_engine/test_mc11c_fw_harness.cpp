@@ -215,12 +215,29 @@ TEST(mc11c_fw_harness_options) {
   a.flops_per_iteration = -1;
   CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, a, 1); }));
 
-  // Preflop algorithm, backend, GPU options.
+  // Preflop algorithm, postflop averaging mode, backend, GPU options.
   cv::FwArgs b;
   b.preflop = "cfr+";
   CHECK(cv::fw_options(G::kClass, b, 1).preflop.algorithm == pf::Algorithm::kCfrPlus);
   b.preflop = "cfr";
   CHECK(throws_invalid([&] { (void)cv::fw_options(G::kClass, b, 1); }, "--fw-preflop"));
+  {
+    cv::FwArgs pa;
+    CHECK(cv::fw_options(G::kFlopSet, pa, 1).postflop.average_mode == gs::TiedAverageMode::kReachWeighted);
+    CHECK_EQ(cv::fw_options(G::kFlopSet, pa, 1).postflop.dcfr.gamma, 2.0);
+    CHECK(!cv::fw_options(G::kFlopSet, pa, 1).postflop.dcfr.reset_at_powers_of_4);
+    pa.postflop_avg = "legacy";
+    const nlhe::FwOptions leg = cv::fw_options(G::kFlopSet, pa, 1);
+    CHECK(leg.postflop.average_mode == gs::TiedAverageMode::kLegacyUnweighted);
+    CHECK_EQ(leg.postflop.dcfr.gamma, 3.0);
+    CHECK(leg.postflop.dcfr.reset_at_powers_of_4);
+    pa.postflop_avg = "linear";
+    CHECK(cv::fw_options(G::kFlopSet, pa, 1).postflop.average_mode == gs::TiedAverageMode::kLinear);
+    pa.postflop_avg = "dcfr";
+    CHECK(cv::fw_options(G::kFlopSet, pa, 1).postflop.average_mode == gs::TiedAverageMode::kDcfrWeighted);
+    pa.postflop_avg = "bogus";
+    CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, pa, 1); }, "--fw-postflop-avg"));
+  }
   cv::FwArgs c;
   c.backend = "cuda";
   CHECK(throws_invalid([&] { (void)cv::fw_options(G::kFlopSet, c, 1); }, "--backend"));

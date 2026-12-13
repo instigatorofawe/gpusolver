@@ -23,6 +23,7 @@
 
 #include "gpusolver/pushfold/pushfold.hpp"
 #include "gpusolver/solver.hpp"
+#include "gpusolver/solver_tied.hpp"
 #include "mccfr_engine/fw_engines.hpp"
 #include "mccfr_engine/fw_preflop.hpp"
 #include "mccfr_engine/nlhe_game.hpp"
@@ -43,7 +44,9 @@ pushfold::ClassTables flop_set_class_tables(std::span<const GameSettings::Flop> 
                                             double total = 1326.0 * 1225.0);
 
 struct FwPostflopOptions {
-  DcfrParams dcfr;               // T0's DCFR (the engine's defaults)
+  // T0's DCFR: non-restarted gamma = 2 synchronized with FwPreflopOptions (alpha 1.5, beta 0, gamma 2).
+  DcfrParams dcfr{1.5, 0.0, 2.0, false};
+  TiedAverageMode average_mode = TiedAverageMode::kReachWeighted;
   FwEngineOptions engines;       // fw_engines.hpp
   int flops_per_iteration = 0;   // 0: full width over the flop set; m > 0: m flops drawn per iteration
   int resident = 0;              // engines kept built per root (0 = all)
@@ -79,6 +82,7 @@ class TiedRootValues final : public FwRootValues {
   const std::vector<int32_t>& root_nodes() const override;
   void begin_iteration() override;
   void end_iteration() override;
+  void set_own_reach(int s, std::span<const double> own_reach) override;
   void seat_rows(int s, std::span<const double> opp_reach, bool train, std::span<double> rows) override;
 
   const FwPostflopOptions& options() const;  // as given, with the device budget resolved (see the constructor)

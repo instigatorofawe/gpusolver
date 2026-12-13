@@ -217,7 +217,9 @@ add_library(gpusolver_core STATIC
   src/core/isomorphism.cpp
   src/core/node_lock.cpp
   src/core/node_values.cpp
+  src/core/omaha_streaming_br.cpp
   src/core/omaha_terminal.cpp
+  src/core/omaha_tied.cpp
   src/core/pfs_ref.cpp
   src/core/solver.cpp
   src/core/solver_common.cpp

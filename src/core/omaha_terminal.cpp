@@ -151,6 +151,62 @@ size_t SubsetIndex::memory_bytes() const {
 // OmahaRiverRanks
 // ---------------------------------------------------------------------------
 
+namespace {
+
+void compute_board_groups(size_t b, bool exactly_two, const std::array<const HandSet*, 2>& hs,
+                          const std::array<size_t, 2>& n, const std::array<Card, 5>& board_arr, CardMask bmask,
+                          std::array<std::vector<uint8_t>, 2>& group, std::vector<uint16_t>& groups_n,
+                          std::vector<HandRank>& rank, std::vector<HandRank>& r0, std::vector<HandRank>& r1,
+                          std::vector<uint64_t>& seen, std::vector<uint8_t>& gmap) {
+  const std::span<const Card> board(board_arr.data(), 5);
+  std::array<std::vector<HandRank>*, 2> rs = {&r0, &r1};
+  if (exactly_two) {
+    const OmahaBoardEval ev(board);
+    for (int p = 0; p < 2; ++p) {
+      rs[p]->resize(n[p]);
+      ev.rank_list(hs[p]->cards, *rs[p]);
+    }
+  } else {
+    const BoardEval ev(board);
+    for (int p = 0; p < 2; ++p) {
+      rs[p]->resize(n[p]);
+      for (size_t i = 0; i < n[p]; ++i) {
+        const HoleCards& h = hs[p]->cards[i];
+        (*rs[p])[i] = ev.rank_or_none(Hole{h.c[0], h.c[1]});
+      }
+    }
+  }
+  seen.assign(1024, 0);
+  for (int p = 0; p < 2; ++p)
+    for (size_t i = 0; i < n[p]; ++i) {
+      if (hs[p]->masks[i] & bmask) continue;
+      const HandRank r = (*rs[p])[i];
+      seen[r >> 6] |= uint64_t{1} << (r & 63);
+    }
+  int g = 0;
+  for (int w = 0; w < 1024; ++w) {
+    uint64_t bits = seen[size_t(w)];
+    while (bits) {
+      const int t = std::countr_zero(bits);
+      bits &= bits - 1;
+      const HandRank r = HandRank(w * 64 + t);
+      if (g >= 255)
+        throw std::runtime_error("OmahaRiverRanks: more than 255 distinct ranks on one board");
+      gmap[r] = uint8_t(g);
+      rank[b * 256 + size_t(g)] = r;
+      ++g;
+    }
+  }
+  groups_n[b] = uint16_t(g);
+  for (int p = 0; p < 2; ++p) {
+    uint8_t* out = group[p].data() + b * n[p];
+    for (size_t i = 0; i < n[p]; ++i)
+      out[i] = (hs[p]->masks[i] & bmask) ? OmahaRiverRanks::kBlocked : gmap[(*rs[p])[i]];
+  }
+}
+
+}  // namespace
+
 OmahaRiverRanks::OmahaRiverRanks(bool exactly_two, const HandSet& h0, const HandSet& h1,
                                  std::vector<std::array<Card, 5>> boards, ThreadPool* pool)
     : serial_(next_serial()), boards_(std::move(boards)) {
@@ -175,68 +231,47 @@ OmahaRiverRanks::OmahaRiverRanks(bool exactly_two, const HandSet& h0, const Hand
     masks_[b] = m;
   }
 
-  auto build = [&](size_t b, std::vector<HandRank>& r0, std::vector<HandRank>& r1, std::vector<uint64_t>& seen,
-                   std::vector<uint8_t>& gmap) {
-    const std::span<const Card> board(boards_[b].data(), 5);
-    std::array<std::vector<HandRank>*, 2> rs = {&r0, &r1};
-    if (exactly_two) {
-      const OmahaBoardEval ev(board);
-      for (int p = 0; p < 2; ++p) {
-        rs[p]->resize(n_[p]);
-        ev.rank_list(hs[p]->cards, *rs[p]);
-      }
-    } else {
-      const BoardEval ev(board);
-      for (int p = 0; p < 2; ++p) {
-        rs[p]->resize(n_[p]);
-        for (size_t i = 0; i < n_[p]; ++i) {
-          const HoleCards& h = hs[p]->cards[i];
-          (*rs[p])[i] = ev.rank_or_none(Hole{h.c[0], h.c[1]});
-        }
-      }
-    }
-    seen.assign(1024, 0);
-    for (int p = 0; p < 2; ++p)
-      for (size_t i = 0; i < n_[p]; ++i) {
-        if (hs[p]->masks[i] & masks_[b]) continue;
-        const HandRank r = (*rs[p])[i];
-        seen[r >> 6] |= uint64_t{1} << (r & 63);
-      }
-    int g = 0;
-    for (int w = 0; w < 1024; ++w) {
-      uint64_t bits = seen[size_t(w)];
-      while (bits) {
-        const int t = std::countr_zero(bits);
-        bits &= bits - 1;
-        const HandRank r = HandRank(w * 64 + t);
-        if (g >= 255)
-          throw std::runtime_error("OmahaRiverRanks: more than 255 distinct ranks on one board");
-        gmap[r] = uint8_t(g);
-        rank_[b * 256 + size_t(g)] = r;
-        ++g;
-      }
-    }
-    groups_n_[b] = uint16_t(g);
-    for (int p = 0; p < 2; ++p) {
-      uint8_t* out = group_[p].data() + b * n_[p];
-      for (size_t i = 0; i < n_[p]; ++i)
-        out[i] = (hs[p]->masks[i] & masks_[b]) ? kBlocked : gmap[(*rs[p])[i]];
-    }
-  };
-
   if (pool && pool->num_threads() > 1 && nb > 1) {
     pool->parallel_for(0, nb, 1, [&](size_t b, int) {
       std::vector<HandRank> r0, r1;
       std::vector<uint64_t> seen;
       std::vector<uint8_t> gmap(65536);
-      build(b, r0, r1, seen, gmap);
+      compute_board_groups(b, exactly_two, hs, n_, boards_[b], masks_[b], group_, groups_n_, rank_, r0, r1, seen, gmap);
     });
   } else {
     std::vector<HandRank> r0, r1;
     std::vector<uint64_t> seen;
     std::vector<uint8_t> gmap(65536);
-    for (size_t b = 0; b < nb; ++b) build(b, r0, r1, seen, gmap);
+    for (size_t b = 0; b < nb; ++b)
+      compute_board_groups(b, exactly_two, hs, n_, boards_[b], masks_[b], group_, groups_n_, rank_, r0, r1, seen, gmap);
   }
+}
+
+void OmahaRiverRanks::reset_board(int b, bool exactly_two, const HandSet& h0, const HandSet& h1,
+                                  std::array<Card, 5> board5) {
+  if (b < 0 || size_t(b) >= boards_.size()) throw std::out_of_range("OmahaRiverRanks::reset_board: bad board index");
+  if (h0.k != h1.k || h0.k < 2 || h0.k > kMaxHandCards)
+    throw std::invalid_argument("OmahaRiverRanks::reset_board: both hand sets need the same k in 2..6");
+  if (!exactly_two && h0.k != 2)
+    throw std::invalid_argument("OmahaRiverRanks::reset_board: the hold'em rule needs k = 2");
+  if (size_t(h0.size()) != n_[0] || size_t(h1.size()) != n_[1])
+    throw std::invalid_argument("OmahaRiverRanks::reset_board: hand count mismatch");
+  CardMask m = 0;
+  for (Card c : board5) {
+    if (c >= kNumCards || (m & card_bit(c))) throw std::invalid_argument("OmahaRiverRanks::reset_board: bad board");
+    m |= card_bit(c);
+  }
+  boards_[size_t(b)] = board5;
+  masks_[size_t(b)] = m;
+  serial_ = next_serial();
+  // Thread-local scratch so repeated streaming reset_board calls perform zero heap allocations.
+  thread_local std::vector<HandRank> r0, r1;
+  thread_local std::vector<uint64_t> seen;
+  thread_local std::vector<uint8_t> gmap;
+  if (gmap.size() < 65536) gmap.resize(65536);
+  const std::array<const HandSet*, 2> hs = {&h0, &h1};
+  compute_board_groups(size_t(b), exactly_two, hs, n_, boards_[size_t(b)], masks_[size_t(b)], group_, groups_n_, rank_,
+                       r0, r1, seen, gmap);
 }
 
 size_t OmahaRiverRanks::memory_bytes() const {

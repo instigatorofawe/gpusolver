@@ -163,6 +163,7 @@ Args parse(int argc, char** argv) {
     else if (k == "--label") a.label = val();
     else if (k == "--max-nashconv-mbb") a.max_nashconv_mbb = std::stod(val());
     else if (k == "--fw-preflop") a.fw.preflop = val(), a.fw_given = true;
+    else if (k == "--fw-postflop-avg") a.fw.postflop_avg = val(), a.fw_given = true;
     else if (k == "--backend") a.fw.backend = val(), a.fw_given = true;
     else if (k == "--gpu-fraction") a.fw.gpu_fraction = std::stod(val()), a.fw_given = true;
     else if (k == "--gpu-memory-gb") a.fw.gpu_memory_gb = std::stod(val()), a.fw_given = true;
@@ -177,8 +178,8 @@ Args parse(int argc, char** argv) {
   if ((a.game == "reduced" || a.game == "full") && a.abstraction.empty()) usage("--abstraction FP is required");
   if (a.trainer != "es" && a.trainer != "class-cfr" && a.trainer != "fw") usage("--trainer es|class-cfr|fw");
   if (a.fw_given && a.trainer != "fw")
-    usage("--fw-preflop, --backend, --gpu-fraction, --gpu-memory-gb, --flops-per-iter, --resident and --fw-threads "
-          "are --trainer fw options");
+    usage("--fw-preflop, --fw-postflop-avg, --backend, --gpu-fraction, --gpu-memory-gb, --flops-per-iter, --resident "
+          "and --fw-threads are --trainer fw options");
   if (a.game == "full" && std::isfinite(a.max_nashconv_mbb)) usage("--max-nashconv-mbb: --game full has no NashConv");
   if (a.trainer == "class-cfr" && (a.game == "reduced" || a.game == "full"))
     usage("--trainer class-cfr solves the class games (pushfold, hu-leaf) only");
@@ -670,7 +671,10 @@ int run(const Args& a) {
     std::printf("# fw: %s game, class tables %s (%.1f s)%s\n", cv::fw_game_name(g),
                 g == cv::FwGame::kFlopSet ? "of the flop set" : "of the full deck", ts,
                 g == cv::FwGame::kFull ? ", 1,755 canonical flops weighted by class size" : "");
-    fw_info = {{"game", cv::fw_game_name(g)}, {"tables_s", ts}, {"seeds", json::array()}};
+    fw_info = {{"game", cv::fw_game_name(g)},
+               {"postflop_avg", a.fw.postflop_avg},
+               {"tables_s", ts},
+               {"seeds", json::array()}};
   }
 
   // Snapshot schedule.

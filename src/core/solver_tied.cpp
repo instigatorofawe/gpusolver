@@ -260,6 +260,16 @@ struct TiedTrainer::Impl {
   TiedOptions opts;
   TiedTables tables;
   std::vector<double> R, C, acc;
+  // Reach-weighted averaging (TiedAverageMode::kReachWeighted): infoset layout, per-iteration own-reach
+  // accumulator, current regret-matched strategy, and precomputed subtree pruning / chance-chunk indexing.
+  std::vector<size_t> infoset_base;
+  size_t total_infosets = 0;
+  std::array<std::vector<uint8_t>, 2> has_dec;
+  std::array<std::vector<size_t>, 2> local_base;
+  std::array<std::vector<std::vector<uint32_t>>, 2> sub_nodes;
+  std::array<std::vector<size_t>, 2> sub_infosets;
+  std::vector<double> reach_acc, reach_partial;
+  std::vector<float> cur_sigma;
   std::vector<double> w;  // normalized weights
   Factory make;
   TiedBucketFn fn;
@@ -307,6 +317,7 @@ struct TiedTrainer::Impl {
     acc.assign(tables.size, 0.0);
     for (uint32_t n = 0; n < tree->size(); ++n)
       if (tables.actions[n]) nodes[tables.actor[n]].push_back(n);
+    if (opts.average_mode == TiedAverageMode::kReachWeighted) init_reach_tables();
     ThreadPoolOptions po;
     po.num_threads = opts.num_threads;
     pool = std::make_unique<ThreadPool>(po);
@@ -428,15 +439,237 @@ struct TiedTrainer::Impl {
     return out;
   }
 
+  void init_reach_tables() {
+    const size_t n_nodes = tree->size();
+    infoset_base.assign(n_nodes, SIZE_MAX);
+    total_infosets = 0;
+    for (uint32_t ni = 0; ni < n_nodes; ++ni) {
+      if (!tables.actions[ni]) continue;
+      infoset_base[ni] = total_infosets;
+      total_infosets += size_t(tables.buckets[ni]);
+    }
+    reach_acc.assign(total_infosets, 0.0);
+    cur_sigma.assign(tables.size, 0.0f);
+    for (int p = 0; p < 2; ++p) {
+      has_dec[size_t(p)].assign(n_nodes, 0);
+      local_base[size_t(p)].assign(n_nodes, SIZE_MAX);
+      sub_nodes[size_t(p)].resize(n_nodes);
+      sub_infosets[size_t(p)].assign(n_nodes, 0);
+      auto mark_dec = [&](auto& self, uint32_t ni) -> bool {
+        const TreeNode& nd = tree->node(ni);
+        bool any = nd.kind == NodeKind::kDecision && nd.player == p;
+        for (const uint32_t cn : tree->children(ni))
+          if (self(self, cn)) any = true;
+        has_dec[size_t(p)][ni] = any ? 1 : 0;
+        return any;
+      };
+      mark_dec(mark_dec, 0);
+      auto collect_sub = [&](auto& self, uint32_t ni, uint32_t chance_root, size_t& cursor) -> void {
+        const TreeNode& nd = tree->node(ni);
+        if (nd.kind == NodeKind::kDecision && nd.player == p) {
+          local_base[size_t(p)][ni] = cursor;
+          sub_nodes[size_t(p)][chance_root].push_back(ni);
+          cursor += size_t(tables.buckets[ni]);
+        }
+        for (const uint32_t cn : tree->children(ni))
+          if (has_dec[size_t(p)][cn]) self(self, cn, chance_root, cursor);
+      };
+      const Street init_st = tree->config().initial_street;
+      for (uint32_t ni = 0; ni < n_nodes; ++ni) {
+        const TreeNode& nd = tree->node(ni);
+        if (nd.kind == NodeKind::kChance && nd.street == init_st && has_dec[size_t(p)][ni]) {
+          size_t cursor = 0;
+          collect_sub(collect_sub, tree->children(ni)[0], ni, cursor);
+          sub_infosets[size_t(p)][ni] = cursor;
+        }
+      }
+    }
+  }
+
+  void refresh_sigma(int p) {
+    const auto& ns = nodes[size_t(p)];
+    pool->parallel_for(0, ns.size(), 1, [&](size_t idx, int) {
+      const uint32_t ni = ns[idx];
+      const int K = tables.actions[ni];
+      const float u = 1.0f / float(K);
+      const size_t base = tables.base[ni];
+      for (uint32_t k = 0; k < tables.buckets[ni]; ++k) {
+        const double* r = R.data() + base + size_t(k) * size_t(K);
+        float* dst = cur_sigma.data() + base + size_t(k) * size_t(K);
+        float s[kMaxActions];
+        float D = 0.f;
+        for (int a = 0; a < K; ++a) {
+          const float v = float(r[a]);
+          s[a] = v > 0.f ? v : 0.f;
+          D = a == 0 ? s[a] : D + s[a];
+        }
+        for (int a = 0; a < K; ++a) dst[a] = std::bit_cast<uint32_t>(D) == 0 ? u : s[a] / D;
+      }
+    });
+  }
+
+  void walk_reach_subtree(int p, const Solver& sol, const TiedBuckets& ids, uint32_t node, int board,
+                          const float* reach_in, double* dst, const size_t* base_map, float* depth_buf,
+                          int depth) const {
+    const TreeNode& nd = tree->node(node);
+    const int nh = sol.num_hands(p);
+    if (nd.kind == NodeKind::kDecision) {
+      const auto ch = tree->children(node);
+      const int K = nd.num_children;
+      if (nd.player == p) {
+        const uint32_t* bid = ids.row(p, nd.street, board, nh);
+        double* out_b = dst + base_map[node];
+        for (int h = 0; h < nh; ++h) {
+          const uint32_t k = bid[h];
+          if (k != kNoTiedBucket) out_b[k] += double(reach_in[h]);
+        }
+        const float* sig = cur_sigma.data() + tables.base[node];
+        float* child_r = depth_buf + size_t(depth) * size_t(nh);
+        for (int a = 0; a < K; ++a) {
+          const uint32_t cn = ch[size_t(a)];
+          if (!has_dec[size_t(p)][cn]) continue;
+          for (int h = 0; h < nh; ++h) {
+            const uint32_t k = bid[h];
+            child_r[h] = k == kNoTiedBucket ? 0.f : reach_in[h] * sig[size_t(k) * size_t(K) + size_t(a)];
+          }
+          walk_reach_subtree(p, sol, ids, cn, board, child_r, dst, base_map, depth_buf, depth + 1);
+        }
+      } else {
+        for (int a = 0; a < K; ++a) {
+          const uint32_t cn = ch[size_t(a)];
+          if (!has_dec[size_t(p)][cn]) continue;
+          walk_reach_subtree(p, sol, ids, cn, board, reach_in, dst, base_map, depth_buf, depth);
+        }
+      }
+      return;
+    }
+    if (nd.kind == NodeKind::kChance) {
+      const uint32_t cn = tree->children(node)[0];
+      if (!has_dec[size_t(p)][cn]) return;
+      const TreeLayout& lay = sol.layout();
+      const Street next_st = Street(street_index(nd.street) + 1);
+      const auto [b0, b1] = lay.child_boards(nd.street, board);
+      const int nb = b1 - b0;
+      if (nb <= 0) return;
+      const float inv_nb = 1.0f / float(nb);
+      const auto& p_hands = sol.hands(p);
+      float* child_r = depth_buf + size_t(depth) * size_t(nh);
+      for (int cb = b0; cb < b1; ++cb) {
+        const BoardInstance& bi = lay.board(next_st, cb);
+        const CardMask dealt_bit = card_bit(bi.cards[size_t(bi.num_cards - 1)]);
+        for (int h = 0; h < nh; ++h)
+          child_r[h] = (p_hands[size_t(h)].mask() & dealt_bit) ? 0.f : reach_in[h] * inv_nb;
+        walk_reach_subtree(p, sol, ids, cn, cb, child_r, dst, base_map, depth_buf, depth + 1);
+      }
+    }
+  }
+
+  void walk_reach_root(int p, const Solver& sol, const TiedBuckets& ids, double wt, uint32_t node,
+                       const float* reach_in, float* depth_buf, int depth, int depth_cap) {
+    const TreeNode& nd = tree->node(node);
+    const int nh = sol.num_hands(p);
+    if (nd.kind == NodeKind::kDecision) {
+      const auto ch = tree->children(node);
+      const int K = nd.num_children;
+      if (nd.player == p) {
+        const uint32_t* bid = ids.row(p, nd.street, 0, nh);
+        double* out_b = reach_acc.data() + infoset_base[node];
+        for (int h = 0; h < nh; ++h) {
+          const uint32_t k = bid[h];
+          if (k != kNoTiedBucket) out_b[k] += wt * double(reach_in[h]);
+        }
+        const float* sig = cur_sigma.data() + tables.base[node];
+        float* child_r = depth_buf + size_t(depth) * size_t(nh);
+        for (int a = 0; a < K; ++a) {
+          const uint32_t cn = ch[size_t(a)];
+          if (!has_dec[size_t(p)][cn]) continue;
+          for (int h = 0; h < nh; ++h) {
+            const uint32_t k = bid[h];
+            child_r[h] = k == kNoTiedBucket ? 0.f : reach_in[h] * sig[size_t(k) * size_t(K) + size_t(a)];
+          }
+          walk_reach_root(p, sol, ids, wt, cn, child_r, depth_buf, depth + 1, depth_cap);
+        }
+      } else {
+        for (int a = 0; a < K; ++a) {
+          const uint32_t cn = ch[size_t(a)];
+          if (!has_dec[size_t(p)][cn]) continue;
+          walk_reach_root(p, sol, ids, wt, cn, reach_in, depth_buf, depth, depth_cap);
+        }
+      }
+      return;
+    }
+    if (nd.kind == NodeKind::kChance) {
+      const uint32_t cn = tree->children(node)[0];
+      const size_t sub_n = sub_infosets[size_t(p)][node];
+      if (!has_dec[size_t(p)][cn] || sub_n == 0) return;
+      const TreeLayout& lay = sol.layout();
+      const Street next_st = Street(street_index(nd.street) + 1);
+      const auto [b0, b1] = lay.child_boards(nd.street, 0);
+      const int nb = b1 - b0;
+      if (nb <= 0) return;
+      const int chunks = std::min(kContractChunks, nb);
+      if (reach_partial.size() < size_t(chunks) * sub_n) reach_partial.resize(size_t(chunks) * sub_n);
+      const float inv_nb = 1.0f / float(nb);
+      const auto& p_hands = sol.hands(p);
+      const size_t* lbase = local_base[size_t(p)].data();
+      pool->parallel_for(0, size_t(chunks), 1, [&](size_t ci, int) {
+        double* part = reach_partial.data() + ci * sub_n;
+        std::fill_n(part, sub_n, 0.0);
+        std::vector<float> lbuf(size_t(depth_cap) * size_t(nh));
+        float* child_r = lbuf.data();
+        const int cb0 = b0 + int(int64_t(nb) * int64_t(ci) / chunks);
+        const int cb1 = b0 + int(int64_t(nb) * int64_t(ci + 1) / chunks);
+        for (int cb = cb0; cb < cb1; ++cb) {
+          const BoardInstance& bi = lay.board(next_st, cb);
+          const CardMask dealt_bit = card_bit(bi.cards[size_t(bi.num_cards - 1)]);
+          for (int h = 0; h < nh; ++h)
+            child_r[h] = (p_hands[size_t(h)].mask() & dealt_bit) ? 0.f : reach_in[h] * inv_nb;
+          walk_reach_subtree(p, sol, ids, cn, cb, child_r, part, lbase, lbuf.data(), 1);
+        }
+      });
+      for (const uint32_t dn : sub_nodes[size_t(p)][node]) {
+        const size_t lb = local_base[size_t(p)][dn];
+        const size_t gb = infoset_base[dn];
+        const uint32_t nbuck = tables.buckets[dn];
+        for (uint32_t k = 0; k < nbuck; ++k) {
+          double sum = 0.0;
+          for (int ci = 0; ci < chunks; ++ci) sum += reach_partial[size_t(ci) * sub_n + lb + size_t(k)];
+          reach_acc[gb + size_t(k)] += wt * sum;
+        }
+      }
+    }
+  }
+
+  void accumulate_own_reach(int p, const Member& x, double wt, std::span<const float> own_root) {
+    if (!has_dec[size_t(p)][0]) return;
+    const Solver& sol = *x.solver;
+    const int nh = sol.num_hands(p);
+    if (own_root.size() != size_t(nh))
+      throw std::invalid_argument("TiedTrainer: own_root_reach size does not match num_hands(player)");
+    bool any = false;
+    for (const float v : own_root) any |= v > 0.f;
+    if (!any) return;
+    const int depth_cap = tree->max_depth() + 2;
+    std::vector<float> rbuf(size_t(depth_cap) * size_t(nh));
+    walk_reach_root(p, sol, x.ids, wt, 0, own_root.data(), rbuf.data(), 0, depth_cap);
+  }
+
   void apply(int p, const DiscountFactors& d) {
     const auto& ns = nodes[size_t(p)];
     const double al = d.alpha, be = d.beta, ga = d.gamma;
     const bool keep = d.gamma != 0.f;
+    const TiedAverageMode mode = opts.average_mode;
+    const double iter_w = mode == TiedAverageMode::kLinear
+                              ? double(t + 1)
+                              : (mode == TiedAverageMode::kDcfrWeighted || mode == TiedAverageMode::kReachWeighted)
+                                    ? std::pow(double(t + 1), opts.dcfr.gamma)
+                                    : 1.0;
     pool->parallel_for(0, ns.size(), 1, [&](size_t i, int) {
       const uint32_t n = ns[i];
       const int K = tables.actions[n];
       const float u = 1.0f / float(K);
       const size_t base = tables.base[n];
+      const size_t ibase = mode == TiedAverageMode::kReachWeighted ? infoset_base[n] : 0;
       for (uint32_t k = 0; k < tables.buckets[n]; ++k) {
         double* r = R.data() + base + size_t(k) * size_t(K);
         double* c = C.data() + base + size_t(k) * size_t(K);
@@ -450,8 +683,12 @@ struct TiedTrainer::Impl {
           D = a == 0 ? s[a] : D + s[a];
         }
         for (int a = 0; a < K; ++a) s[a] = std::bit_cast<uint32_t>(D) == 0 ? u : s[a] / D;
+        const double cw = mode == TiedAverageMode::kReachWeighted ? iter_w * reach_acc[ibase + size_t(k)] : iter_w;
         for (int a = 0; a < K; ++a) {
-          c[a] = keep ? c[a] * ga + double(s[a]) : double(s[a]);
+          if (mode == TiedAverageMode::kLegacyUnweighted)
+            c[a] = keep ? c[a] * ga + double(s[a]) : double(s[a]);
+          else
+            c[a] += cw * double(s[a]);
           r[a] = r[a] * (std::signbit(r[a]) ? be : al) + x[a];
         }
       }
@@ -477,6 +714,11 @@ struct TiedTrainer::Impl {
     for (const uint32_t n : nodes[size_t(p)])
       std::fill(acc.begin() + std::ptrdiff_t(tables.base[n]),
                 acc.begin() + std::ptrdiff_t(tables.base[n] + size_t(tables.buckets[n]) * tables.actions[n]), 0.0);
+    if (opts.average_mode == TiedAverageMode::kReachWeighted) {
+      for (const uint32_t n : nodes[size_t(p)])
+        std::fill_n(reach_acc.data() + infoset_base[n], tables.buckets[n], 0.0);
+      refresh_sigma(p);
+    }
     // p = 1 walks the members backwards: with fewer engines resident than members, the last ones of p = 0's
     // walk are still built.
     for (size_t j = 0; j < list.size(); ++j) {
@@ -498,6 +740,12 @@ struct TiedTrainer::Impl {
       if (hooks && hooks->after) hooks->after(f, wt, *x.access);
       t0 = std::chrono::steady_clock::now();
       x.access->contract(p, tables, x.ids, wt, acc.data());
+      if (opts.average_mode == TiedAverageMode::kReachWeighted) {
+        std::span<const float> own_root;
+        if (hooks && hooks->own_root_reach) own_root = hooks->own_root_reach(f, p);
+        if (own_root.empty()) own_root = x.solver->initial_weights(p);
+        accumulate_own_reach(p, x, wt, own_root);
+      }
       stats.contract_s += seconds_since(t0);
       if (p == 0) ++stats.flop_traversals;  // one per flop-iteration (both players' traversals)
     }
@@ -626,7 +874,10 @@ std::vector<double> TiedTrainer::average_strategy(uint32_t node, uint32_t bucket
 const std::vector<int>& TiedTrainer::last_draw() const { return impl_->draw; }
 const TiedStats& TiedTrainer::stats() const { return impl_->stats; }
 size_t TiedTrainer::memory_bytes() const {
-  size_t b = (impl_->R.capacity() + impl_->C.capacity() + impl_->acc.capacity()) * sizeof(double);
+  size_t b = (impl_->R.capacity() + impl_->C.capacity() + impl_->acc.capacity() +
+              impl_->reach_acc.capacity() + impl_->reach_partial.capacity()) *
+                 sizeof(double) +
+             impl_->cur_sigma.capacity() * sizeof(float);
   for (const auto& x : impl_->m) {
     if (x.solver) b += x.solver->memory_bytes();
     for (const auto& pv : x.ids.ids)
