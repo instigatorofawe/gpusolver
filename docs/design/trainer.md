@@ -1,7 +1,8 @@
 # TR: a trainer (play against the solver's strategies)
 
-Status: scope, 2026-12-12; nothing built. Asked for by the user on 2026-12-12. This replaces gui.md §1.3's "the
-trainer and hand-history analysis (study app territory)" non-goal once the user accepts it; §11 lists the decisions.
+Status: scope, 2026-12-12; nothing built. Asked for by the user on 2026-12-12. The user accepted every §11
+recommendation on 2026-12-12 and asked to keep this as a plan only: **not scheduled**, other work comes first. When
+it is scheduled it replaces gui.md §1.3's "the trainer and hand-history analysis (study app territory)" non-goal.
 
 ## 1. What the user asked for
 
@@ -270,6 +271,8 @@ the hand (off the UI thread):
   end against `bp6_50nl_final.isol`.
 
 ## 11. Decisions for the user
+
+All ten accepted as recommended by the user on 2026-12-12.
 
 1. **Hero's bet sizes:** the tree's sizes only (buttons), or free sizes mapped onto the tree?
    *Recommendation:* tree sizes only. Every decision then has an exact solver answer; free sizes need action

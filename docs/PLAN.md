@@ -758,6 +758,11 @@ package's design doc holds its results and open issues.
   flop" command (today the ranges are copied by hand: Copy Range in the grid, paste into File ▸ New ▸ NLHE 3-way
   postflop).
 - **MC11c follow-up:** weighted, non-restarted T0 postflop averaging (mc11c.md).
+- **Trainer (TR1-TR5, trainer.md):** play against the solver's strategies: postflop drill over a spot's solved
+  flops, preflop drill (fixed or rotating seat, or a preflop spot), end-to-end 6-max with 3-way pots where a
+  source plays them; actual, all-in adjusted and AIVAT luck-adjusted results, EV loss, hand records and
+  replayer. ~6.75 cycles; first usable cut TR1 + TR3 + TR5's table (~4). The user accepted the ten §11 defaults
+  on 2026-12-12 and keeps it as a plan: other work first.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of
 `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 → 3.4 GB, v02_e7b.md
