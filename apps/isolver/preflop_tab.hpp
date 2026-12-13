@@ -40,6 +40,7 @@ enum : int {
   kBuildAbstraction = 398,  // UA7: the strip's "Build abstraction…" (browse, file missing)
   kAbsBuild = 380, kAbsFind = 381, kAbsCancel = 382, kAbsManage = 383,  // UA7: the Postflop section's buttons
   kCappedRaises = 384,  // MC20b: the "Third player" choice (tree.capped_raises)
+  kMaxPostflop = 385,   // tree.max_postflop_players (2 heads-up only, 3 allow 3-way pots)
   kChip0 = 400,    // + chip
   kSpot0 = 440,    // + Spots row (< 60)
 };

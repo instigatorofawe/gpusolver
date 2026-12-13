@@ -627,3 +627,47 @@ TEST(app_preflop_postflop_option) {
   CHECK(!m.flag("pf.postflop") && !m.choice_enabled("pf.postflop"));
   CHECK(!json::parse(w.document().doc().engine->options_json).contains("abstraction"));
 }
+
+TEST(app_preflop_max_postflop_three_way) {
+  test::TempDir tmp("pf_max3");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, preflop_doc("6max_100bb", 10));
+  PreflopTabModel m(w);
+
+  // Default 6-max starts at max_postflop_players = 2; choice is enabled on 3+ seats.
+  CHECK(m.choice("pf.max_postflop") == 0 && m.choice_enabled("pf.max_postflop"));
+  CHECK_EQ(m.choice_items("pf.max_postflop").size(), size_t(2));
+  api::EngineOptions est_opts;
+  est_opts.engine_id = "nlhe_mccfr";
+  const api::Estimate est2 = api::estimate(w.document().doc().spot_json, est_opts);
+  CHECK(est2.status.ok());
+
+  // Switch to 3-way postflop: tree.max_postflop_players becomes 3, spot stays valid, tree grows.
+  m.set_choice("pf.max_postflop", 1);
+  CHECK(m.choice("pf.max_postflop") == 1 && m.setup().max_postflop_players == 3);
+  CHECK(spot_of(w.document().doc().spot_json)["tree"]["max_postflop_players"] == 3);
+  CHECK(m.cap_line().find("max players postflop 3") != std::string::npos);
+  CHECK(m.can_build() && api::check_spot(w.document().doc().spot_json).status.ok());
+  const api::Estimate est3 = api::estimate(w.document().doc().spot_json, est_opts);
+  CHECK(est3.status.ok() && !est3.streets.empty() && !est2.streets.empty());
+  if (!est3.streets.empty() && !est2.streets.empty()) {
+    CHECK(est3.streets[0].decisions > est2.streets[0].decisions);
+  }
+
+  // Enabling abstracted postflop with max_postflop_players = 3 stays buildable (coarse 3-way postflop warning only).
+  m.set_flag("pf.postflop", true);
+  CHECK(m.flag("pf.postflop") && m.setup().max_postflop_players == 3);
+  CHECK(m.can_build() && api::check_spot(w.document().doc().spot_json).status.ok());
+  CHECK(m.postflop_note().find("3-way") != std::string::npos);
+  CHECK(m.cap_line().find("3-way") != std::string::npos);
+
+  // Switching to 2 seats (heads-up) clamps max_postflop_players back to 2 and disables the control.
+  m.set_choice("pf.seats", 0);
+  CHECK(m.setup().seats == 2 && m.setup().max_postflop_players == 2);
+  CHECK(m.choice("pf.max_postflop") == 0 && !m.choice_enabled("pf.max_postflop"));
+
+  // Undo restores 6-max with max_postflop_players = 3.
+  CHECK(w.perform("edit.undo").ok());
+  m.sync();
+  CHECK(m.setup().seats == 6 && m.setup().max_postflop_players == 3 && m.choice("pf.max_postflop") == 1);
+}

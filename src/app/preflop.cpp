@@ -459,9 +459,12 @@ std::optional<std::string> patch_preflop_spot(std::string_view text, const Prefl
     if (!game.is_object() || !r.is_object()) return std::nullopt;
     game["rake"] = r;
   }
-  // The rules tree: the profile's list (a custom list stays), open limps as the tree's setting.
+  // The rules tree: the profile's list (a custom list stays), open limps and max postflop players as settings.
   ojson& tree = (*spot)["tree"];
   if (!tree.is_object()) return std::nullopt;
+  if (to.max_postflop_players != from->max_postflop_players) {
+    tree["max_postflop_players"] = to.max_postflop_players;
+  }
   if (to.open_limps != from->open_limps) {
     if (to.open_limps)
       tree["open_limps"] = true;

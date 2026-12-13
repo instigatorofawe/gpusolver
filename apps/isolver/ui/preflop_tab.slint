@@ -198,6 +198,7 @@ export component PreflopTab inherits Rectangle {
                                 clicked => { root.command("tree.editor"); }
                             }
                         }
+                        ChoiceRow { label: "Max postflop"; id: "pf.max_postflop"; value: PreflopState.max-postflop; items: PreflopState.max-postflop-items; allowed: PreflopState.max-postflop-enabled; slot: 385; }
                         if PreflopState.profile != 1: ChoiceRow { label: "Third player"; id: "pf.capped_raises"; value: PreflopState.capped; items: PreflopState.capped-items; allowed: PreflopState.capped-enabled; slot: 384; }
                         ChoiceRow { label: "Rake"; id: "pf.rake"; value: PreflopState.rake; items: PreflopState.rake-items; allowed: PreflopState.game-enabled; slot: 306; }
                         FlagBox { id: "pf.open_limps"; value: PreflopState.open-limps; text: "Allow open limps"; allowed: PreflopState.game-enabled; slot: 307; }

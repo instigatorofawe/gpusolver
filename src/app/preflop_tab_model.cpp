@@ -619,7 +619,27 @@ const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view
        [](PreflopTabModel& m, int index) {
          PreflopSetup s = m.setup_;
          s.seats = index + 2;
+         if (s.seats < 3 && s.max_postflop_players > 2) s.max_postflop_players = 2;
          m.apply("Change Seats", s);
+         return true;
+       }},
+      {"pf.max_postflop",
+       [](const PreflopTabModel& m) -> std::vector<std::string> {
+         std::vector<std::string> v = {"2 (heads-up only)", "3 (allow 3-way pots)"};
+         if (m.readable_ && m.setup_.max_postflop_players > 3)
+           v.push_back(std::to_string(m.setup_.max_postflop_players) + " (from the file)");
+         return v;
+       },
+       [](const PreflopTabModel& m) {
+         if (!m.readable_ || m.setup_.max_postflop_players <= 2) return 0;
+         return m.setup_.max_postflop_players == 3 ? 1 : 2;
+       },
+       [](const PreflopTabModel& m) { return m.readable_ && m.setup_.seats >= 3; },
+       [](PreflopTabModel& m, int index) {
+         if (index > 1) return false;
+         PreflopSetup s = m.setup_;
+         s.max_postflop_players = index == 1 ? 3 : 2;
+         m.apply(index == 1 ? "Allow 3-Way Postflop" : "Heads-Up Postflop Only", s);
          return true;
        }},
       {"pf.rake",
@@ -942,8 +962,12 @@ std::string PreflopTabModel::cap_line() const {
            : " Open limps: off (only the small blind completes when folded to).";
   t += " These are settings of the spot's rules, not of the tree's shape.";
   t += setup_.postflop
-           ? " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; its sizes and card "
-             "abstraction are in the Postflop section)."
+           ? (setup_.max_postflop_players >= 3
+                  ? " Postflop: played in heads-up and 3-way pots over card buckets (an abstracted blueprint; "
+                    "heads-up sizes and card abstraction are in the Postflop section; 3-way pots use the coarse "
+                    "50% / all-in menu unless customized)."
+                  : " Postflop: played in heads-up pots over card buckets (an abstracted blueprint; its sizes and card "
+                    "abstraction are in the Postflop section).")
            : " Postflop: not played; a pot that reaches the flop is paid at its equity.";
   return t;
 }
@@ -1049,6 +1073,10 @@ std::string PreflopTabModel::postflop_note() const {
     return "Off: a pot that reaches the flop is paid at its equity.";
   if (!menu_) return "Postflop rules not readable here: kept as the file has them.";
   if (!menu_->editable) return menu_->note;
+  if (setup_.max_postflop_players >= 3)
+    return menu_->pio_syntax
+               ? "Heads-up pots, both players (3-way pots use the coarse 50% / all-in menu). Bets in % of the pot, raises as 3x."
+               : "Heads-up pots, both players (3-way pots use the coarse 50% / all-in menu). Sizes in the engine's syntax.";
   return menu_->pio_syntax ? "Heads-up pots, both players. Bets in % of the pot, raises as 3x."
                            : "Heads-up pots, both players. Sizes in the engine's syntax.";
 }

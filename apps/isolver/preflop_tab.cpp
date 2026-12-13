@@ -119,6 +119,7 @@ void PreflopTabController::bind() {
   p.set_rake_items(strings(model_->choice_items("pf.rake")));
   p.set_mode_items(strings(model_->choice_items("pf.mode")));
   p.set_capped_items(strings(model_->choice_items("pf.capped_raises")));  // MC20b
+  p.set_max_postflop_items(strings(model_->choice_items("pf.max_postflop")));
 
   std::weak_ptr<bool> alive = alive_;
   auto live = [this, alive] { return alive.lock() && ws_ && model_; };
@@ -343,6 +344,10 @@ void PreflopTabController::push() {
   // fields show the default open).
   p.set_capped(model_->choice("pf.capped_raises"));
   p.set_capped_enabled(model_->choice_enabled("pf.capped_raises"));
+  sync_strings(window_, p.get_max_postflop_items(), model_->choice_items("pf.max_postflop"),
+               [&](auto m) { p.set_max_postflop_items(m); });
+  p.set_max_postflop(model_->choice("pf.max_postflop"));
+  p.set_max_postflop_enabled(model_->choice_enabled("pf.max_postflop"));
   sync_strings(window_, p.get_open_positions(), model_->open_positions(), [&](auto m) { p.set_open_positions(m); });
   p.set_open_default(ss(model_->fields()[size_t(PreflopTabModel::kOpen)].text));
   p.set_postflop(model_->flag("pf.postflop"));

@@ -103,7 +103,7 @@ struct PreflopSetup {
   double bb = 100;        // chips per big blind (game.bb): the presets use 100; a file may use another scale
   RakePreset rake = RakePreset::kNone;
   bool open_limps = false;          // tree.open_limps (spot_v2.md §5.3 rule 4a); off: only the SB completes
-  int max_postflop_players = 2;     // tree.max_postflop_players (the heads-up cap); shown, not edited
+  int max_postflop_players = 2;     // tree.max_postflop_players (2 heads-up only, or 3 to allow 3-way pots)
   // MC20b: tree.capped_raises "rules" (true: a third player raises its rule's sizes: squeezes, cold 4-bets; MC20a)
   // or "allin" / absent (false: it folds or goes all-in). New documents and the presets with sized raises write
   // "rules"; push / fold writes no member (no sized raises: both values give the same tree).
