@@ -530,7 +530,7 @@ bool ThreeWayTabModel::commit_targets(int i, const std::string& text) {
   const gs::api::Targets cur = ws_.go_targets();
   return ws_.document().update(std::string("Edit ") + kFields[i].label, [&](SpotDocument& d) {
     if (i == kThreads) {
-      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{"nlhe_mccfr"});
+      SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{ws_.engine_id()});
       e.threads = int32_t(*v);
       d.engine = e;
       return;
@@ -545,7 +545,12 @@ bool ThreeWayTabModel::commit_targets(int i, const std::string& text) {
 
 // ---- Choices -----------------------------------------------------------------------------------------------------
 
+bool ThreeWayTabModel::is_exact_engine() const { return ws_.engine_id() == "mw3_postflop"; }
+
 std::vector<std::string> ThreeWayTabModel::choice_items(std::string_view id) const {
+  if (id == "tw.engine") return {"Abstracted (nlhe_mccfr)", "Exact (mw3_postflop)"};
+  if (id == "tw.storage") return {"Standard (f32)", "Compressed (c16, ~2x less RAM)"};
+  if (id == "tw.isomorphism") return {"On (recommended)", "Off"};
   if (id == "tw.mode") return {"Engine default", "Hogwild (fast)", "Deterministic (bitwise)"};
   if (id == "tw.perf") return {"Balanced", "Background", "Max"};
   if (id == "tw.abstraction") {
@@ -568,6 +573,15 @@ std::vector<std::string> ThreeWayTabModel::choice_items(std::string_view id) con
 
 int ThreeWayTabModel::choice(std::string_view id) const {
   const SpotDocument& d = ws_.document().doc();
+  if (id == "tw.engine") return is_exact_engine() ? 1 : 0;
+  if (id == "tw.storage") {
+    const json o = json::parse(d.engine ? d.engine->options_json : std::string("{}"), nullptr, false);
+    return o.is_object() && o.value("compressed_16bit", false) ? 1 : 0;
+  }
+  if (id == "tw.isomorphism") {
+    const json o = json::parse(d.engine ? d.engine->options_json : std::string("{}"), nullptr, false);
+    return o.is_object() && !o.value("isomorphism", true) ? 1 : 0;
+  }
   if (id == "tw.mode") {
     const json o = json::parse(d.engine ? d.engine->options_json : std::string("{}"), nullptr, false);
     const std::string m = o.is_object() ? str_of(o, "mode").value_or("") : std::string();
@@ -585,12 +599,64 @@ bool ThreeWayTabModel::choice_enabled(std::string_view) const { return !ws_.brow
 
 void ThreeWayTabModel::set_choice(std::string_view id, int index) {
   if (ws_.browse_mode() || index < 0 || index == choice(id)) return;
-  auto engine = [](SpotDocument& d) {
-    SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{"nlhe_mccfr"});
+  auto engine = [this](SpotDocument& d) {
+    SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{ws_.engine_id()});
     if (!d.engine) e.options_json = "{}";
     return e;
   };
-  if (id == "tw.mode") {
+  if (id == "tw.engine") {
+    if (index > 1) return;
+    const bool exact = index == 1;
+    ws_.document().update("Change Engine", [&](SpotDocument& d) {
+      SpotDocument::Engine e = engine(d);
+      if (exact) {
+        e.engine_id = "mw3_postflop";
+        e.options_json = json{{"isomorphism", true}, {"compressed_16bit", false}}.dump();
+        if (!d.targets || (d.targets->target_metric == 0 && d.targets->max_iterations == 0 && d.targets->max_seconds == 120)) {
+          gs::api::Targets tg;
+          tg.target_metric = 0.5;
+          tg.max_iterations = 200;
+          tg.max_seconds = 0;
+          d.targets = tg;
+        }
+      } else {
+        e.engine_id = "nlhe_mccfr";
+        const auto presets = gs::api::abstraction_presets();
+        size_t def = 0;
+        for (size_t i = 0; i < presets.size(); ++i)
+          if (presets[i].id == "default") def = i;
+        e.options_json = with_abstraction_preset("{}", def);
+        if (!d.targets || (d.targets->max_seconds == 0 && d.targets->target_metric == 0.5 && d.targets->max_iterations == 200)) {
+          gs::api::Targets tg;
+          tg.target_metric = 0;
+          tg.max_iterations = 0;
+          tg.max_seconds = 120;
+          d.targets = tg;
+        }
+      }
+      d.engine = e;
+    });
+  } else if (id == "tw.storage") {
+    if (index > 1 || !is_exact_engine()) return;
+    ws_.document().update("Change Storage Precision", [&](SpotDocument& d) {
+      SpotDocument::Engine e = engine(d);
+      json o = json::parse(e.options_json, nullptr, false);
+      if (!o.is_object()) o = json::object();
+      o["compressed_16bit"] = (index == 1);
+      e.options_json = o.dump();
+      d.engine = e;
+    });
+  } else if (id == "tw.isomorphism") {
+    if (index > 1 || !is_exact_engine()) return;
+    ws_.document().update("Change Suit Isomorphism", [&](SpotDocument& d) {
+      SpotDocument::Engine e = engine(d);
+      json o = json::parse(e.options_json, nullptr, false);
+      if (!o.is_object()) o = json::object();
+      o["isomorphism"] = (index == 0);
+      e.options_json = o.dump();
+      d.engine = e;
+    });
+  } else if (id == "tw.mode") {
     if (index > 2) return;
     ws_.document().update("Change Engine Mode", [&](SpotDocument& d) {
       SpotDocument::Engine e = engine(d);
@@ -639,6 +705,7 @@ std::string ThreeWayTabModel::menu_note() const {
 
 ThreeWayTabModel::AbstractionState ThreeWayTabModel::abstraction_state() const {
   AbstractionState a;
+  if (is_exact_engine()) return a;
   const SpotDocument& d = ws_.document().doc();
   const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
   if (b.fingerprint.starts_with("synthetic:")) {
@@ -679,6 +746,8 @@ ThreeWayTabModel::AbstractionState ThreeWayTabModel::abstraction_state() const {
 }
 
 std::string ThreeWayTabModel::engine_line() const {
+  if (is_exact_engine())
+    return ws_.engine_id() + ": exact 3-way DCFR (unabstracted; exact best-response exploitability)";
   return ws_.engine_id() + ": MCCFR over card buckets, three players (abstracted; values sampled)";
 }
 
@@ -686,9 +755,15 @@ MetricDisplay three_way_metric_display() {
   return {"exploitability_pct", "Sampled exploitability", "% pot", true, true};
 }
 
-MetricDisplay ThreeWayTabModel::metric() const { return three_way_metric_display(); }
+MetricDisplay three_way_metric_display(std::string_view engine_id) {
+  if (engine_id == "mw3_postflop") return {"exploitability_pct", "Mean best-response gain", "% pot", true, true};
+  return three_way_metric_display();
+}
+
+MetricDisplay ThreeWayTabModel::metric() const { return three_way_metric_display(ws_.engine_id()); }
 
 std::string ThreeWayTabModel::target_label() const {
+  if (is_exact_engine()) return "Target: exact mean best-response gain (% pot, NashConv / 3), lower is better";
   return "Target: sampled exploitability (% pot), lower is better; an upward-biased estimate";
 }
 
@@ -705,13 +780,19 @@ std::vector<ThreeWayTabModel::InfoRow> ThreeWayTabModel::tree_rows() const {
       est_text_.clear();
       const gs::api::Estimate e = gs::api::estimate(ws_.document().doc().spot_json, opts);
       if (e.status.ok()) {
-        std::string per;
+        std::string per, boards_per;
         int64_t dec = 0;
         for (const auto& s : e.streets) {
           dec += s.decisions;
           per += (per.empty() ? "" : " / ") + NumberFormat::thousands(s.decisions);
+          boards_per += (boards_per.empty() ? "" : " / ") + NumberFormat::thousands(s.boards);
         }
-        est_text_ = NumberFormat::thousands(dec) + " decisions (" + per + "), store " + NumberFormat::bytes(e.bytes);
+        if (is_exact_engine()) {
+          est_text_ = NumberFormat::thousands(dec) + " decisions (" + per + "), boards " + boards_per + ", RAM " +
+                      NumberFormat::bytes(e.bytes) + (e.fits_ram ? " (OK)" : " (exceeds " + NumberFormat::bytes(e.bytes_available) + ")");
+        } else {
+          est_text_ = NumberFormat::thousands(dec) + " decisions (" + per + "), store " + NumberFormat::bytes(e.bytes);
+        }
       } else {
         est_text_ = "estimate failed: " + e.status.message;
       }
@@ -725,6 +806,11 @@ std::vector<ThreeWayTabModel::InfoRow> ThreeWayTabModel::tree_rows() const {
 }
 
 std::vector<std::string> ThreeWayTabModel::capability_notes() const {
+  if (is_exact_engine()) {
+    return {"Exact: no card abstraction; every combo is solved individually with exact card removal.",
+            "Turn and river spots fit easily; enable Compressed (c16) for ~2x less RAM on flops.",
+            "Heads-up only, not here: runout reports, node locking, tree editing."};
+  }
   return {"Abstracted: hands in a card bucket share a strategy; strategies and values are marked ≈.",
           "Values and the exploitability are sampled estimates.",
           "Heads-up only, not here: runout reports, node locking, tree editing, Solve This Flop Exactly."};

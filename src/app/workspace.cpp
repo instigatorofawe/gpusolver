@@ -845,10 +845,11 @@ std::string Workspace::job_engine_id() const {
   // when given; else the document's engine when the registry lists it as a preflop engine for this spot (a
   // push/fold document naming pushfold_exact, while it is still a game pushfold_exact solves), unless --engine
   // forces a stub; else the default.
-  // UA4: a 3-way postflop spot runs on nlhe_mccfr (MC14's three-way backend), whatever --engine says: no stub and no
-  // HU engine solves three seats.
+  // UA4: a 3-way postflop spot runs on nlhe_mccfr (MC14 abstracted) or mw3_postflop (exact 3-way CFR), whatever
+  // --engine says: no stub and no HU engine solves three seats.
   if (is_three_way_spot(d.spot_json)) {
-    if (d.engine && d.engine->engine_id.starts_with("nlhe_mccfr") && engine_listed(d.engine->engine_id))
+    if (d.engine && (d.engine->engine_id == "mw3_postflop" || d.engine->engine_id.starts_with("nlhe_mccfr")) &&
+        engine_listed(d.engine->engine_id))
       return d.engine->engine_id;
     return "nlhe_mccfr";
   }
@@ -908,10 +909,10 @@ bool Workspace::preflop() const { return is_preflop_spot(active_spot_json()); }
 bool Workspace::three_way() const { return is_three_way_spot(active_spot_json()); }
 
 std::unique_ptr<JobModel> Workspace::new_job(std::string engine_id) const {
-  auto j = std::make_unique<JobModel>(std::move(engine_id));
-  // UA4: a three-way postflop job's primary metric is its sampled exploitability (mc14.md §6), not the blueprint's
-  // average positive regret that nlhe_mccfr lists.
-  if (three_way()) j->set_primary_metric(three_way_metric_display());
+  auto j = std::make_unique<JobModel>(engine_id);
+  // UA4: a three-way postflop job's primary metric is % pot (sampled for nlhe_mccfr, exact for mw3_postflop),
+  // not the blueprint's average positive regret that nlhe_mccfr lists.
+  if (three_way()) j->set_primary_metric(three_way_metric_display(engine_id));
   return j;
 }
 
@@ -961,7 +962,9 @@ gs::api::EngineOptions Workspace::engine_options() const {
 gs::api::Targets Workspace::go_targets() const {
   gs::api::Targets fallback = settings_.targets();
   if (preflop()) fallback = gs::api::Targets{0, 0, 0, -1};  // nlhe_mccfr: no target metric (mccfr.md §7)
-  if (three_way()) fallback = gs::api::Targets{0, 0, 120, -1};  // UA4: sampled, so stop by time unless told
+  if (three_way())
+    fallback = job_engine_id() == "mw3_postflop" ? gs::api::Targets{0.5, 0, 0, -1}  // exact 3-way: % pot target
+                                                 : gs::api::Targets{0, 0, 120, -1};  // UA4: sampled, stop by time
   gs::api::Targets t = document_.doc().effective_targets(fallback);
   if (env_.adjust_targets) env_.adjust_targets(t);
   if (preflop() && t.target_metric > 0 && primary_metric_display(job_engine_id()).exploitability)
@@ -1148,7 +1151,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
     job_ = new_job(eng);
     sync_value_refresh();  // the new job starts with refresh off; build() pushes the setting
   }
-  job_->set_primary_metric(three_way() ? std::optional(three_way_metric_display()) : std::nullopt);  // UA4
+  job_->set_primary_metric(three_way() ? std::optional(three_way_metric_display(job_->engine_id())) : std::nullopt);  // UA4
   Status st = job_->build(spot_json, opts);
   if (st.ok()) {
     built_spot_revision_ = document_.spot_revision();

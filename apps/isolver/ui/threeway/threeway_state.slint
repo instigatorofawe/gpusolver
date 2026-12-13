@@ -16,6 +16,13 @@ export global ThreeWayState {
     in property <string> abstraction-state;  // "Cached", "Missing", "Building", "Synthetic", "None"
     in property <int> abstraction-state-kind;  // 0 missing / none, 1 cached, 2 building, 3 synthetic
     in property <string> abstraction-detail;
+    in property <bool> exact-engine: false;
+    in property <int> engine;                // 0 Abstracted (nlhe_mccfr), 1 Exact (mw3_postflop)
+    in property <[string]> engine-items;
+    in property <int> storage;               // 0 Standard (f32), 1 Compressed (c16)
+    in property <[string]> storage-items;
+    in property <int> isomorphism;           // 0 On, 1 Off
+    in property <[string]> isomorphism-items;
     in property <int> mode;                  // 0 engine default, 1 Hogwild, 2 deterministic
     in property <[string]> mode-items;
     in property <int> perf;                  // 0 balanced, 1 background, 2 max

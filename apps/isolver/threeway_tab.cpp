@@ -73,6 +73,9 @@ void ThreeWayTabController::bind() {
   g.set_probe_epoch(++probe_epoch_);
   g.set_log_lines(window_.get_log_lines());
   auto& t = window_.global<ThreeWayState>();
+  t.set_engine_items(strings(model_->choice_items("tw.engine")));
+  t.set_storage_items(strings(model_->choice_items("tw.storage")));
+  t.set_isomorphism_items(strings(model_->choice_items("tw.isomorphism")));
   t.set_mode_items(strings(model_->choice_items("tw.mode")));
 
   std::weak_ptr<bool> alive = alive_;
@@ -131,7 +134,8 @@ void ThreeWayTabController::tick() {
   if (!ws_ || !model_) return;
   window_.global<TreeState>().set_log_scroll_tick(window_.get_log_scroll_tick());
   push_job();
-  if (ws_->tab() == gs::app::Tab::kTree) push_abstraction_state(false);  // a gsabs build in a terminal shows up
+  if (ws_->tab() == gs::app::Tab::kTree && !model_->is_exact_engine())
+    push_abstraction_state(false);  // a gsabs build in a terminal shows up
 }
 
 void ThreeWayTabController::push_abstraction_state(bool now) {
@@ -149,7 +153,7 @@ void ThreeWayTabController::push() {
   if (!ws_ || !model_) return;
   push_job();
   if (model_->revision() == pushed_) {
-    push_abstraction_state(false);
+    if (!model_->is_exact_engine()) push_abstraction_state(false);
     return;
   }
   pushed_ = model_->revision();
@@ -176,10 +180,17 @@ void ThreeWayTabController::push() {
   t.set_menu_editable(model_->readable() && model_->spot().menu_editable);
   t.set_diag_text(ss(model_->diagnostics_text()));
   t.set_diag_error(model_->diagnostics_text().starts_with("Error"));
-  sync_strings(t.get_abstraction_items(), model_->choice_items("tw.abstraction"),
-               [&](auto m) { t.set_abstraction_items(m); });
-  t.set_abstraction(model_->choice("tw.abstraction"));
-  push_abstraction_state(true);
+  const bool exact = model_->is_exact_engine();
+  t.set_exact_engine(exact);
+  t.set_engine(model_->choice("tw.engine"));
+  t.set_storage(model_->choice("tw.storage"));
+  t.set_isomorphism(model_->choice("tw.isomorphism"));
+  if (!exact) {
+    sync_strings(t.get_abstraction_items(), model_->choice_items("tw.abstraction"),
+                 [&](auto m) { t.set_abstraction_items(m); });
+    t.set_abstraction(model_->choice("tw.abstraction"));
+    push_abstraction_state(true);
+  }
   t.set_mode(model_->choice("tw.mode"));
   t.set_perf(model_->choice("tw.perf"));
   t.set_engine_line(ss(model_->engine_line()));

@@ -20,7 +20,18 @@ class App;
 // TreeState.control-probes slots of the 3-way tab (ui/threeway_tab.slint): 530..549 (TreeTabController uses 0..299,
 // the preflop tab 300..499, U6's range editor 500..518).
 namespace tw_slot {
-enum : int { kBuild = 530, kGo = 531, kStop = 532, kAbstraction = 533, kMode = 534, kPerf = 535, kRunDetails = 536 };
+enum : int {
+  kBuild = 530,
+  kGo = 531,
+  kStop = 532,
+  kAbstraction = 533,
+  kMode = 534,
+  kPerf = 535,
+  kRunDetails = 536,
+  kEngine = 537,
+  kStorage = 538,
+  kIsomorphism = 539,
+};
 }  // namespace tw_slot
 
 class ThreeWayTabController {

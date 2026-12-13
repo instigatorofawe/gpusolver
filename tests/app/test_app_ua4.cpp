@@ -590,3 +590,106 @@ TEST(app_ua4_blueprint_three_way_pot) {
   CHECK(fn.status.ok() && fn.header.kind == api::NodeKind::kTerminalFold && fn.live_seats.size() == 1);
   CHECK(fn.pot_seats == n.pot_seats && panel_seats(fn).size() == 3);
 }
+
+TEST(app_ua4_three_way_exact_mw3_solve_browse_and_save) {
+  test::TempDir tmp("ua4_mw3");
+  Harness h;
+  Workspace w(h.env(tmp / "lib"), Settings{}, three_way_document());
+  ThreeWayTabModel m(w);
+  using F = ThreeWayTabModel;
+
+  // Starts on abstracted nlhe_mccfr; switching "tw.engine" to 1 picks exact mw3_postflop.
+  CHECK(!m.is_exact_engine() && m.choice("tw.engine") == 0);
+  CHECK_EQ(m.choice_items("tw.engine").size(), size_t(2));
+  m.set_choice("tw.engine", 1);
+  CHECK(m.is_exact_engine() && m.choice("tw.engine") == 1 && w.engine_id() == "mw3_postflop");
+  CHECK(m.engine_line().starts_with("mw3_postflop"));
+  CHECK(m.metric().exploitability && m.metric().id == "exploitability_pct" &&
+        m.metric().label == "Mean best-response gain");
+  CHECK(m.abstraction_state().label.empty());
+
+  // Toggling c16 storage and isomorphism updates options JSON and live RAM estimate.
+  const api::Estimate est_f32 = api::estimate(w.document().doc().spot_json, w.build_options());
+  CHECK(est_f32.status.ok());
+  CHECK(m.choice("tw.storage") == 0 && m.choice("tw.isomorphism") == 0);
+  m.set_choice("tw.storage", 1);
+  CHECK(m.choice("tw.storage") == 1 &&
+        w.document().doc().engine->options_json.find("\"compressed_16bit\":true") != std::string::npos);
+  const api::Estimate est_c16 = api::estimate(w.document().doc().spot_json, w.build_options());
+  CHECK(est_c16.status.ok() && est_c16.bytes < est_f32.bytes);
+  m.set_choice("tw.isomorphism", 1);
+  CHECK(m.choice("tw.isomorphism") == 1 &&
+        w.document().doc().engine->options_json.find("\"isomorphism\":false") != std::string::npos);
+  m.set_choice("tw.isomorphism", 0);
+  CHECK(m.choice("tw.isomorphism") == 0);
+
+  // Switch to a small 3-way river spot and solve end-to-end through Workspace + BrowserModel.
+  m.edit_field(F::kBoard, "QsJh2h7c4d");
+  m.commit_field(F::kBoard);
+  m.edit_field(F::kRange0, "AA,KK,QQ,AKs");
+  m.commit_field(F::kRange0);
+  m.edit_field(F::kRange1, "JJ,TT,99,AQs");
+  m.commit_field(F::kRange1);
+  m.edit_field(F::kRange2, "88,77,AJs,KQs");
+  m.commit_field(F::kRange2);
+  m.edit_field(F::kMaxIterations, "30");
+  m.commit_field(F::kMaxIterations);
+  m.edit_field(F::kTarget, "0");
+  m.commit_field(F::kTarget);
+  CHECK(m.can_build() && w.engine_id() == "mw3_postflop");
+
+  const auto rows = m.tree_rows();
+  CHECK(rows.size() >= 2 && rows[0].value == "mw3_postflop" && rows[1].value.find("RAM") != std::string::npos);
+
+  CHECK(w.perform("tree.build").ok());
+  CHECK(run_until(w, h.ui, 60, [&] {
+    return w.job().state() == api::JobState::kReady || w.job().state() == api::JobState::kFailed;
+  }));
+  if (w.job().state() != api::JobState::kReady) {
+    std::fprintf(stderr, "mw3 build: %s\n", w.job().last_error().message.c_str());
+    CHECK(false);
+    return;
+  }
+  CHECK(w.perform("solver.go").ok());
+  CHECK(run_until(w, h.ui, 60, [&] {
+    return (w.job().state() == api::JobState::kFinished || w.job().state() == api::JobState::kFailed) &&
+           w.browser().snapshot() && !w.browser().loading();
+  }));
+  CHECK(w.job().state() == api::JobState::kFinished);
+  CHECK(w.job().status_line().find("% pot") != std::string::npos);
+
+  const auto caps = w.capabilities();
+  CHECK(caps && caps->multiway && !caps->sampled && !caps->card_abstraction && caps->exact_values);
+  const api::NodeView& n = w.browser().snapshot()->node();
+  CHECK(n.seats.size() == 3 && three_way_pot(n) && !n.flags.abstracted && !n.values_estimated);
+  CHECK(node_badge(n) == "3-way pot");
+  CHECK(!n.strategy.empty() && !w.supports_runouts());
+
+  // Navigate one step down the tree.
+  std::string path;
+  for (const auto& a : n.header.actions) {
+    if (a.kind == api::ActionKind::kCheck) {
+      path = a.token;
+      break;
+    }
+  }
+  CHECK(!path.empty());
+  w.browser().go_to(path);
+  CHECK(settle(w, h.ui));
+  CHECK(w.browser().snapshot()->node().status.ok());
+
+  // Save as Standard .isol and reopen in a fresh browse Workspace.
+  const fs::path file = tmp / "three_way_exact.isol";
+  CHECK(w.job().save_solution(file, api::SaveMode::kStandard).ok());
+  CHECK(run_until(w, h.ui, 60, [&] { return !w.job().saving() && w.job().last_save().has_value(); }));
+  CHECK(w.job().last_save() && w.job().last_save()->status.ok());
+
+  Workspace b(h.env(tmp / "lib2"), Settings{}, SpotDocument{});
+  CHECK(b.open_solution(file).ok());
+  CHECK(run_until(b, h.ui, 60, [&] { return b.loader().phase() == SolutionLoader::Phase::kOpen; }));
+  CHECK(settle(b, h.ui));
+  CHECK(b.browse_mode() && b.three_way() && b.seat_count() == 3);
+  const api::NodeView& bn = b.browser().snapshot()->node();
+  CHECK(bn.seats.size() == 3 && !bn.flags.abstracted && !bn.strategy.empty());
+  CHECK(node_badge(bn) == "3-way pot");
+}

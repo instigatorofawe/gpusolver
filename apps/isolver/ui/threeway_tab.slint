@@ -112,22 +112,25 @@ export component ThreeWayTab inherits Rectangle {
                             SetupField { report-probe: false; index: 13; label: "River raises"; label-width: Size.control-h * 5; show-summary: false; }
                             SetupField { report-probe: false; index: 14; label: "Betting cap"; label-width: Size.control-h * 5; show-summary: false; }
                         }
-                        Rectangle { height: Space.xs; }
-                        SectionHeading { text: "Card abstraction"; }
-                        ChoiceRow { label: "Buckets"; id: "tw.abstraction"; value: ThreeWayState.abstraction; items: ThreeWayState.abstraction-items; slot: 533; }
-                        if ThreeWayState.abstraction-state != "": HorizontalLayout {
+                        if !ThreeWayState.exact-engine: VerticalLayout {
                             spacing: Space.sm;
-                            Caption {
-                                text: ThreeWayState.abstraction-state;
-                                min-width: Size.control-h * 4;
-                                tone: ThreeWayState.abstraction-state-kind == 1 ? Tone.primary : Tone.muted;
+                            Rectangle { height: Space.xs; }
+                            SectionHeading { text: "Card abstraction"; }
+                            ChoiceRow { label: "Buckets"; id: "tw.abstraction"; value: ThreeWayState.abstraction; items: ThreeWayState.abstraction-items; slot: 533; }
+                            if ThreeWayState.abstraction-state != "": HorizontalLayout {
+                                spacing: Space.sm;
+                                Caption {
+                                    text: ThreeWayState.abstraction-state;
+                                    min-width: Size.control-h * 4;
+                                    tone: ThreeWayState.abstraction-state-kind == 1 ? Tone.primary : Tone.muted;
+                                }
+                                Caption { text: ThreeWayState.abstraction-detail; wrap: word-wrap; horizontal-stretch: 1; }
                             }
-                            Caption { text: ThreeWayState.abstraction-detail; wrap: word-wrap; horizontal-stretch: 1; }
-                        }
-                        Caption {
-                            text: "Hands in a card bucket share a strategy: every strategy and value of this solve is an estimate (≈).";
-                            tone: Tone.muted;
-                            wrap: word-wrap;
+                            Caption {
+                                text: "Hands in a card bucket share a strategy: every strategy and value of this solve is an estimate (≈).";
+                                tone: Tone.muted;
+                                wrap: word-wrap;
+                            }
                         }
                         if ThreeWayState.diag-text != "": Caption {
                             text: ThreeWayState.diag-text;
@@ -207,8 +210,11 @@ export component ThreeWayTab inherits Rectangle {
                 Caption { text: ThreeWayState.target-label; tone: Tone.muted; wrap: word-wrap; }
                 Rectangle { height: Space.xs; }
                 SectionHeading { text: "Engine"; }
+                ChoiceRow { label: "Solver"; id: "tw.engine"; value: ThreeWayState.engine; items: ThreeWayState.engine-items; slot: 537; }
                 Caption { text: ThreeWayState.engine-line; wrap: word-wrap; }
-                ChoiceRow { label: "Mode"; id: "tw.mode"; value: ThreeWayState.mode; items: ThreeWayState.mode-items; slot: 534; }
+                if !ThreeWayState.exact-engine: ChoiceRow { label: "Mode"; id: "tw.mode"; value: ThreeWayState.mode; items: ThreeWayState.mode-items; slot: 534; }
+                if ThreeWayState.exact-engine: ChoiceRow { label: "Memory"; id: "tw.storage"; value: ThreeWayState.storage; items: ThreeWayState.storage-items; slot: 538; }
+                if ThreeWayState.exact-engine: ChoiceRow { label: "Isomorphism"; id: "tw.isomorphism"; value: ThreeWayState.isomorphism; items: ThreeWayState.isomorphism-items; slot: 539; }
                 SetupField { report-probe: false; index: 18; label: "Threads"; label-width: Size.control-h * 4; placeholder: "auto"; show-summary: false; }
                 ChoiceRow { label: "Profile"; id: "tw.perf"; value: ThreeWayState.perf; items: ["Balanced", "Background", "Max"]; slot: 535; }
                 for r in ThreeWayState.tree-rows: HorizontalLayout {

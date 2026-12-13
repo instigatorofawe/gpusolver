@@ -67,8 +67,10 @@ std::optional<std::string> patch_three_way_menu(std::string_view spot_json, cons
 // on the default card abstraction, stop after two minutes.
 SpotDocument three_way_document();
 
-// The primary metric of a 3-way postflop job (mc14.md §6): the sampled exploitability, % of the starting pot.
+// The primary metric of a 3-way postflop job: sampled exploitability for nlhe_mccfr (mc14.md §6), or exact
+// mean best-response gain for mw3_postflop (% of the starting pot).
 MetricDisplay three_way_metric_display();
+MetricDisplay three_way_metric_display(std::string_view engine_id);
 
 // "OOP (SB)", "MID (BB)", "IP (BTN)": the role and the seat's id.
 std::string three_way_seat_label(const ThreeWaySpot& s, int seat);
@@ -93,8 +95,10 @@ class ThreeWayTabModel {
   void edit_field(int index, const std::string& text);  // typing: a draft, validated
   void commit_field(int index);                         // Return / focus loss: one undo step when valid
 
-  // Choices: "tw.abstraction" (the MC9 presets, then the document's own when it names another), "tw.mode"
-  // (engine default / Hogwild / deterministic), "tw.perf" (Balanced / Background / Max).
+  // Choices: "tw.engine" (Abstracted nlhe_mccfr / Exact mw3_postflop), "tw.abstraction" (MC9 presets + document's),
+  // "tw.mode" (engine default / Hogwild / deterministic), "tw.storage" (f32 / c16), "tw.isomorphism" (on / off),
+  // "tw.perf" (Balanced / Background / Max).
+  bool is_exact_engine() const;
   int choice(std::string_view id) const;
   std::vector<std::string> choice_items(std::string_view id) const;
   void set_choice(std::string_view id, int index);
