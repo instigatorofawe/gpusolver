@@ -763,6 +763,23 @@ package's design doc holds its results and open issues.
   source plays them; actual, all-in adjusted and AIVAT luck-adjusted results, EV loss, hand records and
   replayer. ~6.75 cycles; first usable cut TR1 + TR3 + TR5's table (~4). The user accepted the ten §11 defaults
   on 2026-12-12 and keeps it as a plan: other work first.
+- **Exact 3-way postflop engine (asked about 2026-12-12; plan only):** full-width vector CFR over all combos for
+  three seats, no card buckets, with exact exploitability (each seat's best-response gain). CFR has no Nash
+  guarantee with three players and equilibria are not unique, but exploitability is exactly measurable.
+  - **New pieces:** the 3-hand showdown with card removal (inclusion-exclusion over shared cards), side pots and
+    3-way ties; folded players' reach.
+  - **Reuse:** the HU engine's arena, isomorphism and river kernel, `spot::MultiwayTree`, and MC14's exact
+    3-way river best responses.
+  - **Estimated, not measured** (MC14's coarse tree: one 50% bet per street, raises all-in only; full ranges,
+    f32): river roots well under 0.1 GB; turn roots ~0.9 GB; flop roots ~45 GB. Real ranges, 16-bit storage and
+    suit isomorphism might bring a flop to 10-20 GB (CPU with large RAM; not the 12 GB GPU). A second size
+    multiplies the nodes several times.
+  - **Path:**
+    1. a size estimator on real 3-way spots (the blueprint's 140 three-way roots, one and two sizes);
+    2. a CPU prototype rooted on the turn and river, compared against MC14's abstracted solves (~2 cycles,
+       together with step 1). It would give the abstracted 3-way strategies a reference they lack today;
+    3. coarse flops with memory reductions;
+    4. GPU kernels.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of
 `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 → 3.4 GB, v02_e7b.md
