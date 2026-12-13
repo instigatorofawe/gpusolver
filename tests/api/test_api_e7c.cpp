@@ -655,11 +655,17 @@ TEST(api_e7c_job_core_typed_build_errors) {
 // and the worker failed the build at once, the board's kFailed was overwritten by the stale kBuilding and stayed
 // (mc14_api_three_way_flop stalled "in kBuilding with no phase" on a loaded box). Here the command thread is held
 // for 200 ms between reading the state and publishing it, the window that preemption opened.
+// The worker's build waits (up to 5 s) until the command thread is inside that window: otherwise, on a slow run
+// (ASan with shards in parallel, 2026-12-13), the worker can fail the build before the command thread reads the
+// state, the command thread then publishes kFailed itself, and the window is never exercised.
 TEST(api_job_core_state_reaches_progress_in_order) {
   FakeScript s;
-  s.on_build = [](const session::BuildRequest&) { throw std::invalid_argument("refused at once"); };
-  const std::thread::id commander = std::this_thread::get_id();
   std::atomic<bool> held{false};
+  s.on_build = [&](const session::BuildRequest&) {
+    for (int i = 0; i < 5000 && !held.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    throw std::invalid_argument("refused at once");
+  };
+  const std::thread::id commander = std::this_thread::get_id();
   session::JobCoreOptions o;
   o.on_publish_state = [&](api::JobState st) {
     if (st == api::JobState::kBuilding && std::this_thread::get_id() == commander && !held.exchange(true))
