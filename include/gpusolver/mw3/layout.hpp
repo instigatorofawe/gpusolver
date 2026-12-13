@@ -1,7 +1,7 @@
 // 3-way template x board instantiation, suit isomorphism, and arena layout (exact 3-way postflop engine).
 //
 // Mirrors TreeLayout (include/gpusolver/tree_layout.hpp) for gs::spot::MultiwayTree with 3 seats:
-//   * Decision nodes store kRegret and kCumStrategy in the arena: [node][board][action][hand_padded(actor)] (f32).
+//   * Decision nodes store kRegret and kCumStrategy in the arena: [street][board][node][action][hand_padded(actor)].
 //   * Suit isomorphism checks that a suit transposition preserves the root board, fixes dealt cards, and maps
 //     ALL THREE players' (hands[p], weights[p]) to themselves.
 //   * Also provides Phase 0 memory estimation for f32 and hypothetical c16 (16-bit) storage without allocating.
@@ -24,6 +24,7 @@ namespace gs::mw3 {
 struct Mw3LayoutOptions {
   bool use_isomorphism = true;
   bool compressed_16bit = false;  // c16: int16_t regrets & uint16_t cum_strategy with per-instance float scale
+  bool browse_only = false;       // allocate cumulative strategy region only (regret_region_bytes = 0)
 };
 
 // Block-floating-point header at the start of each c16 decision instance (node, board) in the arena.

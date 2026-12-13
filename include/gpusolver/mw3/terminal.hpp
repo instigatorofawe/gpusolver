@@ -28,8 +28,16 @@ inline constexpr size_t kCardStride = 56;  // 52 cards padded to multiple of 8 f
 struct Mw3ActiveHand {
   Card c1 = 0;
   Card c2 = 0;
-  uint16_t idx = 0;
+  HandRank rank = 0;
   float w = 0.0f;
+};
+
+struct Mw3SortedHand {
+  uint16_t idx = 0;
+  HandRank rank = 0;
+  Card c1 = 0;
+  Card c2 = 0;
+  uint16_t pad = 0;
 };
 
 // Exact additive pot decomposition of a single terminal node for traverser `trav` (0..2), where the other
@@ -76,6 +84,8 @@ struct Mw3BoardRanks {
   std::array<std::vector<HandRank>, kPlayers> rank;  // [p][hand_idx]: 0 if blocked, else > 0
   // [p]: valid (unblocked) hand indices sorted ascending by rank[p][idx] (ties broken by index).
   std::array<std::vector<uint16_t>, kPlayers> sorted;
+  // [p]: compact rank-sorted entries with (idx, rank, c1, c2) to avoid indirect lookups on the hot path.
+  std::array<std::vector<Mw3SortedHand>, kPlayers> sorted_hands;
 };
 
 // Precomputes Mw3BoardRanks for every 5-card board in `boards` using OMPEval.
@@ -90,12 +100,27 @@ struct Mw3TerminalWorkspace {
   alignas(64) std::array<double, kCardStride> ca{};
   alignas(64) std::array<double, kCardStride> cb{};
   alignas(64) std::array<double, kCardStride> row_sum{};
+  alignas(64) std::array<uint64_t, kNumCards> mask_a{};
+  alignas(64) std::array<uint64_t, kNumCards> mask_b{};
   uint64_t dirty_ma = 0;
   uint64_t dirty_mb = 0;
   uint64_t dirty_pmat = 0;
   std::vector<double> accum;  // sized to max num_hands(p)
-  std::vector<Mw3ActiveHand> nz_a;
-  std::vector<Mw3ActiveHand> nz_b;
+  std::array<Mw3ActiveHand, kNumCombos> nz_a{};
+  std::array<Mw3ActiveHand, kNumCombos> nz_b{};
+
+  // Reusable scratch for large tie groups (kept after hot fields so untouched pages stay out of L1D).
+  alignas(64) std::array<double, 52 * kCardStride> tie_ma{};
+  alignas(64) std::array<double, 52 * kCardStride> tie_mb{};
+  alignas(64) std::array<double, 52 * kCardStride> tie_pmat{};
+  alignas(64) std::array<double, kCardStride> tie_ca{};
+  alignas(64) std::array<double, kCardStride> tie_cb{};
+  alignas(64) std::array<double, kCardStride> tie_row_sum{};
+  alignas(64) std::array<uint64_t, kNumCards> tie_mask_a{};
+  alignas(64) std::array<uint64_t, kNumCards> tie_mask_b{};
+  uint64_t tie_dirty_ma = 0;
+  uint64_t tie_dirty_mb = 0;
+  uint64_t tie_dirty_pmat = 0;
 };
 
 // Exact total compatible 3-hand weight sum_{i,j,k pairwise disjoint} w0[i]*w1[j]*w2[k] on `board_mask` (f64).
@@ -106,6 +131,12 @@ double compute_num_combinations(const std::array<std::vector<Hole>, kPlayers>& h
 std::array<std::vector<double>, kPlayers> compute_compat_weights(
     const std::array<std::vector<Hole>, kPlayers>& hands,
     const std::array<std::vector<float>, kPlayers>& weights, CardMask board_mask);
+
+// Exact f64 compatible joint opponent weight for traverser `trav` on `board_mask`, clamped >= 0.0.
+// `reach_a` and `reach_b` are opp[0] and opp[1]'s reach vectors (ascending seat order).
+// Hands overlapping `board_mask` get output 0.0.
+void eval_mw3_matchups_f64(const std::array<std::vector<Hole>, kPlayers>& hands, CardMask board_mask, int trav,
+                           const float* reach_a, const float* reach_b, double* out, Mw3TerminalWorkspace& ws);
 
 // Evaluates a fold (constant-payoff) terminal on ANY street (flop, turn, or river) in O(n + 52^3).
 // `hands` are the 3 players' hand lists; `reach_a` and `reach_b` are opp[0] and opp[1]'s reach vectors.

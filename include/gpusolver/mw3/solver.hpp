@@ -28,6 +28,7 @@ namespace gs::mw3 {
 struct Mw3SolverOptions {
   bool use_isomorphism = true;
   bool compressed_16bit = false;  // opt-in c16 block-floating-point arena (~2x smaller RAM)
+  bool browse_only = false;       // cum-strategy-only arena for opened files (iterate/current_strategy throw)
   DcfrParams dcfr;                // defaults: alpha=1.5, beta=0, gamma=3, reset_at_powers_of_4=true
   RakeRule rake;                  // optional rake (default: unraked)
   Chips odd_chip_unit = 1;
@@ -47,6 +48,24 @@ struct Mw3EvalResult {
 struct Mw3RootValues {
   std::array<std::vector<float>, kPlayers> ev;  // per hand, chips (0 if no compatible opponent pair)
   std::array<double, kPlayers> game_value{};    // weighted mean EV per seat (sums to starting_pot - expected_rake)
+};
+
+// Exact per-node EVs and decision action EVs in engine chips (node-relative pot-share convention, fold = 0).
+struct Mw3NodeValues {
+  std::array<std::vector<double>, kPlayers> matchups;  // [s][i]: compatible joint opponent reach weight (f64)
+  std::array<std::vector<float>, kPlayers> ev;         // [s][i]: node-relative EV (0 if folded or matchups == 0)
+  std::array<double, kPlayers> seat_ev{};              // weighted mean EV per seat (0 if folded)
+  int actor = -1;                                      // decision actor (0..2), or -1 for non-decision nodes
+  int num_actions = 0;                                 // number of actions at decision, else 0
+  std::vector<float> action_ev;                        // [a * num_hands(actor) + i], engine chips
+  std::vector<double> action_ev_avg;                   // [a], reach*matchup*sigma weighted mean
+};
+
+// Exact per-node compatible opponent weights and showdown equity (3-way or post-fold 2-way with dead blocker).
+// Rows of folded (!live) seats are left empty; equity rows are also empty when with_equity == false.
+struct Mw3NodeEquity {
+  std::array<std::vector<double>, kPlayers> matchups;  // [s][i]: compatible joint opponent reach weight (f64)
+  std::array<std::vector<float>, kPlayers> equity;     // [s][i] in [0, 1]
 };
 
 class Mw3Solver {
@@ -73,6 +92,15 @@ class Mw3Solver {
   std::array<double, kPlayers> best_response_values();
   Mw3EvalResult evaluate();  // current + best response + per-seat gains + NashConv
   Mw3RootValues root_values();
+  Mw3NodeValues node_values(uint32_t node, int board, const std::array<std::vector<float>, kPlayers>& reach);
+  Mw3NodeEquity node_equity(uint32_t node, int board, const std::array<std::vector<float>, kPlayers>& reach,
+                            const std::array<bool, kPlayers>& live, bool with_equity = true);
+
+  // ---- State serialization (Full saves / resume) ----
+  const Arena& state_arena() const;
+  Arena& state_arena();
+  void set_iterations(uint32_t it);
+  const DcfrParams& dcfr_params() const;
 
   // ---- Strategies ----
   // Normalized average / current strategy at decision instance (node, board):

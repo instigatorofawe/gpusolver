@@ -20,6 +20,7 @@
 #include "gpusolver/showdown.hpp"
 #include "gpusolver/thread_pool.hpp"
 #include "gpusolver/tree_config.hpp"
+#include "mccfr_engine/node_equity.hpp"
 #include "spot/multiway_tree.hpp"
 
 namespace {
@@ -1143,5 +1144,773 @@ TEST(mw3_solver_c16_memory_and_accuracy) {
       const size_t sp = static_cast<size_t>(p);
       CHECK_NEAR(ev_c16.current_values[sp], ev_f32.current_values[sp], 0.5);
     }
+  }
+}
+
+namespace {
+
+// Brute-force triple-enumeration oracle for node-relative EVs (exact on small river or turn spots).
+// Evaluates root-relative payoff for fixed disjoint triple (i0, i1, i2) under solver's average_strategy,
+// averaged over remaining river cards when node is on the turn.
+std::array<double, kPlayers> bruteforce_triple_payoff(const Mw3Solver& solver, uint32_t node, int board,
+                                                      const std::array<int, kPlayers>& hand_idx,
+                                                      const std::array<Hole, kPlayers>& holes,
+                                                      const RakeRule& rake, Chips odd_chip_unit) {
+  const spot::MultiwayTree& tree = solver.tree();
+  const spot::MwNode& tn = tree.node(node);
+  const Mw3Layout& L = solver.layout();
+
+  if (tree.is_terminal(node)) {
+    PotInput in;
+    in.num_seats = kPlayers;
+    for (int s = 0; s < kPlayers; ++s) in.committed[size_t(s)] = tn.commit[size_t(s)];
+    in.dead[0] = tree.config().starting_pot;
+    in.folded = SeatMask(tn.folded);
+    in.saw_flop = true;
+    in.players_saw_flop = kPlayers;
+    in.odd_chip_unit = odd_chip_unit;
+
+    std::array<HandRank, kPlayers> ranks{1, 1, 1};
+    if (std::popcount(tree.live(node)) >= 2) {
+      const auto& bi = L.board(Street::kRiver, board);
+      const BoardEval be(std::span<const Card>(bi.cards.data(), 5));
+      for (int s = 0; s < kPlayers; ++s) ranks[size_t(s)] = be.rank(holes[size_t(s)]);
+    }
+    const Settlement res = settle_pots(in, ranks, rake);
+    std::array<double, kPlayers> u{};
+    for (int s = 0; s < kPlayers; ++s) {
+      u[size_t(s)] = res.net[size_t(s)] + (s == 0 ? double(tree.config().starting_pot) : 0.0);
+    }
+    return u;
+  }
+
+  if (tn.kind == NodeKind::kChance) {
+    const Street s = tn.street;
+    const uint32_t child = tree.children(node)[0];
+    const auto [b0, b1] = L.child_boards(s, board);
+    const ChanceOutcomes& oc = L.outcomes(s, board);
+    const Mw3HandPermutations& perms = L.hand_permutations();
+    const CardMask used_hands = holes[0].mask() | holes[1].mask() | holes[2].mask();
+
+    std::array<double, kPlayers> sum{};
+    int count = 0;
+    for (int idx = 0; idx < b1 - b0; ++idx) {
+      const Card c = oc.dealt[size_t(idx)];
+      if (!(used_hands & card_bit(c))) {
+        const auto u = bruteforce_triple_payoff(solver, child, b0 + idx, hand_idx, holes, rake, odd_chip_unit);
+        for (int p = 0; p < kPlayers; ++p) sum[size_t(p)] += u[size_t(p)];
+        ++count;
+      }
+      for (const IsoChild& iso : oc.iso) {
+        if (int(iso.rep) != idx) continue;
+        if (used_hands & card_bit(iso.card)) continue;
+        std::array<int, kPlayers> perm_idx{};
+        std::array<Hole, kPlayers> perm_holes{};
+        for (int p = 0; p < kPlayers; ++p) {
+          perm_idx[size_t(p)] = int(perms.get(p, iso.perm_id)[hand_idx[size_t(p)]]);
+          perm_holes[size_t(p)] = solver.hands(p)[size_t(perm_idx[size_t(p)])];
+        }
+        const auto u = bruteforce_triple_payoff(solver, child, b0 + idx, perm_idx, perm_holes, rake, odd_chip_unit);
+        for (int p = 0; p < kPlayers; ++p) sum[size_t(p)] += u[size_t(p)];
+        ++count;
+      }
+    }
+    if (count > 0) {
+      for (int p = 0; p < kPlayers; ++p) sum[size_t(p)] /= double(count);
+    }
+    return sum;
+  }
+
+  // Decision node
+  const int actor = int(tn.player);
+  const int k = int(tn.num_children);
+  const auto kids = tree.children(node);
+  const std::vector<float> sigma = solver.average_strategy(node, board);
+  const int nh = solver.num_hands(actor);
+  std::array<double, kPlayers> out{};
+  for (int a = 0; a < k; ++a) {
+    const double prob = double(sigma[size_t(a) * size_t(nh) + size_t(hand_idx[size_t(actor)])]);
+    if (prob == 0.0) continue;
+    const auto u = bruteforce_triple_payoff(solver, kids[size_t(a)], board, hand_idx, holes, rake, odd_chip_unit);
+    for (int p = 0; p < kPlayers; ++p) out[size_t(p)] += prob * u[size_t(p)];
+  }
+  return out;
+}
+
+void check_node_values_vs_bruteforce(Mw3Solver& solver, uint32_t node, int board,
+                                     const std::array<std::vector<float>, kPlayers>& reach, const RakeRule& rake) {
+  const spot::MultiwayTree& tree = solver.tree();
+  const spot::MwNode& tn = tree.node(node);
+  const CardMask bm = solver.layout().board(tn.street, board).mask;
+  const Mw3NodeValues nv = solver.node_values(node, board, reach);
+
+  const int n0 = solver.num_hands(0);
+  const int n1 = solver.num_hands(1);
+  const int n2 = solver.num_hands(2);
+  const auto& h0 = solver.hands(0);
+  const auto& h1 = solver.hands(1);
+  const auto& h2 = solver.hands(2);
+
+  std::array<std::vector<double>, kPlayers> bf_m, bf_ev_num;
+  for (int s = 0; s < kPlayers; ++s) {
+    bf_m[size_t(s)].assign(size_t(solver.num_hands(s)), 0.0);
+    bf_ev_num[size_t(s)].assign(size_t(solver.num_hands(s)), 0.0);
+  }
+  const bool is_dec = (tn.kind == NodeKind::kDecision);
+  const int actor = is_dec ? int(tn.player) : -1;
+  const int A = is_dec ? int(tn.num_children) : 0;
+  std::vector<double> bf_aev_num(size_t(A) * size_t(is_dec ? solver.num_hands(actor) : 0), 0.0);
+
+  for (int i = 0; i < n0; ++i) {
+    if (h0[size_t(i)].mask() & bm) continue;
+    for (int j = 0; j < n1; ++j) {
+      if ((h1[size_t(j)].mask() & (bm | h0[size_t(i)].mask())) != 0) continue;
+      const CardMask m01 = bm | h0[size_t(i)].mask() | h1[size_t(j)].mask();
+      for (int k = 0; k < n2; ++k) {
+        if (h2[size_t(k)].mask() & m01) continue;
+        const std::array<int, kPlayers> idx{i, j, k};
+        const std::array<Hole, kPlayers> hs{h0[size_t(i)], h1[size_t(j)], h2[size_t(k)]};
+        const double w0 = double(reach[0][size_t(i)]);
+        const double w1 = double(reach[1][size_t(j)]);
+        const double w2 = double(reach[2][size_t(k)]);
+        const double m_for[3] = {w1 * w2, w0 * w2, w0 * w1};
+        if (m_for[0] == 0.0 && m_for[1] == 0.0 && m_for[2] == 0.0) continue;
+
+        const auto u = bruteforce_triple_payoff(solver, node, board, idx, hs, rake, 1);
+        for (int s = 0; s < kPlayers; ++s) {
+          bf_m[size_t(s)][size_t(idx[size_t(s)])] += m_for[s];
+          const double node_u = ((tn.folded >> s) & 1) ? 0.0 : (u[size_t(s)] + double(tn.commit[size_t(s)]));
+          bf_ev_num[size_t(s)][size_t(idx[size_t(s)])] += m_for[s] * node_u;
+        }
+        if (is_dec && m_for[actor] > 0.0) {
+          const auto kids = tree.children(node);
+          const int na = solver.num_hands(actor);
+          for (int a = 0; a < A; ++a) {
+            const auto ua = bruteforce_triple_payoff(solver, kids[size_t(a)], board, idx, hs, rake, 1);
+            const double node_ua = ua[size_t(actor)] + double(tn.commit[size_t(actor)]);
+            bf_aev_num[size_t(a) * size_t(na) + size_t(idx[size_t(actor)])] += m_for[actor] * node_ua;
+          }
+        }
+      }
+    }
+  }
+
+  for (int s = 0; s < kPlayers; ++s) {
+    const int ns = solver.num_hands(s);
+    const bool folded = ((tn.folded >> s) & 1) != 0;
+    for (int i = 0; i < ns; ++i) {
+      CHECK_NEAR(nv.matchups[size_t(s)][size_t(i)], bf_m[size_t(s)][size_t(i)], 1e-6);
+      const double want_ev = (folded || bf_m[size_t(s)][size_t(i)] <= 0.0)
+                                 ? 0.0
+                                 : (bf_ev_num[size_t(s)][size_t(i)] / bf_m[size_t(s)][size_t(i)]);
+      CHECK_NEAR(double(nv.ev[size_t(s)][size_t(i)]), want_ev, 1e-4);
+      if (folded) CHECK_EQ(nv.ev[size_t(s)][size_t(i)], 0.0f);
+    }
+    if (folded) CHECK_EQ(nv.seat_ev[size_t(s)], 0.0);
+  }
+
+  if (is_dec) {
+    CHECK_EQ(nv.actor, actor);
+    CHECK_EQ(nv.num_actions, A);
+    const int na = solver.num_hands(actor);
+    const std::vector<float> sigma = solver.average_strategy(node, board);
+    const auto kids = tree.children(node);
+    for (int a = 0; a < A; ++a) {
+      const bool is_fold = ((tree.node(kids[size_t(a)]).folded >> actor) & 1) != 0;
+      for (int i = 0; i < na; ++i) {
+        const double m = bf_m[size_t(actor)][size_t(i)];
+        const double want = (m > 0.0) ? (bf_aev_num[size_t(a) * size_t(na) + size_t(i)] / m) : 0.0;
+        CHECK_NEAR(double(nv.action_ev[size_t(a) * size_t(na) + size_t(i)]), want, 1e-4);
+        if (is_fold) CHECK_EQ(nv.action_ev[size_t(a) * size_t(na) + size_t(i)], 0.0f);
+      }
+    }
+    // Bellman per-hand identity & range identity.
+    double wtot = 0.0;
+    std::vector<double> freq_real(size_t(A), 0.0);
+    for (int i = 0; i < na; ++i) {
+      double bellman = 0.0;
+      for (int a = 0; a < A; ++a) {
+        bellman += double(sigma[size_t(a) * size_t(na) + size_t(i)]) *
+                   double(nv.action_ev[size_t(a) * size_t(na) + size_t(i)]);
+      }
+      CHECK_NEAR(bellman, double(nv.ev[size_t(actor)][size_t(i)]), 1e-4);
+      const double wi = double(reach[size_t(actor)][size_t(i)]) * nv.matchups[size_t(actor)][size_t(i)];
+      wtot += wi;
+      for (int a = 0; a < A; ++a) {
+        freq_real[size_t(a)] += wi * double(sigma[size_t(a) * size_t(na) + size_t(i)]);
+      }
+    }
+    if (wtot > 0.0) {
+      double range_bellman = 0.0;
+      for (int a = 0; a < A; ++a) {
+        range_bellman += (freq_real[size_t(a)] / wtot) * nv.action_ev_avg[size_t(a)];
+      }
+      CHECK_NEAR(range_bellman, nv.seat_ev[size_t(actor)], 1e-4);
+    }
+  }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// 10. Exact per-node EVs & action EVs vs brute-force oracle and root_values()
+// ---------------------------------------------------------------------------
+TEST(mw3_node_values_matches_bruteforce_and_root) {
+  // (a) River spot: unraked and raked, with unequal stacks (side pots).
+  for (bool raked : {false, true}) {
+    const std::vector<Card> board = must_cards("QsJh2h7c4d");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kRiver, 60, {40, 90, 120}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+    const auto ph = make_private_hands({"AA,QQ,JTs", "KK,JJ,AQs", "TT,99,KQs"}, bmask);
+
+    Mw3SolverOptions opts;
+    opts.use_isomorphism = false;
+    opts.compressed_16bit = false;
+    opts.num_threads = 1;
+    if (raked) opts.rake = make_rake(0.05, 8.0);
+
+    Mw3Solver solver(tree, board, ph, opts);
+    solver.iterate(25);
+
+    const std::array<std::vector<float>, kPlayers> init_r = {
+        solver.initial_weights(0), solver.initial_weights(1), solver.initial_weights(2)};
+    const Mw3RootValues rv = solver.root_values();
+    const Mw3NodeValues root_nv = solver.node_values(0, 0, init_r);
+
+    for (int s = 0; s < kPlayers; ++s) {
+      CHECK_NEAR(root_nv.seat_ev[size_t(s)], rv.game_value[size_t(s)], 1e-4);
+      CHECK_EQ(root_nv.ev[size_t(s)].size(), rv.ev[size_t(s)].size());
+      for (size_t i = 0; i < rv.ev[size_t(s)].size(); ++i) {
+        CHECK_NEAR(double(root_nv.ev[size_t(s)][i]), double(rv.ev[size_t(s)][i]), 1e-4);
+      }
+    }
+    if (!raked) {
+      CHECK_NEAR(root_nv.seat_ev[0] + root_nv.seat_ev[1] + root_nv.seat_ev[2], 60.0, 1e-3);
+    }
+
+    // Check root, an inner 3-way decision, a post-fold 2-way decision, a showdown terminal, and a 1-live fold terminal.
+    check_node_values_vs_bruteforce(solver, 0, 0, init_r, opts.rake);
+
+    uint32_t dec_3way = UINT32_MAX, dec_2way = UINT32_MAX, term_sd = UINT32_MAX, term_fold = UINT32_MAX;
+    std::array<std::vector<float>, kPlayers> r_3way, r_2way, r_sd, r_fold;
+    auto dfs = [&](auto&& self, uint32_t n, const std::array<std::vector<float>, kPlayers>& r) -> void {
+      const spot::MwNode& nd = tree.node(n);
+      const int nlive = std::popcount(tree.live(n));
+      if (n != 0 && nd.kind == NodeKind::kDecision && nlive == 3 && dec_3way == UINT32_MAX) {
+        dec_3way = n;
+        r_3way = r;
+      }
+      if (nd.kind == NodeKind::kDecision && nlive == 2 && dec_2way == UINT32_MAX) {
+        dec_2way = n;
+        r_2way = r;
+      }
+      if (nd.kind == NodeKind::kShowdown && term_sd == UINT32_MAX) {
+        term_sd = n;
+        r_sd = r;
+      }
+      if (nd.kind == NodeKind::kFold && nlive == 1 && term_fold == UINT32_MAX) {
+        term_fold = n;
+        r_fold = r;
+      }
+      if (nd.kind != NodeKind::kDecision) return;
+      const int actor = int(nd.player);
+      const int k = int(nd.num_children);
+      const int nh = solver.num_hands(actor);
+      const auto sigma = solver.average_strategy(n, 0);
+      const auto kids = tree.children(n);
+      for (int a = 0; a < k; ++a) {
+        auto next_r = r;
+        for (int i = 0; i < nh; ++i) {
+          next_r[size_t(actor)][size_t(i)] *= sigma[size_t(a) * size_t(nh) + size_t(i)];
+        }
+        self(self, kids[size_t(a)], next_r);
+      }
+    };
+    dfs(dfs, 0, init_r);
+
+    CHECK(dec_3way != UINT32_MAX && dec_2way != UINT32_MAX && term_sd != UINT32_MAX && term_fold != UINT32_MAX);
+    check_node_values_vs_bruteforce(solver, dec_3way, 0, r_3way, opts.rake);
+    check_node_values_vs_bruteforce(solver, dec_2way, 0, r_2way, opts.rake);
+    check_node_values_vs_bruteforce(solver, term_sd, 0, r_sd, opts.rake);
+    check_node_values_vs_bruteforce(solver, term_fold, 0, r_fold, opts.rake);
+  }
+
+  // (b) Turn spot with iso=true and iso=false (plus c16), checking root, inner turn decision, and chance node.
+  for (bool iso : {false, true}) {
+    const std::vector<Card> board = must_cards("QsJh2h7c");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kTurn, 50, {75, 75, 75}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+    const auto ph = make_private_hands({"AA,QQ", "KK,JJ", "TT,99"}, bmask);
+
+    Mw3SolverOptions opts;
+    opts.use_isomorphism = iso;
+    opts.compressed_16bit = iso;  // also exercises c16 on turn
+    opts.num_threads = 2;
+
+    Mw3Solver solver(tree, board, ph, opts);
+    solver.iterate(15);
+
+    const std::array<std::vector<float>, kPlayers> init_r = {
+        solver.initial_weights(0), solver.initial_weights(1), solver.initial_weights(2)};
+    check_node_values_vs_bruteforce(solver, 0, 0, init_r, opts.rake);
+
+    // Follow X -> X -> X to turn->river chance node.
+    uint32_t cur = 0;
+    auto r = init_r;
+    while (tree.node(cur).kind == NodeKind::kDecision) {
+      const spot::MwNode& nd = tree.node(cur);
+      const auto kids = tree.children(cur);
+      const auto sigma = solver.average_strategy(cur, 0);
+      const int actor = int(nd.player);
+      const int nh = solver.num_hands(actor);
+      int check_a = -1;
+      for (int a = 0; a < int(kids.size()); ++a) {
+        if (tree.node(kids[size_t(a)]).action.kind == ActionKind::kCheck) {
+          check_a = a;
+          break;
+        }
+      }
+      CHECK(check_a >= 0);
+      for (int i = 0; i < nh; ++i) {
+        r[size_t(actor)][size_t(i)] *= sigma[size_t(check_a) * size_t(nh) + size_t(i)];
+      }
+      cur = kids[size_t(check_a)];
+    }
+    CHECK(tree.node(cur).kind == NodeKind::kChance);
+    check_node_values_vs_bruteforce(solver, cur, 0, r, opts.rake);
+    const Mw3NodeValues ch_nv = solver.node_values(cur, 0, r);
+    CHECK_NEAR(ch_nv.seat_ev[0] + ch_nv.seat_ev[1] + ch_nv.seat_ev[2], 50.0, 1e-3);
+  }
+
+  // (c) Small flop spot: check conservation and Bellman identity at flop root and a turn decision node.
+  {
+    const std::vector<Card> board = must_cards("QsJh2h");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kFlop, 60, {90, 90, 90}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+    const auto ph = make_private_hands({"AA,QQ,JTs", "KK,JJ,AQs", "TT,99,KQs"}, bmask);
+
+    Mw3SolverOptions opts;
+    opts.use_isomorphism = true;
+    opts.compressed_16bit = false;
+    opts.num_threads = 4;
+
+    Mw3Solver solver(tree, board, ph, opts);
+    solver.iterate(10);
+
+    const std::array<std::vector<float>, kPlayers> init_r = {
+        solver.initial_weights(0), solver.initial_weights(1), solver.initial_weights(2)};
+    const Mw3RootValues rv = solver.root_values();
+    const Mw3NodeValues root_nv = solver.node_values(0, 0, init_r);
+    for (int s = 0; s < kPlayers; ++s) {
+      CHECK_NEAR(root_nv.seat_ev[size_t(s)], rv.game_value[size_t(s)], 1e-4);
+    }
+    CHECK_NEAR(root_nv.seat_ev[0] + root_nv.seat_ev[1] + root_nv.seat_ev[2], 60.0, 1e-3);
+
+    // Walk X/X/X -> flop chance -> turn root decision on canonical turn board 0.
+    uint32_t cur = 0;
+    auto r = init_r;
+    while (tree.node(cur).kind == NodeKind::kDecision) {
+      const spot::MwNode& nd = tree.node(cur);
+      const auto kids = tree.children(cur);
+      const auto sigma = solver.average_strategy(cur, 0);
+      const int actor = int(nd.player);
+      const int nh = solver.num_hands(actor);
+      int check_a = 0;
+      for (int a = 0; a < int(kids.size()); ++a) {
+        if (tree.node(kids[size_t(a)]).action.kind == ActionKind::kCheck) check_a = a;
+      }
+      for (int i = 0; i < nh; ++i) {
+        r[size_t(actor)][size_t(i)] *= sigma[size_t(check_a) * size_t(nh) + size_t(i)];
+      }
+      cur = kids[size_t(check_a)];
+    }
+    CHECK(tree.node(cur).kind == NodeKind::kChance);
+    const uint32_t turn_node = tree.children(cur)[0];
+    CHECK(tree.node(turn_node).kind == NodeKind::kDecision);
+    const Mw3NodeValues turn_nv = solver.node_values(turn_node, 0, r);
+    CHECK_NEAR(turn_nv.seat_ev[0] + turn_nv.seat_ev[1] + turn_nv.seat_ev[2], 60.0, 1e-3);
+    const int actor = turn_nv.actor;
+    const int nh = solver.num_hands(actor);
+    const auto tsig = solver.average_strategy(turn_node, 0);
+    for (int i = 0; i < nh; ++i) {
+      double b = 0.0;
+      for (int a = 0; a < turn_nv.num_actions; ++a) {
+        b += double(tsig[size_t(a) * size_t(nh) + size_t(i)]) *
+             double(turn_nv.action_ev[size_t(a) * size_t(nh) + size_t(i)]);
+      }
+      CHECK_NEAR(b, double(turn_nv.ev[size_t(actor)][size_t(i)]), 1e-4);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Exact 3-way & post-fold 2-way showdown equity vs pot_equity3()
+// ---------------------------------------------------------------------------
+TEST(mw3_node_equity_matches_bruteforce_and_pot_equity3) {
+  struct Case {
+    std::string board;
+    Street street;
+    bool iso;
+    bool asymmetric;
+  };
+  const std::vector<Case> cases = {
+      {"QsJh2h7c4d", Street::kRiver, false, false},
+      {"AsKsQsJsTs", Street::kRiver, false, false},  // board plays: 3-way ties everywhere
+      {"QsJh2h7c", Street::kTurn, true, false},
+      {"QsJh2h7c", Street::kTurn, true, true},       // asymmetric reaches under iso=true
+      {"QsJh2h", Street::kFlop, true, false},
+      {"QsJh2h", Street::kFlop, true, true},         // asymmetric reaches on flop under iso=true
+  };
+
+  for (const Case& tc : cases) {
+    const std::vector<Card> board = must_cards(tc.board);
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(tc.street, 60, {60, 60, 60}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+    const auto ph = make_private_hands({"AA,QQ,JTs,98s", "KK,JJ,AQs,T9s", "TT,88,KQs,76s"}, bmask);
+
+    Mw3SolverOptions opts;
+    opts.use_isomorphism = tc.iso;
+    opts.num_threads = 4;
+    Mw3Solver solver(tree, board, ph, opts);
+
+    std::array<std::vector<float>, kPlayers> reach;
+    for (int s = 0; s < kPlayers; ++s) {
+      if (tc.asymmetric) {
+        reach[size_t(s)] = make_nonuniform_vec(size_t(solver.num_hands(s)), uint32_t(700 + s * 31), true);
+      } else {
+        reach[size_t(s)] = solver.initial_weights(s);
+      }
+    }
+
+    // Build 1326-combo reach arrays for gs::mccfr_engine::pot_equity3().
+    std::array<std::vector<float>, kPlayers> r1326;
+    for (int s = 0; s < kPlayers; ++s) {
+      r1326[size_t(s)].assign(size_t(kNumCombos), 0.f);
+      const auto& sh = solver.hands(s);
+      for (size_t i = 0; i < sh.size(); ++i) {
+        r1326[size_t(s)][size_t(combo_index(sh[i]))] = reach[size_t(s)][i];
+      }
+    }
+    const std::array<std::span<const float, kNumCombos>, 3> r_spans = {
+        std::span<const float, kNumCombos>(r1326[0].data(), kNumCombos),
+        std::span<const float, kNumCombos>(r1326[1].data(), kNumCombos),
+        std::span<const float, kNumCombos>(r1326[2].data(), kNumCombos),
+    };
+
+    for (const std::array<bool, kPlayers>& live :
+         {std::array<bool, 3>{true, true, true}, std::array<bool, 3>{true, false, true},
+          std::array<bool, 3>{false, true, true}}) {
+      // Matchups-only check.
+      const Mw3NodeEquity m_only = solver.node_equity(0, 0, reach, live, false);
+      for (int s = 0; s < kPlayers; ++s) {
+        CHECK(m_only.equity[size_t(s)].empty());
+        CHECK_EQ(m_only.matchups[size_t(s)].empty(), !live[size_t(s)]);
+      }
+
+      // Full equity check vs pot_equity3.
+      const Mw3NodeEquity eq = solver.node_equity(0, 0, reach, live, true);
+      const auto ref = gs::mccfr_engine::pot_equity3(board, r_spans, live, nullptr, true);
+
+      double live_seat_eq_sum = 0.0;
+      for (int s = 0; s < kPlayers; ++s) {
+        if (!live[size_t(s)]) {
+          CHECK(eq.matchups[size_t(s)].empty());
+          CHECK(eq.equity[size_t(s)].empty());
+          continue;
+        }
+        const auto& sh = solver.hands(s);
+        double wsum = 0.0, eq_num = 0.0;
+        for (size_t i = 0; i < sh.size(); ++i) {
+          const size_t c = size_t(combo_index(sh[i]));
+          if (reach[size_t(s)][i] > 0.f) {
+            CHECK_NEAR(eq.matchups[size_t(s)][i], double(ref.matchups[size_t(s)][c]), 1e-4);
+            CHECK_NEAR(double(eq.equity[size_t(s)][i]), double(ref.equity[size_t(s)][c]), 1e-5);
+            const double wi = double(reach[size_t(s)][i]) * eq.matchups[size_t(s)][i];
+            wsum += wi;
+            eq_num += wi * double(eq.equity[size_t(s)][i]);
+          }
+        }
+        CHECK(wsum > 0.0);
+        live_seat_eq_sum += eq_num / wsum;
+      }
+      CHECK_NEAR(live_seat_eq_sum, 1.0, 1e-5);
+    }
+
+    // < 2 live seats must throw std::invalid_argument.
+    bool threw = false;
+    try {
+      (void)solver.node_equity(0, 0, reach, {true, false, false}, true);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Browse-only layout & solver (halved arena, identical values, guards iterate)
+// ---------------------------------------------------------------------------
+TEST(mw3_browse_only_layout_and_solver) {
+  const std::vector<Card> board = must_cards("QsJh2h7c");
+  const CardMask bmask = mask_of(board);
+  const spot::MultiwayConfig cfg = make_mw3_config(Street::kTurn, 60, {100, 100, 100}, "50%", "a");
+  const spot::MultiwayTree tree(cfg);
+  const auto ph = make_private_hands({"AA,QQ,JTs", "KK,JJ,AQs", "TT,99,KQs"}, bmask);
+
+  for (bool c16 : {false, true}) {
+    Mw3SolverOptions full_opts;
+    full_opts.use_isomorphism = true;
+    full_opts.compressed_16bit = c16;
+    full_opts.browse_only = false;
+    full_opts.num_threads = 2;
+
+    Mw3Solver full_solver(tree, board, ph, full_opts);
+    full_solver.iterate(20);
+
+    Mw3SolverOptions browse_opts = full_opts;
+    browse_opts.browse_only = true;
+    Mw3Solver browse_solver(tree, board, ph, browse_opts);
+
+    CHECK_EQ(browse_solver.layout().regret_region_bytes(), size_t{0});
+    CHECK_EQ(browse_solver.layout().cum_region_offset(), size_t{0});
+    CHECK_EQ(browse_solver.arena_bytes(), full_solver.arena_bytes() / 2);
+
+    // Copy average strategies into browse_solver.
+    for (uint32_t n = 0; n < tree.size(); ++n) {
+      const spot::MwNode& nd = tree.node(n);
+      if (nd.kind != NodeKind::kDecision) continue;
+      const int nb = full_solver.layout().num_boards(nd.street);
+      for (int b = 0; b < nb; ++b) {
+        const auto s = full_solver.average_strategy(n, b);
+        browse_solver.set_average_strategy(n, b, s.data());
+      }
+    }
+
+    const std::array<std::vector<float>, kPlayers> init_r = {
+        full_solver.initial_weights(0), full_solver.initial_weights(1), full_solver.initial_weights(2)};
+    const Mw3NodeValues nv_full = full_solver.node_values(0, 0, init_r);
+    const Mw3NodeValues nv_browse = browse_solver.node_values(0, 0, init_r);
+
+    const double tol = c16 ? 1e-2 : 1e-4;
+    for (int s = 0; s < kPlayers; ++s) {
+      CHECK_NEAR(nv_browse.seat_ev[size_t(s)], nv_full.seat_ev[size_t(s)], tol);
+    }
+
+    bool threw_iter = false;
+    try {
+      browse_solver.iterate(1);
+    } catch (const std::logic_error&) {
+      threw_iter = true;
+    }
+    CHECK(threw_iter);
+
+    bool threw_cur = false;
+    std::vector<float> tmp(size_t(tree.node(0).num_children) * size_t(browse_solver.num_hands(0)));
+    try {
+      browse_solver.current_strategy(0, 0, tmp.data());
+    } catch (const std::logic_error&) {
+      threw_cur = true;
+    }
+    CHECK(threw_cur);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Asymmetric reaches/strategies under use_isomorphism=true:
+//     node_values() and best_response_values()/evaluate() must match iso=false.
+// ---------------------------------------------------------------------------
+TEST(mw3_asymmetric_reaches_and_br_under_isomorphism) {
+  // QhJh2h7h: c, d, s are all isomorphic off-board suits.
+  const std::vector<Card> board = must_cards("QhJh2h7h");
+  const CardMask bmask = mask_of(board);
+  const spot::MultiwayConfig cfg = make_mw3_config(Street::kTurn, 60, {90, 90, 90}, "50%", "a");
+  const spot::MultiwayTree tree(cfg);
+  const auto ph = make_private_hands({"AA,QQ,JTs", "KK,JJ,AQs", "TT,99,KQs"}, bmask);
+
+  for (int nthreads : {1, 2}) {
+    Mw3SolverOptions opts_iso;
+    opts_iso.use_isomorphism = true;
+    opts_iso.compressed_16bit = false;
+    opts_iso.num_threads = nthreads;
+
+    Mw3SolverOptions opts_noiso = opts_iso;
+    opts_noiso.use_isomorphism = false;
+
+    Mw3Solver solver_iso(tree, board, ph, opts_iso);
+    Mw3Solver solver_noiso(tree, board, ph, opts_noiso);
+
+    // Train iso solver briefly so river strategies are non-uniform, then install strongly
+    // suit-asymmetric turn strategies via set_average_strategy().
+    solver_iso.iterate(8);
+    for (uint32_t n = 0; n < static_cast<uint32_t>(tree.size()); ++n) {
+      const spot::MwNode& nd = tree.node(n);
+      if (nd.kind != NodeKind::kDecision || nd.street != Street::kTurn) continue;
+      const int actor = int(nd.player);
+      const int k = int(nd.num_children);
+      const int nh = solver_iso.num_hands(actor);
+      const std::vector<float> raw = make_nonuniform_vec(size_t(k) * size_t(nh), 7300u + n * 17u, false);
+      std::vector<float> asym(size_t(k) * size_t(nh), 0.f);
+      for (int i = 0; i < nh; ++i) {
+        double sum = 0.0;
+        for (int a = 0; a < k; ++a) sum += double(raw[size_t(a) * size_t(nh) + size_t(i)]);
+        for (int a = 0; a < k; ++a) {
+          asym[size_t(a) * size_t(nh) + size_t(i)] = float(double(raw[size_t(a) * size_t(nh) + size_t(i)]) / sum);
+        }
+      }
+      solver_iso.set_average_strategy(n, 0, asym.data());
+    }
+
+    // Mirror the exact same strategy profile into solver_noiso (expanding isomorphic river boards).
+    const Mw3Layout& l_iso = solver_iso.layout();
+    const Mw3Layout& l_no = solver_noiso.layout();
+    const ChanceOutcomes& oc = l_iso.outcomes(Street::kTurn, 0);
+    const Mw3HandPermutations& perms = l_iso.hand_permutations();
+    CHECK(!oc.iso.empty());
+
+    for (uint32_t n = 0; n < static_cast<uint32_t>(tree.size()); ++n) {
+      const spot::MwNode& nd = tree.node(n);
+      if (nd.kind != NodeKind::kDecision) continue;
+      if (nd.street == Street::kTurn) {
+        const auto s = solver_iso.average_strategy(n, 0);
+        solver_noiso.set_average_strategy(n, 0, s.data());
+      } else if (nd.street == Street::kRiver) {
+        const int actor = int(nd.player);
+        const int k = int(nd.num_children);
+        const int nh = solver_noiso.num_hands(actor);
+        const int nr_no = l_no.num_boards(Street::kRiver);
+        for (int rb = 0; rb < nr_no; ++rb) {
+          const Card rcard = l_no.board(Street::kRiver, rb).cards[4];
+          int rep_idx = -1;
+          int perm_id = -1;
+          for (size_t di = 0; di < oc.dealt.size(); ++di) {
+            if (oc.dealt[di] == rcard) {
+              rep_idx = int(di);
+              break;
+            }
+          }
+          if (rep_idx < 0) {
+            for (const IsoChild& ic : oc.iso) {
+              if (ic.card == rcard) {
+                rep_idx = int(ic.rep);
+                perm_id = int(ic.perm_id);
+                break;
+              }
+            }
+          }
+          CHECK(rep_idx >= 0);
+          const auto canon_s = solver_iso.average_strategy(n, rep_idx);
+          if (perm_id < 0) {
+            solver_noiso.set_average_strategy(n, rb, canon_s.data());
+          } else {
+            const uint16_t* pmap = perms.get(actor, perm_id);
+            std::vector<float> permuted(size_t(k) * size_t(nh), 0.f);
+            for (int a = 0; a < k; ++a) {
+              for (int i = 0; i < nh; ++i) {
+                permuted[size_t(a) * size_t(nh) + size_t(i)] = canon_s[size_t(a) * size_t(nh) + size_t(pmap[i])];
+              }
+            }
+            solver_noiso.set_average_strategy(n, rb, permuted.data());
+          }
+        }
+      }
+    }
+
+    // 1. Evaluate() / best_response_values() must match between iso=true and iso=false.
+    const Mw3EvalResult ev_iso = solver_iso.evaluate();
+    const Mw3EvalResult ev_no = solver_noiso.evaluate();
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = size_t(p);
+      CHECK_NEAR(ev_iso.current_values[sp], ev_no.current_values[sp], 1e-3);
+      CHECK_NEAR(ev_iso.best_response_values[sp], ev_no.best_response_values[sp], 1e-3);
+      CHECK_NEAR(ev_iso.gains[sp], ev_no.gains[sp], 1e-3);
+      CHECK(ev_iso.gains[sp] >= -1e-4);
+    }
+    CHECK_NEAR(ev_iso.nash_conv, ev_no.nash_conv, 1e-3);
+
+    // 2. node_values() with explicitly asymmetric reaches at root and turn->river chance node.
+    std::array<std::vector<float>, kPlayers> asym_reach;
+    for (int p = 0; p < kPlayers; ++p) {
+      asym_reach[size_t(p)] = make_nonuniform_vec(size_t(solver_iso.num_hands(p)), uint32_t(8100 + p * 43), true);
+    }
+
+    uint32_t chance_node = 0;
+    while (tree.node(chance_node).kind == NodeKind::kDecision) {
+      const auto kids = tree.children(chance_node);
+      uint32_t next_n = kids[0];
+      for (uint32_t kid : kids) {
+        if (tree.node(kid).action.kind == ActionKind::kCheck) {
+          next_n = kid;
+          break;
+        }
+      }
+      chance_node = next_n;
+    }
+    CHECK(tree.node(chance_node).kind == NodeKind::kChance);
+
+    for (uint32_t qnode : {uint32_t{0}, chance_node}) {
+      const Mw3NodeValues nv_iso = solver_iso.node_values(qnode, 0, asym_reach);
+      const Mw3NodeValues nv_no = solver_noiso.node_values(qnode, 0, asym_reach);
+      for (int s = 0; s < kPlayers; ++s) {
+        const size_t ss = size_t(s);
+        CHECK_NEAR(nv_iso.seat_ev[ss], nv_no.seat_ev[ss], 1e-3);
+        CHECK_EQ(nv_iso.ev[ss].size(), nv_no.ev[ss].size());
+        for (size_t i = 0; i < nv_iso.ev[ss].size(); ++i) {
+          CHECK_NEAR(double(nv_iso.ev[ss][i]), double(nv_no.ev[ss][i]), 1e-3);
+        }
+      }
+      CHECK_EQ(nv_iso.action_ev.size(), nv_no.action_ev.size());
+      for (size_t i = 0; i < nv_iso.action_ev.size(); ++i) {
+        CHECK_NEAR(double(nv_iso.action_ev[i]), double(nv_no.action_ev[i]), 1e-3);
+      }
+      CHECK_EQ(nv_iso.action_ev_avg.size(), nv_no.action_ev_avg.size());
+      for (size_t i = 0; i < nv_iso.action_ev_avg.size(); ++i) {
+        CHECK_NEAR(nv_iso.action_ev_avg[i], nv_no.action_ev_avg[i], 1e-3);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 14. Subnormal c16 block scales never produce NaN/Inf in update_c16_regret/cum
+// ---------------------------------------------------------------------------
+TEST(mw3_c16_subnormal_scale_safety) {
+  const std::vector<Card> board = must_cards("QsJh2h7c4d");
+  const CardMask bmask = mask_of(board);
+  const spot::MultiwayConfig cfg = make_mw3_config(Street::kRiver, 10, {10, 10, 10}, "50%", "a");
+  const spot::MultiwayTree tree(cfg);
+  auto ph = make_private_hands({"AA,QQ", "KK,JJ", "TT,99"}, bmask);
+  // Use ultra-tiny positive weights so terminal payoffs / regrets can be subnormal (~1e-40).
+  for (int p = 0; p < kPlayers; ++p) {
+    for (float& w : ph[size_t(p)].weights) w = 1e-18f;
+  }
+
+  Mw3SolverOptions opts;
+  opts.use_isomorphism = false;
+  opts.compressed_16bit = true;
+  opts.num_threads = 1;
+  Mw3Solver solver(tree, board, ph, opts);
+
+  // Inject a subnormal regret scale (1e-42f) into node 0's c16 regret block.
+  const size_t reg_off = solver.layout().regret_offset(0, 0);
+  uint8_t* blk = solver.state_arena().at<uint8_t>(reg_off);
+  const float subnormal_scale = 1e-42f;
+  std::memcpy(blk, &subnormal_scale, sizeof(float));
+  int16_t* q = reinterpret_cast<int16_t*>(blk + kC16HeaderBytes);
+  q[0] = 1;
+
+  solver.iterate(3);
+
+  const Mw3EvalResult ev = solver.evaluate();
+  for (int p = 0; p < kPlayers; ++p) {
+    CHECK(std::isfinite(ev.current_values[size_t(p)]));
+    CHECK(std::isfinite(ev.best_response_values[size_t(p)]));
+  }
+  const auto strat = solver.average_strategy(0, 0);
+  for (float v : strat) {
+    CHECK(std::isfinite(v) && v >= 0.f && v <= 1.f);
   }
 }

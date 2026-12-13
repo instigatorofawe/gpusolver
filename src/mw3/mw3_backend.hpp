@@ -31,9 +31,13 @@ inline constexpr const char* kGameMw3Postflop = "mw3_postflop";
 
 struct Mw3EngineOptions {
   bool isomorphism = true;
+  bool isomorphism_given = false;
   bool compressed_16bit = false;
+  bool compressed_16bit_given = false;
   bool memory_check = true;
   uint64_t test_available_bytes = 0;  // tests only: overrides platform available memory
+  std::string derived_from_json;      // optional canonical JSON object for provenance.derived_from
+  std::string resume_file;            // internal: set by Job::build_from_file
 };
 
 // Parses EngineOptions::engine_json (empty = defaults). Throws std::invalid_argument on bad JSON or unknown key.
@@ -50,9 +54,11 @@ std::unique_ptr<session::SolveBackend> make_mw3_backend();
 
 // Opens a gs.sol/2 file of game "mw3_postflop" for browsing and Save As.
 // Never throws: returns nullptr with `out` set to kIo / kFormat / kUnsupported / kOutOfMemory.
-std::unique_ptr<session::SolveBackend> open_mw3_solution(const std::string& path, api::Status& out);
+std::unique_ptr<session::SolveBackend> open_mw3_solution(const std::string& path, api::Status& out,
+                                                         bool browse_only = false);
 
-// Estimated RAM (bytes) required by open_mw3_solution(path). Never throws (returns 0 on error).
-uint64_t mw3_open_bytes(const std::string& path);
+// Estimated RAM (bytes) required by open_mw3_solution(path, browse_only).
+// Throws solfile::FormatError on corrupt/truncated/invalid files (for probe_solution()).
+uint64_t mw3_open_bytes(const std::string& path, bool browse_only = false);
 
 }  // namespace gs::mw3

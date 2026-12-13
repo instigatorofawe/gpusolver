@@ -14,6 +14,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include "core/solver_common.hpp"
 #include "gpusolver/arena.hpp"
 #include "gpusolver/cards.hpp"
@@ -99,11 +103,144 @@ inline vf4 sel_vf4(vi4 mask, vf4 a, vf4 b) {
   return (vf4)(((vi4)a & mask) | ((vi4)b & ~mask));
 }
 
+inline void normalize_rows_f32(const float* __restrict src, size_t src_stride, int k, int n, bool clamp,
+                               float* __restrict dst, size_t dst_stride) {
+  alignas(64) float denom[kNumCombos];
+  const float uniform = 1.0f / float(k);
+  const vf4 vzero = {0.f, 0.f, 0.f, 0.f};
+  const vf4 vunif = {uniform, uniform, uniform, uniform};
+  for (int a = 0; a < k; ++a) {
+    const float* __restrict s = src + size_t(a) * src_stride;
+    float* __restrict d = dst + size_t(a) * dst_stride;
+    int i = 0;
+    if (clamp) {
+      if (a == 0) {
+        for (; i + 4 <= n; i += 4) {
+          const vf4 sv = load_vf4(s + i);
+          const vf4 x = sel_vf4(sv > vzero, sv, vzero);
+          store_vf4(d + i, x);
+          store_vf4(denom + i, x);
+        }
+        for (; i < n; ++i) {
+          const float x = s[i] > 0.f ? s[i] : 0.f;
+          d[i] = x;
+          denom[i] = x;
+        }
+      } else {
+        for (; i + 4 <= n; i += 4) {
+          const vf4 sv = load_vf4(s + i);
+          const vf4 x = sel_vf4(sv > vzero, sv, vzero);
+          store_vf4(d + i, x);
+          store_vf4(denom + i, load_vf4(denom + i) + x);
+        }
+        for (; i < n; ++i) {
+          const float x = s[i] > 0.f ? s[i] : 0.f;
+          d[i] = x;
+          denom[i] += x;
+        }
+      }
+    } else {
+      if (a == 0) {
+        for (; i + 4 <= n; i += 4) {
+          const vf4 x = load_vf4(s + i);
+          store_vf4(d + i, x);
+          store_vf4(denom + i, x);
+        }
+        for (; i < n; ++i) {
+          const float x = s[i];
+          d[i] = x;
+          denom[i] = x;
+        }
+      } else {
+        for (; i + 4 <= n; i += 4) {
+          const vf4 x = load_vf4(s + i);
+          store_vf4(d + i, x);
+          store_vf4(denom + i, load_vf4(denom + i) + x);
+        }
+        for (; i < n; ++i) {
+          const float x = s[i];
+          d[i] = x;
+          denom[i] += x;
+        }
+      }
+    }
+  }
+  const vi4 vizero = {0, 0, 0, 0};
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = dst + size_t(a) * dst_stride;
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+      const vf4 dn = load_vf4(denom + i);
+      const vi4 is_zero = ((vi4)dn == vizero);
+      store_vf4(d + i, sel_vf4(is_zero, vunif, load_vf4(d + i) / dn));
+    }
+    for (; i < n; ++i) {
+      d[i] = std::bit_cast<uint32_t>(denom[i]) == 0 ? uniform : d[i] / denom[i];
+    }
+  }
+}
+
 inline void normalize_rows_c16_regret(const uint8_t* __restrict block, size_t stride, int k, int n,
                                       float* __restrict out, size_t out_stride) {
   alignas(64) float denom[kNumCombos];
   const int16_t* __restrict q = reinterpret_cast<const int16_t*>(block + kC16HeaderBytes);
   const float uniform = 1.0f / float(k);
+#if defined(__aarch64__)
+  const int16x8_t vzero_s16 = vdupq_n_s16(0);
+  for (int a = 0; a < k; ++a) {
+    const int16_t* __restrict qa = q + size_t(a) * stride;
+    float* __restrict d = out + size_t(a) * out_stride;
+    int i = 0;
+    if (a == 0) {
+      for (; i + 8 <= n; i += 8) {
+        const int16x8_t vp = vmaxq_s16(vld1q_s16(qa + i), vzero_s16);
+        const float32x4_t f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(vp)));
+        const float32x4_t f1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(vp)));
+        vst1q_f32(d + i, f0);
+        vst1q_f32(d + i + 4, f1);
+        vst1q_f32(denom + i, f0);
+        vst1q_f32(denom + i + 4, f1);
+      }
+      for (; i < n; ++i) {
+        const int16_t v = qa[i];
+        const float x = v > 0 ? float(v) : 0.f;
+        d[i] = x;
+        denom[i] = x;
+      }
+    } else {
+      for (; i + 8 <= n; i += 8) {
+        const int16x8_t vp = vmaxq_s16(vld1q_s16(qa + i), vzero_s16);
+        const float32x4_t f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(vp)));
+        const float32x4_t f1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(vp)));
+        vst1q_f32(d + i, f0);
+        vst1q_f32(d + i + 4, f1);
+        vst1q_f32(denom + i, vaddq_f32(vld1q_f32(denom + i), f0));
+        vst1q_f32(denom + i + 4, vaddq_f32(vld1q_f32(denom + i + 4), f1));
+      }
+      for (; i < n; ++i) {
+        const int16_t v = qa[i];
+        const float x = v > 0 ? float(v) : 0.f;
+        d[i] = x;
+        denom[i] += x;
+      }
+    }
+  }
+  const float32x4_t vzero_f = vdupq_n_f32(0.f);
+  const float32x4_t vunif_f = vdupq_n_f32(uniform);
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = out + size_t(a) * out_stride;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+      const float32x4_t dn0 = vld1q_f32(denom + i);
+      const float32x4_t dn1 = vld1q_f32(denom + i + 4);
+      vst1q_f32(d + i, vbslq_f32(vcgtq_f32(dn0, vzero_f), vdivq_f32(vld1q_f32(d + i), dn0), vunif_f));
+      vst1q_f32(d + i + 4, vbslq_f32(vcgtq_f32(dn1, vzero_f), vdivq_f32(vld1q_f32(d + i + 4), dn1), vunif_f));
+    }
+    for (; i < n; ++i) {
+      d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
+    }
+  }
+#else
   for (int a = 0; a < k; ++a) {
     const int16_t* __restrict qa = q + size_t(a) * stride;
     float* __restrict d = out + size_t(a) * out_stride;
@@ -120,6 +257,7 @@ inline void normalize_rows_c16_regret(const uint8_t* __restrict block, size_t st
       d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
     }
   }
+#endif
 }
 
 inline void normalize_rows_c16_cum(const uint8_t* __restrict block, size_t stride, int k, int n,
@@ -127,6 +265,59 @@ inline void normalize_rows_c16_cum(const uint8_t* __restrict block, size_t strid
   alignas(64) float denom[kNumCombos];
   const uint16_t* __restrict q = reinterpret_cast<const uint16_t*>(block + kC16HeaderBytes);
   const float uniform = 1.0f / float(k);
+#if defined(__aarch64__)
+  for (int a = 0; a < k; ++a) {
+    const uint16_t* __restrict qa = q + size_t(a) * stride;
+    float* __restrict d = out + size_t(a) * out_stride;
+    int i = 0;
+    if (a == 0) {
+      for (; i + 8 <= n; i += 8) {
+        const uint16x8_t v = vld1q_u16(qa + i);
+        const float32x4_t f0 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(v)));
+        const float32x4_t f1 = vcvtq_f32_u32(vmovl_u16(vget_high_u16(v)));
+        vst1q_f32(d + i, f0);
+        vst1q_f32(d + i + 4, f1);
+        vst1q_f32(denom + i, f0);
+        vst1q_f32(denom + i + 4, f1);
+      }
+      for (; i < n; ++i) {
+        const float x = float(qa[i]);
+        d[i] = x;
+        denom[i] = x;
+      }
+    } else {
+      for (; i + 8 <= n; i += 8) {
+        const uint16x8_t v = vld1q_u16(qa + i);
+        const float32x4_t f0 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(v)));
+        const float32x4_t f1 = vcvtq_f32_u32(vmovl_u16(vget_high_u16(v)));
+        vst1q_f32(d + i, f0);
+        vst1q_f32(d + i + 4, f1);
+        vst1q_f32(denom + i, vaddq_f32(vld1q_f32(denom + i), f0));
+        vst1q_f32(denom + i + 4, vaddq_f32(vld1q_f32(denom + i + 4), f1));
+      }
+      for (; i < n; ++i) {
+        const float x = float(qa[i]);
+        d[i] = x;
+        denom[i] += x;
+      }
+    }
+  }
+  const float32x4_t vzero_f = vdupq_n_f32(0.f);
+  const float32x4_t vunif_f = vdupq_n_f32(uniform);
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = out + size_t(a) * out_stride;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+      const float32x4_t dn0 = vld1q_f32(denom + i);
+      const float32x4_t dn1 = vld1q_f32(denom + i + 4);
+      vst1q_f32(d + i, vbslq_f32(vcgtq_f32(dn0, vzero_f), vdivq_f32(vld1q_f32(d + i), dn0), vunif_f));
+      vst1q_f32(d + i + 4, vbslq_f32(vcgtq_f32(dn1, vzero_f), vdivq_f32(vld1q_f32(d + i + 4), dn1), vunif_f));
+    }
+    for (; i < n; ++i) {
+      d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
+    }
+  }
+#else
   for (int a = 0; a < k; ++a) {
     const uint16_t* __restrict qa = q + size_t(a) * stride;
     float* __restrict d = out + size_t(a) * out_stride;
@@ -142,6 +333,7 @@ inline void normalize_rows_c16_cum(const uint8_t* __restrict block, size_t strid
       d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
     }
   }
+#endif
 }
 
 inline void update_c16_regret(uint8_t* __restrict block, size_t stride, int k, int n, float alpha, float beta,
@@ -150,6 +342,70 @@ inline void update_c16_regret(uint8_t* __restrict block, size_t stride, int k, i
   const float scale = *reinterpret_cast<const float*>(block);
   int16_t* __restrict q = reinterpret_cast<int16_t*>(block + kC16HeaderBytes);
   float max_abs = 0.f;
+#if defined(__aarch64__)
+  const float32x4_t vscale = vdupq_n_f32(scale);
+  const float32x4_t va = vdupq_n_f32(alpha);
+  const float32x4_t vb = vdupq_n_f32(beta);
+  float32x4_t vmax0 = vdupq_n_f32(0.f);
+  float32x4_t vmax1 = vdupq_n_f32(0.f);
+  for (int a = 0; a < k; ++a) {
+    const int16_t* __restrict qa = q + size_t(a) * stride;
+    const float* __restrict cb = child_buf + size_t(a) * child_stride;
+    float* __restrict ta = tmp + size_t(a) * stride;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+      const int16x8_t v = vld1q_s16(qa + i);
+      const float32x4_t old0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))), vscale);
+      const float32x4_t old1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(v))), vscale);
+      const uint32x4_t neg0 = vcltzq_s32(vreinterpretq_s32_f32(old0));
+      const uint32x4_t neg1 = vcltzq_s32(vreinterpretq_s32_f32(old1));
+      const float32x4_t coef0 = vbslq_f32(neg0, vb, va);
+      const float32x4_t coef1 = vbslq_f32(neg1, vb, va);
+      const float32x4_t nr0 = vsubq_f32(vaddq_f32(vmulq_f32(old0, coef0), vld1q_f32(cb + i)), vld1q_f32(node_ev + i));
+      const float32x4_t nr1 =
+          vsubq_f32(vaddq_f32(vmulq_f32(old1, coef1), vld1q_f32(cb + i + 4)), vld1q_f32(node_ev + i + 4));
+      vst1q_f32(ta + i, nr0);
+      vst1q_f32(ta + i + 4, nr1);
+      vmax0 = vmaxq_f32(vmax0, vabsq_f32(nr0));
+      vmax1 = vmaxq_f32(vmax1, vabsq_f32(nr1));
+    }
+    for (; i < n; ++i) {
+      const float old_r = float(qa[i]) * scale;
+      const float coef = std::signbit(old_r) ? beta : alpha;
+      const float nr = (old_r * coef + cb[i]) - node_ev[i];
+      ta[i] = nr;
+      max_abs = std::max(max_abs, std::fabs(nr));
+    }
+  }
+  max_abs = std::max(max_abs, vmaxvq_f32(vmaxq_f32(vmax0, vmax1)));
+  const float inv = (max_abs > 0.f) ? (32767.0f / max_abs) : 0.f;
+  if (!(max_abs > 0.f) || !std::isfinite(max_abs) || !std::isfinite(inv)) {
+    *reinterpret_cast<float*>(block) = 0.f;
+    for (int a = 0; a < k; ++a) {
+      std::fill_n(q + size_t(a) * stride, size_t(n), int16_t(0));
+    }
+  } else {
+    const float new_scale = max_abs / 32767.0f;
+    *reinterpret_cast<float*>(block) = new_scale;
+    const float32x4_t vinv = vdupq_n_f32(inv);
+    const int32x4_t vlo = vdupq_n_s32(-32767);
+    const int32x4_t vhi = vdupq_n_s32(32767);
+    for (int a = 0; a < k; ++a) {
+      int16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict ta = tmp + size_t(a) * stride;
+      int i = 0;
+      for (; i + 8 <= n; i += 8) {
+        const int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(ta + i), vinv)), vlo), vhi);
+        const int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(ta + i + 4), vinv)), vlo), vhi);
+        vst1q_s16(qa + i, vcombine_s16(vmovn_s32(q0), vmovn_s32(q1)));
+      }
+      for (; i < n; ++i) {
+        const int v = int(std::lrintf(ta[i] * inv));
+        qa[i] = int16_t(std::clamp(v, -32767, 32767));
+      }
+    }
+  }
+#else
   for (int a = 0; a < k; ++a) {
     const int16_t* __restrict qa = q + size_t(a) * stride;
     const float* __restrict cb = child_buf + size_t(a) * child_stride;
@@ -162,14 +418,14 @@ inline void update_c16_regret(uint8_t* __restrict block, size_t stride, int k, i
       max_abs = std::max(max_abs, std::fabs(nr));
     }
   }
-  if (max_abs <= 0.f) {
+  const float inv = (max_abs > 0.f) ? (32767.0f / max_abs) : 0.f;
+  if (!(max_abs > 0.f) || !std::isfinite(max_abs) || !std::isfinite(inv)) {
     *reinterpret_cast<float*>(block) = 0.f;
     for (int a = 0; a < k; ++a) {
       std::fill_n(q + size_t(a) * stride, size_t(n), int16_t(0));
     }
   } else {
     const float new_scale = max_abs / 32767.0f;
-    const float inv = 32767.0f / max_abs;
     *reinterpret_cast<float*>(block) = new_scale;
     for (int a = 0; a < k; ++a) {
       int16_t* __restrict qa = q + size_t(a) * stride;
@@ -180,6 +436,7 @@ inline void update_c16_regret(uint8_t* __restrict block, size_t stride, int k, i
       }
     }
   }
+#endif
 }
 
 inline void update_c16_cum(uint8_t* __restrict block, size_t stride, int k, int n, float gamma,
@@ -187,6 +444,84 @@ inline void update_c16_cum(uint8_t* __restrict block, size_t stride, int k, int 
   const float scale = *reinterpret_cast<const float*>(block);
   uint16_t* __restrict q = reinterpret_cast<uint16_t*>(block + kC16HeaderBytes);
   float max_val = 0.f;
+#if defined(__aarch64__)
+  float32x4_t vmax0 = vdupq_n_f32(0.f);
+  float32x4_t vmax1 = vdupq_n_f32(0.f);
+  if (gamma != 0.f) {
+    const float32x4_t vscale = vdupq_n_f32(scale);
+    const float32x4_t vgamma = vdupq_n_f32(gamma);
+    for (int a = 0; a < k; ++a) {
+      const uint16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict sga = sigma + size_t(a) * sigma_stride;
+      float* __restrict ta = tmp + size_t(a) * stride;
+      int i = 0;
+      for (; i + 8 <= n; i += 8) {
+        const uint16x8_t v = vld1q_u16(qa + i);
+        const float32x4_t f0 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(v)));
+        const float32x4_t f1 = vcvtq_f32_u32(vmovl_u16(vget_high_u16(v)));
+        const float32x4_t nc0 = vaddq_f32(vmulq_f32(vmulq_f32(f0, vscale), vgamma), vld1q_f32(sga + i));
+        const float32x4_t nc1 = vaddq_f32(vmulq_f32(vmulq_f32(f1, vscale), vgamma), vld1q_f32(sga + i + 4));
+        vst1q_f32(ta + i, nc0);
+        vst1q_f32(ta + i + 4, nc1);
+        vmax0 = vmaxq_f32(vmax0, nc0);
+        vmax1 = vmaxq_f32(vmax1, nc1);
+      }
+      for (; i < n; ++i) {
+        const float nc = float(qa[i]) * scale * gamma + sga[i];
+        ta[i] = nc;
+        max_val = std::max(max_val, nc);
+      }
+    }
+  } else {
+    for (int a = 0; a < k; ++a) {
+      const float* __restrict sga = sigma + size_t(a) * sigma_stride;
+      float* __restrict ta = tmp + size_t(a) * stride;
+      int i = 0;
+      for (; i + 8 <= n; i += 8) {
+        const float32x4_t nc0 = vld1q_f32(sga + i);
+        const float32x4_t nc1 = vld1q_f32(sga + i + 4);
+        vst1q_f32(ta + i, nc0);
+        vst1q_f32(ta + i + 4, nc1);
+        vmax0 = vmaxq_f32(vmax0, nc0);
+        vmax1 = vmaxq_f32(vmax1, nc1);
+      }
+      for (; i < n; ++i) {
+        const float nc = sga[i];
+        ta[i] = nc;
+        max_val = std::max(max_val, nc);
+      }
+    }
+  }
+  max_val = std::max(max_val, vmaxvq_f32(vmaxq_f32(vmax0, vmax1)));
+  const float inv = (max_val > 0.f) ? (65535.0f / max_val) : 0.f;
+  if (!(max_val > 0.f) || !std::isfinite(max_val) || !std::isfinite(inv)) {
+    *reinterpret_cast<float*>(block) = 0.f;
+    for (int a = 0; a < k; ++a) {
+      std::fill_n(q + size_t(a) * stride, size_t(n), uint16_t(0));
+    }
+  } else {
+    const float new_scale = max_val / 65535.0f;
+    *reinterpret_cast<float*>(block) = new_scale;
+    const float32x4_t vinv = vdupq_n_f32(inv);
+    const float32x4_t vzero_f = vdupq_n_f32(0.f);
+    const uint32x4_t vhi = vdupq_n_u32(65535u);
+    for (int a = 0; a < k; ++a) {
+      uint16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict ta = tmp + size_t(a) * stride;
+      int i = 0;
+      for (; i + 8 <= n; i += 8) {
+        const uint32x4_t q0 = vminq_u32(vcvtnq_u32_f32(vmaxq_f32(vmulq_f32(vld1q_f32(ta + i), vinv), vzero_f)), vhi);
+        const uint32x4_t q1 =
+            vminq_u32(vcvtnq_u32_f32(vmaxq_f32(vmulq_f32(vld1q_f32(ta + i + 4), vinv), vzero_f)), vhi);
+        vst1q_u16(qa + i, vcombine_u16(vmovn_u32(q0), vmovn_u32(q1)));
+      }
+      for (; i < n; ++i) {
+        const int v = int(std::lrintf(ta[i] * inv));
+        qa[i] = uint16_t(std::clamp(v, 0, 65535));
+      }
+    }
+  }
+#else
   if (gamma != 0.f) {
     for (int a = 0; a < k; ++a) {
       const uint16_t* __restrict qa = q + size_t(a) * stride;
@@ -209,14 +544,14 @@ inline void update_c16_cum(uint8_t* __restrict block, size_t stride, int k, int 
       }
     }
   }
-  if (max_val <= 0.f) {
+  const float inv = (max_val > 0.f) ? (65535.0f / max_val) : 0.f;
+  if (!(max_val > 0.f) || !std::isfinite(max_val) || !std::isfinite(inv)) {
     *reinterpret_cast<float*>(block) = 0.f;
     for (int a = 0; a < k; ++a) {
       std::fill_n(q + size_t(a) * stride, size_t(n), uint16_t(0));
     }
   } else {
     const float new_scale = max_val / 65535.0f;
-    const float inv = 65535.0f / max_val;
     *reinterpret_cast<float*>(block) = new_scale;
     for (int a = 0; a < k; ++a) {
       uint16_t* __restrict qa = q + size_t(a) * stride;
@@ -227,6 +562,32 @@ inline void update_c16_cum(uint8_t* __restrict block, size_t stride, int k, int 
       }
     }
   }
+#endif
+}
+
+inline void add_f32_to_f64(double* __restrict acc, const float* __restrict src, int n) {
+  int i = 0;
+#if defined(__aarch64__)
+  for (; i + 4 <= n; i += 4) {
+    const float32x4_t vf = vld1q_f32(src + i);
+    vst1q_f64(acc + i, vaddq_f64(vld1q_f64(acc + i), vcvt_f64_f32(vget_low_f32(vf))));
+    vst1q_f64(acc + i + 2, vaddq_f64(vld1q_f64(acc + i + 2), vcvt_f64_f32(vget_high_f32(vf))));
+  }
+#endif
+  for (; i < n; ++i) acc[i] += double(src[i]);
+}
+
+inline void scale_f64_to_f32(float* __restrict dst, const double* __restrict acc, double scale, int n) {
+  int i = 0;
+#if defined(__aarch64__)
+  const float64x2_t vs = vdupq_n_f64(scale);
+  for (; i + 4 <= n; i += 4) {
+    const float32x2_t lo = vcvt_f32_f64(vmulq_f64(vld1q_f64(acc + i), vs));
+    const float32x2_t hi = vcvt_f32_f64(vmulq_f64(vld1q_f64(acc + i + 2), vs));
+    vst1q_f32(dst + i, vcombine_f32(lo, hi));
+  }
+#endif
+  for (; i < n; ++i) dst[i] = float(acc[i] * scale);
 }
 
 struct alignas(kCacheLine) WorkerScratch {
@@ -262,10 +623,12 @@ struct Mw3Solver::Impl {
   size_t slot_stride = 16;
   int par_width = 1;
   int max_par_children = 0;
+  Street active_par_street = Street::kFlop;
 
   std::unique_ptr<ThreadPool> pool;
   std::vector<WorkerScratch> workers;
-  std::vector<float> par_cfv;  // max_par_children * slot_stride (used only at initial_street chance node)
+  std::vector<float> par_cfv;  // max_par_children * slot_stride (used at active_par_street chance node)
+  std::array<std::vector<std::vector<int>>, kNumStreets> par_order;  // LPT child-board dispatch order per (street, board)
   std::array<std::vector<float>, kPlayers> root_cfv;
 
   DiscountFactors df{};
@@ -277,7 +640,7 @@ struct Mw3Solver::Impl {
     ws.sigma_tmp.assign(size_t(max_actions) * slot_stride, 0.f);
     ws.f32_tmp.assign(size_t(max_actions) * slot_stride, 0.f);
     ws.child_buf.assign(depth_count * size_t(max_actions) * slot_stride, 0.f);
-    ws.tmp_cfv.assign(depth_count * slot_stride, 0.f);
+    ws.tmp_cfv.assign(std::max(depth_count, size_t(kNumStreets)) * slot_stride, 0.f);
     ws.chance_acc.assign(size_t(kNumStreets) * slot_stride, 0.0);
     ws.action_nonzero.assign(depth_count * size_t(max_actions), 0);
   }
@@ -292,8 +655,9 @@ struct Mw3Solver::Impl {
         compat_weight(std::move(compat)),
         num_combinations(ncomb),
         layout(t, std::move(root_board), std::move(holes), weights,
-               Mw3LayoutOptions{o.use_isomorphism, o.compressed_16bit}),
-        arena(layout.arena_bytes()) {
+               Mw3LayoutOptions{o.use_isomorphism, o.compressed_16bit, o.browse_only}),
+        arena(layout.arena_bytes()),
+        active_par_street(t.config().initial_street) {
     // Per-hand masks and root cfv buffers.
     for (int p = 0; p < kPlayers; ++p) {
       const auto& hp = layout.hands()[size_t(p)];
@@ -328,22 +692,41 @@ struct Mw3Solver::Impl {
       }
     }
 
-    // Determine thread pool size capped by parallel width on the next street.
+    // Determine thread pool size capped by maximum parallel chance width on any street < river.
     const int requested = opts.num_threads <= 0 ? default_thread_count() : opts.num_threads;
-    par_width = 1;
     max_par_children = 0;
-    if (initial_street == Street::kFlop) {
-      max_par_children = layout.num_boards(Street::kTurn);
-      par_width = std::max(1, max_par_children);
-    } else if (initial_street == Street::kTurn) {
-      max_par_children = layout.num_boards(Street::kRiver);
-      par_width = std::max(1, max_par_children);
+    // Precompute LPT (longest processing time first) child-board dispatch order for parallel chance nodes.
+    // On flop roots with suit isomorphism, turn boards that break symmetry have 48 river boards while symmetric
+    // turn boards have 36; dispatching heavier boards first avoids tail stragglers at the parallel_for barrier
+    // while keeping the f64 reduction order strictly canonical (bitwise identical to 1-thread execution).
+    for (int s = street_index(initial_street); s < street_index(Street::kRiver); ++s) {
+      const Street st = Street(s);
+      const Street next_st = Street(s + 1);
+      const int nb = layout.num_boards(st);
+      par_order[size_t(s)].resize(size_t(nb));
+      for (int b = 0; b < nb; ++b) {
+        const auto [b0, b1] = layout.child_boards(st, b);
+        const int m = b1 - b0;
+        max_par_children = std::max(max_par_children, m);
+        auto& ord = par_order[size_t(s)][size_t(b)];
+        ord.resize(size_t(m));
+        for (int idx = 0; idx < m; ++idx) ord[size_t(idx)] = idx;
+        if (next_st < Street::kRiver && m > 1) {
+          std::stable_sort(ord.begin(), ord.end(), [&](int lhs, int rhs) {
+            const auto [l0, l1] = layout.child_boards(next_st, b0 + lhs);
+            const auto [r0, r1] = layout.child_boards(next_st, b0 + rhs);
+            return (l1 - l0) > (r1 - r0);
+          });
+        }
+      }
     }
+    par_width = std::max(1, max_par_children);
     const int nthreads = std::max(1, std::min(requested, par_width));
 
     ThreadPoolOptions pool_opts;
     pool_opts.num_threads = nthreads;
     pool_opts.qos = opts.qos;
+    pool_opts.spin_ns = 500'000;
     pool = std::make_unique<ThreadPool>(pool_opts);
 
     // Preallocate per-worker scratch buffers once (zero allocations during iterate / evaluate).
@@ -355,25 +738,73 @@ struct Mw3Solver::Impl {
     }
   }
 
-  void validate_decision(uint32_t node, int board, const char* who) const {
+  void validate_node_board(uint32_t node, int board, const char* who) const {
     if (size_t(node) >= tree->size()) {
       throw std::invalid_argument(std::string(who) + ": node index out of range");
     }
     const spot::MwNode& n = tree->node(node);
-    if (n.kind != NodeKind::kDecision) {
-      throw std::invalid_argument(std::string(who) + ": not a decision node");
-    }
     if (board < 0 || board >= layout.num_boards(n.street)) {
       throw std::invalid_argument(std::string(who) + ": board index out of range");
     }
   }
 
+  void validate_decision(uint32_t node, int board, const char* who) const {
+    validate_node_board(node, board, who);
+    const spot::MwNode& n = tree->node(node);
+    if (n.kind != NodeKind::kDecision) {
+      throw std::invalid_argument(std::string(who) + ": not a decision node");
+    }
+  }
+
+  uint8_t opp_symmetry_mask(Street s, int board, int seat_a, int seat_b, const float* reach_a, const float* reach_b,
+                            const ChanceOutcomes& oc) const {
+    uint8_t sym_mask = 0x3Fu;
+    if (oc.iso.empty()) return sym_mask;
+    const Mw3HandPermutations& perms = layout.hand_permutations();
+    const int na = layout.num_hands(seat_a);
+    const int nb = layout.num_hands(seat_b);
+    const CardMask cur_bm = layout.board(s, board).mask;
+    uint8_t needed = 0;
+    for (const IsoChild& iso : oc.iso) needed |= uint8_t(1u << iso.perm_id);
+    for (int pid = 0; pid < kNumSuitPairs; ++pid) {
+      if (!(needed & uint8_t(1u << pid))) continue;
+      const uint16_t* pa = perms.get(seat_a, pid);
+      const uint16_t* pb = perms.get(seat_b, pid);
+      bool ok = true;
+      for (int j = 0; j < na; ++j) {
+        if ((hand_mask[size_t(seat_a)][size_t(j)] & cur_bm) == 0 && reach_a[j] != reach_a[pa[j]]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        for (int k = 0; k < nb; ++k) {
+          if ((hand_mask[size_t(seat_b)][size_t(k)] & cur_bm) == 0 && reach_b[k] != reach_b[pb[k]]) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (!ok) sym_mask &= uint8_t(~(1u << pid));
+    }
+    return sym_mask;
+  }
+
   template <Mode M>
   void traverse(int trav) {
+    active_par_street = initial_street;
     if (layout.compressed_16bit()) {
       traverse_impl<M, true>(trav);
     } else {
       traverse_impl<M, false>(trav);
+    }
+  }
+
+  void walk_average_from(uint32_t node, int board, int trav, const float* reach_a, const float* reach_b, float* out) {
+    if (layout.compressed_16bit()) {
+      walk<Mode::kAverage, true>(node, board, trav, 0, reach_a, reach_b, out, 0);
+    } else {
+      walk<Mode::kAverage, false>(node, board, trav, 0, reach_a, reach_b, out, 0);
     }
   }
 
@@ -443,7 +874,7 @@ struct Mw3Solver::Impl {
             normalize_rows_c16_regret(reg, st, k, nt, sigma, slot_stride);
           } else {
             const float* reg = arena.at<float>(layout.regret_offset(node, board));
-            gs::detail::normalize_rows(reg, st, k, nt, true, sigma, slot_stride);
+            normalize_rows_f32(reg, st, k, nt, true, sigma, slot_stride);
           }
         } else {
           if constexpr (C16) {
@@ -451,7 +882,7 @@ struct Mw3Solver::Impl {
             normalize_rows_c16_cum(cum, st, k, nt, sigma, slot_stride);
           } else {
             const float* cum = arena.at<float>(layout.cum_offset(node, board));
-            gs::detail::normalize_rows(cum, st, k, nt, false, sigma, slot_stride);
+            normalize_rows_f32(cum, st, k, nt, false, sigma, slot_stride);
           }
         }
 
@@ -531,7 +962,7 @@ struct Mw3Solver::Impl {
           normalize_rows_c16_regret(reg, st, k, na, sigma, slot_stride);
         } else {
           const float* reg = arena.at<float>(layout.regret_offset(node, board));
-          gs::detail::normalize_rows(reg, st, k, na, true, sigma, slot_stride);
+          normalize_rows_f32(reg, st, k, na, true, sigma, slot_stride);
         }
       } else {
         if constexpr (C16) {
@@ -539,7 +970,7 @@ struct Mw3Solver::Impl {
           normalize_rows_c16_cum(cum, st, k, na, sigma, slot_stride);
         } else {
           const float* cum = arena.at<float>(layout.cum_offset(node, board));
-          gs::detail::normalize_rows(cum, st, k, na, false, sigma, slot_stride);
+          normalize_rows_f32(cum, st, k, na, false, sigma, slot_stride);
         }
       }
 
@@ -616,18 +1047,44 @@ struct Mw3Solver::Impl {
     WorkerScratch& ws = workers[size_t(worker)];
     double* __restrict acc = ws.chance_acc.data() + size_t(street_index(s)) * slot_stride;
 
-    const bool run_parallel = (s == initial_street) && (pool->num_threads() > 1) && (m > 1);
+    [[maybe_unused]] uint8_t sym_mask = 0x3Fu;
+    if constexpr (M != Mode::kTrain) {
+      const auto opp = opponents_of(trav);
+      sym_mask = opp_symmetry_mask(s, board, opp[0], opp[1], reach_a, reach_b, oc);
+    }
+
+    const bool run_parallel = (s == active_par_street) && (pool->num_threads() > 1) && (m > 1);
     if (run_parallel) {
-      pool->parallel_for(0, size_t(m), 1, [&](size_t idx, int w) {
-        walk<M, C16>(child, b0 + int(idx), trav, w, reach_a, reach_b, par_cfv.data() + idx * slot_stride, depth + 1);
+      const auto& ord = par_order[size_t(street_index(s))][size_t(board)];
+      pool->parallel_for(0, size_t(m), 1, [&](size_t pos, int w) {
+        const int idx = ord[pos];
+        walk<M, C16>(child, b0 + idx, trav, w, reach_a, reach_b, par_cfv.data() + size_t(idx) * slot_stride,
+                     depth + 1);
       });
       std::fill(acc, acc + nt, 0.0);
       for (int idx = 0; idx < m; ++idx) {
         const float* __restrict v = par_cfv.data() + size_t(idx) * slot_stride;
-        for (int i = 0; i < nt; ++i) acc[i] += double(v[i]);
+        add_f32_to_f64(acc, v, nt);
         for (const IsoChild& iso : oc.iso) {
           if (int(iso.rep) != idx) continue;
           const uint16_t* __restrict perm = perms.get(trav, iso.perm_id);
+          if constexpr (M != Mode::kTrain) {
+            if ((sym_mask & uint8_t(1u << iso.perm_id)) == 0) {
+              const auto opp = opponents_of(trav);
+              const int na = layout.num_hands(opp[0]);
+              const int nb = layout.num_hands(opp[1]);
+              const uint16_t* pa = perms.get(opp[0], iso.perm_id);
+              const uint16_t* pb = perms.get(opp[1], iso.perm_id);
+              std::vector<float> ra_p(static_cast<size_t>(na), 0.f);
+              std::vector<float> rb_p(static_cast<size_t>(nb), 0.f);
+              std::vector<float> iso_out(static_cast<size_t>(nt), 0.f);
+              for (int j = 0; j < na; ++j) ra_p[size_t(j)] = reach_a[pa[j]];
+              for (int k = 0; k < nb; ++k) rb_p[size_t(k)] = reach_b[pb[k]];
+              walk<M, C16>(child, b0 + idx, trav, 0, ra_p.data(), rb_p.data(), iso_out.data(), depth + 1);
+              for (int i = 0; i < nt; ++i) acc[i] += double(iso_out[perm[i]]);
+              continue;
+            }
+          }
           for (int i = 0; i < nt; ++i) acc[i] += double(v[perm[i]]);
         }
       }
@@ -636,11 +1093,114 @@ struct Mw3Solver::Impl {
       float* __restrict child_out = ws.tmp_cfv.data() + size_t(depth) * slot_stride;
       for (int idx = 0; idx < m; ++idx) {
         walk<M, C16>(child, b0 + idx, trav, worker, reach_a, reach_b, child_out, depth + 1);
+        add_f32_to_f64(acc, child_out, nt);
+        for (const IsoChild& iso : oc.iso) {
+          if (int(iso.rep) != idx) continue;
+          const uint16_t* __restrict perm = perms.get(trav, iso.perm_id);
+          if constexpr (M != Mode::kTrain) {
+            if ((sym_mask & uint8_t(1u << iso.perm_id)) == 0) {
+              const auto opp = opponents_of(trav);
+              const int na = layout.num_hands(opp[0]);
+              const int nb = layout.num_hands(opp[1]);
+              const uint16_t* pa = perms.get(opp[0], iso.perm_id);
+              const uint16_t* pb = perms.get(opp[1], iso.perm_id);
+              std::vector<float> ra_p(static_cast<size_t>(na), 0.f);
+              std::vector<float> rb_p(static_cast<size_t>(nb), 0.f);
+              std::vector<float> iso_out(static_cast<size_t>(nt), 0.f);
+              for (int j = 0; j < na; ++j) ra_p[size_t(j)] = reach_a[pa[j]];
+              for (int k = 0; k < nb; ++k) rb_p[size_t(k)] = reach_b[pb[k]];
+              walk<M, C16>(child, b0 + idx, trav, worker, ra_p.data(), rb_p.data(), iso_out.data(), depth + 1);
+              for (int i = 0; i < nt; ++i) acc[i] += double(iso_out[perm[i]]);
+              continue;
+            }
+          }
+          for (int i = 0; i < nt; ++i) acc[i] += double(child_out[perm[i]]);
+        }
+      }
+    }
+
+    scale_f64_to_f32(out, acc, inv_cards, nt);
+  }
+
+  void eval_equity_board(Street s, int board, const Mw3PotDecomp& d, const float* reach_a, const float* reach_b,
+                         float* __restrict out, int worker, Street par_street) {
+    if (s == Street::kRiver) {
+      const int ub = layout.river_unique_index(board);
+      eval_mw3_terminal(layout.hands(), board_ranks[size_t(ub)], d, reach_a, reach_b, out,
+                        workers[size_t(worker)].term_ws);
+      return;
+    }
+
+    const int trav = d.trav;
+    const int nt = layout.num_hands(trav);
+    const ChanceOutcomes& oc = layout.outcomes(s, board);
+    const auto [b0, b1] = layout.child_boards(s, board);
+    const int m = b1 - b0;
+    const Street next_s = Street(street_index(s) + 1);
+    const Mw3HandPermutations& perms = layout.hand_permutations();
+
+    const int cards_left = kNumCards - (3 + street_index(s)) - 2 * kPlayers;
+    const double inv_cards = 1.0 / double(cards_left);
+
+    const uint8_t sym_mask = opp_symmetry_mask(s, board, d.opp[0], d.opp[1], reach_a, reach_b, oc);
+
+    WorkerScratch& ws = workers[size_t(worker)];
+    double* __restrict acc = ws.chance_acc.data() + size_t(street_index(s)) * slot_stride;
+    const bool run_parallel = (s == par_street) && (pool->num_threads() > 1) && (m > 1);
+
+    if (run_parallel) {
+      pool->parallel_for(0, size_t(m), 1, [&](size_t idx, int w) {
+        eval_equity_board(next_s, b0 + int(idx), d, reach_a, reach_b, par_cfv.data() + idx * slot_stride, w,
+                          par_street);
+      });
+      std::fill(acc, acc + nt, 0.0);
+      for (int idx = 0; idx < m; ++idx) {
+        const float* __restrict v = par_cfv.data() + size_t(idx) * slot_stride;
+        for (int i = 0; i < nt; ++i) acc[i] += double(v[i]);
+        for (const IsoChild& iso : oc.iso) {
+          if (int(iso.rep) != idx) continue;
+          const uint16_t* __restrict perm = perms.get(trav, iso.perm_id);
+          if ((sym_mask & uint8_t(1u << iso.perm_id)) == 0) {
+            const int na = layout.num_hands(d.opp[0]);
+            const int nb = layout.num_hands(d.opp[1]);
+            const uint16_t* pa = perms.get(d.opp[0], iso.perm_id);
+            const uint16_t* pb = perms.get(d.opp[1], iso.perm_id);
+            std::vector<float> ra_p(static_cast<size_t>(na), 0.f);
+            std::vector<float> rb_p(static_cast<size_t>(nb), 0.f);
+            std::vector<float> iso_out(static_cast<size_t>(nt), 0.f);
+            for (int j = 0; j < na; ++j) ra_p[size_t(j)] = reach_a[pa[j]];
+            for (int k = 0; k < nb; ++k) rb_p[size_t(k)] = reach_b[pb[k]];
+            eval_equity_board(next_s, b0 + idx, d, ra_p.data(), rb_p.data(), iso_out.data(), 0, par_street);
+            for (int i = 0; i < nt; ++i) acc[i] += double(iso_out[perm[i]]);
+          } else {
+            for (int i = 0; i < nt; ++i) acc[i] += double(v[perm[i]]);
+          }
+        }
+      }
+    } else {
+      std::fill(acc, acc + nt, 0.0);
+      float* __restrict child_out = ws.tmp_cfv.data() + size_t(street_index(s)) * slot_stride;
+      for (int idx = 0; idx < m; ++idx) {
+        eval_equity_board(next_s, b0 + idx, d, reach_a, reach_b, child_out, worker, par_street);
         for (int i = 0; i < nt; ++i) acc[i] += double(child_out[i]);
         for (const IsoChild& iso : oc.iso) {
           if (int(iso.rep) != idx) continue;
           const uint16_t* __restrict perm = perms.get(trav, iso.perm_id);
-          for (int i = 0; i < nt; ++i) acc[i] += double(child_out[perm[i]]);
+          if ((sym_mask & uint8_t(1u << iso.perm_id)) == 0) {
+            const int na = layout.num_hands(d.opp[0]);
+            const int nb = layout.num_hands(d.opp[1]);
+            const uint16_t* pa = perms.get(d.opp[0], iso.perm_id);
+            const uint16_t* pb = perms.get(d.opp[1], iso.perm_id);
+            std::vector<float> ra_p(static_cast<size_t>(na), 0.f);
+            std::vector<float> rb_p(static_cast<size_t>(nb), 0.f);
+            std::vector<float> iso_out(static_cast<size_t>(nt), 0.f);
+            for (int j = 0; j < na; ++j) ra_p[size_t(j)] = reach_a[pa[j]];
+            for (int k = 0; k < nb; ++k) rb_p[size_t(k)] = reach_b[pb[k]];
+            eval_equity_board(next_s, b0 + idx, d, ra_p.data(), rb_p.data(), iso_out.data(), worker, par_street);
+            for (int i = 0; i < nt; ++i) acc[i] += double(iso_out[perm[i]]);
+          } else {
+            for (int i = 0; i < nt; ++i) acc[i] += double(child_out[perm[i]]);
+          }
         }
       }
     }
@@ -699,6 +1259,9 @@ Mw3Solver::Mw3Solver(const spot::MultiwayTree& tree, std::vector<Card> board,
 Mw3Solver::~Mw3Solver() = default;
 
 void Mw3Solver::iterate(int n) {
+  if (impl_->layout.options().browse_only) {
+    throw std::logic_error("Mw3Solver::iterate: browse-only solver cannot iterate");
+  }
   for (int k = 0; k < n; ++k) {
     impl_->df = discount_factors(impl_->opts.dcfr, impl_->iteration);
     for (int p = 0; p < kPlayers; ++p) {
@@ -720,6 +1283,7 @@ void Mw3Solver::set_num_threads(int threads, ThreadQos qos) {
     ThreadPoolOptions pool_opts;
     pool_opts.num_threads = nthreads;
     pool_opts.qos = qos;
+    pool_opts.spin_ns = 500'000;
     impl_->pool = std::make_unique<ThreadPool>(pool_opts);
 
     const size_t old_size = impl_->workers.size();
@@ -799,6 +1363,181 @@ Mw3RootValues Mw3Solver::root_values() {
   return rv;
 }
 
+Mw3NodeValues Mw3Solver::node_values(uint32_t node, int board,
+                                     const std::array<std::vector<float>, kPlayers>& reach) {
+  impl_->validate_node_board(node, board, "Mw3Solver::node_values");
+  for (int p = 0; p < kPlayers; ++p) {
+    if (reach[size_t(p)].size() != size_t(impl_->layout.num_hands(p))) {
+      throw std::invalid_argument("Mw3Solver::node_values: reach size mismatch for player " + std::to_string(p));
+    }
+  }
+
+  const spot::MwNode& n = impl_->tree->node(node);
+  const CardMask bm = impl_->layout.board(n.street, board).mask;
+  const double N = impl_->num_combinations;
+  const bool is_dec = (n.kind == NodeKind::kDecision);
+
+  Mw3NodeValues out;
+  out.actor = is_dec ? int(n.player) : -1;
+  out.num_actions = is_dec ? int(n.num_children) : 0;
+
+  impl_->active_par_street = n.street;
+  struct RestoreParStreet {
+    Street& cur;
+    Street saved;
+    ~RestoreParStreet() { cur = saved; }
+  } restore_par{impl_->active_par_street, impl_->initial_street};
+
+  for (int s = 0; s < kPlayers; ++s) {
+    const size_t ss = size_t(s);
+    const int ns = impl_->layout.num_hands(s);
+    const auto opp = opponents_of(s);
+    out.matchups[ss].assign(size_t(ns), 0.0);
+    eval_mw3_matchups_f64(impl_->layout.hands(), bm, s, reach[size_t(opp[0])].data(), reach[size_t(opp[1])].data(),
+                          out.matchups[ss].data(), impl_->workers[0].term_ws);
+    out.ev[ss].assign(size_t(ns), 0.f);
+
+    if (((n.folded >> s) & 1u) != 0) {
+      out.seat_ev[ss] = 0.0;
+      continue;
+    }
+
+    const double commit_s = double(n.commit[ss]);
+    if (is_dec && s == out.actor) {
+      const int A = out.num_actions;
+      const auto kids = impl_->tree->children(node);
+      const std::vector<float> sigma = average_strategy(node, board);
+      out.action_ev.assign(size_t(A) * size_t(ns), 0.f);
+      out.action_ev_avg.assign(size_t(A), 0.0);
+
+      std::vector<float> child_cfv(size_t(ns), 0.f);
+      std::vector<double> ev_acc(size_t(ns), 0.0);
+
+      for (int a = 0; a < A; ++a) {
+        const uint32_t kid = kids[size_t(a)];
+        const bool fold_action = ((impl_->tree->node(kid).folded >> s) & 1u) != 0;
+        if (!fold_action) {
+          impl_->walk_average_from(kid, board, s, reach[size_t(opp[0])].data(), reach[size_t(opp[1])].data(),
+                                   child_cfv.data());
+        }
+        double act_num = 0.0;
+        double act_den = 0.0;
+        for (int i = 0; i < ns; ++i) {
+          const double m_i = out.matchups[ss][size_t(i)];
+          if (!(m_i > 0.0)) continue;
+          const double aev_d = fold_action ? 0.0 : (double(child_cfv[size_t(i)]) * N / m_i + commit_s);
+          out.action_ev[size_t(a) * size_t(ns) + size_t(i)] = float(aev_d);
+          const double sg = double(sigma[size_t(a) * size_t(ns) + size_t(i)]);
+          ev_acc[size_t(i)] += sg * aev_d;
+          const double w_ai = double(reach[ss][size_t(i)]) * m_i * sg;
+          act_num += w_ai * aev_d;
+          act_den += w_ai;
+        }
+        out.action_ev_avg[size_t(a)] = act_den > 0.0 ? (act_num / act_den) : 0.0;
+      }
+
+      double seat_num = 0.0;
+      double seat_den = 0.0;
+      for (int i = 0; i < ns; ++i) {
+        const double m_i = out.matchups[ss][size_t(i)];
+        if (!(m_i > 0.0)) continue;
+        out.ev[ss][size_t(i)] = float(ev_acc[size_t(i)]);
+        const double w_i = double(reach[ss][size_t(i)]) * m_i;
+        seat_num += w_i * ev_acc[size_t(i)];
+        seat_den += w_i;
+      }
+      out.seat_ev[ss] = seat_den > 0.0 ? (seat_num / seat_den) : 0.0;
+    } else {
+      std::vector<float> cfv(size_t(ns), 0.f);
+      impl_->walk_average_from(node, board, s, reach[size_t(opp[0])].data(), reach[size_t(opp[1])].data(), cfv.data());
+      double seat_num = 0.0;
+      double seat_den = 0.0;
+      for (int i = 0; i < ns; ++i) {
+        const double m_i = out.matchups[ss][size_t(i)];
+        if (!(m_i > 0.0)) continue;
+        const double ev_d = double(cfv[size_t(i)]) * N / m_i + commit_s;
+        out.ev[ss][size_t(i)] = float(ev_d);
+        const double w_i = double(reach[ss][size_t(i)]) * m_i;
+        seat_num += w_i * ev_d;
+        seat_den += w_i;
+      }
+      out.seat_ev[ss] = seat_den > 0.0 ? (seat_num / seat_den) : 0.0;
+    }
+  }
+  return out;
+}
+
+Mw3NodeEquity Mw3Solver::node_equity(uint32_t node, int board,
+                                     const std::array<std::vector<float>, kPlayers>& reach,
+                                     const std::array<bool, kPlayers>& live, bool with_equity) {
+  impl_->validate_node_board(node, board, "Mw3Solver::node_equity");
+  for (int p = 0; p < kPlayers; ++p) {
+    if (reach[size_t(p)].size() != size_t(impl_->layout.num_hands(p))) {
+      throw std::invalid_argument("Mw3Solver::node_equity: reach size mismatch for player " + std::to_string(p));
+    }
+  }
+  const int live_count = int(live[0]) + int(live[1]) + int(live[2]);
+  if (live_count < 2) {
+    throw std::invalid_argument("Mw3Solver::node_equity: at least 2 live seats required");
+  }
+
+  const spot::MwNode& n = impl_->tree->node(node);
+  const Street st = n.street;
+  const CardMask bm = impl_->layout.board(st, board).mask;
+
+  Mw3NodeEquity out;
+  for (int s = 0; s < kPlayers; ++s) {
+    const size_t ss = size_t(s);
+    if (!live[ss]) continue;
+
+    const int ns = impl_->layout.num_hands(s);
+    const auto opp = opponents_of(s);
+    out.matchups[ss].assign(size_t(ns), 0.0);
+    eval_mw3_matchups_f64(impl_->layout.hands(), bm, s, reach[size_t(opp[0])].data(), reach[size_t(opp[1])].data(),
+                          out.matchups[ss].data(), impl_->workers[0].term_ws);
+
+    if (!with_equity) continue;
+
+    Mw3PotDecomp d;
+    d.trav = s;
+    d.opp = opp;
+    d.const_pay = 0.0;
+    if (live_count == 3) {
+      d.has_three_way = true;
+      d.main_win = 1.0;
+      d.main_tie_a = 0.5;
+      d.main_tie_b = 0.5;
+      d.main_tie_all = 1.0 / 3.0;
+    } else {
+      d.has_two_way = true;
+      d.two_way_opp_slot = live[size_t(opp[0])] ? 0 : 1;
+      d.two_way_win = 1.0;
+      d.two_way_tie = 0.5;
+    }
+
+    std::vector<float> share(size_t(ns), 0.f);
+    impl_->eval_equity_board(st, board, d, reach[size_t(opp[0])].data(), reach[size_t(opp[1])].data(), share.data(), 0,
+                             st);
+
+    out.equity[ss].assign(size_t(ns), 0.f);
+    for (int i = 0; i < ns; ++i) {
+      const double m_i = out.matchups[ss][size_t(i)];
+      if (m_i > 0.0) {
+        out.equity[ss][size_t(i)] = float(std::clamp(double(share[size_t(i)]) / m_i, 0.0, 1.0));
+      }
+    }
+  }
+  return out;
+}
+
+const Arena& Mw3Solver::state_arena() const { return impl_->arena; }
+
+Arena& Mw3Solver::state_arena() { return impl_->arena; }
+
+void Mw3Solver::set_iterations(uint32_t it) { impl_->iteration = it; }
+
+const DcfrParams& Mw3Solver::dcfr_params() const { return impl_->opts.dcfr; }
+
 void Mw3Solver::average_strategy(uint32_t node, int board, float* out) const {
   impl_->validate_decision(node, board, "Mw3Solver::average_strategy");
   if (!out) throw std::invalid_argument("Mw3Solver::average_strategy: null output pointer");
@@ -825,6 +1564,9 @@ std::vector<float> Mw3Solver::average_strategy(uint32_t node, int board) const {
 }
 
 void Mw3Solver::current_strategy(uint32_t node, int board, float* out) const {
+  if (impl_->layout.options().browse_only) {
+    throw std::logic_error("Mw3Solver::current_strategy: browse-only solver has no regrets");
+  }
   impl_->validate_decision(node, board, "Mw3Solver::current_strategy");
   if (!out) throw std::invalid_argument("Mw3Solver::current_strategy: null output pointer");
   const spot::MwNode& n = impl_->tree->node(node);
@@ -899,6 +1641,7 @@ size_t Mw3Solver::memory_bytes() const {
     for (int p = 0; p < kPlayers; ++p) {
       b += br.rank[size_t(p)].size() * sizeof(HandRank);
       b += br.sorted[size_t(p)].size() * sizeof(uint16_t);
+      b += br.sorted_hands[size_t(p)].size() * sizeof(Mw3SortedHand);
     }
   }
   for (int p = 0; p < kPlayers; ++p) {
@@ -911,8 +1654,6 @@ size_t Mw3Solver::memory_bytes() const {
   b += impl_->workers.size() * sizeof(WorkerScratch);
   for (const WorkerScratch& ws : impl_->workers) {
     b += ws.term_ws.accum.size() * sizeof(double);
-    b += ws.term_ws.nz_a.size() * sizeof(Mw3ActiveHand);
-    b += ws.term_ws.nz_b.size() * sizeof(Mw3ActiveHand);
     b += ws.sigma_tmp.size() * sizeof(float);
     b += ws.f32_tmp.size() * sizeof(float);
     b += ws.child_buf.size() * sizeof(float);
