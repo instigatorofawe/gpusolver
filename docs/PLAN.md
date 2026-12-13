@@ -722,7 +722,10 @@ package's design doc holds its results and open issues.
   still capped; mc20a.md), MC20b (the setup tab's size fields: per-position opens, SB / BB / IP 3-bets, squeeze,
   4-bets IP / OOP / cold, size lists; presets write `capped_raises: "rules"`; mc20b.md), MC21a (per-node and
   pattern edits over the rules, `tree.edits`, chip-free selectors, provenance in `describe_tree`; mc21.md, the
-  design's §11 decisions accepted by the user). The 6-max preset grows from 522 to 1,596 preflop decisions.
+  design's §11 decisions accepted by the user). MC21b (the Preflop Tree Editor window: per-spot and pattern edits with
+  provenance, scopes, stale edits with re-anchoring, staged edits with one Apply; setup-tab Tree edits row, field
+  marks and prompts; browser "Edit this spot…"; edited spots off `pushfold_exact`; mc21.md §14, review fixes
+  included). The 6-max preset grows from 522 to 1,596 preflop decisions.
 - **Unified app:** UA1-UA7 (one browser, exact flop solves from a blueprint, one way to start, 3-way postflop,
   custom rake, stable layout, the abstraction library).
 - **PLO:** PL0-PL3, PL1m, PL3r, PL4 (+ PL4b), PL4v, PL4k, PL4g, PL5, PL6 (+ PL6w), PL8 (+ PL8b), PL9. PL4k missed
@@ -732,8 +735,6 @@ package's design doc holds its results and open issues.
   `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
 
 **Next** (in order)
-0. **MC21b:** the Preflop Tree Editor window over MC21a's edits (mc21.md §8; 1.25 cycles), plus MC21a's two
-   leftovers (edited push/fold spots routed to `nlhe_mccfr`; a save / open / continue test with edits).
 1. **PL10:** streaming exact best response (cross-checked against the exact Omaha engine), T0 on river / turn
    roots, the PV5-PV7 harness (plo_scope.md §8.2). Its dependencies are merged.
 2. **PL11:** the HU PLO blueprint run and report.
