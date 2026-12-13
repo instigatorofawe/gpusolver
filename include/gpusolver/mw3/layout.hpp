@@ -23,7 +23,12 @@ namespace gs::mw3 {
 
 struct Mw3LayoutOptions {
   bool use_isomorphism = true;
+  bool compressed_16bit = false;  // c16: int16_t regrets & uint16_t cum_strategy with per-instance float scale
 };
+
+// Block-floating-point header at the start of each c16 decision instance (node, board) in the arena.
+// Followed immediately by num_actions * strategy_stride(actor) int16_t (regrets) or uint16_t (cum_strategy).
+inline constexpr size_t kC16HeaderBytes = 16;  // float scale + 12 bytes padding for 16-byte SIMD alignment
 
 struct Mw3MemoryEstimate {
   std::array<int64_t, kNumStreets> boards{};     // instantiated boards per street
@@ -78,6 +83,7 @@ class Mw3Layout {
 
   const spot::MultiwayTree& tree() const { return *tree_; }
   const Mw3LayoutOptions& options() const { return opts_; }
+  bool compressed_16bit() const { return opts_.compressed_16bit; }
   const std::vector<Card>& root_board() const { return root_board_; }
   const std::array<std::vector<Hole>, kPlayers>& hands() const { return hands_; }
   int num_hands(int p) const { return int(hands_[size_t(p)].size()); }
@@ -98,14 +104,15 @@ class Mw3Layout {
   const std::vector<std::array<Card, 5>>& unique_river_boards() const { return unique_rivers_; }
   int river_unique_index(int river_board) const { return river_unique_[size_t(river_board)]; }
 
-  // ---- Arena offsets (f32 regrets + f32 cumulative strategy) ----
+  // ---- Arena offsets (f32 or c16 regrets + cumulative strategy) ----
   size_t arena_bytes() const { return arena_bytes_; }
   size_t regret_region_bytes() const { return regret_region_bytes_; }
   size_t cum_region_offset() const { return cum_region_offset_; }
   size_t cum_region_bytes() const { return cum_region_bytes_; }
 
   // Byte offset of decision instance (node, board) in the arena.
-  // Layout inside instance: [action][hand_padded(actor)] (row stride = strategy_stride(actor) floats).
+  // f32 layout: [action][hand_padded(actor)] floats (row stride = strategy_stride(actor) floats).
+  // c16 layout: 16-byte header (float scale at byte 0) + [action][hand_padded(actor)] int16_t / uint16_t.
   size_t regret_offset(uint32_t node, int board) const {
     return reg_base_[node] + size_t(board) * board_bytes_[node];
   }

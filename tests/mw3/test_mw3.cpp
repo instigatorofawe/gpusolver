@@ -18,6 +18,7 @@
 #include "gpusolver/mw3/terminal.hpp"
 #include "gpusolver/range.hpp"
 #include "gpusolver/showdown.hpp"
+#include "gpusolver/thread_pool.hpp"
 #include "gpusolver/tree_config.hpp"
 #include "spot/multiway_tree.hpp"
 
@@ -660,5 +661,487 @@ TEST(mw3_solver_flop_iso_and_thread_determinism) {
   CHECK_EQ(root_iso.size(), root_raw.size());
   for (size_t i = 0; i < root_iso.size(); ++i) {
     CHECK_NEAR(root_iso[i], root_raw[i], 1e-3);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// 8. Phase 2 terminal kernel oracle: zero reaches, very sparse reaches, dirty-row reuse across disjoint
+//    active card sets, and dense 3-way showdown with ties, side pots, odd chips, and rake.
+
+TEST(mw3_terminal_sparse_and_zero_reach_oracle) {
+  // Tie-heavy broadway river board (ranks 9, J, Q, K, A); ranks 2..8 are completely unblocked and disjoint
+  // from ranks T..A so we can exercise disjoint active card sets on the same workspace.
+  const std::vector<Card> bvec = must_cards("AhKhQdJc9s");
+  const std::array<Card, 5> b5 = must_board5("AhKhQdJc9s");
+  const CardMask bmask = mask_of(bvec);
+
+  // Odd starting pot (37) + unequal stacks {15, 53, 120} => odd main pot + 2-way side pot.
+  const spot::MultiwayConfig cfg = make_mw3_config(Street::kRiver, 37, {15, 53, 120}, "50%,a", "a");
+  const spot::MultiwayTree tree(cfg);
+
+  // Each range contains ~18-21 high-card hands (ranks T..A) and ~36 low-card hands (ranks 2..8).
+  const auto ph = make_private_hands(
+      {
+          "AA,KK,TT,ATs,KTs,QTs,88,77,66,55,76s,65s,54s",
+          "QQ,JJ,TT,JTs,QJs,KQs,77,66,44,33,87s,64s,43s",
+          "AA,QQ,TT,AKs,AQs,KJs,88,55,44,22,86s,75s,53s",
+      },
+      bmask);
+  const auto hands = extract_holes(ph);
+  const auto weights = extract_weights(ph);
+  const double scale = compute_num_combinations(hands, weights, bmask);
+  CHECK(scale > 0.0);
+
+  // Partition each seat's hands into disjoint low-card (ranks 2..8) and high-card (ranks T..A) index sets.
+  std::array<std::vector<size_t>, kPlayers> low_idx;
+  std::array<std::vector<size_t>, kPlayers> high_idx;
+  for (int p = 0; p < kPlayers; ++p) {
+    const size_t sp = static_cast<size_t>(p);
+    for (size_t i = 0; i < hands[sp].size(); ++i) {
+      const int r1 = rank_of(hands[sp][i].c1);
+      const int r2 = rank_of(hands[sp][i].c2);
+      if (r1 <= 6 && r2 <= 6) {
+        low_idx[sp].push_back(i);
+      } else if (r1 >= 8 && r2 >= 8) {
+        high_idx[sp].push_back(i);
+      }
+    }
+    CHECK(low_idx[sp].size() >= 10);
+    CHECK(high_idx[sp].size() >= 10);
+  }
+
+  // Locate a fold terminal, a 2-way showdown terminal, and a 3-way side-pot showdown terminal.
+  uint32_t fold_node = UINT32_MAX;
+  uint32_t two_way_node = UINT32_MAX;
+  uint32_t sidepot_node = UINT32_MAX;
+  for (uint32_t n = 0; n < static_cast<uint32_t>(tree.size()); ++n) {
+    const spot::MwNode& nd = tree.node(n);
+    if (fold_node == UINT32_MAX && nd.kind == NodeKind::kFold && nd.commit[0] + nd.commit[1] + nd.commit[2] > 0) {
+      fold_node = n;
+    }
+    if (two_way_node == UINT32_MAX && nd.kind == NodeKind::kShowdown && std::popcount(tree.live(n)) == 2) {
+      two_way_node = n;
+    }
+    if (sidepot_node == UINT32_MAX && nd.kind == NodeKind::kShowdown && std::popcount(tree.live(n)) == 3 &&
+        nd.commit[0] == 15 && nd.commit[1] == 53 && nd.commit[2] == 53) {
+      sidepot_node = n;
+    }
+  }
+  CHECK(fold_node != UINT32_MAX);
+  CHECK(two_way_node != UINT32_MAX);
+  CHECK(sidepot_node != UINT32_MAX);
+
+  const std::array<std::array<Card, 5>, 1> boards = {b5};
+  const std::vector<Mw3BoardRanks> ranks = build_board_ranks(hands, boards);
+  const RakeRule unraked = make_rake(0.0);
+  const RakeRule raked_low_cap = make_rake(0.05, 6.0);
+  const RakeRule raked_hi_cap = make_rake(0.05, 50.0);
+
+  Mw3TerminalWorkspace ws;
+
+  auto check_terminal_vs_oracle = [&](uint32_t node, const RakeRule& rake,
+                                      const std::array<std::vector<float>, kPlayers>& reaches, bool test_fold_fn,
+                                      bool expect_exact_zero) {
+    for (int trav = 0; trav < kPlayers; ++trav) {
+      const Mw3PotDecomp decomp = Mw3PotDecomp::from_terminal(tree, node, trav, rake, scale);
+      const size_t nt = hands[static_cast<size_t>(trav)].size();
+      const float* ra = reaches[static_cast<size_t>(decomp.opp[0])].data();
+      const float* rb = reaches[static_cast<size_t>(decomp.opp[1])].data();
+
+      std::vector<float> fast_out(nt, -999.0f);
+      std::vector<float> ref_out(nt, -999.0f);
+      if (test_fold_fn && decomp.is_fold_only()) {
+        eval_mw3_fold(hands, bmask, decomp, ra, rb, fast_out.data(), ws);
+      } else {
+        eval_mw3_terminal(hands, ranks[0], decomp, ra, rb, fast_out.data(), ws);
+      }
+
+      if (expect_exact_zero) {
+        for (size_t i = 0; i < nt; ++i) {
+          CHECK_EQ(fast_out[i], 0.0f);
+        }
+      } else {
+        eval_mw3_bruteforce(tree, node, trav, rake, scale, hands, bmask, &ranks[0], ra, rb, ref_out.data());
+        for (size_t i = 0; i < nt; ++i) {
+          CHECK_NEAR(fast_out[i], ref_out[i], 1e-4);
+        }
+      }
+    }
+  };
+
+  // (a) All-zero reach_a or reach_b (or both) -> exact all-zero output.
+  {
+    std::array<std::vector<float>, kPlayers> nonzero;
+    std::array<std::vector<float>, kPlayers> zeros;
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      nonzero[sp] = make_nonuniform_vec(hands[sp].size(), 910u + static_cast<uint32_t>(p), false);
+      zeros[sp].assign(hands[sp].size(), 0.0f);
+    }
+
+    // Prime workspace with non-zero dense data first so zero-reach fast paths cannot return stale values.
+    check_terminal_vs_oracle(sidepot_node, unraked, nonzero, false, false);
+
+    for (uint32_t node : {fold_node, two_way_node, sidepot_node}) {
+      for (int zero_seat = 0; zero_seat <= kPlayers; ++zero_seat) {
+        std::array<std::vector<float>, kPlayers> r = nonzero;
+        if (zero_seat < kPlayers) {
+          r[static_cast<size_t>(zero_seat)] = zeros[static_cast<size_t>(zero_seat)];
+        } else {
+          r = zeros;
+        }
+        for (int trav = 0; trav < kPlayers; ++trav) {
+          const Mw3PotDecomp decomp = Mw3PotDecomp::from_terminal(tree, node, trav, raked_low_cap, scale);
+          const bool opp_is_zero =
+              (zero_seat == kPlayers) || (zero_seat == decomp.opp[0]) || (zero_seat == decomp.opp[1]);
+          if (!opp_is_zero) continue;
+          const size_t nt = hands[static_cast<size_t>(trav)].size();
+          const float* ra = r[static_cast<size_t>(decomp.opp[0])].data();
+          const float* rb = r[static_cast<size_t>(decomp.opp[1])].data();
+          std::vector<float> out(nt, -999.0f);
+          if (decomp.is_fold_only()) {
+            eval_mw3_fold(hands, bmask, decomp, ra, rb, out.data(), ws);
+            for (size_t i = 0; i < nt; ++i) CHECK_EQ(out[i], 0.0f);
+            std::fill(out.begin(), out.end(), -999.0f);
+          }
+          eval_mw3_terminal(hands, ranks[0], decomp, ra, rb, out.data(), ws);
+          for (size_t i = 0; i < nt; ++i) CHECK_EQ(out[i], 0.0f);
+        }
+      }
+    }
+  }
+
+  // (b) Very sparse reaches (nnz_a in 1..5, nnz_b in 1..5) against brute-force oracle.
+  {
+    const std::array<int, 4> nnz_counts = {1, 2, 3, 5};
+    uint32_t seed = 1200u;
+    for (int na : nnz_counts) {
+      for (int nb : nnz_counts) {
+        std::array<std::vector<float>, kPlayers> sparse;
+        for (int p = 0; p < kPlayers; ++p) {
+          const size_t sp = static_cast<size_t>(p);
+          const int cnt = (p == 0) ? na : (p == 1 ? nb : std::min(na + nb, 5));
+          sparse[sp].assign(hands[sp].size(), 0.0f);
+          const std::vector<float> vals = make_nonuniform_vec(static_cast<size_t>(cnt), seed++, false);
+          for (int k = 0; k < cnt; ++k) {
+            const size_t idx = (static_cast<size_t>(k) * 7 + static_cast<size_t>(p) * 3 + static_cast<size_t>(na)) %
+                               hands[sp].size();
+            sparse[sp][idx] = vals[static_cast<size_t>(k)];
+          }
+        }
+        check_terminal_vs_oracle(fold_node, raked_low_cap, sparse, true, false);
+        check_terminal_vs_oracle(two_way_node, raked_low_cap, sparse, false, false);
+        check_terminal_vs_oracle(sidepot_node, raked_low_cap, sparse, false, false);
+      }
+    }
+  }
+
+  // (c) Repeated calls reusing the SAME Mw3TerminalWorkspace with disjoint active card sets (catches dirty-row bugs).
+  {
+    auto make_subset_reach = [&](const std::array<std::vector<size_t>, kPlayers>& subset, float mag, uint32_t s) {
+      std::array<std::vector<float>, kPlayers> r;
+      for (int p = 0; p < kPlayers; ++p) {
+        const size_t sp = static_cast<size_t>(p);
+        r[sp].assign(hands[sp].size(), 0.0f);
+        const auto vals = make_nonuniform_vec(subset[sp].size(), s + static_cast<uint32_t>(p), false);
+        for (size_t k = 0; k < subset[sp].size(); ++k) {
+          r[sp][subset[sp][k]] = mag * vals[k];
+        }
+      }
+      return r;
+    };
+
+    const auto high_huge = make_subset_reach(high_idx, 50.0f, 2000u);
+    const auto low_small = make_subset_reach(low_idx, 0.1f, 2100u);
+    const auto low_huge = make_subset_reach(low_idx, 50.0f, 2200u);
+    const auto high_small = make_subset_reach(high_idx, 0.1f, 2300u);
+    std::array<std::vector<float>, kPlayers> all_zero;
+    for (int p = 0; p < kPlayers; ++p) all_zero[static_cast<size_t>(p)].assign(hands[static_cast<size_t>(p)].size(), 0.0f);
+
+    // Alternate huge/small across disjoint card subsets and fold/2-way/3-way kernels on the same workspace.
+    check_terminal_vs_oracle(sidepot_node, unraked, high_huge, false, false);
+    check_terminal_vs_oracle(sidepot_node, unraked, low_small, false, false);
+    check_terminal_vs_oracle(fold_node, raked_low_cap, low_huge, true, false);
+    check_terminal_vs_oracle(fold_node, raked_low_cap, high_small, true, false);
+    check_terminal_vs_oracle(two_way_node, raked_hi_cap, low_small, false, false);
+    check_terminal_vs_oracle(sidepot_node, raked_hi_cap, high_small, false, false);
+    check_terminal_vs_oracle(sidepot_node, unraked, all_zero, false, true);
+    check_terminal_vs_oracle(sidepot_node, raked_low_cap, low_small, false, false);
+  }
+
+  // (d) Dense 3-way showdown with ties, side pot, odd chips, and rake -> error < 1e-4.
+  {
+    std::array<std::vector<float>, kPlayers> dense;
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      dense[sp] = make_nonuniform_vec(hands[sp].size(), 3000u + static_cast<uint32_t>(p), false);
+    }
+    for (const RakeRule& rake : {unraked, raked_low_cap, raked_hi_cap}) {
+      check_terminal_vs_oracle(sidepot_node, rake, dense, false, false);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// 9. Phase 2 c16 compressed arena storage: ~2x memory reduction matching estimate_mw3_memory().total_bytes_c16,
+//    convergence and EV accuracy vs f32 on river/turn/flop, set_average_strategy round-trip, and set_num_threads.
+
+TEST(mw3_solver_c16_memory_and_accuracy) {
+  // (a) River spot (pot 75, ~190-280 combos per seat -> >64 KiB f32 arena so 16 KiB page rounding is negligible).
+  {
+    const std::vector<Card> board = must_cards("QsJh2h7c4d");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kRiver, 75, {300, 300, 300}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+
+    const auto ph = make_private_hands(
+        {
+            "JJ-22,AQs-A2s,KQs-K9s,QJs-Q9s,JTs-J9s,T9s-65s,AQo-ATo,KQo-KJo",
+            "TT-22,AJs-A2s,KQs-K5s,QJs-Q7s,JTs-J7s,T9s-54s,T8s-75s,AJo-A9o,KQo-KTo,QJo-QTo,JTo",
+            "22+,A2s+,K8s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,65s,54s,ATo+,KTo+,QTo+,JTo",
+        },
+        bmask);
+    const Mw3MemoryEstimate est =
+        estimate_mw3_memory(tree, board, extract_holes(ph), extract_weights(ph), Mw3LayoutOptions{true, true});
+
+    Mw3SolverOptions opts_f32;
+    opts_f32.use_isomorphism = true;
+    opts_f32.compressed_16bit = false;
+    opts_f32.num_threads = 2;
+
+    Mw3SolverOptions opts_c16 = opts_f32;
+    opts_c16.compressed_16bit = true;
+
+    Mw3Solver solver_f32(tree, board, ph, opts_f32);
+    Mw3Solver solver_c16(tree, board, ph, opts_c16);
+
+    CHECK(!solver_f32.compressed_16bit());
+    CHECK(solver_c16.compressed_16bit());
+    CHECK_EQ(solver_f32.arena_bytes(), est.total_bytes_f32);
+    CHECK_EQ(solver_c16.arena_bytes(), est.total_bytes_c16);
+    // On 1-board river spots, 16 KiB arena page rounding yields exact 0.60 (96 KiB vs 160 KiB); turn/flop check < 0.60.
+    CHECK(static_cast<double>(solver_c16.arena_bytes()) <= static_cast<double>(solver_f32.arena_bytes()) * 0.60);
+
+    solver_f32.iterate(300);
+    solver_c16.iterate(300);
+
+    const Mw3EvalResult ev_f32 = solver_f32.evaluate();
+    const Mw3EvalResult ev_c16 = solver_c16.evaluate();
+
+    CHECK(ev_c16.nash_conv_pct < 0.5);
+    const double sum_c16 = ev_c16.current_values[0] + ev_c16.current_values[1] + ev_c16.current_values[2];
+    CHECK_NEAR(sum_c16, 75.0, 0.05);
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      CHECK_NEAR(ev_c16.current_values[sp], ev_f32.current_values[sp], 0.5);
+      CHECK(ev_c16.gains[sp] >= -1e-4);
+    }
+
+    // set_average_strategy + average_strategy round-trip in c16 mode within 1e-4.
+    int checked_nodes = 0;
+    for (uint32_t node = 0; node < static_cast<uint32_t>(tree.size()) && checked_nodes < 6; ++node) {
+      const spot::MwNode& nd = tree.node(node);
+      if (nd.kind != NodeKind::kDecision) continue;
+      const int actor = static_cast<int>(nd.player);
+      const int k = static_cast<int>(nd.num_children);
+      const int nh = solver_c16.num_hands(actor);
+      std::vector<float> expected(static_cast<size_t>(k) * static_cast<size_t>(nh), 0.0f);
+      const std::vector<float> raw =
+          make_nonuniform_vec(static_cast<size_t>(k) * static_cast<size_t>(nh), 4100u + node, true);
+      for (int i = 0; i < nh; ++i) {
+        double s = 0.0;
+        for (int a = 0; a < k; ++a) {
+          const float v = (i == 0) ? (a == 0 ? 1.0f : 0.0f) : raw[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)];
+          expected[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] = v;
+          s += static_cast<double>(v);
+        }
+        if (s > 0.0) {
+          for (int a = 0; a < k; ++a) {
+            expected[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] =
+                static_cast<float>(expected[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] / s);
+          }
+        } else {
+          for (int a = 0; a < k; ++a) {
+            expected[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] =
+                1.0f / static_cast<float>(k);
+          }
+        }
+      }
+      solver_c16.set_average_strategy(node, 0, expected.data());
+      const std::vector<float> got = solver_c16.average_strategy(node, 0);
+      CHECK_EQ(got.size(), expected.size());
+      for (size_t idx = 0; idx < expected.size(); ++idx) {
+        CHECK_NEAR(got[idx], expected[idx], 1e-4);
+      }
+      ++checked_nodes;
+    }
+    CHECK(checked_nodes >= 3);
+  }
+
+  // (b) Turn spot (pot 75, suit-symmetric ranges ~21-27 combos -> stride 32): memory, accuracy, blocked-hand
+  //     round-trip, and set_num_threads determinism.
+  {
+    const std::vector<Card> board = must_cards("Ks7s2s5h");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kTurn, 75, {200, 200, 200}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+
+    const auto ph = make_private_hands(
+        {
+            "AA,QQ,JJ,AQs,QJs,JTs",
+            "JJ,TT,99,AJs,KQs,T9s",
+            "KK,TT,99,AKs,AQs,98s",
+        },
+        bmask);
+    const Mw3MemoryEstimate est =
+        estimate_mw3_memory(tree, board, extract_holes(ph), extract_weights(ph), Mw3LayoutOptions{true, true});
+
+    Mw3SolverOptions opts_f32;
+    opts_f32.use_isomorphism = true;
+    opts_f32.compressed_16bit = false;
+    opts_f32.num_threads = 2;
+
+    Mw3SolverOptions opts_c16 = opts_f32;
+    opts_c16.compressed_16bit = true;
+
+    Mw3Solver solver_f32(tree, board, ph, opts_f32);
+    Mw3Solver solver_c16(tree, board, ph, opts_c16);
+
+    CHECK_EQ(solver_f32.arena_bytes(), est.total_bytes_f32);
+    CHECK_EQ(solver_c16.arena_bytes(), est.total_bytes_c16);
+    CHECK(static_cast<double>(solver_c16.arena_bytes()) < static_cast<double>(solver_f32.arena_bytes()) * 0.60);
+
+    solver_f32.iterate(150);
+    solver_c16.iterate(150);
+
+    const Mw3EvalResult ev_f32 = solver_f32.evaluate();
+    const Mw3EvalResult ev_c16 = solver_c16.evaluate();
+
+    CHECK(ev_c16.nash_conv_pct < 1.0);
+    const double sum_c16 = ev_c16.current_values[0] + ev_c16.current_values[1] + ev_c16.current_values[2];
+    CHECK_NEAR(sum_c16, 75.0, 0.05);
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      CHECK_NEAR(ev_c16.current_values[sp], ev_f32.current_values[sp], 0.5);
+    }
+
+    // Round-trip set_average_strategy on a river decision node of the turn tree (exercises blocked hands too).
+    uint32_t river_dec = UINT32_MAX;
+    for (uint32_t n = 0; n < static_cast<uint32_t>(tree.size()); ++n) {
+      if (tree.node(n).kind == NodeKind::kDecision && tree.node(n).street == Street::kRiver) {
+        river_dec = n;
+        break;
+      }
+    }
+    CHECK(river_dec != UINT32_MAX);
+    if (river_dec != UINT32_MAX) {
+      const spot::MwNode& nd = tree.node(river_dec);
+      const int actor = static_cast<int>(nd.player);
+      const int k = static_cast<int>(nd.num_children);
+      const int nh = solver_c16.num_hands(actor);
+      const int test_b = 0;
+      const CardMask rmask = solver_c16.layout().board(Street::kRiver, test_b).mask;
+      const auto& ahands = solver_c16.hands(actor);
+      std::vector<float> expected(static_cast<size_t>(k) * static_cast<size_t>(nh), 0.0f);
+      const auto raw = make_nonuniform_vec(static_cast<size_t>(k) * static_cast<size_t>(nh), 4900u, false);
+      for (int i = 0; i < nh; ++i) {
+        double s = 0.0;
+        for (int a = 0; a < k; ++a) s += static_cast<double>(raw[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)]);
+        for (int a = 0; a < k; ++a) {
+          expected[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] =
+              static_cast<float>(raw[static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i)] / s);
+        }
+      }
+      solver_c16.set_average_strategy(river_dec, test_b, expected.data());
+      const std::vector<float> got = solver_c16.average_strategy(river_dec, test_b);
+      for (int i = 0; i < nh; ++i) {
+        const bool blocked = (ahands[static_cast<size_t>(i)].mask() & rmask) != 0;
+        for (int a = 0; a < k; ++a) {
+          const size_t idx = static_cast<size_t>(a) * static_cast<size_t>(nh) + static_cast<size_t>(i);
+          const float want = blocked ? (1.0f / static_cast<float>(k)) : expected[idx];
+          CHECK_NEAR(got[idx], want, 1e-4);
+        }
+      }
+    }
+
+    // set_num_threads works cleanly and remains bitwise deterministic across thread changes.
+    Mw3SolverOptions opts_var = opts_c16;
+    opts_var.num_threads = 1;
+    Mw3Solver solver_var(tree, board, ph, opts_var);
+    Mw3Solver solver_ref(tree, board, ph, opts_c16);
+
+    CHECK_EQ(solver_var.num_threads(), 1);
+    solver_var.iterate(10);
+    solver_var.set_num_threads(4, ThreadQos::kUserInteractive);
+    CHECK_EQ(solver_var.num_threads(), 4);
+    solver_var.iterate(10);
+    solver_var.set_num_threads(2, ThreadQos::kUtility);
+    CHECK_EQ(solver_var.num_threads(), 2);
+    solver_var.iterate(10);
+
+    solver_ref.iterate(30);
+
+    const Mw3EvalResult ev_var = solver_var.evaluate();
+    const Mw3EvalResult ev_ref = solver_ref.evaluate();
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      CHECK(bitwise_equal(ev_var.current_values[sp], ev_ref.current_values[sp]));
+      CHECK(bitwise_equal(ev_var.best_response_values[sp], ev_ref.best_response_values[sp]));
+      CHECK(bitwise_equal(ev_var.gains[sp], ev_ref.gains[sp]));
+    }
+    CHECK(bitwise_equal(ev_var.nash_conv, ev_ref.nash_conv));
+
+    const std::vector<float> s_var = solver_var.average_strategy(0, 0);
+    const std::vector<float> s_ref = solver_ref.average_strategy(0, 0);
+    CHECK_EQ(s_var.size(), s_ref.size());
+    if (!s_var.empty()) {
+      CHECK_EQ(std::memcmp(s_var.data(), s_ref.data(), s_var.size() * sizeof(float)), 0);
+    }
+  }
+
+  // (c) Tiny flop spot (pot 75, suit-symmetric ranges ~21-27 combos -> stride 32): memory & EV accuracy.
+  {
+    const std::vector<Card> board = must_cards("QsJh2h");
+    const CardMask bmask = mask_of(board);
+    const spot::MultiwayConfig cfg = make_mw3_config(Street::kFlop, 75, {100, 100, 100}, "50%", "a");
+    const spot::MultiwayTree tree(cfg);
+
+    const auto ph = make_private_hands(
+        {
+            "AA,KK,QQ,AQs,KJs",
+            "JJ,TT,99,KQs,AJs",
+            "AA,TT,88,QJs,JTs,T9s",
+        },
+        bmask);
+    const Mw3MemoryEstimate est =
+        estimate_mw3_memory(tree, board, extract_holes(ph), extract_weights(ph), Mw3LayoutOptions{true, true});
+
+    Mw3SolverOptions opts_f32;
+    opts_f32.use_isomorphism = true;
+    opts_f32.compressed_16bit = false;
+    opts_f32.num_threads = 4;
+
+    Mw3SolverOptions opts_c16 = opts_f32;
+    opts_c16.compressed_16bit = true;
+
+    Mw3Solver solver_f32(tree, board, ph, opts_f32);
+    Mw3Solver solver_c16(tree, board, ph, opts_c16);
+
+    CHECK_EQ(solver_f32.arena_bytes(), est.total_bytes_f32);
+    CHECK_EQ(solver_c16.arena_bytes(), est.total_bytes_c16);
+    CHECK(static_cast<double>(solver_c16.arena_bytes()) < static_cast<double>(solver_f32.arena_bytes()) * 0.60);
+
+    solver_f32.iterate(12);
+    solver_c16.iterate(12);
+
+    const Mw3EvalResult ev_f32 = solver_f32.evaluate();
+    const Mw3EvalResult ev_c16 = solver_c16.evaluate();
+
+    const double sum_c16 = ev_c16.current_values[0] + ev_c16.current_values[1] + ev_c16.current_values[2];
+    CHECK_NEAR(sum_c16, 75.0, 0.05);
+    for (int p = 0; p < kPlayers; ++p) {
+      const size_t sp = static_cast<size_t>(p);
+      CHECK_NEAR(ev_c16.current_values[sp], ev_f32.current_values[sp], 0.5);
+    }
   }
 }

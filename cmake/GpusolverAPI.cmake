@@ -105,6 +105,8 @@ endif()
 
 # MC6: the nlhe_mccfr and pushfold_exact engines (gpusolver_mccfr).
 include(GpusolverMccfr)
+# Exact 3-way postflop NLHE engine (gpusolver_mw3).
+include(GpusolverMw3)
 
 add_library(gpusolver_api STATIC
   src/api/abstraction_build.cpp  # UA7: abstraction builds, files, import, delete
@@ -129,7 +131,7 @@ add_library(gpusolver_api STATIC
 target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
-  PRIVATE gs_mccfr_rules gpusolver_options gpusolver_mccfr)  # MC3: the stub's tree comes from the rule compiler; MC6 engines
+  PRIVATE gs_mccfr_rules gpusolver_options gpusolver_mccfr gpusolver_mw3)  # MC3: the stub's tree comes from the rule compiler; MC6 + mw3 engines
 
 
 # ---------------------------------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-// Exact 3-way NLHE postflop solver (Phase 1: multithreaded CPU DCFR for river, turn, and flop roots).
+// Exact 3-way NLHE postflop solver (multithreaded CPU DCFR with f32 and c16 storage).
 #include "gpusolver/mw3/solver.hpp"
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,7 +24,9 @@
 #include "gpusolver/thread_pool.hpp"
 
 // Never fuse a * b + c so DCFR arithmetic matches RefSolver / CpuSolver rounding.
+#if defined(__clang__)
 #pragma clang fp contract(off)
+#endif
 
 namespace gs::mw3 {
 
@@ -79,12 +82,161 @@ void validate_and_extract_hands(std::array<PrivateHands, kPlayers>&& in,
   }
 }
 
+typedef float vf4 __attribute__((ext_vector_type(4)));
+typedef int32_t vi4 __attribute__((ext_vector_type(4)));
+
+inline vf4 load_vf4(const float* p) {
+  vf4 v;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+inline void store_vf4(float* p, vf4 v) {
+  std::memcpy(p, &v, sizeof(v));
+}
+
+inline vf4 sel_vf4(vi4 mask, vf4 a, vf4 b) {
+  return (vf4)(((vi4)a & mask) | ((vi4)b & ~mask));
+}
+
+inline void normalize_rows_c16_regret(const uint8_t* __restrict block, size_t stride, int k, int n,
+                                      float* __restrict out, size_t out_stride) {
+  alignas(64) float denom[kNumCombos];
+  const int16_t* __restrict q = reinterpret_cast<const int16_t*>(block + kC16HeaderBytes);
+  const float uniform = 1.0f / float(k);
+  for (int a = 0; a < k; ++a) {
+    const int16_t* __restrict qa = q + size_t(a) * stride;
+    float* __restrict d = out + size_t(a) * out_stride;
+    for (int i = 0; i < n; ++i) {
+      const int16_t v = qa[i];
+      const float x = v > 0 ? float(v) : 0.f;
+      d[i] = x;
+      denom[i] = (a == 0) ? x : denom[i] + x;
+    }
+  }
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = out + size_t(a) * out_stride;
+    for (int i = 0; i < n; ++i) {
+      d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
+    }
+  }
+}
+
+inline void normalize_rows_c16_cum(const uint8_t* __restrict block, size_t stride, int k, int n,
+                                   float* __restrict out, size_t out_stride) {
+  alignas(64) float denom[kNumCombos];
+  const uint16_t* __restrict q = reinterpret_cast<const uint16_t*>(block + kC16HeaderBytes);
+  const float uniform = 1.0f / float(k);
+  for (int a = 0; a < k; ++a) {
+    const uint16_t* __restrict qa = q + size_t(a) * stride;
+    float* __restrict d = out + size_t(a) * out_stride;
+    for (int i = 0; i < n; ++i) {
+      const float x = float(qa[i]);
+      d[i] = x;
+      denom[i] = (a == 0) ? x : denom[i] + x;
+    }
+  }
+  for (int a = 0; a < k; ++a) {
+    float* __restrict d = out + size_t(a) * out_stride;
+    for (int i = 0; i < n; ++i) {
+      d[i] = denom[i] > 0.f ? d[i] / denom[i] : uniform;
+    }
+  }
+}
+
+inline void update_c16_regret(uint8_t* __restrict block, size_t stride, int k, int n, float alpha, float beta,
+                              const float* __restrict child_buf, size_t child_stride,
+                              const float* __restrict node_ev, float* __restrict tmp) {
+  const float scale = *reinterpret_cast<const float*>(block);
+  int16_t* __restrict q = reinterpret_cast<int16_t*>(block + kC16HeaderBytes);
+  float max_abs = 0.f;
+  for (int a = 0; a < k; ++a) {
+    const int16_t* __restrict qa = q + size_t(a) * stride;
+    const float* __restrict cb = child_buf + size_t(a) * child_stride;
+    float* __restrict ta = tmp + size_t(a) * stride;
+    for (int i = 0; i < n; ++i) {
+      const float old_r = float(qa[i]) * scale;
+      const float coef = std::signbit(old_r) ? beta : alpha;
+      const float nr = (old_r * coef + cb[i]) - node_ev[i];
+      ta[i] = nr;
+      max_abs = std::max(max_abs, std::fabs(nr));
+    }
+  }
+  if (max_abs <= 0.f) {
+    *reinterpret_cast<float*>(block) = 0.f;
+    for (int a = 0; a < k; ++a) {
+      std::fill_n(q + size_t(a) * stride, size_t(n), int16_t(0));
+    }
+  } else {
+    const float new_scale = max_abs / 32767.0f;
+    const float inv = 32767.0f / max_abs;
+    *reinterpret_cast<float*>(block) = new_scale;
+    for (int a = 0; a < k; ++a) {
+      int16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict ta = tmp + size_t(a) * stride;
+      for (int i = 0; i < n; ++i) {
+        const int v = int(std::lrintf(ta[i] * inv));
+        qa[i] = int16_t(std::clamp(v, -32767, 32767));
+      }
+    }
+  }
+}
+
+inline void update_c16_cum(uint8_t* __restrict block, size_t stride, int k, int n, float gamma,
+                           const float* __restrict sigma, size_t sigma_stride, float* __restrict tmp) {
+  const float scale = *reinterpret_cast<const float*>(block);
+  uint16_t* __restrict q = reinterpret_cast<uint16_t*>(block + kC16HeaderBytes);
+  float max_val = 0.f;
+  if (gamma != 0.f) {
+    for (int a = 0; a < k; ++a) {
+      const uint16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict sga = sigma + size_t(a) * sigma_stride;
+      float* __restrict ta = tmp + size_t(a) * stride;
+      for (int i = 0; i < n; ++i) {
+        const float nc = float(qa[i]) * scale * gamma + sga[i];
+        ta[i] = nc;
+        max_val = std::max(max_val, nc);
+      }
+    }
+  } else {
+    for (int a = 0; a < k; ++a) {
+      const float* __restrict sga = sigma + size_t(a) * sigma_stride;
+      float* __restrict ta = tmp + size_t(a) * stride;
+      for (int i = 0; i < n; ++i) {
+        const float nc = sga[i];
+        ta[i] = nc;
+        max_val = std::max(max_val, nc);
+      }
+    }
+  }
+  if (max_val <= 0.f) {
+    *reinterpret_cast<float*>(block) = 0.f;
+    for (int a = 0; a < k; ++a) {
+      std::fill_n(q + size_t(a) * stride, size_t(n), uint16_t(0));
+    }
+  } else {
+    const float new_scale = max_val / 65535.0f;
+    const float inv = 65535.0f / max_val;
+    *reinterpret_cast<float*>(block) = new_scale;
+    for (int a = 0; a < k; ++a) {
+      uint16_t* __restrict qa = q + size_t(a) * stride;
+      const float* __restrict ta = tmp + size_t(a) * stride;
+      for (int i = 0; i < n; ++i) {
+        const int v = int(std::lrintf(ta[i] * inv));
+        qa[i] = uint16_t(std::clamp(v, 0, 65535));
+      }
+    }
+  }
+}
+
 struct alignas(kCacheLine) WorkerScratch {
   Mw3TerminalWorkspace term_ws;
-  std::vector<float> sigma_tmp;   // max_actions * slot_stride
-  std::vector<float> child_buf;   // (max_depth + 1) * max_actions * slot_stride
-  std::vector<float> tmp_cfv;     // (max_depth + 1) * slot_stride
-  std::vector<double> chance_acc; // kNumStreets * slot_stride
+  std::vector<float> sigma_tmp;         // max_actions * slot_stride
+  std::vector<float> f32_tmp;           // max_actions * slot_stride (c16 dequant/requant scratch)
+  std::vector<float> child_buf;         // (max_depth + 1) * max_actions * slot_stride
+  std::vector<float> tmp_cfv;           // (max_depth + 1) * slot_stride
+  std::vector<double> chance_acc;       // kNumStreets * slot_stride
+  std::vector<uint8_t> action_nonzero;  // (max_depth + 1) * max_actions (eval zero-reach pruning)
 };
 
 }  // namespace
@@ -108,6 +260,8 @@ struct Mw3Solver::Impl {
   int max_depth = 0;
   int max_actions = 1;
   size_t slot_stride = 16;
+  int par_width = 1;
+  int max_par_children = 0;
 
   std::unique_ptr<ThreadPool> pool;
   std::vector<WorkerScratch> workers;
@@ -116,6 +270,17 @@ struct Mw3Solver::Impl {
 
   DiscountFactors df{};
   uint32_t iteration = 0;
+
+  void init_worker(WorkerScratch& ws) const {
+    const size_t depth_count = size_t(max_depth) + 1;
+    ws.term_ws.accum.assign(size_t(std::max(1, layout.max_hands())), 0.0);
+    ws.sigma_tmp.assign(size_t(max_actions) * slot_stride, 0.f);
+    ws.f32_tmp.assign(size_t(max_actions) * slot_stride, 0.f);
+    ws.child_buf.assign(depth_count * size_t(max_actions) * slot_stride, 0.f);
+    ws.tmp_cfv.assign(depth_count * slot_stride, 0.f);
+    ws.chance_acc.assign(size_t(kNumStreets) * slot_stride, 0.0);
+    ws.action_nonzero.assign(depth_count * size_t(max_actions), 0);
+  }
 
   Impl(const spot::MultiwayTree& t, std::vector<Card> root_board, std::array<std::vector<Hole>, kPlayers> holes,
        std::array<std::vector<float>, kPlayers> w, double ncomb,
@@ -126,7 +291,8 @@ struct Mw3Solver::Impl {
         weights(std::move(w)),
         compat_weight(std::move(compat)),
         num_combinations(ncomb),
-        layout(t, std::move(root_board), std::move(holes), weights, {o.use_isomorphism}),
+        layout(t, std::move(root_board), std::move(holes), weights,
+               Mw3LayoutOptions{o.use_isomorphism, o.compressed_16bit}),
         arena(layout.arena_bytes()) {
     // Per-hand masks and root cfv buffers.
     for (int p = 0; p < kPlayers; ++p) {
@@ -164,8 +330,8 @@ struct Mw3Solver::Impl {
 
     // Determine thread pool size capped by parallel width on the next street.
     const int requested = opts.num_threads <= 0 ? default_thread_count() : opts.num_threads;
-    int par_width = 1;
-    int max_par_children = 0;
+    par_width = 1;
+    max_par_children = 0;
     if (initial_street == Street::kFlop) {
       max_par_children = layout.num_boards(Street::kTurn);
       par_width = std::max(1, max_par_children);
@@ -182,14 +348,7 @@ struct Mw3Solver::Impl {
 
     // Preallocate per-worker scratch buffers once (zero allocations during iterate / evaluate).
     workers.resize(size_t(nthreads));
-    const size_t depth_count = size_t(max_depth) + 1;
-    for (WorkerScratch& ws : workers) {
-      ws.term_ws.accum.assign(size_t(std::max(1, layout.max_hands())), 0.0);
-      ws.sigma_tmp.assign(size_t(max_actions) * slot_stride, 0.f);
-      ws.child_buf.assign(depth_count * size_t(max_actions) * slot_stride, 0.f);
-      ws.tmp_cfv.assign(depth_count * slot_stride, 0.f);
-      ws.chance_acc.assign(size_t(kNumStreets) * slot_stride, 0.0);
-    }
+    for (WorkerScratch& ws : workers) init_worker(ws);
 
     if (nthreads > 1 && max_par_children > 0) {
       par_cfv.assign(size_t(max_par_children) * slot_stride, 0.f);
@@ -211,21 +370,30 @@ struct Mw3Solver::Impl {
 
   template <Mode M>
   void traverse(int trav) {
+    if (layout.compressed_16bit()) {
+      traverse_impl<M, true>(trav);
+    } else {
+      traverse_impl<M, false>(trav);
+    }
+  }
+
+  template <Mode M, bool C16>
+  void traverse_impl(int trav) {
     const auto opp = opponents_of(trav);
     const float* reach_a = weights[size_t(opp[0])].data();
     const float* reach_b = weights[size_t(opp[1])].data();
-    walk<M>(0, 0, trav, 0, reach_a, reach_b, root_cfv[size_t(trav)].data(), 0);
+    walk<M, C16>(0, 0, trav, 0, reach_a, reach_b, root_cfv[size_t(trav)].data(), 0);
   }
 
-  template <Mode M>
+  template <Mode M, bool C16>
   void walk(uint32_t node, int board, int trav, int worker, const float* reach_a, const float* reach_b, float* out,
             int depth) {
     switch (tree->node(node).kind) {
       case NodeKind::kDecision:
-        walk_decision<M>(node, board, trav, worker, reach_a, reach_b, out, depth);
+        walk_decision<M, C16>(node, board, trav, worker, reach_a, reach_b, out, depth);
         return;
       case NodeKind::kChance:
-        walk_chance<M>(node, board, trav, worker, reach_a, reach_b, out, depth);
+        walk_chance<M, C16>(node, board, trav, worker, reach_a, reach_b, out, depth);
         return;
       case NodeKind::kFold:
       case NodeKind::kShowdown:
@@ -234,7 +402,7 @@ struct Mw3Solver::Impl {
     }
   }
 
-  template <Mode M>
+  template <Mode M, bool C16>
   void walk_decision(uint32_t node, int board, int trav, int worker, const float* reach_a, const float* reach_b,
                      float* __restrict out, int depth) {
     const spot::MwNode& n = tree->node(node);
@@ -248,58 +416,103 @@ struct Mw3Solver::Impl {
     if (actor == trav) {
       // Traverser decision: both opponent reaches pass unchanged to every child.
       for (int a = 0; a < k; ++a) {
-        walk<M>(kids[size_t(a)], board, trav, worker, reach_a, reach_b, child_buf_base + size_t(a) * slot_stride,
-                depth + 1);
+        walk<M, C16>(kids[size_t(a)], board, trav, worker, reach_a, reach_b,
+                     child_buf_base + size_t(a) * slot_stride, depth + 1);
       }
 
       if constexpr (M == Mode::kBestResponse) {
         const float* __restrict c0 = child_buf_base;
-        std::copy(c0, c0 + nt, out);
+        std::memcpy(out, c0, size_t(nt) * sizeof(float));
         for (int a = 1; a < k; ++a) {
           const float* __restrict ca = child_buf_base + size_t(a) * slot_stride;
-          for (int i = 0; i < nt; ++i) out[i] = out[i] > ca[i] ? out[i] : ca[i];
+          int i = 0;
+          for (; i + 4 <= nt; i += 4) {
+            const vf4 vo = load_vf4(out + i);
+            const vf4 vc = load_vf4(ca + i);
+            store_vf4(out + i, sel_vf4(vo > vc, vo, vc));
+          }
+          for (; i < nt; ++i) out[i] = out[i] > ca[i] ? out[i] : ca[i];
         }
         return;
       } else {
         const size_t st = size_t(layout.strategy_stride(trav));
         float* sigma = ws.sigma_tmp.data();
         if constexpr (M == Mode::kTrain) {
-          const float* reg = arena.at<float>(layout.regret_offset(node, board));
-          gs::detail::normalize_rows(reg, st, k, nt, true, sigma, slot_stride);
+          if constexpr (C16) {
+            const uint8_t* reg = arena.at<uint8_t>(layout.regret_offset(node, board));
+            normalize_rows_c16_regret(reg, st, k, nt, sigma, slot_stride);
+          } else {
+            const float* reg = arena.at<float>(layout.regret_offset(node, board));
+            gs::detail::normalize_rows(reg, st, k, nt, true, sigma, slot_stride);
+          }
         } else {
-          const float* cum = arena.at<float>(layout.cum_offset(node, board));
-          gs::detail::normalize_rows(cum, st, k, nt, false, sigma, slot_stride);
+          if constexpr (C16) {
+            const uint8_t* cum = arena.at<uint8_t>(layout.cum_offset(node, board));
+            normalize_rows_c16_cum(cum, st, k, nt, sigma, slot_stride);
+          } else {
+            const float* cum = arena.at<float>(layout.cum_offset(node, board));
+            gs::detail::normalize_rows(cum, st, k, nt, false, sigma, slot_stride);
+          }
         }
 
         for (int a = 0; a < k; ++a) {
           const float* __restrict sg = sigma + size_t(a) * slot_stride;
           const float* __restrict q = child_buf_base + size_t(a) * slot_stride;
+          int i = 0;
           if (a == 0) {
-            for (int i = 0; i < nt; ++i) out[i] = sg[i] * q[i];
+            for (; i + 4 <= nt; i += 4) {
+              store_vf4(out + i, load_vf4(sg + i) * load_vf4(q + i));
+            }
+            for (; i < nt; ++i) out[i] = sg[i] * q[i];
           } else {
-            for (int i = 0; i < nt; ++i) out[i] += sg[i] * q[i];
+            for (; i + 4 <= nt; i += 4) {
+              store_vf4(out + i, load_vf4(out + i) + load_vf4(sg + i) * load_vf4(q + i));
+            }
+            for (; i < nt; ++i) out[i] += sg[i] * q[i];
           }
         }
 
         if constexpr (M == Mode::kTrain) {
-          float* cum = arena.at<float>(layout.cum_offset(node, board));
-          float* reg = arena.at<float>(layout.regret_offset(node, board));
-          const float alpha = df.alpha;
-          const float beta = df.beta;
-          const float gamma = df.gamma;
-          for (int a = 0; a < k; ++a) {
-            float* __restrict c = cum + size_t(a) * st;
-            float* __restrict r = reg + size_t(a) * st;
-            const float* __restrict sg = sigma + size_t(a) * slot_stride;
-            const float* __restrict q = child_buf_base + size_t(a) * slot_stride;
-            if (gamma != 0.f) {
-              for (int i = 0; i < nt; ++i) c[i] = c[i] * gamma + sg[i];
-            } else {
-              for (int i = 0; i < nt; ++i) c[i] = sg[i];
-            }
-            for (int i = 0; i < nt; ++i) {
-              const float coef = std::signbit(r[i]) ? beta : alpha;
-              r[i] = (r[i] * coef + q[i]) - out[i];
+          if constexpr (C16) {
+            uint8_t* cum_blk = arena.at<uint8_t>(layout.cum_offset(node, board));
+            uint8_t* reg_blk = arena.at<uint8_t>(layout.regret_offset(node, board));
+            float* f32_tmp = ws.f32_tmp.data();
+            update_c16_cum(cum_blk, st, k, nt, df.gamma, sigma, slot_stride, f32_tmp);
+            update_c16_regret(reg_blk, st, k, nt, df.alpha, df.beta, child_buf_base, slot_stride, out, f32_tmp);
+          } else {
+            float* cum = arena.at<float>(layout.cum_offset(node, board));
+            float* reg = arena.at<float>(layout.regret_offset(node, board));
+            const float alpha = df.alpha;
+            const float beta = df.beta;
+            const float gamma = df.gamma;
+            const vf4 va = {alpha, alpha, alpha, alpha};
+            const vf4 vb = {beta, beta, beta, beta};
+            const vf4 vg = {gamma, gamma, gamma, gamma};
+            for (int a = 0; a < k; ++a) {
+              float* __restrict c = cum + size_t(a) * st;
+              float* __restrict r = reg + size_t(a) * st;
+              const float* __restrict sg = sigma + size_t(a) * slot_stride;
+              const float* __restrict q = child_buf_base + size_t(a) * slot_stride;
+              if (gamma != 0.f) {
+                int i = 0;
+                for (; i + 4 <= nt; i += 4) {
+                  store_vf4(c + i, load_vf4(c + i) * vg + load_vf4(sg + i));
+                }
+                for (; i < nt; ++i) c[i] = c[i] * gamma + sg[i];
+              } else {
+                std::memcpy(c, sg, size_t(nt) * sizeof(float));
+              }
+              int i = 0;
+              for (; i + 4 <= nt; i += 4) {
+                const vf4 rv = load_vf4(r + i);
+                const vi4 neg = (vi4)rv < 0;  // exact IEEE-754 signbit check (including -0.0f)
+                const vf4 coef = sel_vf4(neg, vb, va);
+                store_vf4(r + i, (rv * coef + load_vf4(q + i)) - load_vf4(out + i));
+              }
+              for (; i < nt; ++i) {
+                const float coef = std::signbit(r[i]) ? beta : alpha;
+                r[i] = (r[i] * coef + q[i]) - out[i];
+              }
             }
           }
         }
@@ -313,36 +526,78 @@ struct Mw3Solver::Impl {
       const size_t st = size_t(layout.strategy_stride(actor));
       float* sigma = ws.sigma_tmp.data();
       if constexpr (M == Mode::kTrain) {
-        const float* reg = arena.at<float>(layout.regret_offset(node, board));
-        gs::detail::normalize_rows(reg, st, k, na, true, sigma, slot_stride);
+        if constexpr (C16) {
+          const uint8_t* reg = arena.at<uint8_t>(layout.regret_offset(node, board));
+          normalize_rows_c16_regret(reg, st, k, na, sigma, slot_stride);
+        } else {
+          const float* reg = arena.at<float>(layout.regret_offset(node, board));
+          gs::detail::normalize_rows(reg, st, k, na, true, sigma, slot_stride);
+        }
       } else {
-        const float* cum = arena.at<float>(layout.cum_offset(node, board));
-        gs::detail::normalize_rows(cum, st, k, na, false, sigma, slot_stride);
+        if constexpr (C16) {
+          const uint8_t* cum = arena.at<uint8_t>(layout.cum_offset(node, board));
+          normalize_rows_c16_cum(cum, st, k, na, sigma, slot_stride);
+        } else {
+          const float* cum = arena.at<float>(layout.cum_offset(node, board));
+          gs::detail::normalize_rows(cum, st, k, na, false, sigma, slot_stride);
+        }
       }
 
       const float* __restrict actor_reach = (opp_slot == 0) ? reach_a : reach_b;
+      [[maybe_unused]] uint8_t* action_nz = ws.action_nonzero.data() + size_t(depth) * size_t(max_actions);
       for (int a = 0; a < k; ++a) {
         float* __restrict cr = child_buf_base + size_t(a) * slot_stride;
         const float* __restrict sg = sigma + size_t(a) * slot_stride;
-        for (int j = 0; j < na; ++j) cr[j] = sg[j] * actor_reach[j];
+        if constexpr (M == Mode::kTrain) {
+          int j = 0;
+          for (; j + 4 <= na; j += 4) {
+            store_vf4(cr + j, load_vf4(sg + j) * load_vf4(actor_reach + j));
+          }
+          for (; j < na; ++j) cr[j] = sg[j] * actor_reach[j];
+        } else {
+          vf4 vmax = {0.f, 0.f, 0.f, 0.f};
+          int j = 0;
+          for (; j + 4 <= na; j += 4) {
+            const vf4 v = load_vf4(sg + j) * load_vf4(actor_reach + j);
+            store_vf4(cr + j, v);
+            vmax = sel_vf4(v > vmax, v, vmax);
+          }
+          float max_r = std::max(std::max(vmax[0], vmax[1]), std::max(vmax[2], vmax[3]));
+          for (; j < na; ++j) {
+            const float v = sg[j] * actor_reach[j];
+            cr[j] = v;
+            max_r = std::max(max_r, v);
+          }
+          action_nz[a] = max_r > 0.f ? uint8_t(1) : uint8_t(0);
+        }
       }
 
       float* __restrict tmp = ws.tmp_cfv.data() + size_t(depth) * slot_stride;
       for (int a = 0; a < k; ++a) {
+        if constexpr (M != Mode::kTrain) {
+          if (action_nz[a] == 0) {
+            if (a == 0) std::fill_n(out, size_t(nt), 0.f);
+            continue;
+          }
+        }
         const float* cr = child_buf_base + size_t(a) * slot_stride;
         const float* next_a = (opp_slot == 0) ? cr : reach_a;
         const float* next_b = (opp_slot == 1) ? cr : reach_b;
         if (a == 0) {
-          walk<M>(kids[0], board, trav, worker, next_a, next_b, out, depth + 1);
+          walk<M, C16>(kids[0], board, trav, worker, next_a, next_b, out, depth + 1);
         } else {
-          walk<M>(kids[size_t(a)], board, trav, worker, next_a, next_b, tmp, depth + 1);
-          for (int i = 0; i < nt; ++i) out[i] += tmp[i];
+          walk<M, C16>(kids[size_t(a)], board, trav, worker, next_a, next_b, tmp, depth + 1);
+          int i = 0;
+          for (; i + 4 <= nt; i += 4) {
+            store_vf4(out + i, load_vf4(out + i) + load_vf4(tmp + i));
+          }
+          for (; i < nt; ++i) out[i] += tmp[i];
         }
       }
     }
   }
 
-  template <Mode M>
+  template <Mode M, bool C16>
   void walk_chance(uint32_t node, int board, int trav, int worker, const float* reach_a, const float* reach_b,
                    float* __restrict out, int depth) {
     const spot::MwNode& n = tree->node(node);
@@ -364,7 +619,7 @@ struct Mw3Solver::Impl {
     const bool run_parallel = (s == initial_street) && (pool->num_threads() > 1) && (m > 1);
     if (run_parallel) {
       pool->parallel_for(0, size_t(m), 1, [&](size_t idx, int w) {
-        walk<M>(child, b0 + int(idx), trav, w, reach_a, reach_b, par_cfv.data() + idx * slot_stride, depth + 1);
+        walk<M, C16>(child, b0 + int(idx), trav, w, reach_a, reach_b, par_cfv.data() + idx * slot_stride, depth + 1);
       });
       std::fill(acc, acc + nt, 0.0);
       for (int idx = 0; idx < m; ++idx) {
@@ -380,7 +635,7 @@ struct Mw3Solver::Impl {
       std::fill(acc, acc + nt, 0.0);
       float* __restrict child_out = ws.tmp_cfv.data() + size_t(depth) * slot_stride;
       for (int idx = 0; idx < m; ++idx) {
-        walk<M>(child, b0 + idx, trav, worker, reach_a, reach_b, child_out, depth + 1);
+        walk<M, C16>(child, b0 + idx, trav, worker, reach_a, reach_b, child_out, depth + 1);
         for (int i = 0; i < nt; ++i) acc[i] += double(child_out[i]);
         for (const IsoChild& iso : oc.iso) {
           if (int(iso.rep) != idx) continue;
@@ -457,6 +712,33 @@ uint32_t Mw3Solver::iterations() const { return impl_->iteration; }
 
 int Mw3Solver::num_threads() const { return impl_->pool->num_threads(); }
 
+void Mw3Solver::set_num_threads(int threads, ThreadQos qos) {
+  const int requested = threads <= 0 ? default_thread_count() : threads;
+  const int nthreads = std::max(1, std::min(requested, impl_->par_width));
+  if (nthreads != impl_->pool->num_threads()) {
+    impl_->pool.reset();
+    ThreadPoolOptions pool_opts;
+    pool_opts.num_threads = nthreads;
+    pool_opts.qos = qos;
+    impl_->pool = std::make_unique<ThreadPool>(pool_opts);
+
+    const size_t old_size = impl_->workers.size();
+    impl_->workers.resize(size_t(nthreads));
+    for (size_t w = old_size; w < size_t(nthreads); ++w) {
+      impl_->init_worker(impl_->workers[w]);
+    }
+    if (nthreads > 1 && impl_->max_par_children > 0) {
+      impl_->par_cfv.assign(size_t(impl_->max_par_children) * impl_->slot_stride, 0.f);
+    }
+  } else {
+    impl_->pool->set_qos(qos);
+  }
+  impl_->opts.num_threads = threads;
+  impl_->opts.qos = qos;
+}
+
+bool Mw3Solver::compressed_16bit() const { return impl_->layout.compressed_16bit(); }
+
 std::array<double, kPlayers> Mw3Solver::current_values() {
   std::array<double, kPlayers> vals{};
   for (int p = 0; p < kPlayers; ++p) {
@@ -523,9 +805,14 @@ void Mw3Solver::average_strategy(uint32_t node, int board, float* out) const {
   const spot::MwNode& n = impl_->tree->node(node);
   const int actor = int(n.player);
   const int nh = impl_->layout.num_hands(actor);
-  const float* src = impl_->arena.at<float>(impl_->layout.cum_offset(node, board));
-  gs::detail::normalize_rows(src, size_t(impl_->layout.strategy_stride(actor)), int(n.num_children), nh, false, out,
-                             size_t(nh));
+  const size_t st = size_t(impl_->layout.strategy_stride(actor));
+  if (impl_->layout.compressed_16bit()) {
+    const uint8_t* src = impl_->arena.at<uint8_t>(impl_->layout.cum_offset(node, board));
+    normalize_rows_c16_cum(src, st, int(n.num_children), nh, out, size_t(nh));
+  } else {
+    const float* src = impl_->arena.at<float>(impl_->layout.cum_offset(node, board));
+    gs::detail::normalize_rows(src, st, int(n.num_children), nh, false, out, size_t(nh));
+  }
 }
 
 std::vector<float> Mw3Solver::average_strategy(uint32_t node, int board) const {
@@ -543,9 +830,14 @@ void Mw3Solver::current_strategy(uint32_t node, int board, float* out) const {
   const spot::MwNode& n = impl_->tree->node(node);
   const int actor = int(n.player);
   const int nh = impl_->layout.num_hands(actor);
-  const float* src = impl_->arena.at<float>(impl_->layout.regret_offset(node, board));
-  gs::detail::normalize_rows(src, size_t(impl_->layout.strategy_stride(actor)), int(n.num_children), nh, true, out,
-                             size_t(nh));
+  const size_t st = size_t(impl_->layout.strategy_stride(actor));
+  if (impl_->layout.compressed_16bit()) {
+    const uint8_t* src = impl_->arena.at<uint8_t>(impl_->layout.regret_offset(node, board));
+    normalize_rows_c16_regret(src, st, int(n.num_children), nh, out, size_t(nh));
+  } else {
+    const float* src = impl_->arena.at<float>(impl_->layout.regret_offset(node, board));
+    gs::detail::normalize_rows(src, st, int(n.num_children), nh, true, out, size_t(nh));
+  }
 }
 
 void Mw3Solver::set_average_strategy(uint32_t node, int board, const float* strategy) {
@@ -556,14 +848,28 @@ void Mw3Solver::set_average_strategy(uint32_t node, int board, const float* stra
   const int k = int(n.num_children);
   const int nh = impl_->layout.num_hands(actor);
   const size_t st = size_t(impl_->layout.strategy_stride(actor));
-  float* dst = impl_->arena.at<float>(impl_->layout.cum_offset(node, board));
   const CardMask bm = impl_->layout.board(n.street, board).mask;
   const auto& hm = impl_->hand_mask[size_t(actor)];
   const float uniform = 1.0f / float(k);
-  for (int i = 0; i < nh; ++i) {
-    const bool blocked = (hm[size_t(i)] & bm) != 0;
-    for (int a = 0; a < k; ++a) {
-      dst[size_t(a) * st + size_t(i)] = blocked ? uniform : strategy[size_t(a) * size_t(nh) + size_t(i)];
+  if (impl_->layout.compressed_16bit()) {
+    uint8_t* block = impl_->arena.at<uint8_t>(impl_->layout.cum_offset(node, board));
+    *reinterpret_cast<float*>(block) = 1.0f / 65535.0f;
+    uint16_t* q = reinterpret_cast<uint16_t*>(block + kC16HeaderBytes);
+    for (int i = 0; i < nh; ++i) {
+      const bool blocked = (hm[size_t(i)] & bm) != 0;
+      for (int a = 0; a < k; ++a) {
+        const float p = blocked ? uniform : strategy[size_t(a) * size_t(nh) + size_t(i)];
+        const int v = int(std::lrintf(std::clamp(p, 0.f, 1.f) * 65535.0f));
+        q[size_t(a) * st + size_t(i)] = uint16_t(std::clamp(v, 0, 65535));
+      }
+    }
+  } else {
+    float* dst = impl_->arena.at<float>(impl_->layout.cum_offset(node, board));
+    for (int i = 0; i < nh; ++i) {
+      const bool blocked = (hm[size_t(i)] & bm) != 0;
+      for (int a = 0; a < k; ++a) {
+        dst[size_t(a) * st + size_t(i)] = blocked ? uniform : strategy[size_t(a) * size_t(nh) + size_t(i)];
+      }
     }
   }
 }
@@ -605,10 +911,14 @@ size_t Mw3Solver::memory_bytes() const {
   b += impl_->workers.size() * sizeof(WorkerScratch);
   for (const WorkerScratch& ws : impl_->workers) {
     b += ws.term_ws.accum.size() * sizeof(double);
+    b += ws.term_ws.nz_a.size() * sizeof(Mw3ActiveHand);
+    b += ws.term_ws.nz_b.size() * sizeof(Mw3ActiveHand);
     b += ws.sigma_tmp.size() * sizeof(float);
+    b += ws.f32_tmp.size() * sizeof(float);
     b += ws.child_buf.size() * sizeof(float);
     b += ws.tmp_cfv.size() * sizeof(float);
     b += ws.chance_acc.size() * sizeof(double);
+    b += ws.action_nonzero.size() * sizeof(uint8_t);
   }
   b += impl_->par_cfv.size() * sizeof(float);
   return b;

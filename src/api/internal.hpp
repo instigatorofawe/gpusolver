@@ -33,6 +33,7 @@ bool is_stub_file(const SolHeader& h);
 // "nlhe_blueprint", MC10, and "nlhe_postflop3", MC14).
 bool is_preflop_file(const SolHeader& h);
 bool is_omaha_file(const SolHeader& h);  // PL5: game hu_postflop_omaha
+bool is_mw3_file(const SolHeader& h);    // exact 3-way postflop NLHE: game mw3_postflop
 // Backend serving a loaded solution (W0: the stub over the stored spot).
 // browse_only (kLoadBrowseOnly, E7b): the HU loader opens without the regret region; the stub ignores it.
 // `abstraction_file` (UA1, OpenOptions): a blueprint's gs.abs/1 file instead of its header's file_hint.

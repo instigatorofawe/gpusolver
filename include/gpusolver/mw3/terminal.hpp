@@ -23,6 +23,14 @@
 namespace gs::mw3 {
 
 inline constexpr int kPlayers = 3;
+inline constexpr size_t kCardStride = 56;  // 52 cards padded to multiple of 8 for aligned 128-bit SIMD rows
+
+struct Mw3ActiveHand {
+  Card c1 = 0;
+  Card c2 = 0;
+  uint16_t idx = 0;
+  float w = 0.0f;
+};
 
 // Exact additive pot decomposition of a single terminal node for traverser `trav` (0..2), where the other
 // two seats in ascending seat order are `opp[0]`, `opp[1]`.
@@ -74,17 +82,20 @@ struct Mw3BoardRanks {
 std::vector<Mw3BoardRanks> build_board_ranks(const std::array<std::vector<Hole>, kPlayers>& hands,
                                              std::span<const std::array<Card, 5>> boards);
 
-// Reusable scratch workspace (zero per-call allocation on the hot path).
+// Reusable L1-resident scratch workspace (zero per-call allocation on the hot path).
 struct Mw3TerminalWorkspace {
-  alignas(64) std::array<double, 52 * 52> ma{};
-  alignas(64) std::array<double, 52 * 52> mb{};
-  alignas(64) std::array<double, 52 * 52> pmat{};
-  alignas(64) std::array<double, 52> ca{};
-  alignas(64) std::array<double, 52> cb{};
-  alignas(64) std::array<double, 52> row_a_cb{};
-  alignas(64) std::array<double, 52> row_b_ca{};
-  alignas(64) std::array<double, 52> diag_p{};
+  alignas(64) std::array<double, 52 * kCardStride> ma{};
+  alignas(64) std::array<double, 52 * kCardStride> mb{};
+  alignas(64) std::array<double, 52 * kCardStride> pmat{};
+  alignas(64) std::array<double, kCardStride> ca{};
+  alignas(64) std::array<double, kCardStride> cb{};
+  alignas(64) std::array<double, kCardStride> row_sum{};
+  uint64_t dirty_ma = 0;
+  uint64_t dirty_mb = 0;
+  uint64_t dirty_pmat = 0;
   std::vector<double> accum;  // sized to max num_hands(p)
+  std::vector<Mw3ActiveHand> nz_a;
+  std::vector<Mw3ActiveHand> nz_b;
 };
 
 // Exact total compatible 3-hand weight sum_{i,j,k pairwise disjoint} w0[i]*w1[j]*w2[k] on `board_mask` (f64).

@@ -57,8 +57,8 @@ const char* const kHelp =
     "  -o, --output FILE     solution file to write (written atomically; its directory is checked before\n"
     "                        the build, and a save that still fails goes to the temporary directory)\n"
     "  --no-save             solve and print the results without writing a solution (instead of -o)\n"
-    "  --engine ID           hu_postflop, hu_postflop_omaha, nlhe_mccfr or pushfold_exact (default: from\n"
-    "                        the spot)\n"
+    "  --engine ID           hu_postflop, hu_postflop_omaha, mw3_postflop, nlhe_mccfr or pushfold_exact\n"
+    "                        (default: from the spot)\n"
     "  --engine-json JSON    engine options (a JSON object, or @FILE); its members replace the document's\n"
     "  --backend B           hybrid (default: GPU + CPU where the build has a GPU backend, otherwise the\n"
     "                        engine falls back to cpu and says so) or cpu\n"
@@ -294,6 +294,8 @@ int cmd_solve(int argc, char** argv, int first) {
     print_note(
         "note: --backend and --no-isomorphism do not apply to hu_postflop_omaha (CPU, no isomorphism); "
         "ignored");
+  if (s.engine_id == "mw3_postflop" && backend)
+    print_note("note: --backend does not apply to mw3_postflop (CPU only); ignored");
   // PL4b: an engine without save modes (hu_postflop_omaha) solves only with --no-save; say so before the
   // build.
   if (!no_save)
@@ -447,7 +449,11 @@ int cmd_solve(int argc, char** argv, int first) {
           if (m.id.rfind("ev_seat", 0) == 0) std::fprintf(stderr, " seat %s %.3f", m.id.c_str() + 7, m.value);
         std::fprintf(stderr, "\n");
       } else if (e0 && e1) {
-        std::fprintf(stderr, "EV: OOP %.4f, IP %.4f chips\n", e0->value, e1->value);
+        const Metric* e2 = find_metric(p.metrics, "ev_seat2");
+        if (e2)
+          std::fprintf(stderr, "EV: OOP %.4f, MID %.4f, IP %.4f chips\n", e0->value, e1->value, e2->value);
+        else
+          std::fprintf(stderr, "EV: OOP %.4f, IP %.4f chips\n", e0->value, e1->value);
       }
     }
   }

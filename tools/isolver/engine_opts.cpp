@@ -125,6 +125,9 @@ gs::api::EngineOptions engine_options(const SolveSettings& s) {
       const auto d = nlohmann::ordered_json::parse(s.doc_options, nullptr, false);
       if (d.is_object() && d.contains("derived_from")) j["derived_from"] = d["derived_from"];
     }
+  } else if (s.engine_id == "mw3_postflop") {
+    if (!s.doc_options.empty()) j = nlohmann::ordered_json::parse(s.doc_options);
+    j["isomorphism"] = s.isomorphism;
   } else if (!s.doc_options.empty()) {
     j = nlohmann::ordered_json::parse(s.doc_options);
   }

@@ -193,7 +193,7 @@ TEST(api_pl4b_engine_routing) {
   CHECK(e4.status.code == Code::kInvalidArgument);
   // The registry lists the engine with its variants and limits; hold'em's engine lists nlhe.
   const EngineInfoVec es = engines();
-  CHECK_EQ(es.size(), size_t(4));
+  CHECK_EQ(es.size(), size_t(5));
   CHECK(es[0].caps.variants == StringVec{"nlhe"} && es[0].caps.limits == (StringVec{"nl", "pl"}));
   CHECK(es[3].id == gs::spot::kOmahaEngineId && es[3].primary_metric == "exploitability_pct");
   CHECK(es[3].caps.variants == (StringVec{"plo4", "plo5", "plo6"}) && es[3].caps.save_modes ==

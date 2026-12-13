@@ -22,6 +22,7 @@
 #include "mccfr_engine/preflop_backend.hpp"
 #include "mccfr_engine/preflop_solution.hpp"
 #include "mccfr_engine/variant_backend.hpp"
+#include "mw3/mw3_backend.hpp"
 #include "session/hu_backend.hpp"
 #include "session/omaha_backend.hpp"
 
@@ -37,6 +38,7 @@ session::BackendFactory backend_factory() {
     // MC6: the preflop engines (src/mccfr_engine).
     if (engine_id == mccfr_engine::kNlheMccfrId) return mccfr_engine::make_mccfr_backend();
     if (engine_id == mccfr_engine::kPushfoldExactId) return mccfr_engine::make_pushfold_backend();
+    if (engine_id == mw3::kMw3EngineId) return mw3::make_mw3_backend();
     if (engine_id == "hu_postflop_stub") return stub::make_stub_backend();                 // tests
     if (engine_id == "hu_postflop_stub_warmup") return stub::make_stub_backend({8, true});  // tests
     if (engine_id == "hu_postflop_fixtures") return stub::make_stub_backend({15, false});  // dump_fixtures
@@ -159,6 +161,11 @@ bool is_omaha_file(const SolHeader& h) {
   return json_raw_value(h.header_json, "game") == std::string("\"") + solfile::kGameHuPostflopOmaha + "\"";
 }
 
+// Exact three-way postflop NLHE solutions (game mw3_postflop).
+bool is_mw3_file(const SolHeader& h) {
+  return json_raw_value(h.header_json, "game") == std::string("\"") + mw3::kGameMw3Postflop + "\"";
+}
+
 // nlhe_mccfr / pushfold_exact files: nlhe_preflop, nlhe_blueprint (MC10), nlhe_postflop3 (MC14), plo*_preflop (PL8)
 bool is_preflop_file(const SolHeader& h) {
   const std::string g = json_raw_value(h.header_json, "game");
@@ -173,6 +180,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   if (is_variant_file(h)) return mccfr_engine::open_variant_solution(h.file, out);                  // PL8
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
   if (is_omaha_file(h)) return session::open_omaha_solution(h.file, out);  // PL5: always browse-only
+  if (is_mw3_file(h)) return mw3::open_mw3_solution(h.file, out);
   if (!stub_file(h)) {
     solfile::OpenOptions o;
     o.browse_only = browse_only;
@@ -203,6 +211,7 @@ uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
   }
   if (is_preflop_file(h)) return mccfr_engine::preflop_open_bytes(h.file);
   if (is_omaha_file(h)) return session::OmahaBackend::open_bytes(h.file);  // PL5: browse-only either way
+  if (is_mw3_file(h)) return mw3::mw3_open_bytes(h.file);
   if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;
   auto b = open_backend(h, st);
@@ -223,7 +232,7 @@ EngineInfoVec engines() noexcept {
     // MC6: the registry table (mccfr.md §7): the heads-up postflop engine, then the preflop engines; PL4b:
     // the exact heads-up PLO engine last (pl4.md §11.3).
     return {e, mccfr_engine::nlhe_mccfr_info(), mccfr_engine::pushfold_exact_info(),
-            spot::omaha_engine_info()};
+            spot::omaha_engine_info(), mw3::mw3_engine_info()};
   } catch (...) {
     return {};
   }
@@ -235,6 +244,7 @@ Estimate estimate(const std::string& spot_json, const EngineOptions& o) noexcept
     if (o.engine_id == mccfr_engine::kNlheMccfrId || o.engine_id == mccfr_engine::kPushfoldExactId)
       return mccfr_engine::estimate(spot_json, o);
     if (o.engine_id == spot::kOmahaEngineId) return spot::estimate_omaha(spot_json, o);  // PL4b
+    if (o.engine_id == mw3::kMw3EngineId) return mw3::estimate_mw3(spot_json, o);
     return spot::estimate(spot_json, o);
   } catch (const std::bad_alloc&) {
     est.status = {Code::kOutOfMemory, "out of memory", ""};

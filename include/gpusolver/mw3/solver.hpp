@@ -27,10 +27,11 @@ namespace gs::mw3 {
 
 struct Mw3SolverOptions {
   bool use_isomorphism = true;
-  DcfrParams dcfr;           // defaults: alpha=1.5, beta=0, gamma=3, reset_at_powers_of_4=true
-  RakeRule rake;             // optional rake (default: unraked)
+  bool compressed_16bit = false;  // opt-in c16 block-floating-point arena (~2x smaller RAM)
+  DcfrParams dcfr;                // defaults: alpha=1.5, beta=0, gamma=3, reset_at_powers_of_4=true
+  RakeRule rake;                  // optional rake (default: unraked)
   Chips odd_chip_unit = 1;
-  int num_threads = 0;       // <= 0: all cores (capped by parallel width)
+  int num_threads = 0;            // <= 0: all cores (capped by parallel width)
   ThreadQos qos = ThreadQos::kUserInteractive;
 };
 
@@ -64,6 +65,8 @@ class Mw3Solver {
   void iterate(int n = 1);  // n alternating 3-player DCFR iterations (seats 0, 1, 2)
   uint32_t iterations() const;
   int num_threads() const;
+  void set_num_threads(int threads, ThreadQos qos);
+  bool compressed_16bit() const;
 
   // ---- Evaluation (average strategy profile) ----
   std::array<double, kPlayers> current_values();
