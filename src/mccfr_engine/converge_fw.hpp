@@ -53,8 +53,9 @@ const char* fw_game_name(FwGame g);  // "class", "flop-set", "full"
 
 // The command line's full-width options (mc11c_converge --trainer fw).
 struct FwArgs {
-  std::string preflop = "dcfr";  // --fw-preflop dcfr|cfr+ (pushfold_exact's algorithms, their default parameters)
-  std::string backend = "cpu";   // --backend cpu|hybrid
+  std::string preflop = "dcfr";        // --fw-preflop dcfr|cfr+ (pushfold_exact's algorithms, their default parameters)
+  std::string postflop_avg = "reach";  // --fw-postflop-avg legacy|linear|dcfr|reach (T0 average weighting)
+  std::string backend = "cpu";         // --backend cpu|hybrid
   double gpu_fraction = -1;      // --gpu-fraction (hybrid; < 0: the device default)
   double gpu_memory_gb = 0;      // --gpu-memory-gb (hybrid; over all engines; 0: the device's free memory)
   int flops_per_iteration = 0;   // --flops-per-iter m (0: full width over the flop set)

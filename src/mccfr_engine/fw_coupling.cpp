@@ -222,6 +222,9 @@ struct TiedRootValues::Impl {
   // Seat pass scratch.
   std::array<double, kK> ro{}, acc{}, part{};
   std::vector<float> w;
+  std::array<std::vector<double>, 2> own_reach;
+  std::array<bool, 2> has_own{false, false};
+  std::vector<float> own_w;
 
   Impl(const pushfold::ClassGame& game, const GameSettings& s, FwPostflopOptions o)
       : cg(&game), settings(&s), opt(std::move(o)) {
@@ -332,6 +335,7 @@ struct TiedRootValues::Impl {
       };
       TiedOptions to;
       to.dcfr = opt.dcfr;
+      to.average_mode = opt.average_mode;
       to.flops_per_iteration = opt.flops_per_iteration;
       to.resident = opt.resident;
       to.seed = opt.seed;
@@ -340,6 +344,17 @@ struct TiedRootValues::Impl {
       nodes.push_back(R.pre);
       roots.push_back(std::move(R));
     }
+  }
+
+  void set_own_reach(int s, std::span<const double> own) {
+    if (s < 0 || s > 1) throw std::invalid_argument("TiedRootValues::set_own_reach: seat 0 or 1");
+    if (own.size() != roots.size() * kK)
+      throw std::invalid_argument("TiedRootValues::set_own_reach: roots x 169 reach");
+    for (const double x : own)
+      if (!(x >= 0) || !std::isfinite(x))
+        throw std::invalid_argument("TiedRootValues::set_own_reach: reach must be finite and >= 0");
+    own_reach[size_t(s)].assign(own.begin(), own.end());
+    has_own[size_t(s)] = true;
   }
 
   // Seat s's rows at every root (mc11c.md §10.2); train: T0's half-iteration of s's engine player.
@@ -388,6 +403,19 @@ struct TiedRootValues::Impl {
         for (size_t j = 0; j < fi.cls.size(); ++j) part[size_t(fi.cls[j])] += double(cfv[j]);
         for (int c = 0; c < kK; ++c) acc[size_t(c)] += wt * part[size_t(c)];
       };
+      if (train && opt.average_mode == TiedAverageMode::kReachWeighted) {
+        const double* own_row = has_own[size_t(s)] ? own_reach[size_t(s)].data() + i * kK : nullptr;
+        h.own_root_reach = [this, own_row](int f, int) -> std::span<const float> {
+          const FlopInfo& fi = flops[size_t(f)];
+          own_w.resize(fi.cls.size());
+          if (own_row) {
+            for (size_t j = 0; j < fi.cls.size(); ++j) own_w[j] = float(own_row[size_t(fi.cls[j])]);
+          } else {
+            std::fill(own_w.begin(), own_w.end(), 1.0f);
+          }
+          return own_w;
+        };
+      }
       if (train)
         R.tied->train_player(p, h);
       else
@@ -464,6 +492,10 @@ void TiedRootValues::end_iteration() {
   if (!impl_->in_iteration) throw std::logic_error("TiedRootValues: end_iteration outside an iteration");
   for (auto& R : impl_->roots) R.tied->end_iteration();
   impl_->in_iteration = false;
+}
+
+void TiedRootValues::set_own_reach(int s, std::span<const double> own_reach) {
+  impl_->set_own_reach(s, own_reach);
 }
 
 void TiedRootValues::seat_rows(int s, std::span<const double> opp_reach, bool train, std::span<double> rows) {

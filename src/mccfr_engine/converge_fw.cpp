@@ -62,6 +62,16 @@ std::string mb(uint64_t bytes) {
   return b;
 }
 
+const char* avg_mode_name(TiedAverageMode mode) {
+  switch (mode) {
+    case TiedAverageMode::kLegacyUnweighted: return "legacy";
+    case TiedAverageMode::kLinear: return "linear";
+    case TiedAverageMode::kDcfrWeighted: return "dcfr";
+    case TiedAverageMode::kReachWeighted: return "reach";
+  }
+  return "?";
+}
+
 }  // namespace
 
 std::unique_ptr<ConvergeTrainer> make_fw_trainer(const rules::PreflopTree& tree, GameSettings settings,
@@ -97,6 +107,24 @@ FwOptions fw_options(FwGame game, const FwArgs& a, uint64_t seed, std::vector<Ga
   if (a.preflop == "dcfr") o.preflop.algorithm = pushfold::Algorithm::kDcfr;
   else if (a.preflop == "cfr+") o.preflop.algorithm = pushfold::Algorithm::kCfrPlus;
   else bad("--fw-preflop dcfr|cfr+, not " + a.preflop);
+  if (a.postflop_avg == "legacy") {
+    o.postflop.average_mode = TiedAverageMode::kLegacyUnweighted;
+    o.postflop.dcfr.gamma = 3.0;
+    o.postflop.dcfr.reset_at_powers_of_4 = true;
+  } else if (a.postflop_avg == "linear") {
+    o.postflop.average_mode = TiedAverageMode::kLinear;
+    o.postflop.dcfr.reset_at_powers_of_4 = false;
+  } else if (a.postflop_avg == "dcfr") {
+    o.postflop.average_mode = TiedAverageMode::kDcfrWeighted;
+    o.postflop.dcfr.gamma = 2.0;
+    o.postflop.dcfr.reset_at_powers_of_4 = false;
+  } else if (a.postflop_avg == "reach") {
+    o.postflop.average_mode = TiedAverageMode::kReachWeighted;
+    o.postflop.dcfr.gamma = 2.0;
+    o.postflop.dcfr.reset_at_powers_of_4 = false;
+  } else {
+    bad("--fw-postflop-avg legacy|linear|dcfr|reach, not " + a.postflop_avg);
+  }
   if (a.backend != "cpu" && a.backend != "hybrid") bad("--backend cpu|hybrid, not " + a.backend);
   if (!fw_backend_available(a.backend)) bad("this build has no GPU device (--backend " + a.backend + ")");
   if (!(a.gpu_fraction <= 1) || !(a.gpu_memory_gb >= 0) || !std::isfinite(a.gpu_memory_gb))
@@ -154,6 +182,7 @@ std::string fw_describe(const FullWidthTrainer& t, const FwOptions& o) {
              : std::string("full width");
     s += o.postflop.resident > 0 ? ", " + std::to_string(o.postflop.resident) + " resident engines a root"
                                  : std::string(", every engine resident");
+    s += "; postflop avg " + std::string(avg_mode_name(o.postflop.average_mode));
     s += "; backend " + o.postflop.engines.backend;
     if (o.postflop.engines.backend == "hybrid") {
       // The budget the engines were built with: --gpu-memory-gb, or the device's free memory at construction

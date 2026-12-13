@@ -576,3 +576,101 @@ TEST(tied_refusals) {
   }
   CHECK(threw);
 }
+
+TEST(tied_averaging_modes_converge_and_deterministic) {
+  // Non-restarted averaging modes (kLinear, kDcfrWeighted, kReachWeighted) avoid the power-of-4 restart spike
+  // at t = 64 (visible right after iteration 64 -> 65), beat kLegacyUnweighted at t = 65, and are bitwise
+  // deterministic across thread counts.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  const std::array<uint32_t, kNumStreets> nb{kStrengthBuckets, kStrengthBuckets, kStrengthBuckets};
+
+  auto run_mode = [&](TiedAverageMode mode, double gamma, bool reset_p4, int threads) {
+    TiedOptions o;
+    o.average_mode = mode;
+    o.dcfr.gamma = gamma;
+    o.dcfr.reset_at_powers_of_4 = reset_p4;
+    o.num_threads = threads;
+    return std::make_unique<TiedTrainer>(tree, std::vector<double>{1.0}, cpu_factory(tree, board, hands, threads), nb,
+                                         strength_buckets, o);
+  };
+
+  auto legacy = run_mode(TiedAverageMode::kLegacyUnweighted, 3.0, true, 4);
+  auto linear = run_mode(TiedAverageMode::kLinear, 2.0, false, 4);
+  auto dcfr = run_mode(TiedAverageMode::kDcfrWeighted, 2.0, false, 4);
+  auto reach = run_mode(TiedAverageMode::kReachWeighted, 2.0, false, 4);
+
+  legacy->iterate(64);
+  linear->iterate(64);
+  dcfr->iterate(64);
+  reach->iterate(64);
+  const double leg64 = legacy->exploitability_pct();
+  const double lin64 = linear->exploitability_pct();
+  const double dcfr64 = dcfr->exploitability_pct();
+  const double rch64 = reach->exploitability_pct();
+
+  // Iteration 65 (t = 64): legacy restarts its cumulative strategy to the single iterate sigma_64.
+  legacy->iterate(1);
+  linear->iterate(1);
+  dcfr->iterate(1);
+  reach->iterate(1);
+  const double leg65 = legacy->exploitability_pct();
+  const double lin65 = linear->exploitability_pct();
+  const double dcfr65 = dcfr->exploitability_pct();
+  const double rch65 = reach->exploitability_pct();
+
+  std::printf("    t=64 -> 65 (%% pot): legacy %.4f -> %.4f, linear %.4f -> %.4f, dcfr %.4f -> %.4f, reach %.4f -> %.4f\n",
+              leg64, leg65, lin64, lin65, dcfr64, dcfr65, rch64, rch65);
+  CHECK(lin65 < leg65);
+  CHECK(dcfr65 < leg65);
+  CHECK(rch65 < leg65);
+  // Non-restarted modes do not jump across the power-of-4 boundary.
+  CHECK(lin65 <= lin64 * 1.05 + 1e-3);
+  CHECK(dcfr65 <= dcfr64 * 1.05 + 1e-3);
+  CHECK(rch65 <= rch64 * 1.05 + 1e-3);
+
+  // Thread-count determinism (1 vs 5 threads) for all three new modes.
+  for (const TiedAverageMode mode :
+       {TiedAverageMode::kLinear, TiedAverageMode::kDcfrWeighted, TiedAverageMode::kReachWeighted}) {
+    auto t1 = run_mode(mode, 2.0, false, 1);
+    auto t5 = run_mode(mode, 2.0, false, 5);
+    t1->iterate(12);
+    t5->iterate(12);
+    CHECK(t1->regrets() == t5->regrets());
+    CHECK(t1->cumulative() == t5->cumulative());
+    CHECK_EQ(t1->exploitability(), t5->exploitability());
+  }
+
+  // Hooks::own_root_reach: passing the solver's own initial weights matches default bitwise; custom weights differ.
+  {
+    auto def = run_mode(TiedAverageMode::kReachWeighted, 2.0, false, 2);
+    auto same = run_mode(TiedAverageMode::kReachWeighted, 2.0, false, 2);
+    auto custom = run_mode(TiedAverageMode::kReachWeighted, 2.0, false, 2);
+    std::array<std::vector<float>, 2> skewed;
+    for (int p = 0; p < 2; ++p) {
+      skewed[size_t(p)].resize(hands[size_t(p)].weights.size());
+      for (size_t i = 0; i < skewed[size_t(p)].size(); ++i)
+        skewed[size_t(p)][i] = (i % 3 == 0) ? 0.0f : float(1 + (i % 5));
+    }
+    def->iterate(6);
+    for (int it = 0; it < 6; ++it) {
+      same->begin_iteration();
+      custom->begin_iteration();
+      for (int p = 0; p < 2; ++p) {
+        TiedTrainer::Hooks hs;
+        hs.own_root_reach = [&hands](int, int pl) -> std::span<const float> { return hands[size_t(pl)].weights; };
+        same->train_player(p, hs);
+        TiedTrainer::Hooks hc;
+        hc.own_root_reach = [&skewed](int, int pl) -> std::span<const float> { return skewed[size_t(pl)]; };
+        custom->train_player(p, hc);
+      }
+      same->end_iteration();
+      custom->end_iteration();
+    }
+    CHECK(def->regrets() == same->regrets());
+    CHECK(def->cumulative() == same->cumulative());
+    CHECK(def->regrets() == custom->regrets());      // own_root_reach only affects average weights, not regrets
+    CHECK(def->cumulative() != custom->cumulative());
+  }
+}

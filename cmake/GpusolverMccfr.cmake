@@ -46,6 +46,17 @@ add_executable(pl8_plo tools/mccfr/pl8_plo.cpp)
 target_include_directories(pl8_plo SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(pl8_plo PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
 
+# PL10c: streaming exact BR, Omaha T0 bucket-tied CFR, and PV5-PV7 evaluation harness.
+add_executable(pl10_eval tools/mccfr/pl10_eval.cpp)
+target_include_directories(pl10_eval PRIVATE ${PROJECT_SOURCE_DIR}/bench)
+target_include_directories(pl10_eval SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(pl10_eval PRIVATE gpusolver_mccfr gpusolver_core gs_mccfr gpusolver_options)
+add_test(NAME pl10_eval_pv5_smoke COMMAND pl10_eval pv5 --smoke --threads 4)
+add_test(NAME pl10_eval_pv6_smoke COMMAND pl10_eval pv6 --smoke --threads 4)
+add_test(NAME pl10_eval_pv7_smoke COMMAND pl10_eval pv7 --smoke --threads 4)
+add_test(NAME pl10_eval_ab_smoke  COMMAND pl10_eval ab  --smoke --threads 4)
+add_test(NAME pl10_eval_pl14_ab_smoke COMMAND pl10_eval pl14-ab --smoke --threads 4)
+
 # MC19 (docs/design/mc19.md): per-class preflop EVs against the strategy of a live job or a saved solution.
 add_executable(mc19_evlive tools/mccfr/mc19_evlive.cpp)
 target_include_directories(mc19_evlive SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)

@@ -93,6 +93,11 @@ class OmahaRiverRanks {
   // PL4k: a process-unique number of this object (keys TerminalScratch's showdown-order cache).
   uint64_t serial() const { return serial_; }
 
+  // PL10: recomputes board slot `b` (0 <= b < num_boards()) in place for `board5` with zero heap reallocations
+  // (caller owns a single-board OmahaRiverRanks per worker for O(n_hands) streaming ranks). Bumps serial_ so
+  // TerminalScratch::order invalidates.
+  void reset_board(int b, bool exactly_two, const HandSet& h0, const HandSet& h1, std::array<Card, 5> board5);
+
  private:
   uint64_t serial_ = 0;
   std::vector<std::array<Card, 5>> boards_;

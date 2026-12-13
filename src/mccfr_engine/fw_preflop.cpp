@@ -42,7 +42,7 @@ struct FwPreflopCfr::Impl {
   std::vector<double> reach, tcfv, val;    // scratch: edge reach, terminal rows, node values of one seat
   // The roots: root i is preflop node root_node[i], terminal root_term[i] of the class game.
   std::vector<int32_t> root_node, root_term;
-  std::vector<double> opp_reach, rows;  // roots x K
+  std::vector<double> opp_reach, own_reach, rows;  // roots x K
 
   Impl(const pushfold::ClassGame& game, FwPreflopOptions o, FwRootValues* r) : g(&game), opt(o), roots(r) {
     if (game.seats() != 2)
@@ -73,6 +73,7 @@ struct FwPreflopCfr::Impl {
       root_term.push_back(term_of_node[size_t(node)]);
     }
     opp_reach.assign(root_node.size() * K, 0.0);
+    own_reach.assign(root_node.size() * K, 0.0);
     rows.assign(root_node.size() * K, 0.0);
   }
 
@@ -93,8 +94,15 @@ struct FwPreflopCfr::Impl {
         std::fill(o, o + K, 1.0);
       else
         std::copy_n(reach.data() + size_t(e) * K, K, o);
+      const int32_t eo = g->last_edge(root_node[i], s);
+      double* own = own_reach.data() + i * K;
+      if (eo < 0)
+        std::fill(own, own + K, 1.0);
+      else
+        std::copy_n(reach.data() + size_t(eo) * K, K, own);
     }
     preflop_s += seconds_since(t0);
+    roots->set_own_reach(s, own_reach);
     std::fill(rows.begin(), rows.end(), 0.0);
     roots->seat_rows(s, opp_reach, train, rows);
     t0 = std::chrono::steady_clock::now();

@@ -29,6 +29,9 @@ class FwRootValues {
   // Training iteration bracket: begin_iteration(), seat_rows(0, ..., true), seat_rows(1, ..., true), end_iteration().
   virtual void begin_iteration() = 0;
   virtual void end_iteration() = 0;
+  // Optional: provides seat s's own preflop reach to each root (roots x 169 classes) before seat_rows(s, ...).
+  // Used by TiedRootValues for reach-weighted postflop averaging (TiedAverageMode::kReachWeighted).
+  virtual void set_own_reach(int /*s*/, std::span<const double> /*own_reach*/) {}
   // Seat s's terminal rows at every root under the current profile. opp_reach[i * 169 + c]: the other seat's
   // preflop reach of class c to root i (the product of its own action probabilities on the path,
   // ClassGame::edge_reach at its last edge into the root; 1 if it has not acted). Writes rows[i * 169 + c] in the
