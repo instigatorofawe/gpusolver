@@ -13,6 +13,7 @@ E / W / U / L / S = GUI and v0.2 (gui.md), MC = MCCFR (preflop_scope.md §8), UA
 - [ui_layout_plan.md](ui_layout_plan.md): iSolver layout plan: PioSolver-familiar screens (L1–L4) and the revised v0.2 UI packages
 - [preflop_scope.md](preflop_scope.md): Preflop and full-game MCCFR: scope and design (2 → 6 → 9-10 players)
 - [unified_app.md](unified_app.md): One app for preflop, postflop and (later) PLO: scope
+- [trainer.md](trainer.md): TR: a trainer (play against the solver: postflop and preflop drills, end-to-end 6-max, multiway; actual and luck-adjusted results): scope
 - [plo_scope.md](plo_scope.md): Pot-limit Omaha (PLO): scope and design (abstracted MCCFR first, exact HU subgames as reference)
 - [plo_ui.md](plo_ui.md): PLO in iSolver: the UI design for PL7
 
