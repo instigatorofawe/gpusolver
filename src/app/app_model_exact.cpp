@@ -15,6 +15,8 @@
 #include "app/deep_link.hpp"
 #include "app/errors.hpp"
 #include "app/live_seats.hpp"
+#include "app/spot_estimate.hpp"
+#include "app/three_way.hpp"
 #include "gpusolver/api/canon.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -60,6 +62,18 @@ void show_at(Workspace& w, const std::string& path) {
     w.browser().go_to(p);
   else
     w.document().set_ui_state(p, w.browser().view().encode());
+}
+
+bool mw3_prefers_c16(const std::string& spot_json) {
+  const gs::api::Estimate est = gs::api::estimate(
+      spot_json, {"mw3_postflop", 0, gs::api::Performance::kBalanced, R"({"isomorphism":true})"});
+  return mw3_estimate_prefers_c16(est);
+}
+
+bool options_use_c16(const std::string& options_json) {
+  if (options_json.empty()) return false;
+  const json j = json::parse(options_json, nullptr, false);
+  return j.is_object() && j.value("compressed_16bit", false);
 }
 
 }  // namespace
@@ -188,7 +202,7 @@ void AppModel::exact_lookup(Workspace& blueprint, const std::string& path, std::
       q.with_line = false;
       l->bp_root = src->navigate(q).node;
       if (!store) store = open_own_store(own->mu, own->root, own->store, root);
-      if (store) l->library = library_exact_solves(*store, l->proj.spot_key);
+      if (store) l->library = library_exact_solves(*store, l->proj.spot_key, int(l->proj.seats.size()));
     }
     post([l, alive, then] {
       if (alive.expired()) return;
@@ -224,19 +238,25 @@ ExactLink AppModel::link_for(const ExactLookup& l, const ExactSolveRecord* hit, 
 }
 
 Workspace* AppModel::start_exact_solve(const std::string& spot_json, const std::string& name, const std::string& path,
-                                       ExactLink link, Outcome* outcome) {
+                                       ExactLink link, Outcome* outcome, bool prefer_c16) {
   SpotDocument d;
   d.name = name;
   d.spot_json = spot_json;
+  const bool mw3 = is_three_way_spot(spot_json);
   SpotDocument::Engine e;
-  e.engine_id = engine_id_;  // the app's heads-up engine (hu_postflop; a stub under the gate)
+  e.engine_id = mw3 ? std::string("mw3_postflop") : engine_id_;
   e.threads = settings_.current().solver.threads;
   e.perf = settings_.current().solver.perf;
   json opts = json::object();
+  if (mw3) {
+    opts["isomorphism"] = true;
+    if (prefer_c16) opts["compressed_16bit"] = true;
+  }
   const json df = json::parse(link.derived_from_json.empty() ? "null" : link.derived_from_json, nullptr, false);
   if (df.is_object()) opts["derived_from"] = df;  // provenance.derived_from of the solve and of every save
   e.options_json = opts.dump();
   d.engine = e;
+  if (mw3) d.targets = settings_.current().targets();  // respect Settings' accuracy target and max iterations
   d.last_path = path.empty() ? "-" : path;  // the browser opens the solve at the node the command came from
   Workspace* w = new_window(std::move(d));
   w->set_tab(Tab::kBrowser);  // the solve as it runs, at the node the command came from
@@ -253,7 +273,7 @@ void AppModel::solve_flop_exactly(Workspace& blueprint, ExactDone done) {
   const std::string path = blueprint.browser().path();
   if (!blueprint.browser().source() || !flop_decision_of(path)) {
     ExactResult r;
-    r.status = {Code::kInvalidArgument, "go to a flop of a heads-up line first", path};
+    r.status = {Code::kInvalidArgument, "go to a flop of a 2-way or 3-way line first", path};
     r.message = "Solve This Flop Exactly: choose a flop first";
     done(r);
     return;
@@ -280,26 +300,25 @@ void AppModel::solve_flop_exactly(Workspace& blueprint, ExactDone done) {
       done(r);
       return;
     }
-    std::optional<ExactSolveRecord> hit = session_hit(l.proj.spot_key);
-    if (!hit && !l.library.empty()) hit = l.library.front();
-    if (hit) {
-      ExactLink link = link_for(l, &*hit, *bp);
+    auto open_hit = [this, bp, path, done](const ExactLookup& lookup, const ExactSolveRecord& rec_in) {
+      ExactResult res;
+      ExactLink link = link_for(lookup, &rec_in, *bp);
       const gs::api::PathTranslation t = gs::api::to_projected_path(link.link_json, path, {});
-      r.path = t.status.ok() ? t.path : "-";
-      Workspace* w = hit->window && alive(hit->window) ? hit->window : nullptr;
+      res.path = t.status.ok() ? t.path : "-";
+      Workspace* w = rec_in.window && alive(rec_in.window) ? rec_in.window : nullptr;
       if (w) {
-        show_at(*w, r.path);
+        show_at(*w, res.path);
       } else {
-        const bool existed = find(hit->file) != nullptr;
+        const bool existed = find(rec_in.file) != nullptr;
         Status st;
-        w = open_at(hit->file, r.path, std::nullopt, &st);
+        w = open_at(rec_in.file, res.path, std::nullopt, &st);
         if (!w) {
-          r.status = st;
-          r.message = "Cannot open the exact solve " + hit->file.filename().string() + ": " + describe(st);
-          done(r);
+          res.status = st;
+          res.message = "Cannot open the exact solve " + rec_in.file.filename().string() + ": " + describe(st);
+          done(res);
           return;
         }
-        r.created = !existed;
+        res.created = !existed;
       }
       // Keep the exact half of the root values a window already has for this solve.
       if (const ExactLink* old = w->exact_link_state()) {
@@ -309,37 +328,76 @@ void AppModel::solve_flop_exactly(Workspace& blueprint, ExactDone done) {
         link.root.exact_queried = old->root.exact_queried;
       }
       w->set_exact_link(std::move(link));
-      ExactSolveRecord rec = *hit;
+      ExactSolveRecord rec = rec_in;
       rec.window = w;
       note_exact(std::move(rec));
-      r.window = w;
-      r.message = std::string(hit->window ? "Showing" : "Opened") + " the exact solve of this flop" +
-                  (hit->exploitability_pct ? " (" + pct(*hit->exploitability_pct) + ")" : std::string());
-      it->second.a.hit = synced(*hit);
-      done(r);
+      res.window = w;
+      res.message = std::string(rec_in.window ? "Showing" : "Opened") + " the exact solve of this flop" +
+                    (rec_in.exploitability_pct ? " (" + pct(*rec_in.exploitability_pct) + ")" : std::string());
+      if (auto av = std::find_if(availability_.begin(), availability_.end(), [&](const auto& p) { return p.first == bp; });
+          av != availability_.end()) {
+        av->second.a.hit = synced(rec_in);
+      }
+      done(res);
+    };
+    std::optional<ExactSolveRecord> hit = session_hit(l.proj.spot_key);
+    if (!hit && !l.library.empty()) hit = l.library.front();
+    if (hit) {
+      open_hit(l, *hit);
       return;
     }
-    ExactLink link = link_for(l, nullptr, *bp);
-    std::string root_line = l.proj.root_path;
-    if (const size_t d = root_line.rfind("/D"); d != std::string::npos) root_line = root_line.substr(0, d);
-    const auto info = parse_exact_link(l.proj.derived_from_json);
-    Outcome o;
-    Workspace* w = start_exact_solve(l.proj.spot_json, exact_document_name(info ? info->board : "", root_line),
-                                     l.proj.projected_path, std::move(link), &o);
-    ExactSolveRecord rec;
-    rec.spot_key = l.proj.spot_key;
-    rec.spot_json = l.proj.spot_json;
-    rec.derived_from_json = l.proj.derived_from_json;
-    rec.window = w;
-    note_exact(rec);
-    r.window = w;
-    r.created = true;
-    r.solving = o.status.ok();
-    r.outcome = o;
-    r.status = o.status;
-    r.path = l.proj.projected_path;
-    r.message = o.status.ok() ? "Solving this flop exactly in a new window" : "Solve This Flop Exactly: " + describe(o.status);
-    done(r);
+    auto launch = [this, bp, done](const ExactLookup& lookup, bool prefer_c16) {
+      ExactResult res;
+      ExactLink link = link_for(lookup, nullptr, *bp);
+      std::string root_line = lookup.proj.root_path;
+      if (const size_t d = root_line.rfind("/D"); d != std::string::npos) root_line = root_line.substr(0, d);
+      const auto info = parse_exact_link(lookup.proj.derived_from_json);
+      Outcome o;
+      Workspace* w = start_exact_solve(lookup.proj.spot_json, exact_document_name(info ? info->board : "", root_line),
+                                       lookup.proj.projected_path, std::move(link), &o, prefer_c16);
+      ExactSolveRecord rec;
+      rec.spot_key = lookup.proj.spot_key;
+      rec.spot_json = lookup.proj.spot_json;
+      rec.derived_from_json = lookup.proj.derived_from_json;
+      rec.window = w;
+      note_exact(rec);
+      res.window = w;
+      res.created = true;
+      res.solving = o.status.ok();
+      res.outcome = o;
+      res.status = o.status;
+      res.path = lookup.proj.projected_path;
+      res.message = o.status.ok()
+                        ? (lookup.proj.seats.size() == 3 ? "Solving this 3-way flop exactly in a new window"
+                                                         : "Solving this flop exactly in a new window")
+                        : "Solve This Flop Exactly: " + describe(o.status);
+      done(res);
+    };
+    if (l.proj.seats.size() == 3) {
+      // Only estimate mw3_postflop memory when actually launching a new 3-way solve, off the UI thread.
+      auto lookup_copy = std::make_shared<ExactLookup>(l);
+      std::weak_ptr<bool> alive_flag = exact_alive_;
+      UiPoster post = post_;
+      exact_worker_.submit([this, bp, alive_flag, post, lookup_copy, open_hit, launch, done]() mutable {
+        const bool prefer_c16 = mw3_prefers_c16(lookup_copy->proj.spot_json);
+        post([this, bp, alive_flag, lookup_copy, prefer_c16, open_hit, launch, done] {
+          if (alive_flag.expired()) return;
+          if (!alive(bp)) {
+            ExactResult cancelled;
+            cancelled.status = {Code::kCancelled, "the blueprint window closed", ""};
+            done(cancelled);
+            return;
+          }
+          if (const auto late_hit = session_hit(lookup_copy->proj.spot_key)) {
+            open_hit(*lookup_copy, *late_hit);
+            return;
+          }
+          launch(*lookup_copy, prefer_c16);
+        });
+      });
+      return;
+    }
+    launch(l, false);
   });
 }
 
@@ -463,25 +521,62 @@ void AppModel::solve_further(Workspace& exact, ExactDone done) {
   next.root.exact_queried = false;
   const std::string spot = exact.active_spot_json();
   const auto info = parse_exact_link(next.derived_from_json);
-  std::string root_line = info ? info->root : std::string();
-  Outcome o;
-  Workspace* w = start_exact_solve(spot, exact_document_name(info ? info->board : "", root_line), exact.browser().path(),
-                                   next, &o);
+  const std::string doc_name = exact_document_name(info ? info->board : "", info ? info->root : std::string());
+  const std::string cur_path = exact.browser().path();
+  bool prefer_c16 = false;
+  bool need_mw3_estimate = false;
+  if (is_three_way_spot(spot)) {
+    if (const auto& eng = exact.document().doc().engine) prefer_c16 = options_use_c16(eng->options_json);
+    if (!prefer_c16 && exact.browser().source()) {
+      const json prov = json::parse(exact.browser().source()->provenance_json(), nullptr, false);
+      if (prov.is_object() && prov.contains("options") && prov["options"].is_object())
+        prefer_c16 = prov["options"].value("compressed_16bit", false);
+    }
+    need_mw3_estimate = !prefer_c16;
+  }
   l->offer_solve_further = false;
-  ExactSolveRecord rec;
-  rec.spot_key = gs::api::spot_key_v3(spot).spot_key;
-  rec.spot_json = spot;
-  rec.derived_from_json = next.derived_from_json;
-  rec.window = w;
-  note_exact(rec);
-  r.window = w;
-  r.created = true;
-  r.solving = o.status.ok();
-  r.outcome = o;
-  r.status = o.status;
-  r.message = o.status.ok() ? "Solving the spot again in a new window (a Standard save cannot continue)"
-                            : "Solve Further: " + describe(o.status);
-  done(r);
+  auto finish = [this, spot, doc_name, cur_path, next = std::move(next), done](bool use_c16,
+                                                                               const std::string& spot_key) mutable {
+    ExactResult res;
+    const std::string df_json = next.derived_from_json;
+    Outcome o;
+    Workspace* w = start_exact_solve(spot, doc_name, cur_path, std::move(next), &o, use_c16);
+    ExactSolveRecord rec;
+    rec.spot_key = spot_key;
+    rec.spot_json = spot;
+    rec.derived_from_json = df_json;
+    rec.window = w;
+    note_exact(rec);
+    res.window = w;
+    res.created = true;
+    res.solving = o.status.ok();
+    res.outcome = o;
+    res.status = o.status;
+    res.message = o.status.ok() ? "Solving the spot again in a new window (a Standard save cannot continue)"
+                                : "Solve Further: " + describe(o.status);
+    done(res);
+  };
+  if (need_mw3_estimate) {
+    Workspace* ex = &exact;
+    std::weak_ptr<bool> alive_flag = exact_alive_;
+    UiPoster post = post_;
+    exact_worker_.submit([spot, ex, alive_flag, post, finish = std::move(finish), done, this]() mutable {
+      const bool use_c16 = mw3_prefers_c16(spot);
+      const std::string key = gs::api::spot_key_v3(spot).spot_key;
+      post([use_c16, key, ex, alive_flag, finish = std::move(finish), done, this]() mutable {
+        if (alive_flag.expired()) return;
+        if (!alive(ex)) {
+          ExactResult cancelled;
+          cancelled.status = {Code::kCancelled, "the exact solve window closed", ""};
+          done(cancelled);
+          return;
+        }
+        finish(use_c16, key);
+      });
+    });
+    return;
+  }
+  finish(prefer_c16, gs::api::spot_key_v3(spot).spot_key);
 }
 
 // ---- The blueprint's link bar ----------------------------------------------------------------------------------
@@ -534,9 +629,15 @@ LinkBar AppModel::link_bar(const Workspace& w) const {
     if (!info) return b;
     b.visible = true;
     std::string who = !link->blueprint_title.empty() ? link->blueprint_title : std::string("its blueprint");
-    b.text = "Exact for the heads-up projection of " + info->path + " in " + who;
-    b.tip = "The blueprint's line as a heads-up spot: the cards of folded players are ignored and both seats play "
-            "the effective stack. Root values: the blueprint's are estimates (≈).";
+    if (info->is_three_way()) {
+      b.text = "Exact for the 3-way projection of " + info->path + " in " + who;
+      b.tip = "The blueprint's line as a 3-way postflop spot: the cards of preflop-folded players are ignored and "
+              "each seat plays its effective stack behind. Root values: the blueprint's are estimates (≈).";
+    } else {
+      b.text = "Exact for the heads-up projection of " + info->path + " in " + who;
+      b.tip = "The blueprint's line as a heads-up spot: the cards of folded players are ignored and both seats play "
+              "the effective stack. Root values: the blueprint's are estimates (≈).";
+    }
     NumberFormat f;
     f.units = w.browser().view().units;
     f.big_blind = spot_big_blind(w.active_spot_json());
@@ -552,18 +653,23 @@ LinkBar AppModel::link_bar(const Workspace& w) const {
   const BrowserSnapshot* snap = w.browser().snapshot();
   if (!snap || !exact_solve_applies(snap->node())) return b;
   b.visible = true;
+  const bool mw3 = three_way_pot(snap->node());
   const auto a = availability(w);
   if (!a) {
-    b.text = "Heads-up flop: the values here are blueprint estimates";
+    b.text = mw3 ? "3-way flop: the values here are blueprint estimates"
+                 : "Heads-up flop: the values here are blueprint estimates";
     b.buttons = {{"Solve This Flop Exactly", "analysis.solve_exact"}};
   } else if (!a->status.ok()) {
     b.text = "This flop cannot be solved exactly: " + a->status.message;
   } else if (a->hit) {
-    b.text = a->solving ? "An exact solve of this flop is running" : "Exact solution available for this flop";
+    b.text = mw3 ? (a->solving ? "An exact 3-way solve of this flop is running"
+                               : "Exact 3-way solution available for this flop")
+                 : (a->solving ? "An exact solve of this flop is running" : "Exact solution available for this flop");
     if (a->hit->exploitability_pct) b.detail = "Exploitability " + pct(*a->hit->exploitability_pct);
     b.buttons = {{"Open Exact Solution", "analysis.solve_exact"}};
   } else {
-    b.text = "Heads-up flop: no exact solution yet (the values here are blueprint estimates)";
+    b.text = mw3 ? "3-way flop: no exact solution yet (the values here are blueprint estimates)"
+                 : "Heads-up flop: no exact solution yet (the values here are blueprint estimates)";
     b.buttons = {{"Solve This Flop Exactly", "analysis.solve_exact"}};
   }
   return b;
@@ -671,7 +777,7 @@ void AppModel::compare_with_blueprint(Workspace& exact, std::function<void(const
       cc->status = cc->before.status;
     else if (!cc->after.status.ok())
       cc->status = cc->after.status;
-    cc->before = two_seat_view(cc->before);
+    cc->before = three_way_pot(cc->before) ? three_seat_pot_view(cc->before) : two_seat_view(cc->before);
     cc->after = permute_node_suits(cc->after, back);
     cc->before_label = "Blueprint";
     cc->after_label = "Exact";

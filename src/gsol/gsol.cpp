@@ -884,6 +884,7 @@ FileInfo read_info(const std::string& path) {
       throw FormatError("gs.sol: a \"" + game + "\" solution is not a heads-up postflop one" +
                         (game == "nlhe_preflop" || game == "nlhe_blueprint" || game == "nlhe_postflop3" ? std::string(" (the nlhe_mccfr engine opens it)")
                          : game == "hu_postflop_omaha" ? std::string(" (the hu_postflop_omaha engine opens it)")  // PL5
+                         : game == "mw3_postflop" ? std::string(" (the mw3_postflop engine opens it)")
                                                 : std::string(": it needs an engine this version does not have")));
     if (fi.header["seats"].as_int("seats") != 2) throw FormatError("gs.sol: a hu_postflop solution has 2 seats");
   } catch (const std::invalid_argument& e) {

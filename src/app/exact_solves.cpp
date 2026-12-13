@@ -7,6 +7,7 @@
 
 #include "app/cards.hpp"
 #include "app/live_seats.hpp"
+#include "app/spot_estimate.hpp"
 
 namespace gs::app {
 
@@ -90,8 +91,8 @@ std::optional<std::string> flop_decision_of(const std::string& path) {
 bool exact_solve_applies(const gs::api::NodeView& node) {
   if (!postflop_node(node) || node.seats.size() < 2) return false;
   if (!flop_decision_of(node.header.path)) return false;
-  // MC14: not in a three-way pot, even with two seats left after a postflop fold (the exact engine is heads-up).
-  if (node.flags.pot_players > 2) return false;
+  if (node.flags.pot_players > 3) return false;
+  if (node.flags.pot_players == 3) return true;
   const bool terminal = node.header.kind == gs::api::NodeKind::kTerminalFold ||
                         node.header.kind == gs::api::NodeKind::kTerminalShowdown;
   return node.live_seats.size() == 2 || terminal;
@@ -108,6 +109,7 @@ std::optional<ExactLinkInfo> parse_exact_link(const std::string& derived_from_js
   const json d = json::parse(derived_from_json.empty() ? "null" : derived_from_json, nullptr, false);
   if (!d.is_object()) return std::nullopt;
   ExactLinkInfo l;
+  l.kind = str_or(d, "kind");
   l.solution_id = str_or(d, "solution_id");
   l.source_spot_key = str_or(d, "source_spot_key");
   l.path = str_or(d, "path");
@@ -182,9 +184,11 @@ gs::api::NodeView permute_node_suits(const gs::api::NodeView& v, const SuitPerm&
   return out;
 }
 
-std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const std::string& spot_key) {
+std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const std::string& spot_key,
+                                                   int seat_count) {
   std::vector<ExactSolveRecord> out;
   if (spot_key.empty()) return out;
+  const std::string want_engine = seat_count == 3 ? "mw3_postflop" : "hu_postflop";
   const json q = {{"schema", "gs.store.query/1"},
                   {"spot_key", spot_key},
                   {"include_missing", false},
@@ -194,7 +198,7 @@ std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const 
   if (!list.is_object() || !list.contains("records") || !list["records"].is_array()) return out;
   for (const json& r : list["records"]) {
     if (!r.is_object() || r.value("missing", false)) continue;
-    if (str_or(r, "engine") != "hu_postflop") continue;
+    if (str_or(r, "engine") != want_engine) continue;
     ExactSolveRecord e;
     e.spot_key = str_or(r, "spot_key");
     e.solution_id = str_or(r, "solution_id");
@@ -227,29 +231,37 @@ std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const 
 
 void set_blueprint_root(RootValues& r, const gs::api::NodeView& n) {
   if (!n.status.ok()) return;
-  const gs::api::NodeView v = two_seat_view(n);
-  if (v.seats.size() != 2) return;
-  r.seats = {v.seats[0].id, v.seats[1].id};
+  const gs::api::NodeView v = three_way_pot(n) ? three_seat_pot_view(n) : two_seat_view(n);
+  const size_t k = v.seats.size();
+  if (k != 2 && k != 3) return;
+  r.seats.clear();
+  r.seats.reserve(k);
+  for (size_t i = 0; i < k; ++i) r.seats.push_back(v.seats[i].id);
   r.pot = double(v.header.pot);
-  if (v.seat_ev.size() == 2) r.blueprint_ev = v.seat_ev;
-  if (v.seat_equity.size() == 2) r.blueprint_equity = v.seat_equity;
+  if (v.seat_ev.size() == k) r.blueprint_ev = v.seat_ev;
+  if (v.seat_equity.size() == k) r.blueprint_equity = v.seat_equity;
   r.blueprint_estimated = v.values_estimated;
 }
 
 void set_exact_root(RootValues& r, const gs::api::NodeView& n) {
-  if (!n.status.ok() || n.seats.size() != 2) return;
-  if (r.seats.empty()) r.seats = {n.seats[0].id, n.seats[1].id};
+  const size_t k = n.seats.size();
+  if (!n.status.ok() || (k != 2 && k != 3)) return;
+  if (r.seats.empty()) {
+    r.seats.reserve(k);
+    for (size_t i = 0; i < k; ++i) r.seats.push_back(n.seats[i].id);
+  }
+  if (r.seats.size() != k) return;
   if (r.pot <= 0) r.pot = double(n.header.pot);
-  if (n.seat_ev.size() == 2) r.exact_ev = n.seat_ev;
-  if (n.seat_equity.size() == 2) r.exact_equity = n.seat_equity;
+  if (n.seat_ev.size() == k) r.exact_ev = n.seat_ev;
+  if (n.seat_equity.size() == k) r.exact_equity = n.seat_equity;
 }
 
 std::string root_values_text(const RootValues& r, const NumberFormat& f) {
-  if (r.seats.size() != 2 || (!r.has_blueprint() && !r.has_exact())) return {};
+  if ((r.seats.size() != 2 && r.seats.size() != 3) || (!r.has_blueprint() && !r.has_exact())) return {};
   std::string s = "Root EV, blueprint";
   s += r.has_blueprint() && r.blueprint_estimated ? " (≈)" : "";
   s += " → exact:";
-  for (size_t i = 0; i < 2; ++i) {
+  for (size_t i = 0; i < r.seats.size(); ++i) {
     const std::string b = r.has_blueprint() ? f.ev(r.blueprint_ev[i], r.pot) : "–";
     const std::string e = r.has_exact() ? f.ev(r.exact_ev[i], r.pot) : "–";
     s += std::string(i ? " ·" : "") + " " + r.seats[i] + " " + b + " → " + e;
@@ -260,6 +272,12 @@ std::string root_values_text(const RootValues& r, const NumberFormat& f) {
 std::string exact_document_name(const std::string& board, const std::string& root_path) {
   std::string line = root_path.empty() || root_path == "-" ? std::string("root") : root_path;
   return board + " exact (" + line + ")";
+}
+
+bool mw3_estimate_prefers_c16(const gs::api::Estimate& est) {
+  if (!est.status.ok()) return false;
+  if (est.bytes_available == 0) return !est.fits_ram;
+  return !est.fits_ram || check_memory(est.bytes, est.bytes_available, 1.0) == MemoryCheck::kExceeds;
 }
 
 }  // namespace gs::app

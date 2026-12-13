@@ -43,7 +43,7 @@ bool folded_in_pot(const gs::api::NodeView& n, int seat);
 // The seats the panels list: the pot's three seats in a three-way pot (UA4; a folded one too, marked), live_seats
 // [OOP, IP] at a postflop node with exactly two of them, else every seat.
 std::vector<int> panel_seats(const gs::api::NodeView& n);
-// UA4: why a heads-up-only view (runouts, Solve This Flop Exactly, node locking) is off at this node: "" when the node
+// UA4: why a heads-up-only view (runouts, the runout strip, node locking) is off at this node: "" when the node
 // is not in a three-way pot, else a sentence for the status line and tooltips. heads_up_only_suffix() is the menu
 // title's short form, " (heads-up pots only)".
 std::string heads_up_only_reason(const gs::api::NodeView& n, std::string_view view_name);
@@ -51,6 +51,10 @@ std::string heads_up_only_suffix(const gs::api::NodeView& n);
 // The two-seat view (gs::api::live_seat_view): rows [OOP, IP], Seat::index the solution's seat. Any other view is
 // returned as it is.
 gs::api::NodeView two_seat_view(const gs::api::NodeView& n);
+// The three-seat pot view for a three-way pot inside an N-seat solution: rows [OOP, MID, IP] (pot_seat_list(n)) at
+// indices {0, 1, 2}, with Seat::index kept as the solution's seat and actor / action seats / live_seats remapped to
+// {0, 1, 2}. Returned as it is when not a three-way pot, pot_seat_list(n) is not 3 seats, or already {0, 1, 2} of 3.
+gs::api::NodeView three_seat_pot_view(const gs::api::NodeView& n);
 // The row of solution seat `seat` in two_seat_view(n): 0 or 1, -1 when that seat is not live there; `seat` itself
 // when the view is not mapped.
 int live_row(const gs::api::NodeView& n, int seat);

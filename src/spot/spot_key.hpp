@@ -30,6 +30,7 @@
 namespace gs::spot {
 
 struct HuSpot;
+struct MultiwaySpot;
 
 inline constexpr int kSpotKeyVersion = 3;
 
@@ -47,6 +48,8 @@ struct SpotKeyResult {
 
 // The key of a spot check() accepted: its compiled HU spot and normalized JSON.
 SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json);
+// The suit-canonical key of a 3-seat postflop spot check_multiway() accepted.
+SpotKeyResult spot_key_of(const MultiwaySpot& mw, const std::string& normalized_json);
 // check() + spot_key_of() for any gs.spot/2 or gs.spotdoc/2 text (gs::api::spot_key_v3, Store rescans).
 SpotKeyResult spot_key(const std::string& spot_json);
 

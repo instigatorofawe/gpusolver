@@ -31,9 +31,9 @@ class Workspace;
 std::optional<std::string> flop_decision_of(const std::string& path);
 
 // Whether Solve This Flop Exactly applies at `node` of a preflop-rooted solution: an answered postflop node (the
-// flop decision or below it) with exactly two live seats, and a flop on the path; never in a three-way pot
-// (NodeFlags::pot_players 3, MC14). The projection itself may still refuse (a root without a postflop tree, an
-// empty range): the command reports that.
+// flop decision or below it) in a 2-way or 3-way pot, and a flop on the path. Never at standalone postflop solves
+// (no flop deal step on the path) or 4+ way pots. The projection itself may still refuse (a root without a postflop
+// tree, an empty range): the command reports that.
 bool exact_solve_applies(const gs::api::NodeView& node);
 
 // provenance.derived_from of a provenance JSON ("" without one or for malformed text), compact.
@@ -41,13 +41,15 @@ std::string derived_from_of(const std::string& provenance_json);
 
 // The parts of a derived_from object the app shows (gsol_format.md §3.1).
 struct ExactLinkInfo {
+  std::string kind;             // "hu_flop_projection" or "mw3_flop_projection"
   std::string solution_id;      // the blueprint file's solution id ("" when projected from a live job)
   std::string source_spot_key;  // the blueprint's spot key
   std::string path;             // the blueprint flop decision "<prefix>/D<flop>"
   std::string root;             // the flop root (preflop line)
   std::string board;            // the flop as dealt in `path`
-  std::vector<std::string> seat_ids;  // [OOP, IP] in the blueprint
+  std::vector<std::string> seat_ids;  // [OOP, IP] or [OOP, MID, IP] in the blueprint
   std::array<uint8_t, 4> suit_map{0, 1, 2, 3};  // translation.suit_map: blueprint suit -> projected suit
+  bool is_three_way() const { return kind == "mw3_flop_projection" || seat_ids.size() == 3; }
 };
 std::optional<ExactLinkInfo> parse_exact_link(const std::string& derived_from_json);
 
@@ -81,31 +83,39 @@ struct ExactSolveRecord {
   Workspace* window = nullptr;  // the window showing it in this session (nullptr: closed, or from the library)
   bool resumable() const { return save_mode == "full"; }
 };
-// The library's saved solves of `spot_key` on the heads-up engine whose files exist, the least exploitable first
-// (unknown last), then the newest. Blocking (SQLite; call it off the UI thread). Empty on any error.
-std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const std::string& spot_key);
+// The library's saved solves of `spot_key` on the exact engine (`hu_postflop` for 2 seats, `mw3_postflop` for 3
+// seats) whose files exist, the least exploitable first (unknown last), then the newest. Blocking (SQLite; call it
+// off the UI thread). Empty on any error.
+std::vector<ExactSolveRecord> library_exact_solves(gs::api::Store& store, const std::string& spot_key,
+                                                   int seat_count = 2);
 
-// Root values side by side ([OOP, IP], chips won from the pot as it stands; Pio convention as NodeView).
+// Root values side by side ([OOP, IP] or [OOP, MID, IP], chips won from the pot as it stands, matching NodeView).
 struct RootValues {
-  std::vector<std::string> seats;  // [OOP, IP] ids
+  std::vector<std::string> seats;  // [OOP, IP] or [OOP, MID, IP] ids
   double pot = 0;
   gs::api::DoubleVec blueprint_ev, blueprint_equity;  // empty until known
   gs::api::DoubleVec exact_ev, exact_equity;
   uint32_t exact_iteration = 0;     // the job's values iteration when the exact half was asked for
   bool exact_queried = false;       // the exact half was asked for (AppModel::refresh_exact_root)
   bool blueprint_estimated = true;  // sampled values (MC10 blueprints)
-  bool has_blueprint() const { return blueprint_ev.size() == 2; }
-  bool has_exact() const { return exact_ev.size() == 2; }
+  bool has_blueprint() const {
+    return (seats.size() == 2 || seats.size() == 3) && blueprint_ev.size() == seats.size();
+  }
+  bool has_exact() const { return (seats.size() == 2 || seats.size() == 3) && exact_ev.size() == seats.size(); }
 };
-// Fills the blueprint half from the blueprint's flop decision (any seat count: the live pair, [OOP, IP]).
+// Fills the blueprint half from the blueprint's flop decision (any seat count: [OOP, IP] or [OOP, MID, IP]).
 void set_blueprint_root(RootValues& r, const gs::api::NodeView& blueprint_flop_decision);
-// Fills the exact half from the exact solve's root.
+// Fills the exact half from the exact solve's root (2-seat or 3-seat).
 void set_exact_root(RootValues& r, const gs::api::NodeView& exact_root);
 // "Root EV, blueprint → exact: BB 4.1 → 3.9 · SB 5.9 → 6.1 (bb)"; the missing half as "–"; "" when neither is known.
 std::string root_values_text(const RootValues& r, const NumberFormat& f);
 
 // The heads-up exact spot's document name: "<board> exact (<line>)".
 std::string exact_document_name(const std::string& board, const std::string& root_path);
+
+// Whether an mw3_postflop memory estimate should enable 16-bit compressed storage: true whenever the default
+// f32 arena does not fit (including when c16 also exceeds RAM, so c16's smaller requirement is attempted/reported).
+bool mw3_estimate_prefers_c16(const gs::api::Estimate& est);
 
 // What an exact solve's window knows about its blueprint (Workspace::exact_link).
 struct ExactLink {

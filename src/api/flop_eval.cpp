@@ -273,6 +273,7 @@ std::string richer_spot(const std::string& spot_json, int player, const std::str
 }
 
 FlopEval evaluate_flop(const Projection& proj, const session::AbstractRootPolicy& pol, const FlopEvalQuery& q) {
+  if (pol.players == 3) return evaluate_flop_mw3(proj, pol, q);
   using clock = std::chrono::steady_clock;
   FlopEval out;
   const auto t_all = clock::now();

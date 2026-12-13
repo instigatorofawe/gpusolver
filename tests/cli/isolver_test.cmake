@@ -584,6 +584,104 @@ elseif(CASE STREQUAL "eval")
   run(1 eval bp.isol --path C/X/DQsJh2h/X --max-iters 2)
   run(1 eval exact.isol --path C/X/DQsJh2h)
 
+elseif(CASE STREQUAL "bp3_eval")
+  # 3-way blueprint flop CLI integration: isolver eval (JSON + text + --project -> mw3_postflop solve)
+  # and mc14_threeway blueprint-eval (sampled + --exact).
+  file(READ "${SOURCE_DIR}/schemas/examples/v2/6max_100bb.ispot" ex6)
+  string(JSON pf GET "${ex6}" spot tree preflop)
+  set(BP3_SPOT [=[{
+    "schema": "gs.spot/2",
+    "game": {"variant": "nlhe", "chip_unit": 1, "bb": 100, "sb": 50},
+    "seats": [
+      {"id": "SB", "stack": 500, "range": "AA,KK,QQ,AKs"},
+      {"id": "BB", "stack": 500, "range": "QQ,JJ,TT,AQs"},
+      {"id": "BTN", "stack": 500, "range": "JJ,TT,99,KQs"}
+    ],
+    "start": {"street": "preflop"},
+    "tree": {
+      "kind": "rules",
+      "max_postflop_players": 3,
+      "preflop": [],
+      "postflop": [{
+        "when": {"players": 3},
+        "tree": {
+          "kind": "sizes",
+          "syntax": "engine",
+          "sizes": {
+            "flop": [{"role": "OOP", "bet": "a", "raise": "a"}, {"role": "IP", "bet": "a", "raise": "a"}],
+            "turn": [{"role": "OOP", "bet": "a", "raise": "a"}, {"role": "IP", "bet": "a", "raise": "a"}],
+            "river": [{"role": "OOP", "bet": "a", "raise": "a"}, {"role": "IP", "bet": "a", "raise": "a"}]
+          }
+        }
+      }]
+    }
+  }]=])
+  string(JSON BP3_SPOT SET "${BP3_SPOT}" tree preflop "${pf}")
+  file(WRITE "${W}/bp3.json" "${BP3_SPOT}")
+  run(0 solve bp3.json -o bp3.isol --max-iters 2 --no-autosave --engine-json
+      "{\"mode\":\"deterministic\",\"traversals_per_iteration\":1024,\"batch\":128,\"seed\":7,\"showdown\":\"dealt\",\"value_deals\":256,\"metric_deals\":256,\"abstraction\":{\"fingerprint\":\"synthetic:mod:4,4,4\"},\"buckets\":{\"flop\":4,\"turn\":4,\"river\":4}}")
+  set(ROOT3 "R250/C/C")
+  set(FLOP3 "${ROOT3}/DQsJh2h")
+
+  # isolver eval JSON + text on a 3-way flop root.
+  run(0 eval bp3.isol --path "${FLOP3}" --max-iters 6 --target 1 --threads 2 --t2 none --format json)
+  json_get(schema "${OUT}" schema)
+  expect_eq("${schema}" "gs.flop_evals/1" "bp3 eval schema")
+  json_get(players "${OUT}" reports 0 projection players)
+  expect_eq("${players}" "3" "bp3 eval players")
+  json_get(nc "${OUT}" reports 0 t1 nash_conv_pct)
+  if(nc STREQUAL "")
+    message(FATAL_ERROR "bp3 eval missing t1.nash_conv_pct")
+  endif()
+  json_len(nt3 "${OUT}" reports 0 t3 seats)
+  expect_eq("${nt3}" "3" "bp3 eval t3 seat count")
+  json_get(sdeals "${OUT}" reports 0 sampled deals)
+  if(NOT sdeals GREATER 0)
+    message(FATAL_ERROR "bp3 eval missing sampled deals (${sdeals})")
+  endif()
+
+  run(0 eval bp3.isol --path "${FLOP3}" --max-iters 4 --threads 2 --t2 none)
+  expect_contains("${OUT}" "NashConv" "bp3 eval text NashConv")
+  expect_contains("${OUT}" "T1         blueprint exploitability" "bp3 eval text T1")
+  expect_contains("${OUT}" "sampled    mean gain" "bp3 eval text sampled")
+
+  # --project outputs a gs.spotdoc/2 for mw3_postflop with derived_from; solving it preserves derived_from.
+  run(0 eval bp3.isol --path "${FLOP3}" --project -o proj3.ispot)
+  file(READ "${W}/proj3.ispot" p3doc)
+  json_get(eid "${p3doc}" engine engine_id)
+  expect_eq("${eid}" "mw3_postflop" "bp3 --project engine_id")
+  json_get(dfk "${p3doc}" engine options derived_from kind)
+  expect_eq("${dfk}" "mw3_flop_projection" "bp3 --project derived_from.kind")
+  run(0 check proj3.ispot)
+  run(0 solve proj3.ispot -o exact3.isol --max-iters 4)
+  run(0 info exact3.isol --json)
+  json_get(dfp "${OUT}" header provenance derived_from path)
+  expect_eq("${dfp}" "${FLOP3}" "bp3 exact solve provenance derived_from.path")
+
+  # Usage error mentions 2-way or 3-way flop root.
+  run(2 eval bp3.isol --random-flops 1)
+  expect_contains("${ERR}" "a 2-way or 3-way flop root" "eval --random-flops usage text")
+
+  # mc14_threeway blueprint-eval (sampled-only and --exact).
+  execute_process(COMMAND "${MC14_THREEWAY}" blueprint-eval --solution bp3.isol --path "${FLOP3}"
+                  --sample 1024 --seed 3
+                  WORKING_DIRECTORY "${W}" RESULT_VARIABLE mc_rc OUTPUT_VARIABLE mc_out ERROR_VARIABLE mc_err)
+  if(NOT mc_rc EQUAL 0)
+    message(FATAL_ERROR "mc14_threeway blueprint-eval failed (${mc_rc}):\n${mc_out}\n${mc_err}")
+  endif()
+  expect_contains("${mc_out}" "blueprint 3-way root ${FLOP3}" "mc14_threeway sampled header")
+  expect_contains("${mc_out}" "sampled (1024 deals, seed 3" "mc14_threeway sampled summary")
+
+  execute_process(COMMAND "${MC14_THREEWAY}" blueprint-eval --solution bp3.isol --path "${FLOP3}"
+                  --sample 1024 --seed 3 --exact --max-iters 4 --threads 2
+                  WORKING_DIRECTORY "${W}" RESULT_VARIABLE mc_rc OUTPUT_VARIABLE mc_out ERROR_VARIABLE mc_err)
+  if(NOT mc_rc EQUAL 0)
+    message(FATAL_ERROR "mc14_threeway blueprint-eval --exact failed (${mc_rc}):\n${mc_out}\n${mc_err}")
+  endif()
+  expect_contains("${mc_out}" "exact (" "mc14_threeway --exact summary")
+  expect_contains("${mc_out}" "T1 lifted blueprint" "mc14_threeway --exact T1")
+  expect_contains("${mc_out}" "T3 SB" "mc14_threeway --exact T3")
+
 elseif(CASE STREQUAL "plo")
   # PL2: equity (exact for hands, Monte Carlo for ranges) and range count (plo_scope.md §7.4, pl2.md §8).
   run(0 equity --variant plo4 AsAhKsKh 9c8d7c6d)
