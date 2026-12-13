@@ -26,6 +26,15 @@ bool range_pair_less(const Range& a0, const Range& a1, const Range& b0, const Ra
   return std::lexicographical_compare(wa1.begin(), wa1.end(), wb1.begin(), wb1.end());
 }
 
+bool range_vec_less(const std::vector<Range>& a, const std::vector<Range>& b) {
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    const auto& wa = a[i].weights();
+    const auto& wb = b[i].weights();
+    if (wa != wb) return std::lexicographical_compare(wa.begin(), wa.end(), wb.begin(), wb.end());
+  }
+  return a.size() < b.size();
+}
+
 Range strip_dead_combos(const Range& range, CardMask board_mask) {
   Range dst;
   for (int i = 0; i < kNumCombos; ++i) {
@@ -105,17 +114,71 @@ SpotKeyResult spot_key_of(const HuSpot& hu, const std::string& normalized_json) 
   return out;
 }
 
+SpotKeyResult spot_key_of(const MultiwaySpot& mw, const std::string& normalized_json) {
+  SpotKeyResult out;
+  const CardMask board_mask = mask_of(mw.board);
+  const size_t n = mw.ranges.size();
+  std::vector<Range> live(n);
+  for (size_t p = 0; p < n; ++p) live[p] = strip_dead_combos(mw.ranges[p], board_mask);
+
+  const canon::CanonicalResult cb = canon::canonicalize_board(mw.board, /*ordered_streets=*/false);
+  const auto stab = canon::board_stabilizer(cb.canonical, /*ordered_streets=*/false);
+
+  std::array<uint8_t, 4> best_perm = cb.suit_perm;
+  std::vector<Range> best(n);
+  for (size_t p = 0; p < n; ++p) best[p] = permute_range(live[p], best_perm);
+
+  for (size_t i = 1; i < stab.size(); ++i) {
+    const auto cand_perm = compose_perm(stab[i], cb.suit_perm);
+    std::vector<Range> cand(n);
+    for (size_t p = 0; p < n; ++p) cand[p] = permute_range(live[p], cand_perm);
+    if (range_vec_less(cand, best)) {
+      best_perm = cand_perm;
+      best = std::move(cand);
+    }
+  }
+
+  json j = json::parse(normalized_json);
+  std::string bstr;
+  bstr.reserve(cb.canonical.size() * 2);
+  for (Card c : cb.canonical) bstr += card_string(c);
+  j["start"]["board"] = bstr;
+  for (size_t p = 0; p < n; ++p) j["seats"][p]["range"] = best[p].to_string();
+
+  out.canonical_json = canonical(j);
+  out.spot_key = std::to_string(kSpotKeyVersion) + ":" + sha256_hex(out.canonical_json).substr(0, 32);
+  out.canonical_board = cb.canonical;
+  out.suit_perm = best_perm;
+  out.board_index = cb.index;
+  return out;
+}
+
 SpotKeyResult spot_key(const std::string& spot_json) {
   CheckResult chk = check(spot_json);
-  // MC6: the normalized preflop spot hashed as is (spot.hpp check_preflop); MC14: so is a three-seat postflop spot.
-  if (chk.preflop_rooted || (chk.multiway && !chk.legacy)) {
-    chk = chk.preflop_rooted ? check_preflop(spot_json) : check_multiway(spot_json);
+  // MC6: the normalized preflop spot hashed as is (spot.hpp check_preflop).
+  if (chk.preflop_rooted) {
+    chk = check_preflop(spot_json);
     SpotKeyResult out;
     if (const api::Diagnostic* err = chk.first_error())
       out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};
     out.spot_key = chk.spot_key;
     out.canonical_json = chk.normalized_json;
     return out;
+  }
+  // Three-seat postflop spot: suit-canonical key over (board, 3 live ranges).
+  if (chk.multiway && !chk.legacy) {
+    chk = check_multiway(spot_json);
+    if (const api::Diagnostic* err = chk.first_error()) {
+      SpotKeyResult out;
+      out.status = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};
+      return out;
+    }
+    if (!chk.mw) {
+      SpotKeyResult out;
+      out.status = {api::Code::kInternal, "spot check succeeded without compiled multiway spot", ""};
+      return out;
+    }
+    return spot_key_of(*chk.mw, chk.normalized_json);
   }
   if (const api::Diagnostic* err = chk.first_error()) {
     SpotKeyResult out;

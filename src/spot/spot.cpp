@@ -2009,7 +2009,8 @@ HuSpot compile(const std::string& json_text) {
 // MC14: three-seat postflop spots and three-way flop roots
 
 std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
-                                 int32_t root, const std::string& board, const std::vector<std::string>* ranges) {
+                                 int32_t root, const std::string& board, const std::vector<std::string>* ranges,
+                                 const std::string* tree_json) {
   if (root < 0 || size_t(root) >= tree.size()) throw std::invalid_argument("postflop_root_spot: no such node");
   const mccfr::rules::Node& nd = tree.node(root);
   std::vector<int> live;
@@ -2018,17 +2019,29 @@ std::string postflop_root_spot_n(const std::string& normalized_spot_json, const 
   if (live.size() == 2) {
     std::array<std::string, 2> r2;
     if (ranges && ranges->size() == 2) r2 = {(*ranges)[0], (*ranges)[1]};
-    return postflop_root_spot(normalized_spot_json, tree, root, board, ranges ? &r2 : nullptr);
+    return postflop_root_spot(normalized_spot_json, tree, root, board, ranges ? &r2 : nullptr, tree_json);
   }
-  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || nd.postflop < 0)
+  const bool given = tree_json && !tree_json->empty();
+  if (nd.kind != mccfr::rules::NodeKind::kFlopRoot || (nd.postflop < 0 && !given))
     throw std::invalid_argument("postflop_root_spot: " + tree.path(root) + " is not a flop root with a postflop tree");
   if (live.size() != 3) throw std::invalid_argument("postflop_root_spot: a flop root must have two or three live seats");
   const json n = json::parse(normalized_spot_json);
-  const json& post = n.at("tree").at("postflop");
-  if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
-      !post[size_t(nd.postflop)].contains("tree"))
-    throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
-                                " has no sizes tree");
+  json sizes;
+  if (given) {
+    sizes = json::parse(*tree_json);
+    if (!sizes.is_object()) throw std::invalid_argument("postflop_root_spot: the tree must be a JSON object");
+  } else {
+    const json& post = n.at("tree").at("postflop");
+    if (!post.is_array() || size_t(nd.postflop) >= post.size() || !post[size_t(nd.postflop)].is_object() ||
+        !post[size_t(nd.postflop)].contains("tree"))
+      throw std::invalid_argument("postflop_root_spot: tree.postflop entry " + std::to_string(nd.postflop) +
+                                  " has no sizes tree");
+    // Coarse by default (review fix, mc14.md §3.2): an entry without `players` gives three-way roots the coarse
+    // three-way menu, not its own (heads-up) sizes; an entry with "players": 3 chooses them.
+    const bool any_players =
+        size_t(nd.postflop) < tree.spot().postflop.size() && tree.spot().postflop[size_t(nd.postflop)].players == 0;
+    sizes = any_players ? json::parse(kCoarseThreeWayTree) : post[size_t(nd.postflop)]["tree"];
+  }
   const auto commit = tree.commit(root);
   const auto dead = tree.dead();
   json sp;
@@ -2051,11 +2064,7 @@ std::string postflop_root_spot_n(const std::string& normalized_spot_json, const 
     sp["seats"].push_back(std::move(e));
   }
   sp["start"] = {{"street", "flop"}, {"board", board}, {"pot", tree.pot(root)}};
-  // Coarse by default (review fix, mc14.md §3.2): an entry without `players` gives three-way roots the coarse
-  // three-way menu, not its own (heads-up) sizes; an entry with "players": 3 chooses them.
-  const bool any_players =
-      size_t(nd.postflop) < tree.spot().postflop.size() && tree.spot().postflop[size_t(nd.postflop)].players == 0;
-  sp["tree"] = any_players ? json::parse(kCoarseThreeWayTree) : post[size_t(nd.postflop)]["tree"];
+  sp["tree"] = std::move(sizes);
   return sp.dump();
 }
 
@@ -2629,7 +2638,7 @@ CheckResult check_multiway(const std::string& text) {
   n["start"] = {{"street", kStreetNames[street]}, {"board", bstr}, {"pot", pot}};
   n["tree"] = tree_norm;
   res.normalized_json = canonical(n);
-  res.spot_key = "3:" + sha256_hex(res.normalized_json).substr(0, 32);
+  res.spot_key = spot_key_of(mw, res.normalized_json).spot_key;
   res.mw = std::move(mw);
   return res;
 }

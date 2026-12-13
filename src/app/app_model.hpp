@@ -181,8 +181,9 @@ class AppModel {
   bool exact_root_due(const Workspace& exact) const;
   void refresh_exact_root(Workspace& exact, std::function<void()> done = {});
 
-  // Compare Nodes across the two solutions: the blueprint node at the translated path (two-seat form, [OOP, IP]) as
-  // Before, the exact node as After, its combos carried to the blueprint's suits. Needs the blueprint open.
+  // Compare Nodes across the two solutions: the blueprint node at the translated path (2-seat [OOP, IP] or 3-seat
+  // [OOP, MID, IP] form) as Before, the exact node as After, its combos carried to the blueprint's suits. Needs the
+  // blueprint open.
   struct CrossCompare {
     gs::api::Status status;
     gs::api::NodeView before, after;
@@ -231,7 +232,7 @@ class AppModel {
   std::optional<ExactSolveRecord> session_hit(const std::string& spot_key) const;
   void note_exact(ExactSolveRecord r);
   Workspace* start_exact_solve(const std::string& spot_json, const std::string& name, const std::string& path,
-                               ExactLink link, Outcome* outcome);
+                               ExactLink link, Outcome* outcome, bool prefer_c16 = false);
   ExactLink link_for(const ExactLookup& l, const ExactSolveRecord* hit, Workspace& blueprint) const;
   std::vector<ExactSolveRecord> exact_session_;
   // The files of solutions closed this session by solution id (the back link reopens a closed blueprint without

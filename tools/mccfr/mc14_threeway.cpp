@@ -15,6 +15,11 @@
 //       spot never reaches count too, which dilutes it; mc14.md §7).
 //   mc14_threeway size --spot FILE [--buckets F,T,R]
 //       The N-seat tree: nodes, decisions and actions per street, store bytes at B buckets per street.
+//   mc14_threeway blueprint-eval|blueprint --solution FILE --path P [--sample N] [--seed S]
+//                                          [--exact] [--target PCT] [--max-iters N]
+//                                          [--threads T] [--abstraction FILE] [--no-isomorphism]
+//       Evaluates a saved blueprint's 3-way flop root via sampled best response (FlopGame / SampledFlopGame)
+//       and optionally exact Mw3Solver lifting & comparison (Solution::evaluate_flop).
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -27,12 +32,18 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
+#include "api/flop_eval.hpp"
+#include "gpusolver/api/engine.hpp"
 #include "gpusolver/mccfr/exact.hpp"
 #include "gpusolver/mccfr/store.hpp"
 #include "gpusolver/mccfr/trainer.hpp"
 #include "gpusolver/thread_pool.hpp"
+#include "mccfr_engine/bp3_eval.hpp"
 #include "mccfr_engine/buckets.hpp"
 #include "mccfr_engine/flop_game.hpp"
+#include "mccfr_engine/preflop_backend.hpp"
 #include "spot/spot.hpp"
 
 namespace nlhe = gs::mccfr::nlhe;
@@ -41,8 +52,13 @@ namespace {
 
 struct Args {
   std::string cmd, spot, abstraction, abs_dir;
+  std::string solution, path;
   std::vector<uint64_t> rounds{1, 4, 16, 64}, seeds{1};
-  uint64_t T = 4096, sample = 100000;
+  uint64_t T = 4096, sample = 100000, seed = 1;
+  bool exact = false;
+  bool no_iso = false;
+  double target_pct = 0.5;
+  uint32_t max_iters = 500;
   int threads = 4;
   std::array<uint32_t, 3> buckets{1000, 1000, 1000};
 };
@@ -56,9 +72,13 @@ std::vector<uint64_t> list(const std::string& s) {
 }
 
 Args parse(int argc, char** argv) {
-  if (argc < 2) throw std::invalid_argument("usage: mc14_threeway exact|sampled|size --spot FILE ...");
+  if (argc < 2)
+    throw std::invalid_argument(
+        "usage: mc14_threeway exact|sampled|size|blueprint-eval|blueprint [--spot FILE | --solution FILE --path P] ...");
   Args a;
   a.cmd = argv[1];
+  const bool bp_cmd = (a.cmd == "blueprint-eval" || a.cmd == "blueprint");
+  if (bp_cmd) a.sample = 16384;
   for (int i = 2; i < argc; ++i) {
     const std::string k = argv[i];
     auto val = [&]() -> std::string {
@@ -66,12 +86,19 @@ Args parse(int argc, char** argv) {
       return argv[++i];
     };
     if (k == "--spot") a.spot = val();
+    else if (k == "--solution") a.solution = val();
+    else if (k == "--path") a.path = val();
     else if (k == "--abstraction") a.abstraction = val();
     else if (k == "--abs-dir") a.abs_dir = val();
     else if (k == "--rounds") a.rounds = list(val());
     else if (k == "--seeds") a.seeds = list(val());
+    else if (k == "--seed") a.seed = uint64_t(std::stod(val()));
     else if (k == "--T") a.T = uint64_t(std::stod(val()));
     else if (k == "--sample") a.sample = uint64_t(std::stod(val()));
+    else if (k == "--exact") a.exact = true;
+    else if (k == "--no-isomorphism") a.no_iso = true;
+    else if (k == "--target") a.target_pct = std::stod(val());
+    else if (k == "--max-iters") a.max_iters = uint32_t(std::stod(val()));
     else if (k == "--threads") a.threads = std::atoi(val().c_str());
     else if (k == "--buckets") {
       const auto b = list(val());
@@ -81,7 +108,12 @@ Args parse(int argc, char** argv) {
       throw std::invalid_argument("unknown argument " + k);
     }
   }
-  if (a.spot.empty()) throw std::invalid_argument("--spot FILE is required");
+  if (bp_cmd) {
+    if (a.solution.empty()) throw std::invalid_argument("--solution FILE is required");
+    if (a.path.empty()) throw std::invalid_argument("--path P is required");
+  } else {
+    if (a.spot.empty()) throw std::invalid_argument("--spot FILE is required");
+  }
   return a;
 }
 
@@ -176,11 +208,89 @@ int size_cmd(const Args& a, const gs::spot::MultiwaySpot& ms) {
   return 0;
 }
 
+int blueprint_eval_cmd(const Args& a) {
+  using nlohmann::json;
+  gs::api::Status st;
+  auto backend = gs::mccfr_engine::open_preflop_solution(a.solution, st, a.abstraction);
+  if (!backend) {
+    throw std::runtime_error(a.solution + ": " + st.message);
+  }
+  gs::api::ProjectQuery pq;
+  pq.path = a.path;
+  const gs::api::Projection proj = backend->project(pq);
+  if (!proj.status.ok()) {
+    throw std::runtime_error("project " + a.path + ": " + proj.status.message);
+  }
+  if (proj.seats.size() != 3) {
+    throw std::invalid_argument("expected a 3-way flop root (got " + std::to_string(proj.seats.size()) + " live seats)");
+  }
+  const auto pol = backend->abstract_policy(proj.root_path, st);
+  if (!pol) {
+    throw std::runtime_error("abstract_policy " + proj.root_path + ": " + st.message);
+  }
+
+  std::printf("blueprint 3-way root %s  pot %lld  min_stack %lld  seats %s (%.1f) / %s (%.1f) / %s (%.1f) combos\n",
+              proj.root_path.c_str(), (long long)proj.pot, (long long)proj.stack, proj.seat_ids[0].c_str(),
+              proj.combos[0], proj.seat_ids[1].c_str(), proj.combos[1], proj.seat_ids[2].c_str(), proj.combos[2]);
+
+  const gs::spot::MultiwaySpot ms = gs::spot::compile_multiway(proj.spot_json);
+  const nlhe::SampledEval3Result sr = nlhe::evaluate_sampled_flop3(ms, *pol, {a.sample, a.seed});
+  std::printf("sampled (%llu deals, seed %llu, %.2fs): NashConv %.2f chips (%.3f%% pot), mean gain %.3f%% pot\n",
+              (unsigned long long)sr.deals, (unsigned long long)sr.seed, sr.seconds, sr.nash_conv, sr.nash_conv_pct,
+              sr.mean_gain_pct);
+  std::printf("  EV    (%s / %s / %s): %8.2f / %8.2f / %8.2f chips\n", proj.seat_ids[0].c_str(),
+              proj.seat_ids[1].c_str(), proj.seat_ids[2].c_str(), sr.value[0], sr.value[1], sr.value[2]);
+  std::printf("  gain  (%s / %s / %s): %8.2f / %8.2f / %8.2f chips (%.3f%% / %.3f%% / %.3f%% pot)\n",
+              proj.seat_ids[0].c_str(), proj.seat_ids[1].c_str(), proj.seat_ids[2].c_str(), sr.gain[0], sr.gain[1],
+              sr.gain[2], sr.gain_pct[0], sr.gain_pct[1], sr.gain_pct[2]);
+
+  if (a.exact) {
+    gs::api::FlopEvalQuery eq;
+    eq.path = proj.root_path;
+    eq.target_pct = a.target_pct;
+    eq.max_iterations = a.max_iters;
+    eq.threads = a.threads;
+    eq.isomorphism = !a.no_iso;
+    eq.t2_sizes = "";
+    const gs::api::FlopEval fe = gs::api::detail::evaluate_flop_mw3(proj, *pol, eq, &sr);
+    if (!fe.status.ok()) throw std::runtime_error("evaluate_flop_mw3: " + fe.status.message);
+    const json r = json::parse(fe.report_json);
+    if (r["exact"].is_null()) {
+      std::printf("exact skipped: %s\n", r.value("exact_skipped_reason", std::string("out of memory")).c_str());
+    } else {
+      const auto& ex = r["exact"];
+      const auto& t1 = r["t1"];
+      std::printf("exact (%lld iters, %.2fs, %s): mean gain %.4f%% pot, NashConv %.4f%% pot; EV %.2f / %.2f / %.2f\n",
+                  ex["iterations"].get<long long>(), ex["solve_s"].get<double>(),
+                  r["projection"].value("compressed_16bit", false) ? "c16" : "f32",
+                  ex["exploitability_pct"].get<double>(), ex["nash_conv_pct"].get<double>(),
+                  ex["value"][0].get<double>(), ex["value"][1].get<double>(), ex["value"][2].get<double>());
+      std::printf("T1 lifted blueprint (%.2fs): mean gain %.4f%% pot, NashConv %.4f%% pot; gains %.4f%% / %.4f%% / "
+                  "%.4f%% pot\n",
+                  t1["seconds"].get<double>(), t1["exploitability_pct"].get<double>(),
+                  t1["nash_conv_pct"].get<double>(), t1["gain_pct"][0].get<double>(), t1["gain_pct"][1].get<double>(),
+                  t1["gain_pct"][2].get<double>());
+      std::printf("  lifted EV: %.2f / %.2f / %.2f; L1 all %.4f (flop %.4f, turn %.4f, river %.4f)\n",
+                  t1["value"][0].get<double>(), t1["value"][1].get<double>(), t1["value"][2].get<double>(),
+                  t1["l1"].value("all", 0.0), t1["l1"].value("flop", 0.0), t1["l1"].value("turn", 0.0),
+                  t1["l1"].value("river", 0.0));
+      for (const auto& seat : r["t3"]["seats"]) {
+        std::printf("  T3 %-6s mean_diff %+.4f bb, mean_|diff| %.4f bb, max_|diff| %.4f bb (%s)\n",
+                    seat["seat"].get<std::string>().c_str(), seat["mean_diff_bb"].get<double>(),
+                    seat["mean_abs_diff_bb"].get<double>(), seat["max_abs_diff_bb"].get<double>(),
+                    seat["max_class"].get<std::string>().c_str());
+      }
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
     const Args a = parse(argc, argv);
+    if (a.cmd == "blueprint-eval" || a.cmd == "blueprint") return blueprint_eval_cmd(a);
     const gs::spot::MultiwaySpot ms = gs::spot::compile_multiway(read_file(a.spot));
     if (a.cmd == "size") return size_cmd(a, ms);
     if (a.cmd == "exact") {

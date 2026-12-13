@@ -91,7 +91,6 @@ std::string heads_up_only_why(const gs::app::Workspace& w, std::string_view id) 
   const char* name = id == "analysis.runouts"       ? "Runouts"
                      : id == "view.runout_strip"     ? "The runout strip"
                      : id == "analysis.node_locking" ? "Node Locking"
-                     : id == "analysis.solve_exact"  ? "Solve This Flop Exactly"
                                                      : nullptr;
   const auto* snap = name && w.browser().source() ? w.browser().snapshot() : nullptr;
   return snap ? gs::app::heads_up_only_reason(snap->node(), name) : std::string();
@@ -677,10 +676,9 @@ MenuState Document::menu_state(std::string_view id) const {
     if (src && snap) hu_only(snap->node());  // UA4
   } else if (id == "analysis.compare_nodes") {
     m.enabled = w.has_compare();
-  } else if (id == "analysis.solve_exact") {  // UA2: at a heads-up postflop node of a blueprint
+  } else if (id == "analysis.solve_exact") {  // UA2: at a 2-way or 3-way postflop node of a blueprint
     const auto* snap = w.browser().snapshot();
     m.enabled = src && w.preflop() && snap && gs::app::exact_solve_applies(snap->node());
-    if (src && snap) hu_only(snap->node());  // UA4
     const auto a = app_.model().availability(w);
     if (a && a->hit) m.title = "Open Exact Solution";
   } else if (id == "analysis.from_blueprint" || id == "analysis.compare_blueprint") {
@@ -1577,7 +1575,7 @@ void Document::sync_link_bar() {
   gs::app::AppModel& m = app_.model();
   gs::app::Workspace& w = *ws_;
   std::weak_ptr<bool> alive = alive_;
-  // A blueprint at a heads-up postflop node: is there an exact solve of its flop? (once per flop; off-thread)
+  // A blueprint at a 2-way or 3-way postflop node: is there an exact solve of its flop? (once per flop; off-thread)
   if (w.preflop() && w.browser().source() && !w.browser().loading())
     if (const auto* snap = w.browser().snapshot(); snap && gs::app::exact_solve_applies(snap->node()))
       m.exact_availability(w, [this, alive](const gs::app::AppModel::ExactAvailability&) {

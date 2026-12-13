@@ -37,9 +37,10 @@ target_include_directories(mc10_blueprint SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/t
 target_link_libraries(mc10_blueprint PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
 
 # MC14 (docs/design/mc14.md §7): three-way postflop quality measures (exact river best responses, sampled
-# best responses over buckets, seed stability) and tree sizes of standalone three-seat spots.
+# best responses over buckets, seed stability), tree sizes, and 3-way blueprint flop root evaluation.
 add_executable(mc14_threeway tools/mccfr/mc14_threeway.cpp)
-target_link_libraries(mc14_threeway PRIVATE gpusolver_mccfr gs_mccfr gpusolver_options)
+target_include_directories(mc14_threeway SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(mc14_threeway PRIVATE gpusolver_api gpusolver_mccfr gs_mccfr gpusolver_options)
 
 # PL8 (docs/design/pl8.md §5): the PLO deal-and-bucket microbenchmark and the brute-force preflop class check.
 add_executable(pl8_plo tools/mccfr/pl8_plo.cpp)

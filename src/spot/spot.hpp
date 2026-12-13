@@ -180,22 +180,24 @@ std::string postflop_root_spot(const std::string& normalized_spot_json, const mc
                                int32_t root, const std::string& board,
                                const std::array<std::string, 2>* ranges = nullptr,
                                const std::string* tree_json = nullptr);
-// MC14: the same for a root of two or three live seats: heads-up exactly as above, on the entry's tree (no MC11
-// tree_json: chosen trees project heads-up roots through postflop_root_spot); three-way, the three live seats in
-// seat order, each with its own chips behind (capped at the largest other stack: chips no one can match are never
-// at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose compile_multiway() tree
-// is the blueprint's three-way template. `ranges` (one per live seat) may be null.
+// MC14: the same for a root of two or three live seats: heads-up forwards to postflop_root_spot; three-way, the
+// three live seats in seat order, each with its own chips behind (capped at the largest other stack: chips no one
+// can match are never at risk), its commitment and the line's pot: a postflop-rooted spot of three seats whose
+// compile_multiway() tree is the blueprint's three-way template. `ranges` (one per live seat) may be null.
+// A non-empty `tree_json` (a gs.spot/2 `tree` object) replaces the entry's tree and allows projecting any 2-way or
+// 3-way flop root even without a tree.postflop entry.
 // Coarse by default: a three-way root whose entry has no `players` predicate plays kCoarseThreeWayTree (the
 // entry's sizes are its heads-up roots'); only an entry with "players": 3 sets a three-way root's sizes.
 std::string postflop_root_spot_n(const std::string& normalized_spot_json, const mccfr::rules::PreflopTree& tree,
                                  int32_t root, const std::string& board,
-                                 const std::vector<std::string>* ranges = nullptr);
+                                 const std::vector<std::string>* ranges = nullptr,
+                                 const std::string* tree_json = nullptr);
 // MC14: check() for a postflop-rooted spot of three seats (start.street flop, turn or river; tree.kind "sizes"):
 // the game, seats (id, stack, committed, range: required), start, and the multiway sizes tree (spot_v2.md §6 with
 // roles OOP / MID / IP or seat ids; a seat without an entry of its own takes IP's when it is the MID seat, else
 // none; the heads-up-only options dont_3bet, force_flop, min_bet, one_size_after_raise and edits are refused unless
 // at their defaults). Normalizes (every default explicit, ranges compact, flop sorted, sizes per seat id in engine
-// syntax) and keys the spot (version 3 of the normalized text, no suit canonicalization). Never throws.
+// syntax) and keys the spot (version 3 suit-canonical key over board and all 3 live ranges). Never throws.
 CheckResult check_multiway(const std::string& json_text);
 // check_multiway() that throws SpotError on the first error.
 MultiwaySpot compile_multiway(const std::string& json_text);

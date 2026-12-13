@@ -121,7 +121,7 @@ struct UA4 {
   }
   // The heads-up-only views at this node: disabled, their titles saying why.
   void heads_up_only_off(Document* d) {
-    for (const char* id : {"analysis.runouts", "analysis.node_locking", "analysis.solve_exact"}) {
+    for (const char* id : {"analysis.runouts", "analysis.node_locking"}) {
       const MenuState m = d->menu_state(id);
       need(!m.enabled || std::string(id) == "analysis.node_locking", std::string(id) + " off");
       need(m.title.ends_with("(heads-up pots only)"), std::string(id) + " says why (" + m.title + ")");

@@ -228,6 +228,56 @@ RootNode read_root_node(const solfile::FileInfo& fi) {
   return r;
 }
 
+RootNode read_root_node_mw(const solfile::FileInfo& fi, int64_t pot) {
+  const solfile::SectionRef* t = fi.find("tree/mw");
+  if (!t || t->length < 28) throw solfile::FormatError("gs.sol: tree/mw section too short");
+  std::ifstream f(fi.path, std::ios::binary);
+  if (!f) throw StoreError(api::Code::kIo, "cannot open " + fi.path);
+  unsigned char b[28];
+  f.seekg(std::streamoff(fi.data_start + t->offset));
+  f.read(reinterpret_cast<char*>(b), sizeof b);
+  if (!f) throw solfile::FormatError("gs.sol: truncated tree/mw section");
+  RootNode r;
+  r.kind = b[4];
+  const int actor = b[6];
+  r.actor = r.kind == 0 ? actor : -1;
+  r.pot = pot;
+  return r;
+}
+
+solfile::FileInfo read_store_solution_info(const std::string& path) {
+  solfile::FileInfo fi = solfile::read_container(path, [](const std::string&) { return true; });
+  std::string game;
+  try {
+    game = fi.header["game"].as_string("game");
+    if (game == solfile::kGameHuPostflop) {
+      if (fi.header["seats"].as_int("seats") != 2) throw solfile::FormatError("gs.sol: a hu_postflop solution has 2 seats");
+    } else if (game == "mw3_postflop") {
+      if (fi.header["seats"].as_int("seats") != 3) throw solfile::FormatError("gs.sol: a mw3_postflop solution has 3 seats");
+    } else {
+      throw solfile::FormatError(
+          "gs.sol: a \"" + game + "\" solution is not a supported postflop NLHE one" +
+          (game == "nlhe_preflop" || game == "nlhe_blueprint" || game == "nlhe_postflop3"
+               ? std::string(" (the nlhe_mccfr engine opens it)")
+           : game == "hu_postflop_omaha" ? std::string(" (the hu_postflop_omaha engine opens it)")
+                                         : std::string(": it needs an engine this version does not have")));
+    }
+  } catch (const std::invalid_argument& e) {
+    throw solfile::FormatError(std::string("gs.sol: bad header: ") + e.what());
+  }
+  const bool mw3 = game == "mw3_postflop";
+  auto known_req = [mw3](const std::string& n) {
+    return (mw3 ? n == "tree/mw" : n == "tree") || n == "hands" || n == "boards" || n == "strategy/flop" ||
+           n == "strategy/turn" || n == "strategy/river" || n == "summary/root";
+  };
+  for (const solfile::SectionRef& s : fi.sections)
+    if (s.required && !known_req(s.name)) throw solfile::FormatError("gs.sol: unknown required section " + s.name);
+  const char* req[3] = {mw3 ? "tree/mw" : "tree", "hands", "summary/root"};
+  for (const char* r : req)
+    if (!fi.find(r)) throw solfile::FormatError(std::string("gs.sol: missing required section ") + r);
+  return fi;
+}
+
 const char* kind_name(int k) {
   switch (k) {
     case 0: return "decision";
@@ -491,7 +541,7 @@ struct Library::Impl {
 
   // One .isol: header + summary sections (never the strategy or state sections). Inside a transaction.
   std::string index_solution(const std::string& path, int64_t bytes, int64_t mtime) {
-    const solfile::FileInfo fi = solfile::read_info(path);
+    const solfile::FileInfo fi = read_store_solution_info(path);
     const json::Value& h = fi.header;
     const std::string id = str_or(h, "solution_id");
     if (id.empty()) throw solfile::FormatError("gs.sol: header has no solution_id");
@@ -527,6 +577,7 @@ struct Library::Impl {
         s.index = i;
         s.id = str_or(p, "id");
         if (n == 2) s.role = i == 0 ? "OOP" : "IP";
+        else if (n == 3) s.role = i == 0 ? "OOP" : i == 1 ? "MID" : "IP";
         ++i;
         const double stack = num_opt(p, "stack").value_or(0);
         eff = eff < 0 ? stack : std::min(eff, stack);
@@ -551,8 +602,12 @@ struct Library::Impl {
       seats[i].equity = arr_num(summary, "equity", i);
       seats[i].mes = arr_num(summary, "mes", i);
     }
-    const std::optional<double> expl_pct = num_opt(summary, "exploitability_pct"),
-                                expl_chips = num_opt(summary, "exploitability_chips");
+    std::optional<double> expl_pct = num_opt(summary, "exploitability_pct"),
+                          expl_chips = num_opt(summary, "exploitability_chips");
+    if (const json::Value* sm = member(summary, "metrics"); sm && sm->is_object()) {
+      if (!expl_pct) expl_pct = num_opt(*sm, "exploitability_pct");
+      if (!expl_chips) expl_chips = num_opt(*sm, "exploitability_chips");
+    }
     json::Value header_wo_spot = json::Value::object();
     for (const auto& [k, v] : h.as_object())
       if (k != "spot") header_wo_spot.set(k, v);
@@ -639,7 +694,9 @@ struct Library::Impl {
       }
     }
     if (!paths.count("-")) {
-      const RootNode rn = read_root_node(fi);
+      const double chip_unit = num_opt(game, "chip_unit").value_or(1.0);
+      const int64_t engine_pot = int64_t(std::llround(chip_unit > 0.0 ? pot / chip_unit : pot));
+      const RootNode rn = fi.find("tree") ? read_root_node(fi) : read_root_node_mw(fi, engine_pot);
       json::Value seat_ev = arr_or_empty(summary, "ev"), seat_eq = arr_or_empty(summary, "equity");
       ins.bind(1, id).bind(2, "-").bind(3, "summary/root").bind(4, str_or(start, "street")).bind(5, kind_name(rn.kind));
       ins.bind(6, int64_t(rn.actor)).bind(7, rn.pot).bind(8, std::optional<double>()).bind(9, "[]").bind(10, "[]");
@@ -680,6 +737,7 @@ struct Library::Impl {
       if (spot && spot->is_object()) {
         spot::CheckResult r = spot::check(json::canonical(*spot));
         if (r.preflop_rooted) r = spot::check_preflop(json::canonical(*spot));  // MC6: keyed like check_spot
+        else if (r.multiway && !r.legacy) r = spot::check_multiway(json::canonical(*spot));
         legacy = r.legacy;
         if (!r.first_error() && !r.spot_key.empty()) key = r.spot_key;
       }

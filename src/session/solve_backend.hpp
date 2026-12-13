@@ -64,20 +64,38 @@ struct PathResolution {
   std::array<uint8_t, 4> suit_perm{0, 1, 2, 3};
 };
 
-// MC11 (preflop_scope.md §5.6): a blueprint's abstract postflop strategy at one heads-up flop root, copied out of
-// the backend (SolveBackend::abstract_policy) so the exact engine can play it off the backend's thread (T1-T3).
-// The template is the ActionTree the exact engine builds for the root's projected spot (node for node, mc10.md
-// §6), so its node ids are the exact solver's.
+// Lightweight template node metadata for multiway (3-way) postflop roots, avoiding a session -> spot dependency.
+struct TemplateNodeMeta {
+  NodeKind kind = NodeKind::kDecision;
+  Street street = Street::kFlop;
+  uint8_t player = 0;
+  uint8_t num_children = 0;
+  int32_t parent = -1;
+  Action action;
+  std::array<int32_t, 3> commit{};
+};
+
+// MC11 (preflop_scope.md §5.6): a blueprint's abstract postflop strategy at one 2-way or 3-way flop root, copied out
+// of the backend (SolveBackend::abstract_policy) so exact/sampled evaluators can play it off the backend's thread.
+// The template matches the exact engine's tree node for node (mc10.md §6 / mc14.md §3), so its node ids are the
+// exact solver's.
 struct AbstractRootPolicy {
-  std::shared_ptr<const ActionTree> tree;  // the root's template
+  int players = 2;
+  std::shared_ptr<const ActionTree> tree;  // heads-up template (null when players == 3)
+  std::vector<TemplateNodeMeta> mw_nodes;  // three-way template metadata (populated when players == 3)
   std::array<uint32_t, 3> buckets{};       // per street slot (flop, turn, river)
   // out[combo] (1,326) on a 3-5 card board: the combo's bucket, 0xFFFF for combos that touch the board.
   std::function<void(std::span<const Card> board, std::span<uint16_t> out)> board_buckets;
+  // O(1) single-hand bucket lookup on a 3-5 card board (slot: 0 flop, 1 turn, 2 river) for sampled evaluation.
+  std::function<uint16_t(int slot, Hole hole, const Card* board)> single_bucket;
   std::vector<uint64_t> first;  // per template node: offset of its bucket-0 row in `rows` (decisions only)
   std::vector<float> rows;      // per decision node: buckets x num_actions probabilities, bucket-major
   std::string fingerprint;      // the abstraction's
+  uint8_t num_actions(uint32_t node) const {
+    return tree ? tree->node(node).num_children : mw_nodes[node].num_children;
+  }
   const float* row(uint32_t node, uint32_t bucket) const {
-    return rows.data() + first[node] + size_t(bucket) * tree->node(node).num_children;
+    return rows.data() + first[node] + size_t(bucket) * num_actions(node);
   }
 };
 

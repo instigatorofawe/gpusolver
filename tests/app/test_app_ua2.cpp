@@ -181,13 +181,16 @@ TEST(app_ua2_helpers) {
   fold.header.path = "C/X/DQsJh2h/B100/F";
   fold.live_seats.clear();
   CHECK(exact_solve_applies(fold));
-  // MC14: a three-way pot is never heads-up, not even with two seats left after a postflop fold.
+  // 3-way blueprint pots also support Solve This Flop Exactly (including after a fold); 4-way pots do not.
   api::NodeView three = n;
   three.flags.pot_players = 3;
-  CHECK(!exact_solve_applies(three));
+  CHECK(exact_solve_applies(three));
   three.header.kind = api::NodeKind::kTerminalFold;
   three.header.path = "C/X/DQsJh2h/B100/F";
-  CHECK(!exact_solve_applies(three));
+  CHECK(exact_solve_applies(three));
+  api::NodeView four = three;
+  four.flags.pot_players = 4;
+  CHECK(!exact_solve_applies(four));
 
   // derived_from read back; carried to an isomorphic flop with its map; paths translate through it.
   const json df = {{"kind", "hu_flop_projection"},

@@ -23,19 +23,18 @@ const char* const kHelp =
     "       isolver eval FILE --root R --random-flops N [--seed S] [options]\n"
     "       isolver eval FILE --path P --project [-o SPOT.ispot]\n"
     "\n"
-    "Measures a blueprint's abstracted postflop strategy at heads-up flop roots. Each flop decision is projected\n"
-    "to a heads-up postflop spot (the two live seats' ranges as their reach at the flop root, the line's pot,\n"
-    "the effective stack, the blueprint's postflop tree), solved exactly, and the blueprint's strategy is\n"
-    "measured in that game. The numbers are exact for the heads-up projection: folded players' cards are\n"
-    "ignored. Reports:\n"
-    "  T1  exploitability of the blueprint's strategy, each seat's gain, game values against the exact solve,\n"
-    "      the reach-weighted L1 distance between the two strategies per street\n"
-    "  T2  each seat's best response with extra bet sizes against the blueprint (action translation)\n"
+    "Measures a blueprint's abstracted postflop strategy at 2-way or 3-way flop roots. Each flop decision is\n"
+    "projected to a postflop spot (the live seats' ranges as their reach at the flop root, the line's pot,\n"
+    "effective stacks, the blueprint's postflop tree), solved exactly, and the blueprint's strategy is\n"
+    "measured in that game. Folded preflop players' cards are ignored. Reports:\n"
+    "  T1  exploitability (and 3-way NashConv) of the blueprint's strategy, each seat's gain, game values\n"
+    "      against the exact solve, and the reach-weighted L1 distance between the two strategies per street\n"
+    "  T2  each seat's best response with extra bet sizes against the blueprint (heads-up only)\n"
     "  T3  per hand class, each seat's root EV under the blueprint's strategy against the exact EV\n"
     "\n"
     "Options:\n"
     "  --path P             a flop decision, e.g. 'C/X/DQsJh2h' (repeatable)\n"
-    "  --root R             a heads-up flop root (a preflop path) for --random-flops\n"
+    "  --root R             a 2-way or 3-way flop root (a preflop path) for --random-flops\n"
     "  --random-flops N     evaluate N distinct flops drawn uniformly at random at --root\n"
     "                       (N at most 22100, the number of distinct flops)\n"
     "  --seed S             seed of the flop draw (default 1)\n"
@@ -46,7 +45,7 @@ const char* const kHelp =
     "  --no-isomorphism     solve without suit isomorphism\n"
     "  --abstraction FILE   the blueprint's gs.abs/1 file, when its header's file is not found\n"
     "  --project            print the projected spot of the one --path instead of evaluating: a gs.spotdoc/2\n"
-    "                       for the hu_postflop engine whose solve records derived_from (its source)\n"
+    "                       for hu_postflop (2-way) or mw3_postflop (3-way) recording derived_from\n"
     "  --format F           text (default) or json (gs.flop_evals/1: one gs.flop_eval/1 report per flop)\n"
     "  -o, --output FILE    write here instead of stdout\n"
     "  -h, --help           show this help\n"
@@ -128,7 +127,7 @@ int cmd_eval(int argc, char** argv, int first) {
   }
   if (const auto n = a.get("random-flops")) {
     const auto root = a.get("root");
-    if (!root) throw UsageError("eval", "--random-flops needs --root (a heads-up flop root)");
+    if (!root) throw UsageError("eval", "--random-flops needs --root (a 2-way or 3-way flop root)");
     const uint32_t count = parse_count("eval", "--random-flops", *n);
     if (count > kDistinctFlops)
       throw UsageError("eval", "--random-flops: at most " + std::to_string(kDistinctFlops) + " (the distinct flops), got " +
@@ -154,11 +153,12 @@ int cmd_eval(int argc, char** argv, int first) {
     if (paths.size() != 1) throw UsageError("eval", "--project takes one --path");
     const Projection p = sol.s->project(paths[0]);
     if (!p.status.ok()) throw Failure(file + ": " + paths[0] + ": " + status_text(p.status));
+    const bool mw3 = p.seats.size() == 3;
     nlohmann::ordered_json doc;
     doc["schema"] = "gs.spotdoc/2";
-    doc["name"] = "Heads-up projection of " + p.root_path;
+    doc["name"] = (mw3 ? "3-way projection of " : "Heads-up projection of ") + p.root_path;
     doc["spot"] = nlohmann::ordered_json::parse(p.spot_json);
-    doc["engine"] = {{"engine_id", "hu_postflop"},
+    doc["engine"] = {{"engine_id", mw3 ? "mw3_postflop" : "hu_postflop"},
                      {"options", {{"derived_from", nlohmann::ordered_json::parse(p.derived_from_json)}}}};
     write_output(a.get("output").value_or("-"), doc.dump(1) + "\n");
     return kExitOk;
@@ -192,26 +192,58 @@ int cmd_eval(int argc, char** argv, int first) {
     }
     const auto r = nlohmann::ordered_json::parse(e.report_json);
     all["reports"].push_back(r);
-    const auto& t1 = r["t1"];
+    const bool mw3 = r["projection"].value("players", 2) == 3;
     text += path + "\n";
-    text += "  exact      " + fmt("%.4f", r["exact"]["exploitability_pct"].get<double>()) + " % pot after " +
-            std::to_string(r["exact"]["iterations"].get<int64_t>()) + " iterations (" +
-            fmt("%.1f", r["exact"]["solve_s"].get<double>()) + " s)\n";
-    text += "  T1         blueprint exploitability " + fmt("%.4f", t1["exploitability_pct"].get<double>()) +
-            " % pot (" + fmt("%.1f", t1["exploitability_mbb"].get<double>()) + " mbb); gains " +
-            fmt("%.4f", t1["gain_pct"][0].get<double>()) + " / " + fmt("%.4f", t1["gain_pct"][1].get<double>()) +
-            " % pot; L1 " + fmt("%.4f", t1["l1"]["all"].get<double>()) + "\n";
+    if (r["exact"].is_object()) {
+      text += "  exact      " + fmt("%.4f", r["exact"]["exploitability_pct"].get<double>()) + " % pot";
+      if (mw3 && r["exact"].contains("nash_conv_pct")) {
+        text += " (NashConv " + fmt("%.4f", r["exact"]["nash_conv_pct"].get<double>()) + " % pot)";
+      }
+      text += " after " + std::to_string(r["exact"]["iterations"].get<int64_t>()) + " iterations (" +
+              fmt("%.1f", r["exact"]["solve_s"].get<double>()) + " s)\n";
+    } else if (r.contains("exact_skipped_reason") && r["exact_skipped_reason"].is_string()) {
+      text += "  exact      skipped (" + r["exact_skipped_reason"].get<std::string>() + ")\n";
+    }
+    if (r["t1"].is_object()) {
+      const auto& t1 = r["t1"];
+      std::string gains;
+      for (size_t gi = 0; gi < t1["gain_pct"].size(); ++gi) {
+        if (gi) gains += " / ";
+        gains += fmt("%.4f", t1["gain_pct"][gi].get<double>());
+      }
+      text += "  T1         blueprint exploitability " + fmt("%.4f", t1["exploitability_pct"].get<double>()) +
+              " % pot (" + fmt("%.1f", t1["exploitability_mbb"].get<double>()) + " mbb)";
+      if (mw3 && t1.contains("nash_conv_pct")) {
+        text += ", NashConv " + fmt("%.4f", t1["nash_conv_pct"].get<double>()) + " % pot";
+      }
+      text += "; gains " + gains + " % pot; L1 " + fmt("%.4f", t1["l1"]["all"].get<double>()) + "\n";
+    }
     if (r.contains("t2") && r["t2"].is_object() && r["t2"].contains("gain_vs_t1_pct"))
       text += "  T2         richer best responder (" + r["t2"]["sizes"].get<std::string>() + "): +" +
               fmt("%.4f", r["t2"]["gain_vs_t1_pct"][0].get<double>()) + " / +" +
               fmt("%.4f", r["t2"]["gain_vs_t1_pct"][1].get<double>()) + " % pot over T1\n";
     else if (r.contains("t2") && r["t2"].is_object() && r["t2"].contains("error"))
       text += "  T2         error: " + r["t2"]["error"].get<std::string>() + "\n";
-    for (const auto& s : r["t3"]["seats"])
-      text += "  T3 " + s["seat"].get<std::string>() + std::string(8 - std::min<size_t>(7, s["seat"].get<std::string>().size()), ' ') +
-              "mean EV difference " + fmt("%+.4f", s["mean_diff_bb"].get<double>()) + " bb, mean |difference| " +
-              fmt("%.4f", s["mean_abs_diff_bb"].get<double>()) + " bb, largest " +
-              fmt("%.4f", s["max_abs_diff_bb"].get<double>()) + " bb (" + s["max_class"].get<std::string>() + ")\n";
+    if (r["t3"].is_object() && r["t3"].contains("seats")) {
+      for (const auto& s : r["t3"]["seats"])
+        text += "  T3 " + s["seat"].get<std::string>() +
+                std::string(8 - std::min<size_t>(7, s["seat"].get<std::string>().size()), ' ') +
+                "mean EV difference " + fmt("%+.4f", s["mean_diff_bb"].get<double>()) + " bb, mean |difference| " +
+                fmt("%.4f", s["mean_abs_diff_bb"].get<double>()) + " bb, largest " +
+                fmt("%.4f", s["max_abs_diff_bb"].get<double>()) + " bb (" + s["max_class"].get<std::string>() + ")\n";
+    }
+    if (r.contains("sampled") && r["sampled"].is_object()) {
+      const auto& sm = r["sampled"];
+      std::string sgains;
+      for (size_t gi = 0; gi < sm["gain_pct"].size(); ++gi) {
+        if (gi) sgains += " / ";
+        sgains += fmt("%.4f", sm["gain_pct"][gi].get<double>());
+      }
+      text += "  sampled    mean gain " + fmt("%.4f", sm["mean_gain_pct"].get<double>()) + " % pot, NashConv " +
+              fmt("%.4f", sm["nash_conv_pct"].get<double>()) + " % pot; gains " + sgains + " % pot (" +
+              std::to_string(sm["deals"].get<uint64_t>()) + " deals, " + fmt("%.2f", sm["seconds"].get<double>()) +
+              " s)\n";
+    }
   }
   write_output(a.get("output").value_or("-"), format == "json" ? all.dump(1) + "\n" : text);
   if (failed > 0) throw Failure("");

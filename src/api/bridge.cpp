@@ -1,5 +1,5 @@
-// MC11: path translation between a blueprint and the exact solve of its heads-up projection, and the suit map
-// between two suit-isomorphic heads-up spots (poker.hpp; gui_contracts.md §4.16; unified_app.md §3.5).
+// MC11: path translation between a blueprint and the exact solve of its 2-way or 3-way projection, and the suit map
+// between two suit-isomorphic 2-seat or 3-seat postflop spots (poker.hpp; gui_contracts.md §4.16; unified_app.md §3.5).
 //
 // A blueprint path is "<prefix>/D<flop>/<suffix>" (node_paths.md §8); the projection's root is the flop decision,
 // so its paths are "<suffix>" ("-" at the root). The postflop trees are the same node for node (the projection

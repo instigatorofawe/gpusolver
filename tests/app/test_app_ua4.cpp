@@ -329,7 +329,7 @@ TEST(app_ua4_live_seat_adapter_three_seats) {
   CHECK(node_badge(v) == "≈ abstracted · 3-way pot");
   CHECK(heads_up_only_suffix(v) == " (heads-up pots only)");
   CHECK(heads_up_only_reason(v, "Runouts").starts_with("Runouts is for heads-up pots"));
-  CHECK(!exact_solve_applies(v));
+  CHECK(exact_solve_applies(v));
   NumberFormat f;
   NodeValues nv = node_values(&v, f, 1, true);
   CHECK_EQ(nv.seats.size(), size_t(3));
@@ -568,7 +568,7 @@ TEST(app_ua4_blueprint_three_way_pot) {
   CHECK(n.status.ok() && n.flags.pot_players == 3 && n.flags.abstracted);
   CHECK(three_way_pot(n) && n.pot_seats.size() == 3 && panel_seats(n).size() == 3);
   CHECK(node_badge(n).find("≈ abstracted") != std::string::npos && node_badge(n).find("3-way pot") != std::string::npos);
-  CHECK(!w.supports_runouts() && !exact_solve_applies(n));
+  CHECK(!w.supports_runouts() && exact_solve_applies(n));
   CHECK(heads_up_only_suffix(n) == " (heads-up pots only)");
   NumberFormat f;
   const NodeValues nv = node_values(&n, f, n.header.actor, true);

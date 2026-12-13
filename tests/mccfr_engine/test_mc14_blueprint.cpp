@@ -602,18 +602,14 @@ TEST(mc14_api_three_way_browse_save_open) {
   const RunoutReport rh = live->runouts(hu_path + "/DQsJh2h/X/X/D*", kReach);
   if (!rh.status.ok()) std::fprintf(stderr, "heads-up runouts: %s\n", rh.status.message.c_str());
   CHECK(rh.status.ok());
-  // MC11's heads-up bridge on a blueprint with three-way roots: a three-way flop root is refused cleanly (also
-  // below a postflop fold that leaves two seats), its abstract policy too; a heads-up root of the same blueprint
-  // still projects.
-  CHECK(live->project(flop).status.code == Code::kUnsupported);
-  CHECK(live->project(bet + "/F").status.code == Code::kUnsupported);
-  {
-    FlopEvalQuery eq;
-    eq.path = flop;
-    eq.max_iterations = 1;
-    eq.t2_sizes = "";
-    CHECK(live->evaluate_flop(eq).status.code == Code::kUnsupported);
-  }
+  // 3-way flop projection: a three-way flop root projects to a 3-seat postflop spot (including paths below a
+  // postflop fold that leaves two live seats); a heads-up root of the same blueprint still projects to 2 seats.
+  const Projection p3 = live->project(flop);
+  if (!p3.status.ok()) std::fprintf(stderr, "three-way projection: %s\n", p3.status.message.c_str());
+  CHECK(p3.status.ok() && p3.seats.size() == 3 && p3.projected_path == "-");
+  CHECK(json::parse(p3.derived_from_json)["kind"] == "mw3_flop_projection");
+  const Projection p3_fold = live->project(bet + "/F");
+  CHECK(p3_fold.status.ok() && p3_fold.seats.size() == 3 && p3_fold.spot_key == p3.spot_key);
   const Projection hp = live->project(hu_path + "/DQsJh2h");
   if (!hp.status.ok()) std::fprintf(stderr, "heads-up projection: %s\n", hp.status.message.c_str());
   CHECK(hp.status.ok() && hp.seats.size() == 2);

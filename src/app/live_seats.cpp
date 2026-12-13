@@ -57,6 +57,68 @@ gs::api::NodeView two_seat_view(const gs::api::NodeView& n) {
   return gs::api::live_seat_view(n);
 }
 
+namespace {
+
+template <class V>
+void slice_combo_rows(V& v, const std::vector<int>& seats, size_t total_seats) {
+  constexpr size_t kN = size_t(gs::api::kNumCombos);
+  if (v.empty() || v.size() != total_seats * kN) return;
+  V out;
+  out.reserve(seats.size() * kN);
+  for (int s : seats)
+    out.insert(out.end(), v.begin() + std::ptrdiff_t(s) * std::ptrdiff_t(kN),
+               v.begin() + std::ptrdiff_t(s + 1) * std::ptrdiff_t(kN));
+  v = std::move(out);
+}
+
+template <class V>
+void slice_seat_entries(V& v, const std::vector<int>& seats, size_t total_seats) {
+  if (v.size() != total_seats) return;
+  V out;
+  out.reserve(seats.size());
+  for (int s : seats) out.push_back(v[size_t(s)]);
+  v = std::move(out);
+}
+
+int32_t seat_row_of(int32_t seat, const std::vector<int>& seats) {
+  for (size_t i = 0; i < seats.size(); ++i)
+    if (seats[i] == seat) return int32_t(i);
+  return -1;
+}
+
+}  // namespace
+
+gs::api::NodeView three_seat_pot_view(const gs::api::NodeView& n) {
+  const std::vector<int> pot = pot_seat_list(n);
+  const size_t total = n.seats.size();
+  if (!n.status.ok() || pot.size() != 3 || total < 3) return n;
+  if (total == 3 && pot[0] == 0 && pot[1] == 1 && pot[2] == 2) return n;
+  gs::api::NodeView v = n;
+  v.seats = {n.seats[size_t(pot[0])], n.seats[size_t(pot[1])], n.seats[size_t(pot[2])]};
+  slice_combo_rows(v.present, pot, total);
+  slice_combo_rows(v.reach, pot, total);
+  slice_combo_rows(v.ev, pot, total);
+  slice_combo_rows(v.ev_se, pot, total);
+  slice_combo_rows(v.equity, pot, total);
+  slice_combo_rows(v.eqr, pot, total);
+  slice_combo_rows(v.matchups, pot, total);
+  slice_seat_entries(v.seat_combos, pot, total);
+  slice_seat_entries(v.seat_ev, pot, total);
+  slice_seat_entries(v.seat_equity, pot, total);
+  slice_seat_entries(v.seat_eqr, pot, total);
+  slice_seat_entries(v.header.stacks, pot, total);
+  slice_seat_entries(v.header.committed, pot, total);
+  if (v.header.actor >= 0) v.header.actor = seat_row_of(v.header.actor, pot);
+  for (gs::api::Action& a : v.header.actions) a.seat = seat_row_of(a.seat, pot);
+  gs::api::I32Vec mapped_live;
+  mapped_live.reserve(n.live_seats.size());
+  for (int32_t s : n.live_seats)
+    if (const int32_t r = seat_row_of(s, pot); r >= 0) mapped_live.push_back(r);
+  v.live_seats = std::move(mapped_live);
+  v.pot_seats = {0, 1, 2};
+  return v;
+}
+
 int live_row(const gs::api::NodeView& n, int seat) {
   if (!has_live_pair(n)) return seat;
   for (int r = 0; r < 2; ++r)

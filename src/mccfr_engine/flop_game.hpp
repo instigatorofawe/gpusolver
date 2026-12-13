@@ -19,6 +19,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -53,6 +54,9 @@ class FlopGame {
   // so rarely that none of kTrialDeals trial deals succeeds (as PreflopGame).
   static constexpr uint64_t kTrialDeals = uint64_t(1) << 20;
   FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketing> buckets, Classes classes = Classes::kBuckets);
+  // Bucket-callback form (no Bucketing file needed, e.g. evaluating a copied AbstractRootPolicy).
+  using BucketFn = std::function<uint16_t(int slot, Hole hole, const Card* board)>;
+  FlopGame(const spot::MultiwaySpot& spot, std::array<uint32_t, 3> bucket_counts, BucketFn bucket_fn);
 
   int num_players() const { return kPlayers; }
   const PublicTree& tree() const { return pub_; }
@@ -73,7 +77,9 @@ class FlopGame {
   uint16_t bucket_of(Deal& d, int seat, int slot) const {
     const uint32_t bit = 1u << (3 * seat + slot);
     if (!(d.bucketed & bit)) {
-      d.bucket[size_t(seat)][size_t(slot)] = buckets_->bucket(slot, d.hole[size_t(seat)], d.board.data());
+      d.bucket[size_t(seat)][size_t(slot)] =
+          buckets_ ? buckets_->bucket(slot, d.hole[size_t(seat)], d.board.data())
+                   : bucket_fn_(slot, d.hole[size_t(seat)], d.board.data());
       d.bucketed |= bit;
     }
     return d.bucket[size_t(seat)][size_t(slot)];
@@ -131,9 +137,13 @@ class FlopGame {
     bool raked = false;
   };
 
+  void init_game();
+
   spot::MultiwaySpot spot_;
   std::shared_ptr<const Bucketing> bucket_owner_;
   const Bucketing* buckets_ = nullptr;
+  std::array<uint32_t, 3> bucket_counts_{};
+  BucketFn bucket_fn_;
   Classes classes_;
   std::unique_ptr<spot::MultiwayTree> mt_;
   PublicTree pub_;

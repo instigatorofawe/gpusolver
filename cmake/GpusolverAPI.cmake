@@ -115,6 +115,7 @@ add_library(gpusolver_api STATIC
   src/api/categories.cpp
   src/api/facade.cpp
   src/api/flop_eval.cpp
+  src/api/flop_eval3.cpp
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp

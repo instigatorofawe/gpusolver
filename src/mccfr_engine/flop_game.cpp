@@ -12,8 +12,19 @@ namespace gs::mccfr::nlhe {
 
 FlopGame::FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketing> buckets, Classes classes)
     : spot_(spot), bucket_owner_(std::move(buckets)), buckets_(bucket_owner_.get()), classes_(classes) {
-  if (spot_.players != kPlayers) throw std::invalid_argument("FlopGame: a three-seat spot");
   if (classes_ == Classes::kBuckets && !buckets_) throw std::invalid_argument("FlopGame: buckets needed");
+  if (buckets_) bucket_counts_ = buckets_->counts();
+  init_game();
+}
+
+FlopGame::FlopGame(const spot::MultiwaySpot& spot, std::array<uint32_t, 3> bucket_counts, BucketFn bucket_fn)
+    : spot_(spot), bucket_counts_(bucket_counts), bucket_fn_(std::move(bucket_fn)), classes_(Classes::kBuckets) {
+  if (!bucket_fn_) throw std::invalid_argument("FlopGame: bucket lookup callback needed");
+  init_game();
+}
+
+void FlopGame::init_game() {
+  if (spot_.players != kPlayers) throw std::invalid_argument("FlopGame: a three-seat spot");
   if (classes_ == Classes::kCombos && spot_.board.size() != 5)
     throw std::invalid_argument("FlopGame: combo classes on a river spot only (perfect recall)");
   mt_ = std::make_unique<spot::MultiwayTree>(spot_.tree);
@@ -52,7 +63,7 @@ FlopGame::FlopGame(const spot::MultiwaySpot& spot, std::shared_ptr<const Bucketi
         p.average = AverageKind::kSwa;
         p.actor = tn.player;
         p.num_children = tn.num_children;
-        p.num_classes = classes_ == Classes::kCombos ? uint32_t(kNumCombos) : buckets_->buckets(street_[i]);
+        p.num_classes = classes_ == Classes::kCombos ? uint32_t(kNumCombos) : bucket_counts_[street_[i]];
         break;
       case gs::NodeKind::kChance:
         p.kind = NodeKind::kChance;

@@ -18,12 +18,24 @@
 #include "gpusolver/api/types.hpp"
 #include "session/solve_backend.hpp"
 
+namespace gs::mccfr::nlhe {
+struct SampledEval3Result;
+}
+
 namespace gs::api::detail {
 
 // Throws std::invalid_argument (a projection the engine refuses, a template that is not the projected tree),
 // std::bad_alloc; everything is reported in the result's report otherwise.
 FlopEval evaluate_flop(const Projection& projection, const session::AbstractRootPolicy& policy,
                        const FlopEvalQuery& q);
+
+// Exact + sampled 3-way blueprint flop evaluation (dispatched by evaluate_flop when policy.players == 3).
+// `precomputed_sampled` avoids re-running the companion sampled pass when a caller already computed it;
+// `available_memory_override` (if non-zero) overrides host available RAM for testing c16 / OOM paths.
+FlopEval evaluate_flop_mw3(const Projection& projection, const session::AbstractRootPolicy& policy,
+                           const FlopEvalQuery& q,
+                           const mccfr::nlhe::SampledEval3Result* precomputed_sampled = nullptr,
+                           uint64_t available_memory_override = 0);
 
 // T2's sizes tree: `spot_json`'s (a heads-up gs.spot/2 with a "sizes" tree) with `extra_bets` (pot percentages,
 // comma separated) added to every bet size list of seat `player`: its per-street `bet` entries, OOP's donk sizes

@@ -157,10 +157,11 @@ class PreflopBackend final : public session::SolveBackend {
   ChanceView chance(const std::string& path) override;
   std::string canonical_path(const std::string& any_form, Status& out) override;
 
-  // ---- MC11: the heads-up projection of a flop root (gui_contracts.md §4.16; preflop_scope.md §5.6)
+  // ---- MC11: the projection of a 2-way or 3-way flop root (gui_contracts.md §4.16; preflop_scope.md §5.6)
   // A path below the projected spot's root (the suffix after the flop step) in that spot's own tree: canonical, or
   // the error of walking it (as describe_tree reads the spot: no hands are needed to walk a tree).
   static std::string projected_node(const spot::HuSpot& hs, const std::string& suffix, Status& out);
+  static std::string projected_node_mw(const spot::MultiwaySpot& ms, const std::string& suffix, Status& out);
   api::Projection project(const api::ProjectQuery& q) override;
   // MC11: the abstract postflop strategy of the blueprint root on `path` (any path at or below its flop decision).
   std::shared_ptr<const session::AbstractRootPolicy> abstract_policy(const std::string& path, Status& out) override;

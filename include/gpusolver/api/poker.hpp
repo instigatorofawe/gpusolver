@@ -108,9 +108,9 @@ PathTranslation to_projected_path(const std::string& derived_from_json, const st
                                   const U8Vec& suit_map) noexcept;
 PathTranslation to_blueprint_path(const std::string& derived_from_json, const std::string& projected_path,
                                   const U8Vec& suit_map) noexcept;
-// The suit map carrying heads-up flop spot `from` onto spot `to` when both have the same spot_key (version 3): their
-// boards and ranges are suit-isomorphic (map = inverse(to's suit_perm) after from's). kInvalidArgument when either is
-// not a valid postflop spot or the keys differ.
+// The suit map carrying 2-seat or 3-seat postflop spot `from` onto spot `to` when both have the same spot_key
+// (version 3): their boards and ranges are suit-isomorphic (map = inverse(to's suit_perm) after from's).
+// kInvalidArgument when either is not a valid postflop spot or the keys differ.
 SuitMap spot_suit_map(const std::string& from_spot_json, const std::string& to_spot_json) noexcept;
 
 // v0.2 (E10; gui_contracts.md §4.13): the lock editor's slider move (types.hpp LockAdjust). kInvalidArgument for
