@@ -378,13 +378,16 @@ Mw3Layout::Mw3Layout(const spot::MultiwayTree& tree, std::vector<Card> root_boar
     }
   }
 
-  // ---- Arena offsets (regrets region, then cumulative strategy region) ----
+  // ---- Arena offsets (regrets region, then cumulative strategy region; board-major per street) ----
+  // Laying out [street][board][node][action][hand] keeps all decision nodes of a given board contiguous in DFS
+  // order, eliminating inter-thread cache-line false sharing across boards and minimizing TLB misses.
   const size_t n_nodes = tree.size();
   reg_base_.assign(n_nodes, 0);
   cum_base_.assign(n_nodes, 0);
   board_bytes_.assign(n_nodes, 0);
 
-  size_t reg_cur = 0;
+  std::array<size_t, kNumStreets> street_board_bytes{};
+  std::vector<size_t> node_bytes(n_nodes, 0);
   for (uint32_t n = 0; n < n_nodes; ++n) {
     const spot::MwNode& node = tree.node(n);
     const int s = street_index(node.street);
@@ -393,19 +396,47 @@ Mw3Layout::Mw3Layout(const spot::MultiwayTree& tree, std::vector<Card> root_boar
     const size_t k = size_t(node.num_children);
     const size_t st = size_t(strategy_stride_[size_t(node.player)]);
     const size_t bb = opts_.compressed_16bit ? (kC16HeaderBytes + k * st * sizeof(int16_t)) : (k * st * sizeof(float));
-    board_bytes_[n] = bb;
-    reg_base_[n] = reg_cur;
-    reg_cur += bb * boards_[size_t(s)].size();
+    node_bytes[n] = bb;
+    street_board_bytes[size_t(s)] += bb;
   }
-  regret_region_bytes_ = round_up(reg_cur, kArenaPageSize);
-  cum_region_offset_ = regret_region_bytes_;
+
+  std::array<size_t, kNumStreets> street_cur{};
+  size_t reg_cur = 0;
+  for (int s = 0; s < kNumStreets; ++s) {
+    street_cur[size_t(s)] = reg_cur;
+    reg_cur += street_board_bytes[size_t(s)] * boards_[size_t(s)].size();
+  }
   for (uint32_t n = 0; n < n_nodes; ++n) {
-    if (tree.node(n).kind == NodeKind::kDecision) {
-      cum_base_[n] = cum_region_offset_ + reg_base_[n];
-    }
+    const spot::MwNode& node = tree.node(n);
+    if (node.kind != NodeKind::kDecision) continue;
+    const size_t s = size_t(street_index(node.street));
+    reg_base_[n] = street_cur[s];
+    board_bytes_[n] = street_board_bytes[s];
+    street_cur[s] += node_bytes[n];
   }
-  cum_region_bytes_ = regret_region_bytes_;
-  arena_bytes_ = cum_region_offset_ + cum_region_bytes_;
+  const size_t single_region_bytes = round_up(reg_cur, kArenaPageSize);
+  if (opts_.browse_only) {
+    regret_region_bytes_ = 0;
+    cum_region_offset_ = 0;
+    for (uint32_t n = 0; n < n_nodes; ++n) {
+      if (tree.node(n).kind == NodeKind::kDecision) {
+        cum_base_[n] = reg_base_[n];
+        reg_base_[n] = 0;
+      }
+    }
+    cum_region_bytes_ = single_region_bytes;
+    arena_bytes_ = cum_region_bytes_;
+  } else {
+    regret_region_bytes_ = single_region_bytes;
+    cum_region_offset_ = regret_region_bytes_;
+    for (uint32_t n = 0; n < n_nodes; ++n) {
+      if (tree.node(n).kind == NodeKind::kDecision) {
+        cum_base_[n] = cum_region_offset_ + reg_base_[n];
+      }
+    }
+    cum_region_bytes_ = regret_region_bytes_;
+    arena_bytes_ = cum_region_offset_ + cum_region_bytes_;
+  }
 
   // ---- Hand permutations and memory summary ----
   perms_ = build_hand_permutations_3p(hands_, max_hands_);
@@ -413,7 +444,9 @@ Mw3Layout::Mw3Layout(const spot::MultiwayTree& tree, std::vector<Card> root_boar
   std::array<int64_t, kNumStreets> board_counts{};
   for (int s = 0; s < kNumStreets; ++s) board_counts[size_t(s)] = int64_t(boards_[size_t(s)].size());
   mem_ = compute_memory_estimate(tree, hands_, board_counts);
-  assert(arena_bytes_ == (opts_.compressed_16bit ? mem_.total_bytes_c16 : mem_.total_bytes_f32));
+  const size_t full_arena = opts_.compressed_16bit ? mem_.total_bytes_c16 : mem_.total_bytes_f32;
+  (void)full_arena;
+  assert(arena_bytes_ == (opts_.browse_only ? (full_arena / 2) : full_arena));
 }
 
 }  // namespace gs::mw3

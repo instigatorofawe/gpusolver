@@ -180,7 +180,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   if (is_variant_file(h)) return mccfr_engine::open_variant_solution(h.file, out);                  // PL8
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
   if (is_omaha_file(h)) return session::open_omaha_solution(h.file, out);  // PL5: always browse-only
-  if (is_mw3_file(h)) return mw3::open_mw3_solution(h.file, out);
+  if (is_mw3_file(h)) return mw3::open_mw3_solution(h.file, out, browse_only);
   if (!stub_file(h)) {
     solfile::OpenOptions o;
     o.browse_only = browse_only;
@@ -211,7 +211,7 @@ uint64_t open_bytes_estimate(const SolHeader& h, bool browse_only) {
   }
   if (is_preflop_file(h)) return mccfr_engine::preflop_open_bytes(h.file);
   if (is_omaha_file(h)) return session::OmahaBackend::open_bytes(h.file);  // PL5: browse-only either way
-  if (is_mw3_file(h)) return mw3::mw3_open_bytes(h.file);
+  if (is_mw3_file(h)) return mw3::mw3_open_bytes(h.file, browse_only);
   if (!stub_file(h)) return solfile::estimate_open_bytes(solfile::read_info(h.file), browse_only);
   Status st;
   auto b = open_backend(h, st);

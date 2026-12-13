@@ -7,15 +7,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -49,6 +54,179 @@ using api::SaveResult;
 using api::Status;
 using nlohmann::json;
 namespace sjson = gs::solfile::json;
+
+inline constexpr uint8_t kChunkKindC16State = 7;  // non-colliding with solfile kinds 1..6
+
+bool same_file(const std::string& a, const std::string& b) {
+  std::error_code ec;
+  const bool eq = std::filesystem::equivalent(a, b, ec);
+  return !ec && eq;
+}
+
+bool same_contents(const solfile::FileInfo& a, const solfile::FileInfo& b) {
+  if (a.header_text != b.header_text || a.data_start != b.data_start || a.file_size != b.file_size ||
+      a.sections.size() != b.sections.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.sections.size(); ++i) {
+    const solfile::SectionRef& x = a.sections[i];
+    const solfile::SectionRef& y = b.sections[i];
+    if (x.name != y.name || x.codec != y.codec || x.street != y.street || x.offset != y.offset ||
+        x.length != y.length) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::array<uint8_t, 4> inv_suit_map(const std::array<uint8_t, 4>& smap) {
+  std::array<uint8_t, 4> inv{};
+  for (int s = 0; s < 4; ++s) inv[smap[size_t(s)]] = uint8_t(s);
+  return inv;
+}
+
+struct StateRec {
+  uint32_t node = 0;
+  int board = 0;
+};
+
+template <class F>
+void resume_step(F&& f) {
+  try {
+    f();
+  } catch (const session::BuildError&) {
+    throw;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const solfile::FormatError& e) {
+    throw session::BuildError(Code::kFormat, e.what());
+  } catch (const sjson::ParseError& e) {
+    throw session::BuildError(Code::kFormat, std::string("gs.sol: ") + e.what());
+  } catch (const json::exception& e) {
+    throw session::BuildError(Code::kFormat, std::string("gs.sol: ") + e.what());
+  } catch (const std::invalid_argument& e) {
+    throw session::BuildError(Code::kFormat, std::string("gs.sol: ") + e.what());
+  } catch (const std::runtime_error& e) {
+    throw session::BuildError(Code::kIo, e.what());
+  }
+}
+
+struct FullStateMeta {
+  bool compressed_16bit = false;
+  uint32_t iteration = 0;
+  DcfrParams dcfr{};
+  std::string header_state_json;
+};
+
+// Validates header["state"] of a Full save. Throws solfile::FormatError on missing or malformed fields.
+FullStateMeta validate_header_state(const sjson::Value& header) {
+  const sjson::Value* st = header.find("state");
+  if (!st || !st->is_object()) {
+    throw solfile::FormatError("gs.sol: Full save header missing state object");
+  }
+  FullStateMeta out;
+  try {
+    out.compressed_16bit = (*st)["compressed_16bit"].as_bool("state.compressed_16bit");
+    const std::string& dtype = (*st)["dtype"].as_string("state.dtype");
+    const char* expected_dtype = out.compressed_16bit ? "c16" : "f32";
+    if (dtype != expected_dtype) {
+      throw solfile::FormatError("gs.sol: header state.dtype \"" + dtype + "\" does not match compressed_16bit");
+    }
+    const int64_t it = (*st)["iteration"].as_int("state.iteration");
+    if (it < 0 || it > int64_t(UINT32_MAX)) {
+      throw solfile::FormatError("gs.sol: header state.iteration out of range");
+    }
+    out.iteration = uint32_t(it);
+    const sjson::Value* dj = st->find("dcfr");
+    if (!dj || !dj->is_object()) {
+      throw solfile::FormatError("gs.sol: header state missing dcfr object");
+    }
+    const double a = (*dj)["alpha"].as_number("state.dcfr.alpha");
+    const double b = (*dj)["beta"].as_number("state.dcfr.beta");
+    const double g = (*dj)["gamma"].as_number("state.dcfr.gamma");
+    out.dcfr.alpha = float(a);
+    out.dcfr.beta = float(b);
+    out.dcfr.gamma = float(g);
+    if (!std::isfinite(out.dcfr.alpha) || !std::isfinite(out.dcfr.beta) || !std::isfinite(out.dcfr.gamma)) {
+      throw solfile::FormatError("gs.sol: header state.dcfr has non-finite parameter");
+    }
+    out.dcfr.reset_at_powers_of_4 = (*dj)["reset_at_powers_of_4"].as_bool("state.dcfr.reset_at_powers_of_4");
+  } catch (const std::invalid_argument& e) {
+    throw solfile::FormatError(std::string("gs.sol: bad header state: ") + e.what());
+  }
+  out.header_state_json = sjson::canonical(*st);
+  return out;
+}
+
+// Validates that Full save state/* sections exist with expected codecs, parses state/meta,
+// and cross-checks state/meta against header["state"]. Throws solfile::FormatError on mismatch/corruption.
+FullStateMeta validate_full_state_sections(const solfile::FileInfo& fi) {
+  FullStateMeta hdr = validate_header_state(fi.header);
+  const solfile::SectionRef* meta_sec = fi.find("state/meta");
+  const solfile::SectionRef* reg_sec = fi.find("state/regrets");
+  const solfile::SectionRef* cum_sec = fi.find("state/cum_strategy");
+  if (!meta_sec) throw solfile::FormatError("gs.sol: missing required Full save section state/meta");
+  if (!reg_sec) throw solfile::FormatError("gs.sol: missing required Full save section state/regrets");
+  if (!cum_sec) throw solfile::FormatError("gs.sol: missing required Full save section state/cum_strategy");
+  if (meta_sec->codec != "json") {
+    throw solfile::FormatError("gs.sol: state/meta must have codec json (got " + meta_sec->codec + ")");
+  }
+  if (reg_sec->codec != "chunked") {
+    throw solfile::FormatError("gs.sol: state/regrets must have codec chunked (got " + reg_sec->codec + ")");
+  }
+  if (cum_sec->codec != "chunked") {
+    throw solfile::FormatError("gs.sol: state/cum_strategy must have codec chunked (got " + cum_sec->codec + ")");
+  }
+
+  const std::string meta_bytes = solfile::read_section(fi, *meta_sec);
+  json meta;
+  try {
+    meta = json::parse(meta_bytes);
+  } catch (const json::exception& e) {
+    throw solfile::FormatError(std::string("gs.sol: state/meta is not valid JSON: ") + e.what());
+  }
+  if (!meta.is_object()) throw solfile::FormatError("gs.sol: state/meta must be a JSON object");
+  if (!meta.contains("compressed_16bit") || !meta["compressed_16bit"].is_boolean()) {
+    throw solfile::FormatError("gs.sol: state/meta missing boolean compressed_16bit");
+  }
+  const bool meta_c16 = meta["compressed_16bit"].get<bool>();
+  if (!meta.contains("iteration") || !meta["iteration"].is_number_unsigned()) {
+    throw solfile::FormatError("gs.sol: state/meta missing unsigned iteration");
+  }
+  const uint64_t it64 = meta["iteration"].get<uint64_t>();
+  if (it64 > UINT32_MAX) throw solfile::FormatError("gs.sol: state/meta iteration out of range");
+  const uint32_t meta_it = uint32_t(it64);
+
+  if (!meta.contains("dcfr") || !meta["dcfr"].is_object()) {
+    throw solfile::FormatError("gs.sol: state/meta missing dcfr object");
+  }
+  const json& dj = meta["dcfr"];
+  if (!dj.contains("alpha") || !dj["alpha"].is_number() || !dj.contains("beta") || !dj["beta"].is_number() ||
+      !dj.contains("gamma") || !dj["gamma"].is_number() || !dj.contains("reset_at_powers_of_4") ||
+      !dj["reset_at_powers_of_4"].is_boolean()) {
+    throw solfile::FormatError("gs.sol: state/meta.dcfr is malformed");
+  }
+  DcfrParams meta_dcfr{};
+  meta_dcfr.alpha = dj["alpha"].get<float>();
+  meta_dcfr.beta = dj["beta"].get<float>();
+  meta_dcfr.gamma = dj["gamma"].get<float>();
+  if (!std::isfinite(meta_dcfr.alpha) || !std::isfinite(meta_dcfr.beta) || !std::isfinite(meta_dcfr.gamma)) {
+    throw solfile::FormatError("gs.sol: state/meta.dcfr has non-finite parameter");
+  }
+  meta_dcfr.reset_at_powers_of_4 = dj["reset_at_powers_of_4"].get<bool>();
+
+  if (meta_c16 != hdr.compressed_16bit) {
+    throw solfile::FormatError("gs.sol: header state.compressed_16bit does not match state/meta");
+  }
+  if (meta_it != hdr.iteration) {
+    throw solfile::FormatError("gs.sol: header state.iteration does not match state/meta");
+  }
+  if (meta_dcfr.alpha != hdr.dcfr.alpha || meta_dcfr.beta != hdr.dcfr.beta || meta_dcfr.gamma != hdr.dcfr.gamma ||
+      meta_dcfr.reset_at_powers_of_4 != hdr.dcfr.reset_at_powers_of_4) {
+    throw solfile::FormatError("gs.sol: header state.dcfr does not match state/meta");
+  }
+  return hdr;
+}
 
 ThreadQos qos_for(api::Performance p) {
   switch (p) {
@@ -153,6 +331,21 @@ std::vector<uint32_t> mw3_street_decisions(const spot::MultiwayTree& tree, Stree
   return out;
 }
 
+std::vector<StateRec> build_state_records(const spot::MultiwayTree& tree, const Mw3Layout& L) {
+  std::vector<StateRec> recs;
+  recs.reserve(size_t(L.memory().decision_instances));
+  for (Street st : {Street::kFlop, Street::kTurn, Street::kRiver}) {
+    const std::vector<uint32_t> nodes = mw3_street_decisions(tree, st);
+    const int nb = L.num_boards(st);
+    for (uint32_t node : nodes) {
+      for (int b = 0; b < nb; ++b) {
+        recs.push_back({node, b});
+      }
+    }
+  }
+  return recs;
+}
+
 bool known_mw3_required(const std::string& n) {
   return n == "tree/mw" || n == "hands" || n == "boards" || n == "strategy/flop" || n == "strategy/turn" ||
          n == "strategy/river" || n == "summary/root";
@@ -168,7 +361,8 @@ RakeRule rake_of(const spot::MultiwaySpot& ms) {
 
 uint64_t estimate_rank_bytes(const Mw3MemoryEstimate& est, const std::array<std::vector<Hole>, kPlayers>& holes) {
   const uint64_t nh_sum = uint64_t(holes[0].size() + holes[1].size() + holes[2].size());
-  return uint64_t(std::max<int64_t>(1, est.boards[2])) * nh_sum * 4u;
+  constexpr uint64_t kBytesPerHand = sizeof(HandRank) + sizeof(uint16_t) + sizeof(Mw3SortedHand);
+  return uint64_t(std::max<int64_t>(1, est.boards[2])) * nh_sum * kBytesPerHand;
 }
 
 struct CheckedSpot {
@@ -184,22 +378,114 @@ class Mw3Backend final : public session::SolveBackend {
   // ---- Build ----
   void build(const session::BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
     if (loaded_) throw std::logic_error("a loaded solution cannot be rebuilt");
+    memory_bytes_.store(0, std::memory_order_relaxed);
     solver_.reset();
     tree_.reset();
+    node_val_cache_.clear();
+    pot3_cache_.clear();
+    pot3_it_ = UINT32_MAX;
+    parent_solution_id_.clear();
+    derived_from_.clear();
     set_phase("tree");
 
-    const spot::CheckResult cr = spot::check_multiway(req.spot_json);
+    eopt_ = parse_mw3_engine_json(req.options.engine_json);
+    derived_from_ = eopt_.derived_from_json;
+
+    std::optional<solfile::FileInfo> resume_fi;
+    DcfrParams dcfr_params{};
+    uint32_t resume_iteration = 0;
+    std::string spot_source = req.spot_json;
+    std::string resume_spot_key;
+    std::string resume_tree_fp;
+
+    if (!eopt_.resume_file.empty()) {
+      resume_step([&] {
+        resume_fi = solfile::read_container(eopt_.resume_file, known_mw3_required);
+        const sjson::Value& h = resume_fi->header;
+        const std::string game = h["game"].as_string("game");
+        if (game != kGameMw3Postflop) {
+          throw solfile::FormatError("gs.sol: not an mw3_postflop solution (game " + game + ")");
+        }
+        if (h["seats"].as_int("seats") != kPlayers) {
+          throw solfile::FormatError("gs.sol: an mw3_postflop solution must have 3 seats");
+        }
+        const sjson::Value* mode_v = h.find("save_mode");
+        const std::string mode = (mode_v && mode_v->is_string()) ? mode_v->as_string() : std::string("standard");
+        if (mode != "full") {
+          throw session::BuildError(Code::kUnsupported,
+                                    "not a Full save (save_mode " + mode + "): only Full saves can continue solving");
+        }
+        for (const char* req_sec : {"tree/mw", "hands", "summary/root"}) {
+          if (!resume_fi->find(req_sec)) {
+            throw solfile::FormatError(std::string("gs.sol: missing required Full save section ") + req_sec);
+          }
+        }
+        const sjson::Value& lay = h["layout"];
+        if (!lay.is_object()) throw solfile::FormatError("gs.sol: header missing layout");
+        const bool file_iso = lay["isomorphism"].as_bool("layout.isomorphism");
+        if (lay["quant"].as_string("layout.quant") != "u16") {
+          throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16");
+        }
+
+        const FullStateMeta fsm = validate_full_state_sections(*resume_fi);
+        const bool file_c16 = fsm.compressed_16bit;
+        resume_iteration = fsm.iteration;
+        dcfr_params = fsm.dcfr;
+
+        if (eopt_.isomorphism_given && eopt_.isomorphism != file_iso) {
+          throw session::BuildError(Code::kUnsupported,
+                                    "cannot change isomorphism when resuming a Full save");
+        }
+        if (eopt_.compressed_16bit_given && eopt_.compressed_16bit != file_c16) {
+          throw session::BuildError(Code::kUnsupported,
+                                    "cannot change compressed_16bit when resuming a Full save");
+        }
+        eopt_.isomorphism = file_iso;
+        eopt_.compressed_16bit = file_c16;
+
+        if (const sjson::Value* id = h.find("solution_id"); id && id->is_string()) {
+          parent_solution_id_ = id->as_string();
+        }
+        if (derived_from_.empty()) {
+          if (const sjson::Value* pv = h.find("provenance"); pv && pv->is_object()) {
+            if (const sjson::Value* df = pv->find("derived_from"); df && df->is_object()) {
+              derived_from_ = sjson::canonical(*df);
+            }
+          }
+        }
+        const sjson::Value* sp = h.find("spot");
+        if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header missing spot");
+        spot_source = sjson::canonical(*sp);
+        if (const sjson::Value* sk = h.find("spot_key"); sk && sk->is_string()) {
+          resume_spot_key = sk->as_string();
+        }
+        if (const sjson::Value* tr = h.find("tree"); tr && tr->is_object()) {
+          if (const sjson::Value* fp = tr->find("fingerprint"); fp && fp->is_string()) {
+            resume_tree_fp = fp->as_string();
+          }
+        }
+      });
+    }
+
+    const spot::CheckResult cr = spot::check_multiway(spot_source);
     if (const api::Diagnostic* e = cr.first_error()) {
+      if (resume_fi) {
+        throw session::BuildError(Code::kFormat, "gs.sol: stored spot is invalid: " + e->pointer + ": " + e->message);
+      }
       if (cr.legacy) throw session::BuildError(Code::kFormat, spot::kLegacySpotMessage);
       throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
     }
-    if (!cr.mw) throw std::invalid_argument("/seats: not a three-seat postflop spot");
+    if (!cr.mw) {
+      if (resume_fi) {
+        throw session::BuildError(Code::kFormat, "gs.sol: stored spot is not a three-seat postflop spot");
+      }
+      throw std::invalid_argument("/seats: not a three-seat postflop spot");
+    }
     for (const api::Diagnostic& d : cr.diagnostics) {
       if (d.severity == 1) log("Warning: " + d.pointer + ": " + d.message);
     }
 
-    eopt_ = parse_mw3_engine_json(req.options.engine_json);
-    spot_ = {cr.normalized_json, cr.spot_key, *cr.mw};
+    spot_ = {cr.normalized_json, resume_spot_key.empty() ? cr.spot_key : resume_spot_key, *cr.mw};
     tree_ = std::make_unique<spot::MultiwayTree>(spot_.ms.tree);
 
     const CardMask bm = mask_of(spot_.ms.board);
@@ -209,11 +495,30 @@ class Mw3Backend final : public session::SolveBackend {
     for (int p = 0; p < kPlayers; ++p) {
       hands[size_t(p)] = private_hands(spot_.ms.ranges[size_t(p)], bm);
       if (hands[size_t(p)].hands.empty()) {
+        if (resume_fi) {
+          throw session::BuildError(Code::kFormat,
+                                    "gs.sol: stored spot has empty range for seat " + std::to_string(p));
+        }
         const std::string ptr = "/seats/" + std::to_string(p) + "/range";
         throw spot::SpotError(ptr, ptr + ": no hand of the range is left on this board");
       }
       holes[size_t(p)] = hands[size_t(p)].hands;
       weights[size_t(p)] = hands[size_t(p)].weights;
+    }
+
+    if (resume_fi) {
+      resume_step([&] {
+        const std::string stored_tree = solfile::read_section(*resume_fi, *resume_fi->find("tree/mw"));
+        if (!resume_tree_fp.empty() && solfile::fingerprint(stored_tree) != resume_tree_fp) {
+          throw solfile::FormatError("gs.sol: tree/mw fingerprint mismatch");
+        }
+        if (stored_tree != tree_mw_bytes(*tree_)) {
+          throw solfile::FormatError("gs.sol: tree/mw does not match the stored spot's tree");
+        }
+        if (solfile::read_section(*resume_fi, *resume_fi->find("hands")) != mw3_hands_bytes(hands)) {
+          throw solfile::FormatError("gs.sol: hands section does not match the stored spot's ranges");
+        }
+      });
     }
 
     const Mw3MemoryEstimate est =
@@ -254,19 +559,117 @@ class Mw3Backend final : public session::SolveBackend {
     Mw3SolverOptions solver_opts;
     solver_opts.use_isomorphism = eopt_.isomorphism;
     solver_opts.compressed_16bit = eopt_.compressed_16bit;
+    solver_opts.browse_only = false;
+    solver_opts.dcfr = dcfr_params;
     solver_opts.rake = rake_of(spot_.ms);
     solver_opts.num_threads = req.options.threads;
     solver_opts.qos = qos;
 
-    solver_ = std::make_unique<Mw3Solver>(*tree_, spot_.ms.board, std::move(hands), solver_opts);
+    try {
+      solver_ = std::make_unique<Mw3Solver>(*tree_, spot_.ms.board, std::move(hands), solver_opts);
+    } catch (const std::invalid_argument& e) {
+      if (resume_fi) {
+        throw session::BuildError(Code::kFormat, std::string("gs.sol: ") + e.what());
+      }
+      throw;
+    }
+    memory_bytes_.store(uint64_t(solver_->memory_bytes()), std::memory_order_relaxed);
+
+    if (resume_fi) {
+      resume_step([&] {
+        if (tree_->config().initial_street != Street::kRiver) {
+          const solfile::SectionRef* bs = resume_fi->find("boards");
+          if (!bs) throw solfile::FormatError("gs.sol: missing required section boards");
+          if (solfile::read_section(*resume_fi, *bs) != mw3_boards_bytes(solver_->layout())) {
+            throw solfile::FormatError("gs.sol: boards section does not match solver layout");
+          }
+        } else if (resume_fi->find("boards")) {
+          throw solfile::FormatError("gs.sol: unexpected boards section for river root");
+        }
+
+        const Mw3Layout& L = solver_->layout();
+        Arena& arena = solver_->state_arena();
+        const bool c16 = solver_->compressed_16bit();
+        const uint8_t kind = c16 ? kChunkKindC16State : solfile::kChunkKindState;
+        const std::vector<StateRec> recs = build_state_records(*tree_, L);
+
+        auto rec_size = [&](uint64_t rec_idx) -> size_t {
+          const auto [node, b] = recs[size_t(rec_idx)];
+          (void)b;
+          const spot::MwNode& n = tree_->node(node);
+          const size_t k = size_t(n.num_children);
+          const size_t nh = size_t(solver_->num_hands(int(n.player)));
+          return c16 ? (sizeof(float) + k * nh * sizeof(int16_t)) : (k * nh * sizeof(float));
+        };
+
+        auto restore_region = [&](const solfile::SectionRef& sec, bool is_regret) {
+          solfile::read_chunked(
+              *resume_fi, sec, kind, uint64_t(recs.size()), rec_size,
+              [&](uint64_t rec_idx, const char* bytes) {
+                const auto [node, b] = recs[size_t(rec_idx)];
+                const spot::MwNode& n = tree_->node(node);
+                const int k = int(n.num_children);
+                const size_t nh = size_t(solver_->num_hands(int(n.player)));
+                const size_t st = size_t(L.strategy_stride(int(n.player)));
+                const size_t off = is_regret ? L.regret_offset(node, b) : L.cum_offset(node, b);
+                if (!c16) {
+                  float* dst = arena.at<float>(off);
+                  for (int a = 0; a < k; ++a) {
+                    float* row = dst + size_t(a) * st;
+                    std::memcpy(row, bytes, nh * sizeof(float));
+                    bytes += nh * sizeof(float);
+                    for (size_t h_idx = 0; h_idx < nh; ++h_idx) {
+                      if (!std::isfinite(row[h_idx]) || (!is_regret && row[h_idx] < 0.f)) {
+                        throw solfile::FormatError(std::string("gs.sol: ") + sec.name + " holds an invalid " +
+                                                   (is_regret ? "regret" : "cumulative strategy") + " value");
+                      }
+                    }
+                    if (st > nh) std::fill(row + nh, row + st, 0.f);
+                  }
+                } else {
+                  uint8_t* blk = arena.at<uint8_t>(off);
+                  float scale = 0.f;
+                  std::memcpy(&scale, bytes, sizeof(float));
+                  if (!std::isfinite(scale) || scale < 0.f) {
+                    throw solfile::FormatError(std::string("gs.sol: ") + sec.name + " holds an invalid c16 scale");
+                  }
+                  if (scale == 0.f) scale = 0.f;
+                  std::memcpy(blk, &scale, sizeof(float));
+                  bytes += sizeof(float);
+                  if (kC16HeaderBytes > sizeof(float)) {
+                    std::memset(blk + sizeof(float), 0, kC16HeaderBytes - sizeof(float));
+                  }
+                  uint16_t* q = reinterpret_cast<uint16_t*>(blk + kC16HeaderBytes);
+                  for (int a = 0; a < k; ++a) {
+                    uint16_t* row = q + size_t(a) * st;
+                    std::memcpy(row, bytes, nh * sizeof(uint16_t));
+                    bytes += nh * sizeof(uint16_t);
+                    if (st > nh) std::fill(row + nh, row + st, uint16_t(0));
+                  }
+                }
+              },
+              /*require_checksum=*/true);
+        };
+
+        restore_region(*resume_fi->find("state/regrets"), true);
+        restore_region(*resume_fi->find("state/cum_strategy"), false);
+        solver_->set_iterations(resume_iteration);
+
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "Restored the solver state at iteration %u (%s)", resume_iteration,
+                      c16 ? "c16" : "f32");
+        log(buf);
+      });
+    }
+
     init_street_base();
     init_combo_maps();
 
     measured_it_ = UINT32_MAX;
     have_ev_ = false;
     ev_it_ = 0;
+    ev_solver_it_ = UINT32_MAX;
     ev_.fill(0.0);
-    for (int p = 0; p < kPlayers; ++p) root_ev_[size_t(p)].clear();
     metrics_.clear();
 
     {
@@ -280,7 +683,7 @@ class Mw3Backend final : public session::SolveBackend {
   }
 
   std::string backend_name() const override { return "cpu"; }
-  uint64_t memory_bytes() const override { return solver_ ? uint64_t(solver_->memory_bytes()) : 0; }
+  uint64_t memory_bytes() const override { return memory_bytes_.load(std::memory_order_relaxed); }
 
   api::Capabilities capabilities() const override {
     api::Capabilities c = mw3_engine_info().caps;
@@ -288,8 +691,14 @@ class Mw3Backend final : public session::SolveBackend {
       c.limits = {spot_.ms.tree.limit == BetLimit::kPotLimit ? "pl" : "nl"};
     }
     c.isomorphism = eopt_.isomorphism;
-    c.resumable = false;
-    c.save_modes = 1u << uint32_t(SaveMode::kStandard);
+    if (loaded_) {
+      c.resumable = (loaded_mode_ == "full");
+      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) |
+                     (loaded_mode_ == "full" ? (1u << uint32_t(SaveMode::kFull)) : 0u);
+    } else {
+      c.resumable = true;
+      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull));
+    }
     return c;
   }
 
@@ -309,6 +718,8 @@ class Mw3Backend final : public session::SolveBackend {
         {"threads", threads()},
     };
     if (solver_) p["iterations"] = solver_->iterations();
+    if (!parent_solution_id_.empty()) p["parent_solution_id"] = parent_solution_id_;
+    if (!derived_from_.empty()) p["derived_from"] = json::parse(derived_from_);
     return p.dump();
   }
 
@@ -317,6 +728,7 @@ class Mw3Backend final : public session::SolveBackend {
     set_current_thread_qos(qos_for(perf));
     if (solver_ && !loaded_) {
       solver_->set_num_threads(threads, qos_for(perf));
+      memory_bytes_.store(uint64_t(solver_->memory_bytes()), std::memory_order_relaxed);
     }
   }
 
@@ -363,18 +775,23 @@ class Mw3Backend final : public session::SolveBackend {
 
   // ---- Values ----
   void value_pass() override {
-    if (loaded_) return;
-    const Mw3RootValues rv = solver_->root_values();
+    if (loaded_ || !solver_) return;
+    const std::array<std::vector<float>, kPlayers> init_reach = {
+        solver_->initial_weights(0), solver_->initial_weights(1), solver_->initial_weights(2)};
+    Mw3NodeValues rv = solver_->node_values(0, 0, init_reach);
     const double cu = spot_.ms.chip_unit;
     for (int p = 0; p < kPlayers; ++p) {
-      ev_[size_t(p)] = rv.game_value[size_t(p)] * cu;
-      root_ev_[size_t(p)].resize(rv.ev[size_t(p)].size());
-      for (size_t i = 0; i < rv.ev[size_t(p)].size(); ++i) {
-        root_ev_[size_t(p)][i] = float(double(rv.ev[size_t(p)][i]) * cu);
-      }
+      ev_[size_t(p)] = rv.seat_ev[size_t(p)] * cu;
     }
+    const uint32_t cur_it = iteration();
+    const uint32_t vit = std::max<uint32_t>(1, cur_it);
+    node_val_cache_.clear();
+    node_val_cache_.emplace("-", CachedNodeVal{std::move(rv), cur_it, vit});
+    pot3_cache_.clear();
+    pot3_it_ = UINT32_MAX;
     have_ev_ = true;
-    ev_it_ = std::max<uint32_t>(1, iteration());
+    ev_solver_it_ = cur_it;
+    ev_it_ = vit;
   }
 
   uint32_t values_iteration() const override { return ev_it_; }
@@ -499,11 +916,59 @@ class Mw3Backend final : public session::SolveBackend {
       r.status = {Code::kInvalidArgument, "nothing to save: no solve", ""};
       return r;
     }
-    if (mode != SaveMode::kStandard) {
-      r.status = {Code::kUnsupported, "only Standard save mode is supported by mw3_postflop", ""};
+    if (mode != SaveMode::kStandard && mode != SaveMode::kFull) {
+      r.status = {Code::kUnsupported, "only Standard and Full save modes are supported by mw3_postflop", ""};
+      return r;
+    }
+    if (loaded_ && mode == SaveMode::kFull && loaded_mode_ != "full") {
+      r.status = {Code::kUnsupported,
+                  "only a Full file can be saved as Full (this file is " + loaded_mode_ + ": no solver state)",
+                  ""};
       return r;
     }
     try {
+      // If Save As Full on an opened file, verify the source file on disk is unchanged and read its state sections.
+      std::vector<solfile::ContainerSection> copied_state;
+      std::string copied_state_hdr;
+      if (loaded_ && mode == SaveMode::kFull) {
+        if (loaded_state_json_.empty()) {
+          r.status = {Code::kUnsupported, "only a Full file can be saved as Full (no state in header)", ""};
+          return r;
+        }
+        for (const char* req_s : {"state/meta", "state/regrets", "state/cum_strategy"}) {
+          if (!loaded_fi_.find(req_s)) {
+            r.status = {Code::kUnsupported,
+                        std::string("only a Full file can be saved as Full (no ") + req_s + ")", ""};
+            return r;
+          }
+        }
+        const Status changed = {Code::kIo,
+                                "the opened file " + loaded_fi_.path +
+                                    " changed on disk since it was opened: open it again to save it as Full",
+                                ""};
+        auto unchanged = [&] {
+          try {
+            return same_contents(solfile::read_container(loaded_fi_.path, known_mw3_required), loaded_fi_);
+          } catch (const std::exception&) {
+            return false;
+          }
+        };
+        if (!unchanged()) {
+          r.status = changed;
+          return r;
+        }
+        copied_state_hdr = loaded_state_json_;
+        for (const char* sname : {"state/meta", "state/regrets", "state/cum_strategy"}) {
+          const solfile::SectionRef& sref = *loaded_fi_.find(sname);
+          copied_state.push_back(
+              {sref.name, sref.codec, sref.street, solfile::read_section(loaded_fi_, sref), false});
+        }
+        if (!unchanged()) {
+          r.status = changed;
+          return r;
+        }
+      }
+
       std::vector<solfile::ContainerSection> secs;
       secs.push_back({"tree/mw", "raw", "", tree_mw_bytes(*tree_), true});
       const std::string tree_fp = solfile::fingerprint(secs.back().bytes);
@@ -557,6 +1022,8 @@ class Mw3Backend final : public session::SolveBackend {
         prov["engine"] = kMw3EngineId;
         prov["game"] = kGameMw3Postflop;
         prov["threads"] = threads();
+        if (!parent_solution_id_.empty()) prov["parent_solution_id"] = parent_solution_id_;
+        if (!derived_from_.empty()) prov["derived_from"] = json::parse(derived_from_);
 
         json metrics_obj = json::object();
         for (const api::Metric& x : metrics_) {
@@ -571,12 +1038,80 @@ class Mw3Backend final : public session::SolveBackend {
       }
       secs.push_back({"summary/root", "json", "", sjson::canonical(sjson::parse(summary)), true});
 
+      json header_state;
+      if (mode == SaveMode::kFull) {
+        if (loaded_) {
+          header_state = json::parse(copied_state_hdr);
+          for (auto& cs : copied_state) secs.push_back(std::move(cs));
+        } else {
+          const bool c16 = solver_->compressed_16bit();
+          const uint32_t it = solver_->iterations();
+          const DcfrParams& dcfr = solver_->dcfr_params();
+          const json dcfr_j = {
+              {"alpha", dcfr.alpha},
+              {"beta", dcfr.beta},
+              {"gamma", dcfr.gamma},
+              {"reset_at_powers_of_4", dcfr.reset_at_powers_of_4},
+          };
+          const json meta_j = {
+              {"compressed_16bit", c16},
+              {"dcfr", dcfr_j},
+              {"iteration", it},
+          };
+          header_state = {
+              {"compressed_16bit", c16},
+              {"dcfr", dcfr_j},
+              {"dtype", c16 ? "c16" : "f32"},
+              {"iteration", it},
+          };
+          secs.push_back({"state/meta", "json", "", sjson::canonical(sjson::parse(meta_j.dump())), false});
+
+          const Mw3Layout& L = solver_->layout();
+          const Arena& arena = solver_->state_arena();
+          const std::vector<StateRec> recs = build_state_records(*tree_, L);
+          const uint8_t kind = c16 ? kChunkKindC16State : solfile::kChunkKindState;
+
+          auto write_region = [&](bool is_regret) -> std::string {
+            return solfile::chunked_section(
+                kind, uint64_t(recs.size()),
+                [&](uint64_t rec_idx, std::string& out) {
+                  const auto [node, b] = recs[size_t(rec_idx)];
+                  const spot::MwNode& n = tree_->node(node);
+                  const int k = int(n.num_children);
+                  const size_t nh = size_t(solver_->num_hands(int(n.player)));
+                  const size_t st = size_t(L.strategy_stride(int(n.player)));
+                  const size_t off = is_regret ? L.regret_offset(node, b) : L.cum_offset(node, b);
+                  if (!c16) {
+                    const float* src = arena.at<float>(off);
+                    out.reserve(size_t(k) * nh * sizeof(float));
+                    for (int a = 0; a < k; ++a) {
+                      out.append(reinterpret_cast<const char*>(src + size_t(a) * st), nh * sizeof(float));
+                    }
+                  } else {
+                    const uint8_t* blk = arena.at<uint8_t>(off);
+                    const uint16_t* q = reinterpret_cast<const uint16_t*>(blk + kC16HeaderBytes);
+                    out.reserve(sizeof(float) + size_t(k) * nh * sizeof(uint16_t));
+                    out.append(reinterpret_cast<const char*>(blk), sizeof(float));
+                    for (int a = 0; a < k; ++a) {
+                      out.append(reinterpret_cast<const char*>(q + size_t(a) * st), nh * sizeof(uint16_t));
+                    }
+                  }
+                },
+                solfile::kZstdLevelState, /*checksum=*/true);
+          };
+
+          secs.push_back({"state/regrets", "chunked", "", write_region(true), false});
+          secs.push_back({"state/cum_strategy", "chunked", "", write_region(false), false});
+        }
+      }
+
       json h = json::object();
       h["schema"] = solfile::kSchema;
       h["game"] = kGameMw3Postflop;
       h["seats"] = kPlayers;
       h["solution_id"] = ctx.solution_id;
-      h["save_mode"] = "standard";
+      h["save_mode"] = (mode == SaveMode::kFull) ? "full" : "standard";
+      if (mode == SaveMode::kFull) h["state"] = header_state;
       h["spot"] = json::parse(spot_.normalized);
       if (!spot_.key.empty()) h["spot_key"] = spot_.key;
       h["provenance"] = prov;
@@ -584,9 +1119,31 @@ class Mw3Backend final : public session::SolveBackend {
       h["tree"] = {{"fingerprint", tree_fp}, {"nodes", tree_->size()}, {"section", "tree/mw"}};
 
       r = solfile::save_container(file, ctx.solution_id, sjson::parse(h.dump()), secs);
-      if (r.status.ok() && loaded_) {
-        loaded_provenance_ = prov.dump();
-        loaded_id_ = ctx.solution_id;
+      if (r.status.ok() && loaded_ && same_file(file, loaded_fi_.path)) {
+        loaded_mode_ = (mode == SaveMode::kFull) ? "full" : "standard";
+        try {
+          solfile::FileInfo fresh = solfile::read_container(loaded_fi_.path, known_mw3_required);
+          std::string fresh_prov = "{}";
+          if (const sjson::Value* pv = fresh.header.find("provenance"); pv && pv->is_object()) {
+            fresh_prov = sjson::canonical(*pv);
+          }
+          std::string fresh_id;
+          if (const sjson::Value* id = fresh.header.find("solution_id"); id && id->is_string()) {
+            fresh_id = id->as_string();
+          }
+          std::string fresh_state;
+          if (mode == SaveMode::kFull) {
+            if (const sjson::Value* st = fresh.header.find("state"); st && st->is_object()) {
+              fresh_state = sjson::canonical(*st);
+            }
+          }
+          loaded_provenance_ = std::move(fresh_prov);
+          loaded_id_ = std::move(fresh_id);
+          loaded_state_json_ = std::move(fresh_state);
+          loaded_fi_ = std::move(fresh);
+        } catch (const std::exception&) {
+          // Save succeeded; a later Full Save As will detect any file change cleanly.
+        }
       }
     } catch (const std::bad_alloc&) {
       r = SaveResult{};
@@ -599,16 +1156,19 @@ class Mw3Backend final : public session::SolveBackend {
   }
 
   // ---- Open ----
-  void load(const std::string& path) {
+  void load(const std::string& path, bool browse_only = false) {
+    (void)browse_only;  // Opened mw3 solutions never iterate and always use cum-only c16 arena.
     const solfile::FileInfo fi = solfile::read_container(path, known_mw3_required);
     const sjson::Value& h = fi.header;
 
     bool iso = true;
+    std::string mode;
     std::string spot_json;
     std::string spot_key;
     std::string prov_json = "{}";
     std::string sol_id;
     std::string tree_fp_hdr;
+    std::string state_json;
     try {
       const std::string game = h["game"].as_string("game");
       if (game != kGameMw3Postflop) {
@@ -617,9 +1177,9 @@ class Mw3Backend final : public session::SolveBackend {
       if (h["seats"].as_int("seats") != kPlayers) {
         throw solfile::FormatError("gs.sol: an mw3_postflop solution must have 3 seats");
       }
-      const std::string mode = h["save_mode"].as_string("save_mode");
-      if (mode != "standard") {
-        if (mode == "full" || mode == "no_rivers" || mode == "no_turns" || mode == "preflop_only") {
+      mode = h["save_mode"].as_string("save_mode");
+      if (mode != "standard" && mode != "full") {
+        if (mode == "no_rivers" || mode == "no_turns" || mode == "preflop_only") {
           throw session::BuildError(Code::kUnsupported, "gs.sol: save_mode \"" + mode + "\" is not supported");
         }
         throw solfile::FormatError("gs.sol: unknown save_mode \"" + mode + "\"");
@@ -645,6 +1205,10 @@ class Mw3Backend final : public session::SolveBackend {
 
     for (const char* req : {"tree/mw", "hands", "summary/root"}) {
       if (!fi.find(req)) throw solfile::FormatError(std::string("gs.sol: missing required section ") + req);
+    }
+    if (mode == "full") {
+      const FullStateMeta fsm = validate_full_state_sections(fi);
+      state_json = fsm.header_state_json;
     }
 
     const spot::CheckResult cr = spot::check_multiway(spot_json);
@@ -678,13 +1242,15 @@ class Mw3Backend final : public session::SolveBackend {
       throw solfile::FormatError("gs.sol: hands section does not match the stored spot's ranges");
     }
 
-    // Construct solver with compressed_16bit = true to halve browse RAM and match u16 quantization.
+    // Construct solver with compressed_16bit = true, browse_only = true (cum-only arena, 1/4 of f32 RAM).
     Mw3SolverOptions so;
     so.use_isomorphism = iso;
     so.compressed_16bit = true;
+    so.browse_only = true;
     so.rake = rake_of(spot_.ms);
     so.num_threads = 1;
     solver_ = std::make_unique<Mw3Solver>(*tree_, spot_.ms.board, std::move(hands), so);
+    memory_bytes_.store(uint64_t(solver_->memory_bytes()), std::memory_order_relaxed);
 
     // Verify boards section if present/required.
     if (tree_->config().initial_street != Street::kRiver) {
@@ -785,10 +1351,18 @@ class Mw3Backend final : public session::SolveBackend {
 
     eopt_.isomorphism = iso;
     eopt_.compressed_16bit = true;
+    loaded_fi_ = fi;
+    loaded_mode_ = mode;
+    loaded_state_json_ = std::move(state_json);
     loaded_provenance_ = prov_json;
     loaded_id_ = sol_id;
     loaded_ = true;
+    loaded_threads_upgraded_ = false;
+    node_val_cache_.clear();
+    pot3_cache_.clear();
+    pot3_it_ = UINT32_MAX;
     have_ev_ = true;
+    ev_solver_it_ = loaded_iteration_;
     ev_it_ = std::max<uint32_t>(1, loaded_iteration_);
     init_street_base();
     init_combo_maps();
@@ -814,9 +1388,20 @@ class Mw3Backend final : public session::SolveBackend {
     }
   }
 
+  void ensure_loaded_threads(Street st) {
+    if (!loaded_ || loaded_threads_upgraded_ || !solver_ || st == Street::kRiver) return;
+    loaded_threads_upgraded_ = true;
+    const int target = std::max(1, std::min(8, default_thread_count()));
+    if (target > solver_->num_threads()) {
+      solver_->set_num_threads(target, ThreadQos::kUserInitiated);
+      memory_bytes_.store(uint64_t(solver_->memory_bytes()), std::memory_order_relaxed);
+    }
+  }
+
   void refresh_values(const NodeQuery& q) {
     if (loaded_ || !solver_) return;
-    if ((q.fields & api::kValues) && !q.allow_stale_values && (!have_ev_ || ev_it_ != iteration())) {
+    if ((q.fields & (api::kValues | api::kActionValues)) != 0 && !q.allow_stale_values &&
+        (!have_ev_ || ev_solver_it_ != iteration())) {
       value_pass();
     }
   }
@@ -1138,7 +1723,114 @@ class Mw3Backend final : public session::SolveBackend {
     return h;
   }
 
-  void fill(LineEval& le, const NodeQuery& q, NodeView& v) const {
+  std::array<std::vector<float>, kPlayers> canon_reach_at(const Walk& w, size_t last,
+                                                          const std::vector<float>& rch) const {
+    const auto inv = inv_suit_map(w.suit_maps[last]);
+    const size_t N = size_t(kNumCombos);
+    std::array<std::vector<float>, kPlayers> out;
+    for (int s = 0; s < kPlayers; ++s) {
+      const auto& sh = solver_->hands(s);
+      auto& dst = out[size_t(s)];
+      dst.resize(sh.size());
+      const float* src = rch.data() + size_t(s) * N;
+      for (size_t ci = 0; ci < sh.size(); ++ci) {
+        const int c_disp = combo_index(permute_suit(sh[ci], inv));
+        dst[ci] = src[size_t(c_disp)];
+      }
+    }
+    return out;
+  }
+
+  template <class T>
+  void scatter_canon_to_display(int seat, const std::array<uint8_t, 4>& inv, const std::vector<uint8_t>& present,
+                                const T* src, double scale, float* dst) const {
+    const auto& sh = solver_->hands(seat);
+    const size_t N = size_t(kNumCombos);
+    const uint8_t* pres = present.data() + size_t(seat) * N;
+    for (size_t ci = 0; ci < sh.size(); ++ci) {
+      const int c_disp = combo_index(permute_suit(sh[ci], inv));
+      if (!pres[size_t(c_disp)]) continue;
+      dst[size_t(c_disp)] = float(double(src[ci]) * scale);
+    }
+  }
+
+  struct CachedNodeVal {
+    Mw3NodeValues nv;
+    uint32_t solver_it = 0;
+    uint32_t values_it = 0;
+  };
+
+  struct NodeValResult {
+    const Mw3NodeValues* nv = nullptr;
+    uint32_t values_it = 0;
+    bool fresh = false;
+  };
+
+  NodeValResult node_values_at(const Walk& w, size_t last, const std::vector<float>& rch, bool allow_stale) {
+    const std::string& key = w.resolved_paths[last];
+    const uint32_t cur_it = iteration();
+    if (auto it = node_val_cache_.find(key); it != node_val_cache_.end()) {
+      if (loaded_ || it->second.solver_it == cur_it) {
+        return {&it->second.nv, it->second.values_it, true};
+      }
+      if (allow_stale) {
+        return {&it->second.nv, it->second.values_it, false};
+      }
+    }
+    if (node_val_cache_.size() >= 256) {
+      for (auto it = node_val_cache_.begin(); it != node_val_cache_.end();) {
+        if (it->first != "-" && it->second.solver_it != cur_it) {
+          it = node_val_cache_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      if (node_val_cache_.size() >= 256) {
+        node_val_cache_.clear();
+      }
+    }
+    const uint32_t node = w.nodes[last];
+    const int board = w.boards[last];
+    ensure_loaded_threads(tree_->node(node).street);
+    const auto canon_r = canon_reach_at(w, last, rch);
+    Mw3NodeValues nv = solver_->node_values(node, board, canon_r);
+    const uint32_t vit = loaded_ ? ev_it_ : std::max<uint32_t>(1, cur_it);
+    auto [ins, inserted] = node_val_cache_.insert_or_assign(key, CachedNodeVal{std::move(nv), cur_it, vit});
+    (void)inserted;
+    return {&ins->second.nv, vit, true};
+  }
+
+  const Mw3NodeEquity& pot3_at(const Walk& w, size_t last, const std::vector<float>& rch,
+                               const std::array<bool, kPlayers>& live, bool with_equity) {
+    const std::string& key = w.resolved_paths[last];
+    const uint32_t cur_it = iteration();
+    if (pot3_it_ != cur_it || pot3_cache_.size() >= 256) {
+      pot3_cache_.clear();
+      pot3_it_ = cur_it;
+    }
+    auto it = pot3_cache_.find(key);
+    const auto has_equity = [&](const Mw3NodeEquity& p) {
+      for (int s = 0; s < kPlayers; ++s) {
+        if (live[size_t(s)] && p.equity[size_t(s)].empty()) return false;
+      }
+      return true;
+    };
+    if (it != pot3_cache_.end() && (!with_equity || has_equity(it->second))) {
+      return it->second;
+    }
+    const uint32_t node = w.nodes[last];
+    const int board = w.boards[last];
+    if (with_equity) ensure_loaded_threads(tree_->node(node).street);
+    const auto canon_r = canon_reach_at(w, last, rch);
+    Mw3NodeEquity pe = solver_->node_equity(node, board, canon_r, live, with_equity);
+    if (it != pot3_cache_.end()) {
+      it->second = std::move(pe);
+      return it->second;
+    }
+    return pot3_cache_.emplace(key, std::move(pe)).first->second;
+  }
+
+  void fill(LineEval& le, const NodeQuery& q, NodeView& v) {
     const Walk& w = le.w;
     const size_t last = w.size() - 1;
     const spot::MwNode& tn = tree_->node(w.nodes[last]);
@@ -1146,16 +1838,22 @@ class Mw3Backend final : public session::SolveBackend {
     v.header = header(le, last, (q.fields & api::kLineFreq) != 0);
 
     const char* roles[kPlayers] = {"OOP", "MID", "IP"};
+    std::array<bool, kPlayers> live{};
+    int nlive = 0;
     for (int s = 0; s < kPlayers; ++s) {
       v.seats.push_back({s, spot_.ms.seat_id[size_t(s)], roles[s]});
       v.pot_seats.push_back(s);
-      if (!((tn.folded >> s) & 1)) v.live_seats.push_back(s);
+      live[size_t(s)] = !((tn.folded >> s) & 1);
+      if (live[size_t(s)]) {
+        v.live_seats.push_back(s);
+        ++nlive;
+      }
     }
 
     v.resolved_path = w.resolved_paths[last];
     v.iteration = iteration();
     v.values_iteration = ev_it_;
-    v.values_stale = ev_it_ == 0 || (!loaded_ && ev_it_ != v.iteration);
+    v.values_stale = ev_it_ == 0 || (!loaded_ && ev_solver_it_ != v.iteration);
     v.values_estimated = false;
     v.flags.abstracted = false;
     v.flags.runouts = false;
@@ -1179,8 +1877,9 @@ class Mw3Backend final : public session::SolveBackend {
 
     const int A = tn.kind == gs::NodeKind::kDecision ? int(tn.num_children) : 0;
     const int actor = A > 0 ? int(tn.player) : -1;
+    std::vector<float> strat;
     if (A > 0) {
-      std::vector<float> strat = strat_at(le, last);
+      strat = strat_at(le, last);
       for (size_t c = 0; c < N; ++c) {
         if (!v.present[size_t(actor) * N + c]) {
           for (int a = 0; a < A; ++a) strat[size_t(a) * N + c] = 0.f;
@@ -1195,20 +1894,108 @@ class Mw3Backend final : public session::SolveBackend {
         v.action_combos.push_back(cmb);
         v.action_freq.push_back(tot > 0.0 ? cmb / tot : 0.0);
       }
-      if (q.fields & api::kStrategy) v.strategy = std::move(strat);
+      if (q.fields & api::kStrategy) v.strategy = strat;
     }
 
-    if ((q.fields & api::kValues) && last == 0 && (have_ev_ || measured_it_ != UINT32_MAX)) {
-      v.seat_ev = {ev_[0], ev_[1], ev_[2]};
-      if (have_ev_ && !root_ev_[0].empty()) {
+    const auto inv = inv_suit_map(w.suit_maps[last]);
+    const double cu = spot_.ms.chip_unit;
+    const bool want_values = have_ev_ && (q.fields & (api::kValues | api::kActionValues)) != 0;
+    if (want_values) {
+      const NodeValResult nvr = node_values_at(w, last, rch, q.allow_stale_values);
+      const Mw3NodeValues& nv = *nvr.nv;
+      v.values_iteration = nvr.values_it;
+      v.values_stale = !nvr.fresh;
+
+      if (q.fields & api::kValues) {
         v.ev.assign(size_t(kPlayers) * N, 0.f);
+        v.seat_ev.assign(size_t(kPlayers), 0.0);
         for (int s = 0; s < kPlayers; ++s) {
-          const auto& cmap = combo_to_hand_[size_t(s)];
-          const auto& rev = root_ev_[size_t(s)];
+          v.seat_ev[size_t(s)] = nv.seat_ev[size_t(s)] * cu;
+          scatter_canon_to_display(s, inv, v.present, nv.ev[size_t(s)].data(), cu,
+                                   v.ev.data() + size_t(s) * N);
+        }
+      }
+      if ((q.fields & api::kActionValues) && A > 0) {
+        const size_t nh_actor = size_t(solver_->num_hands(actor));
+        v.action_ev.assign(size_t(A) * N, 0.f);
+        v.action_ev_avg.assign(size_t(A), 0.0);
+        for (int a = 0; a < A; ++a) {
+          v.action_ev_avg[size_t(a)] = nv.action_ev_avg[size_t(a)] * cu;
+          scatter_canon_to_display(actor, inv, v.present, nv.action_ev.data() + size_t(a) * nh_actor, cu,
+                                   v.action_ev.data() + size_t(a) * N);
+        }
+      }
+    }
+
+    const bool contested = (nlive >= 2);
+    const bool want_pot3 = contested && ((q.fields & (api::kEquity | api::kMatchups)) != 0 || A > 0);
+    const bool want_equity = want_pot3 && (q.fields & api::kEquity) != 0;
+    if (want_pot3) {
+      const Mw3NodeEquity& pe = pot3_at(w, last, rch, live, want_equity);
+      std::vector<double> wgt(size_t(kPlayers) * N, 0.0);
+      if (q.fields & api::kMatchups) v.matchups.assign(size_t(kPlayers) * N, 0.f);
+
+      for (int s = 0; s < kPlayers; ++s) {
+        if (!live[size_t(s)]) continue;
+        const auto& sh = solver_->hands(s);
+        const auto& ms = pe.matchups[size_t(s)];
+        const uint8_t* pres = v.present.data() + size_t(s) * N;
+        for (size_t ci = 0; ci < sh.size(); ++ci) {
+          const int c_disp = combo_index(permute_suit(sh[ci], inv));
+          if (!pres[size_t(c_disp)]) continue;
+          const size_t idx = size_t(s) * N + size_t(c_disp);
+          const double m = ms[ci];
+          if (q.fields & api::kMatchups) v.matchups[idx] = float(m);
+          wgt[idx] = double(rch[idx]) * m;
+        }
+      }
+
+      if (A > 0) {
+        double wtot = 0.0;
+        for (size_t c = 0; c < N; ++c) wtot += wgt[size_t(actor) * N + c];
+        v.action_freq_real.reserve(size_t(A));
+        for (int a = 0; a < A; ++a) {
+          double wcmb = 0.0;
           for (size_t c = 0; c < N; ++c) {
-            if (!v.present[size_t(s) * N + c]) continue;
-            const int ci = cmap[c];
-            if (ci >= 0 && size_t(ci) < rev.size()) v.ev[size_t(s) * N + c] = rev[size_t(ci)];
+            wcmb += wgt[size_t(actor) * N + c] * double(strat[size_t(a) * N + c]);
+          }
+          v.action_freq_real.push_back(wtot > 0.0 ? (wcmb / wtot) : 0.0);
+        }
+      }
+
+      if (want_equity) {
+        v.equity.assign(size_t(kPlayers) * N, 0.f);
+        v.seat_equity.assign(size_t(kPlayers), 0.0);
+        for (int s = 0; s < kPlayers; ++s) {
+          if (!live[size_t(s)]) continue;
+          const auto& sh = solver_->hands(s);
+          const auto& eqs_canon = pe.equity[size_t(s)];
+          const uint8_t* pres = v.present.data() + size_t(s) * N;
+          double wsum = 0.0;
+          double eq_num = 0.0;
+          for (size_t ci = 0; ci < sh.size(); ++ci) {
+            const int c_disp = combo_index(permute_suit(sh[ci], inv));
+            if (!pres[size_t(c_disp)]) continue;
+            const size_t idx = size_t(s) * N + size_t(c_disp);
+            const float e = eqs_canon[ci];
+            v.equity[idx] = e;
+            wsum += wgt[idx];
+            eq_num += wgt[idx] * double(e);
+          }
+          v.seat_equity[size_t(s)] = wsum > 0.0 ? (eq_num / wsum) : 0.0;
+        }
+
+        const double pot = double(v.header.pot);
+        const bool fresh_eqr = want_values && (q.fields & api::kValues) != 0 && !v.values_stale && pot > 0.0;
+        if (fresh_eqr) {
+          v.eqr.assign(size_t(kPlayers) * N, 0.f);
+          for (size_t i = 0; i < v.eqr.size(); ++i) {
+            v.eqr[i] = v.equity[i] > 0.f ? float(double(v.ev[i]) / (double(v.equity[i]) * pot)) : 0.f;
+          }
+          v.seat_eqr.assign(size_t(kPlayers), 0.0);
+          for (int s = 0; s < kPlayers; ++s) {
+            const double seq = v.seat_equity[size_t(s)];
+            v.seat_eqr[size_t(s)] = (live[size_t(s)] && seq > 0.0) ? (v.seat_ev[size_t(s)] / (seq * pot)) : 0.0;
           }
         }
       }
@@ -1216,21 +2003,34 @@ class Mw3Backend final : public session::SolveBackend {
   }
 
   bool loaded_ = false;
+  bool loaded_threads_upgraded_ = false;
   Mw3EngineOptions eopt_;
   CheckedSpot spot_;
   std::unique_ptr<spot::MultiwayTree> tree_;
   std::unique_ptr<Mw3Solver> solver_;
+  std::atomic<uint64_t> memory_bytes_{0};
   std::vector<std::array<int32_t, spot::kMwMaxPlayers>> street_base_;
   std::array<HandIndexMap, kPlayers> combo_to_hand_{};
 
   uint32_t measured_it_ = UINT32_MAX;
   api::MetricVec metrics_;
   std::array<double, kPlayers> ev_{};
-  std::array<std::vector<float>, kPlayers> root_ev_;
   bool have_ev_ = false;
   uint32_t ev_it_ = 0;
+  uint32_t ev_solver_it_ = UINT32_MAX;
+
+  std::unordered_map<std::string, CachedNodeVal> node_val_cache_;
+  std::unordered_map<std::string, Mw3NodeEquity> pot3_cache_;
+  uint32_t pot3_it_ = UINT32_MAX;
+
+  // Provenance / resume state
+  std::string parent_solution_id_;
+  std::string derived_from_;
 
   // Loaded file state
+  solfile::FileInfo loaded_fi_;
+  std::string loaded_mode_;
+  std::string loaded_state_json_;
   uint32_t loaded_iteration_ = 0;
   std::string loaded_provenance_;
   std::string loaded_summary_;
@@ -1256,12 +2056,20 @@ Mw3EngineOptions parse_mw3_engine_json(const std::string& engine_json) {
     if (it.key() == "isomorphism") {
       if (!it->is_boolean()) throw std::invalid_argument("engine options: isomorphism must be true or false");
       o.isomorphism = *it;
+      o.isomorphism_given = true;
     } else if (it.key() == "compressed_16bit") {
       if (!it->is_boolean()) throw std::invalid_argument("engine options: compressed_16bit must be true or false");
       o.compressed_16bit = *it;
+      o.compressed_16bit_given = true;
     } else if (it.key() == "memory_check") {
       if (!it->is_boolean()) throw std::invalid_argument("engine options: memory_check must be true or false");
       o.memory_check = *it;
+    } else if (it.key() == "derived_from") {
+      if (!it->is_object()) throw std::invalid_argument("engine options: derived_from must be a JSON object");
+      o.derived_from_json = sjson::canonical(sjson::parse(it->dump()));
+    } else if (it.key() == "_resume_file") {
+      if (!it->is_string()) throw std::invalid_argument("engine options: _resume_file must be a string");
+      o.resume_file = it->get<std::string>();
     } else if (it.key() == "_test_available_bytes") {
       if (!it->is_number_unsigned()) {
         throw std::invalid_argument("engine options: _test_available_bytes must be an unsigned integer");
@@ -1301,17 +2109,18 @@ api::EngineInfo mw3_engine_info() {
   e.caps.exact_values = true;
   e.caps.exploitability = true;
   e.caps.isomorphism = true;
-  e.caps.resumable = false;
+  e.caps.resumable = true;
   e.caps.runouts = false;
   e.caps.node_locking = false;
   e.caps.tree_editing = false;
   e.caps.hand_tables = false;
-  e.caps.save_modes = 1u << uint32_t(SaveMode::kStandard);
+  e.caps.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull));
   e.options_schema_json =
       R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{)"
       R"("isomorphism":{"type":"boolean","default":true},)"
       R"("compressed_16bit":{"type":"boolean","default":false},)"
-      R"("memory_check":{"type":"boolean","default":true}},)"
+      R"("memory_check":{"type":"boolean","default":true},)"
+      R"("derived_from":{"type":"object"}},)"
       R"("additionalProperties":false})";
   return e;
 }
@@ -1398,14 +2207,21 @@ api::Estimate estimate_mw3(const std::string& spot_json, const api::EngineOption
 
 std::unique_ptr<session::SolveBackend> make_mw3_backend() { return std::make_unique<Mw3Backend>(false); }
 
-std::unique_ptr<session::SolveBackend> open_mw3_solution(const std::string& path, api::Status& out) {
+std::unique_ptr<session::SolveBackend> open_mw3_solution(const std::string& path, api::Status& out,
+                                                         bool browse_only) {
   out = {};
   try {
     auto b = std::make_unique<Mw3Backend>(true);
-    b->load(path);
+    b->load(path, browse_only);
     return b;
   } catch (const solfile::FormatError& e) {
     out = {Code::kFormat, e.what(), ""};
+  } catch (const sjson::ParseError& e) {
+    out = {Code::kFormat, std::string("gs.sol: ") + e.what(), ""};
+  } catch (const json::exception& e) {
+    out = {Code::kFormat, std::string("gs.sol: ") + e.what(), ""};
+  } catch (const std::invalid_argument& e) {
+    out = {Code::kFormat, std::string("gs.sol: ") + e.what(), ""};
   } catch (const session::BuildError& e) {
     out = {e.code(), e.what(), ""};
   } catch (const std::bad_alloc&) {
@@ -1418,30 +2234,77 @@ std::unique_ptr<session::SolveBackend> open_mw3_solution(const std::string& path
   return nullptr;
 }
 
-uint64_t mw3_open_bytes(const std::string& path) {
+uint64_t mw3_open_bytes(const std::string& path, bool browse_only) {
+  (void)browse_only;  // Opened mw3 solutions always allocate the cum-only c16 arena.
+  const solfile::FileInfo fi = solfile::read_container(path, known_mw3_required);
+  const sjson::Value& h = fi.header;
+
+  bool iso = true;
+  std::string mode;
+  std::string spot_json;
   try {
-    const solfile::FileInfo fi = solfile::read_container(path, known_mw3_required);
-    if (fi.header["game"].as_string("game") != kGameMw3Postflop) return 0;
-    const bool iso = fi.header["layout"]["isomorphism"].as_bool("layout.isomorphism");
-    const std::string spot_json = sjson::canonical(fi.header["spot"]);
-    const spot::CheckResult cr = spot::check_multiway(spot_json);
-    if (!cr.ok() || !cr.mw) return 0;
-    const spot::MultiwaySpot& ms = *cr.mw;
-    const spot::MultiwayTree tree(ms.tree);
-    const CardMask bm = mask_of(ms.board);
-    std::array<std::vector<Hole>, kPlayers> holes;
-    std::array<std::vector<float>, kPlayers> weights;
-    for (int p = 0; p < kPlayers; ++p) {
-      PrivateHands ph = private_hands(ms.ranges[size_t(p)], bm);
-      if (ph.hands.empty()) return 0;
-      holes[size_t(p)] = std::move(ph.hands);
-      weights[size_t(p)] = std::move(ph.weights);
+    const std::string game = h["game"].as_string("game");
+    if (game != kGameMw3Postflop) {
+      throw solfile::FormatError("gs.sol: not an mw3_postflop solution (game " + game + ")");
     }
-    const Mw3MemoryEstimate est = estimate_mw3_memory(tree, ms.board, holes, weights, {iso, true});
-    return uint64_t(est.total_bytes_c16) + estimate_rank_bytes(est, holes);
-  } catch (...) {
-    return 0;
+    if (h["seats"].as_int("seats") != kPlayers) {
+      throw solfile::FormatError("gs.sol: an mw3_postflop solution must have 3 seats");
+    }
+    mode = h["save_mode"].as_string("save_mode");
+    if (mode != "standard" && mode != "full") {
+      throw solfile::FormatError("gs.sol: unsupported or unknown save_mode \"" + mode + "\"");
+    }
+    const sjson::Value& layout = h["layout"];
+    if (!layout.is_object()) throw solfile::FormatError("gs.sol: header missing layout");
+    iso = layout["isomorphism"].as_bool("layout.isomorphism");
+    if (layout["quant"].as_string("layout.quant") != "u16") {
+      throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16");
+    }
+    const sjson::Value* sp = h.find("spot");
+    if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header missing spot");
+    spot_json = sjson::canonical(*sp);
+  } catch (const std::invalid_argument& e) {
+    throw solfile::FormatError(std::string("gs.sol: bad header: ") + e.what());
   }
+
+  for (const char* req : {"tree/mw", "hands", "summary/root"}) {
+    if (!fi.find(req)) throw solfile::FormatError(std::string("gs.sol: missing required section ") + req);
+  }
+  if (mode == "full") {
+    (void)validate_full_state_sections(fi);
+  }
+
+  const spot::CheckResult cr = spot::check_multiway(spot_json);
+  if (const api::Diagnostic* e = cr.first_error()) {
+    throw solfile::FormatError("gs.sol: stored spot is invalid: " + e->pointer + ": " + e->message);
+  }
+  if (!cr.mw) throw solfile::FormatError("gs.sol: stored spot is not a three-seat postflop spot");
+  const spot::MultiwaySpot& ms = *cr.mw;
+  const spot::MultiwayTree tree(ms.tree);
+  if (tree.config().initial_street != Street::kRiver) {
+    if (!fi.find("boards")) throw solfile::FormatError("gs.sol: missing required section boards");
+  } else if (fi.find("boards")) {
+    throw solfile::FormatError("gs.sol: unexpected boards section for river root");
+  }
+
+  const CardMask bm = mask_of(ms.board);
+  std::array<std::vector<Hole>, kPlayers> holes;
+  std::array<std::vector<float>, kPlayers> weights;
+  for (int p = 0; p < kPlayers; ++p) {
+    PrivateHands ph = private_hands(ms.ranges[size_t(p)], bm);
+    if (ph.hands.empty()) {
+      throw solfile::FormatError("gs.sol: stored spot has empty range for seat " + std::to_string(p));
+    }
+    holes[size_t(p)] = std::move(ph.hands);
+    weights[size_t(p)] = std::move(ph.weights);
+  }
+  if (!(compute_num_combinations(holes, weights, bm) > 0.0)) {
+    throw solfile::FormatError("gs.sol: stored spot has no compatible 3-hand triples on root board");
+  }
+
+  const Mw3MemoryEstimate est = estimate_mw3_memory(tree, ms.board, holes, weights, {iso, true});
+  const uint64_t rank_bytes = estimate_rank_bytes(est, holes);
+  return uint64_t(est.total_bytes_c16 / 2) + rank_bytes;
 }
 
 }  // namespace gs::mw3
