@@ -3,7 +3,7 @@
 #               main and pull requests: the fast subset (tools/sanitizers/fast_skip.txt leaves out the slowest
 #               ctest entries and test cases). Nightly and manual dispatch: the full suite (about an hour).
 #   tsan        ThreadSanitizer over the concurrency tests (ctest -L '^tsan$': tests/CMakeLists.txt), every event;
-#               nightly and manual dispatch also the slow numeric cases (label tsan-nightly, about 45 min).
+#               nightly and a full manual dispatch also the slow numeric cases (label tsan-nightly, about 45 min).
 # Separate from ci.yml: a sanitizer report never hides the plain build's result, and the jobs can be re-run alone.
 name: Sanitizers
 
@@ -92,7 +92,7 @@ jobs:
           ctest --preset linux-clang-asan -j 3 --timeout 1800 -E "$exclude"
 
   tsan:
-    name: tsan (linux x86-64 clang, concurrency tests${{ github.event_name != 'push' && github.event_name != 'pull_request' && ' + nightly' || '' }})
+    name: tsan (linux x86-64 clang, concurrency tests${{ (github.event_name == 'schedule' || inputs.full) && ' + nightly' || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -131,7 +131,7 @@ jobs:
         run: ctest --preset linux-clang-tsan -L '^tsan$' --timeout 1800 -V
 
       - name: Test (nightly cases)
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        if: github.event_name == 'schedule' || inputs.full
         env:
           GPUSOLVER_TEST_TIMES: '1'
         run: ctest --preset linux-clang-tsan -L '^tsan-nightly$' --timeout 4500 -V
