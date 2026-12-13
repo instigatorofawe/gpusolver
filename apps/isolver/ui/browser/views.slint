@@ -62,12 +62,23 @@ component GridPane inherits VerticalLayout {
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 1;
+            vertical-alignment: center;
             text: secondary ? ViewsBridge.grid2-heading : ViewsBridge.heading;
             tone: is-active ? Tone.link : Tone.primary;
             font-weight: is-active ? Type.semibold : Type.regular;
             overflow: elide;
         }
-        if !secondary && BrowserNav.dim: Caption { text: "loading…"; }
+        if !secondary && BrowserNav.dim: Caption { text: "loading…"; vertical-alignment: center; }
+        if ViewsBridge.has-source && (secondary ? ViewsBridge.grid2-heading != "" : ViewsBridge.heading != ""): SmallButton {
+            text: "Copy Range";
+            enabled: !BrowserNav.dim;
+            tip: "Copy this player's range as text";
+            slot: secondary ? 212 : 211;
+            clicked => {
+                ViewsBridge.command(secondary ? "browser.copy_seat_range:1" : "browser.copy_seat_range:0");
+                root.return-focus();
+            }
+        }
     }
     Rectangle {
         vertical-stretch: 1;

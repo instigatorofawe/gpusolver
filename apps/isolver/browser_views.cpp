@@ -1017,6 +1017,8 @@ void BrowserViews::cell_menu(std::string_view id) {
     o.palette = ws_->browser().appearance().palette;
     o.format = ws_->browser().number_format();
     host_.copy(gs::app::combo_tables_tsv(node, seat, targets, o), "combos of " + who);
+  } else if (id == "cell.copy_seat_range") {
+    command("browser.copy_seat_range:" + std::to_string(ctx_grid));
   } else if (id == "cell.pin") {
     if (ctx_grid != active_grid_) {
       switch_active_grid(ctx_grid, true);
@@ -1520,14 +1522,18 @@ bool BrowserViews::command(std::string_view id) {
   if (!ws_) return false;
   const auto* s = snapshot();
   const gs::app::FilterSet cur = ws_->browser().view().filter;
+  auto seat_title = [&](int seat) -> std::string {
+    if (!s || seat < 0 || size_t(seat) >= s->node().seats.size()) return "player";
+    const auto& si = s->node().seats[size_t(seat)];
+    if (!si.role.empty() && !si.id.empty() && si.role != si.id) return si.role + " (" + si.id + ")";
+    return !si.id.empty() ? si.id : !si.role.empty() ? si.role : ("Seat " + std::to_string(seat + 1));
+  };
   auto copy_range = [&](int seat, const std::vector<int>& actions, const std::string& what) {
     if (!s) return;
-    std::vector<int> all(static_cast<size_t>(gs::app::kNumClasses));
-    for (int k = 0; k < gs::app::kNumClasses; ++k) all[size_t(k)] = k;
     std::vector<uint8_t> mask;
     if (const auto& h = ws_->browser().hand_filter(); h && h->active()) mask = h->mask(s->node(), seat);
     const std::string text =
-        gs::app::class_range_text(s->node(), seat, all, actions, mask.empty() ? nullptr : &mask);
+        gs::app::seat_range_text(s->node(), seat, actions, mask.empty() ? nullptr : &mask);
     if (text.empty())
       host_.status("Nothing to copy: the range is empty here");
     else
@@ -1545,7 +1551,20 @@ bool BrowserViews::command(std::string_view id) {
     update_settings([](gs::app::Settings& x) { x.data.explorer.percent = !x.data.explorer.percent; });
   } else if (id == "explorer.copy") {
     const int seat = s ? active_seat() : -1;
-    if (seat >= 0) copy_range(seat, {}, has_hand_filter() ? "filtered range" : "range");
+    if (seat >= 0)
+      copy_range(seat, {}, (has_hand_filter() ? "filtered range of " : "range of ") + seat_title(seat));
+  } else if (id == "browser.copy_seat_range" || id.starts_with("browser.copy_seat_range:")) {
+    int seat = -1;
+    if (s) {
+      if (id.starts_with("browser.copy_seat_range:")) {
+        const int gidx = std::atoi(std::string(id.substr(24)).c_str());
+        seat = seat_for_grid(gidx);
+      } else {
+        seat = active_seat();
+      }
+    }
+    if (seat >= 0)
+      copy_range(seat, {}, (has_hand_filter() ? "filtered range of " : "range of ") + seat_title(seat));
   } else if (id == "explorer.customize") {
     const ViewsBridge& b = bridge();
     b.set_customize_text(str(gs::app::custom_groups_text(host_.settings().data.explorer.custom)));

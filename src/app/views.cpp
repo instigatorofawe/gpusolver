@@ -473,6 +473,8 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
     m.push_back({"cell.copy_action_range", "Copy Range of " + what + " Taking " + acts, any_in_range && node, 0});
   }
   m.push_back({"cell.copy_combos", "Copy Combos of " + what + " (table)", valid && node, 0});
+  const std::string seat_who = node ? seat_label(node->seats, grid.seat, "Player") : std::string("Player");
+  m.push_back({"cell.copy_seat_range", "Copy Full Range (" + seat_who + ")", valid && node && grid.combos > 0, 0});
 
   const bool pinned = valid && interaction.pinned == cls;
   m.push_back({"cell.pin", (pinned ? "Unpin " : "Pin ") + name, valid, 1});
@@ -516,6 +518,13 @@ std::string class_range_text(const gs::api::NodeView& node, int seat, const std:
     }
   }
   return any ? gs::api::format_range(w) : std::string();
+}
+
+std::string seat_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& actions,
+                            const std::vector<uint8_t>* mask) {
+  std::vector<int> all(static_cast<size_t>(kNumClasses));
+  for (int k = 0; k < kNumClasses; ++k) all[size_t(k)] = k;
+  return class_range_text(node, seat, all, actions, mask);
 }
 
 std::string combo_tables_tsv(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,

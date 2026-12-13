@@ -74,7 +74,9 @@ enum : int {
   kGrid2 = 206,
   // U15: Compare swap and Size Grouping segmented buttons (All / Bucket / Simple).
   kCompareSwap = 207, kSizeGroup0 = 208,
-  kCount = 211,
+  // Browser grid header Copy Range buttons (primary and Double Grid secondary).
+  kCopyRange = 211, kCopyRange2 = 212,
+  kCount = 213,
   kTileLineProbes = 8,  // ViewsBridge.tile-fits: tile i, line k at i * kTileLineProbes + k
 };
 static_assert(kSeat0 + kSeatButtons * kSeatProbeSeats <= kOption0, "seat probe slots overlap the options'");
@@ -151,7 +153,8 @@ class BrowserViews {
   // ---- U7
   // The views' own commands: explorer.row:<id>, explorer.row_not:<id>, explorer.clear, explorer.full_bars,
   // explorer.percent, explorer.copy, explorer.customize, graph.seat:<i>, graph.equity, graph.ev,
-  // filter.suit:<row>:<suit>[:add], filter.clear, browser.copy_box_range:<box>, analysis.range_explorer.
+  // filter.suit:<row>:<suit>[:add], filter.clear, browser.copy_box_range:<box>,
+  // browser.copy_seat_range[:<grid>], analysis.range_explorer.
   // false: not one of them.
   bool command(std::string_view id);
   bool has_hand_filter() const;

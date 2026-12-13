@@ -50,6 +50,7 @@ constexpr std::array kExtras = {
     Extra{"file.export.csv", M::kFile, "Node as CSV...", PS("E")},  // U7
     Extra{"file.export.image", M::kFile, "Grid Image...", None(), false, Feature::kGridImageExport},
     // Edit
+    Extra{"edit.copy_range", M::kEdit, "Copy Player Range", None()},
     Extra{"edit.copy_node_table", M::kEdit, "Copy Node Table", None(), false, Feature::kCopyNodeTable},
     Extra{"edit.clear_filter", M::kEdit, "Clear Hand Filter", None()},  // U7: the Range Explorer's filter
     // View (view.mode.eqr, view.mode.compare_ev, view.freq.*, view.cell.opacity, view.double_grid live in src/app/commands.cpp)
@@ -139,6 +140,7 @@ constexpr std::array kLayout = {
     MenuSlot{"edit.copy", M::kEdit, "s1"},
     MenuSlot{"edit.paste", M::kEdit, "s1"},
     MenuSlot{"edit.select_all", M::kEdit, "s1"},
+    MenuSlot{"edit.copy_range", M::kEdit, "s2"},
     MenuSlot{"edit.copy_node_table", M::kEdit, "s2"},
     MenuSlot{"edit.clear_filter", M::kEdit, "s2"},
     // Favorites (s1 is the dynamic favorites list, "fav:list")

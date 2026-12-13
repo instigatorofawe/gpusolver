@@ -198,6 +198,9 @@ std::vector<CellMenuItem> cell_menu(const GridModel& grid, const gs::api::NodeVi
 // `mask` (U7): only the combos the hand filter keeps (the Range Explorer's Copy, a box's Copy Range).
 std::string class_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& classes,
                              const std::vector<int>& actions = {}, const std::vector<uint8_t>* mask = nullptr);
+// Full range text for `seat` at the node (all 169 classes, optionally filtered by `actions` and/or `mask`).
+std::string seat_range_text(const gs::api::NodeView& node, int seat, const std::vector<int>& actions = {},
+                            const std::vector<uint8_t>* mask = nullptr);
 // The combo tables of `classes` (gs::app::combo_table) as one tab-separated text with a single header line
 // and a leading "class" column when there is more than one class. The header is the union of the classes'
 // columns (an out-of-range class has no per-action EV columns): every value sits under its own heading.

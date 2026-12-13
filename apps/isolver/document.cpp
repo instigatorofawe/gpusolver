@@ -692,7 +692,7 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = src && w.browser().snapshot() != nullptr;
   } else if (id == "file.export.image") {
     m.enabled = src && w.browser().snapshot() != nullptr && w.tab() == Tab::kBrowser;
-  } else if (id == "edit.copy_node_table") {
+  } else if (id == "edit.copy_range" || id == "edit.copy_node_table") {
     m.enabled = !text_focused_ && src && w.browser().snapshot() != nullptr;
   } else if (id == "edit.clear_filter") {
     m.enabled = !text_focused_ && views_.has_hand_filter();
@@ -873,6 +873,8 @@ bool Document::shell_command(std::string_view id) {
     export_node_csv();
   } else if (id == "file.export.image") {
     export_grid_image();
+  } else if (id == "edit.copy_range") {
+    views_.command("browser.copy_seat_range");
   } else if (id == "edit.copy_node_table") {
     const std::string tsv = views_.node_table_tsv();
     if (tsv.empty())

@@ -184,6 +184,9 @@ TEST(app_views_cell_menu) {
   auto m = cell_menu(g, &nav.node, i, aj, {});
   CHECK(find(m, "cell.copy_range")->title == "Copy Range of AJs (range text)");
   CHECK(find(m, "cell.copy_range")->enabled == (g.cells[size_t(aj)].state == CellState::kInRange));
+  CHECK(find(m, "cell.copy_seat_range") != nullptr);
+  CHECK(find(m, "cell.copy_seat_range")->title == "Copy Full Range (OOP (BB))" &&
+        find(m, "cell.copy_seat_range")->enabled);
   CHECK(find(m, "cell.pin")->title == "Pin AJs");
   CHECK(find(m, "cell.select")->title == "Add AJs to Selection");
   CHECK(!find(m, "cell.clear_selection")->enabled);
@@ -263,6 +266,19 @@ TEST(app_views_class_range_text) {
   CHECK(class_range_text(n, 1 - seat, {k}, {0}).empty());
   CHECK(class_range_text(n, seat, {}).empty());
   CHECK(class_range_text(n, 7, {k}).empty());
+
+  // Full seat range text round-trips every combo's reach for each seat.
+  for (int s = 0; s < int(n.seats.size()); ++s) {
+    const std::string full = seat_range_text(n, s);
+    CHECK(!full.empty());
+    const api::RangeParse fp = api::parse_range(full);
+    CHECK(fp.status.ok());
+    for (int c = 0; c < kNumCombos; ++c) {
+      const float want = std::min(1.0f, n.reach[size_t(s) * kNumCombos + size_t(c)]);
+      CHECK_NEAR(fp.weights[size_t(c)], want < 1e-6f ? 0.0f : want, 2e-3);
+    }
+  }
+  CHECK(seat_range_text(n, 7).empty());
 }
 
 TEST(app_views_combo_tables_tsv) {
