@@ -1,12 +1,14 @@
 # gpusolver: background, design, and plan
 
-Status: 2026-12-12 (main ff955183). The PoC and M0-M6 are done (§0, §7). The exact HU postflop engine runs on
+Status: 2026-12-13. The PoC and M0-M6 are done (§0, §7). The exact HU postflop engine runs on
 macOS and Linux (`cpu`, Metal hybrid, CUDA hybrid) with GPU best responses, and the v0.2 engine and GUI are complete
-(iSolver in Slint, §9; docs/design/gui.md). Beyond this repo's first goal, the suite of §10 is under way: NLHE
-preflop MCCFR with abstracted HU and 3-way postflop (preflop_scope.md), one app for preflop and postflop
-(unified_app.md), and PLO (plo_scope.md; the exact Omaha engine, PLO preflop and card abstraction are built, the
-HU PLO blueprint is next). Windows (P5) is deprioritized. Current roadmap: end of §10. The sections below keep
-the original plan and research; the design notes in docs/design/ record what was built.
+(iSolver in Slint, §9; docs/design/gui.md). Beyond this repo's first goal, the suite of §10 is complete across
+its core tracks: NLHE preflop MCCFR with abstracted HU and 3-way postflop (preflop_scope.md), the exact 3-way
+NLHE postflop engine (`mw3_postflop`, mw3.md) and 3-way blueprint flop projection/evaluation/GUI (bp3_flop.md),
+one app for preflop and postflop (unified_app.md), and PLO (plo_scope.md: exact Omaha engine, PLO preflop and
+card abstraction, PL10/PL11/PL14 streaming BR / HU blueprint / full-width trainer, and PL6x/PL7 PLO GUI in iSolver).
+Windows (P5) is deprioritized. Current roadmap: end of §10. The sections below keep the original plan and research;
+the design notes in docs/design/ record what was built.
 
 ## 0. Proof of concept (the first priority; done 2026-12-05)
 
@@ -694,7 +696,7 @@ Recorded at the time (since S2); the current roadmap follows.
   with per-action label ink, red–green heat, type scale, `ThemeSync`, the `isolver_token_lint` ratchet. The
   defaults flip to the light theme and Warm colours in the layout packages.
 
-### Roadmap (status 2026-12-12, main ff955183)
+### Roadmap (status 2026-12-13)
 
 The package tables are the detailed record: GUI `docs/design/gui.md` §6, platforms `multiplatform.md`, NLHE
 preflop / MCCFR `preflop_scope.md` §8, the unified app `unified_app.md` §4, PLO `plo_scope.md` §8.2. Each
@@ -715,9 +717,8 @@ package's design doc holds its results and open issues.
 - **NLHE preflop / MCCFR:** MC0-MC12b (incl. MC0b's gs.spot/2 and gs.sol/2, MC5 / M1a exact push/fold, MC9
   abstraction, MC10 blueprint postflop, MC11 HU bridge, MC12a/b LBR and AIVAT), MC14 three-way postflop
   (abstracted), MC15a/b PCS vs ES (full width wins on single flops), MC18 preflop node locking, MC19 trustworthy
-  preflop EVs. MC11c (full-width blueprint trainer) is merged with a **negative result**: on the reduced
-  blueprint it plateaus at 104-111 mbb vs ES 90-95 (suspected: T0's unweighted, restarted postflop average;
-  mc11c.md).
+  preflop EVs, and MC11c + weighted non-restarted T0 postflop averaging fix (`TiedAverageMode::kReachWeighted`,
+  mc11c.md, pl14.md).
 - **Preflop tree control (2026-12-12):** MC20a (`tree.capped_raises`: cold 4-bets and squeezes with sizes, calls
   still capped; mc20a.md), MC20b (the setup tab's size fields: per-position opens, SB / BB / IP 3-bets, squeeze,
   4-bets IP / OOP / cold, size lists; presets write `capped_raises: "rules"`; mc20b.md), MC21a (per-node and
@@ -726,70 +727,64 @@ package's design doc holds its results and open issues.
   provenance, scopes, stale edits with re-anchoring, staged edits with one Apply; setup-tab Tree edits row, field
   marks and prompts; browser "Edit this spot…"; edited spots off `pushfold_exact`; mc21.md §14, review fixes
   included). The 6-max preset grows from 522 to 1,596 preflop decisions.
+- **Exact 3-way NLHE postflop (`mw3_postflop`, 2026-12-13, mw3.md):** full-width vector DCFR over all combos for
+  three seats with $O(52n + 52^3)$ SIMD terminals, exact 3-seat best response / NashConv, suit isomorphism, `f32`
+  and opt-in `c16` storage, exact per-node EV / action EV / 3-way equity / matchups / EQR at every street (live
+  and opened files), half-RAM browse-only arenas, `SaveMode::kStandard` and `SaveMode::kFull` with bitwise resume,
+  `derived_from` provenance, LPT turn-board scheduling + spin tuning (up to 4.16× speedup on Turn 2-size `c16`,
+  1.70× on Flop 1-size SRP), and Metal FP64/threadgroup-memory assessment (not added).
+- **3-way flop game from a blueprint (2026-12-13, bp3_flop.md):** 3-way `Solution::project` (`postflop_root_spot_n`,
+  suit-canonical 3-seat `spot_key`, `mw3_flop_projection`), blueprint 3-way flop quality measure (`mc14_threeway
+  blueprint-eval` and `isolver eval`: sampled BR in `FlopGame` + exact unabstracted 3-way T1 lift & T3 EV bias in
+  `Mw3Solver`), and linked GUI "Solve This Flop Exactly" for 3-way blueprint pots (routing to `mw3_postflop` with
+  3-seat Root EV bar, From Blueprint, Compare with Blueprint, and Solve Further).
 - **Unified app:** UA1-UA7 (one browser, exact flop solves from a blueprint, one way to start, 3-way postflop,
-  custom rake, stable layout, the abstraction library).
-- **PLO:** PL0-PL3, PL1m, PL3r, PL4 (+ PL4b), PL4v, PL4k, PL4g, PL5, PL6 (+ PL6w), PL8 (+ PL8b), PL9. PL4k missed
-  two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
+  custom rake, stable layout, the abstraction library), Copy Range, and Max postflop (2 or 3 players) in setup.
+- **PLO:** PL0-PL3, PL1m, PL3r, PL4 (+ PL4b), PL4v, PL4k, PL4g, PL5, PL6 (+ PL6w, PL6x), PL7 (PL7a-d PLO GUI in
+  iSolver for both PLO heads-up postflop and PLO preflop/blueprint: Classes tree table, Top two 13×13, Made × draw,
+  Hands tab, PLO filters/explorer/graph, PLO RangeSheet, `hu_postflop_omaha_stub`, Gallery page 8, `gate_pl7`;
+  pl7.md), PL8 (+ PL8b), PL9, **PL10** (streaming exact BR cross-checked to `0.000e+00` rel on turn & 4BP flop,
+  Omaha T0 bucket-tied exact CFR, `pl10_eval` PV5-PV7 harness; pl10.md), **PL11** (calibrated HU PLO4 blueprint
+  report, monotonic Q1/Q2 ladders, Q4 blocker diagnostic, Q5 merge lossless, PV7 T1/T0 = 1.00–1.02×; pl11.md), and
+  **PL14** (full-width over buckets HU PLO blueprint trainer with `OmahaOffload` CUDA seam, 7.1× faster with lower
+  T1 on turn-root T1 and −30.3% root-0 T1 on reduced HU PLO4 blueprint vs ES, ES kept as fallback; pl14.md). PL4k
+  missed two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
   opt-in (3.5x river, 4.1x turn on full ranges; loses below a few thousand hands).
 - **Code health:** health1.md (self-registering gate steps, globbed sources, deterministic JobCore test,
   `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
 
-**Next** (in order)
-1. **PL10:** streaming exact best response (cross-checked against the exact Omaha engine), T0 on river / turn
-   roots, the PV5-PV7 harness (plo_scope.md §8.2). Its dependencies are merged.
-2. **PL11:** the HU PLO blueprint run and report.
-3. **PL14:** full width over buckets for the HU PLO blueprint on PL4g's kernel. It builds on MC11c's design,
-   so MC11c's negative result (above) needs an answer first: fix the T0 postflop average, or keep ES over
-   buckets (PL14's stated fallback).
+**Next**
+All previously scheduled items (PL10, PL11, PL14, exact 3-way, 3-way blueprint flop, and PL7 PLO GUI) are done.
+Pick the next track from **Waiting on the user** or **Proposed** below.
 
 **Waiting on the user**
 - **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
-  tree (PL4g + PL4k), and MC14's deferred runs (mc14.md §11).
-- **MC17** (6-max production run and V8 report; about 10-15 min of training at B = 1,000 plus hours of report)
-  needs the user's OK. Whether it uses the 3-way postflop blueprint (mc14.md §8: 4.05 GB store, trained only as
-  a smoke so far) is open.
+  tree (PL4g + PL4k), PL14 CUDA runs, MC14's deferred runs (mc14.md §11), and 9/10-max V6 certification.
+- **MC17** (6-max production run and V8 report; about 10-15 min of training at B = 1,000 plus hours of report,
+  now with 3-way blueprint evaluation via `bp3_flop.md`) needs the user's OK. Whether it uses the 3-way postflop
+  blueprint (mc14.md §8: 4.05 GB store, trained only as a smoke so far) is open.
 - **`isolver pio`:** the CLI subcommand and its help name the commercial format (the no-product-names rule vs
   interop).
 - **PL4k's remaining speed targets** need inexact math.
 - **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
 
 **Proposed, not scheduled**
-- **3-way flop game from a blueprint:** a game rooted at a blueprint's 3-way flop root with the preflop ranges
-  reaching it (mc14.md §7). It would give MC17 a quality measure for 3-way pots and the app a "Solve this 3-way
-  flop" command (today the ranges are copied by hand: Copy Range in the grid, paste into File ▸ New ▸ NLHE 3-way
-  postflop).
-- **MC11c follow-up:** weighted, non-restarted T0 postflop averaging (mc11c.md).
 - **Trainer (TR1-TR5, trainer.md):** play against the solver's strategies: postflop drill over a spot's solved
   flops, preflop drill (fixed or rotating seat, or a preflop spot), end-to-end 6-max with 3-way pots where a
   source plays them; actual, all-in adjusted and AIVAT luck-adjusted results, EV loss, hand records and
   replayer. ~6.75 cycles; first usable cut TR1 + TR3 + TR5's table (~4). The user accepted the ten §11 defaults
   on 2026-12-12 and keeps it as a plan: other work first.
-- **Exact 3-way postflop engine (asked about 2026-12-12; plan only):** full-width vector CFR over all combos for
-  three seats, no card buckets, with exact exploitability (each seat's best-response gain). CFR has no Nash
-  guarantee with three players and equilibria are not unique, but exploitability is exactly measurable.
-  - **New pieces:** the 3-hand showdown with card removal (inclusion-exclusion over shared cards), side pots and
-    3-way ties; folded players' reach.
-  - **Reuse:** the HU engine's arena, isomorphism and river kernel, `spot::MultiwayTree`, and MC14's exact
-    3-way river best responses.
-  - **Estimated, not measured** (MC14's coarse tree: one 50% bet per street, raises all-in only; full ranges,
-    f32): river roots well under 0.1 GB; turn roots ~0.9 GB; flop roots ~45 GB. Real ranges, 16-bit storage and
-    suit isomorphism might bring a flop to 10-20 GB (CPU with large RAM; not the 12 GB GPU). A second size
-    multiplies the nodes several times.
-  - **Path:**
-    1. a size estimator on real 3-way spots (the blueprint's 140 three-way roots, one and two sizes);
-    2. a CPU prototype rooted on the turn and river, compared against MC14's abstracted solves (~2 cycles,
-       together with step 1). It would give the abstracted 3-way strategies a reference they lack today;
-    3. coarse flops with memory reductions;
-    4. GPU kernels.
+- **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of
 `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 → 3.4 GB, v02_e7b.md
 open issue 4); the open issues of v02_wave_b.md §7, v02_e10_integration.md §6 (e.g. a lock-aware CUDA
 best-response kernel, locks dropped on rebuild, compact CUDA lock tables) and v02_e8b_e10b.md §8.2; PL4g's
-remainder (flop roots, API option, copy overlap, batched turn-street folds; pl4g.md §6.4).
+remainder (flop roots, API option, copy overlap, batched turn-street folds; pl4g.md §6.4); `hu_postflop_omaha`
+isomorphism / node locking / Full saves; `mw3_postflop` node locking.
 
 **Deferred or options (by user decision unless noted)**
-- PL7 PLO GUI views (designed and accepted, plo_ui.md), PL12 6-max PLO, PL13 PLO5 / PLO6.
+- PL12 6-max PLO (abstracted 3-way postflop; exact 3-way PLO is computationally infeasible), PL13 PLO5 / PLO6.
 - MC16 9/10-max scale-out; MC13 store seam and MC9g GPU k-means (options); CS-CFR and other three-handed
   samplers (revisit once the real use case runs).
 - 16-bit strategy-state storage for the `cpu` path (opt-in, f32 stays the default; eng_cpu_x86.md §8 item 1).
