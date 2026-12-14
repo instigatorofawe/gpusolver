@@ -299,8 +299,8 @@ TEST(api_pl6w_refusals) {
       CHECK(hs->query_hands(hq("-", {"made"})).status.code == Code::kUnsupported);
     }
   }
-  CHECK(gs::mccfr_engine::make_variant_backend()->query_hands(hq("-", {"iso"})).status.code ==
-        Code::kUnsupported);
+  // Unbuilt variant backend: kStale (built PLO4 preflop/blueprint solutions serve query_hands in PL6x).
+  CHECK(gs::mccfr_engine::make_variant_backend()->query_hands(hq("-", {"iso"})).status.code == Code::kStale);
 }
 
 // W4: opened Standard river and turn files, and a No rivers turn file.

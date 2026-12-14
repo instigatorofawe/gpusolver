@@ -55,6 +55,9 @@ enum class Feature : uint8_t {
   kVerticalBrowsingCtrl,
   // UA4 (unified_app.md §3.6, after MC14): File ▸ New's "NLHE 3-way postflop" game
   kThreeWayPostflop,
+  // PL7a (plo_ui.md §3.1): File ▸ New's PLO heads-up postflop and PLO preflop / blueprint games
+  kPloHeadsUp,
+  kPloPreflop,
   kCount,
 };
 
@@ -116,6 +119,10 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
 
     // UA4: the 3-way postflop game in File ▸ New (gs::app::game_catalog)
     {Feature::kThreeWayPostflop, "ua4.three_way_postflop", "UA4", true},
+
+    // PL7a: PLO games in File ▸ New (gs::app::game_catalog)
+    {Feature::kPloHeadsUp, "pl7a.plo_hu", "PL7a", true},
+    {Feature::kPloPreflop, "pl7a.plo_preflop", "PL7a", true},
 }};
 
 namespace detail {

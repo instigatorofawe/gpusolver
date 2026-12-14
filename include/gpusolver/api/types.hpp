@@ -238,6 +238,16 @@ struct NodeFlags {
   int32_t pot_players = 0;
 };
 
+// The hand space of per-hand arrays (docs/design/plo.md §3.3, §6.2): which hands, how many, in which order. The
+// default is hold'em's 1326 combos in combos.hpp order. PL2 fills it in HandRangeParse (poker.hpp); Solution and
+// NodeView carry it for PLO and NLHE engines (PL6x).
+struct HandSpace {
+  std::string variant = "nlhe";  // gs.spot/2 game.variant
+  int32_t cards = 2;             // K
+  uint32_t count = 1326;         // C(52, K)
+  std::string order = "combo";   // "combo" (hold'em engines) or "colex"
+};
+
 struct NodeQuery {
   std::string path;
   uint32_t fields = kStrategy | kReach;
@@ -292,6 +302,8 @@ struct NodeView {
   // In a pot of three the engine fills `matchups` (the joint weight of the other two seats' hands), `equity` /
   // `seat_equity` (the three-way showdown share), `eqr` / `seat_eqr` and `action_freq_real` for the live seats.
   I32Vec pot_seats;
+  // PL6x (plo_ui.md §7.3): the hand space of this node's solution (NLHE default: 2-card 1326 combo order).
+  HandSpace hand_space;
 };
 struct NavResult {  // one worker round trip (D35)
   Status status;
@@ -742,16 +754,6 @@ struct H2hReport {
   double variance_factor = 0;  // var(plain) / var(AIVAT)
   int64_t deals = 0;
   double seconds = 0;
-};
-
-// The hand space of per-hand arrays (docs/design/plo.md §3.3, §6.2): which hands, how many, in which order. The
-// default is hold'em's 1326 combos in combos.hpp order. PL2 fills it in HandRangeParse (poker.hpp); Solution and
-// NodeView gain it with the PLO engines (PL4 / PL5).
-struct HandSpace {
-  std::string variant = "nlhe";  // gs.spot/2 game.variant
-  int32_t cards = 2;             // K
-  uint32_t count = 1326;         // C(52, K)
-  std::string order = "combo";   // "combo" (hold'em engines) or "colex"
 };
 
 }  // namespace gs::api

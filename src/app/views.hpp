@@ -135,12 +135,22 @@ struct NodeValues {
   bool refresh_enabled = false;  // nav.refresh can run (a source is attached)
   std::string refresh_tip;       // "Refresh Values (⇧⌘R): a value pass at the current iteration"
   std::string description;       // one line for screen readers
+  // PL7b: game caption ("PLO4 · pot-limit"; empty for NLHE no-limit) and optional node badge ("≈ abstracted").
+  std::string game_label;
+  std::string badge;
 };
 // `shown_seat` is the seat the grid shows (GridModel::seat), -1 for none. `line` is the navigation's line
 // (NavResult::line, root .. node): the pot line's chips in front come from it (street_chips); without it (or
 // when it ends elsewhere) the pot line has no per-seat part.
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform = Platform::kMac, const gs::api::NodeHeaderVec& line = {});
+                       Platform platform = Platform::kMac, const gs::api::NodeHeaderVec& line = {},
+                       std::string_view game_label = {}, bool is_omaha = false);
+
+// PL7b (plo_ui.md §4.1, §4.8): game caption for NodeInfo ("PLO4 · pot-limit"; empty for NLHE no-limit) and
+// hand noun ("Hands"/"hands" for K>2 Omaha spaces, "Combos"/"combos" for NLHE).
+std::string game_label_for(std::string_view variant, std::string_view limit);
+std::string game_label_for_spot(std::string_view spot_or_doc_json);
+std::string hand_noun(bool is_omaha, bool plural = true, bool capitalized = false);
 
 // Each seat's chips in front at the line's last node: what it has put in on the node's street. The street
 // began at the line's last chance node (dealing moves no chips; at a chance node the new street has none in
@@ -226,9 +236,9 @@ struct DockTab {
   std::string tip;
   bool enabled = true;
 };
-// Range Explorer (U7; the default tab) | Combos (the hovered class's combo table). The log moved to the Tree tab
-// (Solver ▸ Show Log).
-std::vector<DockTab> dock_tabs();
+// Range Explorer (U7; the default tab) | Combos / Hands (the hovered class's / group's table). The log moved
+// to the Tree tab (Solver ▸ Show Log).
+std::vector<DockTab> dock_tabs(bool is_omaha = false);
 inline constexpr int kDockRangeExplorerTab = 0;
 inline constexpr int kDockCombosTab = 1;
 

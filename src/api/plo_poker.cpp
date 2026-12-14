@@ -1,6 +1,8 @@
 // gs::api PLO poker services (poker.hpp; PL2, docs/design/pl2.md §7): PLO range parsing and counting, exact and
 // Monte Carlo equity, over gs_poker's plo_range / plo_equity.
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -12,7 +14,10 @@
 #include "gpusolver/hand_space.hpp"
 #include "gpusolver/plo_equity.hpp"
 #include "gpusolver/plo_range.hpp"
+#include "gpusolver/plo_ranking.hpp"
+#include "gpusolver/plo_taxonomy.hpp"
 #include "gpusolver/range.hpp"
+#include "gpusolver/tree_config.hpp"
 #include "gpusolver/variant.hpp"
 
 namespace gs::api {
@@ -60,9 +65,13 @@ bool board_cards(const I32Vec& board, std::vector<Card>& out, Status& st) {
 }
 
 template <class R>
-R oom_or_internal(const char* what) {
+R oom_or_internal(const char* what) noexcept {
   R r;
-  r.status = {Code::kInternal, std::string(what) + " failed", ""};
+  r.status.code = Code::kInternal;
+  try {
+    r.status.message = std::string(what) + " failed";
+  } catch (...) {
+  }
   return r;
 }
 
@@ -111,15 +120,36 @@ HandRangeParse parse_hand_range(const std::string& variant, const std::string& t
 }
 
 HandCount count_hands(const std::string& variant, const std::string& expr) noexcept {
+  return count_hands(variant, expr, {});
+}
+
+HandCount count_hands(const std::string& variant, const std::string& expr, const I32Vec& dead_cards) noexcept {
   HandCount r;
   try {
     gs::Variant v{};
     if (!plo_variant(variant, v, r.status, false)) return r;
+    CardMask dead = 0;
+    for (int32_t c : dead_cards) {
+      if (c < 0 || c >= kNumCards || has_card(dead, Card(c))) {
+        r.status = {Code::kInvalidArgument, "dead_cards must be distinct cards 0..51", "dead_cards"};
+        return r;
+      }
+      dead |= card_bit(Card(c));
+    }
     const gs::PloRangeExpr e = gs::PloRangeExpr::parse(expr, gs::hole_cards(v));
     r.normalized = e.normalized();
-    const gs::PloRangeStats st = e.for_each([](gs::HandIndex, const gs::HoleCards&, float) {});
+    uint64_t live = 0;
+    double live_w = 0.0;
+    const gs::PloRangeStats st = e.for_each([&](gs::HandIndex, const gs::HoleCards& h, float w) {
+      if (!(h.mask() & dead)) {
+        ++live;
+        live_w += double(w);
+      }
+    });
     r.hands = st.hands;
     r.weighted = st.weighted;
+    r.live = live;
+    r.live_weighted = live_w;
     for (const auto& d : st.warnings) r.diagnostics.push_back(to_api(d));
     if (st.hands == 0) r.diagnostics.push_back(to_api(e.empty_range_error()));
   } catch (const gs::PloRangeError& e) {
@@ -133,6 +163,141 @@ HandCount count_hands(const std::string& variant, const std::string& expr) noexc
     return oom_or_internal<HandCount>("count_hands");
   }
   return r;
+}
+
+int64_t pot_limit_max(const std::string& limit, int64_t pot_start, int64_t stack, int64_t prev) noexcept {
+  const auto lim = gs::parse_limit(limit);
+  if (!lim || *lim == gs::BetLimit::kNoLimit) return stack;
+  // Use 128-bit arithmetic to prevent signed 64-bit overflow in pot_start + 3 * prev.
+  const __int128 pl128 = __int128(pot_start) + __int128(3) * __int128(prev);
+  if (pl128 >= __int128(stack)) return stack;
+  if (pl128 < __int128(std::numeric_limits<int64_t>::min())) return std::numeric_limits<int64_t>::min();
+  return int64_t(pl128);
+}
+
+CategoryDefs category_defs(const std::string& scheme) noexcept {
+  if (scheme == "nlhe/1") return category_defs();
+  CategoryDefs out;
+  try {
+    if (scheme != gs::kPloCategoryScheme) {
+      out.status = {Code::kInvalidArgument,
+                    "unknown category scheme \"" + scheme + "\" (expected \"nlhe/1\" or \"plo/1\")", "scheme"};
+      return out;
+    }
+    out.scheme = std::string(gs::kPloCategoryScheme);
+    auto convert = [](std::span<const gs::PloCategoryDef> src, CategoryKind kind) {
+      CategoryDefVec v;
+      v.reserve(src.size());
+      for (const gs::PloCategoryDef& d : src) {
+        CategoryDef x;
+        x.id = int32_t(d.id);
+        x.kind = kind;
+        x.key = std::string(d.key);
+        x.label = std::string(d.label);
+        x.group = std::string(d.group);
+        x.order = int32_t(d.id);
+        x.pio_name = false;
+        v.push_back(std::move(x));
+      }
+      return v;
+    };
+    out.made = convert(gs::plo_made_defs(), CategoryKind::kMade);
+    out.draw_flags = convert(gs::plo_draw_flag_defs(), CategoryKind::kDrawFlag);
+    out.draw_classes = convert(gs::plo_draw_class_defs(), CategoryKind::kDrawClass);
+  } catch (const std::bad_alloc&) {
+    out = CategoryDefs{};
+    out.status.code = Code::kOutOfMemory;
+  } catch (...) {
+    return oom_or_internal<CategoryDefs>("category_defs");
+  }
+  return out;
+}
+
+RankingInfoVec rankings(const std::string& variant) noexcept {
+  RankingInfoVec out;
+  try {
+    const auto v = gs::parse_variant(variant);
+    if (!v || *v == gs::Variant::kNlhe) return out;
+    const int k = gs::hole_cards(*v);
+    for (const gs::PloRanking& rk : gs::plo_rankings()) {
+      if (rk.cards != k) continue;
+      RankingInfo info;
+      info.name = std::string(rk.name);
+      if (rk.name == "plo4_eq_v1")
+        info.label = "Equity vs a random hand (PLO4)";
+      else
+        info.label = std::string(rk.description);
+      info.approx_stderr = rk.samples_per_class > 0 ? 0.5 / std::sqrt(double(rk.samples_per_class)) : 0.0;
+      out.push_back(std::move(info));
+    }
+  } catch (...) {
+    return {};
+  }
+  return out;
+}
+
+U16Vec preflop_class_of_hand(const std::string& variant) noexcept {
+  try {
+    const auto v = gs::parse_variant(variant);
+    if (!v || *v != gs::Variant::kPlo4) return {};
+    static const U16Vec kPlo4Iso = [] {
+      const gs::HandSpace sp(4);
+      U16Vec tbl(sp.size(), 0);
+      sp.for_each_live(0, [&](gs::HandIndex idx, const gs::HoleCards& h) {
+        tbl[size_t(idx)] = uint16_t(gs::preflop_class(h));
+      });
+      return tbl;
+    }();
+    return kPlo4Iso;
+  } catch (...) {
+    return {};
+  }
+}
+
+MacroInfoVec range_macros(const std::string& variant) noexcept {
+  MacroInfoVec out;
+  try {
+    const auto v = gs::parse_variant(variant);
+    if (!v || *v == gs::Variant::kNlhe) return out;
+    const int k = gs::hole_cards(*v);
+    if (k == 4) {
+      out = {
+          {"$ds", "xxyy", "Double-suited (exactly two suits, two cards each)"},
+          {"$ss", "xxyz", "Single-suited (exactly one suit with two cards)"},
+          {"$r", "wxyz", "Rainbow (four different suits)"},
+          {"$np", "!RR", "No pair (four distinct ranks)"},
+          {"$1p", "RR!RRR!RROO", "Exactly one pair"},
+          {"$2p", "RROO!RRR", "Two pair (no trips or quads)"},
+          {"$0g", "AKQJ,KQJT,...", "0-gap rundown (4 consecutive ranks, ace high)"},
+          {"$1g", "AKQT,...", "1-gap rundown (4 ranks spanning 5)"},
+          {"$2g", "AKJT,...", "2-gap rundown (4 ranks spanning 6)"},
+      };
+    } else if (k == 5) {
+      out = {
+          {"$ds", "xxyyz", "Double-suited (two suits of two, one single)"},
+          {"$ss", "xxyzw", "Single-suited (one suit of two, three singles)"},
+          {"$np", "!RR", "No pair (five distinct ranks)"},
+          {"$1p", "RR!RRR!RROO", "Exactly one pair"},
+          {"$2p", "RROO!RRR", "Two pair (no trips or quads)"},
+          {"$0g", "AKQJT,...", "0-gap rundown (5 consecutive ranks, ace high)"},
+          {"$1g", "AKQJ9,...", "1-gap rundown (5 ranks spanning 6)"},
+          {"$2g", "AKQT9,...", "2-gap rundown (5 ranks spanning 7)"},
+      };
+    } else if (k == 6) {
+      out = {
+          {"$ds", "xxyyzw", "Double-suited (two suits of two, two singles)"},
+          {"$np", "!RR", "No pair (six distinct ranks)"},
+          {"$1p", "RR!RRR!RROO", "Exactly one pair"},
+          {"$2p", "RROO!RRR", "Two pair (no trips or quads)"},
+          {"$0g", "AKQJT9,...", "0-gap rundown (6 consecutive ranks, ace high)"},
+          {"$1g", "AKQJT8,...", "1-gap rundown (6 ranks spanning 7)"},
+          {"$2g", "AKQJ98,...", "2-gap rundown (6 ranks spanning 8)"},
+      };
+    }
+  } catch (...) {
+    return {};
+  }
+  return out;
 }
 
 HandText hand_text(const std::string& variant, uint32_t index) noexcept {

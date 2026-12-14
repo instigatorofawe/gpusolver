@@ -16,6 +16,8 @@
 
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -93,5 +95,25 @@ void set_graph_hover(RangeGraph& g, const std::vector<std::vector<uint8_t>>* hov
 // Range "172.4 combos · 14.66 %" (the seat's combos and their share of the combos the board leaves); "" in the
 // strategy views or without the value.
 std::string value_readout(const gs::api::NodeView* node, ViewMode mode, int seat, const NumberFormat& f);
+
+// ---- PL7c: PLO DistributionGraph (`eqq:256` quantiles and hovered-group markers; plo_ui.md §4.8, §7.2) ------
+
+struct PloGraphData {
+  std::vector<gs::api::HandTablePage> eqq;           // per seat: unfiltered group_by=["eqq:256"]
+  std::vector<gs::api::HandTablePage> eqq_filtered;  // optional per seat: filtered group_by=["eqq:256"]
+  std::vector<gs::api::HandTablePage> eqq_hover;     // optional per seat: hovered group/row group_by=["eqq:256"]
+};
+
+gs::api::HandTableQuery plo_graph_query(const std::string& path, int seat, const std::string& filter,
+                                        uint64_t epoch = 0, uint32_t bins = 256);
+
+PloGraphData query_plo_graph(const gs::api::Solution& sol, const gs::api::NodeView& node,
+                             const std::string& filter_text, const std::string& hover_filter = {},
+                             uint64_t epoch = 0, uint32_t bins = 256);
+
+RangeGraph plo_range_graph(const gs::api::NodeView* node, const PloGraphData& data, const GraphInput& in);
+
+// PLO value readout: uses "hands" instead of "combos" (plo_ui.md D-9).
+std::string plo_value_readout(const gs::api::NodeView* node, ViewMode mode, int seat, const NumberFormat& f);
 
 }  // namespace gs::app

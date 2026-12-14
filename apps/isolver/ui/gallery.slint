@@ -29,6 +29,8 @@ import { HeatLegend } from "components/heat_map.slint";
 import { LineView, LineBoxData, LineEntryData } from "components/line_view.slint";
 import { Sparkline } from "components/sparkline.slint";
 import { WeightBar } from "components/weight_bar.slint";
+import { HandClassTable } from "browser/plo_hand_views.slint";
+export { ViewsBridge, PloTableRowData, PloActionColData, PloCrumbData } from "browser/views_state.slint";
 
 // ---- Gallery-only sample structs ---------------------------------------------------------------------------
 
@@ -45,6 +47,9 @@ export struct GridSample {
     mid: string,
     high: string,
     legend: string,
+    columns: int,            // 0 = square (13x13); >0 = rectangular (Made x draw)
+    row-labels: [string],    // PL7b: Made x draw left label strip
+    col-labels: [string],    // PL7b: Made x draw top label strip
 }
 
 export struct RangeSample {
@@ -124,6 +129,9 @@ component GridTile inherits VerticalLayout {
         pinned-cell: sample.pinned;
         focus-cell: sample.focus;
         show-focus: sample.focus >= 0;
+        columns: sample.columns;
+        row-labels: sample.row-labels;
+        column-labels: sample.col-labels;
     }
     if sample.stops.length > 0: HeatLegend {
         width: side;
@@ -195,6 +203,8 @@ export component Gallery inherits Window {
     in property <[BoardSample]> board-samples;    // page 4: 4
     in property <[SummarySample]> summary-samples;  // page 5: 4
     in property <[ComboSample]> combo-samples;    // page 6: 4
+    in property <[GridSample]> plo-grid-samples;  // page 8: Top two + Made x draw (with label strips)
+    in property <ComboSample> plo-hands-sample;   // page 8: PLO Hands table (no 4x4 matrix)
     in property <[LineBoxData]> line-boxes;       // page 7
     in property <[LineBoxData]> line-boxes-long;  // page 7: a long line (scrolls to the current box)
     in property <string> spark-commands;           // geometry for a 260 x 54 sparkline
@@ -213,7 +223,7 @@ export component Gallery inherits Window {
     out property <length> hover-picker-x: hover-picker.absolute-position.x;
     out property <length> hover-picker-y: hover-picker.absolute-position.y;
 
-    private property <[string]> page-names: ["Overview", "Strategy grid", "Value maps", "Range grid", "Cards", "Action summary", "Combo detail", "Line"];
+    private property <[string]> page-names: ["Overview", "Strategy grid", "Value maps", "Range grid", "Cards", "Action summary", "Combo detail", "Line", "PLO hand views"];
 
     ThemeSync {}
     VerticalLayout {
@@ -540,6 +550,40 @@ export component Gallery inherits Window {
                     Sparkline { width: 260px; height: 54px; background: Surface.raised; }
                 }
             }
+
+            // ---- Page 8: PLO hand views (plo_ui.md §9.2) ----
+            HorizontalLayout {
+                visible: root.page == 8;
+                spacing: Space.md;
+                alignment: start;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Space.sm;
+                    Caption { text: "HandClassTable (3 levels: Made › Draw › Hand, placeholder row, Blueprint Bucket column)"; }
+                    HandClassTable { vertical-stretch: 1; }
+                    Caption { text: plo-hands-sample.title; }
+                    ComboDetail {
+                        vertical-stretch: 1;
+                        show-matrix: false;
+                        first-column-title: "hand";
+                        title: plo-hands-sample.name;
+                        caption: plo-hands-sample.caption;
+                        rows: plo-hands-sample.rows;
+                        columns: plo-hands-sample.columns;
+                        class-row: plo-hands-sample.class-row;
+                        statuses: plo-hands-sample.statuses;
+                        descriptions: plo-hands-sample.descriptions;
+                        sort-column: plo-hands-sample.sort-column;
+                        sort-descending: plo-hands-sample.sort-descending;
+                    }
+                }
+                VerticalLayout {
+                    spacing: Space.md;
+                    alignment: start;
+                    if plo-grid-samples.length > 0: GridTile { side: Size.control-h * 11; sample: plo-grid-samples[0]; }
+                    if plo-grid-samples.length > 1: GridTile { side: Size.control-h * 12; sample: plo-grid-samples[1]; }
+                }
+            }
         }
     }
 }
@@ -579,6 +623,9 @@ export component ComponentTestbed inherits Window {
     in property <[int]> grid-selected <=> grid.selected-cells;
     in property <int> grid-pinned <=> grid.pinned-cell;
     in property <[int]> grid-outlined <=> grid.outlined-cells;  // S2 U4b: Show Folded Hands
+    in property <int> grid-columns <=> grid.columns;
+    in property <[string]> grid-row-labels <=> grid.row-labels;
+    in property <[string]> grid-col-labels <=> grid.column-labels;
     in-out property <int> grid-focus <=> grid.focus-cell;
     out property <int> grid-hovered: grid.hovered-cell;
     out property <bool> grid-has-focus: grid.has-keyboard-focus;
@@ -671,4 +718,10 @@ export component ComponentTestbed inherits Window {
     summary := ActionSummary { x: 10px; y: 600px; width: 780px; height: 64px; }
     combo := ComboDetail { x: 10px; y: 680px; width: root.combo-width; height: 190px; }
     line := LineView { x: 10px; y: 880px; width: 780px; height: 110px; }
+    plo-table := HandClassTable {
+        x: summary.x + summary.width + Space.sm;
+        y: summary.y;
+        width: parent.width - self.x - Space.sm;
+        height: line.y + line.height - summary.y;
+    }
 }

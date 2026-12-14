@@ -10,6 +10,7 @@
 #include "app/hand_math.hpp"
 #include "app/live_seats.hpp"
 #include "app/line_view.hpp"
+#include "app/preflop.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -282,9 +283,42 @@ std::vector<int64_t> street_chips(const gs::api::NodeHeaderVec& line) {
   return out;
 }
 
+std::string game_label_for(std::string_view variant, std::string_view limit) {
+  const std::string_view v = variant.empty() ? std::string_view("nlhe") : variant;
+  const std::string_view l = limit.empty() ? (v == "nlhe" ? std::string_view("nl") : std::string_view("pl")) : limit;
+  if (v == "nlhe" && l == "nl") return "";
+  std::string vname;
+  if (v == "plo4")
+    vname = "PLO4";
+  else if (v == "plo5")
+    vname = "PLO5";
+  else if (v == "plo6")
+    vname = "PLO6";
+  else if (v == "nlhe")
+    vname = "NLHE";
+  else {
+    vname = std::string(v);
+    for (char& c : vname) c = char(std::toupper(static_cast<unsigned char>(c)));
+  }
+  const std::string lname = l == "pl" ? "pot-limit" : "no-limit";
+  return vname + " · " + lname;
+}
+
+std::string game_label_for_spot(std::string_view spot_or_doc_json) {
+  if (spot_or_doc_json.empty()) return "";
+  return game_label_for(spot_variant(spot_or_doc_json), spot_limit(spot_or_doc_json));
+}
+
+std::string hand_noun(bool is_omaha, bool plural, bool capitalized) {
+  if (is_omaha) return plural ? (capitalized ? "Hands" : "hands") : (capitalized ? "Hand" : "hand");
+  return plural ? (capitalized ? "Combos" : "combos") : (capitalized ? "Combo" : "combo");
+}
+
 NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int shown_seat, bool can_refresh,
-                       Platform platform, const gs::api::NodeHeaderVec& line) {
+                       Platform platform, const gs::api::NodeHeaderVec& line, std::string_view game_label,
+                       bool is_omaha) {
   NodeValues v;
+  v.game_label = std::string(game_label);
   const Command* refresh = find_command("nav.refresh");
   const std::string sc = refresh ? shortcut_text(refresh->shortcut, platform) : std::string();
   v.refresh_tip = with_shortcut("Refresh Values: a value pass at the current iteration", sc);
@@ -362,6 +396,8 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
   // UA4 (gui_contracts.md §4.21): a node in a 3-way pot carries its badge in the node panel ("≈ abstracted · ≈ estimates
   // (sampled) · 3-way pot"), in standalone 3-way solves too (they have no seat strip).
   if (three_way_pot(n)) v.strategy_note = node_badge(n) + " · " + v.strategy_note;
+  // PL7b (plo_ui.md §8): PLO abstracted blueprint nodes carry the "≈ abstracted" badge beside the game label.
+  if (is_omaha && n.flags.abstracted) v.badge = "≈ abstracted";
   if (n.iteration == 0 && n.values_iteration == 0) {
     v.state = ValuesState::kUnsolved;
     v.values_note = "not solved yet";
@@ -384,8 +420,9 @@ NodeValues node_values(const gs::api::NodeView* node, const NumberFormat& f, int
     }
   }
   v.description = v.to_act + ", board " + v.board + ", pot " + v.pot;
+  const std::string noun = hand_noun(is_omaha, true, false);
   for (const auto& s : v.seats) {
-    v.description += "; " + s.name + " " + s.combos + " combos";
+    v.description += "; " + s.name + " " + s.combos + " " + noun;
     if (!s.ev.empty()) v.description += ", " + v.ev_header + " " + s.ev;
     if (!s.equity.empty()) v.description += ", equity " + s.equity;
   }
@@ -609,10 +646,13 @@ std::vector<int> folded_classes(const gs::api::NodeView& node, int seat, const s
 
 // ---- Dock ------------------------------------------------------------------------------------------------------
 
-std::vector<DockTab> dock_tabs() {
+std::vector<DockTab> dock_tabs(bool is_omaha) {
   return {{"dock.range_explorer", "Range Explorer",
            "The ranges by made hand, draw, equity, EV and your own groups; click rows to filter the hands", true},
-          {"dock.combos", "Combos", "Every combo of the hovered or pinned hand: strategy, EV, equity, weight", true}};
+          {"dock.combos", hand_noun(is_omaha, true, true),
+           is_omaha ? "Paged per-hand table of the hovered or pinned group: strategy, EV, equity, weight"
+                    : "Every combo of the hovered or pinned hand: strategy, EV, equity, weight",
+           true}};
 }
 
 }  // namespace gs::app

@@ -22,7 +22,8 @@ std::string to_json(const EngineInfo& e);
 std::string to_json(const RunoutReport& r);
 std::string to_json(const TreeOutline& t);
 std::string to_json(const CategoryDefs& d);
-// PL6w
+// PL6w / PL6x
 std::string to_json(const HandTablePage& p);
+std::string to_json(const Capabilities& c);
 
 }  // namespace gs::api::json

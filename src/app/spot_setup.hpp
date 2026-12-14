@@ -63,7 +63,7 @@ int field_index(std::string_view id);  // -1 for an unknown id
 const FieldSpec* find_field(std::string_view id);
 bool is_calc_field(std::string_view id);  // "calc.*": the .ispot's engine block / targets, not the spot
 
-enum class FieldState : uint8_t { kOk = 0, kEmpty = 1, kWarning = 2, kError = 3 };
+enum class FieldState : uint8_t { kOk = 0, kEmpty = 1, kWarning = 2, kError = 3, kInfo = 4 };
 struct FieldCheck {
   FieldState state = FieldState::kOk;
   std::string message;  // error or warning, engine wording where the engine parsed it
@@ -80,6 +80,13 @@ std::string format_board(std::span<const int32_t> cards);  // "QsJh2h"
 // The span of a range parse error's token in `text` (gs::api::parse_range's message names it:
 // "invalid range token 'AKx': ..."). {-1, 0} when the message names no token found in the text.
 std::pair<int32_t, int32_t> range_error_span(std::string_view text, std::string_view message);
+// PL7a (plo_ui.md §6.2): normalizes pasted suit symbols (♠♥♦♣ / ♤♡♢♧) to ASCII s h d c.
+std::string normalize_suit_symbols(std::string_view text, bool* converted = nullptr);
+// PL7a: defensive UTF-8 byte offset -> character (codepoint) offset.
+size_t byte_to_char_offset(std::string_view utf8, size_t byte_offset);
+// PL7a: cuts `text` into {prefix, span} at byte range [error_pos, error_pos + error_len) (UTF-8 safe),
+// so Slint can draw an underline by measuring hidden Text elements without byte arithmetic.
+std::pair<std::string, std::string> error_span_strings(std::string_view text, int32_t error_pos, int32_t error_len);
 // A number field's text: "975", "27.5", "" (null). Shortest round-trip form.
 std::string format_number(double v);
 // Parses a number field ("1.5", " 2 ", "-" / "" = empty). nullopt when malformed; `empty` set for "".
@@ -115,6 +122,10 @@ class SpotSetup {
   double stack(int seat) const;
   double spr() const;  // effective stack / pot (0 when unknown)
   double big_blind() const;
+  std::string variant() const;  // PL7a: game.variant ("nlhe", "plo4", "plo5", "plo6"), default "nlhe"
+  bool is_omaha() const;        // PL7a: true for plo4 / plo5 / plo6
+  std::string limit() const;    // PL7a: game.limit ("nl" or "pl"), default "pl" for Omaha, "nl" for NLHE
+  bool is_pot_limit() const;    // PL7a: limit() == "pl"
   bool engine_syntax() const;  // tree.syntax == "engine"
   std::string range(int seat) const;
   int seat_count() const { return 2; }  // the HU engine's; the tab builds its rows from this
@@ -126,6 +137,12 @@ class SpotSetup {
   std::string value(std::string_view field) const;
   // Live validation of a draft (field-local; check_spot adds the cross-field checks).
   FieldCheck check(std::string_view field, const std::string& text) const;
+  // Fast parse-only check (≤ 0.05 ms): on Omaha range fields, skips count_hands so the UI thread never stalls
+  // while debounced off-thread counting runs (plo_ui.md §6.3).
+  FieldCheck check_fast(std::string_view field, const std::string& text) const;
+  // Apply `text` to `field` without running synchronous count_hands (uses check_fast on Omaha range fields).
+  std::optional<std::string> apply_fast(std::string_view field, const std::string& text, bool same_sizes = false,
+                                        FieldCheck* check_out = nullptr) const;
   // The spot with `text` in `field`, or nullopt when the text does not validate (`check` gets why).
   // same_sizes: a size of one seat is written to both seats ("Same sizes for both players").
   std::optional<std::string> apply(std::string_view field, const std::string& text, bool same_sizes = false,
@@ -138,7 +155,8 @@ class SpotSetup {
   // a global value plus explicit overrides only where a box differs.
   bool flag(std::string_view id) const;
   std::optional<std::string> set_flag(std::string_view id, bool on) const;
-  // ---- Choices: "opt.force_flop" (none | oop_bet | oop_check_ip_bet), "tree.syntax" (pio | engine).
+  // ---- Choices: "opt.force_flop" (none | oop_bet | oop_check_ip_bet), "tree.syntax" (pio | engine),
+  // PL7a: "game.variant" (within same family: plo4 | plo5 | plo6), "game.limit" (nl | pl).
   std::string choice(std::string_view id) const;
   std::optional<std::string> set_choice(std::string_view id, std::string_view value) const;
 
@@ -170,5 +188,10 @@ class SpotSetup {
 
 // The undo label of an edit of `field`: "Edit OOP Range", "Edit Flop Bet Sizes", "Edit Board".
 std::string edit_label(std::string_view field);
+
+// PL7a (plo_ui.md §3.3): exact-solve block reason for an Omaha postflop spot (SRP flop refusal or > 0.8x RAM).
+// Empty when allowed or for non-Omaha / preflop spots.
+std::string plo_exact_solve_block_reason(const std::string& spot_json, uint64_t est_bytes = 0,
+                                         uint64_t avail_bytes = 0);
 
 }  // namespace gs::app

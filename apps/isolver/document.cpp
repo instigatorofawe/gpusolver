@@ -667,6 +667,14 @@ MenuState Document::menu_state(std::string_view id) const {
     m.checked = (id == "view.layout.auto" && mode == gs::app::BrowserLayoutMode::kAuto) ||
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
+  } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
+             id == "view.hand_layout.made_draw") {
+    const bool omaha = src && (w.browser().is_omaha() || w.omaha());
+    m.enabled = omaha && (id != "view.hand_layout.made_draw" || views_.plo_made_draw_enabled());
+    const auto cur = views_.plo_hand_layout();
+    m.checked = omaha && ((id == "view.hand_layout.classes" && cur == gs::app::PloHandLayout::kClasses) ||
+                          (id == "view.hand_layout.top_two" && cur == gs::app::PloHandLayout::kTopTwo) ||
+                          (id == "view.hand_layout.made_draw" && cur == gs::app::PloHandLayout::kMadeDraw));
   } else if (id == "analysis.node_locking") {
     // UA1 / MC18 (gui_contracts.md §4.15): in a preflop document the node's flags decide (a live nlhe_mccfr job's
     // preflop decisions lock by hand class; an opened file shows the locks it holds read-only); heads-up documents
@@ -675,14 +683,16 @@ MenuState Document::menu_state(std::string_view id) const {
     m.enabled = src && snap && w.node_lock_access(snap->node()).enabled;
     if (src && snap) hu_only(snap->node());  // UA4
   } else if (id == "analysis.compare_nodes") {
-    m.enabled = w.has_compare();
+    m.enabled = w.has_compare() && !w.omaha() && !w.browser().is_omaha();
   } else if (id == "analysis.solve_exact") {  // UA2: at a 2-way or 3-way postflop node of a blueprint
     const auto* snap = w.browser().snapshot();
     m.enabled = src && w.preflop() && snap && gs::app::exact_solve_applies(snap->node());
     const auto a = app_.model().availability(w);
     if (a && a->hit) m.title = "Open Exact Solution";
-  } else if (id == "analysis.from_blueprint" || id == "analysis.compare_blueprint") {
+  } else if (id == "analysis.from_blueprint") {
     m.enabled = src && w.exact_link().has_value();
+  } else if (id == "analysis.compare_blueprint") {
+    m.enabled = src && w.exact_link().has_value() && !w.omaha() && !w.browser().is_omaha();
   } else if (id == "analysis.solve_further") {
     const gs::app::ExactLink* l = ws_->exact_link_state();
     m.enabled = l && l->offer_solve_further && !solving();
@@ -741,7 +751,18 @@ void Document::command(std::string_view id) {
     return;
   }
   if (c && !menu_state(id).enabled) {  // a disabled item (e.g. a key while it is disabled)
-    if (const std::string why = heads_up_only_why(*ws_, id); !why.empty()) set_status(why);  // UA4
+    if (const std::string why = heads_up_only_why(*ws_, id); !why.empty()) {
+      set_status(why);  // UA4
+    } else if (id == "analysis.runouts" || id == "view.runout_strip") {
+      if (const std::string reason = ws_->runouts_disabled_reason(); !reason.empty()) set_status(reason);
+    } else if ((id == "analysis.compare_nodes" || id == "analysis.compare_blueprint") &&
+               (ws_->omaha() || ws_->browser().is_omaha())) {
+      set_status("Compare Nodes is not available for this game");
+    } else if (id == "analysis.node_locking") {
+      if (const auto* snap = ws_->browser().snapshot()) {
+        if (const auto acc = ws_->node_lock_access(snap->node()); !acc.reason.empty()) set_status(acc.reason);
+      }
+    }
     return;
   }
   if (asking_ && may_ask(id) && id != "file.close") {  // a close waits for the question (request_close)
@@ -771,6 +792,7 @@ void Document::command(std::string_view id) {
   if (id == "solver.stop") pending_go_after_stop_ = false;
   if (!shell_command(id)) {
     if (id == "solver.go") went_ = true;
+    if (id == "nav.refresh") views_.plo_unfreeze_sort();
     const Outcome o = ws_->perform(id);
     if (o.kind == Outcome::Kind::kUnhandled) set_status(std::string(id) + ": not available");
     handle(o);
@@ -843,7 +865,16 @@ bool Document::shell_command(std::string_view id) {
     views_.command(id);
   } else if (id == "analysis.runouts") {
     // U10: Runouts (Hotness) window (⇧⌘H).
-    if (runouts_ && w.supports_runouts()) runouts_->show();
+    if (runouts_ && w.supports_runouts())
+      runouts_->show();
+    else if (const std::string reason = w.runouts_disabled_reason(); !reason.empty())
+      set_status(reason);
+  } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
+             id == "view.hand_layout.made_draw") {
+    w.set_tab(Tab::kBrowser);
+    apply_view();
+    views_.command(id);
+    refresh_menus();
   } else if (id == "view.line_freq_overlay") {
     // U10: Line Frequency Overlay on line-view chips and columns.
     auto v = w.browser().view();
@@ -1441,8 +1472,8 @@ bool Document::pristine() const {
 }
 
 gs::app::GameKind Document::game_kind() const {
-  if (ws_ && ws_->three_way()) return gs::app::GameKind::kThreeWayPostflop;  // UA4
-  return ws_ && ws_->preflop() ? gs::app::GameKind::kPreflop : gs::app::GameKind::kHeadsUpPostflop;
+  if (!ws_) return gs::app::GameKind::kHeadsUpPostflop;
+  return gs::app::game_kind_of_spot(ws_->active_spot_json());
 }
 
 // ---- Polling ---------------------------------------------------------------------------------------------
@@ -1739,7 +1770,7 @@ void Document::refresh_job_view(bool update_menus) {
   const gs::app::JobModel& job = ws.job();
   w.set_can_build(ws.can("tree.build") && (!tree_ || tree_->model().can_build()) &&
                   (!pf_ || pf_->model().can_build()) && (!tw_ || tw_->model().can_build()));
-  w.set_can_go(ws.can("solver.go"));
+  w.set_can_go(ws.can("solver.go") && (!tree_ || tree_->model().can_go()));
   w.set_can_stop(ws.can("solver.stop"));
   w.set_can_edit_as_new(ws.browse_mode() && ws.can("file.edit_as_new"));
   w.set_stale(job.stale());

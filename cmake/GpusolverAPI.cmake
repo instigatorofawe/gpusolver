@@ -19,7 +19,8 @@ add_library(gpusolver_session STATIC
   src/session/locks_doc.cpp
   src/session/progress_board.cpp
   src/session/query_queue.cpp
-  src/session/uuid.cpp)
+  src/session/uuid.cpp
+  src/api/hand_query.cpp)  # PL6/PL6x: query_hands, caches, the PLO filter (used by OmahaBackend and VariantBackend)
 target_include_directories(gpusolver_session PUBLIC
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(gpusolver_session PUBLIC gpusolver_core PRIVATE gpusolver_options)  # core: thread priorities
@@ -87,8 +88,7 @@ add_library(gpusolver_hu STATIC
   src/session/hu_queries.cpp
   src/session/hu_spot.cpp
   src/session/omaha_backend.cpp  # PL4b: hu_postflop_omaha (OmahaSolver behind JobCore)
-  src/session/omaha_resolve.cpp  # PL5: river re-solves of No rivers files
-  src/api/hand_query.cpp)  # PL6: query_hands, caches, the PLO filter (pl6.md); here since PL6w: OmahaBackend calls it
+  src/session/omaha_resolve.cpp)  # PL5: river re-solves of No rivers files
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_spot gpusolver_gsol PRIVATE gpusolver_options)
 target_link_libraries(gpusolver_hu PUBLIC gpusolver_session gpusolver_gpu)  # hybrid: the native GPU device
 
@@ -128,7 +128,8 @@ add_library(gpusolver_api STATIC
   src/api/v02_queries.cpp
   src/api/stub/stub_backend.cpp
   src/api/stub/stub_game.cpp
-  src/api/stub/mccfr_stub_backend.cpp)
+  src/api/stub/mccfr_stub_backend.cpp
+  src/api/stub/omaha_stub.cpp)
 target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core

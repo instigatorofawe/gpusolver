@@ -28,10 +28,15 @@ TEST(api_pl6_check_hand_filter) {
 
 TEST(api_pl6_group_keys) {
   const StringVec k = hand_group_keys();
-  CHECK(k == StringVec({"pair", "high", "top2", "suits", "iso", "hand", "made", "draw", "iso_board"}));
+  CHECK(k == StringVec({"pair", "high", "top2", "suits", "iso", "hand", "made", "draw", "iso_board", "top2s",
+                        "flag", "eq", "ev", "eqq", "custom", "custom1", "bucket"}));
   HandTableQuery q;
-  CHECK(q.limit == 200 && q.sort_key == "reach" && q.descending && q.seat == -1);
+  CHECK(q.limit == 200 && q.sort_key == "reach" && q.descending && q.seat == -1 && !q.flatten &&
+        q.custom_groups.empty());
   HandTableRow r;
   CHECK(r.bucket == -1 && !r.leaf);
+  HandTablePage p;
+  CHECK(!p.overlapping);
   CHECK(uint32_t(HandTableField::kEqr) == 16u);
+  CHECK(uint32_t(HandTableField::kBucket) == 32u);
 }

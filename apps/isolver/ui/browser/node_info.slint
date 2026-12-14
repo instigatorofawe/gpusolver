@@ -45,6 +45,29 @@ export component NodeInfo inherits Rectangle {
                 text: ViewsBridge.node-has-node ? ViewsBridge.node-heading : has-source ? "Loading the node…" : "No solution";
                 overflow: elide;
             }
+            if ViewsBridge.node-game-label != "": Caption {
+                text: ViewsBridge.node-game-label;
+                tone: Tone.muted;
+                vertical-alignment: center;
+            }
+            if ViewsBridge.node-badge != "": Rectangle {
+                height: Size.row-h;
+                border-radius: Radius.chip;
+                border-width: Stroke.hairline;
+                border-color: Status.warning;
+                background: Status.warning-surface;
+                HorizontalLayout {
+                    padding-left: Space.xs;
+                    padding-right: Space.xs;
+                    alignment: center;
+                    Caption {
+                        text: ViewsBridge.node-badge;
+                        color: Ink.primary;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             if ViewsBridge.node-locked: Rectangle {
                 height: Size.row-h;
                 border-radius: Radius.chip;

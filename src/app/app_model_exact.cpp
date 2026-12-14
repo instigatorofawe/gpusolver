@@ -16,6 +16,7 @@
 #include "app/errors.hpp"
 #include "app/live_seats.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/spot_setup.hpp"
 #include "app/three_way.hpp"
 #include "gpusolver/api/canon.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -347,6 +348,13 @@ void AppModel::solve_flop_exactly(Workspace& blueprint, ExactDone done) {
       return;
     }
     auto launch = [this, bp, done](const ExactLookup& lookup, bool prefer_c16) {
+      if (const std::string block = plo_exact_solve_block_reason(lookup.proj.spot_json); !block.empty()) {
+        ExactResult res;
+        res.status = {Code::kInvalidArgument, block, ""};
+        res.message = block;
+        done(res);
+        return;
+      }
       ExactResult res;
       ExactLink link = link_for(lookup, nullptr, *bp);
       std::string root_line = lookup.proj.root_path;
@@ -655,7 +663,29 @@ LinkBar AppModel::link_bar(const Workspace& w) const {
   b.visible = true;
   const bool mw3 = three_way_pot(snap->node());
   const auto a = availability(w);
+  // PL7a (plo_ui.md §3.3): SRP flop refusal for Omaha blueprints on the link bar.
+  std::string plo_block;
+  if ((is_omaha_variant(snap->node().hand_space.variant) ||
+       is_omaha_variant(spot_variant(w.active_spot_json()))) &&
+      snap->node().header.board.size() == 3) {
+    const auto& hdr = snap->node().header;
+    double eff = 0.0;
+    bool have_eff = false;
+    for (int32_t ls : snap->node().live_seats) {
+      if (ls >= 0 && size_t(ls) < hdr.stacks.size()) {
+        eff = have_eff ? std::min(eff, double(hdr.stacks[size_t(ls)])) : double(hdr.stacks[size_t(ls)]);
+        have_eff = true;
+      }
+    }
+    if (have_eff && hdr.pot > 0 && eff / double(hdr.pot) >= 5.0) {
+      plo_block = "Single-raised-pot flops are too large to solve exactly. Solve a turn root, or study it in the blueprint.";
+    }
+  }
   if (!a) {
+    if (!plo_block.empty()) {
+      b.text = plo_block;
+      return b;
+    }
     b.text = mw3 ? "3-way flop: the values here are blueprint estimates"
                  : "Heads-up flop: the values here are blueprint estimates";
     b.buttons = {{"Solve This Flop Exactly", "analysis.solve_exact"}};
@@ -667,6 +697,8 @@ LinkBar AppModel::link_bar(const Workspace& w) const {
                  : (a->solving ? "An exact solve of this flop is running" : "Exact solution available for this flop");
     if (a->hit->exploitability_pct) b.detail = "Exploitability " + pct(*a->hit->exploitability_pct);
     b.buttons = {{"Open Exact Solution", "analysis.solve_exact"}};
+  } else if (!plo_block.empty()) {
+    b.text = plo_block;
   } else {
     b.text = mw3 ? "3-way flop: no exact solution yet (the values here are blueprint estimates)"
                  : "Heads-up flop: no exact solution yet (the values here are blueprint estimates)";

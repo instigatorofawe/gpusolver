@@ -23,15 +23,42 @@ enum class HandTableField : uint32_t {
   kActionEv = 4,
   kEquity = 8,
   kEqr = 16,
-  kBucket = 32
+  kBucket = 32,
+  kFeatures = 64,       // PL6x (plo_ui.md §7.2): leaf made_category, draw_class, draw_flags
+  kNutRank = 128,       // PL6x: leaf nut_rank (0 = the nuts)
+  kStraightOuts = 256,  // PL6x: leaf straight_outs
+  kBlocks = 512         // PL6x: leaf opponent range blocker share
+};
+
+// PL6x (plo_ui.md §7.2): a user-defined hand group for group keys "custom" (overlapping) and "custom1" (exclusive).
+struct CustomHandGroup {
+  std::string name;
+  std::string expr;  // PLO filter expression (same grammar as HandTableQuery::filter)
+};
+using CustomHandGroupVec = std::vector<CustomHandGroup>;
+
+// PL6x (plo_ui.md §7.2): structured hand filter specification (alternative/complement to bare `filter` string).
+struct HandFilterPick {
+  std::string id;
+  bool negated = false;
+};
+using HandFilterPickVec = std::vector<HandFilterPick>;
+
+struct HandFilterSpec {
+  std::string expr;                  // PL2 or outer-grammar filter text
+  HandFilterPickVec picks;           // explorer picks (OR within group, AND across groups)
+  uint32_t suit_classes = 0;         // SuitClass bitmask (0 = all)
+  int32_t action_filter = -1;        // -1 = none
+  CustomHandGroupVec custom_groups;  // user custom groups
 };
 
 struct HandTableQuery {
   std::string path;    // node path (node_paths.md); resolved by the engine
   int32_t seat = -1;   // -1 = the node's actor; resolved by the engine
-  StringVec group_by;  // outermost first; rows group by group_by[0]; empty = one row per hand.
-                       // Keys: pair, high, top2, suits, iso, hand (any node); made, draw, iso_board
-                       // (postflop). Unknown: kInvalidArgument at "group_by/<i>"
+  StringVec group_by;  // outermost first; rows group by group_by[0] (or innermost of 2-key chain when flatten);
+                       // empty = one row per hand. Keys: pair, high, top2, top2s, suits, iso, hand, custom,
+                       // custom1, bucket, eq:<e1,e2,...>, ev:<e1,e2,...>, eqq:<n> (any node with the required
+                       // data); made, draw, flag, iso_board (postflop). Unknown: kInvalidArgument at "group_by/<i>"
   std::string within;  // a row key of an earlier page: only the hands below it ("" = top level)
   std::string filter;  // the PLO filter grammar (pl6.md §3.4; check_hand_filter); "" = all
   std::string sort_key =
@@ -40,6 +67,10 @@ struct HandTableQuery {
   uint32_t offset = 0, limit = 200;  // limit 1..5,000
   uint32_t fields = 0;               // HandTableField bits
   uint64_t epoch = 0;                // PL6w: cancellation epoch, as NodeQuery::epoch (0 = never cancelled)
+  // PL6x additions (plo_ui.md §7.2)
+  bool flatten = false;              // return the innermost level of a 2-key chain (e.g. ["made","draw"]) in one page
+  CustomHandGroupVec custom_groups;  // definitions for group keys "custom" and "custom1"
+  HandFilterSpec filter_spec;        // optional structured filter (used when `filter` is empty)
 };
 
 struct HandTableRow {
@@ -55,6 +86,15 @@ struct HandTableRow {
   int32_t bucket = -1;                 // blueprints: the shared bucket; -1 for exact engines or mixed rows
   bool leaf = false;                   // a single hand
   uint64_t order = 0;  // PL6: natural order of the row's value (category id, rank, class id, ...)
+  // PL6x additions (plo_ui.md §7.2)
+  uint64_t order2 = 0;           // secondary natural order for flattened 2-key chains (lossless 64-bit)
+  uint8_t made_category = 0xFF;  // kFeatures: PloMade id (0xFF = unavailable / non-leaf)
+  uint8_t draw_class = 0;        // kFeatures: PloDrawClass id
+  uint16_t draw_flags = 0;       // kFeatures: PloDrawFlag bits
+  int32_t nut_rank = -1;         // kNutRank: distinct stronger values on board (0 = the nuts, -1 = unavailable)
+  int32_t straight_outs = -1;    // kStraightOuts: unseen cards completing a straight (-1 = unavailable)
+  double blocks = -1.0;          // kBlocks: share of opponent range sharing a card [0, 1] (-1 = unavailable)
+  DoubleVec blocks_per_seat;     // kBlocks: per-seat opponent blocker share (for 3+ seat tooltips)
 };
 using HandTableRowVec = std::vector<HandTableRow>;
 
@@ -71,6 +111,8 @@ struct HandTablePage {
   // also on a job built but not yet run, as NodeView's). Solution::query_hands computes a node's values when
   // asked, so they are never stale.
   uint32_t values_iteration = 0;
+  // PL6x (plo_ui.md §7.2): true when rows may overlap ("flag", "custom"), so row counts do not sum to totals.
+  bool overlapping = false;
 };
 
 // Parse-only check of a filter for the filter field (diagnostics on every keystroke; plo_ui.md §6.2). The

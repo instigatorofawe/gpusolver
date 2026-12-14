@@ -80,26 +80,30 @@ size_t preset_index(const std::string& id) {
 }  // namespace
 
 TEST(app_ua3_game_catalog_and_chooser) {
-  // The catalogue: the game first, preflop / blueprint before heads-up postflop; UA4's 3-way game last (on since UA4).
+  // The catalogue: the game first, preflop / blueprint before heads-up postflop; UA4's 3-way game and PL7a's PLO games follow.
   const auto all = game_catalog();
-  CHECK(all.size() == 3);
+  CHECK(all.size() == 5);
   CHECK(all[0].kind == GameKind::kPreflop && all[0].title == "NLHE preflop / blueprint");
   CHECK(all[1].kind == GameKind::kHeadsUpPostflop && all[1].title == "NLHE heads-up postflop");
   CHECK(all[2].kind == GameKind::kThreeWayPostflop && all[2].feature == Feature::kThreeWayPostflop);
+  CHECK(all[3].kind == GameKind::kPloHeadsUpPostflop && all[3].feature == Feature::kPloHeadsUp);
+  CHECK(all[4].kind == GameKind::kPloPreflop && all[4].feature == Feature::kPloPreflop);
   CHECK(all[0].detail.find("postflop on or off") != std::string_view::npos);
   CHECK(all[1].detail == "Board, ranges, tree");
   {
-    // The switch off hides the row and its document (UA4 turned it on).
-    ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
+    // Switches off hide those rows and their documents.
+    ScopedFeatureOverride off3(Feature::kThreeWayPostflop, false);
+    ScopedFeatureOverride off_plo_hu(Feature::kPloHeadsUp, false);
+    ScopedFeatureOverride off_plo_pf(Feature::kPloPreflop, false);
     const auto offered = available_games();
     CHECK(offered.size() == 2 && offered[0].kind == GameKind::kPreflop &&
           offered[1].kind == GameKind::kHeadsUpPostflop);
     CHECK(!game_offered(GameKind::kThreeWayPostflop) && !new_game_document(GameKind::kThreeWayPostflop));
   }
-  CHECK(available_games().size() == 3 && game_offered(GameKind::kThreeWayPostflop));
+  CHECK(available_games().size() == 5 && game_offered(GameKind::kThreeWayPostflop));
   {
     GameChooser c(GameKind::kThreeWayPostflop);
-    CHECK(c.rows().size() == 3 && c.selected_kind() == GameKind::kThreeWayPostflop);
+    CHECK(c.rows().size() == 5 && c.selected_kind() == GameKind::kThreeWayPostflop);
   }
   // Keys (stored and named by --new-game).
   CHECK(game_key(GameKind::kPreflop) == "preflop" && game_key(GameKind::kHeadsUpPostflop) == "hu_postflop");
@@ -107,8 +111,10 @@ TEST(app_ua3_game_catalog_and_chooser) {
   CHECK(find_game("blueprint") && find_game("blueprint")->kind == GameKind::kPreflop);
   CHECK(!find_game("plo"));
 
-  // The chooser: the preselection, the arrow keys (clamped), clicks, a kind not offered (the 3-way switch off).
+  // The chooser: the preselection, the arrow keys (clamped), clicks, a kind not offered (switches off).
   ScopedFeatureOverride off(Feature::kThreeWayPostflop, false);
+  ScopedFeatureOverride off_plo_hu(Feature::kPloHeadsUp, false);
+  ScopedFeatureOverride off_plo_pf(Feature::kPloPreflop, false);
   GameChooser c(GameKind::kPreflop);
   CHECK(c.rows().size() == 2 && c.selected() == 0 && c.selected_kind() == GameKind::kPreflop);
   c.move(1);
@@ -142,6 +148,12 @@ TEST(app_ua3_new_game_documents) {
       CHECK(doc->engine && doc->targets && doc->name == preflop_presets().front().title);
     } else if (g.kind == GameKind::kThreeWayPostflop) {  // UA4: three seats on the flop, nlhe_mccfr
       CHECK(!is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 3);
+      CHECK(doc->engine && doc->engine->engine_id == "nlhe_mccfr");
+    } else if (g.kind == GameKind::kPloHeadsUpPostflop) {  // PL7a: PLO4 HU postflop turn root, hu_postflop_omaha
+      CHECK(!is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 2 && is_omaha_spot(doc->spot_json));
+      CHECK(doc->engine && doc->engine->engine_id == "hu_postflop_omaha");
+    } else if (g.kind == GameKind::kPloPreflop) {  // PL7a: PLO4 HU pot-limit preflop, nlhe_mccfr
+      CHECK(is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 2 && is_omaha_spot(doc->spot_json));
       CHECK(doc->engine && doc->engine->engine_id == "nlhe_mccfr");
     } else {
       CHECK(!is_preflop_spot(doc->spot_json) && spot_seat_count(doc->spot_json) == 2);

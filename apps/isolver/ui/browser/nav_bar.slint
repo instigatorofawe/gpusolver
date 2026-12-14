@@ -221,7 +221,7 @@ export component NavBar inherits Rectangle {
                 min-width: Size.control-h * 6;
                 preferred-width: Size.control-h * 10;  // UA6
                 max-height: row-h;
-                heading: "Frequencies vs one combo";
+                heading: ViewsBridge.is-omaha ? "Frequencies vs one hand" : "Frequencies vs one combo";
                 subtitle: ViewsBridge.combo-box-subtitle;
                 note: ViewsBridge.combo-box-note;
                 rows: ViewsBridge.combo-box-rows;

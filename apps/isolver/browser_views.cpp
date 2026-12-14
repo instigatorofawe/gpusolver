@@ -120,10 +120,23 @@ BrowserViews::BrowserViews(slint::ComponentHandle<DocumentWindow>& window, Host 
       compare_actions_(vec<slint::SharedString>()),
       suit_on_(vec<int>()),
       combo_box_rows_(vec<FreqBoxRowData>()),
-      combo_box_mix_(vec<GridBandData>()) {}
+      combo_box_mix_(vec<GridBandData>()),
+      plo_table_model_(std::make_shared<PloHandTableSlintModel>()),
+      plo_chain_presets_(vec<slint::SharedString>()),
+      plo_breadcrumbs_(vec<PloCrumbData>()),
+      plo_action_cols_(vec<PloActionColData>()),
+      plo_suit_chips_(vec<PloSuitChipData>()) {
+  plo_table_model_->attach(&plo_);
+}
 
 BrowserViews::~BrowserViews() {
   alive_.reset();
+  if (plo_table_model_) plo_table_model_->attach(nullptr);
+  plo_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_explorer_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_graph_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_graph_hover_lane_->fetch_add(1, std::memory_order_relaxed);
   const ViewsBridge& b = bridge();
   b.on_command([](slint::SharedString) {});
   b.on_cell_hovered([](int) {});
@@ -144,6 +157,7 @@ BrowserViews::~BrowserViews() {
   b.on_explorer_row_clicked([](slint::SharedString, bool) {});
   b.on_explorer_row_hovered([](slint::SharedString) {});
   b.on_filter_edited([](slint::SharedString) {});
+  b.on_filter_committed([] {});
   b.on_customize_accepted([](slint::SharedString) {});
   b.on_customize_edited([](slint::SharedString) {});
   b.on_customize_cancelled([] {});
@@ -161,6 +175,40 @@ BrowserViews::~BrowserViews() {
   b.on_compare_changed([](int, int) {});
   b.on_compare_swapped([] {});
   b.on_size_grouping_changed([](int) {});
+  b.on_plo_layout_selected([](int) {});
+  b.on_plo_chain_preset_selected([](int) {});
+  b.on_plo_crumb_clicked([](int) {});
+  b.on_plo_crumb_cleared([] {});
+  b.on_plo_table_toggle_expand([](int) {});
+  b.on_plo_table_expand([](int) {});
+  b.on_plo_table_collapse([](int) {});
+  b.on_plo_table_expand_all([] {});
+  b.on_plo_table_collapse_all([] {});
+  b.on_plo_table_row_clicked([](int) {});
+  b.on_plo_table_row_hovered([](int) {});
+  b.on_plo_table_row_activated([](int) {});
+  b.on_plo_table_context_row([](int) {});
+  b.on_plo_table_sort_requested([](slint::SharedString) {});
+  b.on_plo_table_viewport_changed([](int, int) {});
+  b.on_plo_hands_page_changed([](int) {});
+  b.on_plo_suit_chip_toggled([](int, bool) {});
+}
+
+void BrowserViews::detach() {
+  ws_ = nullptr;
+  if (plo_table_model_) plo_table_model_->attach(nullptr);
+  plo_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_explorer_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_graph_lane_->fetch_add(1, std::memory_order_relaxed);
+  plo_graph_hover_lane_->fetch_add(1, std::memory_order_relaxed);
+}
+
+void BrowserViews::plo_unfreeze_sort() {
+  if (!ws_ || !is_omaha_active()) return;
+  plo_.unfreeze_sort();
+  pump_plo_queries();
+  apply_plo_ui();
 }
 
 const ViewsBridge& BrowserViews::bridge() const { return window_->global<ViewsBridge>(); }
@@ -211,6 +259,20 @@ void BrowserViews::switch_active_grid(int target, bool reset_interaction) {
 
 void BrowserViews::on_grid_hovered(int grid_index, int cell) {
   if (!ws_ || !host_.settings().data.refresh_on_hover) return;
+  if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
+    if (interaction_.frozen) return;
+    const bool dbl = ws_->browser().view().is_double_grid();
+    const GridModel& pg = (dbl && grid_index == 1) ? plo_grid2_ : plo_.active_grid();
+    if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
+      const std::string& tip = size_t(cell) < pg.cell_tips.size() ? pg.cell_tips[size_t(cell)] : pg.cells[size_t(cell)].label;
+      plo_.set_hovered(pg.cell_keys[size_t(cell)], tip, false);
+      pump_plo_queries();
+    } else if (cell < 0) {
+      plo_.set_hovered("", "", false);
+      pump_plo_queries();
+    }
+    return;
+  }
   const bool dbl = ws_->browser().view().is_double_grid();
   const int target = dbl ? grid_index : 0;
   const bool switched = (cell >= 0 && target != active_grid_ && interaction_.pinned < 0 && !interaction_.frozen);
@@ -221,7 +283,8 @@ void BrowserViews::on_grid_hovered(int grid_index, int cell) {
 void BrowserViews::on_grid_context(int grid_index, int cell) {
   const bool dbl = ws_ && ws_->browser().view().is_double_grid();
   const int target = dbl ? grid_index : 0;
-  if (cell == context_cell_ && target == context_grid_) return;
+  if (cell == context_cell_ && target == context_grid_ && !plo_context_from_table_) return;
+  plo_context_from_table_ = false;
   context_grid_ = target;
   context_cell_ = cell;
   apply_menus();
@@ -229,6 +292,24 @@ void BrowserViews::on_grid_context(int grid_index, int cell) {
 
 void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
   host_.emit(std::string(toggle ? "cell-toggled:" : "cell-clicked:") + std::to_string(cell));
+  if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
+    const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+    const GridModel& pg = (dbl && grid_index == 1) ? plo_grid2_ : plo_.active_grid();
+    if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
+      const std::string& key = pg.cell_keys[size_t(cell)];
+      const std::string& tip = size_t(cell) < pg.cell_tips.size() ? pg.cell_tips[size_t(cell)] : pg.cells[size_t(cell)].label;
+      if (interaction_.pinned == cell && !toggle) {
+        interaction_.pinned = -1;
+        plo_.clear_pin();
+      } else {
+        interaction_.pinned = cell;
+        plo_.set_pinned(key, tip, false);
+      }
+      bridge().set_pinned_cell(interaction_.pinned);
+      pump_plo_queries();
+    }
+    return;
+  }
   const bool dbl = ws_ && ws_->browser().view().is_double_grid();
   const int target = dbl ? grid_index : 0;
   switch_active_grid(target, true);
@@ -239,6 +320,18 @@ void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
 
 void BrowserViews::on_grid_activated(int grid_index, int cell) {
   host_.emit("cell-activated:" + std::to_string(cell));
+  if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
+    const bool dbl = ws_ && ws_->browser().view().is_double_grid();
+    const GridModel& pg = (dbl && grid_index == 1) ? plo_grid2_ : plo_.active_grid();
+    if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
+      plo_.drill_into(pg.cell_keys[size_t(cell)], plo_.layout());
+      interaction_.pinned = -1;
+      pump_plo_queries();
+      apply_plo_ui();
+      apply_grid();
+    }
+    return;
+  }
   const bool dbl = ws_ && ws_->browser().view().is_double_grid();
   const int target = dbl ? grid_index : 0;
   switch_active_grid(target, true);
@@ -383,12 +476,16 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.set_grid_bands(grid_.bands);
   b.set_grid_descriptions(grid_.descriptions);
   b.set_grid_selected(grid_.selected);
+  b.set_grid_row_labels(grid_.row_labels);
+  b.set_grid_col_labels(grid_.col_labels);
   b.set_grid_outlined(outlined_);
   b.set_grid_locked(locked_);
   b.set_grid2_cells(grid2_.cells);
   b.set_grid2_bands(grid2_.bands);
   b.set_grid2_descriptions(grid2_.descriptions);
   b.set_grid2_selected(grid2_.selected);
+  b.set_grid2_row_labels(grid2_.row_labels);
+  b.set_grid2_col_labels(grid2_.col_labels);
   b.set_grid2_outlined(outlined2_);
   b.set_grid2_locked(locked2_);
   b.set_actions(summary_.actions);
@@ -451,6 +548,11 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   }
   b.set_probes(probes_);
   b.set_tile_fits(tile_fits_);
+  b.set_plo_table_rows(plo_table_model_);
+  b.set_plo_chain_presets(plo_chain_presets_);
+  b.set_plo_breadcrumbs(plo_breadcrumbs_);
+  b.set_plo_action_cols(plo_action_cols_);
+  b.set_plo_suit_chips(plo_suit_chips_);
   b.set_show_runout_boxes(gs::app::feature_available(gs::app::Feature::kRunouts));
   b.set_probes_on(g_views_probes);
   bump_probes();
@@ -470,18 +572,35 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   });
   b.on_explorer_row_hovered([this](slint::SharedString id) { hover_row(std::string(id)); });
   b.on_filter_edited([this](slint::SharedString t) { filter_edited(std::string(t)); });
+  b.on_filter_committed([this] { filter_committed(); });
+  b.on_plo_suit_chip_toggled([this](int chip, bool solo) {
+    if (!ws_ || !is_omaha_active()) return;
+    if (chip < 0 || chip >= int(gs::app::PloSuitChip::kCount)) return;
+    const gs::app::FilterSet cur = ws_->browser().view().filter;
+    set_filter(gs::app::toggled_suit_class(cur, gs::app::PloSuitChip(chip), solo, plo_variant()), true);
+  });
   b.on_customize_edited([this](slint::SharedString t) {
-    const gs::app::CustomParse p = gs::app::parse_custom_groups(std::string(t));
+    const gs::app::CustomParse p =
+        is_omaha_active() ? gs::app::parse_plo_custom_groups(std::string(t), plo_variant())
+                          : gs::app::parse_custom_groups(std::string(t));
     std::string e;
     for (const auto& x : p.errors) e += (e.empty() ? "" : "\n") + x;
     bridge().set_customize_errors(str(e));
   });
   b.on_customize_accepted([this](slint::SharedString t) {
-    const gs::app::CustomParse p = gs::app::parse_custom_groups(std::string(t));
+    const bool omaha = is_omaha_active();
+    const gs::app::CustomParse p =
+        omaha ? gs::app::parse_plo_custom_groups(std::string(t), plo_variant())
+              : gs::app::parse_custom_groups(std::string(t));
     if (!p.errors.empty()) return;
     host_.emit("customize-ok:" + std::to_string(p.groups.size()));
     bridge().set_customize_open(false);
-    update_settings([&](gs::app::Settings& s) { s.data.explorer.custom = p.groups; });
+    update_settings([&](gs::app::Settings& s) {
+      if (omaha)
+        s.data.explorer.plo_custom = p.groups;
+      else
+        s.data.explorer.custom = p.groups;
+    });
   });
   b.on_customize_cancelled([this] {
     host_.emit("customize-cancel");
@@ -550,6 +669,11 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
             filter_ = gs::app::toggled(filter_, ga, true);
       }
     }
+    if (is_omaha_active()) {
+      plo_.set_action_filter(filter_);
+      pump_plo_queries();
+      apply_plo_ui();
+    }
     apply_grid();
   });
   b.on_compare_changed([this](int ai, int bi) {
@@ -591,11 +715,52 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.on_filter_cleared([this] {
     host_.emit("filter-cleared");
     filter_.clear();
+    if (is_omaha_active()) {
+      plo_.set_action_filter(filter_);
+      pump_plo_queries();
+      apply_plo_ui();
+    }
     apply_grid();
   });
-  // Combos tab.
+  // Combos / Hands tab.
   b.on_combo_sort_requested([this](int col) {
+    if (!ws_) return;
     host_.emit("combo-sort:" + std::to_string(col));
+    if (is_omaha_active()) {
+      std::string key = "reach";
+      if (col == 0) {
+        key = "label";
+      } else if (col > 0 && size_t(col - 1) < combo_table_.columns.size()) {
+        const std::string& name = combo_table_.columns[size_t(col - 1)];
+        if (name == "EV") {
+          key = "ev";
+        } else if (name == "Eq") {
+          key = "equity";
+        } else if (name == "EQR") {
+          key = "eqr";
+        } else if (name == "Weight") {
+          key = "reach";
+        } else if (name.starts_with("EV·")) {
+          const size_t n_act = combo_table_.order.size();
+          int act_idx = -1;
+          for (size_t k = 0; k < n_act && k < combo_table_.columns.size(); ++k) {
+            if ("EV·" + combo_table_.columns[k] == name) {
+              act_idx = combo_table_.order[k];
+              break;
+            }
+          }
+          if (act_idx >= 0) key = "action_ev:" + std::to_string(act_idx);
+        } else if (size_t(col - 1) < combo_table_.order.size()) {
+          key = "freq:" + std::to_string(combo_table_.order[size_t(col - 1)]);
+        }
+      }
+      const bool desc = (key == plo_.hands_sort_key()) ? !plo_.hands_sort_descending() : (key != "label");
+      combo_descending_ = desc;
+      plo_.set_hands_sort(key, desc);
+      pump_plo_queries();
+      apply_plo_detail();
+      return;
+    }
     if (const auto c = gs::app::sort_on_click(combo_table_, col, combo_.sort_column, combo_.descending)) {
       combo_sort_ = c->sort;
       combo_descending_ = c->descending;
@@ -623,6 +788,130 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
         i < 0
             ? "No card is dealt above this node: the board is the spot's, change it on the tree-building tab"
             : "That card is part of the spot's board: change the board on the tree-building tab");
+  });
+  // PL7b: PLO hand-view callbacks.
+  b.on_plo_layout_selected([this](int l) {
+    if (!ws_) return;
+    set_plo_layout(gs::app::PloHandLayout(std::clamp(l, 0, 2)));
+  });
+  b.on_plo_chain_preset_selected([this](int i) {
+    if (!ws_) return;
+    if (plo_.set_chain_preset(i)) {
+      pump_plo_queries();
+      apply_plo_ui();
+    }
+  });
+  b.on_plo_crumb_clicked([this](int i) {
+    if (!ws_) return;
+    if (plo_.pop_to_crumb(i)) {
+      pump_plo_queries();
+      apply_plo_ui();
+    }
+  });
+  b.on_plo_crumb_cleared([this] {
+    if (!ws_) return;
+    if (plo_.pop_to_crumb(0)) {
+      pump_plo_queries();
+      apply_plo_ui();
+    }
+  });
+  b.on_plo_table_toggle_expand([this](int r) {
+    if (!ws_) return;
+    if (plo_.toggle_expand(r)) {
+      pump_plo_queries();
+      apply_plo_ui();
+    }
+  });
+  b.on_plo_table_expand([this](int r) {
+    if (!ws_) return;
+    const auto vr = plo_.table().row(r);
+    if (vr.expandable && !vr.expanded) {
+      plo_.expand(r);
+      pump_plo_queries();
+      apply_plo_ui();
+    } else if (vr.expanded && r + 1 < plo_.table().row_count()) {
+      bridge().set_plo_focus_row(r + 1);
+    }
+  });
+  b.on_plo_table_collapse([this](int r) {
+    if (!ws_) return;
+    const auto vr = plo_.table().row(r);
+    if (vr.expanded) {
+      plo_.collapse(r);
+      apply_plo_ui();
+    } else {
+      const int parent = plo_.table().parent_row(r);
+      if (parent >= 0) bridge().set_plo_focus_row(parent);
+    }
+  });
+  b.on_plo_table_expand_all([this] {
+    if (!ws_) return;
+    plo_.expand_all();
+    pump_plo_queries();
+    apply_plo_ui();
+  });
+  b.on_plo_table_collapse_all([this] {
+    if (!ws_) return;
+    plo_.collapse_all();
+    apply_plo_ui();
+  });
+  b.on_plo_table_row_clicked([this](int r) {
+    if (!ws_) return;
+    const auto vr = plo_.table().row(r);
+    if (!vr.loaded || !vr.row) return;
+    if (plo_.pinned_key() == vr.row->key)
+      plo_.clear_pin();
+    else
+      plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+    plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
+    plo_table_model_->notify_all_changed();
+    pump_plo_queries();
+  });
+  b.on_plo_table_row_hovered([this](int r) {
+    if (!ws_ || !host_.settings().data.refresh_on_hover || interaction_.frozen) return;
+    const auto vr = plo_.table().row(r);
+    if (vr.loaded && vr.row) {
+      plo_.set_hovered(vr.row->key, vr.row->label, vr.row->leaf);
+      pump_plo_queries();
+    }
+  });
+  b.on_plo_table_row_activated([this](int r) {
+    if (!ws_) return;
+    const auto vr = plo_.table().row(r);
+    if (!vr.loaded || !vr.row) return;
+    if (vr.expandable) {
+      plo_.toggle_expand(r);
+      pump_plo_queries();
+      apply_plo_ui();
+    } else {
+      plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+      plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
+      plo_table_model_->notify_all_changed();
+      pump_plo_queries();
+    }
+  });
+  b.on_plo_table_context_row([this](int r) {
+    if (!ws_) return;
+    plo_context_row_ = r;
+    plo_context_from_table_ = true;
+    apply_menus();
+  });
+  b.on_plo_table_sort_requested([this](slint::SharedString key) {
+    if (!ws_) return;
+    plo_.sort_by(std::string(key));
+    pump_plo_queries();
+    apply_plo_ui();
+  });
+  b.on_plo_table_viewport_changed([this](int first, int count) {
+    if (!ws_) return;
+    plo_.set_viewport(first, count);
+    pump_plo_queries();
+    plo_table_model_->apply_changes();
+  });
+  b.on_plo_hands_page_changed([this](int offset) {
+    if (!ws_) return;
+    plo_.set_hands_offset(uint32_t(std::max(0, offset)));
+    pump_plo_queries();
   });
 }
 
@@ -662,8 +951,12 @@ void BrowserViews::apply_state() {
   b.set_size_grouping(int(bm.view().size_grouping));
   // U15: Compare view action A/B selector.
   const auto* s = snapshot();
+  const bool plo_actor_shown =
+      is_omaha_active() && s && s->node().header.actor >= 0 &&
+      (dbl || plo_.seat() == s->node().header.actor || bm.view().grid.kind != gs::app::GridSelection::Kind::kSeat);
   const bool show_cmp = bm.view().mode == gs::app::ViewMode::kCompareEv && s &&
-                        s->node().header.actions.size() >= 2 && (dbl ? s->node().header.actor >= 0 : s->grid.actor_shown);
+                        s->node().header.actions.size() >= 2 &&
+                        (is_omaha_active() ? plo_actor_shown : (dbl ? s->node().header.actor >= 0 : s->grid.actor_shown));
   b.set_show_compare(show_cmp);
   if (show_cmp) {
     const auto& acts = s->node().header.actions;
@@ -672,6 +965,9 @@ void BrowserViews::apply_state() {
     labels.reserve(compare_order_.size());
     int ia = 0, ib = std::min<int>(1, int(compare_order_.size()) - 1);
     int ca = s->grid.compare_a, cb = s->grid.compare_b;
+    if (ca < 0 || cb < 0) {
+      std::tie(ca, cb) = gs::app::resolve_compare_actions(s->node(), bm.grid_options());
+    }
     if (dbl && s->seat_grids.size() >= 2) {
       for (const auto& sg : s->seat_grids) {
         if (sg.actor_shown && sg.compare_a >= 0 && sg.compare_b >= 0) {
@@ -696,6 +992,15 @@ void BrowserViews::apply_state() {
   // The Board button: the picker of the nearest deal above, or (none, e.g. on the flop) a note.
   const bool can_choose = ws_->can("nav.choose_card");
   b.set_can_choose_card(can_choose);
+  const bool omaha = is_omaha_active();
+  b.set_is_omaha(omaha);
+  if (omaha != plo_dock_tabs_omaha_) {
+    plo_dock_tabs_omaha_ = omaha;
+    std::vector<DockTabData> tabs;
+    for (const auto& t : gs::app::dock_tabs(omaha))
+      tabs.push_back(DockTabData{str(t.title), t.enabled, str(t.tip)});
+    dock_tabs_->set_vector(tabs);
+  }
   // gui_contracts.md §4.14: a preflop node has no board to choose and class-level strategies (no suit rows);
   // runouts only where the capabilities offer them (before a solution: not for preflop spots). UA1 (unified_app.md
   // §3.1): the document keeps its kind, the Browser follows the node: a preflop document's postflop nodes (a
@@ -758,7 +1063,7 @@ void BrowserViews::apply_node() {
   const gs::app::BrowserModel& bm = ws_->browser();
   const gs::app::NodeValues v = gs::app::node_values(
       s ? &s->node() : nullptr, bm.number_format(), s ? s->grid.seat : -1, ws_->can("nav.refresh"),
-      gs::app::current_platform(), s ? s->nav->line : gs::api::NodeHeaderVec{});
+      gs::app::current_platform(), s ? s->nav->line : gs::api::NodeHeaderVec{}, bm.game_label(), bm.is_omaha());
   std::vector<NodeSeatData> seats;
   for (const auto& x : v.seats)
     seats.push_back(NodeSeatData{str(x.name), x.acting, x.shown, str(x.combos), str(x.ev), str(x.ev_pot),
@@ -789,6 +1094,8 @@ void BrowserViews::apply_node() {
   const ViewsBridge& b = bridge();
   b.set_node_has_node(v.has_node);
   b.set_node_heading(str(v.heading));
+  b.set_node_game_label(str(v.game_label));
+  b.set_node_badge(str(v.badge));
   b.set_node_board(str(v.board));
   b.set_node_pot(str(v.pot));
   b.set_node_pot_line(str(v.pot_line));
@@ -842,6 +1149,11 @@ void BrowserViews::apply_snapshot() {
     b.set_grid2_heading(str(""));
   }
   apply_state();
+  if (is_omaha_active()) {
+    sync_plo_state();
+    pump_plo_queries();
+    apply_plo_ui();
+  }
   update_folded();
   apply_grid();
   apply_combo();
@@ -898,10 +1210,28 @@ void BrowserViews::apply_grid() {
     filter_.clear();
     filter_path_ = path;
   }
-  const GridModel& g0 = dbl ? s->seat_grids[0] : (s ? s->grid : kEmpty);
-  const GridModel& g1 = dbl ? s->seat_grids[1] : kEmpty;
+  const GridModel& g0 =
+      is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses
+          ? plo_.active_grid()
+          : (dbl ? s->seat_grids[0] : (s ? s->grid : kEmpty));
+  const GridModel& g1 =
+      dbl ? (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses ? plo_grid2_ : s->seat_grids[1])
+          : kEmpty;
+  if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
+    if (!g0.title.empty())
+      b.set_heading(str(gs::app::grid_heading(g0, bm.view().mode, bm.view().units, bm.appearance().frequency_mode)));
+    if (dbl && !g1.title.empty()) {
+      const int actor = s->node().header.actor;
+      const auto m1 = gs::app::double_grid_seat_mode(bm.view().mode, g1.seat, actor);
+      b.set_grid2_heading(str(gs::app::grid_heading(g1, m1, bm.view().units, bm.appearance().frequency_mode)));
+    }
+  }
   const gs::app::FilterView fv0 = gs::app::filter_view(g0, !dbl || g0.actor_shown ? filter_ : gs::app::ActionFilter{});
   grid_.apply(g0, fv0);
+  if (is_omaha_active()) {
+    plo_table_model_->set_display_state(bm.grid_options(), filter_, plo_.pinned_key());
+    plo_table_model_->notify_all_changed();
+  }
   if (b.get_grid_columns() != g0.columns) b.set_grid_columns(g0.columns);
   if (std::string_view(b.get_grid_numbers_sample()) != g0.numbers_sample)
     b.set_grid_numbers_sample(str(g0.numbers_sample));
@@ -941,8 +1271,10 @@ void BrowserViews::apply_grid() {
     gs::app::GridOptions o = bm.grid_options();
     o.mode = m;
     o.seat = g.seat;
-    feed.apply(gs::app::heat_legend(gs::app::value_scale(s->node(), o), o.mode, o.format,
-                                    double(s->node().header.pot)));
+    const gs::app::HeatScale scale =
+        is_omaha_active() ? (secondary ? plo_grid2_scale_ : plo_.table_heat_scale())
+                          : gs::app::value_scale(s->node(), o);
+    feed.apply(gs::app::heat_legend(scale, o.mode, o.format, double(s->node().header.pot)));
     if (secondary) {
       b.set_grid2_heat_low(str(feed.low));
       b.set_grid2_heat_mid(str(feed.mid));
@@ -970,6 +1302,37 @@ void BrowserViews::apply_grid() {
 void BrowserViews::apply_menus() {
   if (!ws_) return;
   const auto* s = snapshot();
+  if (is_omaha_active()) {
+    std::vector<MenuEntry> g0, g1, g2;
+    bool has_target = false;
+    bool can_drill = false;
+    if (plo_context_from_table_ || plo_.layout() == gs::app::PloHandLayout::kClasses) {
+      const auto vr = plo_.table().row(plo_context_row_);
+      has_target = vr.loaded && vr.row != nullptr;
+      can_drill = has_target && !vr.row->leaf;
+    } else {
+      const bool dbl = ws_->browser().view().is_double_grid();
+      const GridModel& pg = (dbl && context_grid_ == 1) ? plo_grid2_ : plo_.active_grid();
+      has_target = context_cell_ >= 0 && size_t(context_cell_) < pg.cell_keys.size() &&
+                   !pg.cell_keys[size_t(context_cell_)].empty();
+      can_drill = has_target;
+    }
+    auto mk = [](const std::string& mid, const std::string& mtitle, bool menabled) {
+      MenuEntry e{};
+      e.id = str(mid);
+      e.title = str(mtitle);
+      e.enabled = menabled;
+      return e;
+    };
+    g0.push_back(mk("plo.copy_range", "Copy as range text", s != nullptr));
+    g0.push_back(mk("plo.copy_tsv", "Copy rows (TSV)", s != nullptr && plo_.table().row_count() > 0));
+    g1.push_back(mk("plo.filter_row", plo_context_from_table_ ? "Filter to this row" : "Filter to this cell", has_target));
+    if (can_drill) g1.push_back(mk("plo.drill_row", "Drill into this group", true));
+    pk::sync(*menu_copy_, g0);
+    pk::sync(*menu_select_, g1);
+    pk::sync(*menu_later_, g2);
+    return;
+  }
   const bool dbl = ws_->browser().view().is_double_grid() && s && s->seat_grids.size() >= 2;
   const int ctx_grid = dbl ? context_grid_ : 0;
   const gs::app::GridInteraction ctx_interaction = (ctx_grid == active_grid_) ? interaction_ : gs::app::GridInteraction{};
@@ -992,8 +1355,69 @@ void BrowserViews::cell_menu(std::string_view id) {
   host_.emit("cell-menu:" + std::string(id) + ":" + std::to_string(context_cell_));
   if (!ws_) return;
   const auto* s = snapshot();
+  if (!s) return;
+  if (is_omaha_active()) {
+    if (id == "plo.copy_range") {
+      command("explorer.copy");
+      return;
+    }
+    if (id == "plo.copy_tsv") {
+      const std::string tsv = node_table_tsv();
+      if (!tsv.empty()) host_.copy(tsv, "hand class table");
+      return;
+    }
+    std::string key;
+    if (plo_context_from_table_ || plo_.layout() == gs::app::PloHandLayout::kClasses) {
+      const auto vr = plo_.table().row(plo_context_row_);
+      if (vr.loaded && vr.row) key = vr.row->key;
+    } else {
+      const bool dbl = ws_->browser().view().is_double_grid();
+      const GridModel& pg = (dbl && context_grid_ == 1) ? plo_grid2_ : plo_.active_grid();
+      if (context_cell_ >= 0 && size_t(context_cell_) < pg.cell_keys.size()) key = pg.cell_keys[size_t(context_cell_)];
+    }
+    if (key.empty()) return;
+    if (id == "plo.drill_row") {
+      plo_.drill_into(key, plo_.layout());
+      interaction_.pinned = -1;
+      pump_plo_queries();
+      apply_plo_ui();
+      apply_grid();
+    } else if (id == "plo.filter_row") {
+      // Convert row/cell within key into a Browser filter expression.
+      std::string expr = key;
+      if (const size_t sl = key.rfind('/'); sl != std::string::npos) expr = key.substr(sl + 1);
+      if (expr.starts_with("made:") || expr.starts_with("draw:") || expr.starts_with("flag:")) {
+        // Already valid filter syntax.
+      } else if (expr.starts_with("pair:") || expr.starts_with("suits:") || expr.starts_with("top2:") ||
+                 expr.starts_with("top2s:") || expr.starts_with("high:")) {
+        // Convert to a PL2 hand expression via plo_explorer_row_filter / drill-down fallback.
+        const std::string rf = gs::app::plo_explorer_row_filter(expr, active_custom_groups(), plo_variant());
+        if (!rf.empty()) {
+          expr = rf;
+        } else {
+          plo_.drill_into(key, plo_.layout());
+          pump_plo_queries();
+          apply_plo_ui();
+          apply_grid();
+          return;
+        }
+      } else if (expr.starts_with("hand:")) {
+        expr = "{" + expr.substr(5) + "}";
+      } else {
+        plo_.drill_into(key, plo_.layout());
+        pump_plo_queries();
+        apply_plo_ui();
+        apply_grid();
+        return;
+      }
+      gs::app::FilterSet f = ws_->browser().view().filter;
+      f = gs::app::with_typed(f, expr);
+      set_filter(f, true);
+    }
+    return;
+  }
   const int c = context_cell_;
-  if (!s || c < 0 || c >= gs::app::kNumClasses) return;
+  if (c < 0 || c >= gs::app::kNumClasses) return;
   const gs::api::NodeView& node = s->node();
   const bool dbl = ws_->browser().view().is_double_grid() && s->seat_grids.size() >= 2;
   const int ctx_grid = dbl ? context_grid_ : 0;
@@ -1055,6 +1479,10 @@ void BrowserViews::cell_menu(std::string_view id) {
 // The combo tiles and the Combos table of GridInteraction::detail_class().
 void BrowserViews::apply_combo() {
   if (!ws_) return;
+  if (is_omaha_active()) {
+    apply_plo_detail();
+    return;
+  }
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
   const auto* s = bm.snapshot();
@@ -1186,6 +1614,22 @@ void BrowserViews::apply_combo_vs_box() {
 }
 
 void BrowserViews::escape() {
+  if (is_omaha_active()) {
+    if (!plo_.pinned_key().empty()) {
+      plo_.clear_pin();
+      interaction_.pinned = -1;
+      bridge().set_pinned_cell(-1);
+      plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
+      plo_table_model_->notify_all_changed();
+      pump_plo_queries();
+      return;
+    }
+    if (plo_.breadcrumb_up()) {
+      pump_plo_queries();
+      apply_plo_ui();
+      return;
+    }
+  }
   // gui.md §2.12 Esc: unpin / focus cell / selection first, then the action filter, then (U7) the hand filter.
   if (interaction_.clear()) {
   } else if (!filter_.empty()) {
@@ -1212,41 +1656,63 @@ void BrowserViews::update_settings(const std::function<void(gs::app::Settings&)>
 void BrowserViews::set_filter(const gs::app::FilterSet& f, bool show_text) {
   if (!ws_) return;
   gs::app::ViewState v = ws_->browser().view();
-  if (show_text) filter_error_.clear();
+  if (show_text) {
+    filter_error_.clear();
+    live_filter_.set_committed(f);
+  }
   const bool same = v.filter == f;
   v.filter = f;
   if (show_text) {
     const ViewsBridge& b = bridge();
-    b.set_filter_text(str(gs::app::filter_expression(f)));
+    const std::string disp =
+        is_omaha_active() ? gs::app::plo_filter_display_expression(f, plo_variant()) : gs::app::filter_expression(f);
+    b.set_filter_text(str(disp));
     b.set_filter_error(str(filter_error_));
     b.set_filter_epoch(++filter_epoch_);
   }
   if (!same) ws_->browser().set_view(v);  // notifies: the document re-applies the snapshot
+  if (is_omaha_active()) {
+    sync_plo_state();
+    pump_plo_queries();
+    apply_plo_ui();
+  }
   apply_panels();
 }
 
 void BrowserViews::filter_edited(const std::string& text) {
   if (!ws_) return;
   host_.emit("filter-edited:" + text);
+  const bool omaha = is_omaha_active();
   const gs::app::FilterSet cur = ws_->browser().view().filter;
-  std::string t = text;
-  while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
-  const gs::app::FilterParse p = gs::app::parse_filter(t, ws_->browser().custom_groups());
-  if (!p.ok()) {
-    // The last good filter stays; the field shows the error (red border, tooltip, the line under it).
-    filter_error_ = "Column " + std::to_string(p.error_pos + 1) + ": " + p.error;
+  if (live_filter_.committed() != cur) live_filter_.set_committed(cur);
+  const bool changed = live_filter_.edit(text, omaha, plo_variant(), active_custom_groups());
+  if (!live_filter_.error().empty()) {
+    // D-8: keep the last valid filter active while typing; show error and "(last valid filter)".
+    filter_error_ = live_filter_.error();
     bridge().set_filter_error(str(filter_error_));
+    if (omaha) apply_panels();
     return;
   }
   filter_error_.clear();
+  const std::string shown = live_filter_.converted_suits() ? live_filter_.draft() : text;
   bridge().set_filter_error(str(""));
-  // An empty field is no hand clause, whether the filter came from typing or from row clicks (with_typed
-  // drops the picks; the suit rows stay). Text equal to the active expression changes nothing.
-  const gs::app::FilterSet f = t.empty()                                   ? gs::app::with_typed(cur, "")
-                               : t != gs::app::filter_expression(cur) ? gs::app::with_typed(cur, t)
-                                                                        : cur;
-  bridge().set_filter_text(str(text));
-  set_filter(f, false);
+  bridge().set_filter_text(str(shown));
+  // Sync the twin unfocused PLO filter field; force-sync focused field too if suit symbols were converted.
+  bridge().set_filter_epoch(++filter_epoch_);
+  if (live_filter_.converted_suits()) bridge().set_filter_force_epoch(++filter_force_epoch_);
+  if (changed) set_filter(live_filter_.committed(), false);
+}
+
+void BrowserViews::filter_committed() {
+  if (!ws_) return;
+  const bool omaha = is_omaha_active();
+  const bool had_error = !filter_error_.empty() || live_filter_.using_last_valid();
+  const bool dropped = live_filter_.commit(omaha, plo_variant(), active_custom_groups());
+  if (dropped || had_error) {
+    filter_error_.clear();
+    set_filter(live_filter_.committed(), true);
+    bridge().set_filter_force_epoch(++filter_force_epoch_);
+  }
 }
 
 void BrowserViews::hover_row(const std::string& id) {
@@ -1280,8 +1746,13 @@ void BrowserViews::apply_summary() {
   static const GridModel kEmpty;
   const GridModel& g = s ? s->grid : kEmpty;
   const gs::app::FilterView fv = gs::app::filter_view(g, filter_);
+  const std::string noun = gs::app::hand_noun(is_omaha_active(), true, false);
   if (!s || s->node().header.actor < 0) {
-    summary_.apply(g, fv, filter_);
+    summary_.apply(g, fv, filter_, noun);
+    return;
+  }
+  if (is_omaha_active()) {
+    summary_.apply(g, fv, filter_, noun);
     return;
   }
   const gs::api::NodeView& n = s->node();
@@ -1324,52 +1795,63 @@ void BrowserViews::apply_panels() {
   if (!ws_) return;
   const ViewsBridge& b = bridge();
   const gs::app::BrowserModel& bm = ws_->browser();
+  const bool omaha = is_omaha_active();
 
-  // Suit rows, the Clear button, and a filter the current custom groups no longer compile (a renamed group
-  // still picked or typed): the field says so (the field's own text only on a change from elsewhere: set_filter).
+  if (plo_help_omaha_ != omaha) {
+    plo_help_omaha_ = omaha;
+    b.set_filter_help(str(omaha ? gs::app::plo_filter_syntax_help() : gs::app::filter_syntax_help()));
+  }
+
+  // Suit rows (NLHE) or suit-class chips (PLO), Clear button, filter caption and error.
   {
     const gs::app::FilterSet& f = bm.view().filter;
-    std::vector<int> on;
-    for (int r = 0; r < suit_rows_; ++r)
-      for (int suit = 0; suit < 4; ++suit) {
-        const uint8_t m = size_t(r) < f.suits.size() ? f.suits[size_t(r)] : 0;
-        on.push_back(m == 0 || (m >> suit & 1) ? 1 : 0);
+    if (omaha) {
+      const std::string var = plo_variant();
+      std::vector<PloSuitChipData> chips;
+      for (const auto& c : gs::app::plo_suit_chips(var)) {
+        PloSuitChipData d{};
+        d.chip = int(c.chip);
+        d.label = str(c.label);
+        d.tip = str(c.tip);
+        d.checked = (f.suit_classes & (1u << uint8_t(c.chip))) != 0;
+        chips.push_back(std::move(d));
       }
-    pk::sync(*suit_on_, on);
-    b.set_explorer_filtered(!f.empty());
-    const auto& hf = bm.hand_filter();
-    const std::string err = !filter_error_.empty()             ? filter_error_
-                            : hf && !hf->error().empty() ? "Filter off: " + hf->error()
-                                                         : std::string();
-    if (std::string_view(b.get_filter_error()) != err) b.set_filter_error(str(err));
+      pk::sync(*plo_suit_chips_, chips);
+      const gs::app::PloFilterText compiled = gs::app::plo_filter_text(f, var, active_custom_groups());
+      std::string cap = gs::app::plo_filter_caption(f, compiled, var);
+      if (live_filter_.using_last_valid()) cap += cap.empty() ? "(last valid filter)" : " · (last valid filter)";
+      if (std::string_view(b.get_plo_filter_caption()) != cap) b.set_plo_filter_caption(str(cap));
+      b.set_explorer_filtered(!f.empty());
+      const std::string err = !filter_error_.empty() ? filter_error_
+                              : !compiled.error.empty() ? "Filter off: " + compiled.error
+                                                        : std::string();
+      if (std::string_view(b.get_filter_error()) != err) b.set_filter_error(str(err));
+    } else {
+      if (plo_suit_chips_->row_count() > 0) plo_suit_chips_->set_vector({});
+      if (!std::string_view(b.get_plo_filter_caption()).empty()) b.set_plo_filter_caption(str(""));
+      std::vector<int> on;
+      for (int r = 0; r < suit_rows_; ++r)
+        for (int suit = 0; suit < 4; ++suit) {
+          const uint8_t m = size_t(r) < f.suits.size() ? f.suits[size_t(r)] : 0;
+          on.push_back(m == 0 || (m >> suit & 1) ? 1 : 0);
+        }
+      pk::sync(*suit_on_, on);
+      b.set_explorer_filtered(!f.empty());
+      const auto& hf = bm.hand_filter();
+      const std::string err = !filter_error_.empty()             ? filter_error_
+                              : hf && !hf->error().empty() ? "Filter off: " + hf->error()
+                                                           : std::string();
+      if (std::string_view(b.get_filter_error()) != err) b.set_filter_error(str(err));
+    }
   }
   apply_explorer();
   apply_graph();
 }
 
-// The Range Explorer (only while its tab shows). Rows are written only when the model changed, and in place
-// when the row count is the same (the Repeater keeps the rows' TouchAreas: a hover survives an update).
-void BrowserViews::apply_explorer() {
-  if (!ws_ || !explorer_panels_visible()) return;
-  const auto& p = ws_->panels();
-  if (!p.dock || dock_tab_ != gs::app::kDockRangeExplorerTab) return;
-  const ViewsBridge& b = bridge();
-  const gs::app::BrowserModel& bm = ws_->browser();
-  const auto* s = bm.snapshot();
-  const auto& st = host_.settings().data;
-  const std::vector<double> weights = selection_weights();
-  gs::app::ExplorerInput in;
-  in.filter = bm.hand_filter().get();
-  in.state = &bm.view().filter;
-  in.action_weights = weights.empty() ? nullptr : &weights;
-  in.settings = st.explorer;
-  in.settings.custom = bm.custom_groups();
-  in.palette = bm.appearance().palette;
-  in.band_order = bm.appearance().band_order;
-  in.size_grouping = bm.view().size_grouping;
-  in.bucket_edges = bm.appearance().bucket_edges;
-  gs::app::RangeExplorer next = gs::app::range_explorer(s ? &s->node() : nullptr, in);
+void BrowserViews::push_explorer_model(gs::app::RangeExplorer next) {
   if (explorer_pushed_ && next == explorer_) return;
+  const ViewsBridge& b = bridge();
+  const auto& st = host_.settings().data;
 
   using Flat = std::vector<std::pair<const gs::app::ExplorerRow*, const std::string*>>;  // row, group title
   auto flatten = [](const gs::app::RangeExplorer& x) {
@@ -1422,6 +1904,33 @@ void BrowserViews::apply_explorer() {
   b.set_explorer_percent(st.explorer.percent);
 }
 
+// The Range Explorer (only while its tab shows). Rows are written only when the model changed, and in place
+// when the row count is the same (the Repeater keeps the rows' TouchAreas: a hover survives an update).
+void BrowserViews::apply_explorer() {
+  if (!ws_ || !explorer_panels_visible()) return;
+  const auto& p = ws_->panels();
+  if (!p.dock || dock_tab_ != gs::app::kDockRangeExplorerTab) return;
+  if (is_omaha_active() && ws_->browser().supports_hand_tables()) {
+    apply_plo_explorer();
+    return;
+  }
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const auto& st = host_.settings().data;
+  const std::vector<double> weights = selection_weights();
+  gs::app::ExplorerInput in;
+  in.filter = bm.hand_filter().get();
+  in.state = &bm.view().filter;
+  in.action_weights = weights.empty() ? nullptr : &weights;
+  in.settings = st.explorer;
+  in.settings.custom = bm.custom_groups();
+  in.palette = bm.appearance().palette;
+  in.band_order = bm.appearance().band_order;
+  in.size_grouping = bm.view().size_grouping;
+  in.bucket_edges = bm.appearance().bucket_edges;
+  push_explorer_model(gs::app::range_explorer(s ? &s->node() : nullptr, in));
+}
+
 // Per seat: the hovered explorer row's combos with the filter (`masks`); empty without a hover.
 std::vector<std::vector<uint8_t>> BrowserViews::hover_masks(const std::vector<std::vector<uint8_t>>& masks) const {
   std::vector<std::vector<uint8_t>> hover;
@@ -1449,53 +1958,20 @@ void BrowserViews::apply_graph_readout() {
       s && bm.view().is_double_grid()
           ? gs::app::double_grid_seat_mode(bm.view().mode, seat, node->header.actor)
           : bm.view().mode;
-  const std::string readout = s ? gs::app::value_readout(node, mode, seat, bm.number_format()) : std::string();
+  const std::string readout = !s ? std::string()
+                              : is_omaha_active() ? gs::app::plo_value_readout(node, mode, seat, bm.number_format())
+                                                  : gs::app::value_readout(node, mode, seat, bm.number_format());
   if (std::string_view(b.get_graph_readout()) != readout) b.set_graph_readout(str(readout));
 }
 
-// The graph: recomputed when what it draws changed (node, filter, selection, boxes, units, size); a new hovered
-// row only re-marks its combos (set_graph_hover). Only changed rows reach Slint.
-void BrowserViews::apply_graph() {
-  if (!ws_ || !explorer_panels_visible() || !ws_->panels().node) return;
+void BrowserViews::push_graph_model(gs::app::RangeGraph next, bool hover_only) {
   const ViewsBridge& b = bridge();
-  const gs::app::BrowserModel& bm = ws_->browser();
-  const auto* s = bm.snapshot();
-  const gs::api::NodeView* node = s ? &s->node() : nullptr;
-  apply_graph_readout();
-  GraphKey key;
-  key.nav = s ? s->nav : nullptr;
-  key.settings = host_.settings().data.graph;
-  key.format = bm.number_format();
-  key.custom = bm.custom_groups();
-  key.w = graph_w_;
-  key.h = graph_h_;
-  key.masks = filter_masks();
-  key.weights = selection_weights();
-  const bool same = graph_key_ && *graph_key_ == key;
-  if (same && graph_hover_ == hovered_row_) return;
-  const std::vector<std::vector<uint8_t>> hover = hover_masks(key.masks);
-  if (same) {
-    gs::app::set_graph_hover(graph_, hover.empty() ? nullptr : &hover);
-  } else {
-    gs::app::GraphInput in;
-    in.settings = key.settings;
-    in.format = key.format;
-    in.plot_width = graph_w_;
-    in.plot_height = graph_h_;
-    in.filter = key.masks.empty() ? nullptr : &key.masks;
-    in.action_weights = key.weights.empty() ? nullptr : &key.weights;
-    in.hover = hover.empty() ? nullptr : &hover;
-    if (const auto* c = gs::app::find_command("nav.refresh"); c && !c->shortcut.empty())
-      in.refresh_shortcut = gs::app::shortcut_text(c->shortcut, gs::app::current_platform());
-    graph_ = gs::app::range_graph(node, in);
-    graph_key_ = std::move(key);
-  }
-  graph_hover_ = hovered_row_;
+  graph_ = std::move(next);
   const int tones = 6;  // ChartColors.series
   std::vector<GraphSeriesData> series;
   for (const auto& x : graph_.series) series.push_back({str(x.line), str(x.marks), str(x.hover), x.tone % tones, x.thin});
   pk::sync(*graph_series_, series);
-  if (same) return;
+  if (hover_only) return;
   std::vector<GraphLegendData> legend;
   for (const auto& l : graph_.legend) legend.push_back({str(l.text), l.tone % tones, str(l.tip)});
   pk::sync(*graph_legend_, legend);
@@ -1518,6 +1994,51 @@ void BrowserViews::apply_graph() {
   b.set_graph_description(str(graph_.description));
 }
 
+// The graph: recomputed when what it draws changed (node, filter, selection, boxes, units, size); a new hovered
+// row only re-marks its combos (set_graph_hover). Only changed rows reach Slint.
+void BrowserViews::apply_graph() {
+  if (!ws_ || !explorer_panels_visible() || !ws_->panels().node) return;
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const gs::api::NodeView* node = s ? &s->node() : nullptr;
+  apply_graph_readout();
+  if (is_omaha_active() && bm.supports_hand_tables()) {
+    apply_plo_graph();
+    return;
+  }
+  GraphKey key;
+  key.nav = s ? s->nav : nullptr;
+  key.settings = host_.settings().data.graph;
+  key.format = bm.number_format();
+  key.custom = bm.custom_groups();
+  key.w = graph_w_;
+  key.h = graph_h_;
+  key.masks = filter_masks();
+  key.weights = selection_weights();
+  const bool same = graph_key_ && *graph_key_ == key;
+  if (same && graph_hover_ == hovered_row_) return;
+  const std::vector<std::vector<uint8_t>> hover = hover_masks(key.masks);
+  gs::app::RangeGraph next = graph_;
+  if (same) {
+    gs::app::set_graph_hover(next, hover.empty() ? nullptr : &hover);
+  } else {
+    gs::app::GraphInput in;
+    in.settings = key.settings;
+    in.format = key.format;
+    in.plot_width = graph_w_;
+    in.plot_height = graph_h_;
+    in.filter = key.masks.empty() ? nullptr : &key.masks;
+    in.action_weights = key.weights.empty() ? nullptr : &key.weights;
+    in.hover = hover.empty() ? nullptr : &hover;
+    if (const auto* c = gs::app::find_command("nav.refresh"); c && !c->shortcut.empty())
+      in.refresh_shortcut = gs::app::shortcut_text(c->shortcut, gs::app::current_platform());
+    next = gs::app::range_graph(node, in);
+    graph_key_ = std::move(key);
+  }
+  graph_hover_ = hovered_row_;
+  push_graph_model(std::move(next), same);
+}
+
 bool BrowserViews::command(std::string_view id) {
   if (!ws_) return false;
   const auto* s = snapshot();
@@ -1530,6 +2051,29 @@ bool BrowserViews::command(std::string_view id) {
   };
   auto copy_range = [&](int seat, const std::vector<int>& actions, const std::string& what) {
     if (!s) return;
+    if (is_omaha_active() && ws_->browser().source() && ws_->browser().supports_hand_tables()) {
+      const gs::api::NodeView node_copy = s->node();
+      const std::string filt = plo_compiled_filter_text();
+      std::weak_ptr<bool> alive = alive_;
+      host_.status("Preparing " + what + "…");
+      auto out_text = std::make_shared<std::string>();
+      auto out_rounded = std::make_shared<bool>(false);
+      ws_->browser().run_solution_async(
+          [node_copy, seat, filt, actions, out_text, out_rounded](const gs::app::SolutionRef& sol) {
+            if (!sol) return;
+            *out_text = gs::app::plo_node_copy_range(*sol, node_copy, seat, filt, actions, out_rounded.get());
+          },
+          [this, alive, out_text, out_rounded, what]() {
+            if (alive.expired() || !ws_) return;
+            if (out_text->empty()) {
+              host_.status("Nothing to copy: the range is empty here");
+            } else {
+              host_.copy(*out_text, what);
+              if (*out_rounded) host_.status("Copied " + what + " (class weights rounded to 1%)");
+            }
+          });
+      return;
+    }
     std::vector<uint8_t> mask;
     if (const auto& h = ws_->browser().hand_filter(); h && h->active()) mask = h->mask(s->node(), seat);
     const std::string text =
@@ -1567,7 +2111,7 @@ bool BrowserViews::command(std::string_view id) {
       copy_range(seat, {}, (has_hand_filter() ? "filtered range of " : "range of ") + seat_title(seat));
   } else if (id == "explorer.customize") {
     const ViewsBridge& b = bridge();
-    b.set_customize_text(str(gs::app::custom_groups_text(host_.settings().data.explorer.custom)));
+    b.set_customize_text(str(gs::app::custom_groups_text(active_custom_groups())));
     b.set_customize_errors(str(""));
     b.set_customize_open(true);
   } else if (id.starts_with("graph.seat:")) {
@@ -1600,6 +2144,12 @@ bool BrowserViews::command(std::string_view id) {
     const auto& chip = snap->grid.actions[size_t(box)];
     const std::vector<int> acts = chip.group_actions.empty() ? std::vector<int>{chip.action} : chip.group_actions;
     copy_range(snap->node().header.actor, acts, "range taking " + chip.label);
+  } else if (id == "view.hand_layout.classes") {
+    set_plo_layout(gs::app::PloHandLayout::kClasses);
+  } else if (id == "view.hand_layout.top_two") {
+    set_plo_layout(gs::app::PloHandLayout::kTopTwo);
+  } else if (id == "view.hand_layout.made_draw") {
+    set_plo_layout(gs::app::PloHandLayout::kMadeDraw);
   } else if (id == "analysis.range_explorer") {
     if (ws_->active_layout() == gs::app::ActiveBrowserLayout::kSmall) {
       ws_->set_small_main_tab(1);
@@ -1626,13 +2176,588 @@ bool BrowserViews::command(std::string_view id) {
 std::string BrowserViews::node_csv() const {
   const auto* s = snapshot();
   if (!ws_ || !s) return "";
+  if (is_omaha_active()) return gs::app::plo_node_csv(plo_, ws_->browser().number_format());
   return gs::app::node_csv(s->node(), ws_->browser().hand_filter().get(), ws_->browser().number_format());
 }
 
 std::string BrowserViews::node_table_tsv() const {
   const auto* s = snapshot();
   if (!ws_ || !s) return "";
+  if (is_omaha_active()) return gs::app::plo_table_tsv(plo_, ws_->browser().grid_options());
   return gs::app::node_table_tsv(s->node(), ws_->browser().grid_options());
+}
+
+// ---- PL7b / PL7c: PLO Browser hand views, explorer, graph & filters ----------------------------------------
+
+bool BrowserViews::is_omaha_active() const {
+  if (!ws_) return false;
+  if (ws_->browser().source()) return ws_->browser().is_omaha();
+  return ws_->omaha();
+}
+
+std::string BrowserViews::plo_variant() const {
+  if (!ws_) return "plo4";
+  const std::string& v = ws_->browser().hand_space().variant;
+  return (v == "plo4" || v == "plo5" || v == "plo6") ? v : std::string("plo4");
+}
+
+const gs::app::CustomGroups& BrowserViews::active_custom_groups() const {
+  return is_omaha_active() ? host_.settings().data.explorer.plo_custom : host_.settings().data.explorer.custom;
+}
+
+std::string BrowserViews::plo_compiled_filter_text() const {
+  if (!ws_) return "";
+  const gs::app::PloFilterText compiled =
+      gs::app::plo_filter_text(ws_->browser().view().filter, plo_variant(), active_custom_groups());
+  return compiled.text;
+}
+
+bool BrowserViews::plo_made_draw_enabled() const {
+  const auto* s = snapshot();
+  return is_omaha_active() && s && gs::app::plo_layout_available(gs::app::PloHandLayout::kMadeDraw, s->node());
+}
+
+void BrowserViews::set_plo_layout(gs::app::PloHandLayout layout) {
+  if (!ws_ || !is_omaha_active()) return;
+  if (!plo_.set_layout(layout)) return;
+  interaction_.pinned = -1;
+  bridge().set_pinned_cell(-1);
+  plo_grid2_key_.clear();
+  pump_plo_queries();
+  pump_plo_grid2();
+  apply_plo_ui();
+  apply_grid();
+}
+
+void BrowserViews::sync_plo_state() {
+  if (!ws_) return;
+  const auto* s = snapshot();
+  if (!s || !ws_->browser().supports_hand_tables()) {
+    plo_lane_->fetch_add(1, std::memory_order_relaxed);
+    plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
+    plo_grid2_ = {};
+    plo_grid2_key_.clear();
+    plo_.clear();
+    plo_table_model_->apply_changes();
+    return;
+  }
+  const auto caps = ws_->capabilities();
+  const auto st = ws_->job().state();
+  const bool solving = st == gs::api::JobState::kRunning || st == gs::api::JobState::kStopping;
+  const std::string filter_text = plo_compiled_filter_text();
+  const auto api_custom = gs::app::to_api_custom_groups(active_custom_groups());
+  const std::string sol_id = ws_->solution_id().empty() ? std::string("live") : ws_->solution_id();
+  const auto opts = ws_->browser().grid_options();
+  const std::string skey = sol_id + "|" + s->node().header.path + "|" + std::to_string(opts.seat) + "|" + filter_text;
+  if (skey != plo_sync_key_) {
+    plo_sync_key_ = skey;
+    plo_lane_->fetch_add(1, std::memory_order_relaxed);
+  }
+  plo_.sync_node(sol_id, s->node(), caps ? &*caps : nullptr, opts, filter_text, solving, api_custom);
+  plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
+  plo_table_model_->apply_changes();
+  pump_plo_grid2();
+}
+
+void BrowserViews::pump_plo_grid2() {
+  if (!ws_ || !is_omaha_active() || !ws_->browser().source() || !ws_->browser().supports_hand_tables()) return;
+  const auto& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  const bool dbl = bm.view().is_double_grid() && s && plo_.layout() != gs::app::PloHandLayout::kClasses;
+  if (!dbl) {
+    if (!plo_grid2_key_.empty()) {
+      plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
+      plo_grid2_key_.clear();
+      plo_grid2_ = {};
+    }
+    return;
+  }
+  const gs::api::NodeView& node = s->node();
+  const std::vector<int> listed = gs::app::panel_seats(node);
+  int seat2 = -1;
+  for (const int si : listed) {
+    if (si != plo_.seat()) {
+      seat2 = si;
+      break;
+    }
+  }
+  if (seat2 < 0 && node.seats.size() >= 2) seat2 = (plo_.seat() == 0 ? 1 : 0);
+  if (seat2 < 0) return;
+
+  const std::string filt = plo_compiled_filter_text();
+  const std::string key = ws_->solution_id() + "|" + node.header.path + "|" + std::to_string(node.iteration) + "|" +
+                          std::to_string(node.values_iteration) + "|" + std::to_string(int(plo_.layout())) + "|" +
+                          std::to_string(seat2) + "|" + filt + "|" + std::to_string(int(bm.view().mode));
+  if (key == plo_grid2_key_) return;
+  plo_grid2_key_ = key;
+
+  const uint32_t fields = uint32_t(gs::api::HandTableField::kEv) | uint32_t(gs::api::HandTableField::kActionEv) |
+                          uint32_t(gs::api::HandTableField::kEquity);
+  gs::api::HandTableQuery q =
+      plo_.layout() == gs::app::PloHandLayout::kTopTwo
+          ? gs::app::top2s_query(node.header.path, seat2, filt, fields, 0)
+          : gs::app::made_draw_query(node.header.path, seat2, filt, fields, 0);
+  q.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
+
+  const uint64_t ep = plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed) + 1;
+  const auto layout = plo_.layout();
+  std::weak_ptr<bool> alive = alive_;
+  ws_->browser().query_hands_async(
+      q, plo_grid2_lane_, ep,
+      [this, alive, ep, seat2, layout](gs::api::HandTablePage page) {
+        if (alive.expired() || !ws_ || plo_grid2_lane_->load(std::memory_order_relaxed) != ep) return;
+        const auto* snap = snapshot();
+        if (!snap || !page.status.ok()) return;
+        gs::app::GridOptions o = ws_->browser().grid_options();
+        o.seat = seat2;
+        o.mode = gs::app::double_grid_seat_mode(o.mode, seat2, snap->node().header.actor);
+        std::vector<double> vals;
+        vals.reserve(page.rows.size());
+        const auto [ca, cb] = gs::app::resolve_compare_actions(snap->node(), o);
+        for (const auto& r : page.rows) {
+          if (r.reach <= 0.0) continue;
+          if (o.mode == gs::app::ViewMode::kEv)
+            vals.push_back(r.ev);
+          else if (o.mode == gs::app::ViewMode::kEquity)
+            vals.push_back(r.equity);
+          else if (o.mode == gs::app::ViewMode::kEqr)
+            vals.push_back(r.eqr);
+          else if (o.mode == gs::app::ViewMode::kCompareEv && ca >= 0 && cb >= 0 &&
+                   size_t(ca) < r.action_ev.size() && size_t(cb) < r.action_ev.size())
+            vals.push_back(r.action_ev[size_t(ca)] - r.action_ev[size_t(cb)]);
+        }
+        const double range_ev =
+            (seat2 >= 0 && size_t(seat2) < snap->node().seat_ev.size()) ? snap->node().seat_ev[size_t(seat2)] : 0.0;
+        plo_grid2_scale_ = gs::app::value_heat_scale(o.mode, vals, range_ev, double(snap->node().header.pot),
+                                                     o.palette.heat);
+        if (layout == gs::app::PloHandLayout::kTopTwo)
+          plo_grid2_ = gs::app::build_top2s_grid(snap->node(), page, o, seat2);
+        else
+          plo_grid2_ = gs::app::build_made_draw_grid(snap->node(), page, o, seat2);
+        apply_grid();
+      });
+}
+
+void BrowserViews::pump_plo_queries() {
+  if (!ws_ || !ws_->browser().source() || !ws_->browser().supports_hand_tables()) return;
+  auto& bm = ws_->browser();
+  const uint64_t ep = plo_lane_->load(std::memory_order_relaxed);
+  std::weak_ptr<bool> alive = alive_;
+
+  for (const auto& req : plo_.take_table_requests()) {
+    bm.query_hands_async(req.query, plo_lane_, ep, [this, alive, ep, id = req.id](gs::api::HandTablePage page) {
+      if (alive.expired() || !ws_ || plo_lane_->load(std::memory_order_relaxed) != ep) return;
+      plo_.deliver_table(id, page);
+      pump_plo_queries();
+      apply_plo_ui();
+    });
+  }
+  if (auto gq = plo_.take_grid_request()) {
+    bm.query_hands_async(gq->query, plo_lane_, ep, [this, alive, ep, id = gq->id](gs::api::HandTablePage page) {
+      if (alive.expired() || !ws_ || plo_lane_->load(std::memory_order_relaxed) != ep) return;
+      plo_.deliver_grid(id, page);
+      apply_plo_ui();
+      apply_grid();
+    });
+  }
+  if (auto hq = plo_.take_hands_request()) {
+    bm.query_hands_async(hq->query, plo_lane_, ep, [this, alive, ep, id = hq->id](gs::api::HandTablePage page) {
+      if (alive.expired() || !ws_ || plo_lane_->load(std::memory_order_relaxed) != ep) return;
+      plo_.deliver_hands(id, page);
+      apply_plo_detail();
+      pump_plo_queries();
+    });
+  }
+}
+
+void BrowserViews::apply_plo_ui() {
+  if (!ws_) return;
+  const ViewsBridge& b = bridge();
+  const gs::app::BrowserModel& bm = ws_->browser();
+  const auto* s = snapshot();
+
+  b.set_is_omaha(is_omaha_active());
+  b.set_plo_hand_layout(int(plo_.layout()));
+  b.set_plo_made_draw_enabled(plo_made_draw_enabled());
+  b.set_plo_sort_key(str(plo_.sort_key()));
+  b.set_plo_sort_descending(plo_.sort_descending());
+  b.set_plo_totals_text(str(plo_.totals_text()));
+  b.set_plo_table_status(str(plo_.table().status()));
+
+  const bool show_ev = (plo_.table_available_fields() & uint32_t(gs::api::HandTableField::kEv)) != 0 ||
+                       bm.view().mode == gs::app::ViewMode::kEv || bm.view().mode == gs::app::ViewMode::kStrategyEv;
+  const bool show_eq = (plo_.table_available_fields() & uint32_t(gs::api::HandTableField::kEquity)) != 0 ||
+                       bm.view().mode == gs::app::ViewMode::kEquity || bm.view().mode == gs::app::ViewMode::kEqr;
+  b.set_plo_show_ev(show_ev);
+  b.set_plo_show_eq(show_eq);
+  b.set_plo_show_bucket(plo_.show_bucket());
+
+  std::vector<slint::SharedString> preset_labels;
+  preset_labels.reserve(plo_.presets().size());
+  for (const auto& p : plo_.presets()) preset_labels.push_back(str(p.label));
+  pk::sync(*plo_chain_presets_, preset_labels);
+  if (plo_.active_preset() >= 0 && b.get_plo_chain_preset_index() != plo_.active_preset())
+    b.set_plo_chain_preset_index(plo_.active_preset());
+
+  std::vector<PloCrumbData> crumbs;
+  crumbs.reserve(plo_.breadcrumb().size());
+  for (const auto& c : plo_.breadcrumb()) crumbs.push_back(PloCrumbData{str(c.within), str(c.label)});
+  pk::sync(*plo_breadcrumbs_, crumbs);
+
+  std::vector<PloActionColData> acols;
+  if (s && !gs::app::shows_heat_map(bm.view().mode)) {
+    for (const auto& ac : gs::app::plo_action_columns(s->node(), bm.grid_options())) {
+      PloActionColData d{};
+      d.label = str(ac.label);
+      d.short_label = str(ac.short_label);
+      d.color = pk::color(ac.color);
+      d.ink = pk::color(ac.ink);
+      d.action = ac.action;
+      acols.push_back(d);
+    }
+  }
+  pk::sync(*plo_action_cols_, acols);
+
+  plo_table_model_->set_display_state(bm.grid_options(), filter_, plo_.pinned_key());
+  plo_table_model_->apply_changes();
+
+  if (plo_.layout() == gs::app::PloHandLayout::kClasses && s) {
+    const bool show_heat = gs::app::shows_heat_map(bm.view().mode);
+    b.set_show_heat(show_heat);
+    if (show_heat) {
+      heat_.apply(gs::app::heat_legend(plo_.table_heat_scale(), bm.view().mode, bm.number_format(),
+                                       double(s->node().header.pot)));
+      b.set_heat_low(str(heat_.low));
+      b.set_heat_mid(str(heat_.mid));
+      b.set_heat_high(str(heat_.high));
+      b.set_heat_description(str(heat_.description));
+    }
+  }
+}
+
+void BrowserViews::apply_plo_detail() {
+  if (!ws_) return;
+  const ViewsBridge& b = bridge();
+  const auto* s = snapshot();
+  const bool four = host_.settings().appearance.four_colour_deck;
+  const gs::app::ComboTiles& tiles = plo_.hover_tiles();
+  std::vector<ComboTileData> tv;
+  tv.reserve(tiles.tiles.size());
+  for (const auto& t : tiles.tiles) {
+    ComboTileData d{};
+    std::vector<TileCardData> cards;
+    for (const int c : t.cards)
+      cards.push_back({str(gs::app::card_face(c)), pk::color(gs::app::suit_color(gs::app::card_suit(c), four))});
+    d.cards = std::make_shared<slint::VectorModel<TileCardData>>(cards);
+    d.state = t.state;
+    d.status = str(t.status);
+    std::vector<GridBandData> bands;
+    for (const auto& x : t.bands) bands.push_back(band_data(x));
+    d.bands = std::make_shared<slint::VectorModel<GridBandData>>(bands);
+    d.heat = t.heat;
+    d.fill = pk::color(t.fill);
+    d.ink = pk::color(t.fill.legible_text());
+    std::vector<TileLineData> lines;
+    for (const auto& l : t.lines) {
+      TileLineData x{};
+      x.label = str(l.label);
+      x.value = str(l.value);
+      x.swatch = l.swatch;
+      x.color = pk::color(l.color);
+      x.short_label = str(l.short_label);
+      x.value_template = str(l.value_template);
+      lines.push_back(x);
+    }
+    d.lines = std::make_shared<slint::VectorModel<TileLineData>>(lines);
+    d.description = str(t.description);
+    tv.push_back(d);
+  }
+  tiles_->set_vector(tv);
+  b.set_tiles_title(str(tiles.title));
+  b.set_tiles_columns(tiles.grid.columns);
+  b.set_tiles_rows(tiles.grid.rows);
+  b.set_tiles_empty_text(str(tiles.empty_text.empty() ? "Hover a group or hand" : tiles.empty_text));
+
+  const gs::app::PloHandsPage& hp = plo_.hands_page();
+  combo_table_ = hp.table;
+  combo_.apply(combo_table_, combo_sort_, combo_descending_);
+  // Map PloBrowserState's active hands_sort_key() back to the ComboDetail sort column indicator.
+  int plo_sort_col = -1;
+  const std::string& sk = plo_.hands_sort_key();
+  if (sk == "label") {
+    plo_sort_col = 0;
+  } else {
+    for (size_t i = 0; i < combo_table_.columns.size(); ++i) {
+      const std::string& col = combo_table_.columns[i];
+      if ((sk == "ev" && col == "EV") || (sk == "equity" && col == "Eq") || (sk == "eqr" && col == "EQR") ||
+          (sk == "reach" && col == "Weight")) {
+        plo_sort_col = int(i + 1);
+        break;
+      }
+      if (sk.starts_with("freq:") && i < combo_table_.order.size() &&
+          sk == "freq:" + std::to_string(combo_table_.order[i])) {
+        plo_sort_col = int(i + 1);
+        break;
+      }
+      if (sk.starts_with("action_ev:") && col.starts_with("EV·")) {
+        for (size_t k = 0; k < combo_table_.order.size() && k < combo_table_.columns.size(); ++k) {
+          if ("EV·" + combo_table_.columns[k] == col &&
+              sk == "action_ev:" + std::to_string(combo_table_.order[k])) {
+            plo_sort_col = int(i + 1);
+            break;
+          }
+        }
+        if (plo_sort_col >= 0) break;
+      }
+    }
+  }
+  combo_.sort_column = plo_sort_col;
+  combo_.descending = plo_.hands_sort_descending();
+  b.set_combo_title(str(hp.title));
+  b.set_combo_caption(str(hp.caption));
+  b.set_combo_empty_text(str(hp.table.empty_text.empty() ? "Hover or click a group in the hand view" : hp.table.empty_text));
+  b.set_combo_class_row(combo_.class_row);
+  b.set_combo_sort_column(combo_.sort_column);
+  b.set_combo_sort_descending(combo_.descending);
+  b.set_plo_hands_total(int(hp.total_hands));
+  b.set_plo_hands_offset(int(hp.offset));
+  b.set_plo_hands_limit(int(hp.limit));
+  b.set_plo_hands_bucket_note(str(hp.bucket_note));
+
+  // Populate top-right "Frequencies vs one hand" box from the hovered/pinned PLO hand or group (plo_ui.md §4.1).
+  std::vector<FreqBoxRowData> box_rows;
+  std::vector<GridBandData> box_mix;
+  if (s && s->node().header.actor >= 0 && !s->node().header.actions.empty() && !tiles.tiles.empty()) {
+    const auto& first = tiles.tiles.front();
+    for (const auto& mb : first.bands) box_mix.push_back(band_data(mb));
+    for (const auto& l : first.lines) {
+      if (!l.swatch) continue;
+      FreqBoxRowData d{};
+      d.label = str(l.label);
+      d.short_label = str(l.short_label);
+      d.freq_text = str(l.value);
+      d.color = pk::color(l.color);
+      box_rows.push_back(d);
+    }
+    const std::string sub = plo_.detail_is_leaf()
+                                ? plo_.detail_label()
+                                : (plo_.detail_label() +
+                                   (hp.total_hands > 1 ? " (" + gs::app::NumberFormat::thousands(int64_t(hp.total_hands)) + " hands)"
+                                                       : std::string()));
+    b.set_combo_box_subtitle(str(sub));
+    b.set_combo_box_note(str(box_rows.empty() ? "No action frequencies for this hand" : ""));
+    b.set_combo_box_has_data(!box_rows.empty());
+  } else {
+    b.set_combo_box_subtitle(str(""));
+    b.set_combo_box_note(str("Hover a group or hand"));
+    b.set_combo_box_has_data(false);
+  }
+  pk::sync(*combo_box_rows_, box_rows);
+  pk::sync(*combo_box_mix_, box_mix);
+}
+
+void BrowserViews::apply_plo_explorer() {
+  if (!ws_) return;
+  const auto* s = snapshot();
+  if (!s || !ws_->browser().source()) {
+    push_plo_explorer();
+    return;
+  }
+  const gs::api::NodeView& node = s->node();
+  const std::string filter_text = plo_compiled_filter_text();
+  const auto& st = host_.settings().data.explorer;
+  std::string key = ws_->solution_id() + "|" + node.header.path + "|" + std::to_string(node.iteration) + "|" +
+                    std::to_string(node.values_iteration) + "|" + filter_text + "|" +
+                    (st.show_eq ? "1" : "0") + gs::app::edges_text(st.eq_edges) + "|" +
+                    (st.show_ev ? "1" : "0") + gs::app::edges_text(st.ev_edges) + "|" +
+                    gs::app::custom_groups_text(st.plo_custom);
+  if (key == plo_explorer_key_) {
+    push_plo_explorer();
+    return;
+  }
+  plo_explorer_key_ = std::move(key);
+  const uint64_t ep = plo_explorer_lane_->fetch_add(1, std::memory_order_relaxed) + 1;
+  const size_t nseats = node.seats.size();
+  plo_explorer_data_ = {};
+  plo_explorer_data_.made.resize(nseats);
+  plo_explorer_data_.draw.resize(nseats);
+  plo_explorer_data_.flag.resize(nseats);
+  plo_explorer_data_.pair.resize(nseats);
+  plo_explorer_data_.suits.resize(nseats);
+  plo_explorer_data_.eq.resize(nseats);
+  plo_explorer_data_.ev.resize(nseats);
+  plo_explorer_data_.custom.resize(nseats);
+  if (!filter_text.empty()) {
+    plo_explorer_data_.base_made.resize(nseats);
+    plo_explorer_data_.base_draw.resize(nseats);
+    plo_explorer_data_.base_flag.resize(nseats);
+    plo_explorer_data_.base_pair.resize(nseats);
+    plo_explorer_data_.base_suits.resize(nseats);
+    plo_explorer_data_.base_eq.resize(nseats);
+    plo_explorer_data_.base_ev.resize(nseats);
+  }
+  plo_explorer_data_.seat_total_reach.assign(nseats, 0.0);
+
+  auto& bm = ws_->browser();
+  std::weak_ptr<bool> alive = alive_;
+  const bool has_filter = !filter_text.empty();
+  for (const auto& q : gs::app::plo_explorer_queries(node, filter_text, st, 0)) {
+    bm.query_hands_async(q.query, plo_explorer_lane_, ep,
+                         [this, alive, ep, grp = q.group, seat = q.seat, base = q.base,
+                          has_filter](gs::api::HandTablePage page) {
+      if (alive.expired() || !ws_ || plo_explorer_lane_->load(std::memory_order_relaxed) != ep || !page.status.ok())
+        return;
+      const size_t si = size_t(seat);
+      using G = gs::app::PloExplorerQuerySpec::Group;
+      if (base) {
+        if (grp == G::kMade && si < plo_explorer_data_.base_made.size()) {
+          plo_explorer_data_.base_made[si] = std::move(page);
+          plo_explorer_data_.seat_total_reach[si] = plo_explorer_data_.base_made[si].totals.reach;
+        } else if (grp == G::kDraw && si < plo_explorer_data_.base_draw.size()) {
+          plo_explorer_data_.base_draw[si] = std::move(page);
+        } else if (grp == G::kFlag && si < plo_explorer_data_.base_flag.size()) {
+          plo_explorer_data_.base_flag[si] = std::move(page);
+        } else if (grp == G::kPair && si < plo_explorer_data_.base_pair.size()) {
+          plo_explorer_data_.base_pair[si] = std::move(page);
+          plo_explorer_data_.seat_total_reach[si] = plo_explorer_data_.base_pair[si].totals.reach;
+        } else if (grp == G::kSuits && si < plo_explorer_data_.base_suits.size()) {
+          plo_explorer_data_.base_suits[si] = std::move(page);
+        } else if (grp == G::kEq && si < plo_explorer_data_.base_eq.size()) {
+          plo_explorer_data_.base_eq[si] = std::move(page);
+        } else if (grp == G::kEv && si < plo_explorer_data_.base_ev.size()) {
+          plo_explorer_data_.base_ev[si] = std::move(page);
+        }
+      } else {
+        if (grp == G::kMade && si < plo_explorer_data_.made.size()) {
+          plo_explorer_data_.made[si] = std::move(page);
+          if (!has_filter) plo_explorer_data_.seat_total_reach[si] = plo_explorer_data_.made[si].totals.reach;
+        } else if (grp == G::kDraw && si < plo_explorer_data_.draw.size()) {
+          plo_explorer_data_.draw[si] = std::move(page);
+        } else if (grp == G::kFlag && si < plo_explorer_data_.flag.size()) {
+          plo_explorer_data_.flag[si] = std::move(page);
+        } else if (grp == G::kPair && si < plo_explorer_data_.pair.size()) {
+          plo_explorer_data_.pair[si] = std::move(page);
+          if (!has_filter) plo_explorer_data_.seat_total_reach[si] = plo_explorer_data_.pair[si].totals.reach;
+        } else if (grp == G::kSuits && si < plo_explorer_data_.suits.size()) {
+          plo_explorer_data_.suits[si] = std::move(page);
+        } else if (grp == G::kEq && si < plo_explorer_data_.eq.size()) {
+          plo_explorer_data_.eq[si] = std::move(page);
+        } else if (grp == G::kEv && si < plo_explorer_data_.ev.size()) {
+          plo_explorer_data_.ev[si] = std::move(page);
+        } else if (grp == G::kCustom && si < plo_explorer_data_.custom.size()) {
+          plo_explorer_data_.custom[si] = std::move(page);
+        }
+      }
+      push_plo_explorer();
+    });
+  }
+}
+
+void BrowserViews::push_plo_explorer() {
+  if (!ws_) return;
+  const auto& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  gs::app::PloExplorerInput in;
+  in.state = &bm.view().filter;
+  in.filtered = !plo_compiled_filter_text().empty();
+  in.using_last_valid = live_filter_.using_last_valid();
+  in.action_filter = filter_;
+  in.settings = host_.settings().data.explorer;
+  in.palette = bm.appearance().palette;
+  in.band_order = bm.appearance().band_order;
+  in.size_grouping = bm.view().size_grouping;
+  in.bucket_edges = bm.appearance().bucket_edges;
+  push_explorer_model(gs::app::plo_range_explorer(s ? &s->node() : nullptr, plo_explorer_data_, in));
+}
+
+void BrowserViews::apply_plo_graph() {
+  if (!ws_) return;
+  const auto* s = snapshot();
+  if (!s || !ws_->browser().source()) {
+    push_plo_graph();
+    return;
+  }
+  const gs::api::NodeView& node = s->node();
+  const std::string filter_text = plo_compiled_filter_text();
+  const std::string base_key = ws_->solution_id() + "|" + node.header.path + "|" + std::to_string(node.iteration) +
+                               "|" + std::to_string(node.values_iteration) + "|" + filter_text;
+  auto& bm = ws_->browser();
+  std::weak_ptr<bool> alive = alive_;
+  const size_t nseats = node.seats.size();
+  const std::vector<int> active_seats = gs::app::panel_seats(node);
+
+  if (base_key != plo_graph_key_) {
+    plo_graph_key_ = base_key;
+    const uint64_t ep = plo_graph_lane_->fetch_add(1, std::memory_order_relaxed) + 1;
+    plo_graph_data_.eqq.assign(nseats, {});
+    plo_graph_data_.eqq_filtered.assign(filter_text.empty() ? 0 : nseats, {});
+    for (const int si : active_seats) {
+      if (si < 0 || size_t(si) >= nseats) continue;
+      bm.query_hands_async(gs::app::plo_graph_query(node.header.path, si, "", 0), plo_graph_lane_, ep,
+                           [this, alive, ep, si](gs::api::HandTablePage page) {
+                             if (alive.expired() || !ws_ ||
+                                 plo_graph_lane_->load(std::memory_order_relaxed) != ep || !page.status.ok())
+                               return;
+                             if (size_t(si) < plo_graph_data_.eqq.size()) plo_graph_data_.eqq[size_t(si)] = std::move(page);
+                             push_plo_graph();
+                           });
+      if (!filter_text.empty()) {
+        bm.query_hands_async(gs::app::plo_graph_query(node.header.path, si, filter_text, 0), plo_graph_lane_, ep,
+                             [this, alive, ep, si](gs::api::HandTablePage page) {
+                               if (alive.expired() || !ws_ ||
+                                   plo_graph_lane_->load(std::memory_order_relaxed) != ep || !page.status.ok())
+                                 return;
+                               if (size_t(si) < plo_graph_data_.eqq_filtered.size())
+                                 plo_graph_data_.eqq_filtered[size_t(si)] = std::move(page);
+                               push_plo_graph();
+                             });
+      }
+    }
+  }
+
+  const std::string hover_expr =
+      hovered_row_.empty() ? std::string()
+                           : gs::app::plo_explorer_row_filter(hovered_row_, active_custom_groups(), plo_variant());
+  const std::string hover_key = base_key + "|" + hover_expr;
+  if (hover_key != plo_graph_hover_key_) {
+    plo_graph_hover_key_ = hover_key;
+    const uint64_t hep = plo_graph_hover_lane_->fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hover_expr.empty()) {
+      plo_graph_data_.eqq_hover.clear();
+      push_plo_graph();
+    } else {
+      plo_graph_data_.eqq_hover.assign(nseats, {});
+      const std::string full = gs::app::combine_plo_filters(filter_text, hover_expr, plo_variant());
+      for (const int si : active_seats) {
+        if (si < 0 || size_t(si) >= nseats) continue;
+        bm.query_hands_async(gs::app::plo_graph_query(node.header.path, si, full, 0), plo_graph_hover_lane_, hep,
+                             [this, alive, hep, si](gs::api::HandTablePage page) {
+                               if (alive.expired() || !ws_ ||
+                                   plo_graph_hover_lane_->load(std::memory_order_relaxed) != hep || !page.status.ok())
+                                 return;
+                               if (size_t(si) < plo_graph_data_.eqq_hover.size())
+                                 plo_graph_data_.eqq_hover[size_t(si)] = std::move(page);
+                               push_plo_graph();
+                             });
+      }
+    }
+  } else {
+    push_plo_graph();
+  }
+}
+
+void BrowserViews::push_plo_graph() {
+  if (!ws_) return;
+  const auto& bm = ws_->browser();
+  const auto* s = bm.snapshot();
+  gs::app::GraphInput in;
+  in.settings = host_.settings().data.graph;
+  in.format = bm.number_format();
+  in.plot_width = graph_w_;
+  in.plot_height = graph_h_;
+  if (const auto* c = gs::app::find_command("nav.refresh"); c && !c->shortcut.empty())
+    in.refresh_shortcut = gs::app::shortcut_text(c->shortcut, gs::app::current_platform());
+  push_graph_model(gs::app::plo_range_graph(s ? &s->node() : nullptr, plo_graph_data_, in), false);
 }
 
 }  // namespace isolver

@@ -1,0 +1,777 @@
+// PL7b (docs/design/plo_ui.md §4, §7.4, §8): PLO Browser hand views.
+//
+// Provides:
+//   * PloHandViewTabs: Classes | Top two | Made × draw tab strip (hidden for NLHE documents);
+//   * PloChainBar: group-by chain preset selector, expand/collapse all, breadcrumb bar, and totals readout;
+//   * HandClassTable: virtualized ListView tree table with fixed row height (Size.row-h), indentation,
+//     disclosure triangle, strategy mix bar (fixed band slots — zero nested repeaters!), %Range, Hands,
+//     per-action %, EV, Eq, optional Bucket column, and keyboard treegrid navigation;
+//   * PloHandsPane: paged per-hand detail list (ComboDetail with "hand" column + Prev/Next page controls).
+//
+// Uses design tokens from ../tokens/tokens.slint exclusively (strict isolver_token_lint compliant).
+import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import {
+    Surface, Ink, Border, Accent, Status, Opacity, Radius, Size, Space, Stroke, Type,
+    Body, Caption, Emphasis, Tone, PkTab
+} from "../tokens/tokens.slint";
+import { BrowserNav } from "nav_state.slint";
+import { ViewsBridge, PloTableRowData, PloCrumbData, PloActionColData } from "views_state.slint";
+import { SmallButton } from "browser_widgets.slint";
+import { ComboDetail } from "../components/combo_detail.slint";
+import { HeatLegend } from "../components/heat_map.slint";
+
+// Tab strip above the PLO hand view: Classes | Top two | Made × draw.
+export component PloHandViewTabs inherits HorizontalLayout {
+    callback return-focus();
+    spacing: Space.xxs;
+    vertical-stretch: 0;
+    height: Size.control-h;
+
+    PkTab {
+        horizontal-stretch: 1;
+        text: "Classes";
+        active: ViewsBridge.plo-hand-layout == 0;
+        clicked => { ViewsBridge.plo-layout-selected(0); root.return-focus(); }
+    }
+    PkTab {
+        horizontal-stretch: 1;
+        text: "Top two";
+        active: ViewsBridge.plo-hand-layout == 1;
+        clicked => { ViewsBridge.plo-layout-selected(1); root.return-focus(); }
+    }
+    PkTab {
+        horizontal-stretch: 1;
+        text: "Made × draw";
+        active: ViewsBridge.plo-hand-layout == 2;
+        enabled: ViewsBridge.plo-made-draw-enabled;
+        clicked => { ViewsBridge.plo-layout-selected(2); root.return-focus(); }
+    }
+}
+
+// Breadcrumb bar ("All ▸ AK, top card suited  ✕"), shown whenever scoped to a `within` drill-down.
+export component PloBreadcrumbBar inherits Rectangle {
+    callback return-focus();
+    visible: ViewsBridge.plo-breadcrumbs.length > 1;
+    height: self.visible ? Size.row-h + Space.xs : 0px;
+    background: Surface.raised;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        spacing: Space.xxs;
+        alignment: start;
+
+        for c[i] in ViewsBridge.plo-breadcrumbs: HorizontalLayout {
+            spacing: Space.xxs;
+            if i > 0: Caption { text: "▸"; tone: Tone.muted; vertical-alignment: center; }
+            SmallButton {
+                text: c.label;
+                checked: i + 1 == ViewsBridge.plo-breadcrumbs.length;
+                clicked => { ViewsBridge.plo-crumb-clicked(i); root.return-focus(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        SmallButton {
+            text: "✕";
+            tip: "Clear drill-down scope (Backspace)";
+            clicked => { ViewsBridge.plo-crumb-cleared(); root.return-focus(); }
+        }
+    }
+}
+
+// Group-by chain selector, expand/collapse controls, breadcrumb, and totals/status readout.
+export component PloChainBar inherits VerticalLayout {
+    callback return-focus();
+    spacing: Space.xxs;
+    vertical-stretch: 0;
+
+    HorizontalLayout {
+        spacing: Space.xs;
+        height: Size.control-h;
+        Caption {
+            text: "Group by";
+            tone: Tone.muted;
+            vertical-alignment: center;
+        }
+        ComboBox {
+            horizontal-stretch: 1;
+            model: ViewsBridge.plo-chain-presets;
+            current-index <=> ViewsBridge.plo-chain-preset-index;
+            selected(v) => {
+                ViewsBridge.plo-chain-preset-selected(ViewsBridge.plo-chain-preset-index);
+                root.return-focus();
+            }
+        }
+        SmallButton {
+            text: "Expand all";
+            tip: "Expand all groups up to the 20,000-row cap (⌥→)";
+            clicked => { ViewsBridge.plo-table-expand-all(); root.return-focus(); }
+        }
+        SmallButton {
+            text: "Collapse";
+            tip: "Collapse all groups (⌥←)";
+            clicked => { ViewsBridge.plo-table-collapse-all(); root.return-focus(); }
+        }
+    }
+
+    PloBreadcrumbBar {
+        return-focus => { root.return-focus(); }
+    }
+
+    // PL7c (plo_ui.md §4.1, D-7): filter field in the hand view synced to the same FilterSet as Range Explorer.
+    HorizontalLayout {
+        spacing: Space.xxs;
+        height: Size.control-h;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: Size.control-h;
+            background: Surface.sunken;
+            border-width: ViewsBridge.filter-error != "" ? Stroke.thick : Stroke.hairline;
+            border-color: ViewsBridge.filter-error != "" ? Status.danger : Border.field;
+            border-radius: Radius.control;
+            plo-filter := LineEdit {
+                width: parent.width;
+                height: parent.height;
+                font-size: Type.body;
+                placeholder-text: "Filter: AA**:$ds, {AA**} && top_set, eq >= 50";
+                init => { self.text = ViewsBridge.filter-text; }
+                edited(t) => { ViewsBridge.filter-edited(t); }
+                accepted(t) => { ViewsBridge.filter-edited(t); ViewsBridge.filter-committed(); root.return-focus(); }
+                changed has-focus => { if (!self.has-focus) { ViewsBridge.filter-committed(); } }
+            }
+            if ViewsBridge.filter-error != "": Tooltip { text: @markdown("\{ViewsBridge.filter-error}"); }
+        }
+        if ViewsBridge.explorer-filtered: SmallButton {
+            text: "Clear";
+            tip: "Clear the hand filter";
+            clicked => { ViewsBridge.command("explorer.clear"); root.return-focus(); }
+        }
+    }
+    private property <int> plo-filter-epoch: ViewsBridge.filter-epoch;
+    changed plo-filter-epoch => {
+        if (!plo-filter.has-focus) { plo-filter.text = ViewsBridge.filter-text; }
+    }
+    private property <int> plo-filter-force-epoch: ViewsBridge.filter-force-epoch;
+    changed plo-filter-force-epoch => {
+        plo-filter.text = ViewsBridge.filter-text;
+    }
+
+    if ViewsBridge.plo-filter-caption != "" || ViewsBridge.plo-totals-text != "" || ViewsBridge.plo-table-status != "": HorizontalLayout {
+        spacing: Space.sm;
+        if ViewsBridge.plo-filter-caption != "": Caption {
+            text: ViewsBridge.plo-filter-caption;
+            tone: Tone.primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if ViewsBridge.plo-totals-text != "": Caption {
+            text: ViewsBridge.plo-totals-text;
+            tone: Tone.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if ViewsBridge.plo-table-status != "": Caption {
+            horizontal-stretch: 1;
+            text: ViewsBridge.plo-table-status;
+            color: Status.warning;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// One clickable sort-column header inside HandClassTable.
+component SortHeader inherits Rectangle {
+    in property <string> label;
+    in property <string> sort-key;
+    in property <bool> align-right: true;
+    in property <color> chip-color: transparent;
+    in property <color> chip-ink: Ink.muted;
+    in property <bool> has-chip: false;
+    callback clicked();
+
+    private property <bool> active: ViewsBridge.plo-sort-key == sort-key;
+    private property <string> arrow: active ? (ViewsBridge.plo-sort-descending ? " ▼" : " ▲") : "";
+
+    height: Size.row-h;
+    border-radius: has-chip ? Radius.chip : Radius.none;
+    background: has-chip ? chip-color : (ta.has-hover ? Surface.control : transparent);
+    accessible-role: AccessibleRole.button;
+    accessible-label: "Sort by " + label;
+    accessible-action-default => { root.clicked(); }
+
+    Caption {
+        x: Space.xxs;
+        width: Math.max(0px, parent.width - 2 * Space.xxs);
+        height: parent.height;
+        text: label + arrow;
+        color: has-chip ? chip-ink : (active ? Ink.primary : Ink.muted);
+        font-weight: Type.semibold;
+        horizontal-alignment: align-right ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Virtualized HandClassTable (plo_ui.md §4.3, §7.4): fixed Size.row-h rows in a ListView,
+// zero nested repeaters (fixed band slots + fixed action frequency columns).
+export component HandClassTable inherits Rectangle {
+    callback return-focus();
+
+    background: Surface.sunken;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.table;
+    accessible-label: "PLO hand classes table";
+
+    private property <int> act-cols: Math.min(6, ViewsBridge.plo-action-cols.length);
+    private property <length> mix-w: Size.control-h * 3 + Space.md;
+    private property <length> pct-w: Size.control-h * 2;
+    private property <length> hands-w: Size.control-h * 2 + Space.sm;
+    private property <length> act-w: Size.control-h + Space.md;
+    private property <length> ev-w: Size.control-h * 2 + Space.xs;
+    private property <length> eq-w: Size.control-h * 2;
+    private property <length> bucket-w: Size.control-h * 2 + Space.sm;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (ViewsBridge.plo-table-rows.length == 0) { return reject; }
+            if (e.text == Key.DownArrow) {
+                ViewsBridge.plo-focus-row = Math.min(ViewsBridge.plo-table-rows.length - 1, ViewsBridge.plo-focus-row + 1);
+                ViewsBridge.plo-table-row-hovered(ViewsBridge.plo-focus-row);
+                return accept;
+            }
+            if (e.text == Key.UpArrow) {
+                ViewsBridge.plo-focus-row = Math.max(0, ViewsBridge.plo-focus-row - 1);
+                ViewsBridge.plo-table-row-hovered(ViewsBridge.plo-focus-row);
+                return accept;
+            }
+            if (e.text == Key.RightArrow) {
+                if (e.modifiers.alt) {
+                    ViewsBridge.plo-table-expand-all();
+                    return accept;
+                }
+                if (ViewsBridge.plo-focus-row >= 0) {
+                    ViewsBridge.plo-table-expand(ViewsBridge.plo-focus-row);
+                    return accept;
+                }
+            }
+            if (e.text == Key.LeftArrow) {
+                if (e.modifiers.alt) {
+                    ViewsBridge.plo-table-collapse-all();
+                    return accept;
+                }
+                if (ViewsBridge.plo-focus-row >= 0) {
+                    ViewsBridge.plo-table-collapse(ViewsBridge.plo-focus-row);
+                    return accept;
+                }
+            }
+            if (e.text == Key.Return && ViewsBridge.plo-focus-row >= 0) {
+                ViewsBridge.plo-table-row-activated(ViewsBridge.plo-focus-row);
+                return accept;
+            }
+            if (e.text == Key.Backspace && ViewsBridge.plo-breadcrumbs.length > 1) {
+                ViewsBridge.plo-crumb-clicked(ViewsBridge.plo-breadcrumbs.length - 2);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: Space.none;
+
+            // Column headers.
+            Rectangle {
+                height: Size.row-h + Space.xxs;
+                background: Surface.raised;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+
+                HorizontalLayout {
+                    padding-left: Space.xs;
+                    padding-right: Space.xs;
+                    spacing: Space.xs;
+                    alignment: stretch;
+
+                    SortHeader {
+                        horizontal-stretch: 1;
+                        label: "Hand";
+                        sort-key: "label";
+                        align-right: false;
+                        clicked => { ViewsBridge.plo-table-sort-requested("label"); root.return-focus(); }
+                    }
+                    Caption {
+                        width: mix-w;
+                        text: "Mix";
+                        tone: Tone.muted;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                    }
+                    SortHeader {
+                        width: pct-w;
+                        label: "%Rng";
+                        sort-key: "reach";
+                        clicked => { ViewsBridge.plo-table-sort-requested("reach"); root.return-focus(); }
+                    }
+                    SortHeader {
+                        width: hands-w;
+                        label: "Hands";
+                        sort-key: "hands";
+                        clicked => { ViewsBridge.plo-table-sort-requested("hands"); root.return-focus(); }
+                    }
+                    if act-cols >= 1: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[0].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[0].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[0].color;
+                        chip-ink: ViewsBridge.plo-action-cols[0].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[0].action); root.return-focus(); }
+                    }
+                    if act-cols >= 2: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[1].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[1].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[1].color;
+                        chip-ink: ViewsBridge.plo-action-cols[1].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[1].action); root.return-focus(); }
+                    }
+                    if act-cols >= 3: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[2].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[2].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[2].color;
+                        chip-ink: ViewsBridge.plo-action-cols[2].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[2].action); root.return-focus(); }
+                    }
+                    if act-cols >= 4: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[3].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[3].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[3].color;
+                        chip-ink: ViewsBridge.plo-action-cols[3].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[3].action); root.return-focus(); }
+                    }
+                    if act-cols >= 5: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[4].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[4].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[4].color;
+                        chip-ink: ViewsBridge.plo-action-cols[4].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[4].action); root.return-focus(); }
+                    }
+                    if act-cols >= 6: SortHeader {
+                        width: act-w;
+                        label: ViewsBridge.plo-action-cols[5].short-label;
+                        sort-key: "freq:" + ViewsBridge.plo-action-cols[5].action;
+                        has-chip: true;
+                        chip-color: ViewsBridge.plo-action-cols[5].color;
+                        chip-ink: ViewsBridge.plo-action-cols[5].ink;
+                        clicked => { ViewsBridge.plo-table-sort-requested("freq:" + ViewsBridge.plo-action-cols[5].action); root.return-focus(); }
+                    }
+                    if ViewsBridge.plo-show-ev: SortHeader {
+                        width: ev-w;
+                        label: ViewsBridge.node-ev-header;
+                        sort-key: "ev";
+                        clicked => { ViewsBridge.plo-table-sort-requested("ev"); root.return-focus(); }
+                    }
+                    if ViewsBridge.plo-show-eq: SortHeader {
+                        width: eq-w;
+                        label: "Eq";
+                        sort-key: "equity";
+                        clicked => { ViewsBridge.plo-table-sort-requested("equity"); root.return-focus(); }
+                    }
+                    if ViewsBridge.plo-show-bucket: Caption {
+                        width: bucket-w;
+                        text: "Bucket";
+                        tone: Tone.muted;
+                        font-weight: Type.semibold;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Virtualized rows.
+            Rectangle {
+                vertical-stretch: 1;
+                opacity: BrowserNav.dim ? Opacity.dimmed : 1.0;
+
+                if ViewsBridge.plo-table-rows.length == 0: Body {
+                    text: ViewsBridge.has-source ? "Loading hand classes…" : "No node";
+                    tone: Tone.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                ContextMenuArea {
+                    width: parent.width;
+                    height: parent.height;
+                    Menu {
+                        for e in ViewsBridge.menu-copy: MenuItem {
+                            title: e.title;
+                            enabled: e.enabled;
+                            activated => { ViewsBridge.cell-menu(e.id); }
+                        }
+                        if ViewsBridge.menu-select.length > 0: MenuSeparator {}
+                        for e in ViewsBridge.menu-select: MenuItem {
+                            title: e.title;
+                            enabled: e.enabled;
+                            activated => { ViewsBridge.cell-menu(e.id); }
+                        }
+                        if ViewsBridge.menu-later.length > 0: MenuSeparator {}
+                        for e in ViewsBridge.menu-later: MenuItem {
+                            title: e.title;
+                            enabled: e.enabled;
+                            activated => { ViewsBridge.cell-menu(e.id); }
+                        }
+                    }
+                    list := ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        visible: ViewsBridge.plo-table-rows.length > 0;
+
+                        scrolled => {
+                            ViewsBridge.plo-table-viewport-changed(
+                                Math.max(0, Math.floor(-self.content-y / Size.row-h)),
+                                Math.max(1, Math.ceil(self.visible-height / Size.row-h))
+                            );
+                        }
+
+                        for r[i] in ViewsBridge.plo-table-rows: Rectangle {
+                            private property <bool> is-top-level: r.depth == 0;
+                            height: Size.row-h;
+                            background: r.selected ? Accent.base
+                                      : (i == ViewsBridge.plo-focus-row || row-ta.has-hover) ? Surface.control
+                                      : Surface.sunken;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: r.description;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: r.selected;
+                            accessible-action-default => { ViewsBridge.plo-table-row-clicked(i); }
+
+                            row-ta := TouchArea {
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        ViewsBridge.plo-table-context-row(i);
+                                        ViewsBridge.plo-table-row-hovered(i);
+                                    }
+                                }
+                                clicked => {
+                                    fs.focus();
+                                    ViewsBridge.plo-focus-row = i;
+                                    ViewsBridge.plo-table-context-row(i);
+                                    ViewsBridge.plo-table-row-clicked(i);
+                                }
+                                double-clicked => {
+                                    ViewsBridge.plo-table-row-activated(i);
+                                }
+                            }
+
+                        HorizontalLayout {
+                            padding-left: Space.xs;
+                            padding-right: Space.xs;
+                            spacing: Space.xs;
+
+                            // Indent + disclosure triangle + row label.
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Space.xxs;
+                                if r.depth > 0: Rectangle { width: r.depth * Space.lg; }
+                                Rectangle {
+                                    width: Size.row-h;
+                                    height: Size.row-h;
+                                    Caption {
+                                        text: r.expandable ? (r.expanded ? "▾" : "▸") : "";
+                                        tone: r.selected ? Tone.on-accent : Tone.muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    if r.expandable: TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { ViewsBridge.plo-table-toggle-expand(i); }
+                                    }
+                                }
+                                Caption {
+                                    horizontal-stretch: 1;
+                                    text: r.loaded ? r.label : "…";
+                                    tone: r.selected ? Tone.on-accent : r.loaded ? Tone.primary : Tone.muted;
+                                    font-weight: is-top-level ? Type.semibold : Type.regular;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            // Strategy mix bar or heat cell (zero nested repeaters!).
+                            Rectangle {
+                                width: mix-w;
+                                height: Size.row-h;
+                                Rectangle {
+                                    x: 0px;
+                                    y: Space.xxs;
+                                    width: parent.width * (r.heat ? 1.0 : r.bar-width);
+                                    height: Math.max(0px, parent.height - 2 * Space.xxs);
+                                    border-radius: Radius.chip;
+                                    clip: true;
+                                    background: r.heat ? r.heat-color : Surface.control;
+
+                                    // Fixed 6-slot action bands (plain children, no nested repeater).
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 1;
+                                        x: parent.width * r.b0-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b0-x1 - r.b0-x0);
+                                        height: parent.height;
+                                        background: r.b0-color;
+                                    }
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 2;
+                                        x: parent.width * r.b1-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b1-x1 - r.b1-x0);
+                                        height: parent.height;
+                                        background: r.b1-color;
+                                    }
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 3;
+                                        x: parent.width * r.b2-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b2-x1 - r.b2-x0);
+                                        height: parent.height;
+                                        background: r.b2-color;
+                                    }
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 4;
+                                        x: parent.width * r.b3-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b3-x1 - r.b3-x0);
+                                        height: parent.height;
+                                        background: r.b3-color;
+                                    }
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 5;
+                                        x: parent.width * r.b4-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b4-x1 - r.b4-x0);
+                                        height: parent.height;
+                                        background: r.b4-color;
+                                    }
+                                    Rectangle {
+                                        visible: !r.heat && r.band-count >= 6;
+                                        x: parent.width * r.b5-x0;
+                                        y: 0px;
+                                        width: parent.width * (r.b5-x1 - r.b5-x0);
+                                        height: parent.height;
+                                        background: r.b5-color;
+                                    }
+                                    if r.heat: Caption {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: r.heat-text;
+                                        color: r.heat-ink;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            Caption {
+                                width: pct-w;
+                                text: r.range-pct;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Caption {
+                                width: hands-w;
+                                text: r.hands-text;
+                                tone: r.selected ? Tone.on-accent : Tone.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if act-cols >= 1: Caption {
+                                width: act-w;
+                                text: r.af0;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if act-cols >= 2: Caption {
+                                width: act-w;
+                                text: r.af1;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if act-cols >= 3: Caption {
+                                width: act-w;
+                                text: r.af2;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if act-cols >= 4: Caption {
+                                width: act-w;
+                                text: r.af3;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if act-cols >= 5: Caption {
+                                width: act-w;
+                                text: r.af4;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if act-cols >= 6: Caption {
+                                width: act-w;
+                                text: r.af5;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if ViewsBridge.plo-show-ev: Caption {
+                                width: ev-w;
+                                text: r.ev-text;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if ViewsBridge.plo-show-eq: Caption {
+                                width: eq-w;
+                                text: r.eq-text;
+                                tone: r.selected ? Tone.on-accent : Tone.primary;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if ViewsBridge.plo-show-bucket: Caption {
+                                width: bucket-w;
+                                text: r.bucket-text;
+                                tone: r.selected ? Tone.on-accent : Tone.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+// Complete Classes view pane (chain bar + HandClassTable + optional HeatLegend).
+export component PloClassesPane inherits VerticalLayout {
+    callback return-focus();
+    spacing: Space.xs;
+
+    PloChainBar {
+        return-focus => { root.return-focus(); }
+    }
+    HandClassTable {
+        vertical-stretch: 1;
+        return-focus => { root.return-focus(); }
+    }
+    if ViewsBridge.show-heat: HeatLegend {
+        stops: ViewsBridge.heat-stops;
+        low-label: ViewsBridge.heat-low;
+        mid-label: ViewsBridge.heat-mid;
+        high-label: ViewsBridge.heat-high;
+        description: ViewsBridge.heat-description;
+    }
+}
+
+// Paged Hands tab in the right-column detail pane (reuses ComboDetail without the 4x4 NLHE suit matrix).
+export component PloHandsPane inherits VerticalLayout {
+    callback return-focus();
+    spacing: Space.xs;
+
+    ComboDetail {
+        vertical-stretch: 1;
+        show-matrix: false;
+        first-column-title: "hand";
+        title: ViewsBridge.combo-title;
+        caption: ViewsBridge.combo-caption;
+        rows: ViewsBridge.combo-rows;
+        columns: ViewsBridge.combo-columns;
+        matrix: ViewsBridge.combo-matrix;
+        matrix-rows: ViewsBridge.combo-matrix-rows;
+        matrix-columns: ViewsBridge.combo-matrix-columns;
+        class-row: ViewsBridge.combo-class-row;
+        statuses: ViewsBridge.combo-statuses;
+        descriptions: ViewsBridge.combo-descriptions;
+        sort-column: ViewsBridge.combo-sort-column;
+        sort-descending: ViewsBridge.combo-sort-descending;
+        empty-text: ViewsBridge.combo-empty-text;
+        frozen: ViewsBridge.combo-frozen;
+        sort-requested(c) => { ViewsBridge.combo-sort-requested(c); }
+        copy-requested => { ViewsBridge.combo-copy-requested(); }
+    }
+
+    if ViewsBridge.plo-hands-bucket-note != "": Caption {
+        vertical-stretch: 0;
+        text: ViewsBridge.plo-hands-bucket-note;
+        tone: Tone.muted;
+        overflow: elide;
+    }
+
+    if ViewsBridge.plo-hands-total > ViewsBridge.plo-hands-limit: Rectangle {
+        vertical-stretch: 0;
+        height: Size.control-h;
+        background: Surface.raised;
+        border-radius: Radius.control;
+        border-width: Stroke.hairline;
+        border-color: Border.subtle;
+        HorizontalLayout {
+            padding-left: Space.xs;
+            padding-right: Space.xs;
+            spacing: Space.xs;
+            Caption {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                tone: Tone.muted;
+                text: "Showing " + (ViewsBridge.plo-hands-offset + 1) + "–" +
+                      Math.min(ViewsBridge.plo-hands-total, ViewsBridge.plo-hands-offset + ViewsBridge.plo-hands-limit) +
+                      " of " + ViewsBridge.plo-hands-total + " hands";
+                overflow: elide;
+            }
+            SmallButton {
+                text: "Prev";
+                enabled: ViewsBridge.plo-hands-offset > 0;
+                clicked => {
+                    ViewsBridge.plo-hands-page-changed(Math.max(0, ViewsBridge.plo-hands-offset - ViewsBridge.plo-hands-limit));
+                    root.return-focus();
+                }
+            }
+            SmallButton {
+                text: "Next";
+                enabled: ViewsBridge.plo-hands-offset + ViewsBridge.plo-hands-limit < ViewsBridge.plo-hands-total;
+                clicked => {
+                    ViewsBridge.plo-hands-page-changed(ViewsBridge.plo-hands-offset + ViewsBridge.plo-hands-limit);
+                    root.return-focus();
+                }
+            }
+        }
+    }
+}

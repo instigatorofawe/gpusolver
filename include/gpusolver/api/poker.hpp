@@ -65,6 +65,9 @@ std::string convert_path(const std::string& spot_json, const std::string& path, 
 // ---- Hand categories (v0.2; contract: docs/design/gui_contracts.md §4.2, vectors tests/fixtures/categories) ----
 // The category table: stable ids, keys and labels (W1; a fixed table, implemented). Any thread, microseconds.
 CategoryDefs category_defs() noexcept;
+// PL6x (plo_ui.md §7.3): category definitions by scheme ("nlhe/1" or "plo/1") with kind and order populated.
+// Unknown scheme: kInvalidArgument at "scheme".
+CategoryDefs category_defs(const std::string& scheme) noexcept;
 // The exclusive draw class of a combo's draw flags (the Range Explorer's Draws rows): the first that holds of
 // combo_draw, nut_flush_draw, flush_draw, 8out_straight_draw, 4out_straight_draw, backdoor, overcards,
 // no_draw. Implemented (W1). Returns a DrawClass value.
@@ -152,10 +155,43 @@ struct HandCount {
   // PL2 additions
   std::string normalized;
   HandRangeDiagnosticVec diagnostics;
+  // PL6x additions (plo_ui.md §6.3, §7.3): matched hands disjoint from dead_cards (== hands / weighted when empty)
+  uint64_t live = 0;
+  double live_weighted = 0;
 };
 // As parse_hand_range without the weight arrays (no dense array for any K). An empty range counts 0 with status ok
 // and its error in `diagnostics`.
 HandCount count_hands(const std::string& variant, const std::string& expr) noexcept;
+// PL6x: also counts live hands disjoint from `dead_cards` (distinct card indices 0..51; kInvalidArgument at
+// "dead_cards" for an out-of-range or repeated card).
+HandCount count_hands(const std::string& variant, const std::string& expr, const I32Vec& dead_cards) noexcept;
+
+// PL6x (plo_ui.md §3.2, §7.3): largest legal street bet-to (pass-through of core max_bet_to). `limit` is "pl"
+// (pot-limit: min(stack, pot_start + 3 * prev)) or "nl" (no-limit: stack).
+int64_t pot_limit_max(const std::string& limit, int64_t pot_start, int64_t stack, int64_t prev) noexcept;
+
+// PL6x (plo_ui.md §6.4, §7.3): hand rankings available for a variant ("plo4", "plo5", "plo6"). Empty when none.
+struct RankingInfo {
+  std::string name;          // machine name, e.g. "plo4_eq_v1"
+  std::string label;         // display label, e.g. "Equity vs a random hand (PLO4)"
+  double approx_stderr = 0;  // approximate equity standard error (0 for exact rankings)
+};
+using RankingInfoVec = std::vector<RankingInfo>;
+RankingInfoVec rankings(const std::string& variant) noexcept;
+
+// PL6x (plo_ui.md §6.2, §7.3): PLO range macros valid for `variant` ("plo4", "plo5", "plo6") with their exact
+// expansion and plain-English description, for the "?" syntax help.
+struct MacroInfo {
+  std::string macro;        // e.g. "$ds"
+  std::string expansion;    // e.g. "xxyy"
+  std::string description;  // e.g. "Exactly two suits, two cards each"
+};
+using MacroInfoVec = std::vector<MacroInfo>;
+MacroInfoVec range_macros(const std::string& variant) noexcept;
+
+// PL6x (plo.md §3.6-§3.7): preflop suit-isomorphism class index in Waugh RoundIndexer({K}) order for every
+// hand in colex order. For "plo4": 270,725 entries in 0..16431. Empty for unsupported variants.
+U16Vec preflop_class_of_hand(const std::string& variant) noexcept;
 
 // A hand's text and its colex index in the variant's hand space (plo.md §3.2-§3.3); "nlhe" uses the same colex
 // numbering of 2-card hands (not the 1326-combo order of combos.hpp). Text is canonical: descending card index.

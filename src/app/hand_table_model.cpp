@@ -48,7 +48,10 @@ void HandTableModel::set_settings(const HandTableSettings& s) {
 }
 
 void HandTableModel::set_values_stamp(uint64_t stamp, bool solving) {
-  if (stamp == stamp_) return;
+  if (stamp == stamp_) {
+    if (frozen_ && !solving) unfreeze();
+    return;
+  }
   stamp_ = stamp;
   frozen_ = solving;
   for (auto& [w, l] : levels_) {
@@ -61,6 +64,18 @@ void HandTableModel::set_values_stamp(uint64_t stamp, bool solving) {
       l.stale.insert(l.loaded.begin(), l.loaded.end());
       l.loaded.clear();
     }
+  }
+}
+
+void HandTableModel::unfreeze() {
+  if (!frozen_) return;
+  frozen_ = false;
+  refresh_queue_.clear();
+  for (auto& [w, l] : levels_) {
+    l.failed.clear();
+    if (!l.known) continue;
+    l.stale.insert(l.loaded.begin(), l.loaded.end());
+    l.loaded.clear();
   }
 }
 
@@ -155,6 +170,15 @@ int HandTableModel::find(const std::string& key) const {
     const auto& r = flat_[i].level->rows[flat_[i].index];
     if (r && r->key == key) return int(i);
   }
+  return -1;
+}
+
+int HandTableModel::parent_row(int i) const {
+  if (i <= 0 || size_t(i) >= flat_.size()) return -1;
+  const int d = flat_[size_t(i)].level->depth;
+  if (d <= 0) return -1;
+  for (int j = i - 1; j >= 0; --j)
+    if (flat_[size_t(j)].level->depth == d - 1) return j;
   return -1;
 }
 
@@ -290,13 +314,32 @@ HandTableQuery HandTableModel::query_for(const std::string& within, int depth, u
   q.seat = ctx_.seat;
   q.group_by.assign(set_.chain.begin() + std::min<ptrdiff_t>(depth, ptrdiff_t(set_.chain.size())),
                     set_.chain.end());
-  q.within = within;
+  q.within = within.empty() ? set_.root_within : within;
   q.filter = set_.filter;
-  q.sort_key = set_.sort_key;
-  q.descending = set_.descending;
+  if (set_.sort_key == "default") {
+    // plo_ui.md §4.3: strongest-first sibling default for category/preflop group levels; leaves by reach.
+    const std::string_view g0 = q.group_by.empty() ? std::string_view("hand") : std::string_view(q.group_by.front());
+    if (g0 == "made" || g0 == "draw" || g0 == "pair" || g0 == "high" || g0 == "top2") {
+      q.sort_key = "label";
+      q.descending = true;
+    } else if (g0 == "top2s") {
+      q.sort_key = "label";
+      q.descending = false;
+    } else if (g0 == "suits") {
+      q.sort_key = "label";
+      q.descending = true;
+    } else {
+      q.sort_key = "reach";
+      q.descending = true;
+    }
+  } else {
+    q.sort_key = set_.sort_key;
+    q.descending = set_.descending;
+  }
   q.offset = page * kPageSize;
   q.limit = kPageSize;
   q.fields = set_.fields;
+  q.custom_groups = set_.custom_groups;
   return q;
 }
 
@@ -311,6 +354,10 @@ std::string HandTableModel::cache_key(const HandTableQuery& q) const {
                        "a") +
        '\x1f' + std::to_string(q.offset) + '\x1f' + std::to_string(q.limit) + '\x1f' +
        std::to_string(q.fields);
+  if (!q.custom_groups.empty()) {
+    k += '\x1d';
+    for (const auto& cg : q.custom_groups) k += cg.name + '\x1f' + cg.expr + '\x1e';
+  }
   return k;
 }
 
@@ -485,6 +532,14 @@ void HandTableModel::deliver(uint64_t id, const HandTablePage& page) {
     drop_level(p.within);
     status_ = "Group no longer present";
     expand_all_ = false;  // the rows it counted on changed
+    return;
+  }
+  if (page.status.code == Code::kNotFound && p.within.empty() && !set_.root_within.empty()) {
+    // Collapse stale root_within to its parent and reload instead of leaving page 0 failed/empty.
+    const size_t slash = set_.root_within.rfind('/');
+    set_.root_within = slash == std::string::npos ? "" : set_.root_within.substr(0, slash);
+    reset();
+    status_ = "Group no longer present";
     return;
   }
   if (!page.status.ok()) {

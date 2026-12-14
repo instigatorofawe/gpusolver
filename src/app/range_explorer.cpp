@@ -8,6 +8,7 @@
 #include "app/hand_math.hpp"
 #include "app/line_view.hpp"
 #include "app/live_seats.hpp"
+#include "app/preflop.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -283,6 +284,448 @@ std::vector<uint8_t> explorer_row_mask(const gs::api::NodeView& n, int seat, std
   const ComboFacts f(n, seat);
   for (int c = 0; c < kNumCombos; ++c) m[size_t(c)] = eval_filter(*p.expr, f, c) ? 1 : 0;
   return m;
+}
+
+// ---- PL7c: PLO Range Explorer (`plo/1` categories, Flags, Equity/EV, per-family Custom groups) -------------
+
+namespace {
+
+const gs::api::CategoryDefs& plo_cat_defs() {
+  static const gs::api::CategoryDefs d = gs::api::category_defs("plo/1");
+  return d;
+}
+
+std::string compact_edges(const std::vector<double>& edges) {
+  std::string s;
+  for (const double e : edges) s += (s.empty() ? "" : ",") + num(e);
+  return s;
+}
+
+std::string format_plo_count(double v) {
+  if (v < 0.05) return "0";
+  if (v >= 100.0 || std::abs(v - std::round(v)) < 0.05)
+    return NumberFormat::thousands(int64_t(std::llround(v)));
+  return NumberFormat::fixed(v, 1);
+}
+
+const gs::api::HandTableRow* find_row_by_key(const std::vector<gs::api::HandTablePage>& pages, int seat,
+                                             std::string_view key) {
+  if (seat < 0 || size_t(seat) >= pages.size()) return nullptr;
+  for (const auto& r : pages[size_t(seat)].rows)
+    if (r.key == key) return &r;
+  return nullptr;
+}
+
+const gs::api::HandTableRow* find_row_by_order(const std::vector<gs::api::HandTablePage>& pages, int seat,
+                                               uint64_t order) {
+  if (seat < 0 || size_t(seat) >= pages.size()) return nullptr;
+  for (const auto& r : pages[size_t(seat)].rows)
+    if (r.order == order) return &r;
+  return nullptr;
+}
+
+}  // namespace
+
+gs::api::CustomHandGroupVec to_api_custom_groups(const CustomGroups& groups) {
+  gs::api::CustomHandGroupVec out;
+  out.reserve(groups.size());
+  for (const auto& g : groups) out.push_back({g.name, g.expression});
+  return out;
+}
+
+std::string plo_explorer_row_filter(std::string_view row_id, const CustomGroups& custom, const std::string& variant) {
+  if (row_id.empty()) return "";
+  FilterSet f;
+  f.picks.push_back({std::string(row_id), false});
+  const PloFilterText compiled = plo_filter_text(f, variant.empty() ? "plo4" : variant, custom);
+  return compiled.error.empty() ? compiled.text : "";
+}
+
+std::vector<PloExplorerQuerySpec> plo_explorer_queries(const gs::api::NodeView& node, const std::string& filter_text,
+                                                       const ExplorerSettings& settings, uint64_t epoch) {
+  std::vector<PloExplorerQuerySpec> out;
+  const std::vector<int> active_seats = panel_seats(node);
+  if (active_seats.empty()) return out;
+  const bool postflop = postflop_node(node);
+  const bool is_river = node.header.street == gs::api::Street::kRiver;
+  const uint32_t kFields = uint32_t(gs::api::HandTableField::kFreq);
+  const auto api_custom = to_api_custom_groups(settings.plo_custom);
+  const bool has_filter = !filter_text.empty();
+
+  auto push_group = [&](PloExplorerQuerySpec::Group grp, int seat, const std::string& gkey, bool base,
+                        uint32_t fields, bool with_custom) {
+    PloExplorerQuerySpec spec;
+    spec.group = grp;
+    spec.seat = seat;
+    spec.base = base;
+    spec.query.path = node.header.path;
+    spec.query.seat = seat;
+    spec.query.group_by = {gkey};
+    spec.query.filter = base ? "" : filter_text;
+    spec.query.sort_key = "reach";
+    spec.query.descending = true;
+    spec.query.offset = 0;
+    spec.query.limit = 256;
+    spec.query.fields = fields;
+    spec.query.epoch = epoch;
+    if (with_custom) spec.query.custom_groups = api_custom;
+    out.push_back(std::move(spec));
+  };
+
+  for (const int s : active_seats) {
+    if (postflop) {
+      push_group(PloExplorerQuerySpec::Group::kMade, s, "made", false, kFields, false);
+      if (has_filter) push_group(PloExplorerQuerySpec::Group::kMade, s, "made", true, 0u, false);
+      if (!is_river) {
+        push_group(PloExplorerQuerySpec::Group::kDraw, s, "draw", false, kFields, false);
+        if (has_filter) push_group(PloExplorerQuerySpec::Group::kDraw, s, "draw", true, 0u, false);
+      }
+      push_group(PloExplorerQuerySpec::Group::kFlag, s, "flag", false, kFields, false);
+      if (has_filter) push_group(PloExplorerQuerySpec::Group::kFlag, s, "flag", true, 0u, false);
+    } else {
+      push_group(PloExplorerQuerySpec::Group::kPair, s, "pair", false, kFields, false);
+      if (has_filter) push_group(PloExplorerQuerySpec::Group::kPair, s, "pair", true, 0u, false);
+      push_group(PloExplorerQuerySpec::Group::kSuits, s, "suits", false, kFields, false);
+      if (has_filter) push_group(PloExplorerQuerySpec::Group::kSuits, s, "suits", true, 0u, false);
+    }
+    if (settings.show_eq && !settings.eq_edges.empty()) {
+      const std::string key = "eq:" + compact_edges(settings.eq_edges);
+      push_group(PloExplorerQuerySpec::Group::kEq, s, key, false, kFields | uint32_t(gs::api::HandTableField::kEquity),
+                 false);
+      if (has_filter)
+        push_group(PloExplorerQuerySpec::Group::kEq, s, key, true, uint32_t(gs::api::HandTableField::kEquity), false);
+    }
+    if (settings.show_ev && !settings.ev_edges.empty() && node.header.pot > 0) {
+      const std::string key = "ev:" + compact_edges(settings.ev_edges);
+      push_group(PloExplorerQuerySpec::Group::kEv, s, key, false, kFields | uint32_t(gs::api::HandTableField::kEv),
+                 false);
+      if (has_filter)
+        push_group(PloExplorerQuerySpec::Group::kEv, s, key, true, uint32_t(gs::api::HandTableField::kEv), false);
+    }
+    if (!api_custom.empty()) {
+      push_group(PloExplorerQuerySpec::Group::kCustom, s, "custom", false, kFields, true);
+    }
+  }
+  return out;
+}
+
+PloExplorerData query_plo_explorer(const gs::api::Solution& sol, const gs::api::NodeView& node,
+                                   const std::string& filter_text, const ExplorerSettings& settings, uint64_t epoch) {
+  PloExplorerData d;
+  const size_t nseats = node.seats.size();
+  d.made.resize(nseats);
+  d.draw.resize(nseats);
+  d.flag.resize(nseats);
+  d.pair.resize(nseats);
+  d.suits.resize(nseats);
+  d.eq.resize(nseats);
+  d.ev.resize(nseats);
+  d.custom.resize(nseats);
+  const bool has_filter = !filter_text.empty();
+  if (has_filter) {
+    d.base_made.resize(nseats);
+    d.base_draw.resize(nseats);
+    d.base_flag.resize(nseats);
+    d.base_pair.resize(nseats);
+    d.base_suits.resize(nseats);
+    d.base_eq.resize(nseats);
+    d.base_ev.resize(nseats);
+  }
+  d.seat_total_reach.assign(nseats, 0.0);
+  const auto queries = plo_explorer_queries(node, filter_text, settings, epoch);
+  for (const auto& q : queries) {
+    gs::api::HandTablePage p = sol.query_hands(q.query);
+    if (!p.status.ok()) continue;
+    const size_t s = size_t(q.seat);
+    using G = PloExplorerQuerySpec::Group;
+    if (q.base) {
+      if (q.group == G::kMade) {
+        d.base_made[s] = std::move(p);
+        d.seat_total_reach[s] = d.base_made[s].totals.reach;
+      } else if (q.group == G::kDraw) {
+        d.base_draw[s] = std::move(p);
+      } else if (q.group == G::kFlag) {
+        d.base_flag[s] = std::move(p);
+      } else if (q.group == G::kPair) {
+        d.base_pair[s] = std::move(p);
+        d.seat_total_reach[s] = d.base_pair[s].totals.reach;
+      } else if (q.group == G::kSuits) {
+        d.base_suits[s] = std::move(p);
+      } else if (q.group == G::kEq) {
+        d.base_eq[s] = std::move(p);
+      } else if (q.group == G::kEv) {
+        d.base_ev[s] = std::move(p);
+      }
+    } else {
+      if (q.group == G::kMade) {
+        d.made[s] = std::move(p);
+        if (!has_filter) d.seat_total_reach[s] = d.made[s].totals.reach;
+      } else if (q.group == G::kDraw) {
+        d.draw[s] = std::move(p);
+      } else if (q.group == G::kFlag) {
+        d.flag[s] = std::move(p);
+      } else if (q.group == G::kPair) {
+        d.pair[s] = std::move(p);
+        if (!has_filter) d.seat_total_reach[s] = d.pair[s].totals.reach;
+      } else if (q.group == G::kSuits) {
+        d.suits[s] = std::move(p);
+      } else if (q.group == G::kEq) {
+        d.eq[s] = std::move(p);
+      } else if (q.group == G::kEv) {
+        d.ev[s] = std::move(p);
+      } else if (q.group == G::kCustom) {
+        d.custom[s] = std::move(p);
+      }
+    }
+  }
+  return d;
+}
+
+RangeExplorer plo_range_explorer(const gs::api::NodeView* node, const PloExplorerData& data,
+                                 const PloExplorerInput& in) {
+  RangeExplorer x;
+  if (!node || node->seats.empty()) {
+    x.empty_text = "No node";
+    return x;
+  }
+  const gs::api::NodeView& n = *node;
+  const std::vector<int> active_seats = panel_seats(n);
+  const int nseats = int(active_seats.size());
+  if (nseats == 0) {
+    x.empty_text = "No node";
+    return x;
+  }
+  x.actor = -1;
+  for (int i = 0; i < nseats; ++i) {
+    const int s = active_seats[size_t(i)];
+    const auto& seat = n.seats[size_t(s)];
+    x.seat_names.push_back(seat.role.empty() ? seat.id : seat.role);
+    if (s == n.header.actor && !n.header.actions.empty()) x.actor = i;
+  }
+  const auto& actions = n.header.actions;
+  const bool weighted = !in.action_filter.empty() && x.actor >= 0;
+  x.weighted = weighted;
+  x.filtered = in.filtered;
+  const ExplorerSettings& st = in.settings;
+  const bool postflop = postflop_node(n);
+
+  auto in_action_filter = [&](int ai) {
+    return std::find(in.action_filter.begin(), in.action_filter.end(), ai) != in.action_filter.end();
+  };
+  auto row_weight_for = [&](const gs::api::HandTableRow* r, int col) -> double {
+    if (!r || !(r->reach > 0)) return 0.0;
+    if (!weighted) return r->reach;
+    if (col != x.actor) return 0.0;
+    double af = 0.0;
+    for (const int ai : in.action_filter)
+      if (ai >= 0 && size_t(ai) < r->freq.size()) af += std::max(0.0, r->freq[size_t(ai)]);
+    return r->reach * af;
+  };
+
+  // Compute per-seat total (unfiltered) and counted (filtered) reach.
+  std::vector<double> seat_total(size_t(nseats), 0.0), seat_counted(size_t(nseats), 0.0);
+  const auto& primary_pages = postflop ? data.made : data.pair;
+  const auto& primary_base = postflop ? data.base_made : data.base_pair;
+  for (int i = 0; i < nseats; ++i) {
+    const int s = active_seats[size_t(i)];
+    if (size_t(s) < primary_pages.size() && primary_pages[size_t(s)].status.ok())
+      seat_counted[size_t(i)] = row_weight_for(&primary_pages[size_t(s)].totals, i);
+    if (size_t(s) < data.seat_total_reach.size() && data.seat_total_reach[size_t(s)] > 0)
+      seat_total[size_t(i)] = data.seat_total_reach[size_t(s)];
+    else if (size_t(s) < primary_base.size() && primary_base[size_t(s)].status.ok() &&
+             primary_base[size_t(s)].totals.reach > 0)
+      seat_total[size_t(i)] = primary_base[size_t(s)].totals.reach;
+    else if (size_t(s) < n.seat_combos.size() && n.seat_combos[size_t(s)] > 0)
+      seat_total[size_t(i)] = n.seat_combos[size_t(s)];
+    else
+      seat_total[size_t(i)] = seat_counted[size_t(i)];
+  }
+
+  struct RawRow {
+    std::string id, label, tip;
+    bool always_show = false;
+    std::vector<const gs::api::HandTableRow*> rows;  // per seat
+    bool any_base = false;
+  };
+  struct RawGroup {
+    std::string id, title;
+    std::vector<RawRow> rows;
+  };
+  std::vector<RawGroup> raw_groups;
+
+  auto populate_group_from_defs = [&](std::string gid, std::string title, const std::string& prefix,
+                                      const gs::api::CategoryDefVec& defs_in,
+                                      const std::vector<gs::api::HandTablePage>& pages,
+                                      const std::vector<gs::api::HandTablePage>& base_pages) {
+    RawGroup rg{std::move(gid), std::move(title), {}};
+    gs::api::CategoryDefVec sorted = defs_in;
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.order > b.order; });
+    for (const auto& d : sorted) {
+      RawRow rr;
+      rr.id = prefix + ":" + d.key;
+      rr.label = d.label;
+      rr.tip = d.key + std::string(kTip);
+      rr.rows.resize(size_t(nseats), nullptr);
+      for (int i = 0; i < nseats; ++i) {
+        const int s = active_seats[size_t(i)];
+        const auto* r = find_row_by_key(pages, s, rr.id);
+        rr.rows[size_t(i)] = r;
+        if (r && r->reach > 0) rr.any_base = true;
+        if (const auto* br = find_row_by_key(base_pages, s, rr.id); br && br->reach > 0) rr.any_base = true;
+      }
+      if (rr.any_base) rg.rows.push_back(std::move(rr));
+    }
+    if (!rg.rows.empty()) raw_groups.push_back(std::move(rg));
+  };
+
+  if (postflop) {
+    const auto& defs = plo_cat_defs();
+    populate_group_from_defs("made", "Made hands", "made", defs.made, data.made, data.base_made);
+    populate_group_from_defs("draw", "Draws", "draw", defs.draw_classes, data.draw, data.base_draw);
+    gs::api::CategoryDefVec flags_only;
+    for (const auto& d : defs.draw_flags)
+      if (d.group == "flag") flags_only.push_back(d);
+    populate_group_from_defs("flag", "Flags", "flag", flags_only, data.flag, data.base_flag);
+  } else {
+    static const std::vector<std::pair<std::string, std::string>> kPairs = {
+        {"quads", "Quads"}, {"trips", "Trips"}, {"two_pair", "Two pair"}, {"one_pair", "One pair"}, {"no_pair", "No pair"},
+    };
+    RawGroup pg{"pair", "Pairs", {}};
+    for (const auto& [k, lbl] : kPairs) {
+      RawRow rr{"pair:" + k, lbl, k + std::string(kTip), false, std::vector<const gs::api::HandTableRow*>(size_t(nseats), nullptr), false};
+      for (int i = 0; i < nseats; ++i) {
+        const int s = active_seats[size_t(i)];
+        rr.rows[size_t(i)] = find_row_by_key(data.pair, s, rr.id);
+        if (rr.rows[size_t(i)] && rr.rows[size_t(i)]->reach > 0) rr.any_base = true;
+        if (const auto* br = find_row_by_key(data.base_pair, s, rr.id); br && br->reach > 0) rr.any_base = true;
+      }
+      if (rr.any_base) pg.rows.push_back(std::move(rr));
+    }
+    if (!pg.rows.empty()) raw_groups.push_back(std::move(pg));
+
+    static const std::vector<std::pair<std::string, std::string>> kSuits = {
+        {"double_suited", "Double-suited"}, {"triple_suited", "Triple-suited"}, {"single_suited", "Single-suited"},
+        {"rainbow", "Rainbow"},             {"three_suited", "Three-suited"},   {"monotone", "Monotone"},
+    };
+    RawGroup sg{"suits", "Suits", {}};
+    for (const auto& [k, lbl] : kSuits) {
+      RawRow rr{"suits:" + k, lbl, k + std::string(kTip), false, std::vector<const gs::api::HandTableRow*>(size_t(nseats), nullptr), false};
+      for (int i = 0; i < nseats; ++i) {
+        const int s = active_seats[size_t(i)];
+        rr.rows[size_t(i)] = find_row_by_key(data.suits, s, rr.id);
+        if (rr.rows[size_t(i)] && rr.rows[size_t(i)]->reach > 0) rr.any_base = true;
+        if (const auto* br = find_row_by_key(data.base_suits, s, rr.id); br && br->reach > 0) rr.any_base = true;
+      }
+      if (rr.any_base) sg.rows.push_back(std::move(rr));
+    }
+    if (!sg.rows.empty()) raw_groups.push_back(std::move(sg));
+  }
+
+  auto populate_buckets = [&](std::string gid, std::string title, const std::string& row_title, const std::string& tip_base,
+                              const std::vector<double>& edges, const std::vector<gs::api::HandTablePage>& pages,
+                              const std::vector<gs::api::HandTablePage>& base_pages) {
+    if (edges.empty()) return;
+    RawGroup rg{std::move(gid), std::move(title), {}};
+    for (const auto& b : buckets(rg.id, row_title, edges)) {
+      RawRow rr{b.id, b.label, tip_base + std::string(kTip), false,
+                std::vector<const gs::api::HandTableRow*>(size_t(nseats), nullptr), false};
+      for (int i = 0; i < nseats; ++i) {
+        const int s = active_seats[size_t(i)];
+        rr.rows[size_t(i)] = find_row_by_key(pages, s, b.id);
+        if (rr.rows[size_t(i)] && rr.rows[size_t(i)]->reach > 0) rr.any_base = true;
+        if (const auto* br = find_row_by_key(base_pages, s, b.id); br && br->reach > 0) rr.any_base = true;
+      }
+      if (rr.any_base) rg.rows.push_back(std::move(rr));
+    }
+    if (!rg.rows.empty()) raw_groups.push_back(std::move(rg));
+  };
+
+  if (st.show_eq) populate_buckets("eq", "Equity", "Equity", "equity", st.eq_edges, data.eq, data.base_eq);
+  if (st.show_ev) populate_buckets("ev", "EV (% of pot)", "EV", "EV in % of the pot", st.ev_edges, data.ev, data.base_ev);
+
+  if (!st.plo_custom.empty()) {
+    RawGroup cg{"custom", "Custom", {}};
+    for (size_t ci = 0; ci < st.plo_custom.size(); ++ci) {
+      const auto& g = st.plo_custom[ci];
+      RawRow rr{"custom:" + g.name, g.name, g.expression + std::string(kTip), true,
+                std::vector<const gs::api::HandTableRow*>(size_t(nseats), nullptr), true};
+      for (int i = 0; i < nseats; ++i)
+        rr.rows[size_t(i)] = find_row_by_order(data.custom, active_seats[size_t(i)], uint64_t(ci));
+      cg.rows.push_back(std::move(rr));
+    }
+    raw_groups.push_back(std::move(cg));
+  }
+
+  // Max counted reach per seat across all rows (for bar scaling).
+  std::vector<double> scale(size_t(nseats), 0.0);
+  for (const auto& rg : raw_groups)
+    for (const auto& rr : rg.rows)
+      for (int s = 0; s < nseats; ++s) scale[size_t(s)] = std::max(scale[size_t(s)], row_weight_for(rr.rows[size_t(s)], s));
+
+  const std::vector<ActionGroup> action_groups =
+      group_actions(actions, in.palette, in.band_order, in.size_grouping, NumberFormat{}, in.bucket_edges);
+  const std::vector<RowPick> picks = in.state ? in.state->picks : std::vector<RowPick>{};
+
+  for (const auto& rg : raw_groups) {
+    ExplorerGroup out{rg.id, rg.title, {}};
+    for (const auto& rr : rg.rows) {
+      ExplorerRow row{rr.id, rr.label, rr.tip, 0, {}};
+      for (const auto& p : picks)
+        if (p.row == row.id) row.pick = p.negated ? 2 : 1;
+      for (int s = 0; s < nseats; ++s) {
+        ExplorerCell cell;
+        cell.blank = weighted && s != x.actor;
+        if (!cell.blank) {
+          const gs::api::HandTableRow* hr = rr.rows[size_t(s)];
+          cell.combos = row_weight_for(hr, s);
+          cell.share = seat_counted[size_t(s)] > 0 ? cell.combos / seat_counted[size_t(s)] : 0.0;
+          cell.text = st.percent ? NumberFormat::percent(cell.share, 1) : format_plo_count(cell.combos);
+          cell.bar = st.full_bars ? (cell.combos > 1e-9 ? 1.0f : 0.0f)
+                                  : scale[size_t(s)] > 0 ? float(std::min(1.0, cell.combos / scale[size_t(s)])) : 0.0f;
+          if (s == x.actor && hr && cell.combos > 1e-12 && !hr->freq.empty()) {
+            cell.split = true;
+            double at = 0.0;
+            const double denom = weighted ? (cell.combos / std::max(1e-12, hr->reach)) : 1.0;
+            for (const auto& grp : action_groups) {
+              double w = 0.0;
+              for (const int ai : grp.actions) {
+                if (weighted && !in_action_filter(ai)) continue;
+                if (size_t(ai) < hr->freq.size()) w += std::max(0.0, hr->freq[size_t(ai)]);
+              }
+              if (denom > 1e-12) w /= denom;
+              if (w > 1e-4) cell.segments.push_back({grp.id, float(at), float(std::min(1.0, at + w)), grp.color});
+              at += w;
+            }
+            if (!cell.segments.empty()) cell.segments.back().x1 = 1.0f;
+          }
+        }
+        row.seats.push_back(std::move(cell));
+      }
+      out.rows.push_back(std::move(row));
+    }
+    if (!out.rows.empty()) x.groups.push_back(std::move(out));
+  }
+
+  for (int s = 0; s < nseats; ++s) {
+    if (!x.filtered) {
+      x.footer.push_back("-");
+      continue;
+    }
+    const double c = seat_counted[size_t(s)], t = seat_total[size_t(s)];
+    const std::string pc = NumberFormat::percent(t > 0 ? c / t : 0, 1);
+    const std::string cc = format_plo_count(c);
+    x.footer.push_back(weighted && s != x.actor ? "-" : st.percent ? pc + " (" + cc + ")" : cc + " (" + pc + ")");
+  }
+  const std::string mid = in.using_last_valid ? "Filtered (last valid filter)" : "Filtered";
+  for (size_t i = 0; i < x.footer.size(); ++i) {
+    const std::string cell = x.seat_names[i] + ": " + x.footer[i];
+    if (x.footer.size() == 2)
+      x.footer_line += i == 0 ? cell + "   " + mid + "   " : cell;
+    else
+      x.footer_line += (i == 0 ? mid + "   " : "   ") + cell;
+  }
+  if (x.groups.empty()) x.empty_text = "No hands at this node";
+  return x;
 }
 
 }  // namespace gs::app

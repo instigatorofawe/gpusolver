@@ -31,7 +31,7 @@ class OmahaSolver;
 // One seat at one node. Every per-hand span indexes the positions of `hands` (solver order).
 struct HandQueryView {
   Variant variant = Variant::kPlo4;
-  std::span<const Card> board;     // the node's board, 3 to 5 cards
+  std::span<const Card> board;     // the node's board: empty (preflop) or 3 to 5 cards (postflop)
   const HandSet* hands = nullptr;  // the seat's hands: ids ascending, cards, masks, initial weights
   uint64_t hands_key = 0;          // a stable id of the hand list for the caches (0: hashed from the ids)
   std::span<const float> reach;    // own reach along the path; hands touching the board must have 0
@@ -43,6 +43,9 @@ struct HandQueryView {
   std::span<const float> equity;     // per hand, [0, 1] (empty: not available)
   std::span<const float> action_ev;  // actions x n (empty: not available)
   double pot = 0;                    // chips at the node (eqr, and `ev` comparisons in % of the pot)
+  std::span<const int32_t> buckets;  // PL6x: per-hand card bucket (>= 0) on abstracted nodes; empty otherwise
+  double opp_total_reach = 0;        // PL6x: total live opponent reach at the node (for kBlocks when matchups set)
+  uint64_t values_key = 0;           // PL6x: stable node+iteration key for caching eqq:<n> bins (0 = hash reach+equity)
 };
 
 // Byte-bounded LRU of per-list, per-board and per-filter data (pl6.md §3.1). Default bound 128 MiB.

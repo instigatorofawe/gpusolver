@@ -63,6 +63,7 @@ export component DocumentWindow inherits Window {
     in property <[MenuEntry]> sub-cell;
     in property <[MenuEntry]> sub-panels;
     in property <[MenuEntry]> sub-layout;
+    in property <[MenuEntry]> sub-hand-layout;
     in property <[MenuEntry]> sub-tree-templates;
     in property <[MenuEntry]> sub-perf;
     in property <[MenuEntry]> sub-backend;
@@ -310,6 +311,10 @@ export component DocumentWindow inherits Window {
             if sub-layout.length > 0: Menu {
                 title: "Layout";
                 for e in sub-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
+            }
+            if sub-hand-layout.length > 0: Menu {
+                title: "Hand Layout";
+                for e in sub-hand-layout: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; checkable: e.checkable; checked <=> e.checked; activated => { root.command(e.id); } }
             }
             MenuSeparator {}
             for e in menu-view[6]: MenuItem { title: e.title; shortcut: e.shortcut; enabled: e.enabled; activated => { root.command(e.id); } }

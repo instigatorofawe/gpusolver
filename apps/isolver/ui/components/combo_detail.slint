@@ -73,6 +73,8 @@ export component ComboDetail inherits Rectangle {
     callback sort-requested(int /* column: 0 = combo, i + 1 = columns[i] */);
     // L2 addition: the suit matrix can be left out (the Browser's Combos tab; the tiles show the suits).
     in property <bool> show-matrix: true;
+    // PL7b addition: column 0 title ("combo" for NLHE, "hand" for PLO Hands tab).
+    in property <string> first-column-title: "combo";
 
     background: Surface.raised;
     clip: true;
@@ -261,10 +263,10 @@ export component ComboDetail inherits Rectangle {
             Caption {
                 x: 0px;
                 width: combo-w;
-                text: "combo" + (sort-column == 0 ? (sort-descending ? " ▼" : " ▲") : "");
+                text: first-column-title + (sort-column == 0 ? (sort-descending ? " ▼" : " ▲") : "");
                 font-weight: Type.semibold;
                 accessible-role: AccessibleRole.button;
-                accessible-label: "Sort by combo";
+                accessible-label: "Sort by " + first-column-title;
                 accessible-action-default => { root.sort-requested(0); }
                 TouchArea { clicked => { root.sort-requested(0); } }
             }

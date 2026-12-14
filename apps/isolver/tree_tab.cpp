@@ -105,10 +105,14 @@ TreeTabController::TreeTabController(App& app, gs::app::Workspace& ws, DocumentW
   sheet_suit_on_ = vec<bool>();
   sheet_locked_cells_ = vec<int>();
   sheet_hand_orders_ = vec<SheetHandOrderRow>();
+  sheet_plo_suit_chips_ = vec<PloSheetSuitChip>();
+  sheet_plo_classes_ = vec<PloSheetClassRow>();
+  sheet_plo_rankings_ = vec<slint::SharedString>();
   est_rows_ = vec<TreeEstimateRow>();
   est_warnings_ = vec<slint::SharedString>();
   notes_ = vec<slint::SharedString>();
   stop_on_options_ = vec<slint::SharedString>();
+  variant_options_ = vec<slint::SharedString>();
   seats_ = vec<TreeSeat>();
   size_rows_ = vec<TreeSizeRow>();
   configs_model_ = vec<TreeConfigRow>();
@@ -142,7 +146,8 @@ void TreeTabController::apply_settings() {
 
 void TreeTabController::reload_configs() {
   if (!ws_ || !model_) return;
-  auto next = gs::app::TreeTabModel::tree_configs(app_.templates(), app_.model().library_root());
+  auto next = gs::app::TreeTabModel::tree_configs(app_.templates(), app_.model().library_root(),
+                                                  model_->is_omaha() ? "omaha" : "nlhe");
   const auto same_row = [](const auto& a, const auto& b) {
     return a.title == b.title && a.depth == b.depth && a.kind == b.kind && a.file == b.file &&
            a.template_id == b.template_id;
@@ -184,10 +189,15 @@ void TreeTabController::bind() {
   g.set_sheet_suit_on(sheet_suit_on_);
   g.set_sheet_locked_cells(sheet_locked_cells_);
   g.set_sheet_hand_orders(sheet_hand_orders_);
+  g.set_sheet_plo_suit_chips(sheet_plo_suit_chips_);
+  g.set_sheet_plo_classes(sheet_plo_classes_);
+  g.set_sheet_plo_rankings(sheet_plo_rankings_);
+  g.set_sheet_plo_help_text(ss(gs::app::plo_range_syntax_help()));
   g.set_est_rows(est_rows_);
   g.set_est_warnings(est_warnings_);
   g.set_notes(notes_);
   g.set_stop_on_options(stop_on_options_);
+  g.set_variant_options(variant_options_);
   g.set_board_slots(board_.slots);
   g.set_picker_cards(picker_.cards);
   g.set_picker_descriptions(picker_.descriptions);
@@ -238,6 +248,22 @@ void TreeTabController::bind() {
     if (k == "calc.stop_on") {
       event("tree-choice:" + k + ":" + std::to_string(index));
       model_->set_stop_on_index(index);
+      refresh();
+      return;
+    }
+    if (k == "game.variant") {
+      const auto opts = model_->variant_options();
+      if (index < 0 || size_t(index) >= opts.size()) return;
+      event("tree-choice:" + k + ":" + opts[size_t(index)]);
+      model_->set_choice(k, opts[size_t(index)]);
+      refresh();
+      return;
+    }
+    if (k == "game.limit") {
+      if (index < 0 || index > 1) return;
+      const char* lim = index == 0 ? "pl" : "nl";
+      event("tree-choice:" + k + ":" + std::string(lim));
+      model_->set_choice(k, lim);
       refresh();
       return;
     }
@@ -365,56 +391,119 @@ void TreeTabController::bind() {
     window_.global<TreeState>().set_save_open(false);
     event("tree-save:" + p->filename().string());
     app_.reload_library();  // File ▸ Load Range lists the new file too (S2 integration)
-    if (model_->sheet()) fill_range_list();  // L4: and the editor's Ranges list
+    if (model_->has_sheet()) fill_range_list();  // L4: and the editor's Ranges list
     status("Saved the range to " + p->string());
   });
-  // The range editor sheet.
+  // The range editor sheet (NLHE RangeSheet or PL7d PloRangeSheet).
   g.on_sheet_stroke_started([this, live](int c, bool erase, bool rect) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->press(c, erase, rect);
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->press(c, erase, rect);
     push_sheet();
   });
   g.on_sheet_stroke_moved([this, live](int c) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->drag(c)) push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     if (model_->sheet()->drag(c)) push_sheet();
   });
   g.on_sheet_stroke_finished([this, live] {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->release()) {
+        event("tree-sheet:paint");
+        model_->touch();
+      }
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     if (model_->sheet()->release()) event("tree-sheet:paint");
     push_sheet();
   });
   g.on_sheet_key_painted([this, live](int c, bool erase) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->key_paint(c, erase);
+      model_->touch();
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->key_paint(c, erase);
     push_sheet();
   });
   g.on_sheet_brush_preset([this, live](int i) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->brush_preset(i);
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->brush_preset(i);
     push_sheet();
   });
   g.on_sheet_brush_changed([this, live](float w) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->set_brush(w);
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->set_brush(w);
     push_sheet();
   });
   g.on_sheet_brush_step([this, live](int direction) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->step_brush(direction);
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->step_brush(direction);
     push_sheet();
   });
   g.on_sheet_brush_typed([this, live](slint::SharedString t) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->set_brush_text(std::string(t));
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->set_brush_text(std::string(t));
     push_sheet();
   });
   g.on_sheet_text_edited([this, live](slint::SharedString t) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->set_text(std::string(t));
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->set_text(std::string(t));
     push_sheet();
   });
   g.on_sheet_text_done([this, live] {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->end_text();
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->end_text();
     push_sheet();
   });
@@ -478,7 +567,18 @@ void TreeTabController::bind() {
     push_sheet();
   });
   g.on_sheet_top_changed([this, live](float from, float to, bool commit) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->set_top_range(double(from), double(to), true);
+      if (commit) {
+        ps->end_slider();
+        event("tree-sheet:top-pct");
+      }
+      model_->touch();
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     auto* s = model_->sheet();
     s->set_top_range(double(from), double(to), true);
     if (commit) {
@@ -489,14 +589,31 @@ void TreeTabController::bind() {
     push_sheet();
   });
   g.on_sheet_top_step([this, live](bool is_from, int dir) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->step_top(is_from, dir);
+      event("tree-sheet:top-step");
+      model_->touch();
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->step_top(is_from, dir);
     event("tree-sheet:top-step");
     model_->touch();
     push_sheet();
   });
   g.on_sheet_top_typed([this, live](bool is_from, slint::SharedString t) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->set_top_text(is_from, std::string(t))) {
+        event("tree-sheet:top-typed");
+        model_->touch();
+      }
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     if (model_->sheet()->set_top_text(is_from, std::string(t))) {
       event("tree-sheet:top-typed");
       model_->touch();
@@ -504,10 +621,40 @@ void TreeTabController::bind() {
     push_sheet();
   });
   g.on_sheet_from_to_toggled([this, live](bool on) {
-    if (!live() || !model_->sheet()) return;
+    if (!live()) return;
+    if (auto* ps = model_->plo_sheet()) {
+      ps->set_from_to_mode(on);
+      event(on ? "tree-sheet:from-to:on" : "tree-sheet:from-to:off");
+      model_->touch();
+      push_sheet();
+      return;
+    }
+    if (!model_->sheet()) return;
     model_->sheet()->set_from_to_mode(on);
     event(on ? "tree-sheet:from-to:on" : "tree-sheet:from-to:off");
     model_->touch();
+    push_sheet();
+  });
+  // PL7d: PLO range editor callbacks.
+  g.on_sheet_plo_suit_toggled([this, live](int chip, bool solo) {
+    if (!live() || !model_->plo_sheet()) return;
+    if (chip >= 0 && chip < int(gs::app::PloSuitChip::kCount))
+      model_->plo_sheet()->toggle_suit_class(gs::app::PloSuitChip(chip), solo);
+    push_sheet();
+  });
+  g.on_sheet_plo_class_toggled([this, live](int row) {
+    if (!live() || !model_->plo_sheet()) return;
+    model_->plo_sheet()->toggle_class_expand(row);
+    push_sheet();
+  });
+  g.on_sheet_plo_class_weight_set([this, live](int row, float w) {
+    if (!live() || !model_->plo_sheet()) return;
+    if (model_->plo_sheet()->set_class_row_weight(row, w)) model_->touch();
+    push_sheet();
+  });
+  g.on_sheet_plo_ranking_selected([this, live](int idx) {
+    if (!live() || !model_->plo_sheet()) return;
+    model_->plo_sheet()->set_ranking_index(idx);
     push_sheet();
   });
   // The board picker.
@@ -566,7 +713,13 @@ void TreeTabController::action(const std::string& id) {
     }
   } else if (id == "sheet.invert" || id == "sheet.clear" || id == "sheet.undo" || id == "sheet.redo" ||
              id == "sheet.all") {
-    if (auto* s = model_->sheet()) {
+    if (auto* ps = model_->plo_sheet()) {
+      if (id == "sheet.invert") ps->invert();
+      if (id == "sheet.clear") ps->clear();
+      if (id == "sheet.all") ps->select_all();
+      if (id == "sheet.undo") ps->undo();
+      if (id == "sheet.redo") ps->redo();
+    } else if (auto* s = model_->sheet()) {
       if (id == "sheet.invert") s->invert();
       if (id == "sheet.clear") s->clear();
       if (id == "sheet.all") s->select_all();
@@ -574,6 +727,24 @@ void TreeTabController::action(const std::string& id) {
       if (id == "sheet.redo") s->redo();
     }
     model_->touch();
+  } else if (id == "sheet.plo.simplify") {
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->simplify()) {
+        status("Simplified range text (Undo takes it back)");
+        model_->touch();
+      }
+    }
+    push_sheet();
+    return;
+  } else if (id == "sheet.plo.store_weights") {
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->store_as_weights()) {
+        status("Stored range as custom weights over 16,432 classes (Undo takes it back)");
+        model_->touch();
+      }
+    }
+    push_sheet();
+    return;
   } else if (id == "sheet.preset.add") {
     if (auto* s = model_->sheet()) {
       s->toggle_preset_add();
@@ -606,7 +777,15 @@ void TreeTabController::action(const std::string& id) {
     }
     model_->touch();
   } else if (id == "sheet.swap") {
-    if (auto* s = model_->sheet()) {
+    if (auto* ps = model_->plo_sheet()) {
+      if (ps->swap_with_other()) {
+        status("Swapped with " + ps->other_label() + " (OK applies both seats; Cancel discards)");
+        event("tree-sheet-swap:ok");
+        model_->touch();
+      } else {
+        status(ps->has_other_seat() ? "Cannot swap while weights are read-only" : "No other seat to swap with");
+      }
+    } else if (auto* s = model_->sheet()) {
       if (s->swap_with_other()) {
         status("Swapped with " + s->other_label() + " (OK applies both seats; Cancel discards)");
         event("tree-sheet-swap:ok");
@@ -684,15 +863,28 @@ void TreeTabController::action(const std::string& id) {
     }
     model_->touch();
   } else if (id == "sheet.copy") {  // L4: the editor's Copy / Paste ▾ and From clipboard
-    if (auto* s = model_->sheet()) {
+    if (auto* ps = model_->plo_sheet()) {
+      ps->end_text();
+      window_.invoke_copy_to_clipboard(ss(ps->result()));
+      status("Copied the range (" + ps->caption() + ") to the clipboard");
+    } else if (auto* s = model_->sheet()) {
       s->end_text();
       window_.invoke_copy_to_clipboard(ss(s->result()));
       status("Copied the range (" + s->caption() + ") to the clipboard");
     }
     return;
   } else if (id == "sheet.paste") {
-    if (auto* s = model_->sheet()) {
-      const std::string text(window_.invoke_paste_from_clipboard());
+    const std::string text(window_.invoke_paste_from_clipboard());
+    if (auto* ps = model_->plo_sheet()) {
+      if (is_blank(text)) {
+        status("From clipboard: the clipboard is empty");
+        return;
+      }
+      const auto check = ps->replace_text(text, "Paste Range");
+      status(check.state == FieldState::kError ? "From clipboard: " + check.message
+                                               : "Pasted the range from the clipboard (Undo takes it back)");
+      event(std::string("tree-sheet-paste:") + (check.state == FieldState::kError ? "error" : "ok"));
+    } else if (auto* s = model_->sheet()) {
       if (is_blank(text)) {
         status("From clipboard: the clipboard is empty");
         return;
@@ -704,17 +896,18 @@ void TreeTabController::action(const std::string& id) {
     }
     model_->touch();
   } else if (id == "sheet.save") {
-    if (auto* s = model_->sheet()) open_save(s->seat());  // the editor's range (TreeTabModel::save_range)
+    if (auto* ps = model_->plo_sheet()) open_save(ps->seat());
+    else if (auto* s = model_->sheet()) open_save(s->seat());  // the editor's range (TreeTabModel::save_range)
     return;
   } else if (id.starts_with("sheet.range:")) {
     const size_t row = size_t(std::atoi(id.c_str() + 12));
-    auto* s = model_->sheet();
-    if (!s || row >= load_files_.size() || load_files_[row].empty()) return;
+    if (!model_->has_sheet() || row >= load_files_.size() || load_files_[row].empty()) return;
     std::string err;
     const auto text = gs::app::load_range_file(load_files_[row], &err);
     gs::app::FieldCheck check;
     if (text) {
-      check = s->replace_text(*text, "Load Range");
+      check = model_->plo_sheet() ? model_->plo_sheet()->replace_text(*text, "Load Range")
+                                  : model_->sheet()->replace_text(*text, "Load Range");
     } else {
       check.state = FieldState::kError;
       check.message = err;
@@ -727,20 +920,28 @@ void TreeTabController::action(const std::string& id) {
     }
     model_->touch();
   } else if (id == "sheet.weights") {  // View ▸ Weights in Cells
-    if (auto* s = model_->sheet()) s->toggle_show_weights();
+    if (auto* ps = model_->plo_sheet()) ps->toggle_show_weights();
+    else if (auto* s = model_->sheet()) s->toggle_show_weights();
     push_sheet();
     return;
   } else if (id == "sheet.ranges_folder") {
     if (host_.command) host_.command("file.ranges_folder");
     return;
   } else if (id == "sheet.ok" || id == "sheet.cancel") {
-    if (model_->sheet()) {
+    if (auto* ps = model_->plo_sheet()) {
+      ps->end_text();
+      ps->end_slider();
+      if (id == "sheet.ok" && ps->text_check().state == FieldState::kError) {
+        status("The range text is invalid: " + ps->text_check().message);
+        return;
+      }
+    } else if (model_->sheet()) {
       model_->sheet()->end_text();
       model_->sheet()->end_slider();
-    }
-    if (id == "sheet.ok" && model_->sheet() && model_->sheet()->text_check().state == FieldState::kError) {
-      status("The range text is invalid: " + model_->sheet()->text_check().message);
-      return;
+      if (id == "sheet.ok" && model_->sheet()->text_check().state == FieldState::kError) {
+        status("The range text is invalid: " + model_->sheet()->text_check().message);
+        return;
+      }
     }
     std::string err;
     model_->close_sheet(id == "sheet.ok", &err);
@@ -892,7 +1093,14 @@ bool TreeTabController::command(std::string_view id) {
     const size_t i = size_t(std::atoi(std::string(id.substr(11)).c_str()));
     if (i >= r.size()) return true;
     std::string err;
-    if (auto* s = model_->sheet()) {  // the sheet is open: the range goes into it (one undo step; L4: the box shows it)
+    if (auto* ps = model_->plo_sheet()) {
+      const auto text = gs::app::load_range_file(r[i].file, &err);
+      if (text) {
+        const auto check = ps->replace_text(*text, "Load Range");
+        if (!check.ok()) err = check.message;
+        push_sheet();
+      }
+    } else if (auto* s = model_->sheet()) {  // the sheet is open: the range goes into it (one undo step; L4: the box shows it)
       const auto text = gs::app::load_range_file(r[i].file, &err);
       if (text) {
         const auto check = s->replace_text(*text, "Load Range");
@@ -906,9 +1114,14 @@ bool TreeTabController::command(std::string_view id) {
     refresh();
     return true;
   }
-  if ((id == "edit.undo" || id == "edit.redo") && model_->sheet()) {
-    if (id == "edit.undo") model_->sheet()->undo();
-    else model_->sheet()->redo();
+  if ((id == "edit.undo" || id == "edit.redo") && model_->has_sheet()) {
+    if (auto* ps = model_->plo_sheet()) {
+      if (id == "edit.undo") ps->undo();
+      else ps->redo();
+    } else if (auto* s = model_->sheet()) {
+      if (id == "edit.undo") s->undo();
+      else s->redo();
+    }
     push_sheet();
     return true;
   }
@@ -920,6 +1133,11 @@ bool TreeTabController::command(std::string_view id) {
     const std::string reason = model_->build_block_reason();
     status("Build: " + (reason.empty() ? std::string("fix the invalid fields first") : reason));
     event("tree-build-blocked");
+    return true;
+  }
+  if (id == "solver.go" && !model_->can_go()) {
+    status("Go: " + model_->solve_block_reason());
+    event("tree-go-blocked");
     return true;
   }
   if (id == "tree.paste_config" && !ws_->browse_mode()) {
@@ -978,6 +1196,25 @@ void TreeTabController::push() {
   auto& g = window_.global<TreeState>();
   const auto* s = model_->setup();
   g.set_editable(!model_->read_only());
+  g.set_is_omaha(model_->is_omaha());
+  g.set_is_pot_limit(model_->is_pot_limit());
+  {
+    std::vector<slint::SharedString> vlabels;
+    for (const auto& l : model_->variant_labels()) vlabels.push_back(ss(l));
+    pk::sync(*variant_options_, vlabels);
+    g.set_variant_index(model_->variant_index());
+    g.set_variant_label(vlabels.empty() ? ss("") : vlabels[size_t(std::clamp(model_->variant_index(), 0, int(vlabels.size()) - 1))]);
+  }
+  g.set_limit_pl_enabled(model_->limit_supported("pl"));
+  g.set_limit_nl_enabled(model_->limit_supported("nl"));
+  g.set_limit_pl_tip(ss(model_->limit_disabled_reason("pl")));
+  g.set_limit_nl_tip(ss(model_->limit_disabled_reason("nl")));
+  g.set_cap_max_label(ss(model_->cap_max_radio_text()));
+  g.set_cap_mode_error(ss(model_->cap_mode_error()));
+  g.set_pot_limit_preview(ss(model_->pot_limit_preview()));
+  g.set_solve_block_text(ss(model_->solve_block_reason()));
+  g.set_srp_flop_blocked(model_->is_srp_flop_blocked());
+  g.set_solve_note(ss(model_->solve_note()));
   g.set_tree_editor_available(gs::app::feature_available(gs::app::Feature::kTreeEditor) && ws_ &&
                               ws_->supports_tree_editing());
   g.set_spr_text(ss(model_->spr_text()));
@@ -1036,6 +1273,11 @@ void TreeTabController::push_fields() {
     d.summary = ss(f.check.summary);
     d.tip = ss(f.check.tip);
     d.enabled = f.enabled && street_ok;
+    if (f.check.state == FieldState::kError && f.check.error_pos >= 0 && f.check.error_len > 0) {
+      const auto [pref, span] = gs::app::error_span_strings(f.text, f.check.error_pos, f.check.error_len);
+      d.error_prefix = ss(pref);
+      d.error_span = ss(span);
+    }
     rows.push_back(d);
   }
   pk::sync(*fields_, rows);
@@ -1105,17 +1347,19 @@ void TreeTabController::push_previews() {
   const auto* s = model_->setup();
   const gs::app::CardMask board = s ? s->board_mask() : 0;
   const int seats = s ? s->seat_count() : 2;
-  for (int seat = 0; seat < seats && seat < 2; ++seat) {  // preview_key_ and the feeds: today's two seats
-    const auto& f = model_->field("range." + SpotSetup::seat_key(seat));
-    const std::string key = f.value + "\n" + std::to_string(board);
-    if (key == preview_key_[seat]) continue;
-    preview_key_[seat] = key;
-    auto& feed = seat == 0 ? oop_grid_ : ip_grid_;
-    feed.apply(parsed_weights(f.value), board);
-    if (seats_->row_count() > size_t(seat)) {
-      TreeSeat r = *seats_->row_data(size_t(seat));
-      r.grid = grid_data(feed);
-      seats_->set_row_data(size_t(seat), r);
+  if (!model_->is_omaha()) {
+    for (int seat = 0; seat < seats && seat < 2; ++seat) {  // preview_key_ and the feeds: today's two seats
+      const auto& f = model_->field("range." + SpotSetup::seat_key(seat));
+      const std::string key = f.value + "\n" + std::to_string(board);
+      if (key == preview_key_[seat]) continue;
+      preview_key_[seat] = key;
+      auto& feed = seat == 0 ? oop_grid_ : ip_grid_;
+      feed.apply(parsed_weights(f.value), board);
+      if (seats_->row_count() > size_t(seat)) {
+        TreeSeat r = *seats_->row_data(size_t(seat));
+        r.grid = grid_data(feed);
+        seats_->set_row_data(size_t(seat), r);
+      }
     }
   }
   const auto b = s ? s->board() : std::vector<int32_t>{};
@@ -1124,6 +1368,16 @@ void TreeTabController::push_previews() {
 
 void TreeTabController::menu_state(std::string_view id, MenuState& m) const {
   if (!ws_ || !model_) return;
+  if (const gs::app::PloRangeSheet* ps = model_->plo_sheet()) {
+    if (id == "edit.undo") {
+      m.enabled = ps->can_undo();
+      m.title = ps->undo_title();
+    } else if (id == "edit.redo") {
+      m.enabled = ps->can_redo();
+      m.title = ps->redo_title();
+    }
+    return;
+  }
   const gs::app::RangeSheet* s = model_->sheet();
   if (!s) return;
   if (id == "edit.undo") {
@@ -1135,22 +1389,155 @@ void TreeTabController::menu_state(std::string_view id, MenuState& m) const {
   }
 }
 
+void TreeTabController::push_plo_sheet(const gs::app::PloRangeSheet& s) {
+  auto& g = window_.global<TreeState>();
+  g.set_sheet_is_omaha(true);
+
+  // Feed 169 top2s cells into sheet_grid_ (yellow range weight fill).
+  const auto& cells = s.grid_cells();
+  std::vector<float> w(gs::app::kNumClasses);
+  std::vector<slint::SharedString> labels(gs::app::kNumClasses), texts(gs::app::kNumClasses),
+      descs(gs::app::kNumClasses);
+  std::vector<bool> blocked(gs::app::kNumClasses);
+  for (size_t i = 0; i < gs::app::kNumClasses; ++i) {
+    w[i] = cells[i].weight;
+    labels[i] = ss(cells[i].label);
+    texts[i] = ss(cells[i].text);
+    descs[i] = ss(cells[i].description);
+    blocked[i] = cells[i].blocked;
+  }
+  pk::sync(*sheet_grid_.weights, w);
+  pk::sync(*sheet_grid_.labels, labels);
+  pk::sync(*sheet_grid_.texts, texts);
+  pk::sync(*sheet_grid_.descriptions, descs);
+  pk::sync(*sheet_grid_.blocked, blocked);
+  sheet_grid_.caption = s.caption();
+  g.set_sheet_grid(grid_data(sheet_grid_));
+
+  g.set_sheet_title(ss(s.title()));
+  g.set_sheet_brush(s.brush());
+  g.set_sheet_brush_text(ss(s.brush_field_text()));
+  g.set_sheet_show_weights(s.show_weights());
+  g.set_sheet_can_undo(s.can_undo());
+  g.set_sheet_can_redo(s.can_redo());
+  g.set_sheet_from_to(s.from_to_mode());
+  g.set_sheet_top_from(float(s.top_from()));
+  g.set_sheet_top_to(float(s.top_to()));
+  g.set_sheet_top_from_text(ss(s.top_from_text()));
+  g.set_sheet_top_to_text(ss(s.top_to_text()));
+  g.set_sheet_has_other_seat(s.has_other_seat());
+  g.set_sheet_swap_label(ss(s.has_other_seat() ? "Swap with " + s.other_label() : std::string("Swap")));
+  g.set_sheet_swap_tip(ss(s.has_other_seat() ? "Exchange this range with " + s.other_label() + "'s (applied on OK)"
+                                             : std::string("No other seat to swap with")));
+
+  // Suit-class chips.
+  std::vector<PloSheetSuitChip> chips;
+  for (const auto& c : gs::app::plo_suit_chips(s.variant())) {
+    PloSheetSuitChip d{};
+    d.chip = int(c.chip);
+    d.label = ss(c.label);
+    d.tip = ss(c.tip);
+    d.checked = (s.suit_classes() & (1u << uint8_t(c.chip))) != 0;
+    chips.push_back(std::move(d));
+  }
+  pk::sync(*sheet_plo_suit_chips_, chips);
+
+  // Class tree rows (Pairs > Suits).
+  std::vector<PloSheetClassRow> crows;
+  for (const auto& r : s.class_rows()) {
+    PloSheetClassRow d{};
+    d.label = ss(r.label);
+    d.depth = r.depth;
+    d.expandable = r.expandable;
+    d.expanded = r.expanded;
+    d.share_text = ss(gs::app::NumberFormat::fixed(r.share_pct, 1) + "%");
+    d.weight = r.mean_weight;
+    d.weight_text = ss(std::to_string(int(std::llround(double(r.mean_weight) * 100.0))) + "%");
+    crows.push_back(std::move(d));
+  }
+  pk::sync(*sheet_plo_classes_, crows);
+
+  // Rankings & noise note (or disabled reason).
+  std::vector<slint::SharedString> rks;
+  for (const auto& rk : s.rankings()) rks.push_back(ss(rk.label));
+  pk::sync(*sheet_plo_rankings_, rks);
+  g.set_sheet_plo_ranking_available(s.ranking_available());
+  if (s.ranking_available() && g.get_sheet_plo_ranking_index() != s.ranking_index())
+    g.set_sheet_plo_ranking_index(s.ranking_index());
+  g.set_sheet_plo_ranking_note(ss(s.ranking_available() ? s.ranking_noise_note() : s.ranking_disabled_reason()));
+  g.set_sheet_plo_can_simplify(s.can_simplify());
+  g.set_sheet_plo_offer_weights(s.offer_store_as_weights());
+  g.set_sheet_plo_weights_notice(ss(s.weights_notice()));
+  g.set_sheet_plo_interpreted_as(ss(s.interpreted_as()));
+  g.set_sheet_plo_error_prefix(ss(s.error_prefix()));
+  g.set_sheet_plo_error_span(ss(s.error_span()));
+
+  // Minimal File / Copy / Selection / View pull-down menus for PLO sheet.
+  {
+    const std::string mkey = "plo|" + std::string(s.show_weights() ? "1" : "0");
+    if (mkey != sheet_menus_key_) {
+      sheet_menus_key_ = mkey;
+      auto make_menu = [](const char* title, std::initializer_list<SheetMenuItem> items) {
+        SheetMenu m{};
+        m.title = ss(title);
+        m.items = std::make_shared<slint::VectorModel<SheetMenuItem>>(std::vector<SheetMenuItem>(items));
+        return m;
+      };
+      std::vector<SheetMenu> menus;
+      menus.push_back(make_menu("File", {{"Save Current Range…", "sheet.save", true, false},
+                                         {"Open Ranges Folder", "sheet.ranges_folder", true, false}}));
+      menus.push_back(make_menu("Copy / Paste", {{"Copy Range", "sheet.copy", true, false},
+                                                 {"Paste From Clipboard", "sheet.paste", true, false}}));
+      menus.push_back(make_menu("Selection", {{"Select All", "sheet.all", true, false},
+                                              {"Clear", "sheet.clear", true, false},
+                                              {"Invert", "sheet.invert", true, false}}));
+      menus.push_back(make_menu("View", {{"Weights in Cells", "sheet.weights", true, s.show_weights()}}));
+      sheet_menus_->set_vector(menus);
+    }
+  }
+
+  const std::string ok_error = model_->sheet_error();
+  const bool text_error = s.text_check().state == FieldState::kError;
+  g.set_sheet_text_state(!text_error && !ok_error.empty() ? int(FieldState::kError) : int(s.text_check().state));
+  g.set_sheet_message(ss(text_error ? s.text_check().message : !ok_error.empty() ? "OK: " + ok_error : s.caption()));
+  if (!sheet_was_open_ || s.text_revision() != sheet_seen_rev_) {
+    sheet_was_open_ = true;
+    sheet_seen_rev_ = s.text_revision();
+    g.set_sheet_text(ss(s.text()));
+    g.set_sheet_text_rev(++sheet_text_rev_);
+  }
+}
+
 void TreeTabController::push_sheet() {
   auto& g = window_.global<TreeState>();
+  const gs::app::PloRangeSheet* ps = model_->plo_sheet();
   const gs::app::RangeSheet* s = model_->sheet();
-  if (s && !g.get_sheet_open() && host_.covered) host_.covered();  // the range editor opens
-  g.set_sheet_open(s != nullptr);
+  const bool open = ps != nullptr || s != nullptr;
+  if (open && !g.get_sheet_open() && host_.covered) host_.covered();  // the range editor opens
+  g.set_sheet_open(open);
   // Edit ▸ Undo / Redo follow the sheet while it is open (menu_state), and the document again once it closes.
-  const std::string menu_key = s ? s->undo_title() + "\n" + s->redo_title() : std::string();
+  const std::string menu_key = ps ? ps->undo_title() + "\n" + ps->redo_title()
+                                  : s ? s->undo_title() + "\n" + s->redo_title()
+                                      : std::string();
   if (menu_key != sheet_menu_key_) {
     sheet_menu_key_ = menu_key;
     if (host_.menus) host_.menus();
   }
-  if (!s) {
+  if (!open) {
     sheet_was_open_ = false;
     sheet_hover_ = -1;
+    g.set_sheet_is_omaha(false);
+    g.set_sheet_plo_error_prefix(ss(""));
+    g.set_sheet_plo_error_span(ss(""));
     return;
   }
+  if (ps) {
+    push_plo_sheet(*ps);
+    return;
+  }
+  g.set_sheet_is_omaha(false);
+  g.set_sheet_plo_error_prefix(ss(""));
+  g.set_sheet_plo_error_span(ss(""));
   sheet_grid_.apply(s->weights(), s->board());
   push_sheet_tiles();
   g.set_sheet_grid(grid_data(sheet_grid_));
@@ -1341,8 +1728,9 @@ void TreeTabController::push_job() {
                                                     (pr.stop_reason.empty() ? "" : " · " + pr.stop_reason)
                                               : std::string()));
   g.set_can_calc(ws_->can("nav.refresh"));
-  // Build waits for valid fields (Slint's Property::set already skips equal values).
+  // Build waits for valid fields; Go also respects Omaha exact-solve guards (PL7a §3.3).
   window_.set_can_build(ws_->can("tree.build") && model_->can_build());
+  window_.set_can_go(ws_->can("solver.go") && model_->can_go());
 }
 
 }  // namespace isolver

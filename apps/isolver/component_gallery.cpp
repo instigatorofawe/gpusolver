@@ -170,6 +170,9 @@ GridSample grid_sample(const std::string& title, const app::GridModel& g, const 
   s.mid = str(lf.mid);
   s.high = str(lf.high);
   s.legend = str(lf.description);
+  s.columns = g.columns;
+  s.row_labels = feed.row_labels;
+  s.col_labels = feed.col_labels;
   return s;
 }
 
@@ -440,11 +443,131 @@ void fill_gallery(Gallery& g, const Data& d) {
     g.set_spark_target_y(float(sp.target_y));
     g.set_spark_description(str(sp.description));
   }
+  // ---- Page 8: PLO hand views (plo_ui.md §9.2) ----
+  {
+    const auto& vb = g.global<ViewsBridge>();
+    vb.set_has_source(true);
+    vb.set_is_omaha(true);
+    vb.set_plo_show_ev(true);
+    vb.set_plo_show_eq(true);
+    vb.set_plo_show_bucket(true);
+    vb.set_node_ev_header(str("EV"));
+    vb.set_plo_sort_key(str("reach"));
+    vb.set_plo_sort_descending(true);
+
+    std::vector<PloActionColData> acols;
+    auto mk_ac = [&](const char* lbl, const char* slbl, uint8_t r, uint8_t gr, uint8_t bl, int act) {
+      PloActionColData a{};
+      a.label = str(lbl);
+      a.short_label = str(slbl);
+      a.color = slint::Color::from_rgb_uint8(r, gr, bl);
+      a.ink = slint::Color::from_rgb_uint8(0xFF, 0xFF, 0xFF);
+      a.action = act;
+      return a;
+    };
+    acols.push_back(mk_ac("Check", "Chk", 0x4A, 0x8B, 0x5C, 0));
+    acols.push_back(mk_ac("Bet 15", "B15", 0xC8, 0x5A, 0x4A, 1));
+    acols.push_back(mk_ac("Bet 20", "B20", 0x8C, 0x35, 0x2A, 2));
+    vb.set_plo_action_cols(std::make_shared<slint::VectorModel<PloActionColData>>(acols));
+
+    auto mk_row = [&](int depth, bool loaded, bool exp, bool expanded, bool sel, const char* lbl, const char* pct,
+                      const char* hnd, const char* f0, const char* f1, const char* f2, const char* ev, const char* eq,
+                      const char* bkt) {
+      PloTableRowData r{};
+      r.depth = depth;
+      r.loaded = loaded;
+      r.expandable = exp;
+      r.expanded = expanded;
+      r.selected = sel;
+      r.label = str(lbl);
+      r.range_pct = str(pct);
+      r.hands_text = str(hnd);
+      r.af0 = str(f0);
+      r.af1 = str(f1);
+      r.af2 = str(f2);
+      r.ev_text = str(ev);
+      r.eq_text = str(eq);
+      r.bucket_text = str(bkt);
+      r.description = str(lbl);
+      r.band_count = loaded ? 3 : 0;
+      r.b0_x0 = 0.0f; r.b0_x1 = 0.25f; r.b0_color = acols[0].color;
+      r.b1_x0 = 0.25f; r.b1_x1 = 0.60f; r.b1_color = acols[1].color;
+      r.b2_x0 = 0.60f; r.b2_x1 = 1.00f; r.b2_color = acols[2].color;
+      return r;
+    };
+    std::vector<PloTableRowData> rows = {
+        mk_row(0, true, true, true, false, "Top set", "1.9%", "412", "12", "30", "58", "~31.4", "88%", "—"),
+        mk_row(1, true, true, true, true, "Nut flush draw", "0.6%", "130", "2", "10", "88", "~38.0", "93%", "#12"),
+        mk_row(2, true, false, false, false, "A♥K♥K♣7♦", "0.0%", "1", "2", "10", "88", "~38.4", "94%", "#12"),
+        mk_row(2, false, false, false, false, "", "", "", "", "", "", "", "", ""),
+        mk_row(1, true, true, false, false, "Wrap", "0.4%", "88", "8", "25", "67", "~35.2", "91%", "#14"),
+        mk_row(0, true, true, false, false, "Set", "3.0%", "640", "20", "40", "40", "~26.1", "81%", "—"),
+    };
+    vb.set_plo_table_rows(std::make_shared<slint::VectorModel<PloTableRowData>>(rows));
+
+    // Top two (13x13) and Made x draw (4x3 with label strips) StrategyGrid samples.
+    std::vector<GridSample> plo_grids;
+    plo_grids.push_back(grid_sample("Top two (13×13, upper suited / lower unsuited)", app::build_grid(d.root.node, {})));
+
+    app::GridModel md;
+    md.columns = 3;
+    md.row_labels = {"Top set", "Set", "Two pair", "Top pair"};
+    md.col_labels = {"No draw", "Wrap", "Nut FD"};
+    const app::Rgb c0 = *app::Rgb::from_hex("#4A8B5C");
+    const app::Rgb c1 = *app::Rgb::from_hex("#C85A4A");
+    for (int r = 0; r < 4; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        const int idx = r * 3 + c;
+        app::GridCell cell;
+        cell.cls = idx;
+        cell.label = (r == 0 && c == 2) ? "" : std::to_string(15 + idx * 7);
+        cell.state = (r == 0 && c == 2) ? app::CellState::kBlocked : app::CellState::kInRange;
+        cell.fill = 0.7f;
+        cell.fill_h = 0.7f;
+        cell.text_color = c1.legible_text();
+        if (cell.state == app::CellState::kInRange) {
+          md.bands.push_back({idx, 0, 0.0f, 0.35f, c0});
+          md.bands.push_back({idx, 1, 0.35f, 1.0f, c1});
+        }
+        md.cells.push_back(cell);
+      }
+    }
+    plo_grids.push_back(grid_sample("Made × draw (with row & column label strips)", md));
+    g.set_plo_grid_samples(std::make_shared<slint::VectorModel<GridSample>>(plo_grids));
+
+    // PLO Hands table sample (no 4x4 matrix).
+    app::ComboTable ht;
+    ht.title = "Top set · Nut FD — 130 hands";
+    ht.caption = "Showing 1–2 of 130 hands · Hands in a bucket share a strategy (≈)";
+    ht.columns = {"Chk", "B15", "B20", "EV", "Eq", "Bucket"};
+    app::ComboTable::Row hr1, hr2;
+    hr1.name = "A♥K♥K♣7♦";
+    hr1.values = {"2%", "10%", "88%", "~38.4", "94%", "#12"};
+    hr1.weight = 1.0;
+    hr2.name = "A♦K♦K♠7♣";
+    hr2.values = {"4%", "14%", "82%", "~37.9", "93%", "#12"};
+    hr2.weight = 1.0;
+    ht.rows = {hr1, hr2};
+    ComboDetailFeed hf;
+    hf.apply(ht, app::ComboSort::kEv, true);
+    ComboSample hs{};
+    hs.title = str("PLO Hands table (K=4 cards, no 4×4 matrix, Blueprint Bucket)");
+    hs.name = str(ht.title);
+    hs.caption = str(ht.caption);
+    hs.rows = hf.rows;
+    hs.columns = hf.columns;
+    hs.class_row = hf.class_row;
+    hs.statuses = hf.statuses;
+    hs.descriptions = hf.descriptions;
+    hs.sort_column = hf.sort_column;
+    hs.sort_descending = true;
+    g.set_plo_hands_sample(hs);
+  }
   g.set_palette_note("Palette: classic, plus the colour-blind preset (Okabe-Ito) on page 1");
 }
 
-const char* const kPageNames[] = {"overview", "strategy_grid", "value_maps", "range_grid", "cards", "summary", "combo_detail", "line"};
-constexpr int kPages = 8;
+const char* const kPageNames[] = {"overview", "strategy_grid", "value_maps", "range_grid", "cards", "summary", "combo_detail", "line", "plo_hand_views"};
+constexpr int kPages = 9;
 
 // Hover targets per page (window coordinates), so the snapshots show the hover outline.
 void hover_for_page(Gallery& g, int page) {
@@ -1157,6 +1280,83 @@ int run_tests(const std::string& snapshot_dir) {
     click(x0 + 3 * pitch + 22, top + 21);           // box 3: the turn's card chip (44 x 42)
     t.check(got == std::vector<std::string>{"action:0:0", "chance:3"},
             "line: click Check in the root box -> action-clicked(0, 0); click the turn card -> chance-clicked(3)");
+  }
+
+  // ---- PL7: StrategyGrid with Made x draw label strips (row-labels / col-labels) ----------------------------
+  {
+    app::GridModel md;
+    md.columns = 3;
+    md.row_labels = {"Top set", "Set", "Two pair"};
+    md.col_labels = {"No draw", "Wrap", "Nut FD"};
+    const app::Rgb col_ok = *app::Rgb::from_hex("#4A8B5C");
+    for (int i = 0; i < 9; ++i) {
+      app::GridCell cell;
+      cell.cls = i;
+      cell.label = std::to_string(i);
+      cell.state = app::CellState::kInRange;
+      cell.fill = 1.0f;
+      cell.fill_h = 1.0f;
+      cell.text_color = col_ok.legible_text();
+      md.bands.push_back({i, 0, 0.0f, 1.0f, col_ok});
+      md.cells.push_back(cell);
+    }
+    StrategyGridFeed mdf;
+    mdf.apply(md);
+    int md_clicked = -1;
+    tb->set_grid_cells(mdf.cells);
+    tb->set_grid_bands(mdf.bands);
+    tb->set_grid_descriptions(mdf.descriptions);
+    tb->set_grid_columns(3);
+    tb->set_grid_row_labels(mdf.row_labels);
+    tb->set_grid_col_labels(mdf.col_labels);
+    tb->on_grid_cell_clicked([&](int c) { md_clicked = c; });
+    render();
+    // StrategyGrid at (10, 10) 390x390 with row strip (~66px) & col strip (~22px): click center of grid (cell 4).
+    click(10 + 66 + (390 - 66) / 2, 10 + 22 + (390 - 22) / 2);
+    t.check(md_clicked == 4,
+            "strategy_grid label strips: click middle cell of 3x3 Made x draw grid -> cell 4 (got " +
+                std::to_string(md_clicked) + ")");
+    // Restore default square grid props.
+    tb->set_grid_columns(0);
+    tb->set_grid_row_labels(std::make_shared<slint::VectorModel<slint::SharedString>>());
+    tb->set_grid_col_labels(std::make_shared<slint::VectorModel<slint::SharedString>>());
+  }
+
+  // ---- PL7: HandClassTable at (800, 600), 190 x 390 (pointer + treegrid keyboard input) ---------------------
+  {
+    const auto& vb = tb->global<ViewsBridge>();
+    vb.set_has_source(true);
+    vb.set_is_omaha(true);
+    vb.set_plo_focus_row(-1);
+    std::vector<PloTableRowData> rows(3);
+    for (int i = 0; i < 3; ++i) {
+      rows[size_t(i)].depth = 0;
+      rows[size_t(i)].loaded = true;
+      rows[size_t(i)].expandable = true;
+      rows[size_t(i)].expanded = false;
+      rows[size_t(i)].label = str("Group " + std::to_string(i));
+      rows[size_t(i)].range_pct = str("10%");
+      rows[size_t(i)].hands_text = str("100");
+      rows[size_t(i)].description = str("Group " + std::to_string(i));
+    }
+    vb.set_plo_table_rows(std::make_shared<slint::VectorModel<PloTableRowData>>(rows));
+    std::vector<std::string> pev;
+    vb.on_plo_table_row_clicked([&](int r) { pev.push_back("click:" + std::to_string(r)); });
+    vb.on_plo_table_toggle_expand([&](int r) { pev.push_back("toggle:" + std::to_string(r)); });
+    vb.on_plo_table_expand([&](int r) { pev.push_back("expand:" + std::to_string(r)); });
+    vb.on_plo_table_collapse([&](int r) { pev.push_back("collapse:" + std::to_string(r)); });
+    vb.on_plo_table_row_activated([&](int r) { pev.push_back("activate:" + std::to_string(r)); });
+    vb.on_plo_table_row_hovered([&](int r) { pev.push_back("hover:" + std::to_string(r)); });
+    render();
+    // Header is Size.row-h + Space.xxs (~26px); row 0 starts at y ~ 626. Click row 0 label area (x=860, y=636).
+    click(860, 636);
+    key(slint::platform::key_codes::DownArrow);
+    key(slint::platform::key_codes::RightArrow);
+    key(slint::platform::key_codes::LeftArrow);
+    key(slint::platform::key_codes::Return);
+    auto has_p = [&](const std::string& e) { return std::find(pev.begin(), pev.end(), e) != pev.end(); };
+    t.check(has_p("click:0") && has_p("expand:1") && has_p("collapse:1") && has_p("activate:1"),
+            "plo HandClassTable: click row 0 + Down/Right/Left/Return -> row-clicked, expand, collapse, activate");
   }
 
   if (!snapshot_dir.empty()) {

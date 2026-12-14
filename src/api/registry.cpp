@@ -11,6 +11,7 @@
 #include "api/internal.hpp"
 #include "gpusolver/platform.hpp"
 #include "api/stub/mccfr_stub.hpp"
+#include "api/stub/omaha_stub.hpp"
 #include "api/stub/stub_backend.hpp"
 #include "api/stub/stub_game.hpp"
 #include "gpusolver/api/engine.hpp"
@@ -46,6 +47,8 @@ session::BackendFactory backend_factory() {
     // nlhe_mccfr is, MC6). Tests and the C7 fixtures use it; the fixtures id for dump_fixtures.
     if (engine_id == "nlhe_mccfr_stub") return stub::make_mccfr_stub_backend();
     if (engine_id == "nlhe_mccfr_fixtures") return stub::make_mccfr_stub_backend({15});
+    if (engine_id == "hu_postflop_omaha_stub") return stub::make_omaha_stub_backend({false, 2});
+    if (engine_id == "hu_postflop_omaha_stub_blueprint") return stub::make_omaha_stub_backend({true, 2});
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
     return nullptr;
   };
@@ -179,7 +182,22 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   if (is_flop3_file(h)) return mccfr_engine::open_flop3_solution(h.file, out, abstraction_file);  // MC14
   if (is_variant_file(h)) return mccfr_engine::open_variant_solution(h.file, out);                  // PL8
   if (is_preflop_file(h)) return mccfr_engine::open_preflop_solution(h.file, out, abstraction_file);  // MC6, UA1
-  if (is_omaha_file(h)) return session::open_omaha_solution(h.file, out);  // PL5: always browse-only
+  if (is_omaha_file(h)) {
+    if (stub_file(h)) {
+      std::string spot = json_raw_value(h.header_json, "spot");
+      auto b = stub::make_omaha_stub_backend({false, 0});
+      session::BuildRequest req;
+      req.spot_json = spot;
+      try {
+        b->build(req, [](const std::string&) {}, [](const std::string&) {});
+        return b;
+      } catch (const std::exception& e) {
+        out = {Code::kFormat, e.what(), h.file};
+        return nullptr;
+      }
+    }
+    return session::open_omaha_solution(h.file, out);  // PL5: always browse-only
+  }
   if (is_mw3_file(h)) return mw3::open_mw3_solution(h.file, out, browse_only);
   if (!stub_file(h)) {
     solfile::OpenOptions o;
@@ -243,7 +261,9 @@ Estimate estimate(const std::string& spot_json, const EngineOptions& o) noexcept
   try {
     if (o.engine_id == mccfr_engine::kNlheMccfrId || o.engine_id == mccfr_engine::kPushfoldExactId)
       return mccfr_engine::estimate(spot_json, o);
-    if (o.engine_id == spot::kOmahaEngineId) return spot::estimate_omaha(spot_json, o);  // PL4b
+    if (o.engine_id == spot::kOmahaEngineId || o.engine_id == "hu_postflop_omaha_stub" ||
+        o.engine_id == "hu_postflop_omaha_stub_blueprint")
+      return spot::estimate_omaha(spot_json, o);  // PL4b / PL6x stub
     if (o.engine_id == mw3::kMw3EngineId) return mw3::estimate_mw3(spot_json, o);
     return spot::estimate(spot_json, o);
   } catch (const std::bad_alloc&) {

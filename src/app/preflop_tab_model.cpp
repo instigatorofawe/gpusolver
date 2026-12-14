@@ -131,7 +131,7 @@ std::string engine_mode(const SpotDocument& d) {
   return o.is_object() && m != o.end() && m->is_string() ? m->get<std::string>() : std::string();
 }
 
-std::string rule_text(const json& r) { return preflop_rule_text(r.dump()); }
+std::string rule_text(const json& r, bool pot_limit = false) { return preflop_rule_text(r.dump(), pot_limit); }
 
 }  // namespace
 
@@ -407,7 +407,8 @@ bool PreflopTabModel::commit_targets(int i, const std::string& text, std::string
 void PreflopTabModel::set_blueprint_engine(SpotDocument& d, const PreflopSetup& s) {
   SpotDocument::Engine e = d.engine.value_or(SpotDocument::Engine{});
   if (!d.engine) e.engine_id = preferred_preflop_engine(s), e.options_json = "{}";
-  e.options_json = with_blueprint_options(e.options_json, s.postflop && s.profile != PreflopProfile::kPushFold);
+  if (!is_omaha_variant(s.variant))
+    e.options_json = with_blueprint_options(e.options_json, s.postflop && s.profile != PreflopProfile::kPushFold);
   d.engine = e;
 }
 
@@ -588,8 +589,9 @@ struct PreflopTabModel::ChoiceSpec {
 const PreflopTabModel::ChoiceSpec* PreflopTabModel::find_choice(std::string_view id) {
   static const ChoiceSpec kChoices[] = {
       {"pf.profile",
-       [](const PreflopTabModel&) -> std::vector<std::string> {
-         return {"Open, 3-bet, 4-bet, all-in", "Push / fold", "Custom (rules from the file)"};
+       [](const PreflopTabModel& m) -> std::vector<std::string> {
+         return {m.is_pot_limit() ? "Open, 3-bet, 4-bet, pot (max)" : "Open, 3-bet, 4-bet, all-in", "Push / fold",
+                 "Custom (rules from the file)"};
        },
        [](const PreflopTabModel& m) { return m.readable_ ? int(m.setup_.profile) : int(PreflopProfile::kCustom); },
        [](const PreflopTabModel& m) { return m.readable_; },
@@ -857,16 +859,26 @@ void PreflopTabModel::set_flag(std::string_view id, bool on) {
 
 // ---- Presets -----------------------------------------------------------------------------------------------
 
+const std::vector<PreflopPreset>& PreflopTabModel::presets() const {
+  return is_omaha() ? plo_preflop_presets() : preflop_presets();
+}
+
+std::string PreflopTabModel::game_label() const {
+  if (!readable_) return {};
+  if (!is_omaha() && !is_pot_limit()) return {};
+  return variant_display_name(setup_.variant) + " · " + (is_pot_limit() ? "pot-limit" : "no-limit");
+}
+
 int PreflopTabModel::preset_selected() const {
   if (!readable_) return -1;
-  const auto& p = preflop_presets();
+  const auto& p = presets();
   for (size_t i = 0; i < p.size(); ++i)
     if (preflop_setup_from_spot(preflop_spot_json(p[i].setup)) == setup_) return int(i);
   return -1;
 }
 
 void PreflopTabModel::load_preset(size_t i) {
-  const auto& p = preflop_presets();
+  const auto& p = presets();
   if (ws_.browse_mode() || i >= p.size()) return;
   // MC21b: a preset sets the rules and has no tree edits: the document's edits go, after asking (mc21.md §8.4).
   if (prompt_) return;
@@ -889,7 +901,7 @@ void PreflopTabModel::load_preset(size_t i) {
 }
 
 void PreflopTabModel::load_preset_now(size_t i) {
-  const auto& p = preflop_presets();
+  const auto& p = presets();
   if (ws_.browse_mode() || i >= p.size()) return;
   for (auto& d : drafts_) d.reset();
   const PreflopSetup& s = p[i].setup;
@@ -940,7 +952,7 @@ std::vector<std::string> PreflopTabModel::rule_lines() const {
   const json* rules =
       s.contains("tree") && s["tree"].is_object() && s["tree"].contains("preflop") ? &s["tree"]["preflop"] : nullptr;
   if (rules && rules->is_array())
-    for (const auto& r : *rules) out.push_back(rule_text(r));
+    for (const auto& r : *rules) out.push_back(rule_text(r, is_pot_limit()));
   return out;
 }
 
@@ -955,7 +967,9 @@ std::string PreflopTabModel::cap_line() const {
     t += setup_.capped_rules
              ? " Third-player raises: with sizes (a squeeze or a cold 4-bet takes its rule's sizes; calls stay "
                "blocked)."
-             : " Third-player raises: all-in only (the squeeze and cold 4-bet sizes are not used).";
+             : (is_pot_limit()
+                    ? " Third-player raises: pot-limit maximum only (the squeeze and cold 4-bet sizes are not used)."
+                    : " Third-player raises: all-in only (the squeeze and cold 4-bet sizes are not used).");
   t += setup_.open_limps
            ? " Open limps: on (every seat may limp where the rules allow a call; facing a limp, a "
              "seat may iso-raise to 3x plus 1bb per limper)."
@@ -1058,6 +1072,7 @@ bool PreflopTabModel::apply_rake(const RakeStructure& r) {
 // ---- UA3: the Postflop section -----------------------------------------------------------------------------
 
 bool PreflopTabModel::abstraction_active() const {
+  if (is_omaha()) return false;
   return readable_ && setup_.postflop && setup_.profile != PreflopProfile::kPushFold;
 }
 
@@ -1073,12 +1088,17 @@ std::string PreflopTabModel::postflop_note() const {
     return "Off: a pot that reaches the flop is paid at its equity.";
   if (!menu_) return "Postflop rules not readable here: kept as the file has them.";
   if (!menu_->editable) return menu_->note;
-  if (setup_.max_postflop_players >= 3)
-    return menu_->pio_syntax
-               ? "Heads-up pots, both players (3-way pots use the coarse 50% / all-in menu). Bets in % of the pot, raises as 3x."
-               : "Heads-up pots, both players (3-way pots use the coarse 50% / all-in menu). Sizes in the engine's syntax.";
-  return menu_->pio_syntax ? "Heads-up pots, both players. Bets in % of the pot, raises as 3x."
-                           : "Heads-up pots, both players. Sizes in the engine's syntax.";
+  const bool pl = is_pot_limit();
+  if (setup_.max_postflop_players >= 3) {
+    if (!menu_->pio_syntax)
+      return "Heads-up pots, both players (3-way pots use the coarse 50% / " +
+             std::string(pl ? "pot" : "all-in") + " menu). Sizes in the engine's syntax.";
+    return pl ? "Heads-up pots, both players (3-way pots use the coarse pot-only menu). Bets and raises in % of the pot (pot = 100%, max = pot-limit maximum)."
+              : "Heads-up pots, both players (3-way pots use the coarse 50% / all-in menu). Bets in % of the pot, raises as 3x.";
+  }
+  if (!menu_->pio_syntax) return "Heads-up pots, both players. Sizes in the engine's syntax.";
+  return pl ? "Heads-up pots, both players. Bets and raises in % of the pot (pot = 100%, max = pot-limit maximum)."
+            : "Heads-up pots, both players. Bets in % of the pot, raises as 3x.";
 }
 
 PreflopTabModel::AbstractionState PreflopTabModel::abstraction_state() const {
@@ -1179,6 +1199,22 @@ void PreflopTabModel::set_abstraction_sources(const AbstractionLibrary* library,
 
 std::vector<PreflopTabModel::AbstractionItem> PreflopTabModel::abstraction_items() const {
   std::vector<AbstractionItem> v;
+  const SpotDocument& d = ws_.document().doc();
+  const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
+  // NLHE 2-card card abstractions are rejected by VariantBackend for 4+ hole cards: never list them on Omaha.
+  if (is_omaha()) {
+    if (!b.fingerprint.empty()) {
+      const bool synthetic = b.fingerprint.starts_with("synthetic:");
+      v.push_back({(synthetic ? "Synthetic (testing): " : "From the document: ") +
+                       (b.buckets[0] ? NumberFormat::thousands(int64_t(b.buckets[0])) + " buckets a street"
+                                     : std::string("bucket counts not given")),
+                   b.fingerprint, b.buckets, AbstractionItem::kDocument});
+    } else {
+      v.push_back({"None (card abstractions are not available for this variant)", std::string(), {0, 0, 0},
+                   AbstractionItem::kDocument});
+    }
+    return v;
+  }
   const auto presets = gs::api::abstraction_presets();
   for (const auto& p : presets)
     v.push_back({abstraction_preset_title(p), p.fingerprint, {p.buckets, p.buckets, p.buckets}, AbstractionItem::kPreset});
@@ -1189,8 +1225,6 @@ std::vector<PreflopTabModel::AbstractionItem> PreflopTabModel::abstraction_items
       if (e.preset < 0 && e.usable() && e.state != AbstractionEntryState::kDamaged && (test_ok || !e.test_tables()))
         v.push_back({e.name + ": " + abstraction_buckets_text(e.buckets()), e.fingerprint, e.buckets(),
                      AbstractionItem::kLibrary});
-  const SpotDocument& d = ws_.document().doc();
-  const BlueprintAbstraction b = blueprint_abstraction(d.engine ? d.engine->options_json : std::string());
   bool listed = false;
   for (const AbstractionItem& a : v) listed = listed || (!b.fingerprint.empty() && a.fingerprint == b.fingerprint);
   if (!listed && !b.fingerprint.empty()) {
@@ -1207,7 +1241,12 @@ std::vector<PreflopTabModel::AbstractionItem> PreflopTabModel::abstraction_items
   return v;
 }
 
-int PreflopTabModel::abstraction_editor_item() const { return int(abstraction_items().size()) - 1; }
+int PreflopTabModel::abstraction_editor_item() const {
+  const auto items = abstraction_items();
+  for (size_t i = 0; i < items.size(); ++i)
+    if (items[i].kind == AbstractionItem::kEditor) return int(i);
+  return -1;
+}
 
 bool PreflopTabModel::apply_abstraction(const std::string& fingerprint, const std::array<uint32_t, 3>& buckets) {
   if (ws_.browse_mode() || !readable_) return false;

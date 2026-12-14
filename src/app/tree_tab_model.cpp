@@ -28,15 +28,26 @@ bool same_targets(const std::optional<gs::api::Targets>& a, const std::optional<
 
 FieldCheck merge(FieldCheck own, const std::vector<std::pair<std::string, FieldCheck>>& diags, std::string_view id) {
   if (own.state == FieldState::kError) return own;
+  auto rank = [](FieldState s) {
+    return s == FieldState::kError ? 3 : s == FieldState::kWarning ? 2 : s == FieldState::kInfo ? 1 : 0;
+  };
   for (const auto& [f, c] : diags) {
     if (f != id) continue;
-    if (c.state == FieldState::kError || (c.state == FieldState::kWarning && own.state != FieldState::kWarning)) {
+    if (rank(c.state) > rank(own.state)) {
       own.state = c.state;
       own.message = c.message;
     }
     if (own.state == FieldState::kError) break;
   }
   return own;
+}
+
+const gs::api::Capabilities* engine_caps(std::string_view engine_id) {
+  static const gs::api::EngineInfoVec kEngines = gs::api::engines();
+  const std::string target = estimate_engine_id(std::string(engine_id));
+  for (const auto& e : kEngines)
+    if (e.id == target) return &e.caps;
+  return nullptr;
 }
 
 struct ToggleSpec {
@@ -105,13 +116,15 @@ void scan_trees(const std::filesystem::path& dir, int depth, std::vector<TreeTab
 }  // namespace
 
 TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster post)
-    : ws_(ws), settings_(settings), estimator_(std::make_unique<EstimateWorker>(std::move(post))),
-      fields_(size_t(kNumSetupFields)) {
+    : ws_(ws), settings_(settings), post_(post), estimator_(std::make_unique<EstimateWorker>(std::move(post))),
+      range_worker_(std::make_shared<QueryWorker>()), fields_(size_t(kNumSetupFields)) {
   estimator_->on_result = [this](const std::string& spot, const gs::api::EngineOptions& opts,
                                  const gs::api::Estimate& e) {
     // Drop answers for superseded requests (e.g. a result arriving during the next edit's 150 ms debounce).
     if (estimate_cache_key(spot, opts) != estimate_key_) return;
     ws_.note_estimate(spot, opts, e);
+    last_est_host_bytes_ = e.status.ok() ? estimate_host_bytes(e) : 0;
+    last_est_avail_bytes_ = e.status.ok() ? e.bytes_available : 0;
     const gs::api::Targets t = ws_.go_targets();
     estimate_ = present_estimate(e, settings_.solver.memory_warning, &t);
     ++revision_;
@@ -120,7 +133,13 @@ TreeTabModel::TreeTabModel(Workspace& ws, const Settings& settings, UiPoster pos
   sync();
 }
 
-TreeTabModel::~TreeTabModel() { estimator_.reset(); }
+TreeTabModel::~TreeTabModel() {
+  alive_->store(false, std::memory_order_release);
+  for (auto& sl : range_slots_) sl.epoch->fetch_add(1, std::memory_order_relaxed);
+  plo_sheet_.reset();
+  range_worker_.reset();
+  estimator_.reset();
+}
 
 void TreeTabModel::set_settings(const Settings& s) {
   if (s == settings_) return;
@@ -165,11 +184,16 @@ void TreeTabModel::reload(std::string_view keep) {
   notes_.clear();
   has_unmapped_error_ = false;
   unmapped_error_.clear();
+  cap_mode_error_.clear();
   if (setup_) {
+    const bool pl = setup_->is_pot_limit();
     const gs::api::SpotCheck chk = gs::api::check_spot(d.spot_json);
     for (const auto& g : chk.diagnostics) {
       const std::string f = setup_->field_for_pointer(g.pointer);
-      const FieldState st = g.severity >= 2 ? FieldState::kError : g.severity == 1 ? FieldState::kWarning : FieldState::kOk;
+      const FieldState st = g.severity >= 2 ? FieldState::kError
+                            : g.severity == 1 ? FieldState::kWarning
+                            : (pl && !f.empty()) ? FieldState::kInfo
+                                                 : FieldState::kOk;
       if (!f.empty() && st != FieldState::kOk) {
         FieldCheck c;
         c.state = st;
@@ -180,6 +204,7 @@ void TreeTabModel::reload(std::string_view keep) {
           has_unmapped_error_ = true;
           if (unmapped_error_.empty())
             unmapped_error_ = (g.pointer.empty() ? std::string() : g.pointer + ": ") + g.message;
+          if (g.pointer.ends_with("/tree/cap_mode") && cap_mode_error_.empty()) cap_mode_error_ = g.message;
         }
         notes_.push_back(std::string(g.severity >= 2 ? "Error: " : g.severity == 1 ? "Warning: " : "Note: ") + g.message +
                          (g.pointer.empty() ? "" : "  (" + g.pointer + ")"));
@@ -191,6 +216,14 @@ void TreeTabModel::reload(std::string_view keep) {
     notes_.push_back("Error: " + err);
   }
   const bool ro = read_only();
+  const bool omaha = setup_ && setup_->is_omaha();
+  const std::string var = omaha ? setup_->variant() : std::string();
+  const std::vector<int32_t> brd = omaha ? setup_->board() : std::vector<int32_t>{};
+  auto range_key = [&](const std::string& t) {
+    std::string k = var + "|" + t + "|";
+    for (int32_t c : brd) k += std::to_string(c) + ",";
+    return k;
+  };
   for (size_t i = 0; i < fields_.size(); ++i) {
     const std::string_view id = setup_fields()[i].id;
     Field& f = fields_[i];
@@ -203,6 +236,29 @@ void TreeTabModel::reload(std::string_view keep) {
       ++f.rev;
     }
     f.enabled = !ro;
+    if (omaha && (id == "range.oop" || id == "range.ip")) {
+      const int seat = id == "range.oop" ? 0 : 1;
+      RangeCountSlot& sl = range_slots_[size_t(seat)];
+      const std::string prev_summary = f.check.summary;
+      const FieldCheck fast = setup_->check_fast(id, f.text);
+      const std::string rk = range_key(f.text);
+      if (sl.has_cached && sl.cached_key == rk) {
+        f.check = f.text == f.value ? merge(sl.cached_check, diags_, id) : sl.cached_check;
+      } else if (!fast.ok() || !fast.summary.empty()) {
+        // Syntax error or stored iso_f32_b64 weights (check_fast already produces full summary).
+        sl.pending_debounce = false;
+        sl.inflight = false;
+        sl.show_counting = false;
+        sl.epoch->fetch_add(1, std::memory_order_relaxed);
+        f.check = f.text == f.value ? merge(fast, diags_, id) : fast;
+      } else {
+        FieldCheck shown = fast;
+        if (shown.summary.empty()) shown.summary = sl.show_counting ? std::string("counting…") : prev_summary;
+        f.check = f.text == f.value ? merge(shown, diags_, id) : shown;
+        schedule_range_count(seat, var, f.text, brd, /*immediate=*/first || id != keep);
+      }
+      continue;
+    }
     const FieldCheck own = is_calc_field(id) ? calc_check(id, f.text) : setup_ ? setup_->check(id, f.text) : FieldCheck{};
     f.check = f.text == f.value ? merge(own, diags_, id) : own;
   }
@@ -315,6 +371,27 @@ bool TreeTabModel::edit(std::string_view id, const std::string& text) {
     return apply_calc(id, text);
   }
   if (!setup_) return false;
+  if (setup_->is_omaha() && (id == "range.oop" || id == "range.ip")) {
+    const int seat = id == "range.oop" ? 0 : 1;
+    const std::string prev_summary = f.check.summary;
+    FieldCheck c;
+    const auto next = setup_->apply_fast(id, text, false, &c);
+    if (c.ok() && c.summary.empty()) c.summary = prev_summary;
+    f.check = c;
+    if (!next) {
+      RangeCountSlot& sl = range_slots_[size_t(seat)];
+      sl.pending_debounce = false;
+      sl.inflight = false;
+      sl.show_counting = false;
+      sl.epoch->fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+    if (*next == ws_.document().doc().spot_json) {  // e.g. a space added: nothing to record
+      reload(id);
+      return false;
+    }
+    return commit(id, edit_label(id), *next);
+  }
   FieldCheck c;
   const auto next = setup_->apply(id, text, same_sizes_ && id.starts_with("size.") && id.find("donk") == std::string_view::npos, &c);
   f.check = c;
@@ -365,6 +442,92 @@ std::string TreeTabModel::build_block_reason() const {
   }
   if (out.empty() && has_unmapped_error_) out = unmapped_error_;
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// PL7a: Omaha game / limit / pot-limit preview / solve guards (plo_ui.md §3.2, §3.3)
+// ---------------------------------------------------------------------------------------------------------
+
+std::vector<std::string> TreeTabModel::variant_options() const {
+  const bool omaha = is_omaha();
+  std::vector<std::string> out;
+  if (const auto* caps = engine_caps(ws_.engine_id())) {
+    for (const auto& v : caps->variants)
+      if (is_omaha_variant(v) == omaha) out.push_back(v);
+  }
+  if (out.empty()) out.push_back(setup_ ? setup_->variant() : (omaha ? "plo4" : "nlhe"));
+  return out;
+}
+
+std::vector<std::string> TreeTabModel::variant_labels() const {
+  std::vector<std::string> out;
+  for (const auto& v : variant_options()) out.push_back(variant_display_name(v));
+  return out;
+}
+
+int TreeTabModel::variant_index() const {
+  const std::string cur = setup_ ? setup_->variant() : std::string("nlhe");
+  const auto opts = variant_options();
+  for (size_t i = 0; i < opts.size(); ++i)
+    if (opts[i] == cur) return int(i);
+  return 0;
+}
+
+bool TreeTabModel::limit_supported(std::string_view limit) const {
+  const auto* caps = engine_caps(ws_.engine_id());
+  if (!caps) return true;
+  return std::find(caps->limits.begin(), caps->limits.end(), limit) != caps->limits.end();
+}
+
+std::string TreeTabModel::limit_disabled_reason(std::string_view limit) const {
+  if (limit_supported(limit)) return {};
+  return limit == "nl" ? "This engine solves pot-limit only" : "This engine solves no-limit only";
+}
+
+std::string TreeTabModel::cap_max_radio_text() const {
+  return is_pot_limit() ? "The last allowed raise is the pot-limit maximum (PL)"
+                        : "The last allowed raise goes all-in (NL)";
+}
+
+std::string TreeTabModel::pot_limit_preview() const {
+  if (!setup_ || !setup_->is_pot_limit()) return {};
+  const int64_t pot = std::llround(setup_->pot());
+  const int64_t stack = std::llround(std::min(setup_->stack(0), setup_->stack(1)));
+  if (pot <= 0 || stack <= 0) return {};
+  const int64_t bet = gs::api::pot_limit_max("pl", pot, stack, 0);
+  if (bet >= stack)
+    return "Pot-limit at the root: a pot bet is " + NumberFormat::thousands(bet) + " (all-in).";
+  const int64_t raise_to = gs::api::pot_limit_max("pl", pot, stack, bet);
+  return "Pot-limit at the root: a pot bet is " + NumberFormat::thousands(bet) + "; a pot raise over it goes to " +
+         NumberFormat::thousands(raise_to) + (raise_to >= stack ? " (all-in)." : ".");
+}
+
+bool TreeTabModel::is_srp_flop_blocked() const {
+  if (!setup_ || !setup_->is_omaha()) return false;
+  return setup_->start_street() == 0 && setup_->spr() >= 5.0;
+}
+
+std::string TreeTabModel::solve_block_reason() const {
+  if (!setup_ || !setup_->is_omaha()) return {};
+  return plo_exact_solve_block_reason(ws_.document().doc().spot_json, last_est_host_bytes_, last_est_avail_bytes_);
+}
+
+bool TreeTabModel::range_counting(std::string_view id) const {
+  if (!is_omaha()) return false;
+  const int seat = id == "range.oop" ? 0 : id == "range.ip" ? 1 : -1;
+  if (seat < 0) return false;
+  const auto& sl = range_slots_[size_t(seat)];
+  return sl.pending_debounce || sl.inflight;
+}
+
+std::string TreeTabModel::solve_note() const {
+  if (!setup_ || !setup_->is_omaha()) return {};
+  const int st = setup_->start_street();
+  if (st == 2) return setup_->variant() == "plo6" ? "River root (PLO6): slow, about 9-18 min" : "";
+  if (st == 1) return "Turn root: about 2-5 min, 0.6-6.6 GB";
+  // Flop root (non-SRP): 3-bet pot (~SPR 2..5) vs 4-bet pot (< 2).
+  if (!is_srp_flop_blocked() && setup_->spr() >= 2.0) return "3-bet-pot flop: about 6-35 min";
+  return {};
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -551,6 +714,11 @@ bool TreeTabModel::set_choice(std::string_view id, std::string_view value) {
     return commit_doc({}, "Change Stop Metric", [&](SpotDocument& x) { x.targets = t; });
   }
   if (!setup_) return false;
+  if (id == "game.variant") {
+    const auto opts = variant_options();
+    if (std::find(opts.begin(), opts.end(), value) == opts.end()) return false;
+  }
+  if (id == "game.limit" && !limit_supported(value)) return false;
   const auto next = setup_->set_choice(id, value);
   return next && commit({}, edit_label(id), *next);
 }
@@ -672,7 +840,9 @@ std::optional<std::filesystem::path> TreeTabModel::save_range(int seat, const st
     }
   }
   // L4: while the range editor is open on this seat, its range is the one saved (Save Current Range).
-  const std::string text = sheet_ && sheet_->seat() == seat ? sheet_->result() : setup_->range(seat);
+  const std::string text = sheet_ && sheet_->seat() == seat       ? sheet_->result()
+                           : plo_sheet_ && plo_sheet_->seat() == seat ? plo_sheet_->result()
+                                                                      : setup_->range(seat);
   return save_range_file(library_root, n, text, error);
 }
 
@@ -781,13 +951,19 @@ bool TreeTabModel::commit_checked(const std::string& spot, const std::string& la
 // ---------------------------------------------------------------------------------------------------------
 
 std::vector<TreeTabModel::TreeConfig> TreeTabModel::tree_configs(const std::vector<SpotTemplate>& bundled,
-                                                                 const std::filesystem::path& library_root) {
+                                                                 const std::filesystem::path& library_root,
+                                                                 std::string_view variant_family) {
   using K = TreeConfig::Kind;
   std::vector<TreeConfig> out;
   out.push_back({"Templates", 0, K::kFolder, {}, {}});
-  for (const auto& t : setup_templates({})) out.push_back({t.title, 1, K::kBuiltin, {}, t.id});
-  for (const auto& t : bundled)
-    if (t.builtin) out.push_back({t.title, 1, K::kSpot, t.path, {}});
+  for (const auto& t : setup_templates({}, variant_family)) out.push_back({t.title, 1, K::kBuiltin, {}, t.id});
+  const bool want_omaha = variant_family == "omaha";
+  for (const auto& t : bundled) {
+    if (!t.builtin) continue;
+    bool file_omaha = false;
+    if (const auto d = load_spot_document(t.path)) file_omaha = is_omaha_spot(d->spot_json);
+    if (file_omaha == want_omaha) out.push_back({t.title, 1, K::kSpot, t.path, {}});
+  }
   if (!library_root.empty()) scan_trees(library_folder(library_root, LibraryFolder::kTrees), 0, out);
   return out;
 }
@@ -801,9 +977,10 @@ bool TreeTabModel::load_tree_config(const TreeConfig& c, std::string* message, s
   std::string spot, err;
   std::optional<SpotDocument> saved;  // kSpot: the whole file
   if (c.kind == K::kBuiltin) {
-    for (const auto& t : setup_templates({}))
-      if (t.id == c.template_id)
-        if (const auto next = apply_setup_template(cur, t, &err)) spot = *next;
+    for (const std::string_view fam : {std::string_view("nlhe"), std::string_view("omaha")})
+      for (const auto& t : setup_templates({}, fam))
+        if (t.id == c.template_id)
+          if (const auto next = apply_setup_template(cur, t, &err)) spot = *next;
   } else if (c.kind == K::kSpot) {
     gs::api::Status st;
     if (auto d = load_spot_document(c.file, &st)) {
@@ -929,13 +1106,91 @@ void TreeTabModel::request_estimate() {
   const std::string key = estimate_cache_key(seen_.spot_json, o);
   if (key == estimate_key_) return;
   estimate_key_ = key;
+  last_est_host_bytes_ = 0;
+  last_est_avail_bytes_ = 0;
   estimator_->request(seen_.spot_json, o);
   if (estimate_.state != EstimateView::State::kNone) estimate_.state = EstimateView::State::kPending;
 }
 
+void TreeTabModel::schedule_range_count(int seat, const std::string& variant, const std::string& text,
+                                        const std::vector<int32_t>& board, bool immediate) {
+  RangeCountSlot& sl = range_slots_[size_t(seat & 1)];
+  std::string key = variant + "|" + text + "|";
+  for (int32_t c : board) key += std::to_string(c) + ",";
+  if ((sl.pending_debounce || sl.inflight) && sl.pending_key == key) return;
+  sl.pending_key = key;
+  sl.variant = variant;
+  sl.text = text;
+  sl.board = board;
+  sl.dirty_at = Clock::now();
+  sl.show_counting = false;
+  sl.epoch->fetch_add(1, std::memory_order_relaxed);
+  sl.inflight = false;
+  sl.pending_debounce = true;
+  if (immediate) dispatch_range_count(seat & 1, sl.dirty_at);
+}
+
+void TreeTabModel::dispatch_range_count(int seat, Clock::time_point /*now*/) {
+  RangeCountSlot& sl = range_slots_[size_t(seat & 1)];
+  sl.pending_debounce = false;
+  sl.inflight = true;
+  const uint64_t ep = sl.epoch->fetch_add(1, std::memory_order_relaxed) + 1;
+  sl.dispatched_epoch = ep;
+  const std::string key = sl.pending_key;
+  const std::string spot_json = seen_.spot_json;
+  const std::string text = sl.text;
+  const std::string id = seat == 0 ? "range.oop" : "range.ip";
+  auto epoch_ptr = sl.epoch;
+  auto alive = alive_;
+  UiPoster post = post_;
+  range_worker_->submit([this, seat, ep, key, spot_json, text, id, epoch_ptr, alive, post]() {
+    if (epoch_ptr->load(std::memory_order_relaxed) != ep) return;
+    const auto setup = SpotSetup::parse(spot_json);
+    if (!setup) return;
+    const FieldCheck res = setup->check(id, text);
+    if (epoch_ptr->load(std::memory_order_relaxed) != ep) return;
+    post([this, seat, ep, key, id, res, alive]() {
+      if (!alive->load(std::memory_order_acquire)) return;
+      RangeCountSlot& slot = range_slots_[size_t(seat & 1)];
+      if (slot.dispatched_epoch != ep || slot.pending_key != key) return;
+      slot.inflight = false;
+      slot.show_counting = false;
+      slot.cached_key = key;
+      slot.cached_check = res;
+      slot.has_cached = true;
+      Field& f = row(id);
+      f.check = f.text == f.value ? merge(res, diags_, id) : res;
+      ++revision_;
+      if (on_changed) on_changed();
+    });
+  });
+}
+
 bool TreeTabModel::tick(Clock::time_point now) {
   sync();
-  return estimator_->tick(now);
+  bool did = estimator_->tick(now);
+  if (is_omaha()) {
+    for (int s = 0; s < 2; ++s) {
+      RangeCountSlot& sl = range_slots_[size_t(s)];
+      if (sl.pending_debounce && now - sl.dirty_at >= std::chrono::milliseconds(150)) {
+        dispatch_range_count(s, now);
+        did = true;
+      }
+      if ((sl.pending_debounce || sl.inflight) && !sl.show_counting &&
+          now - sl.dirty_at >= std::chrono::milliseconds(300)) {
+        sl.show_counting = true;
+        Field& f = row(s == 0 ? "range.oop" : "range.ip");
+        if (f.check.ok()) f.check.summary = "counting…";
+        ++revision_;
+        did = true;
+      }
+    }
+  }
+  if (plo_sheet_ && plo_sheet_->tick(now)) {
+    ++revision_;
+    did = true;
+  }
+  return did;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -999,14 +1254,70 @@ bool TreeTabModel::open_sheet(int seat) {
   const int other = 1 - seat;
   const Field& f = field(seat == 0 ? "range.oop" : "range.ip");
   const Field& of = field(other == 0 ? "range.oop" : "range.ip");
-  sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask(),
-                                        of.value, setup_->seat_label(other));
+  sheet_.reset();
+  plo_sheet_.reset();
+  if (is_omaha()) {
+    plo_sheet_ = std::make_unique<PloRangeSheet>(seat, "Range: " + setup_->seat_label(seat), setup_->variant(),
+                                                 f.value, setup_->board(), of.value, setup_->seat_label(other));
+    auto alive = alive_;
+    plo_sheet_->enable_async(post_, [this, alive]() {
+      if (!alive->load(std::memory_order_acquire)) return;
+      ++revision_;
+      if (on_changed) on_changed();
+    });
+  } else {
+    sheet_ = std::make_unique<RangeSheet>(seat, "Range: " + setup_->seat_label(seat), f.value, setup_->board_mask(),
+                                          of.value, setup_->seat_label(other));
+  }
   sheet_error_.clear();
   ++revision_;
   return true;
 }
 
 bool TreeTabModel::close_sheet(bool apply, std::string* error) {
+  if (plo_sheet_) {
+    ++revision_;
+    if (apply) plo_sheet_->flush_eval();
+    if (apply && plo_sheet_->changed() && setup_) {
+      const int seat = plo_sheet_->seat();
+      const int other = 1 - seat;
+      if (!plo_sheet_->read_only_node_weights()) {
+        const FieldCheck c = setup_->check(seat == 0 ? "range.oop" : "range.ip", plo_sheet_->result());
+        if (c.state == FieldState::kError) {
+          sheet_error_ = c.message;
+          plo_sheet_error_text_ = plo_sheet_->result();
+          plo_sheet_error_other_text_ = plo_sheet_->other_result();
+          if (error) *error = c.message;
+          return false;
+        }
+      }
+      if (plo_sheet_->other_changed()) {
+        const FieldCheck oc = setup_->check(other == 0 ? "range.oop" : "range.ip", plo_sheet_->other_result());
+        if (oc.state == FieldState::kError) {
+          sheet_error_ = setup_->seat_label(other) + ": " + oc.message;
+          plo_sheet_error_text_ = plo_sheet_->result();
+          plo_sheet_error_other_text_ = plo_sheet_->other_result();
+          if (error) *error = sheet_error_;
+          return false;
+        }
+      }
+    }
+    std::unique_ptr<PloRangeSheet> ps = std::move(plo_sheet_);
+    sheet_error_.clear();
+    if (!apply || !ps->changed()) return false;
+    const int seat = ps->seat();
+    const int other = 1 - seat;
+    if (ps->other_changed()) {
+      return set_values("Edit & Swap Ranges", {{seat == 0 ? "range.oop" : "range.ip", ps->result()},
+                                               {other == 0 ? "range.oop" : "range.ip", ps->other_result()}});
+    }
+    if (ps->stored_as_weights()) {
+      const auto next = setup_->with_range(seat, ps->result());
+      return next && commit(seat == 0 ? "range.oop" : "range.ip",
+                            std::string("Edit ") + (seat == 0 ? "OOP" : "IP") + " Range", *next);
+    }
+    return set_range(seat, ps->result(), std::string("Edit ") + (seat == 0 ? "OOP" : "IP") + " Range");
+  }
   if (!sheet_) return false;
   ++revision_;
   if (apply && sheet_->changed() && setup_) {
@@ -1076,6 +1387,9 @@ std::optional<std::filesystem::path> TreeTabModel::save_hand_order(const std::fi
 }
 
 std::string TreeTabModel::sheet_error() const {
+  if (plo_sheet_ && !sheet_error_.empty() && plo_sheet_->result() == plo_sheet_error_text_ &&
+      plo_sheet_->other_result() == plo_sheet_error_other_text_)
+    return sheet_error_;
   return sheet_ && !sheet_error_.empty() && sheet_->weights() == sheet_error_weights_ &&
                  sheet_->other_weights() == sheet_error_other_weights_
              ? sheet_error_

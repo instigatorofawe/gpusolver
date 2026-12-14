@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "app/hand_math.hpp"
+#include "app/spot_setup.hpp"
 #include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/poker.hpp"
 
@@ -130,7 +131,7 @@ DrawRow draw_row_of(uint16_t flags, int combo) {
 // ---- State ------------------------------------------------------------------------------------------------------
 
 bool FilterSet::empty() const {
-  if (!picks.empty() || !trim(typed).empty() || !trim(hand_expr).empty()) return false;
+  if (!picks.empty() || !trim(typed).empty() || !trim(hand_expr).empty() || suit_classes != 0) return false;
   for (const uint8_t s : suits)
     if (s != 0 && s != 0xF) return false;
   return true;
@@ -712,8 +713,9 @@ CustomParse parse_custom_groups(std::string_view text) {
         g.name = l, g.expression = l;
       } else {
         g.name = trim(std::string_view(l).substr(0, semi));
-        g.expression = trim(std::string_view(l).substr(semi + 1));
+        g.expression = trim(normalize_suit_symbols(std::string_view(l).substr(semi + 1)));
       }
+      if (semi == std::string::npos) g.expression = normalize_suit_symbols(g.expression);
       if (g.name.empty()) g.name = g.expression;
       if (g.name.find('"') != std::string::npos)
         out.errors.push_back("line " + std::to_string(no) + ": a name cannot contain '\"'");
@@ -752,18 +754,237 @@ std::string custom_groups_text(const CustomGroups& groups) {
 
 // ---- PLO --------------------------------------------------------------------------------------------------
 
-std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error) {
-  static constexpr std::string_view kGroups[] = {"made", "draw", "flag", "eq", "ev"};
+namespace {
+
+const gs::api::CategoryDefs& plo_defs() {
+  static const gs::api::CategoryDefs d = gs::api::category_defs("plo/1");
+  return d;
+}
+
+std::string plo_pair_pl2(std::string_view key, std::string_view variant) {
+  const int k = variant == "plo5" ? 5 : variant == "plo6" ? 6 : 4;
+  if (key == "no_pair") return "$np";
+  if (key == "one_pair") return "$1p";
+  if (key == "two_pair") return "$2p";
+  if (key == "trips") return "RRR" + std::string(size_t(std::max(0, k - 3)), '*') + "!RRRR" +
+                             std::string(size_t(std::max(0, k - 4)), '*');
+  if (key == "quads") return "RRRR" + std::string(size_t(std::max(0, k - 4)), '*');
+  return "";
+}
+
+std::string plo_suits_key_pl2(std::string_view key, std::string_view variant) {
+  for (const auto& c : plo_suit_chips(variant)) {
+    if ((c.chip == PloSuitChip::kDs && key == "double_suited") ||
+        (c.chip == PloSuitChip::kSs && key == "single_suited") ||
+        (c.chip == PloSuitChip::kRainbow && key == "rainbow") ||
+        (c.chip == PloSuitChip::kThreeSuited && key == "three_suited") ||
+        (c.chip == PloSuitChip::kMonotone && key == "monotone") ||
+        (c.chip == PloSuitChip::kTripleSuited && key == "triple_suited"))
+      return c.pl2;
+  }
+  return "";
+}
+
+const CustomGroup* find_custom_group(const CustomGroups& custom, std::string_view name) {
+  for (const auto& g : custom)
+    if (g.name == name) return &g;
+  return nullptr;
+}
+
+// Expands `"Custom Name"` references in a PLO filter expression using `custom`, checking for cycles.
+// Returns nullopt on error (setting error / pos / len).
+std::optional<std::string> expand_plo_custom_refs(std::string_view text, const std::string& variant,
+                                                  const CustomGroups& custom, std::vector<std::string>& stack,
+                                                  std::string& error, int& error_pos, int& error_len) {
   std::string out;
-  for (const auto& p : picks)
-    if (row_group(p.row) == "custom" && error && error->empty())
-      *error = "custom groups are not available for PLO yet";
+  out.reserve(text.size());
+  size_t i = 0;
+  bool in_brace = false;
+  while (i < text.size()) {
+    const char c = text[i];
+    if (c == '{') {
+      in_brace = true;
+      out += c;
+      ++i;
+      continue;
+    }
+    if (c == '}') {
+      in_brace = false;
+      out += c;
+      ++i;
+      continue;
+    }
+    if (!in_brace && c == '"') {
+      const size_t close = text.find('"', i + 1);
+      if (close == std::string_view::npos) {
+        error = "missing closing quote";
+        error_pos = int(i);
+        error_len = 1;
+        return std::nullopt;
+      }
+      const std::string name(text.substr(i + 1, close - i - 1));
+      const CustomGroup* g = find_custom_group(custom, name);
+      if (!g) {
+        error = "unknown custom group '" + name + "'";
+        error_pos = int(i);
+        error_len = int(close - i + 1);
+        return std::nullopt;
+      }
+      if (std::find(stack.begin(), stack.end(), name) != stack.end()) {
+        error = "custom group \"" + name + "\" refers to itself";
+        error_pos = int(i);
+        error_len = int(close - i + 1);
+        return std::nullopt;
+      }
+      stack.push_back(name);
+      std::string sub_err;
+      int sub_pos = -1, sub_len = 0;
+      const auto sub = expand_plo_custom_refs(g->expression, variant, custom, stack, sub_err, sub_pos, sub_len);
+      stack.pop_back();
+      if (!sub) {
+        error = "custom group \"" + name + "\": " + sub_err;
+        error_pos = int(i);
+        error_len = int(close - i + 1);
+        return std::nullopt;
+      }
+      const gs::api::HandFilterCheck chk = gs::api::check_hand_filter(variant, *sub);
+      if (!chk.status.ok()) {
+        error = "custom group \"" + name + "\": " + chk.status.message;
+        error_pos = int(i);
+        error_len = int(close - i + 1);
+        return std::nullopt;
+      }
+      if (chk.whole_pl2)
+        out += "{" + chk.normalized + "}";
+      else
+        out += "(" + chk.normalized + ")";
+      i = close + 1;
+      continue;
+    }
+    out += c;
+    ++i;
+  }
+  return out;
+}
+
+std::string wrap_plo_custom_term(const CustomGroup& g, const std::string& variant, const CustomGroups& custom,
+                                 std::string* error) {
+  std::vector<std::string> stack{g.name};
+  std::string sub_err;
+  int sub_pos = -1, sub_len = 0;
+  const auto sub = expand_plo_custom_refs(g.expression, variant, custom, stack, sub_err, sub_pos, sub_len);
+  if (!sub) {
+    if (error && error->empty()) *error = "custom group \"" + g.name + "\": " + sub_err;
+    return "";
+  }
+  const gs::api::HandFilterCheck chk = gs::api::check_hand_filter(variant, *sub);
+  if (!chk.status.ok()) {
+    if (error && error->empty()) *error = "custom group \"" + g.name + "\": " + chk.status.message;
+    return "";
+  }
+  return chk.whole_pl2 ? ("{" + chk.normalized + "}") : ("(" + chk.normalized + ")");
+}
+
+}  // namespace
+
+std::vector<PloSuitChipDef> plo_suit_chips(std::string_view variant) {
+  if (variant == "plo5") {
+    return {
+        {PloSuitChip::kDs, "ds", "ds", "Double-suited ($ds: two suits of 2 cards)", "$ds"},
+        {PloSuitChip::kSs, "ss", "ss", "Single-suited ($ss: one suit of 2 cards)", "$ss"},
+        {PloSuitChip::kThreeSuited, "3s", "3s", "Three-suited (three cards of one suit)", "xxx**!xxxx*"},
+        {PloSuitChip::kMonotone, "m", "m", "Monotone (four or more of one suit)", "xxxx*"},
+    };
+  }
+  if (variant == "plo6") {
+    return {
+        {PloSuitChip::kDs, "ds", "ds", "Double-suited ($ds: two suits of 2 cards)", "$ds"},
+        {PloSuitChip::kTripleSuited, "ts", "ts", "Triple-suited (three suits of 2 cards)", "xxyyzz"},
+        {PloSuitChip::kThreeSuited, "3s", "3s", "Three-suited (three cards of one suit)", "xxx***!xxxx**"},
+        {PloSuitChip::kMonotone, "m", "m", "Monotone (four or more of one suit)", "xxxx**"},
+    };
+  }
+  return {
+      {PloSuitChip::kDs, "ds", "ds", "Double-suited ($ds: xxyy)", "$ds"},
+      {PloSuitChip::kSs, "ss", "ss", "Single-suited ($ss: xxyz)", "$ss"},
+      {PloSuitChip::kRainbow, "r", "r", "Rainbow ($r: wxyz)", "$r"},
+      {PloSuitChip::kThreeSuited, "3s", "3s", "Three-suited (xxxy)", "xxxy"},
+      {PloSuitChip::kMonotone, "m", "m", "Monotone (xxxx)", "xxxx"},
+  };
+}
+
+FilterSet toggled_suit_class(const FilterSet& f, PloSuitChip chip, bool solo, std::string_view variant) {
+  FilterSet out = f;
+  const uint8_t bit = uint8_t(1u << uint8_t(chip));
+  if (solo) {
+    out.suit_classes = (out.suit_classes == bit) ? 0u : bit;
+  } else {
+    out.suit_classes = uint8_t(out.suit_classes ^ bit);
+  }
+  if (out.suit_classes != 0 && plo_suit_class_expr(out.suit_classes, variant).empty()) out.suit_classes = 0;
+  return out;
+}
+
+std::string combine_plo_filters(const std::string& a, const std::string& b, const std::string& variant) {
+  if (a.empty()) return b;
+  if (b.empty()) return a;
+  const std::string& v = variant.empty() ? std::string("plo4") : variant;
+  auto wrap = [&](const std::string& x) -> std::string {
+    const auto chk = gs::api::check_hand_filter(v, x);
+    if (chk.status.ok() && chk.whole_pl2) return "{" + x + "}";
+    return "(" + x + ")";
+  };
+  return wrap(a) + " && " + wrap(b);
+}
+
+std::string plo_suit_class_expr(uint8_t suit_classes, std::string_view variant) {
+  if (suit_classes == 0) return "";
+  const auto chips = plo_suit_chips(variant);
+  std::string out;
+  size_t active = 0;
+  for (const auto& c : chips) {
+    if ((suit_classes & (1u << uint8_t(c.chip))) != 0) {
+      if (!out.empty()) out += ",";
+      out += c.pl2;
+      ++active;
+    }
+  }
+  if (active == 0 || active == chips.size()) return "";
+  return out;
+}
+
+std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error, const CustomGroups& custom,
+                                 const std::string& variant) {
+  const std::string v = variant.empty() ? "plo4" : variant;
+  static constexpr std::string_view kGroups[] = {"made", "draw", "flag", "pair", "suits", "eq", "ev", "custom"};
+  std::string out;
   for (const std::string_view g : kGroups) {
     std::string pos, neg;
     int npos = 0;
     for (const auto& p : picks) {
       if (row_group(p.row) != g || p.row.size() <= g.size() + 1) continue;
-      const std::string t = g == "eq" || g == "ev" ? row_term(p.row) : p.row;
+      const std::string_view val = std::string_view(p.row).substr(g.size() + 1);
+      std::string t;
+      if (g == "eq" || g == "ev") {
+        t = row_term(p.row);
+      } else if (g == "pair") {
+        const std::string pat = plo_pair_pl2(val, v);
+        if (!pat.empty()) t = "{" + pat + "}";
+      } else if (g == "suits") {
+        const std::string pat = plo_suits_key_pl2(val, v);
+        if (!pat.empty()) t = "{" + pat + "}";
+      } else if (g == "custom") {
+        const CustomGroup* cg = find_custom_group(custom, val);
+        if (!cg) {
+          if (error && error->empty())
+            *error = custom.empty() ? "custom groups are not available for this query"
+                                    : "unknown custom group '" + std::string(val) + "'";
+          continue;
+        }
+        t = wrap_plo_custom_term(*cg, v, custom, error);
+      } else {
+        t = p.row;
+      }
       if (t.empty()) continue;
       const bool compound = t.find(' ') != std::string::npos;
       if (p.negated) {
@@ -773,14 +994,58 @@ std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string*
         ++npos;
       }
     }
-    if (npos == 1 && pos.starts_with("(")) pos = pos.substr(1, pos.size() - 2);
+    if (npos == 1 && pos.starts_with("(") && pos.ends_with(")")) pos = pos.substr(1, pos.size() - 2);
     for (const std::string& c : {pos, neg})
       if (!c.empty()) out += (out.empty() ? "" : " && ") + ("(" + c + ")");
   }
   return out;
 }
 
-PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant) {
+std::string plo_filter_display_expression(const FilterSet& f, std::string_view variant) {
+  if (f.picks.empty()) return trim(f.typed);
+  const std::string_view v = variant.empty() ? "plo4" : variant;
+  static constexpr std::string_view kGroups[] = {"made", "draw", "flag", "pair", "suits", "eq", "ev", "custom"};
+  std::string out;
+  for (const std::string_view g : kGroups) {
+    std::string pos, neg;
+    int npos = 0;
+    for (const auto& p : f.picks) {
+      if (row_group(p.row) != g || p.row.size() <= g.size() + 1) continue;
+      const std::string_view val = std::string_view(p.row).substr(g.size() + 1);
+      std::string t;
+      if (g == "eq" || g == "ev") {
+        t = row_term(p.row);
+      } else if (g == "custom") {
+        t = "\"" + std::string(val) + "\"";
+      } else if (g == "pair") {
+        const std::string pat = plo_pair_pl2(val, v);
+        if (!pat.empty()) t = "{" + pat + "}";
+      } else if (g == "suits") {
+        const std::string pat = plo_suits_key_pl2(val, v);
+        if (!pat.empty()) t = "{" + pat + "}";
+      } else if (g == "flag") {
+        // Keep flag: prefix so overlapping flags do not collide with exclusive draw classes in FilterParser.
+        t = "flag:" + std::string(val);
+      } else {
+        t = std::string(val);
+      }
+      if (t.empty()) continue;
+      const bool compound = t.find(' ') != std::string::npos;
+      if (p.negated) {
+        neg += (neg.empty() ? "" : " && ") + std::string("!") + (compound ? "(" + t + ")" : t);
+      } else {
+        pos += (pos.empty() ? "" : " || ") + (t.find("&&") != std::string::npos ? "(" + t + ")" : t);
+        ++npos;
+      }
+    }
+    if (npos == 1 && pos.starts_with("(") && pos.ends_with(")")) pos = pos.substr(1, pos.size() - 2);
+    for (const std::string& c : {pos, neg})
+      if (!c.empty()) out += (out.empty() ? "" : " && ") + ("(" + c + ")");
+  }
+  return out;
+}
+
+PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant, const CustomGroups& custom) {
   PloFilterText out;
   auto set_error = [&](const char* part, const gs::api::HandFilterCheck& c, int shift) {
     out.error_part = part;
@@ -793,15 +1058,41 @@ PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant) {
       if (d.severity == 1) d.offset -= shift, out.warnings.push_back(std::move(d));
   };
   for (const uint8_t s : f.suits) out.suits_ignored |= s != 0 && s != 0xF;
-  // The typed / picks part.
+  // The typed / picks part. Preserve leading whitespace on typed text so error_pos aligns with normalized input,
+  // and check syntax on the unexpanded text first so custom-group expansion never shifts error byte offsets.
   std::string main;
   bool main_pl2 = false;
   const bool picks = !f.picks.empty();
   std::string pick_error;
-  const std::string src = picks ? plo_picks_expression(f.picks, &pick_error) : trim(f.typed);
+  std::string raw_src = picks ? plo_picks_expression(f.picks, &pick_error, custom, variant)
+                              : normalize_suit_symbols(f.typed);
+  std::string src = raw_src;
+  const bool non_empty_raw = !trim(raw_src).empty();
+  if (!picks && non_empty_raw && raw_src.find('"') != std::string::npos) {
+    // First validate outer syntax & non-custom terms against raw_src for exact error offsets.
+    const gs::api::HandFilterCheck raw_chk = gs::api::check_hand_filter(variant, raw_src);
+    if (!raw_chk.status.ok()) {
+      set_error("typed", raw_chk, 0);
+      src.clear();
+    } else {
+      std::vector<std::string> stack;
+      std::string cerr;
+      int cpos = -1, clen = 0;
+      const auto expanded = expand_plo_custom_refs(raw_src, variant, custom, stack, cerr, cpos, clen);
+      if (!expanded) {
+        out.error_part = "typed";
+        out.error = cerr;
+        out.error_pos = cpos;
+        out.error_len = clen;
+        src.clear();
+      } else {
+        src = *expanded;
+      }
+    }
+  }
   if (!pick_error.empty()) {
     out.error_part = "picks", out.error = pick_error;
-  } else if (!src.empty()) {
+  } else if (!src.empty() && !trim(src).empty() && out.error.empty()) {
     const gs::api::HandFilterCheck c = gs::api::check_hand_filter(variant, src);
     if (!c.status.ok()) {
       set_error(picks ? "picks" : "typed", c, 0);
@@ -813,7 +1104,7 @@ PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant) {
   }
   // hand_expr: one PL2 expression, checked inside braces (offsets shifted back by the brace).
   std::string hand;
-  if (const std::string he = trim(f.hand_expr); !he.empty()) {
+  if (const std::string he = trim(normalize_suit_symbols(f.hand_expr)); !he.empty()) {
     gs::api::HandFilterCheck c;
     if (he.find_first_of("{}") != std::string::npos) {
       c.status = {gs::api::Code::kParseError, "a hand expression has no braces", "1"};
@@ -828,12 +1119,138 @@ PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant) {
       add_warnings(c, 1);
     }
   }
-  if (!main.empty() && !hand.empty())
-    out.text = (main_pl2 ? "{" + main + "}" : "(" + main + ")") + " && " + hand;
-  else if (!main.empty())
-    out.text = main;
-  else
-    out.text = hand;
+  // PL7c: suit-class chips as a separate ANDed PL2 clause.
+  std::string suit_clause;
+  if (const std::string sc = plo_suit_class_expr(f.suit_classes, variant); !sc.empty()) {
+    const gs::api::HandFilterCheck c = gs::api::check_hand_filter(variant, "{" + sc + "}");
+    if (c.status.ok()) suit_clause = c.normalized;
+  }
+  auto join_and = [](std::string& acc, bool& acc_pl2, const std::string& next, bool next_pl2) {
+    if (next.empty()) return;
+    if (acc.empty()) {
+      acc = next;
+      acc_pl2 = next_pl2;
+      return;
+    }
+    const std::string left = acc_pl2 ? "{" + acc + "}" : "(" + acc + ")";
+    const std::string right = next_pl2 ? "{" + next + "}" : next;
+    acc = left + " && " + right;
+    acc_pl2 = false;
+  };
+  bool acc_pl2 = false;
+  join_and(out.text, acc_pl2, main, main_pl2);
+  join_and(out.text, acc_pl2, hand, false);
+  join_and(out.text, acc_pl2, suit_clause, false);
+  return out;
+}
+
+std::string plo_filter_caption(const FilterSet& f, const PloFilterText& compiled, std::string_view variant) {
+  std::vector<std::string> parts;
+  if (!f.picks.empty()) {
+    auto label_for = [](std::string_view row_id) -> std::string {
+      const std::string_view g = row_group(row_id);
+      const std::string_view v = g.empty() ? row_id : row_id.substr(g.size() + 1);
+      if (g == "made") {
+        for (const auto& d : plo_defs().made)
+          if (d.key == v) return d.label;
+      } else if (g == "draw") {
+        for (const auto& d : plo_defs().draw_classes)
+          if (d.key == v) return d.label;
+      } else if (g == "flag") {
+        for (const auto& d : plo_defs().draw_flags)
+          if (d.key == v) return d.label;
+      }
+      return std::string(v);
+    };
+    std::string ps;
+    for (const auto& p : f.picks) {
+      if (!ps.empty()) ps += ", ";
+      if (p.negated) ps += "not ";
+      ps += label_for(p.row);
+    }
+    if (!ps.empty()) parts.push_back(std::move(ps));
+  } else if (!trim(f.typed).empty() && compiled.error.empty()) {
+    parts.push_back(compiled.whole_pl2 ? ("{" + trim(f.typed) + "}") : trim(f.typed));
+  }
+  if (!trim(f.hand_expr).empty()) parts.push_back("{" + trim(f.hand_expr) + "}");
+  if (!plo_suit_class_expr(f.suit_classes, variant).empty()) {
+    std::string sc;
+    for (const auto& c : plo_suit_chips(variant)) {
+      if ((f.suit_classes & (1u << uint8_t(c.chip))) != 0) {
+        if (!sc.empty()) sc += ", ";
+        sc += c.label;
+      }
+    }
+    if (!sc.empty()) parts.push_back(std::move(sc));
+  }
+  if (parts.empty()) return "";
+  std::string out = "Filter: ";
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i > 0) out += " · ";
+    out += parts[i];
+  }
+  return out;
+}
+
+CustomGroups default_plo_custom_groups() {
+  return {
+      {"AAxx", "AA"},
+      {"KKxx", "KK"},
+      {"Rundowns", "$0g"},
+      {"Double-suited aces", "AA:$ds"},
+      {"Broadways", "[A-T][A-T][A-T][A-T]"},
+  };
+}
+
+CustomParse parse_plo_custom_groups(std::string_view text, const std::string& variant) {
+  CustomParse out;
+  std::vector<std::pair<int, CustomGroup>> lines;
+  int no = 0;
+  size_t start = 0;
+  while (start <= text.size()) {
+    const size_t nl = text.find('\n', start);
+    const std::string_view line = text.substr(start, nl == std::string_view::npos ? std::string_view::npos : nl - start);
+    ++no;
+    const std::string l = trim(line);
+    if (!l.empty()) {
+      const size_t semi = l.find(';');
+      CustomGroup g;
+      if (semi == std::string::npos) {
+        g.name = l, g.expression = l;
+      } else {
+        g.name = trim(std::string_view(l).substr(0, semi));
+        g.expression = trim(normalize_suit_symbols(std::string_view(l).substr(semi + 1)));
+      }
+      if (semi == std::string::npos) g.expression = normalize_suit_symbols(g.expression);
+      if (g.name.empty()) g.name = g.expression;
+      if (g.name.find('"') != std::string::npos)
+        out.errors.push_back("line " + std::to_string(no) + ": a name cannot contain '\"'");
+      else if (g.expression.empty())
+        out.errors.push_back("line " + std::to_string(no) + ": no expression after ';'");
+      else
+        lines.emplace_back(no, std::move(g));
+    }
+    if (nl == std::string_view::npos) break;
+    start = nl + 1;
+  }
+  for (const auto& [n, g] : lines) out.groups.push_back(g);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    for (size_t j = 0; j < i; ++j)
+      if (lines[j].second.name == lines[i].second.name)
+        out.errors.push_back("line " + std::to_string(lines[i].first) + ": the name \"" + lines[i].second.name +
+                             "\" is used twice");
+    std::vector<std::string> stack{lines[i].second.name};
+    std::string err;
+    int pos = -1, len = 0;
+    const auto expanded = expand_plo_custom_refs(lines[i].second.expression, variant, out.groups, stack, err, pos, len);
+    if (!expanded) {
+      out.errors.push_back("line " + std::to_string(lines[i].first) + ": " + err);
+    } else {
+      const gs::api::HandFilterCheck chk = gs::api::check_hand_filter(variant, *expanded);
+      if (!chk.status.ok())
+        out.errors.push_back("line " + std::to_string(lines[i].first) + ": " + chk.status.message);
+    }
+  }
   return out;
 }
 
@@ -844,6 +1261,100 @@ std::string filter_syntax_help() {
          "Hands: A (any hand with an ace), AKs, QQ+, AhKh, A5s-A2s.\n"
          "Combine: a || b (either), a && b (both), !a (not), parentheses.\n"
          "Example: (top_pair || overpair) && !(flush_draw)";
+}
+
+std::string plo_filter_syntax_help() {
+  return "PLO hand expression (whole box, or in {…} inside a compound filter):\n"
+         "  Patterns: AA**, AK**:$ds, [A-T][A-T], RROO, AxKxQyJz, AsKhQdJc\n"
+         "  Macros: $ds (xxyy, double-suited), $ss (xxyz, single-suited), $r (wxyz, rainbow),\n"
+         "          $np (!RR, no pair), $1p (one pair), $2p (two pair), $0g/$1g/$2g (rundowns).\n"
+         "  Top-%: 15%, 5%-15%, 15%plo4_eq_v1. Operators: , (union), : (and), ! (not), @50 (weight).\n"
+         "Categories: made:top_set, draw:wrap, flag:nuts, flag:nut_flush_blocker, \"Custom group\".\n"
+         "Values: eq >= 50 (equity %), ev > 25 (EV in % of pot). Combine with &&, ||, !, ( ).\n"
+         "Example: {AA**:$ds} && (top_set || wrap)";
+}
+
+// ---- LiveFilterEditor (plo_ui.md §6.1, D-8) ----------------------------------------------------------------
+
+void LiveFilterEditor::set_committed(const FilterSet& f) {
+  committed_ = f;
+  draft_.clear();
+  error_.clear();
+  error_pos_ = -1;
+  error_len_ = 0;
+  using_last_valid_ = false;
+  converted_suits_ = false;
+}
+
+bool LiveFilterEditor::edit(const std::string& text, bool is_omaha, const std::string& variant,
+                            const CustomGroups& custom) {
+  converted_suits_ = false;
+  std::string t = is_omaha ? normalize_suit_symbols(text, &converted_suits_) : text;
+  draft_ = t;
+  while (!t.empty() && (t.back() == ' ' || t.back() == '\n' || t.back() == '\r')) t.pop_back();
+  const std::string trimmed = trim(t);
+  if (trimmed.empty()) {
+    error_.clear();
+    error_pos_ = -1;
+    error_len_ = 0;
+    using_last_valid_ = false;
+    const FilterSet next = with_typed(committed_, "");
+    if (next == committed_) return false;
+    committed_ = next;
+    return true;
+  }
+  if (is_omaha) {
+    // Pass untrimmed normalized text to plo_filter_text so error_pos aligns with draft_.
+    FilterSet probe = with_typed(committed_, t);
+    const std::string v = variant.empty() ? "plo4" : variant;
+    const PloFilterText p = plo_filter_text(probe, v, custom);
+    if (!p.error.empty() && p.error_part == "typed") {
+      // Keep the last valid committed filter while typing (D-8).
+      error_ = p.error;
+      error_pos_ = p.error_pos;
+      error_len_ = p.error_len;
+      using_last_valid_ = true;
+      return false;
+    }
+    error_.clear();
+    error_pos_ = -1;
+    error_len_ = 0;
+    using_last_valid_ = false;
+    const std::string cur_disp = plo_filter_display_expression(committed_, v);
+    if (trimmed == cur_disp) return false;
+    committed_ = with_typed(committed_, trimmed);
+    return true;
+  }
+  const FilterParse p = parse_filter(trimmed, custom);
+  if (!p.ok()) {
+    error_ = "Column " + std::to_string(p.error_pos + 1) + ": " + p.error;
+    error_pos_ = p.error_pos;
+    error_len_ = 1;
+    using_last_valid_ = true;
+    return false;
+  }
+  error_.clear();
+  error_pos_ = -1;
+  error_len_ = 0;
+  using_last_valid_ = false;
+  if (trimmed == filter_expression(committed_)) return false;
+  committed_ = with_typed(committed_, trimmed);
+  return true;
+}
+
+bool LiveFilterEditor::commit(bool is_omaha, const std::string& variant, const CustomGroups& custom) {
+  (void)is_omaha;
+  (void)variant;
+  (void)custom;
+  if (!using_last_valid_) return false;
+  // Committing with an invalid expression drops the typed hand clause and clears error/draft (plo_ui.md §6.1, D-8).
+  using_last_valid_ = false;
+  error_.clear();
+  error_pos_ = -1;
+  error_len_ = 0;
+  draft_.clear();
+  committed_ = with_typed(committed_, "");
+  return true;
 }
 
 }  // namespace gs::app

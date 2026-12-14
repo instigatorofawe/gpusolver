@@ -82,13 +82,17 @@ class PreflopTabModel {
   void set_flag(std::string_view id, bool on);  // "pf.open_limps"; "pf.postflop" (MC7b)
   bool choice_enabled(std::string_view id) const;
 
-  // ---- Presets (the centre column).
-  const std::vector<PreflopPreset>& presets() const { return preflop_presets(); }
+  // ---- Presets (the centre column). Filtered by variant family (PL7a: PLO documents list plo_preflop_presets()).
+  const std::vector<PreflopPreset>& presets() const;
   int preset_selected() const;  // the preset the document equals, -1 when none
   void load_preset(size_t index);
 
   // ---- What the setup means (read-only lines of the left column).
   const PreflopSetup& setup() const { return setup_; }
+  bool is_omaha() const { return is_omaha_variant(setup_.variant); }
+  bool is_pot_limit() const { return setup_.limit == "pl"; }
+  // PL7a: muted game caption beside "Preflop game" ("PLO4 · pot-limit"); empty for NLHE no-limit (NLHE unchanged).
+  std::string game_label() const;
   bool readable() const { return readable_; }  // false: not a preflop spot this tab reads (controls disabled)
   std::string seats_line() const;                // "UTG 100bb · HJ 100bb · ... · BB 100bb" (preflop order)
   // MC20b: the positions of the per-position open fields (kOpenAt0 + k), open_positions(seats); empty heads-up

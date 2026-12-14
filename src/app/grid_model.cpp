@@ -70,9 +70,9 @@ void apply_cell_fill(GridCell& c, CellFill fill_mode, double weight, bool allow_
 
 }  // namespace
 
-std::string action_hover_text(const ActionChip& c) {
-  std::string s =
-      c.label + "  " + NumberFormat::fixed(c.combos, 1) + " combos (" + NumberFormat::percent(c.freq, 2) + ")";
+std::string action_hover_text(const ActionChip& c, std::string_view hand_noun) {
+  std::string s = c.label + "  " + NumberFormat::fixed(c.combos, 1) + " " + std::string(hand_noun) + " (" +
+                  NumberFormat::percent(c.freq, 2) + ")";
   if (c.freq_real) s += "  ·  real " + NumberFormat::percent(*c.freq_real, 2);
   if (!c.react_note.empty()) s += "  ·  " + c.react_note;
   return s;
@@ -99,9 +99,14 @@ std::pair<int, int> resolve_compare_actions(const gs::api::NodeView& node, const
 
   // Rank candidate actions by frequency (ties broken by display order).
   std::vector<double> freq(size_t(na), 0.0);
-  if (node.header.actor >= 0 && node.header.actor < int(node.seats.size())) {
+  const bool dense_1326 = node.strategy.size() == size_t(na) * size_t(kNumCombos);
+  if (dense_1326 && node.header.actor >= 0 && node.header.actor < int(node.seats.size())) {
     const RangeSummary sum = range_summary(node, node.header.actor);
     if (sum.action_freq.size() == size_t(na)) freq = sum.action_freq;
+  } else if (node.action_freq.size() == size_t(na)) {
+    freq = node.action_freq;
+  } else if (node.header.action_freq.size() == size_t(na)) {
+    freq = node.header.action_freq;
   }
   std::vector<int> by_freq = order;
   std::stable_sort(by_freq.begin(), by_freq.end(), [&](int i, int j) { return freq[size_t(i)] > freq[size_t(j)]; });
@@ -174,7 +179,8 @@ GridModel build_grid(const gs::api::NodeView& node, const GridOptions& o) {
   g.actor_shown = node.header.actor == seat && !actions.empty() &&
                   node.strategy.size() == actions.size() * size_t(kNumCombos);
 
-  const bool filtered = o.filter && o.filter->active();
+  const bool dense_1326 = !actions.empty() && node.strategy.size() == actions.size() * size_t(kNumCombos);
+  const bool filtered = dense_1326 && o.filter && o.filter->active();
   const std::vector<uint8_t> mask = filtered ? o.filter->mask(node, seat) : std::vector<uint8_t>{};
   const bool use_real_freq = o.frequency_mode == FrequencyMode::kReal;
   const std::vector<ClassAggregate> agg =
@@ -406,15 +412,20 @@ std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOp
   std::vector<ActionChip> out;
   const auto& actions = node.header.actions;
   const int actor = node.header.actor;
-  if (actor < 0 || actor >= int(node.seats.size()) || actions.empty() ||
-      node.strategy.size() != actions.size() * size_t(kNumCombos))
-    return out;
-  const RangeSummary asum = range_summary(node, actor, mask, weights);
+  if (actor < 0 || actor >= int(node.seats.size()) || actions.empty()) return out;
+  const bool dense_1326 = node.strategy.size() == actions.size() * size_t(kNumCombos);
+  const bool range_only = !dense_1326 && !weights && node.action_freq.size() == actions.size();
+  if (!dense_1326 && !range_only) return out;
+  const RangeSummary asum = dense_1326 ? range_summary(node, actor, mask, weights) : RangeSummary{};
   const std::vector<ActionGroup> groups =
       group_actions(actions, o.palette, o.band_order, o.size_grouping, o.format, o.bucket_edges);
   const bool engine_real = !mask && !weights && node.action_freq_real.size() == actions.size();
-  const bool computed_real = !engine_real && asum.action_freq_real.size() == actions.size();
-  const bool use_react = o.mode == ViewMode::kStrategyReact && o.react && o.react->actor == actor;
+  const bool computed_real = dense_1326 && !engine_real && asum.action_freq_real.size() == actions.size();
+  const bool use_react = dense_1326 && o.mode == ViewMode::kStrategyReact && o.react && o.react->actor == actor;
+
+  const auto& freq_src = dense_1326 ? asum.action_freq : node.action_freq;
+  const auto& combos_src = dense_1326 ? asum.action_combos : node.action_combos;
+  const auto& ev_src = dense_1326 ? asum.action_ev : node.action_ev_avg;
 
   for (const auto& grp : groups) {
     ActionChip chip;
@@ -426,15 +437,15 @@ std::vector<ActionChip> action_chips(const gs::api::NodeView& node, const GridOp
     double real_sum = 0;
     bool has_real = engine_real || computed_real;
     for (const int ai : grp.actions) {
-      if (size_t(ai) < asum.action_freq.size()) chip.freq += asum.action_freq[size_t(ai)];
-      const double ac = size_t(ai) < asum.action_combos.size() ? asum.action_combos[size_t(ai)] : 0.0;
+      if (size_t(ai) < freq_src.size()) chip.freq += freq_src[size_t(ai)];
+      const double ac = size_t(ai) < combos_src.size() ? combos_src[size_t(ai)] : 0.0;
       chip.combos += ac;
-      if (size_t(ai) < asum.action_ev.size() && std::isfinite(asum.action_ev[size_t(ai)])) {
+      if (size_t(ai) < ev_src.size() && std::isfinite(ev_src[size_t(ai)])) {
         if (ac > 0) {
-          ev_num += ac * asum.action_ev[size_t(ai)];
+          ev_num += ac * ev_src[size_t(ai)];
           ev_den += ac;
         } else if (grp.actions.size() == 1) {
-          chip.ev = asum.action_ev[size_t(ai)];
+          chip.ev = ev_src[size_t(ai)];
         }
       }
       if (engine_real)

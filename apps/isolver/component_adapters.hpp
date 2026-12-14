@@ -63,13 +63,16 @@ struct StrategyGridFeed {
   Vec<GridBandData> bands;
   Vec<slint::SharedString> descriptions;
   Vec<int> selected;
+  Vec<slint::SharedString> row_labels;
+  Vec<slint::SharedString> col_labels;
 };
 
 // ActionSummary: chips (display order), the range mix bar, the filter (engine indices), per-chip states and
 // descriptions.
 struct ActionSummaryFeed {
   ActionSummaryFeed();
-  void apply(const gs::app::GridModel& g, const gs::app::FilterView& filter, const gs::app::ActionFilter& selected);
+  void apply(const gs::app::GridModel& g, const gs::app::FilterView& filter, const gs::app::ActionFilter& selected,
+             std::string_view hand_noun = "combos");
   Vec<ActionChipData> actions;
   Vec<GridBandData> mix;
   Vec<int> selected;

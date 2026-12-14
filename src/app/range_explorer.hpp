@@ -24,7 +24,10 @@
 #include "app/filter_set.hpp"
 #include "app/format.hpp"
 #include "app/palette.hpp"
+#include "app/pk_grid.hpp"
 #include "app/size_group.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -35,7 +38,8 @@ struct ExplorerSettings {
   bool show_eq = true, show_ev = true;
   std::vector<double> eq_edges{25, 50, 75};       // percent, ascending; rows printed high -> low
   std::vector<double> ev_edges{25, 50, 75, 100};  // percent of the node's pot, ascending
-  CustomGroups custom;                            // Customize… ("Name; expression" lines)
+  CustomGroups custom;                            // NLHE Customize… ("Name; expression" lines)
+  CustomGroups plo_custom = default_plo_custom_groups();  // PL7c: per-family PLO custom groups (plo_ui.md §6.1)
   bool full_bars = false, percent = false;
   bool operator==(const ExplorerSettings&) const = default;
 };
@@ -103,5 +107,69 @@ RangeExplorer range_explorer(const gs::api::NodeView* node, const ExplorerInput&
 // empty for an unknown id.
 std::vector<uint8_t> explorer_row_mask(const gs::api::NodeView& node, int seat, std::string_view row_id,
                                        const CustomGroups& custom);
+
+// ---- PL7c: PLO Range Explorer (`plo/1` categories, Flags, Equity/EV, per-family Custom groups) -------------
+
+// Convert app-core CustomGroups to gs::api::CustomHandGroupVec for HandTableQuery::custom_groups.
+gs::api::CustomHandGroupVec to_api_custom_groups(const CustomGroups& groups);
+
+// Convert a PLO Range Explorer row id ("made:top_set", "draw:wrap", "flag:nuts", "eq:75-", "custom:AAxx", ...)
+// into a PLO filter expression accepted by query_hands (used for hovered-row DistributionGraph markers).
+std::string plo_explorer_row_filter(std::string_view row_id, const CustomGroups& custom,
+                                    const std::string& variant = "plo4");
+
+// Per-seat HandTablePage results powering the PLO Range Explorer.
+struct PloExplorerData {
+  std::vector<gs::api::HandTablePage> made;
+  std::vector<gs::api::HandTablePage> draw;
+  std::vector<gs::api::HandTablePage> flag;
+  std::vector<gs::api::HandTablePage> pair;
+  std::vector<gs::api::HandTablePage> suits;
+  std::vector<gs::api::HandTablePage> eq;
+  std::vector<gs::api::HandTablePage> ev;
+  std::vector<gs::api::HandTablePage> custom;
+  // Unfiltered base pages (optional; when present, keeps rows from the unfiltered range visible at 0 under filter).
+  std::vector<gs::api::HandTablePage> base_made;
+  std::vector<gs::api::HandTablePage> base_draw;
+  std::vector<gs::api::HandTablePage> base_flag;
+  std::vector<gs::api::HandTablePage> base_pair;
+  std::vector<gs::api::HandTablePage> base_suits;
+  std::vector<gs::api::HandTablePage> base_eq;
+  std::vector<gs::api::HandTablePage> base_ev;
+  std::vector<double> seat_total_reach;  // unfiltered reach per seat (for filtered footer %)
+};
+
+struct PloExplorerInput {
+  const FilterSet* state = nullptr;
+  bool filtered = false;
+  bool using_last_valid = false;
+  ActionFilter action_filter;
+  ExplorerSettings settings;
+  ActionPalette palette;
+  BandOrder band_order = BandOrder::kAggressiveFirst;
+  SizeGrouping size_grouping = SizeGrouping::kAll;
+  std::vector<double> bucket_edges = default_bucket_edges();
+};
+
+// Build the PLO Range Explorer display model from query_hands pages (never loops over 1326 combos).
+RangeExplorer plo_range_explorer(const gs::api::NodeView* node, const PloExplorerData& data,
+                                 const PloExplorerInput& in);
+
+struct PloExplorerQuerySpec {
+  enum class Group : uint8_t { kMade, kDraw, kFlag, kPair, kSuits, kEq, kEv, kCustom };
+  Group group = Group::kMade;
+  int seat = 0;
+  bool base = false;  // true = unfiltered base query for row visibility & totals
+  gs::api::HandTableQuery query;
+};
+
+// Build the list of query_hands requests needed to populate PloExplorerData for `node`.
+std::vector<PloExplorerQuerySpec> plo_explorer_queries(const gs::api::NodeView& node, const std::string& filter_text,
+                                                       const ExplorerSettings& settings, uint64_t epoch = 0);
+
+// Synchronous helper (for tests and non-async callers): executes plo_explorer_queries against `sol`.
+PloExplorerData query_plo_explorer(const gs::api::Solution& sol, const gs::api::NodeView& node,
+                                   const std::string& filter_text, const ExplorerSettings& settings,
+                                   uint64_t epoch = 0);
 
 }  // namespace gs::app

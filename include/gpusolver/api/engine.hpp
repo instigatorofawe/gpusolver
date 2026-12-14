@@ -163,6 +163,7 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   std::string spot_json() const noexcept;
   std::string provenance_json() const noexcept;
   Capabilities capabilities() const noexcept;
+  HandSpace hand_space() const noexcept;  // PL6x (plo_ui.md §7.3): the solution's hand space
   // Queries. Live + running: served by the worker at the next batch boundary; all pending queries are
   // drained together there, so a caller waits at most one batch (S3 ~0.12 s, S4 ~0.3 s) plus a value pass
   // only if it asked for one (allow_stale_values = false). Stopped or loaded: microseconds to milliseconds.

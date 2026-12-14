@@ -232,15 +232,16 @@ void add_ua3_steps(const GateHooks& hooks) {
     u->need(c != nullptr, "the chooser is open");
     u->need(u->added().empty(), "no new window yet");
     if (c) {
-      u->need(c->rows().size() == 3 && c->rows()[0].kind == GameKind::kPreflop &&
-                  c->rows()[1].kind == GameKind::kHeadsUpPostflop && c->rows()[2].kind == GameKind::kThreeWayPostflop,
-              "preflop / blueprint, heads-up postflop, then 3-way postflop (UA4)");
+      u->need(c->rows().size() == 5 && c->rows()[0].kind == GameKind::kPreflop &&
+                  c->rows()[1].kind == GameKind::kHeadsUpPostflop && c->rows()[2].kind == GameKind::kThreeWayPostflop &&
+                  c->rows()[3].kind == GameKind::kPloHeadsUpPostflop && c->rows()[4].kind == GameKind::kPloPreflop,
+              "NLHE preflop / HU / 3-way, then PLO HU / preflop");
       const GameKind pre = u->h.app->last_game().value_or(gs::app::kDefaultGame);
       u->need(c->selected_kind() == pre, "the kind used last preselected (" + u->last() + ")");
       u->need(!u->host->launch_window(), "not a launch window (File ▸ New opens a new one)");
     }
     const auto rows = u->host->window()->global<GameChooserState>().get_rows();
-    u->need(rows && rows->row_count() == 3 && std::string(rows->row_data(0)->title) == "NLHE preflop / blueprint",
+    u->need(rows && rows->row_count() == 5 && std::string(rows->row_data(0)->title) == "NLHE preflop / blueprint",
             "the sheet's rows");
     u->h.record("ua3-chooser", u->ok, u->verdict("⌘N: the chooser, " + u->last() + " selected"));
     u->h.shot(u->host->window()->window(), "ua3_chooser.png");

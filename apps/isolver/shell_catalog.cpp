@@ -17,6 +17,7 @@ using M = ShellMenu;
 constexpr Shortcut P(std::string_view k) { return {k, true, false, false, false}; }   // ⌘K
 constexpr Shortcut PS(std::string_view k) { return {k, true, true, false, false}; }   // ⇧⌘K
 constexpr Shortcut PA(std::string_view k) { return {k, true, false, true, false}; }   // ⌥⌘K
+constexpr Shortcut PC(std::string_view k) { return {k, true, false, false, true}; }   // ⌃⌘K
 constexpr Shortcut None() { return {}; }
 
 struct Extra {
@@ -59,6 +60,10 @@ constexpr std::array kExtras = {
     Extra{"view.layout.auto", M::kView, "Auto", None(), false, Feature::kAdaptiveLayout, "", true},
     Extra{"view.layout.large", M::kView, "Large", None(), false, Feature::kAdaptiveLayout, "", true},
     Extra{"view.layout.small", M::kView, "Small", None(), false, Feature::kAdaptiveLayout, "", true},
+    // PL7b (plo_ui.md §4.1): View ▸ Hand Layout for PLO hand views (⌃⌘1-3).
+    Extra{"view.hand_layout.classes", M::kView, "Classes", PC("Digit1"), false, Feature::kPloHeadsUp, "", true},
+    Extra{"view.hand_layout.top_two", M::kView, "Top Two", PC("Digit2"), false, Feature::kPloHeadsUp, "", true},
+    Extra{"view.hand_layout.made_draw", M::kView, "Made x Draw", PC("Digit3"), false, Feature::kPloHeadsUp, "", true},
     Extra{"view.fullscreen", M::kView, "Enter Full Screen", kFullScreen},
     // Tree
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, Feature::kTreeEditor},
@@ -176,6 +181,9 @@ constexpr std::array kLayout = {
     MenuSlot{"view.layout.auto", M::kView, "sub:layout"},
     MenuSlot{"view.layout.large", M::kView, "sub:layout"},
     MenuSlot{"view.layout.small", M::kView, "sub:layout"},
+    MenuSlot{"view.hand_layout.classes", M::kView, "sub:hand_layout"},
+    MenuSlot{"view.hand_layout.top_two", M::kView, "sub:hand_layout"},
+    MenuSlot{"view.hand_layout.made_draw", M::kView, "sub:hand_layout"},
     MenuSlot{"view.zoom_in", M::kView, "s6"},
     MenuSlot{"view.zoom_out", M::kView, "s6"},
     MenuSlot{"view.fullscreen", M::kView, "s7"},
@@ -251,6 +259,7 @@ constexpr std::array kSubmenus = {
     SubmenuInfo{"sub:cell", M::kView, "Cell Fill"},
     SubmenuInfo{"sub:panels", M::kView, "Panels"},
     SubmenuInfo{"sub:layout", M::kView, "Layout"},
+    SubmenuInfo{"sub:hand_layout", M::kView, "Hand Layout"},
     SubmenuInfo{"sub:tree_templates", M::kTree, "Templates"},
     SubmenuInfo{"sub:perf", M::kSolver, "Performance"},
     SubmenuInfo{"sub:backend", M::kSolver, "Backend"},

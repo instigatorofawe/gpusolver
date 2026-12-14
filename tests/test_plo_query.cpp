@@ -1,13 +1,18 @@
 // PL6 (docs/design/pl6.md §4-§5): query_hands against brute-force aggregation (G1), the range-level invariant
 // on an OmahaSolver node (G2), the PLO filter grammar (G3), the per-board cache bound (G4).
 #include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gpusolver/action_tree.hpp"
+#include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/poker.hpp"
 #include "gpusolver/hand_indexer.hpp"
 #include "gpusolver/hand_query.hpp"
 #include "gpusolver/hand_set.hpp"
@@ -519,7 +524,8 @@ TEST(plo_query_filter_check) {
   CHECK(err("set && {AA**,AKs}", 13));
   CHECK(err("made:foo", 5));
   CHECK(err("set && {AA", 7));
-  CHECK(err("set && \"TRASH\"", 7));
+  CHECK(c("set && \"TRASH\"").status.ok() && c("set && \"TRASH\"").normalized == "made:set && \"TRASH\"");
+  CHECK(err("set && \"\"", 7));
   CHECK(err("set && AKs", 7));
   CHECK(err("set && (wrap", 12));
   CHECK(err("set wrap", 4));
@@ -774,4 +780,269 @@ TEST(plo_query_omaha_turn_paths) {
       break;
     }
   CHECK(threw);
+}
+
+// PL6x fixes & spec coverage: stale custom within -> kNotFound, flatten >2048/overlapping/leaf/order2,
+// eq:/ev: fractional/scientific/near-equal round-trip, pot_limit_max overflow, concurrent HandQueryCache,
+// leaf fields (kFeatures, kNutRank, kStraightOuts, kBlocks), HandFilterSpec, iso_board xN, quoted custom
+// refs, range_macros, preflop_class_of_hand, and hu_postflop_omaha_stub.
+TEST(pl6x_api_edge_cases_and_spec_additions) {
+  const auto board = board_of("AsKs7d");
+  const HandSet hs = range_set("AA**,KK**,QQ**,JT98,AKQJ", board);
+  const size_t n = size_t(hs.size());
+  std::vector<float> reach(n, 1.0f), matchups(n, 50.0f), eq(n), ev(n), strat(2 * n), aev(2 * n);
+  for (size_t i = 0; i < n; ++i) {
+    eq[i] = float(i % 101) / 100.0f;
+    ev[i] = float(int(i % 200) - 100) * 0.5f;
+    strat[i] = 0.6f;
+    strat[n + i] = 0.4f;
+    aev[i] = ev[i] + 1.0f;
+    aev[n + i] = ev[i] - 1.0f;
+  }
+  HandQueryView v;
+  v.variant = Variant::kPlo4;
+  v.hands = &hs;
+  v.hands_key = 4242;
+  v.board = board;
+  v.actions = {"Check", "Bet 20"};
+  v.reach = reach;
+  v.matchups = matchups;
+  v.strategy = strat;
+  v.equity = eq;
+  v.ev = ev;
+  v.action_ev = aev;
+  v.pot = 100.0;
+  v.opp_total_reach = 100.0;
+  v.values_key = 9999;
+
+  HandQueryCache cache;
+
+  // 1. Stale within = "custom:99" and "custom:Missing" -> Code::kNotFound (not kInvalidArgument).
+  {
+    HandTableQuery q;
+    q.group_by = {"made"};
+    q.custom_groups = {{"Aces", "AA**"}};
+    q.within = "custom:99";
+    CHECK(query_hands(v, q, cache).status.code == gs::api::Code::kNotFound);
+    q.within = "custom:Missing";
+    CHECK(query_hands(v, q, cache).status.code == gs::api::Code::kNotFound);
+    q.within = "custom1:99";
+    CHECK(query_hands(v, q, cache).status.code == gs::api::Code::kNotFound);
+  }
+
+  // 2. Quoted "custom group" reference in filter expression.
+  {
+    HandTableQuery q;
+    q.group_by = {"made"};
+    q.custom_groups = {{"Big Aces", "AA**"}};
+    q.filter = "\"Big Aces\" && made:top_set";
+    const HandTablePage p = query_hands(v, q, cache);
+    CHECK(p.status.ok() && p.totals.hands > 0);
+  }
+
+  // 3. HandFilterSpec structured filter.
+  {
+    HandTableQuery q;
+    q.group_by = {"made"};
+    gs::api::HandFilterSpec sp;
+    sp.picks = {{"made:top_set", false}};
+    q.filter_spec = sp;
+    const HandTablePage p = query_hands(v, q, cache);
+    CHECK(p.status.ok());
+    for (const auto& r : p.rows) CHECK(r.key == "made:top_set");
+  }
+
+  // 4. Leaf fields: kFeatures, kNutRank, kStraightOuts, kBlocks & iso_board "×N" multiplicity.
+  {
+    HandTableQuery q;
+    q.group_by = {"hand"};
+    q.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kFeatures) |
+               uint32_t(HandTableField::kNutRank) | uint32_t(HandTableField::kStraightOuts) |
+               uint32_t(HandTableField::kBlocks);
+    q.limit = 16;
+    const HandTablePage p = query_hands(v, q, cache);
+    CHECK(p.status.ok() && !p.rows.empty());
+    CHECK((p.available & uint32_t(HandTableField::kFeatures)) != 0);
+    CHECK((p.available & uint32_t(HandTableField::kNutRank)) != 0);
+    CHECK((p.available & uint32_t(HandTableField::kStraightOuts)) != 0);
+    CHECK((p.available & uint32_t(HandTableField::kBlocks)) != 0);
+    CHECK(p.rows.front().leaf);
+    CHECK(p.rows.front().made_category != gs::api::kNoCategory);
+    CHECK(p.rows.front().nut_rank >= 0);
+
+    HandTableQuery qi;
+    qi.group_by = {"iso_board"};
+    qi.limit = 50;
+    const HandTablePage pi = query_hands(v, qi, cache);
+    CHECK(pi.status.ok() && !pi.rows.empty());
+    bool saw_mult = false;
+    for (const auto& r : pi.rows) {
+      if (r.hands > 1 && r.label.find("×") != std::string::npos) saw_mult = true;
+    }
+    CHECK(saw_mult);
+  }
+
+  // 5. flatten = true: >2048 rows, overlapping keys, group_by = {"made", "hand"} (leaf == true), 64-bit order2.
+  {
+    HandTableQuery q;
+    q.group_by = {"made", "hand"};
+    q.flatten = true;
+    q.limit = 32;
+    const HandTablePage p = query_hands(v, q, cache);
+    CHECK(p.status.ok() && p.total_rows > 2048u && !p.rows.empty());
+    CHECK(p.rows.front().leaf);
+
+    HandTableQuery qo;
+    qo.group_by = {"flag", "made"};
+    qo.flatten = true;
+    qo.limit = 32;
+    const HandTablePage po = query_hands(v, qo, cache);
+    CHECK(po.status.ok() && po.overlapping);
+
+    HandTableQuery q64;
+    q64.group_by = {"made", "iso_board"};
+    q64.flatten = true;
+    q64.limit = 16;
+    const HandTablePage p64 = query_hands(v, q64, cache);
+    CHECK(p64.status.ok() && !p64.rows.empty());
+    CHECK(p64.rows.front().order2 != 0 || p64.rows.size() > 1);
+  }
+
+  // 6. eq:/ev: fractional, scientific (1e-5, 1e20), near-equal (25,25.0000000001) edges round-trip.
+  {
+    HandTableQuery q;
+    q.group_by = {"eq:1e-5,25,25.0000000001,1e20"};
+    const HandTablePage p = query_hands(v, q, cache);
+    CHECK(p.status.ok() && !p.rows.empty());
+    // Every emitted row key must round-trip cleanly as `within`!
+    for (const auto& r : p.rows) {
+      HandTableQuery qw;
+      qw.group_by = {"made"};
+      qw.within = r.key;
+      const HandTablePage pw = query_hands(v, qw, cache);
+      CHECK(pw.status.ok());
+      CHECK_EQ(pw.totals.hands, r.hands);
+    }
+
+    HandTableQuery qev;
+    qev.group_by = {"ev:-1e20,-1e-5,0,1e-5,1e20"};
+    const HandTablePage pev = query_hands(v, qev, cache);
+    CHECK(pev.status.ok() && !pev.rows.empty());
+    for (const auto& r : pev.rows) {
+      HandTableQuery qw;
+      qw.group_by = {"made"};
+      qw.within = r.key;
+      CHECK(query_hands(v, qw, cache).status.ok());
+    }
+  }
+
+  // 7. pot_limit_max near INT64_MAX (no signed overflow / UB).
+  {
+    const int64_t big = INT64_MAX - 10;
+    CHECK_EQ(gs::api::pot_limit_max("pl", big, big, big), big);
+    CHECK_EQ(gs::api::pot_limit_max("pl", 100, big, INT64_MAX / 2), big);
+    CHECK_EQ(gs::api::pot_limit_max("nl", 100, big, 50), big);
+  }
+
+  // 8. range_macros & preflop_class_of_hand (Waugh RoundIndexer({4})).
+  {
+    CHECK(!gs::api::range_macros("plo4").empty());
+    CHECK(!gs::api::range_macros("plo5").empty());
+    CHECK(!gs::api::range_macros("plo6").empty());
+    CHECK(gs::api::range_macros("nlhe").empty());
+
+    const auto iso = gs::api::preflop_class_of_hand("plo4");
+    CHECK_EQ(iso.size(), size_t(270725));
+    uint16_t mx = 0;
+    for (uint16_t c : iso) mx = std::max(mx, c);
+    CHECK_EQ(mx, uint16_t(16431));
+    // Verify matches gs::preflop_class directly on sample hands.
+    const gs::HandSpace sp(4);
+    for (uint32_t idx : {0u, 1000u, 50000u, 270724u}) {
+      CHECK_EQ(iso[idx], uint16_t(gs::preflop_class(sp.hand(idx))));
+    }
+  }
+
+  // 9. Concurrent query_hands on a shared HandQueryCache (4 threads).
+  {
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+      workers.emplace_back([&, t]() {
+        for (int iter = 0; iter < 15; ++iter) {
+          HandTableQuery q;
+          if ((t + iter) % 4 == 0)
+            q.group_by = {"made"};
+          else if ((t + iter) % 4 == 1)
+            q.group_by = {"eqq:20"};
+          else if ((t + iter) % 4 == 2)
+            q.group_by = {"iso_board"};
+          else {
+            q.group_by = {"made", "draw"};
+            q.flatten = true;
+          }
+          q.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv) |
+                     uint32_t(HandTableField::kEquity);
+          q.limit = 32;
+          const HandTablePage p = query_hands(v, q, cache);
+          if (!p.status.ok() || p.totals.hands != uint64_t(hs.size())) ++failures;
+        }
+      });
+    }
+    for (auto& th : workers) th.join();
+    CHECK_EQ(failures.load(), 0);
+  }
+
+  // 10. hu_postflop_omaha_stub & hu_postflop_omaha_stub_blueprint + Solution::hand_space() / NodeView::hand_space.
+  {
+    const std::string spot = R"({
+      "schema":"gs.spot/2",
+      "game":{"variant":"plo4","limit":"pl","chip_unit":1,"bb":2},
+      "start":{"street":"turn","board":"Kh7d2c9s","pot":20},
+      "seats":[
+        {"id":"BB","stack":90,"committed":10,"range":"AA**,KK**"},
+        {"id":"BTN","stack":90,"committed":10,"range":"QQ**,JJ**"}
+      ],
+      "tree":{"kind":"sizes","sizes":{"turn":[{"seat":"BB","bet":"75%","raise":"pot"},{"seat":"BTN","bet":"75%","raise":"pot"}],
+              "river":[{"seat":"BB","bet":"75%","raise":"pot"},{"seat":"BTN","bet":"75%","raise":"pot"}]}}
+    })";
+    auto wait_s = [](gs::api::Job& j, gs::api::JobState want) {
+      const auto t0 = std::chrono::steady_clock::now();
+      for (;;) {
+        const auto p = j.progress(0);
+        if (p.state == want || p.state == gs::api::JobState::kFailed) return p.state;
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 15.0) return p.state;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    };
+    for (const char* eng : {"hu_postflop_omaha_stub", "hu_postflop_omaha_stub_blueprint"}) {
+      gs::api::Status st;
+      gs::api::Job* j = gs::api::job_create(eng, st);
+      CHECK(j != nullptr && st.ok());
+      if (!j) continue;
+      gs::api::EngineOptions eo{eng, 1, gs::api::Performance::kBalanced, "{}"};
+      CHECK(j->build(spot, eo).ok());
+      CHECK(wait_s(*j, gs::api::JobState::kReady) == gs::api::JobState::kReady);
+      gs::api::Targets t;
+      t.max_iterations = 2;
+      CHECK(j->go(t).ok());
+      CHECK(wait_s(*j, gs::api::JobState::kFinished) == gs::api::JobState::kFinished);
+      gs::api::Solution* sol = j->solution();
+      CHECK(sol != nullptr);
+      if (sol) {
+        CHECK(sol->hand_space().variant == "plo4" && sol->hand_space().cards == 4);
+        CHECK(sol->capabilities().hand_tables);
+        const gs::api::NodeView nv = sol->node({"-", gs::api::kStrategy});
+        CHECK(nv.status.ok() && nv.hand_space.variant == "plo4" && nv.hand_space.cards == 4);
+        HandTableQuery q;
+        q.path = "-";
+        q.group_by = {"made"};
+        q.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv);
+        const HandTablePage p = sol->query_hands(q);
+        CHECK(p.status.ok() && !p.rows.empty());
+        gs_api_solution_release(sol);
+      }
+      gs_api_job_release(j);
+    }
+  }
 }

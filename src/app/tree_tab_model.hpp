@@ -15,6 +15,8 @@
 // block's estimate (EstimateWorker: debounced 150 ms, off the UI thread).
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +28,7 @@
 #include <vector>
 
 #include "app/pk_cards.hpp"
+#include "app/plo_range_sheet.hpp"
 #include "app/query_worker.hpp"
 #include "app/rake_library.hpp"
 #include "app/range_sheet.hpp"
@@ -78,6 +81,30 @@ class TreeTabModel {
   bool can_build() const { return !has_invalid_fields() && !has_unmapped_error_; }
   // Human-readable reason Build is blocked, including each invalid field's message ("" when can_build()).
   std::string build_block_reason() const;
+
+  // ---- PL7a (plo_ui.md §3.2, §3.3): Omaha game / limit / pot-limit preview / solve guards.
+  bool is_omaha() const { return setup_ && setup_->is_omaha(); }
+  bool is_pot_limit() const { return setup_ && setup_->is_pot_limit(); }
+  // Supported variants of the document's family from the active engine's Capabilities.variants (e.g. ["plo4", ...]).
+  std::vector<std::string> variant_options() const;
+  std::vector<std::string> variant_labels() const;
+  int variant_index() const;
+  bool limit_supported(std::string_view limit) const;
+  // Reason a limit radio is disabled ("" when supported), e.g. "This engine solves pot-limit only".
+  std::string limit_disabled_reason(std::string_view limit) const;
+  // Betting cap's first radio label: PL wording under pot-limit, NL wording under no-limit.
+  std::string cap_max_radio_text() const;
+  std::string cap_mode_error() const { return cap_mode_error_; }
+  // Root pot-limit preview ("Pot-limit at the root: a pot bet is 12; a pot raise over it goes to 48."), "" under nl.
+  std::string pot_limit_preview() const;
+  // PL7a §3.3: exact-solve guard (e.g. SRP flop on Omaha -> Go disabled with helpful message), "" when allowed.
+  std::string solve_block_reason() const;
+  bool can_go() const { return solve_block_reason().empty(); }
+  bool is_srp_flop_blocked() const;  // true when solve_block_reason() is the SRP-flop guard ("Make this a turn root...")
+  // PL7a (plo_ui.md §6.3): true while an off-thread Omaha range count is pending (dims old count / shows "counting...").
+  bool range_counting(std::string_view id) const;
+  // Short time / memory note for heavy-but-allowed Omaha spots ("" for NLHE).
+  std::string solve_note() const;
 
   // ---- Toggles: opt.add_allin, opt.dont_3bet, opt.cap_limit, calc.isomorphism, ui.same_sizes (off by default
   // since L3: Pio has no "same for both"; Copy from IP to OOP covers it), and from L3:
@@ -141,7 +168,8 @@ class TreeTabModel {
     std::string template_id;     // kBuiltin: SetupTemplate::id
   };
   static std::vector<TreeConfig> tree_configs(const std::vector<SpotTemplate>& bundled,
-                                              const std::filesystem::path& library_root);
+                                              const std::filesystem::path& library_root,
+                                              std::string_view variant_family = "nlhe");
   // A saved configuration (.ispot) loaded whole also brings back the stop conditions and engine settings it
   // was saved with (the parts it has); with ui.tree_only only its tree block is taken.
   bool load_tree_config(const TreeConfig& c, std::string* message = nullptr, std::vector<std::string>* log = nullptr);
@@ -194,10 +222,13 @@ class TreeTabModel {
   std::vector<PickerCard> picker_cards() const;
   bool close_board_picker(bool apply);  // apply: the picked cards become the board (3-5 cards)
 
-  // ---- Range editor sheet (gui.md §2.4).
+  // ---- Range editor sheet (gui.md §2.4; PL7d: PloRangeSheet on Omaha documents).
   bool open_sheet(int seat);
   RangeSheet* sheet() { return sheet_.get(); }
   const RangeSheet* sheet() const { return sheet_.get(); }
+  PloRangeSheet* plo_sheet() { return plo_sheet_.get(); }
+  const PloRangeSheet* plo_sheet() const { return plo_sheet_.get(); }
+  bool has_sheet() const { return sheet_ != nullptr || plo_sheet_ != nullptr; }
   // OK (apply): the range goes into the document (one undo step); a result the range field refuses ("empty
   // range") keeps the sheet open, returns false and sets `error` / sheet_error(). Cancel: dropped.
   bool close_sheet(bool apply, std::string* error = nullptr);
@@ -226,11 +257,32 @@ class TreeTabModel {
   bool apply_calc(std::string_view id, const std::string& text);
   SpotDocument::Engine engine_block() const;
   void request_estimate();
+  void schedule_range_count(int seat, const std::string& variant, const std::string& text,
+                            const std::vector<int32_t>& board, bool immediate);
+  void dispatch_range_count(int seat, Clock::time_point now);
   Field& row(std::string_view id);
 
   Workspace& ws_;
   Settings settings_;
+  UiPoster post_;
   std::unique_ptr<EstimateWorker> estimator_;
+  std::shared_ptr<QueryWorker> range_worker_;
+  std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+  struct RangeCountSlot {
+    std::shared_ptr<std::atomic<uint64_t>> epoch = std::make_shared<std::atomic<uint64_t>>(0);
+    uint64_t dispatched_epoch = 0;
+    std::string pending_key;
+    std::string cached_key;
+    FieldCheck cached_check;
+    bool has_cached = false;
+    bool pending_debounce = false;
+    bool inflight = false;
+    bool show_counting = false;
+    Clock::time_point dirty_at{};
+    std::string variant, text;
+    std::vector<int32_t> board;
+  };
+  std::array<RangeCountSlot, 2> range_slots_;
   std::optional<SpotSetup> setup_;
   std::vector<Field> fields_;
   std::vector<std::pair<std::string, FieldCheck>> diags_;  // check_spot, by field id
@@ -250,12 +302,18 @@ class TreeTabModel {
   EstimateView estimate_;
   bool has_unmapped_error_ = false;
   std::string unmapped_error_;
+  std::string cap_mode_error_;
+  uint64_t last_est_host_bytes_ = 0;
+  uint64_t last_est_avail_bytes_ = 0;
   bool picking_ = false;
   std::vector<int32_t> picked_;
   std::unique_ptr<RangeSheet> sheet_;
+  std::unique_ptr<PloRangeSheet> plo_sheet_;
   std::string sheet_error_;
   std::vector<float> sheet_error_weights_;
   std::vector<float> sheet_error_other_weights_;
+  std::string plo_sheet_error_text_;
+  std::string plo_sheet_error_other_text_;
   // UA5: the rake picker.
   const RakeLibrary* rake_lib_ = nullptr;
   int rake_pick_ = 0;

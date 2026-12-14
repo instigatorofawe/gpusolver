@@ -401,9 +401,27 @@ void put(W& w, const HandTableRow& r) {
   w.key("combos").num(r.combos);
   w.key("reach").num(r.reach).key("freq").arr(r.freq).key("action_ev").arr(r.action_ev).key("ev").num(r.ev);
   w.key("equity").num(r.equity).key("eqr").num(r.eqr).key("bucket").num(r.bucket).key("leaf").boolean(r.leaf);
-  w.key("order").num(double(r.order)).close();
+  w.key("order").num(double(r.order));
+  if (r.order2 != 0) w.key("order2").num(double(r.order2));
+  if (r.made_category != 0xFF)
+    w.key("made_category").num(r.made_category).key("draw_class").num(r.draw_class).key("draw_flags").num(r.draw_flags);
+  if (r.nut_rank >= 0) w.key("nut_rank").num(r.nut_rank);
+  if (r.straight_outs >= 0) w.key("straight_outs").num(r.straight_outs);
+  if (r.blocks >= 0.0) w.key("blocks").num(r.blocks);
+  w.close();
 }
 }  // namespace
+std::string to_json(const Capabilities& c) {
+  W w;
+  w.open().key("exact_values").boolean(c.exact_values).key("exploitability").boolean(c.exploitability);
+  w.key("node_locking").boolean(c.node_locking).key("tree_editing").boolean(c.tree_editing);
+  w.key("resumable").boolean(c.resumable).key("isomorphism").boolean(c.isomorphism);
+  w.key("runouts").boolean(c.runouts).key("multiway").boolean(c.multiway).key("preflop").boolean(c.preflop);
+  w.key("max_seats").num(c.max_seats).key("save_modes").num(c.save_modes);
+  w.key("card_abstraction").boolean(c.card_abstraction).key("sampled").boolean(c.sampled);
+  w.key("variants").strs(c.variants).key("limits").strs(c.limits).key("hand_tables").boolean(c.hand_tables).close();
+  return w.os.str();
+}
 std::string to_json(const HandTablePage& p) {
   W w;
   w.open().key("status");
@@ -422,7 +440,9 @@ std::string to_json(const HandTablePage& p) {
   w.key("totals");
   w.first = true;
   put(w, p.totals);
-  w.key("available").num(p.available).key("values_iteration").num(p.values_iteration).close();
+  w.key("available").num(p.available).key("values_iteration").num(p.values_iteration);
+  if (p.overlapping) w.key("overlapping").boolean(true);
+  w.close();
   return w.os.str();
 }
 

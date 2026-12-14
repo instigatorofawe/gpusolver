@@ -642,7 +642,7 @@ CheckResult check(const std::string& text) {
         seats.push_back(seat);
         continue;
       }
-      unknown_keys(c, p, ptr, {"id", "stack", "range", "committed"});
+      unknown_keys(c, p, ptr, {"id", "stack", "range", "range_weights", "committed"});
       const json* id = member(p, "id");
       if (!id || !id->is_string() || id->get_ref<const std::string&>().size() > 16 ||
           !valid_seat_id_chars(id->get_ref<const std::string&>()))
@@ -764,11 +764,92 @@ CheckResult check(const std::string& text) {
   // ---- ranges (seats[].range) ----
   std::array<Range, 2> ranges;  // by seat index
   std::array<std::string, 2> plo_ranges;  // PL4b: a PLO variant's ranges, normalized PloRangeExpr text
+  std::array<std::optional<HuSpot::RangeWeights>, 2> plo_range_weights;  // PL6x: iso_f32_b64 weights
   std::array<bool, 2> range_ok{false, false};
+  auto decode_b64 = [](const std::string& b64) -> std::optional<std::vector<uint8_t>> {
+    auto dec = [](char ch) -> int {
+      if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+      if (ch >= 'a' && ch <= 'z') return 26 + (ch - 'a');
+      if (ch >= '0' && ch <= '9') return 52 + (ch - '0');
+      if (ch == '+') return 62;
+      if (ch == '/') return 63;
+      return -1;
+    };
+    std::vector<uint8_t> out;
+    out.reserve(b64.size() * 3 / 4);
+    uint32_t buf = 0;
+    int bits = 0;
+    for (char ch : b64) {
+      if (std::isspace(static_cast<unsigned char>(ch))) continue;
+      if (ch == '=') break;
+      const int v = dec(ch);
+      if (v < 0) return std::nullopt;
+      buf = (buf << 6) | uint32_t(v);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out.push_back(uint8_t((buf >> bits) & 0xFFu));
+      }
+    }
+    return out;
+  };
   if (hu) {
     for (int i = 0; i < 2; ++i) {
       const std::string ptr = "/seats/" + std::to_string(i) + "/range";
+      const std::string wptr = "/seats/" + std::to_string(i) + "/range_weights";
       const json* r = member((*seats_j)[size_t(i)], "range");
+      const json* rw = member((*seats_j)[size_t(i)], "range_weights");
+      if (r && rw) {
+        c.err(wptr, "cannot set both range and range_weights");
+        continue;
+      }
+      if (rw) {
+        if (variant != Variant::kPlo4) {
+          c.err(wptr, "range_weights is only supported for PLO4");
+          continue;
+        }
+        if (!rw->is_object()) {
+          c.err(wptr, "must be an object {encoding, data}");
+          continue;
+        }
+        const json* enc = member(*rw, "encoding");
+        const json* dat = member(*rw, "data");
+        if (!enc || !enc->is_string() || enc->get_ref<const std::string&>() != "iso_f32_b64") {
+          c.err(wptr + "/encoding", "unsupported range_weights encoding (expected \"iso_f32_b64\")");
+          continue;
+        }
+        if (!dat || !dat->is_string()) {
+          c.err(wptr + "/data", "missing base64 data");
+          continue;
+        }
+        constexpr size_t kPlo4Classes = 16432;
+        const auto raw = decode_b64(dat->get_ref<const std::string&>());
+        if (!raw || raw->size() != kPlo4Classes * sizeof(float)) {
+          c.err(wptr + "/data", "iso_f32_b64 data must decode to 16,432 little-endian float32 values (65,728 bytes)");
+          continue;
+        }
+        std::vector<float> ws(kPlo4Classes);
+        std::memcpy(ws.data(), raw->data(), raw->size());
+        bool bad = false, any_pos = false;
+        for (float w : ws) {
+          if (!std::isfinite(w) || w < 0.0f || w > 1.0f) {
+            bad = true;
+            break;
+          }
+          if (w > 0.0f) any_pos = true;
+        }
+        if (bad) {
+          c.err(wptr + "/data", "range_weights values must be finite numbers in [0, 1]");
+          continue;
+        }
+        if (!any_pos) {
+          c.err(wptr + "/data", "range_weights has no hands with positive weight");
+          continue;
+        }
+        plo_range_weights[size_t(i)] = HuSpot::RangeWeights{"iso_f32_b64", dat->get<std::string>(), std::move(ws)};
+        range_ok[i] = true;
+        continue;
+      }
       if (!r || !r->is_string()) {
         c.err(ptr, "missing range for seat " + seats[i].id);
         continue;
@@ -1213,6 +1294,7 @@ CheckResult check(const std::string& text) {
     for (int p = 0; p < 2; ++p) hs.hands[p] = private_hands(hs.ranges[p], mask_of(board));
   } else {
     hs.plo_ranges = {plo_ranges[size_t(oop)], plo_ranges[size_t(ip)]};
+    hs.plo_range_weights = {plo_range_weights[size_t(oop)], plo_range_weights[size_t(ip)]};
   }
   hs.chip_unit = chip_unit;
   hs.bb = bb;
@@ -1372,12 +1454,16 @@ CheckResult check(const std::string& text) {
   if (rake_cap) n["game"]["rake"]["cap"] = *rake_cap;
   if (cap_tiers) n["game"]["rake"]["cap_tiers"] = cap_tiers->to_json();  // UA5: keys change only with tiers
   n["seats"] = json::array();
-  for (int i = 0; i < 2; ++i)
-    n["seats"].push_back(
-        {{"id", seats[i].id},
-         {"stack", seats[i].stack},
-         {"committed", committed_of(i)},
-         {"range", variant == Variant::kNlhe ? ranges[i].to_string() : plo_ranges[size_t(i)]}});
+  for (int i = 0; i < 2; ++i) {
+    json se = {{"id", seats[i].id}, {"stack", seats[i].stack}, {"committed", committed_of(i)}};
+    if (variant != Variant::kNlhe && plo_range_weights[size_t(i)]) {
+      se["range_weights"] = {{"encoding", plo_range_weights[size_t(i)]->encoding},
+                             {"data", plo_range_weights[size_t(i)]->data}};
+    } else {
+      se["range"] = variant == Variant::kNlhe ? ranges[i].to_string() : plo_ranges[size_t(i)];
+    }
+    n["seats"].push_back(std::move(se));
+  }
   std::string bstr;
   for (Card cd : board) bstr += card_string(cd);
   n["start"] = {{"street", kStreetNames[street]}, {"board", bstr}, {"pot", pot}};

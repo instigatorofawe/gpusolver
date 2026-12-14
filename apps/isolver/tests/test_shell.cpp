@@ -188,7 +188,8 @@ TEST(shell_catalog_core_wins) {
                          "analysis.node_locking", "analysis.compare_nodes", "view.mode.eqr", "view.mode.compare_ev",
                          "view.freq.combo", "view.freq.real", "view.cell.opacity", "edit.copy_node_table",
                          "file.export.image", "analysis.solve_exact", "analysis.from_blueprint",
-                         "analysis.compare_blueprint", "analysis.solve_further"}) {
+                         "analysis.compare_blueprint", "analysis.solve_further",
+                         "view.hand_layout.classes", "view.hand_layout.top_two", "view.hand_layout.made_draw"}) {
     const auto live = find_shell_command(id);
     CHECK(live && live->available() && live->menu_title().find("v0.") == std::string::npos);
   }
@@ -257,6 +258,11 @@ TEST(shell_cheat_sheet) {
     const auto with_nl = cheat_rows("Node Locking", -1, true, gs::app::Platform::kMac);
     CHECK_EQ(with_nl.size(), size_t(1));
     CHECK(with_nl[0].title == "Node Locking..." && with_nl[0].keys == "⇧⌘L");
+  }
+  {
+    const auto hl = cheat_rows("Top Two", -1, true, gs::app::Platform::kMac);
+    CHECK_EQ(hl.size(), size_t(1));
+    CHECK(hl[0].title == "Top Two" && hl[0].keys == "⌃⌘2");
   }
   const auto go = cheat_rows("Go", -1, true, gs::app::Platform::kMac);
   CHECK(!go.empty() && go.size() < all.size());

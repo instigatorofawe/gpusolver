@@ -72,6 +72,9 @@ struct FilterSet {
   // hold'em, a PL2 hand expression ("AA**:$ds") for PLO (plo_filter_text). Empty = none (every hold'em result
   // and the view-state text are then exactly as before).
   std::string hand_expr;
+  // PL7c (docs/design/plo_ui.md §4.1, §6.1): PLO suit-class chip bitmask (bit = PloSuitChip; 0 = any / inactive).
+  // Kept as a separate clause of the filter (never part of the expression), just as `suits` is for NLHE.
+  uint8_t suit_classes = 0;
   bool empty() const;          // no clause at all
   bool operator==(const FilterSet&) const = default;
 };
@@ -184,14 +187,45 @@ std::string custom_groups_text(const CustomGroups& groups);
 // The short syntax help the filter field's "?" shows.
 std::string filter_syntax_help();
 
-// ---- PLO (PL6, docs/design/pl6.md §3.4-§3.5) --------------------------------------------------------------
+// ---- PLO (PL6 / PL7c, docs/design/pl6.md §3.4-§3.5, plo_ui.md §6.1-§6.2) -----------------------------------
 //
 // For K-card games the filter runs engine-side: the FilterSet becomes the text of
 // gs::api::HandTableQuery::filter. The typed box keeps the hold'em outer grammar; where hold'em takes range
 // text, PLO takes a PL2 hand expression: the whole box is PL2 when it uses no outer-grammar token
 // ("AA**:$ds"), otherwise PL2 goes in braces ("{AA**:$ds} && made:top_set"). Picks print as their row ids
-// ("made:top_set"), OR-ed within an explorer group and AND-ed across groups; hand_expr is ANDed as one braced
-// term.
+// ("made:top_set"), OR-ed within an explorer group and AND-ed across groups; hand_expr and suit_classes are
+// ANDed as braced PL2 clauses.
+
+enum class PloSuitChip : uint8_t {
+  kDs = 0,           // double-suited ($ds)
+  kSs = 1,           // single-suited ($ss; PLO4/5 only)
+  kRainbow = 2,      // rainbow ($r; PLO4 only)
+  kThreeSuited = 3,  // three of one suit (xxxy)
+  kMonotone = 4,     // four+ of one suit (xxxx)
+  kTripleSuited = 5, // triple-suited (xxyyzz; PLO6 only)
+  kCount = 6,
+};
+
+struct PloSuitChipDef {
+  PloSuitChip chip = PloSuitChip::kDs;
+  std::string key;    // "ds", "ss", "r", "3s", "m", "ts"
+  std::string label;  // short chip text ("ds", "ss", "r", "3s", "m", "ts")
+  std::string tip;    // tooltip ("Double-suited ($ds)")
+  std::string pl2;    // PL2 pattern for this variant ("$ds", "xxxy", ...)
+};
+
+// Suit-class chips offered for `variant` ("plo4", "plo5", "plo6").
+std::vector<PloSuitChipDef> plo_suit_chips(std::string_view variant);
+// Toggle a suit-class chip bit on `f.suit_classes` (`solo`: select only this chip, or clear if already solo).
+// Resets `suit_classes` to 0 when all chips valid for `variant` are active, so `FilterSet::empty()` agrees with
+// `plo_suit_class_expr()`.
+FilterSet toggled_suit_class(const FilterSet& f, PloSuitChip chip, bool solo = false,
+                             std::string_view variant = "plo4");
+// PL2 union expression for active `suit_classes` bits ("" when 0 or all variant chips active).
+std::string plo_suit_class_expr(uint8_t suit_classes, std::string_view variant);
+// Combine two PLO filter expressions with `&&`, wrapping any whole-PL2 operand in `{...}` so FilterParser
+// never fails with kParseError.
+std::string combine_plo_filters(const std::string& a, const std::string& b, const std::string& variant = "plo4");
 
 struct PloFilterText {
   std::string text;        // the query filter ("" = no clause); the valid parts only
@@ -204,9 +238,49 @@ struct PloFilterText {
   bool suits_ignored = false;                // hold'em suit rows were set; they do not apply to PLO
   uint32_t reads = 0;                        // what the filter reads (HandFilterCheck::reads)
 };
-// `variant`: "plo4", "plo5", "plo6".
-PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant);
-// The PLO form of the picks (made / draw / flag / eq / ev groups); custom picks give an error.
-std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error = nullptr);
+// `variant`: "plo4", "plo5", "plo6". `custom` (PL7c): per-family PLO custom groups for expanding `"Name"` and
+// `custom:<name>` picks; when empty, a `custom:` pick yields an error naming custom groups.
+PloFilterText plo_filter_text(const FilterSet& f, const std::string& variant, const CustomGroups& custom = {});
+// The PLO form of the picks (made / draw / flag / eq / ev / pair / suits / custom groups).
+std::string plo_picks_expression(const std::vector<RowPick>& picks, std::string* error = nullptr,
+                                 const CustomGroups& custom = {}, const std::string& variant = "plo4");
+// Canonical expression shown in the filter field for PLO (round-trip safe for made/draw/flag/pair/suits/eq/ev/custom).
+std::string plo_filter_display_expression(const FilterSet& f, std::string_view variant = "plo4");
+// Human-readable muted caption of what is applied ("Filter: {AA**:$ds} · ds · Made: Top set").
+std::string plo_filter_caption(const FilterSet& f, const PloFilterText& compiled, std::string_view variant);
+
+// PL7c: per-family PLO custom groups defaults and validator (plo_ui.md §6.1).
+CustomGroups default_plo_custom_groups();
+CustomParse parse_plo_custom_groups(std::string_view text, const std::string& variant = "plo4");
+std::string plo_filter_syntax_help();
+
+// PL7c (plo_ui.md §6.1, D-8): live filter field editor that retains the last valid filter clause while the user
+// types an incomplete or invalid expression, and drops the typed clause only on commit (Return / focus lost).
+// Works identically for both NLHE and PLO.
+class LiveFilterEditor {
+ public:
+  void set_committed(const FilterSet& f);
+  const FilterSet& committed() const { return committed_; }
+  const std::string& draft() const { return draft_; }
+  const std::string& error() const { return error_; }
+  int error_pos() const { return error_pos_; }
+  int error_len() const { return error_len_; }
+  bool using_last_valid() const { return using_last_valid_; }
+  bool converted_suits() const { return converted_suits_; }
+
+  // Called on every keystroke; returns true if `committed()` changed.
+  bool edit(const std::string& text, bool is_omaha, const std::string& variant, const CustomGroups& custom);
+  // Called on Return or focus loss; if the current draft is invalid, drops the typed hand clause and returns true.
+  bool commit(bool is_omaha, const std::string& variant, const CustomGroups& custom);
+
+ private:
+  FilterSet committed_;
+  std::string draft_;
+  std::string error_;
+  int error_pos_ = -1;
+  int error_len_ = 0;
+  bool using_last_valid_ = false;
+  bool converted_suits_ = false;
+};
 
 }  // namespace gs::app

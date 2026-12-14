@@ -47,7 +47,18 @@ struct HandTableSettings {
   bool descending = true;
   std::string filter;   // the query filter (plo_filter_text(...).text)
   uint32_t fields = 0;  // gs::api::HandTableField bits
-  bool operator==(const HandTableSettings&) const = default;
+  // PL7b: optional top-level drill-down scope (`within` for depth 0; "" = whole node) and custom groups.
+  std::string root_within;
+  gs::api::CustomHandGroupVec custom_groups;
+  bool operator==(const HandTableSettings& o) const {
+    if (chain != o.chain || sort_key != o.sort_key || descending != o.descending || filter != o.filter ||
+        fields != o.fields || root_within != o.root_within || custom_groups.size() != o.custom_groups.size())
+      return false;
+    for (size_t i = 0; i < custom_groups.size(); ++i)
+      if (custom_groups[i].name != o.custom_groups[i].name || custom_groups[i].expr != o.custom_groups[i].expr)
+        return false;
+    return true;
+  }
 };
 
 struct HandTableChange {
@@ -91,12 +102,18 @@ class HandTableModel {
   // pages in flight from the old stamp are asked again, and a key shows at most once per level (a reloaded
   // page turns rows of other pages with its keys into placeholders).
   void set_values_stamp(uint64_t stamp, bool solving);
+  // Explicitly unfreeze the sort order (e.g. when solving ends at the same iteration or on Refresh ⇧⌘R) and
+  // mark loaded pages stale so rows re-sort on reload.
+  void unfreeze();
+  bool frozen() const { return frozen_; }
   uint64_t values_stamp() const { return stamp_; }
 
   int row_count() const { return int(flat_.size()); }
   HandTableVisibleRow row(int i) const;
   // The flat index of a loaded row by key, or -1.
   int find(const std::string& key) const;
+  // The flat index of row `i`'s parent row (depth - 1), or -1 for top-level / invalid rows.
+  int parent_row(int i) const;
 
   bool expand(int i);    // false when the row cannot expand (placeholder, last level, already expanded)
   bool collapse(int i);  // false when it is not expanded

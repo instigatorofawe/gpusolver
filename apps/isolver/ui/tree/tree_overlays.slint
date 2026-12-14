@@ -15,14 +15,14 @@
 // (both themes). The grid is one hand-space view (RangeGrid, 169 classes); the tiles take any number of
 // combos per class, all at once in the app core's grid (suited 2 x 2, pairs 3 x 2, offsuit 3 x 4;
 // gs::app::tile_grid), so another hand space plugs in here.
-import { LineEdit, TextEdit, ScrollView, Slider } from "std-widgets.slint";
+import { LineEdit, TextEdit, ScrollView, Slider, ComboBox } from "std-widgets.slint";
 import {
     Surface, Ink, Border, Accent, Status, GridColors, CardColors, DataColors, Space, Radius, Stroke, Size, Type,
     Opacity, Body, Caption, Emphasis, PanelHeader, Tone, PkButton, PkTab, ButtonVariant, LegendBar
 } from "../tokens/tokens.slint";
 import { RangeGrid } from "../components/range_grid.slint";
 import { CardPicker } from "../components/card_picker.slint";
-import { TreeState, TreeComboTile, SheetMenuItem, SheetHandOrderRow } from "tree_state.slint";
+import { TreeState, TreeComboTile, SheetMenuItem, SheetHandOrderRow, PloSheetSuitChip, PloSheetClassRow } from "tree_state.slint";
 import { TreeProbeSlot } from "tree_widgets.slint";
 
 // The dimmed window behind a sheet; it takes the clicks of the tab underneath.
@@ -231,6 +231,8 @@ export component RangeSheet inherits Backdrop {
 
     // The open pull-down (-1 = none, 0..5 = top menu index, 100 = Select More presets… dropdown).
     in-out property <int> open-menu: -1;
+    // PL7d: collapsible PL2 syntax & macro help drawer inside the PLO range editor.
+    in-out property <bool> plo-help-open: false;
 
     private property <int> text-rev: TreeState.sheet-text-rev;
     changed text-rev => { te.text = TreeState.sheet-text; }
@@ -332,7 +334,7 @@ export component RangeSheet inherits Backdrop {
                 Body { text: "Select:"; tone: Tone.muted; vertical-alignment: center; }
                 select-all := PkButton { text: "All"; clicked => { TreeState.action("sheet.all"); } }
                 clear := PkButton { text: "None"; clicked => { TreeState.action("sheet.clear"); } }
-                if TreeState.sheet-has-presets: Rectangle {
+                if TreeState.sheet-has-presets && !TreeState.sheet-is-omaha: Rectangle {
                     width: more.preferred-width;
                     height: Size.control-h;
                     more := PkButton {
@@ -342,9 +344,9 @@ export component RangeSheet inherits Backdrop {
                     TreeProbeSlot { slot: 500; }
                     Tooltip { text: @markdown("Select preset hand groups (replace or add to current range)"); }
                 }
-                if TreeState.sheet-has-arithmetic: Rectangle { width: Space.lg; }
-                if TreeState.sheet-has-arithmetic: Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
-                if TreeState.sheet-has-arithmetic: HorizontalLayout {
+                if TreeState.sheet-has-arithmetic && !TreeState.sheet-is-omaha: Rectangle { width: Space.lg; }
+                if TreeState.sheet-has-arithmetic && !TreeState.sheet-is-omaha: Body { text: "Arithmetic:"; tone: Tone.muted; vertical-alignment: center; }
+                if TreeState.sheet-has-arithmetic && !TreeState.sheet-is-omaha: HorizontalLayout {
                     spacing: Space.xxs;
                     Rectangle {
                         width: Size.control-h + Space.xs;
@@ -374,6 +376,24 @@ export component RangeSheet inherits Backdrop {
                         TreeProbeSlot { slot: 504; }
                         Tooltip { text: @markdown("Take combo-by-combo minimum with clipboard range"); }
                     }
+                }
+                // PL7d: Simplify, Store as weights (past 50 terms / 2,000 chars), and ? help toggle.
+                if TreeState.sheet-is-omaha: PkButton {
+                    text: "Simplify";
+                    enabled: TreeState.sheet-plo-can-simplify;
+                    clicked => { TreeState.action("sheet.plo.simplify"); }
+                    Tooltip { text: @markdown("Replace text with the parser's normalized form"); }
+                }
+                if TreeState.sheet-is-omaha && TreeState.sheet-plo-offer-weights: PkButton {
+                    text: "Store as weights";
+                    clicked => { TreeState.action("sheet.plo.store_weights"); }
+                    Tooltip { text: @markdown("Encode current PLO4 range as compact iso_f32_b64 class weights"); }
+                }
+                if TreeState.sheet-is-omaha: Rectangle { horizontal-stretch: 1; }
+                if TreeState.sheet-is-omaha: PkTab {
+                    text: "?";
+                    active: root.plo-help-open;
+                    clicked => { root.plo-help-open = !root.plo-help-open; }
                 }
             }
             // 3. Grid left, the editing column right.
@@ -415,16 +435,52 @@ export component RangeSheet inherits Backdrop {
                     // One line (no wrap): the column's width follows the grid's height, so its height must not
                     // follow its width.
                     Caption {
-                        text: "Click/drag to paint, ⌥ erase, ⇧ rect, right-click pin; keys 0–4 set weight.";
+                        text: TreeState.sheet-is-omaha
+                            ? "Top two: upper = top card suited · lower = unsuited. Click/drag appends PL2 terms."
+                            : "Click/drag to paint, ⌥ erase, ⇧ rect, right-click pin; keys 0–4 set weight.";
                         overflow: elide;
+                    }
+                    // PL7d: PLO suit-class chips limiting what a painting stroke writes (hidden on NLHE).
+                    if TreeState.sheet-is-omaha && TreeState.sheet-plo-suit-chips.length > 0: HorizontalLayout {
+                        spacing: Space.xxs;
+                        alignment: start;
+                        Caption {
+                            text: "Suits:";
+                            tone: Tone.muted;
+                            vertical-alignment: center;
+                        }
+                        for sc in TreeState.sheet-plo-suit-chips: Rectangle {
+                            width: Size.control-h + Space.sm;
+                            height: Size.control-h;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: sc.checked ? Accent.base : Border.control;
+                            background: sc.checked ? Accent.base : Surface.control;
+                            Caption {
+                                text: sc.label;
+                                tone: sc.checked ? Tone.on-accent : Tone.primary;
+                                font-weight: sc.checked ? Type.semibold : Type.regular;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                        TreeState.sheet-plo-suit-toggled(sc.chip, e.modifiers.shift);
+                                    }
+                                }
+                            }
+                            if sc.tip != "": Tooltip { text: @markdown("\{sc.tip}"); }
+                        }
                     }
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     min-width: root.edit-min-width;
                     spacing: Space.sm;
-                    // Suit toggles (one row per card of a hand: two in hold'em).
-                    if TreeState.sheet-has-suits: HorizontalLayout {
+                    // Suit toggles (one row per card of a hand: two in hold'em; hidden on PLO).
+                    if TreeState.sheet-has-suits && !TreeState.sheet-is-omaha: HorizontalLayout {
                         spacing: Space.md;
                         alignment: start;
                         Rectangle {
@@ -551,7 +607,7 @@ export component RangeSheet inherits Backdrop {
                                 }
                             }
                         }
-                        if TreeState.sheet-has-hand-orders: VerticalLayout {
+                        if TreeState.sheet-has-hand-orders && !TreeState.sheet-is-omaha: VerticalLayout {
                             horizontal-stretch: 1;
                             spacing: Space.xs;
                             Body {
@@ -617,10 +673,105 @@ export component RangeSheet inherits Backdrop {
                                 }
                             }
                         }
+                        // PL7d: Class tree (Pairs > Suits) in Range mode replaces NLHE hand orders on PLO.
+                        if TreeState.sheet-is-omaha: VerticalLayout {
+                            horizontal-stretch: 2;
+                            spacing: Space.xs;
+                            Body {
+                                text: "Classes (Pairs › Suits)";
+                                tone: Tone.muted;
+                                min-height: Size.control-h;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: Size.row-h * 5;
+                                background: Surface.sunken;
+                                border-width: Stroke.hairline;
+                                border-color: Border.field;
+                                ScrollView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        spacing: Space.none;
+                                        for cr[i] in TreeState.sheet-plo-classes: Rectangle {
+                                            private property <bool> is-top: cr.depth == 0;
+                                            height: Size.row-h;
+                                            background: crow-ta.has-hover ? Surface.control : transparent;
+                                            // Declared BEFORE HorizontalLayout so the disclosure triangle TouchArea on top receives clicks.
+                                            crow-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { TreeState.sheet-plo-class-weight-set(i, TreeState.sheet-brush); }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: Space.xs + cr.depth * Space.md;
+                                                padding-right: Space.xs;
+                                                spacing: Space.xs;
+                                                Rectangle {
+                                                    width: Size.row-h;
+                                                    height: Size.row-h;
+                                                    Caption {
+                                                        text: cr.expandable ? (cr.expanded ? "▾" : "▸") : "";
+                                                        tone: Tone.muted;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    if cr.expandable: TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { TreeState.sheet-plo-class-toggled(i); }
+                                                    }
+                                                }
+                                                Caption {
+                                                    horizontal-stretch: 1;
+                                                    text: cr.label;
+                                                    tone: Tone.primary;
+                                                    font-weight: is-top ? Type.semibold : Type.regular;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                                Caption {
+                                                    width: Size.control-h * 2;
+                                                    text: cr.share-text;
+                                                    tone: Tone.muted;
+                                                    horizontal-alignment: right;
+                                                    vertical-alignment: center;
+                                                }
+                                                Rectangle {
+                                                    width: Size.control-h * 2;
+                                                    height: Size.row-h - Space.xs;
+                                                    y: Space.xxs;
+                                                    background: GridColors.nir;
+                                                    border-radius: Radius.chip;
+                                                    clip: true;
+                                                    if cr.weight > 0: Rectangle {
+                                                        x: 0;
+                                                        y: 0;
+                                                        width: parent.width * Math.clamp(cr.weight, 0, 1);
+                                                        height: parent.height;
+                                                        background: DataColors.range-ramp.length > 0 ? DataColors.range-ramp[DataColors.range-ramp.length - 1] : GridColors.taken;
+                                                    }
+                                                }
+                                                Caption {
+                                                    width: Size.control-h + Space.sm;
+                                                    text: cr.weight-text;
+                                                    tone: Tone.primary;
+                                                    horizontal-alignment: right;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Tooltip { text: @markdown("Click to append this class at current brush weight"); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    // The hovered or pinned class's combo tiles, all at once in the app core's grid
-                    // (suited 2x2, pairs 3x2, offsuit 3x4; interactive per-combo painting and locking).
+                    // The hovered or pinned class's combo tiles (NLHE only; hidden on PLO while keeping probe handle).
                     VerticalLayout {
+                        visible: !TreeState.sheet-is-omaha;
+                        height: TreeState.sheet-is-omaha ? 0px : self.preferred-height;
                         spacing: Space.xs;
                         HorizontalLayout {
                             spacing: Space.xs;
@@ -694,6 +845,7 @@ export component RangeSheet inherits Backdrop {
                 }
                 if TreeState.sheet-has-hand-orders: Rectangle { width: Space.sm; }
                 if TreeState.sheet-has-hand-orders && !TreeState.sheet-from-to: HorizontalLayout {
+                    private property <bool> rank-en: !TreeState.sheet-is-omaha || TreeState.sheet-plo-ranking-available;
                     horizontal-stretch: 1;
                     spacing: Space.xs;
                     Body { text: "Top"; vertical-alignment: center; }
@@ -705,6 +857,7 @@ export component RangeSheet inherits Backdrop {
                             min-height: Size.control-h;
                             font-size: Type.body;
                             input-type: decimal;
+                            enabled: rank-en;
                             accessible-label: "Top percent";
                             init => { self.text = TreeState.sheet-top-to-text; }
                             property <string> synced: TreeState.sheet-top-to-text;
@@ -721,13 +874,14 @@ export component RangeSheet inherits Backdrop {
                     Rectangle {
                         width: Size.control-h + Space.xs;
                         height: Size.control-h;
-                        SquareButton { text: "−"; clicked => { TreeState.sheet-top-step(false, -1); } }
+                        SquareButton { text: "−"; enabled: rank-en; clicked => { TreeState.sheet-top-step(false, -1); } }
                         TreeProbeSlot { slot: 508; }
                     }
                     top-slider := Slider {
                         horizontal-stretch: 1;
                         minimum: 0;
                         maximum: 100;
+                        enabled: rank-en;
                         value: TreeState.sheet-top-to;
                         accessible-label: "Top percent";
                         property <float> synced: TreeState.sheet-top-to;
@@ -738,11 +892,12 @@ export component RangeSheet inherits Backdrop {
                     Rectangle {
                         width: Size.control-h + Space.xs;
                         height: Size.control-h;
-                        SquareButton { text: "+"; clicked => { TreeState.sheet-top-step(false, 1); } }
+                        SquareButton { text: "+"; enabled: rank-en; clicked => { TreeState.sheet-top-step(false, 1); } }
                         TreeProbeSlot { slot: 507; }
                     }
                 }
                 if TreeState.sheet-has-hand-orders && TreeState.sheet-from-to: HorizontalLayout {
+                    private property <bool> rank-en: !TreeState.sheet-is-omaha || TreeState.sheet-plo-ranking-available;
                     horizontal-stretch: 1;
                     spacing: Space.xs;
                     Body { text: "From"; vertical-alignment: center; }
@@ -754,6 +909,7 @@ export component RangeSheet inherits Backdrop {
                             min-height: Size.control-h;
                             font-size: Type.body;
                             input-type: decimal;
+                            enabled: rank-en;
                             accessible-label: "From percent";
                             init => { self.text = TreeState.sheet-top-from-text; }
                             property <string> synced: TreeState.sheet-top-from-text;
@@ -771,6 +927,7 @@ export component RangeSheet inherits Backdrop {
                         horizontal-stretch: 1;
                         minimum: 0;
                         maximum: 100;
+                        enabled: rank-en;
                         value: TreeState.sheet-top-from;
                         accessible-label: "From percent";
                         property <float> synced: TreeState.sheet-top-from;
@@ -787,6 +944,7 @@ export component RangeSheet inherits Backdrop {
                             min-height: Size.control-h;
                             font-size: Type.body;
                             input-type: decimal;
+                            enabled: rank-en;
                             accessible-label: "To percent";
                             init => { self.text = TreeState.sheet-top-to-text; }
                             property <string> synced: TreeState.sheet-top-to-text;
@@ -804,6 +962,7 @@ export component RangeSheet inherits Backdrop {
                         horizontal-stretch: 1;
                         minimum: 0;
                         maximum: 100;
+                        enabled: rank-en;
                         value: TreeState.sheet-top-to;
                         accessible-label: "To percent";
                         property <float> synced: TreeState.sheet-top-to;
@@ -818,6 +977,7 @@ export component RangeSheet inherits Backdrop {
                     ft-btn := PkTab {
                         text: "From–To";
                         active: TreeState.sheet-from-to;
+                        enabled: !TreeState.sheet-is-omaha || TreeState.sheet-plo-ranking-available;
                         clicked => { TreeState.sheet-from-to-toggled(!TreeState.sheet-from-to); }
                     }
                     TreeProbeSlot { slot: 506; }
@@ -825,7 +985,58 @@ export component RangeSheet inherits Backdrop {
                 }
                 if !TreeState.sheet-has-hand-orders: Rectangle { horizontal-stretch: 1; }
             }
-            // 5. The range text (both ways), its error line and the message.
+            // PL7d: Ranking picker & sampling noise note (or disabled reason for variants without rankings).
+            if TreeState.sheet-is-omaha: HorizontalLayout {
+                spacing: Space.sm;
+                if TreeState.sheet-plo-ranking-available: Body {
+                    text: "Ranking:";
+                    tone: Tone.muted;
+                    vertical-alignment: center;
+                }
+                if TreeState.sheet-plo-ranking-available: ComboBox {
+                    model: TreeState.sheet-plo-rankings;
+                    current-index <=> TreeState.sheet-plo-ranking-index;
+                    selected(v) => { TreeState.sheet-plo-ranking-selected(TreeState.sheet-plo-ranking-index); }
+                }
+                Caption {
+                    horizontal-stretch: 1;
+                    text: TreeState.sheet-plo-ranking-note;
+                    tone: Tone.muted;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            // PL7d: Read-only notice for stored/node-derived weights.
+            if TreeState.sheet-is-omaha && TreeState.sheet-plo-weights-notice != "": Rectangle {
+                background: Surface.sunken;
+                border-radius: Radius.control;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                HorizontalLayout {
+                    padding: Space.xs;
+                    Caption {
+                        text: TreeState.sheet-plo-weights-notice;
+                        tone: Tone.primary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            // PL7d: Collapsible PL2 syntax & macro help drawer.
+            if TreeState.sheet-is-omaha && root.plo-help-open: Rectangle {
+                background: Surface.sunken;
+                border-radius: Radius.control;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                VerticalLayout {
+                    padding: Space.xs;
+                    Caption {
+                        text: TreeState.sheet-plo-help-text;
+                        tone: Tone.primary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            // 5. The range text (both ways), its error span underline and the message.
             te := TextEdit {
                 height: Size.control-h * 3;
                 wrap: word-wrap;
@@ -833,20 +1044,53 @@ export component RangeSheet inherits Backdrop {
                 edited(t) => { TreeState.sheet-text-edited(t); }
                 changed has-focus => { if (!self.has-focus) { TreeState.sheet-text-done(); } }
             }
-            Rectangle {
+            if TreeState.sheet-text-state == 3 && TreeState.sheet-plo-error-span != "": Rectangle {
                 height: Stroke.thick;
-                background: TreeState.sheet-text-state == 3 ? Status.danger : transparent;
+                clip: true;
+                ep-measure := Text {
+                    text: TreeState.sheet-plo-error-prefix;
+                    font-size: Type.body;
+                    opacity: 0;
+                    x: 0;
+                    y: 0;
+                }
+                es-measure := Text {
+                    text: TreeState.sheet-plo-error-span;
+                    font-size: Type.body;
+                    opacity: 0;
+                    x: 0;
+                    y: 0;
+                }
+                Rectangle {
+                    x: Math.min(parent.width - self.width, Space.sm + ep-measure.preferred-width);
+                    y: 0;
+                    width: Math.max(Space.sm, Math.min(parent.width, es-measure.preferred-width));
+                    height: parent.height;
+                    background: Status.danger;
+                }
+            }
+            if !(TreeState.sheet-text-state == 3 && TreeState.sheet-plo-error-span != ""): Rectangle {
+                height: Stroke.thick;
+                background: TreeState.sheet-text-state == 3 ? Status.danger : TreeState.sheet-text-state == 2 ? Status.warning : transparent;
             }
             // 6. Combos and %, our extras, Cancel / OK (macOS order).
             HorizontalLayout {
                 spacing: Space.sm;
-                Body {
-                    text: TreeState.sheet-message;
-                    tone: TreeState.sheet-text-state == 3 ? Tone.danger : Tone.primary;
-                    font-weight: Type.semibold;
-                    vertical-alignment: center;
-                    overflow: elide;
+                Rectangle {
                     horizontal-stretch: 1;
+                    height: Size.control-h;
+                    Body {
+                        width: parent.width;
+                        height: parent.height;
+                        text: TreeState.sheet-message;
+                        tone: TreeState.sheet-text-state == 3 ? Tone.danger : Tone.primary;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if TreeState.sheet-plo-interpreted-as != "": Tooltip {
+                        text: @markdown("\{TreeState.sheet-plo-interpreted-as}");
+                    }
                 }
                 invert := PkButton { text: "Invert"; clicked => { TreeState.action("sheet.invert"); } }
                 if TreeState.sheet-has-swap: Rectangle {

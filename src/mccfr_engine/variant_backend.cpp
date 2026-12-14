@@ -6,14 +6,19 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
 #include "api/node_flags.hpp"
 #include "api/stub/mccfr_stub.hpp"
 #include "gpusolver/abs/omaha_abstraction.hpp"
+#include "gpusolver/hand_query.hpp"
+#include "gpusolver/hand_set.hpp"
+#include "gpusolver/hand_space.hpp"
 #include "gpusolver/plo_range.hpp"
 #include "gpusolver/platform.hpp"
 #include "gsol/gsol.hpp"
@@ -83,6 +88,23 @@ std::shared_ptr<const v::CardBucketing> synthetic_kcard(const std::string& fp, i
   return fp.rfind("synthetic:merged:", 0) == 0 ? v::merged_mod_bucketing(k, b) : v::iso_mod_bucketing(k, b);
 }
 
+// Shared immutable full PLO4 hand set (270,725 hands, weight 1.0) for full-range preflop/blueprint queries.
+const HandSet& full_plo4_hand_set() {
+  static const HandSet hs = [] {
+    const HandSpace sp(4);
+    std::vector<float> ones(sp.size(), 1.0f);
+    return hand_set_from_dense(sp, ones, 0);
+  }();
+  return hs;
+}
+constexpr uint64_t kFullPlo4HandsKey = 0x504C4F3446554C4Cull;
+
+uint64_t hash_hand_set(const HandSet& hs) {
+  uint64_t h = 1469598103934665603ull ^ uint64_t(hs.k);
+  for (const HandIndex id : hs.ids) h = (h ^ id) * 1099511628211ull;
+  return h ? h : 1;
+}
+
 // The spot of an Omaha job or file.
 struct VSpot {
   std::string normalized, key, rules_fp;
@@ -94,6 +116,8 @@ struct VSpot {
   bool full_ranges = true;
   int64_t postflop_roots = 0;
   std::vector<std::vector<double>> class_weight;  // per seat, per class: sum of the initial hand weights
+  std::vector<HandSet> hand_sets;                 // weighted PLO4 spots: per-seat initial HandSet
+  std::vector<uint64_t> hands_keys;               // cache keys parallel to hand_sets
 };
 
 VSpot load_vspot(const std::string& text) {
@@ -141,6 +165,12 @@ VSpot load_vspot(const std::string& text) {
     std::vector<double>& cw = s.class_weight[size_t(q)];
     for (uint32_t id = 0; id < hands; ++id)
       if (w[id] > 0) cw[pc.of_id(id)] += double(w[id]);
+    if (s.variant == Variant::kPlo4) {
+      HandSet hs = hand_set_from_dense(HandSpace::of(Variant::kPlo4), w, 0);
+      const uint64_t hk = hash_hand_set(hs);
+      s.hand_sets.push_back(std::move(hs));
+      s.hands_keys.push_back(hk);
+    }
     s.settings.weights.push_back(std::move(w));
   }
   return s;
@@ -152,7 +182,10 @@ class VariantBackend final : public session::SolveBackend {
 
   void build(const BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override;
   std::string backend_name() const override { return "cpu"; }
-  uint64_t memory_bytes() const override { return memory_; }
+  uint64_t memory_bytes() const override {
+    std::lock_guard<std::mutex> lk(qh_mu_);
+    return memory_ + (hq_cache_ ? hq_cache_->bytes() : 0);
+  }
   Capabilities capabilities() const override;
   std::string spot_json() const override { return spot_.normalized; }
   std::string provenance_json() const override;
@@ -180,6 +213,7 @@ class VariantBackend final : public session::SolveBackend {
   NavResult navigate(const NodeQuery& q) override;
   ChanceView chance(const std::string& path) override;
   std::string canonical_path(const std::string& any_form, Status& out) override;
+  api::HandTablePage query_hands(const api::HandTableQuery& q) override;
 
   SaveResult save(const std::string& file, SaveMode mode, const SaveContext& ctx) override;
 
@@ -231,6 +265,9 @@ class VariantBackend final : public session::SolveBackend {
   std::unique_ptr<PreflopFile> file_;
   std::string loaded_mode_, loaded_provenance_, loaded_summary_root_, loaded_state_, loaded_id_;
   uint32_t loaded_iteration_ = 0;
+  // PL6x: query_hands cache (lazy, thread-safe)
+  mutable std::mutex qh_mu_;
+  std::unique_ptr<HandQueryCache> hq_cache_;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -407,6 +444,7 @@ Capabilities VariantBackend::capabilities() const {
   c.runouts = false;
   c.isomorphism = false;
   c.card_abstraction = bool(bp_);
+  c.hand_tables = spot_.variant == Variant::kPlo4;
   c.resumable = loaded_ ? loaded_mode_ == "full" : !bp_;
   c.save_modes = save_bit(SaveMode::kPreflopOnly);
   if (!bp_) {
@@ -772,6 +810,273 @@ ClassRows VariantBackend::class_rows(const std::string& path, Status& out) {
   for (uint32_t c = 0; c < r.classes; ++c) std::copy_n(row(w.back(), c), r.actions, r.rows.begin() + std::ptrdiff_t(c) * r.actions);
   r.weight = class_reach(w, w.size() - 1)[size_t(nd.actor)];
   return r;
+}
+
+api::HandTablePage VariantBackend::query_hands(const api::HandTableQuery& q) {
+  api::HandTablePage page;
+  auto qfail = [&](Code code, std::string msg, std::string loc) {
+    page.status = {code, std::move(msg), std::move(loc)};
+    return page;
+  };
+  if (!spot_.view || !spot_.tree) return qfail(Code::kStale, "no solution", "");
+  if (spot_.variant != Variant::kPlo4)
+    return qfail(Code::kUnsupported, "hand tables for preflop/blueprint solutions currently support PLO4 only", "");
+
+  const int nseats = spot_.tree->seats();
+  if (q.seat < -1 || q.seat >= nseats)
+    return qfail(Code::kInvalidArgument,
+                 "seat must be -1 (the actor) or 0 to " + std::to_string(nseats - 1), "seat");
+
+  // Split path into steps; find first deal step ("D...") to separate preflop and blueprint postflop.
+  std::vector<std::string> steps;
+  if (!(q.path.empty() || q.path == "-")) {
+    size_t pos = 0;
+    for (;;) {
+      const size_t end = q.path.find('/', pos);
+      steps.push_back(q.path.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
+      if (end == std::string::npos) break;
+      pos = end + 1;
+    }
+  }
+  size_t deal_idx = steps.size();
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const size_t colon = steps[i].find(':');
+    const std::string act = colon == std::string::npos ? steps[i] : steps[i].substr(colon + 1);
+    if (!act.empty() && act[0] == 'D') {
+      deal_idx = i;
+      break;
+    }
+  }
+  std::string pre_path = "-";
+  if (deal_idx > 0) {
+    pre_path.clear();
+    for (size_t i = 0; i < deal_idx; ++i) pre_path += (i ? "/" : "") + steps[i];
+  }
+  Status err;
+  const std::vector<int32_t> w_pre = spot_.view->walk(deal_idx == steps.size() ? q.path : pre_path, err);
+  if (w_pre.empty()) {
+    page.status = err;
+    return page;
+  }
+
+  auto seat_hands = [&](int seat) -> std::pair<const HandSet&, uint64_t> {
+    if (spot_.full_ranges) return {full_plo4_hand_set(), kFullPlo4HandsKey};
+    return {spot_.hand_sets[size_t(seat)], spot_.hands_keys[size_t(seat)]};
+  };
+  auto get_cache = [&]() -> HandQueryCache& {
+    std::lock_guard<std::mutex> lk(qh_mu_);
+    if (!hq_cache_) hq_cache_ = std::make_unique<HandQueryCache>();
+    return *hq_cache_;
+  };
+  const v::PreflopClasses& pc = v::preflop_classes(spot_.variant);
+
+  // ---- Preflop node ----
+  if (deal_idx == steps.size()) {
+    const McNode& nd = spot_.view->node(w_pre.back());
+    int seat = q.seat;
+    if (seat < 0) {
+      if (nd.kind != McKind::kDecision)
+        return qfail(Code::kInvalidArgument, "no seat acts at this node: name a seat", "seat");
+      seat = nd.actor;
+    }
+    const auto [hs, hk] = seat_hands(seat);
+    const size_t n = size_t(hs.size());
+    const auto cr = class_reach(w_pre, w_pre.size() - 1);
+    const std::vector<double>& c_reach = cr[size_t(seat)];
+    const std::vector<double>& c_init = spot_.class_weight[size_t(seat)];
+    std::vector<float> reach(n, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+      const uint32_t cls = pc.of_id(hs.ids[i]);
+      const double ratio = c_init[cls] > 0.0 ? c_reach[cls] / c_init[cls] : 0.0;
+      reach[i] = float(double(hs.weights[i]) * ratio);
+    }
+    api::StringVec actions;
+    std::vector<float> strategy;
+    if (nd.kind == McKind::kDecision && seat == nd.actor) {
+      const size_t na = nd.actions.size();
+      actions.reserve(na);
+      for (const api::Action& a : nd.actions) actions.push_back(a.token);
+      strategy.assign(na * n, 0.0f);
+      const int32_t pre_id = w_pre.back();
+      for (size_t i = 0; i < n; ++i) {
+        const double* p = row(pre_id, pc.of_id(hs.ids[i]));
+        for (size_t a = 0; a < na; ++a) strategy[a * n + i] = float(p[a]);
+      }
+    }
+    HandQueryView v;
+    v.variant = spot_.variant;
+    v.hands = &hs;
+    v.hands_key = hk;
+    v.reach = reach;
+    v.actions = std::move(actions);
+    v.strategy = strategy;
+    v.pot = double(nd.pot());
+    return gs::query_hands(v, q, get_cache());
+  }
+
+  // ---- Blueprint postflop node ----
+  const McNode& fr = spot_.view->node(w_pre.back());
+  if (fr.kind != McKind::kFlop) return qfail(Code::kNotFound, "not a chance node", steps[deal_idx]);
+  const int r = bp_ ? bp_->root_of_pre(w_pre.back()) : -1;
+  if (r < 0) return qfail(Code::kNotFound, "postflop is not part of this solution", steps[deal_idx]);
+  if (!bk_ || !engine_)
+    return qfail(Code::kUnsupported, "postflop strategy is not available for this solution", steps[deal_idx]);
+
+  if (steps[deal_idx].find(':') != std::string::npos)
+    return qfail(Code::kInvalidArgument, "a deal has no seat", steps[deal_idx]);
+  const auto flop = parse_cards(std::string_view(steps[deal_idx]).substr(1));
+  if (!flop || flop->empty()) return qfail(Code::kInvalidArgument, "malformed step", steps[deal_idx]);
+  if (flop->size() != 3) return qfail(Code::kNotFound, "a flop root deals three cards", steps[deal_idx]);
+  std::vector<Card> board = *flop;
+  std::sort(board.begin(), board.end(), std::greater<Card>());
+  if (board[0] == board[1] || board[1] == board[2])
+    return qfail(Code::kInvalidArgument, "a card is dealt twice", steps[deal_idx]);
+
+  const spot::MultiwayTree& at = bp_->mw_tree_of(r);
+  const nlhe::PostflopRoot& root = bp_->root(r);
+  std::vector<uint32_t> w_post{0};
+  for (size_t i = deal_idx + 1; i < steps.size(); ++i) {
+    std::string st = steps[i];
+    if (st.empty()) return qfail(Code::kInvalidArgument, "empty path step", st);
+    const uint32_t cur = w_post.back();
+    const spot::MwNode& tn = at.node(cur);
+    const auto kids = at.children(cur);
+    std::string spfx;
+    if (const size_t colon = st.find(':'); colon != std::string::npos) {
+      spfx = st.substr(0, colon);
+      st = st.substr(colon + 1);
+    }
+    if (tn.kind == gs::NodeKind::kChance) {
+      const auto dc = st.size() > 1 && st[0] == 'D' ? parse_cards(std::string_view(st).substr(1)) : std::nullopt;
+      if (!spfx.empty() || !dc || dc->size() != 1) {
+        return qfail(dc && dc->size() > 1 ? Code::kNotFound : Code::kInvalidArgument,
+                     dc && dc->size() > 1 ? "the turn and the river deal one card" : "malformed step", steps[i]);
+      }
+      if (std::find(board.begin(), board.end(), (*dc)[0]) != board.end())
+        return qfail(Code::kNotFound, "the card is already on the board", steps[i]);
+      board.push_back((*dc)[0]);
+      w_post.push_back(kids[0]);
+      continue;
+    }
+    if (!st.empty() && st[0] == 'D') return qfail(Code::kNotFound, "not a chance node", steps[i]);
+    if (tn.kind != gs::NodeKind::kDecision) return qfail(Code::kNotFound, "no action after a terminal", steps[i]);
+    const int actor_seat = root.seat[tn.player];
+    if (!spfx.empty() && spfx != spot_.view->spot().ids[size_t(actor_seat)])
+      return qfail(Code::kInvalidArgument, "seat prefix does not match the actor", steps[i]);
+    int32_t next = -1;
+    for (size_t a = 0; a < kids.size(); ++a)
+      if (to_string(at.node(kids[a]).action) == st) next = int32_t(kids[a]);
+    if (next < 0) {
+      const bool well_formed = st == "F" || st == "X" || st == "C" ||
+                               ((st[0] == 'R' || st[0] == 'A' || st[0] == 'B') && st.size() > 1 &&
+                                std::all_of(st.begin() + 1, st.end(), [](char ch) { return ch >= '0' && ch <= '9'; }));
+      return qfail(well_formed ? Code::kNotFound : Code::kInvalidArgument,
+                   well_formed ? "no such action" : "malformed step", steps[i]);
+    }
+    w_post.push_back(uint32_t(next));
+  }
+
+  const spot::MwNode& last_tn = at.node(w_post.back());
+  const int actor = last_tn.kind == gs::NodeKind::kDecision ? int(root.seat[last_tn.player]) : -1;
+  int seat = q.seat;
+  if (seat < 0) {
+    if (actor < 0) return qfail(Code::kInvalidArgument, "no seat acts at this node: name a seat", "seat");
+    seat = actor;
+  }
+
+  const auto [hs, hk] = seat_hands(seat);
+  const size_t n = size_t(hs.size());
+  CardMask final_bm = 0;
+  for (const Card c : board) final_bm |= card_bit(c);
+
+  // Folded preflop seats (not in this postflop pot) have zero reach and no postflop buckets/strategy.
+  const bool seat_in_pot = root.player_of(seat) >= 0;
+  std::vector<float> reach(n, 0.0f);
+  std::vector<int32_t> buckets(n, -1);
+  api::StringVec actions;
+  std::vector<float> strategy;
+
+  if (seat_in_pot) {
+    const auto cr = class_reach(w_pre, w_pre.size() - 1);
+    const std::vector<double>& c_reach = cr[size_t(seat)];
+    const std::vector<double>& c_init = spot_.class_weight[size_t(seat)];
+    for (size_t i = 0; i < n; ++i) {
+      if (hs.masks[i] & final_bm) continue;
+      const uint32_t cls = pc.of_id(hs.ids[i]);
+      const double ratio = c_init[cls] > 0.0 ? c_reach[cls] / c_init[cls] : 0.0;
+      reach[i] = float(double(hs.weights[i]) * ratio);
+    }
+
+    const nlhe::PostflopPolicy& pol = engine_->postflop_policy();
+    std::vector<double> row_buf;
+    for (size_t j = 0; j + 1 < w_post.size(); ++j) {
+      const spot::MwNode& tn = at.node(w_post[j]);
+      if (tn.kind != gs::NodeKind::kDecision || int(root.seat[tn.player]) != seat) continue;
+      const auto kids = at.children(w_post[j]);
+      const size_t taken_a = size_t(std::find(kids.begin(), kids.end(), w_post[j + 1]) - kids.begin());
+      const int slot = street_index(tn.street);
+      const size_t na = kids.size();
+      const uint32_t pub = bp_->public_id(r, w_post[j]);
+      row_buf.resize(na);
+      std::unordered_map<uint32_t, float> bucket_prob;
+      v::CardBucketing::BoardState bstate{};
+      bk_->prepare(slot, board.data(), bstate);
+      for (size_t i = 0; i < n; ++i) {
+        if (!(reach[i] > 0.0f)) continue;
+        const uint32_t b = bk_->bucket(slot, hs.cards[i], bstate);
+        auto [it, inserted] = bucket_prob.emplace(b, 0.0f);
+        if (inserted) {
+          pol.row(pub, b, row_buf.data());
+          it->second = float(row_buf[taken_a]);
+        }
+        reach[i] *= it->second;
+      }
+    }
+
+    const int last_slot = street_index(last_tn.street);
+    {
+      v::CardBucketing::BoardState bstate{};
+      bk_->prepare(last_slot, board.data(), bstate);
+      for (size_t i = 0; i < n; ++i) {
+        if (hs.masks[i] & final_bm) continue;
+        buckets[i] = int32_t(bk_->bucket(last_slot, hs.cards[i], bstate));
+      }
+    }
+
+    if (last_tn.kind == gs::NodeKind::kDecision && seat == actor) {
+      const auto kids = at.children(w_post.back());
+      const size_t na = kids.size();
+      actions.reserve(na);
+      for (const uint32_t kid : kids) actions.push_back(to_string(at.node(kid).action));
+      const uint32_t pub = bp_->public_id(r, w_post.back());
+      row_buf.resize(na);
+      std::unordered_map<int32_t, size_t> b_idx;
+      std::vector<float> b_probs;
+      strategy.assign(na * n, 0.0f);
+      for (size_t i = 0; i < n; ++i) {
+        if (buckets[i] < 0) continue;
+        auto [it, inserted] = b_idx.emplace(buckets[i], b_probs.size());
+        if (inserted) {
+          pol.row(pub, uint32_t(buckets[i]), row_buf.data());
+          for (size_t a = 0; a < na; ++a) b_probs.push_back(float(row_buf[a]));
+        }
+        const size_t base = it->second;
+        for (size_t a = 0; a < na; ++a) strategy[a * n + i] = b_probs[base + a];
+      }
+    }
+  }
+
+  HandQueryView v;
+  v.variant = spot_.variant;
+  v.board = board;
+  v.hands = &hs;
+  v.hands_key = hk;
+  v.reach = reach;
+  v.actions = std::move(actions);
+  v.strategy = strategy;
+  v.pot = double(bp_->pot_chips(r, w_post.back()));
+  v.buckets = buckets;
+  return gs::query_hands(v, q, get_cache());
 }
 
 // ---------------------------------------------------------------------------------------------------------

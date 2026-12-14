@@ -333,7 +333,10 @@ void PreflopTabController::push() {
   g.set_blocked_text(ss(model_->blocked_text().empty() ? "" : "Fix: " + model_->blocked_text()));
   auto& p = window_.global<PreflopState>();
   p.set_preset_selected(model_->preset_selected());
+  sync_strings(window_, p.get_profile_items(), model_->choice_items("pf.profile"),
+               [&](auto m) { p.set_profile_items(m); });
   p.set_profile(model_->choice("pf.profile"));
+  p.set_game_label(ss(model_->game_label()));
   p.set_seats(model_->choice("pf.seats"));
   sync_strings(window_, p.get_rake_items(), model_->choice_items("pf.rake"), [&](auto m) { p.set_rake_items(m); });
   p.set_rake(model_->choice("pf.rake"));

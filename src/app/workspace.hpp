@@ -159,6 +159,8 @@ class Workspace {
   // UA4: a 3-way postflop spot (three seats, starting on the flop, turn or river; three_way.hpp). It runs on nlhe_mccfr
   // with the document's engine options and shows the 3-way setup tab; heads-up-only views say why they are off.
   bool three_way() const;
+  // PL7a: an Omaha spot (game.variant plo4 / plo5 / plo6): postflop routes to hu_postflop_omaha, preflop to nlhe_mccfr.
+  bool omaha() const;
   int seat_count() const;  // the spot's seats (2 for HU postflop spots)
   // The spot those answer for: the opened file's in browse mode, else the document's.
   std::string active_spot_json() const;
@@ -238,6 +240,8 @@ class Workspace {
   // U10 (gui_contracts.md §4.1): whether the active solution reports Capabilities.runouts. UA1 (§4.15): in a preflop
   // document also whether the shown node's flags allow them (a blueprint's turn and river, not its preflop).
   bool supports_runouts() const;
+  // PL7b: capability-based reason why runouts are unavailable at the current node ("" when supported).
+  std::string runouts_disabled_reason() const;
   // UA1 ("Find abstraction file…", unified_app.md §3.4): reopens the browsed solution with `file` as its gs.abs/1
   // abstraction (gs::api::OpenOptions), back at the current node. kInvalidArgument outside browse mode, kBusy while
   // the window opens or is parked. The browser lets go of the old solution first (no double memory). The file stays
@@ -268,6 +272,8 @@ class Workspace {
   // Shares the Tree tab's latest estimate so Build can run its memory preflight without re-estimating.
   void note_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts, const gs::api::Estimate& est);
   bool has_cached_estimate(const std::string& spot_json, const gs::api::EngineOptions& opts) const;
+  // PL7a (plo_ui.md §3.3): exact-solve block reason for Omaha spots (SRP flop refusal / > 0.8x RAM).
+  std::string plo_solve_block_reason() const;
 
   // ---- Close guard (D25, U1-5). close_prompt() is what Close would ask now (nullopt: close freely).
   std::optional<Prompt> close_prompt() const;

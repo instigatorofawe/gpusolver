@@ -10,12 +10,14 @@ import { DataColors } from "../tokens/tokens.slint";
 export struct TreeFieldData {
     text: string,      // pushed into the widget only when `rev` moves (never while the user types)
     rev: int,
-    state: int,        // 0 ok, 1 empty (allowed), 2 warning, 3 error
-    message: string,   // the engine's message for warnings and errors
-    summary: string,   // "412.0 combos (31.1%)", "55.0 bb", "= 0.28 chips"
+    state: int,        // 0 ok, 1 empty (allowed), 2 warning, 3 error, 4 info (PL7a)
+    message: string,   // the engine's message for warnings, errors and pot-limit info captions
+    summary: string,   // "412.0 combos (31.1%)", "55.0 bb", "= 0.28 chips", "40,590 hands · 32,144 live"
     tip: string,       // the tooltip (normalized form, syntax help)
     enabled: bool,
     mark: string,      // MC21b: "edited at 2 spots" (a preflop size field whose rule tree edits override); a link
+    error-prefix: string,  // PL7a: text before the offending span (for proportional-font underline)
+    error-span: string,    // PL7a: the offending span itself ("" = full-width underline)
 }
 
 // The display models of one RangeGrid (apps/isolver pk::RangeGridFeed): bound once, rows updated in place.
@@ -61,6 +63,25 @@ export struct SheetHandOrderRow {
     depth: int,
     folder: bool,
     selected: bool,
+}
+
+// PL7d: one suit-class chip in the PLO range editor (ds, ss, r, 3s, m, ts).
+export struct PloSheetSuitChip {
+    chip: int,
+    label: string,
+    tip: string,
+    checked: bool,
+}
+
+// PL7d: one row of the PLO range editor's Class tree (Pairs > Suits) in Range mode.
+export struct PloSheetClassRow {
+    label: string,
+    depth: int,
+    expandable: bool,
+    expanded: bool,
+    share-text: string,
+    weight: float,
+    weight-text: string,
 }
 
 // L4: the range editor's pull-down menus (gs::app::RangeSheet::menus(): titles, TreeState action ids, enabled
@@ -132,6 +153,24 @@ export global TreeState {
     in property <string> spr-text;
     in property <[string]> notes;            // check_spot diagnostics that name no field
     in property <string> blocked-text;       // why Build is blocked ("Fix: OOP Range"), "" when it is not
+
+    // PL7a: Omaha Game / Limit rows, PL cap wording, root pot-limit preview and exact-solve guards.
+    // All false / empty on NLHE documents so the NLHE setup tab stays visually identical.
+    in property <bool> is-omaha: false;
+    in property <bool> is-pot-limit: false;
+    in property <[string]> variant-options;
+    in property <int> variant-index: 0;
+    in property <string> variant-label;
+    in property <bool> limit-pl-enabled: true;
+    in property <bool> limit-nl-enabled: true;
+    in property <string> limit-pl-tip;
+    in property <string> limit-nl-tip;
+    in property <string> cap-max-label: "The last allowed raise goes all-in (NL)";
+    in property <string> cap-mode-error;
+    in property <string> pot-limit-preview;
+    in property <string> solve-block-text;
+    in property <bool> srp-flop-blocked: false;
+    in property <string> solve-note;
 
     // Toggles and choices.
     in property <bool> cap-limit;
@@ -253,6 +292,21 @@ export global TreeState {
     in property <bool> sheet-has-other-seat: true;
     in property <string> sheet-swap-label: "Swap with the other seat";
     in property <string> sheet-swap-tip: "Exchange this range with the other seat's";
+    // PL7d: PLO range editor state (all false / empty on NLHE documents).
+    in property <bool> sheet-is-omaha: false;
+    in property <[PloSheetSuitChip]> sheet-plo-suit-chips;
+    in property <[PloSheetClassRow]> sheet-plo-classes;
+    in property <[string]> sheet-plo-rankings;
+    in-out property <int> sheet-plo-ranking-index: 0;
+    in property <bool> sheet-plo-ranking-available: false;
+    in property <string> sheet-plo-ranking-note;
+    in property <bool> sheet-plo-can-simplify: false;
+    in property <bool> sheet-plo-offer-weights: false;
+    in property <string> sheet-plo-weights-notice;
+    in property <string> sheet-plo-interpreted-as;
+    in property <string> sheet-plo-error-prefix;
+    in property <string> sheet-plo-error-span;
+    in property <string> sheet-plo-help-text;
 
     // The board picker.
     in property <bool> picker-open;
@@ -309,6 +363,11 @@ export global TreeState {
     callback sheet-top-step(bool /* is_from */, int /* -1 / +1 */);
     callback sheet-top-typed(bool /* is_from */, string /* text */);
     callback sheet-from-to-toggled(bool);
+    // PL7d: PLO range editor callbacks.
+    callback sheet-plo-suit-toggled(int /* PloSuitChip */, bool /* solo */);
+    callback sheet-plo-class-toggled(int /* row */);
+    callback sheet-plo-class-weight-set(int /* row */, float /* brush weight */);
+    callback sheet-plo-ranking-selected(int /* ranking index */);
     // Picker.
     callback picker-picked(int);
     callback picker-typed(string);

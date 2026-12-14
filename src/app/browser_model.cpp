@@ -1,4 +1,6 @@
 #include "app/browser_model.hpp"
+#include "app/plo_browser.hpp"
+#include "app/views.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -162,6 +164,10 @@ uint32_t BrowserModel::query_fields() const {
 }
 
 void BrowserModel::compile_filter() {
+  if (is_omaha_) {
+    filter_ = std::make_shared<HandFilter>();
+    return;
+  }
   filter_ = std::make_shared<HandFilter>(HandFilter::compile(view_.filter, custom_));
 }
 
@@ -186,7 +192,23 @@ void BrowserModel::set_source(SolutionRef source, const std::string& path) {
   shared_->watermark.store(++next_epoch_);
   cache_->invalidate();
   source_ = std::move(source);
-  if (source_) appearance_.big_blind = spot_big_blind(source_->spot_json(), appearance_.big_blind);
+  if (source_) {
+    const std::string sp = source_->spot_json();
+    appearance_.big_blind = spot_big_blind(sp, appearance_.big_blind);
+    hand_space_ = hand_space_for_spot(sp);
+    source_caps_ = source_->capabilities();
+    has_source_caps_ = true;
+    is_omaha_ = is_omaha_node(hand_space_, &source_caps_);
+    supports_hand_tables_ = source_caps_.hand_tables;
+    game_label_ = game_label_for_spot(sp);
+  } else {
+    hand_space_ = {};
+    source_caps_ = {};
+    has_source_caps_ = false;
+    is_omaha_ = false;
+    supports_hand_tables_ = false;
+    game_label_.clear();
+  }
   history_.assign(1, path.empty() ? "-" : path);
   history_snaps_.assign(1, nullptr);
   pos_ = 0;
@@ -202,6 +224,46 @@ void BrowserModel::set_source(SolutionRef source, const std::string& path) {
     request(history_[0], false);
   else
     notify();
+}
+
+void BrowserModel::query_hands_async(gs::api::HandTableQuery query,
+                                     std::function<void(gs::api::HandTablePage)> on_done) {
+  query_hands_async(std::move(query), nullptr, 0, std::move(on_done));
+}
+
+void BrowserModel::query_hands_async(gs::api::HandTableQuery query,
+                                     std::shared_ptr<std::atomic<uint64_t>> lane_epoch, uint64_t expected_epoch,
+                                     std::function<void(gs::api::HandTablePage)> on_done) {
+  if (!source_ || !on_done) return;
+  const uint64_t nav_epoch = next_epoch_;
+  query.epoch = nav_epoch;
+  worker_->submit([src = source_, sh = shared_, post = post_, lane = std::move(lane_epoch), expected_epoch,
+                   nav_epoch, q = std::move(query), cb = std::move(on_done)]() mutable {
+    if (!sh->alive) return;
+    if (nav_epoch != 0 && sh->watermark.load() > nav_epoch) return;
+    if (lane && lane->load() > expected_epoch) return;
+    gs::api::HandTablePage page = src->query_hands(q);
+    if (lane && lane->load() > expected_epoch) return;
+    post([sh, lane = std::move(lane), expected_epoch, page = std::move(page), cb = std::move(cb)]() mutable {
+      if (!sh->alive) return;
+      if (lane && lane->load() > expected_epoch) return;
+      cb(std::move(page));
+    });
+  });
+}
+
+void BrowserModel::run_solution_async(std::function<void(const SolutionRef&)> work, std::function<void()> on_done) {
+  if (!source_ || !work) return;
+  worker_->submit([src = source_, sh = shared_, post = post_, w = std::move(work), cb = std::move(on_done)]() mutable {
+    if (!sh->alive) return;
+    w(src);
+    if (cb) {
+      post([sh, cb = std::move(cb)]() mutable {
+        if (!sh->alive) return;
+        cb();
+      });
+    }
+  });
 }
 
 void BrowserModel::rederive_snapshot() {
@@ -301,6 +363,9 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
       }
       snap->grid = build_grid(snap->node(), opts);
       snap->seat_grids = build_seat_grids(snap->node(), opts, view_.is_double_grid());
+      snap->hand_space = hand_space_;
+      snap->is_omaha = is_omaha_;
+      snap->show_bucket = show_bucket_column(has_source_caps_ ? &source_caps_ : nullptr, snap->node());
       snapshot_ = snap;
       error_ = {};
       if (pos_ < history_.size() && history_[pos_] == path && pos_ + kKeptSnapshots >= history_.size())
@@ -424,6 +489,9 @@ void BrowserModel::request(const std::string& path, bool with_values, int fallba
             snap->seat_grids = build_seat_grids(snap->node(), cur_opts, m.view_.is_double_grid());
           }
           snap->latency_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+          snap->hand_space = m.hand_space_;
+          snap->is_omaha = m.is_omaha_;
+          snap->show_bucket = show_bucket_column(m.has_source_caps_ ? &m.source_caps_ : nullptr, snap->node());
           m.snapshot_ = snap;
           m.error_ = {};
           // Only the newest kKeptSnapshots entries keep one: an older entry reached with Back re-queries.

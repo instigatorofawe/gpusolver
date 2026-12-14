@@ -40,7 +40,8 @@ GridBandData band(const gs::app::GridBand& b, float alpha = 1.0f) {
 // ---- StrategyGrid -------------------------------------------------------------------------------------------
 
 StrategyGridFeed::StrategyGridFeed()
-    : cells(vec<GridCellData>()), bands(vec<GridBandData>()), descriptions(vec<slint::SharedString>()), selected(vec<int>()) {}
+    : cells(vec<GridCellData>()), bands(vec<GridBandData>()), descriptions(vec<slint::SharedString>()),
+      selected(vec<int>()), row_labels(vec<slint::SharedString>()), col_labels(vec<slint::SharedString>()) {}
 
 size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::FilterView& f) {
   std::vector<GridCellData> cv;
@@ -72,6 +73,8 @@ size_t StrategyGridFeed::apply(const gs::app::GridModel& g, const gs::app::Filte
   size_t n = sync(*cells, cv);
   n += sync(*bands, bv);
   sync(*descriptions, strings(gs::app::cell_descriptions(g)));
+  sync(*row_labels, strings(g.row_labels));
+  sync(*col_labels, strings(g.col_labels));
   return n;
 }
 
@@ -84,18 +87,19 @@ ActionSummaryFeed::ActionSummaryFeed()
       descriptions(vec<slint::SharedString>()) {}
 
 void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::FilterView& f,
-                              const gs::app::ActionFilter& filter) {
+                              const gs::app::ActionFilter& filter, std::string_view hand_noun) {
   std::vector<ActionChipData> av;
   std::vector<GridBandData> mv;
   std::vector<int> states;
   std::vector<slint::SharedString> desc;
+  const std::string noun(hand_noun);
   float x = 0;
   for (size_t i = 0; i < g.actions.size(); ++i) {
     const auto& a = g.actions[i];
     const double shown_freq = a.show_real && a.freq_real ? *a.freq_real : a.freq;
     const std::string freq =
         a.show_real && a.freq_real ? NumberFormat::percent(*a.freq_real) + " real" : NumberFormat::percent(a.freq);
-    const std::string combos = NumberFormat::fixed(a.combos, 1) + " combos";
+    const std::string combos = NumberFormat::fixed(a.combos, 1) + " " + noun;
     const std::string ev = a.ev ? "EV " + NumberFormat::fixed(*a.ev, 2) : "";
     ActionChipData d{};
     d.action = a.action;
@@ -106,11 +110,11 @@ void ActionSummaryFeed::apply(const gs::app::GridModel& g, const gs::app::Filter
     d.freq_text = str(freq);
     d.combos_text = str(combos);
     d.ev_text = str(ev);
-    d.hover_text = str(gs::app::action_hover_text(a));
+    d.hover_text = str(gs::app::action_hover_text(a, hand_noun));
     av.push_back(d);
     const int st = i < f.chip_state.size() ? f.chip_state[i] : 0;
     states.push_back(st);
-    desc.push_back(str(a.label + ", " + freq + ", " + NumberFormat::fixed(a.combos, 1) + " combos" +
+    desc.push_back(str(a.label + ", " + freq + ", " + NumberFormat::fixed(a.combos, 1) + " " + noun +
                        (a.ev ? ", " + ev : "") + (st == 1 ? ", filtered to" : "")));
     if (shown_freq > 0) {
       GridBandData b{};

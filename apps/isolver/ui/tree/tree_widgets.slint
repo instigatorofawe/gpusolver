@@ -109,9 +109,34 @@ export component SetupField inherits VerticalLayout {
                     edited(t) => { TreeState.field-edited(index, t); }
                     accepted(t) => { TreeState.field-done(index); }
                     changed has-focus => { if (!self.has-focus) { TreeState.field-done(index); } }
-                    Tooltip { text: @markdown("\{data.state == 3 || data.state == 2 ? data.message + "\n\n" : ""}\{data.tip}"); }
+                    Tooltip { text: @markdown("\{data.state >= 2 && data.message != "" ? data.message + "\n\n" : ""}\{data.tip}"); }
                 }
-                Rectangle {
+                if data.state == 3 && data.error-span != "": Rectangle {
+                    height: Stroke.thick;
+                    clip: true;
+                    prefix-measure := Text {
+                        text: data.error-prefix;
+                        font-size: Type.body;
+                        opacity: 0;
+                        x: 0;
+                        y: 0;
+                    }
+                    span-measure := Text {
+                        text: data.error-span;
+                        font-size: Type.body;
+                        opacity: 0;
+                        x: 0;
+                        y: 0;
+                    }
+                    Rectangle {
+                        x: Math.min(parent.width - self.width, Space.sm + prefix-measure.preferred-width);
+                        y: 0;
+                        width: Math.max(Space.sm, Math.min(parent.width, span-measure.preferred-width));
+                        height: parent.height;
+                        background: Status.danger;
+                    }
+                }
+                if !(data.state == 3 && data.error-span != ""): Rectangle {
                     height: Stroke.thick;
                     background: data.state == 3 ? Status.danger : data.state == 2 ? Status.warning : transparent;
                 }
@@ -124,9 +149,9 @@ export component SetupField inherits VerticalLayout {
             horizontal-stretch: 0;
         }
     }
-    if show-message && (data.state == 3 || data.state == 2) && data.message != "": Caption {
+    if show-message && (data.state == 3 || data.state == 2 || data.state == 4) && data.message != "": Caption {
         text: data.message;
-        color: data.state == 3 ? Status.danger : Status.warning;
+        color: data.state == 3 ? Status.danger : data.state == 2 ? Status.warning : Ink.muted;
         wrap: word-wrap;
     }
     // MC21b: the field's rule is overridden by tree edits somewhere; the link opens the editor at the first spot.
@@ -143,7 +168,7 @@ export component SetupField inherits VerticalLayout {
             Tooltip { text: @markdown("Tree edits override this size at some spots: open the editor there"); }
         }
     }
-    if !inline-summary && show-summary && data.summary != "" && data.state < 2: Caption {
+    if !inline-summary && show-summary && data.summary != "" && (data.state < 2 || data.state == 4): Caption {
         text: data.summary;
         overflow: elide;
     }

@@ -37,6 +37,7 @@ import {
 } from "browser_widgets.slint";
 import { DistributionGraph } from "../components/range_graph.slint";
 import { RangeExplorerPanel, ExplorerCustomizeSheet } from "range_explorer.slint";
+import { PloHandViewTabs, PloClassesPane, PloBreadcrumbBar, PloHandsPane } from "plo_hand_views.slint";
 
 // One grid pane (heading, right-click cell context menu, StrategyGrid, optional HeatLegend).
 // `secondary == false` binds to Grid 0 (primary / seat 0); `secondary == true` binds to Grid 1 (seat 1 in Double Grid).
@@ -121,6 +122,8 @@ component GridPane inherits VerticalLayout {
                 columns: secondary ? ViewsBridge.grid2-columns : ViewsBridge.grid-columns;
                 show-numbers: ViewsBridge.grid-numbers;
                 numbers-sample: secondary ? ViewsBridge.grid2-numbers-sample : ViewsBridge.grid-numbers-sample;
+                row-labels: secondary ? ViewsBridge.grid2-row-labels : ViewsBridge.grid-row-labels;
+                column-labels: secondary ? ViewsBridge.grid2-col-labels : ViewsBridge.grid-col-labels;
                 dimmed: BrowserNav.dim;
                 pinned-cell: secondary ? ViewsBridge.grid2-pinned-cell : ViewsBridge.pinned-cell;
                 empty-text: ViewsBridge.has-source ? "Loading…" : "No node";
@@ -179,6 +182,10 @@ component GridRegion inherits VerticalLayout {
     out property <length> numbers-font: g1.numbers-font;
 
     spacing: Space.xs;
+    // PL7b: hand-view tab strip for Omaha / K>2 documents (hidden for NLHE so NLHE is pixel-identical).
+    if ViewsBridge.is-omaha: PloHandViewTabs {
+        return-focus => { root.return-focus(); }
+    }
     if ViewsBridge.show-compare: HorizontalLayout {
         vertical-stretch: 0;
         spacing: Space.xs;
@@ -209,27 +216,52 @@ component GridRegion inherits VerticalLayout {
             clicked => { ViewsBridge.compare-swapped(); root.return-focus(); }
         }
     }
-    HorizontalLayout {
+    if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 1: Caption {
+        vertical-stretch: 0;
+        text: "upper right: top card suited · lower left: top card unsuited";
+        tone: Tone.muted;
+        overflow: elide;
+    }
+    if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout != 0: PloBreadcrumbBar {
+        vertical-stretch: 0;
+        return-focus => { root.return-focus(); }
+    }
+    Rectangle {
         vertical-stretch: 1;
-        spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
-        private property <length> pane-w: ViewsBridge.double-grid ? Math.max(0px, (root.width - Space.xs) / 2) : root.width;
-        g1 := GridPane {
-            width: pane-w;
-            secondary: false;
+        // PL7b: Classes tab renders the virtualized HandClassTable; Top two / Made × draw reuse StrategyGrid.
+        if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 0: PloClassesPane {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
             return-focus => { root.return-focus(); }
         }
-        Rectangle {
-            visible: ViewsBridge.double-grid;
-            clip: true;
-            width: ViewsBridge.double-grid ? pane-w : 0px;
-            g2 := GridPane {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                secondary: true;
-                grid-slot: 206;  // views_slot::kGrid2
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            visible: !ViewsBridge.is-omaha || ViewsBridge.plo-hand-layout != 0;
+            spacing: ViewsBridge.double-grid ? Space.xs : Space.none;
+            private property <length> pane-w: ViewsBridge.double-grid ? Math.max(0px, (root.width - Space.xs) / 2) : root.width;
+            g1 := GridPane {
+                width: pane-w;
+                secondary: false;
                 return-focus => { root.return-focus(); }
+            }
+            Rectangle {
+                visible: ViewsBridge.double-grid;
+                clip: true;
+                width: ViewsBridge.double-grid ? pane-w : 0px;
+                g2 := GridPane {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    secondary: true;
+                    grid-slot: 206;  // views_slot::kGrid2
+                    return-focus => { root.return-focus(); }
+                }
             }
         }
     }
@@ -249,7 +281,8 @@ component OptionsAndSuits inherits VerticalLayout {
         }
     }
     // MC7: preflop strategies are per hand class, so a preflop spot has no suit filter rows.
-    if ViewsBridge.postflop-controls: VerticalLayout {
+    // PL7b: NLHE per-position suit rows are omitted for Omaha (K > 2 canonical hands).
+    if ViewsBridge.postflop-controls && !ViewsBridge.is-omaha: VerticalLayout {
         spacing: Space.none;
         for row[r] in ViewsBridge.suit-rows: HorizontalLayout {
             spacing: Space.xxs;
@@ -275,6 +308,29 @@ component OptionsAndSuits inherits VerticalLayout {
             }
             Rectangle { horizontal-stretch: 1; }
         }
+    }
+    // PL7c (plo_ui.md §4.1): PLO suit-class chips (ds, ss, r, 3s, m / ts), hidden on NLHE.
+    if ViewsBridge.is-omaha && ViewsBridge.plo-suit-chips.length > 0: HorizontalLayout {
+        spacing: Space.xxs;
+        padding-top: Space.xxs;
+        Caption {
+            text: "Suits";
+            tone: Tone.muted;
+            vertical-alignment: center;
+        }
+        for sc in ViewsBridge.plo-suit-chips: Rectangle {
+            width: Size.control-h + Space.sm;
+            ToggleChip {
+                text: sc.label;
+                ink: Ink.primary;
+                checked: sc.checked;
+                clicked-with(solo) => {
+                    ViewsBridge.plo-suit-chip-toggled(sc.chip, solo);
+                }
+            }
+            if sc.tip != "": Tooltip { text: @markdown("\{sc.tip}"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
     }
 }
 
@@ -371,8 +427,13 @@ component DockSection inherits VerticalLayout {
             height: parent.height;
             return-focus => { root.return-focus(); }
         }
+        if ViewsBridge.is-omaha && ViewsBridge.dock-tab == 1: PloHandsPane {
+            width: parent.width;
+            height: parent.height;
+            return-focus => { root.return-focus(); }
+        }
         combo := ComboDetail {
-            visible: ViewsBridge.dock-tab == 1;
+            visible: !ViewsBridge.is-omaha && ViewsBridge.dock-tab == 1;
             show-matrix: false;
             title: ViewsBridge.combo-title;
             caption: ViewsBridge.combo-caption;
@@ -758,8 +819,8 @@ component SmallBrowser inherits VerticalLayout {
             padding-top: Space.xxs;
             padding-bottom: Space.xxs;
             spacing: Space.xs;
-            // Two main tabs: Grid | Explorer (gui.md §2.10, ui_layout_plan.md §4 U8)
-            for t[i] in ["Grid", "Explorer"]: Rectangle {
+            // Two main tabs: Grid | Explorer (Hands | Explorer for PLO; gui.md §2.10, plo_ui.md §4.1)
+            for t[i] in [ViewsBridge.is-omaha ? "Hands" : "Grid", "Explorer"]: Rectangle {
                 width: Size.control-h * 3 + Space.sm;
                 PkTab {
                     width: parent.width;

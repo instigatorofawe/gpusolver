@@ -130,6 +130,11 @@ export component PreflopTab inherits Rectangle {
                 HorizontalLayout {
                     spacing: Space.sm;
                     SectionHeading { text: "Preflop game"; }
+                    if PreflopState.game-label != "": Caption {
+                        text: PreflopState.game-label;
+                        tone: Tone.muted;
+                        vertical-alignment: center;
+                    }
                     Caption { text: PreflopState.seats-line; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                 }
                 ScrollView {

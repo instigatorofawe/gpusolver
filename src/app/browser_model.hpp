@@ -51,6 +51,10 @@ struct BrowserSnapshot {
   bool has_react = false;
   std::vector<std::shared_ptr<const gs::api::NodeView>> react_children;
   std::shared_ptr<const ReactData> react;
+  // PL7b: hand-space & capability metadata (NLHE defaults: cards=2, is_omaha=false, show_bucket=false).
+  gs::api::HandSpace hand_space;
+  bool is_omaha = false;
+  bool show_bucket = false;
   const gs::api::NodeView& node() const { return nav->node; }
 };
 
@@ -85,6 +89,21 @@ class BrowserModel {
   // `path` (default: the root). Sets appearance().big_blind from the source's spot (game.bb).
   void set_source(SolutionRef source, const std::string& path = "-");
   const SolutionRef& source() const { return source_; }
+  // PL7b: hand space & game metadata of the attached solution (capability/hand-space driven, never engine id).
+  const gs::api::HandSpace& hand_space() const { return hand_space_; }
+  bool is_omaha() const { return is_omaha_; }
+  bool supports_hand_tables() const { return supports_hand_tables_; }
+  const std::string& game_label() const { return game_label_; }
+  // Run a grouped/paged hand-table query off the UI thread on this BrowserModel's QueryWorker and deliver
+  // the HandTablePage back through UiPoster (safe no-op if the BrowserModel is destroyed first).
+  // Stamps `query.epoch` with the current navigation epoch so it is never cancelled by prior navigation
+  // watermarks, and skips execution on the worker if superseded by a newer navigation or optional lane epoch.
+  void query_hands_async(gs::api::HandTableQuery query, std::function<void(gs::api::HandTablePage)> on_done);
+  void query_hands_async(gs::api::HandTableQuery query, std::shared_ptr<std::atomic<uint64_t>> lane_epoch,
+                         uint64_t expected_epoch, std::function<void(gs::api::HandTablePage)> on_done);
+  // Run an arbitrary off-thread task against the current Solution on this BrowserModel's QueryWorker
+  // (e.g. async PLO Copy Range paging) and post the completion callback to the UI thread.
+  void run_solution_async(std::function<void(const SolutionRef&)> work, std::function<void()> on_done);
 
   // Navigation (each one query; the previous outstanding one is cancelled).
   void go_to(const std::string& path);     // new history entry (drops the forward entries)
@@ -262,6 +281,12 @@ class BrowserModel {
   std::shared_ptr<Shared> shared_;
   std::shared_ptr<NodeCache> cache_;
   SolutionRef source_;
+  gs::api::HandSpace hand_space_;
+  gs::api::Capabilities source_caps_;
+  bool has_source_caps_ = false;
+  bool is_omaha_ = false;
+  bool supports_hand_tables_ = false;
+  std::string game_label_;
   std::vector<std::string> history_;
   std::vector<std::shared_ptr<const BrowserSnapshot>> history_snaps_;  // parallel to history_ (D8)
   size_t pos_ = 0;

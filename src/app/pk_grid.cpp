@@ -167,7 +167,8 @@ std::vector<std::string> cell_descriptions(const GridModel& g) {
   }
   for (size_t k = 0; k < g.cells.size(); ++k) {
     const GridCell& c = g.cells[k];
-    std::string s = c.label + ": ";
+    const std::string& head = (k < g.cell_tips.size() && !g.cell_tips[k].empty()) ? g.cell_tips[k] : c.label;
+    std::string s = head + ": ";
     switch (c.state) {
       case CellState::kBlocked:
         s += "blocked by the board";

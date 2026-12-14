@@ -111,7 +111,8 @@ int dump_mccfr(const std::string& dir) {
   gs_api_job_release(job3);
   return 0;
 }
-// PL6w: the PLO4 query_hands fixtures (real engine; checked within a tolerance by api_pl6w_fixtures).
+// PL6w / PL6x: the PLO4 query_hands fixtures (real engine; checked within a tolerance by api_pl6w_fixtures),
+// plus PL6x category_defs_plo1.json, capabilities_omaha.json, and query_hands_plo4_blueprint.json.
 int dump_plo(const std::string& dir) {
   std::string error;
   const auto pages = gs::api::plo_fixtures::make(error);
@@ -120,6 +121,40 @@ int dump_plo(const std::string& dir) {
     return 1;
   }
   for (const auto& p : pages) write(dir, p.file, json::to_json(p.page));
+  write(dir, "category_defs_plo1.json", json::to_json(category_defs("plo/1")));
+  for (const EngineInfo& e : engines()) {
+    if (e.id == "hu_postflop_omaha") {
+      write(dir, "capabilities_omaha.json", json::to_json(e.caps));
+      break;
+    }
+  }
+  // Blueprint stub fixture with buckets + leaf feature fields.
+  Status st;
+  Job* bjob = job_create("hu_postflop_omaha_stub_blueprint", st);
+  if (bjob) {
+    const std::string bspot =
+        R"({"schema":"gs.spot/2","game":{"variant":"plo4","bb":2,"chip_unit":1},)"
+        R"("start":{"pot":100,"street":"turn","board":"Kh7d2c9s"},)"
+        R"("seats":[{"id":"BB","stack":300,"range":"AA**,KK**,JT98"},{"id":"BTN","stack":300,"range":"AA**,QQ**,QJT9"}],)"
+        R"("tree":{"kind":"sizes","syntax":"pio","add_allin_spr":0,"force_allin_spr":0,"merging":0,)"
+        R"("raise_cap":[1,1,1],"cap_mode":"limit","sizes":{"turn":[{"seat":"BB","bet":"75,pot","raise":"pot"},{"seat":"BTN","bet":"75,pot","raise":"pot"}],)"
+        R"("river":[{"seat":"BB","bet":"75,pot","raise":"pot"},{"seat":"BTN","bet":"75,pot","raise":"pot"}]}}})";
+    EngineOptions bo;
+    bo.engine_id = "hu_postflop_omaha_stub_blueprint";
+    bjob->build(bspot, bo);
+    if (wait_for(*bjob, JobState::kReady).state == JobState::kReady) {
+      Solution* bsol = bjob->solution();
+      HandTableQuery bq;
+      bq.path = "-";
+      bq.group_by = {"bucket"};
+      bq.limit = 20;
+      bq.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv) |
+                  uint32_t(HandTableField::kEquity) | uint32_t(HandTableField::kBucket);
+      write(dir, "query_hands_plo4_blueprint.json", json::to_json(bsol->query_hands(bq)));
+      gs_api_solution_release(bsol);
+    }
+    gs_api_job_release(bjob);
+  }
   return 0;
 }
 }  // namespace

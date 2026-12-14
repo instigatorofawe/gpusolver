@@ -290,6 +290,27 @@ Capabilities Solution::capabilities() const noexcept {
   return c;
 }
 
+HandSpace Solution::hand_space() const noexcept {
+  HandSpace hs;  // default: nlhe, 2, 1326, "combo"
+  try {
+    const Capabilities c = capabilities();
+    std::string var;
+    if (c.variants.size() == 1) {
+      var = c.variants[0];
+    } else {
+      const std::string sp = spot_json();
+      const std::string raw = detail::json_raw_value(sp, "variant");
+      if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"')
+        var = raw.substr(1, raw.size() - 2);
+    }
+    if (var == "plo4") return {"plo4", 4, 270725u, "colex"};
+    if (var == "plo5") return {"plo5", 5, 2598960u, "colex"};
+    if (var == "plo6") return {"plo6", 6, 20358520u, "colex"};
+  } catch (...) {
+  }
+  return hs;
+}
+
 NavResult Solution::navigate(const NodeQuery& q) noexcept {
   NavResult r;
   try {
@@ -300,7 +321,10 @@ NavResult Solution::navigate(const NodeQuery& q) noexcept {
     });
     if (c != Code::kOk) r = NavResult{{c, code_message(c), q.path}, {}, {}};
     r.node.status = r.status;
-    if (r.status.ok()) bound_flags(r.node.flags, capabilities());
+    if (r.status.ok()) {
+      bound_flags(r.node.flags, capabilities());
+      r.node.hand_space = hand_space();
+    }
   } catch (...) {
     r.status = {Code::kInternal, "navigate failed", q.path};
   }
@@ -329,7 +353,10 @@ NodeView Solution::node(const NodeQuery& q) noexcept {
       r = NodeView{};
       r.status = {c, code_message(c), q.path};
     }
-    if (r.status.ok()) bound_flags(r.flags, capabilities());
+    if (r.status.ok()) {
+      bound_flags(r.flags, capabilities());
+      r.hand_space = hand_space();
+    }
   } catch (...) {
     r.status = {Code::kInternal, "node failed", q.path};
   }

@@ -100,6 +100,13 @@ struct HuSpot {
   // such a spot, hu_postflop_omaha solves it.
   Variant variant = Variant::kNlhe;
   std::array<std::string, 2> plo_ranges;
+  // PL6x (plo.md §3.7): optional per-seat binary class weights (e.g. iso_f32_b64) instead of range text.
+  struct RangeWeights {
+    std::string encoding;
+    std::string data;
+    std::vector<float> iso_weights;  // decoded f32[classes] in Waugh RoundIndexer({K}) order
+  };
+  std::array<std::optional<RangeWeights>, 2> plo_range_weights;
 };
 
 // MC14: a postflop-rooted spot of three seats (docs/design/mc14.md §3), for nlhe_mccfr: the seats in postflop

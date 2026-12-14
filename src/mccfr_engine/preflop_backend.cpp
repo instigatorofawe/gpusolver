@@ -608,6 +608,7 @@ api::EngineInfo nlhe_mccfr_info() {
   // route to the variant backend, variant_backend.hpp).
   e.caps.variants = {"nlhe", "plo4", "plo5", "plo6"};
   e.caps.limits = {"nl", "pl"};
+  e.caps.hand_tables = true;  // PL6x: Omaha variants serve query_hands via VariantBackend
   e.metrics.push_back({"avg_pos_regret_mbb", "Average positive regret", "mbb/hand", true});
   e.metrics.push_back({"samples", "Traversals", "", false});
   e.metrics.push_back({"pruned_pct", "Pruned actions", "%", true});

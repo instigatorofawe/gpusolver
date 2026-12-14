@@ -5,10 +5,13 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <nlohmann/json.hpp>
 
 #include "app/format.hpp"
 #include "app/pk_range.hpp"
+#include "app/preflop.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/poker.hpp"
 
 namespace gs::app {
@@ -269,6 +272,51 @@ std::pair<int32_t, int32_t> range_error_span(std::string_view text, std::string_
   return {int32_t(at), int32_t(token.size())};
 }
 
+std::string normalize_suit_symbols(std::string_view text, bool* converted) {
+  if (converted) *converted = false;
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size();) {
+    // 3-byte UTF-8 suit symbols: ♠ U+2660 (E2 99 A0), ♡ U+2661 (A1), ♢ U+2662 (A2), ♣ U+2663 (A3),
+    // ♤ U+2664 (A4), ♥ U+2665 (A5), ♦ U+2666 (A6), ♧ U+2667 (A7).
+    if (i + 2 < text.size() && static_cast<unsigned char>(text[i]) == 0xE2 &&
+        static_cast<unsigned char>(text[i + 1]) == 0x99) {
+      const unsigned char b2 = static_cast<unsigned char>(text[i + 2]);
+      char sub = 0;
+      if (b2 == 0xA0 || b2 == 0xA4) sub = 's';
+      else if (b2 == 0xA1 || b2 == 0xA5) sub = 'h';
+      else if (b2 == 0xA2 || b2 == 0xA6) sub = 'd';
+      else if (b2 == 0xA3 || b2 == 0xA7) sub = 'c';
+      if (sub != 0) {
+        out.push_back(sub);
+        if (converted) *converted = true;
+        i += 3;
+        continue;
+      }
+    }
+    out.push_back(text[i++]);
+  }
+  return out;
+}
+
+size_t byte_to_char_offset(std::string_view utf8, size_t byte_offset) {
+  const size_t n = std::min(byte_offset, utf8.size());
+  size_t chars = 0;
+  for (size_t i = 0; i < n; ++i)
+    if ((static_cast<unsigned char>(utf8[i]) & 0xC0) != 0x80) ++chars;
+  return chars;
+}
+
+std::pair<std::string, std::string> error_span_strings(std::string_view text, int32_t error_pos, int32_t error_len) {
+  if (error_pos < 0 || error_len <= 0 || size_t(error_pos) >= text.size()) return {{}, {}};
+  size_t start = size_t(error_pos);
+  while (start > 0 && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) --start;
+  size_t end = std::min(text.size(), start + size_t(error_len));
+  while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) ++end;
+  if (end <= start) return {{}, {}};
+  return {std::string(text.substr(0, start)), std::string(text.substr(start, end - start))};
+}
+
 std::string edit_label(std::string_view field) {
   if (const FieldSpec* f = find_field(field)) return "Edit " + std::string(f->label);
   if (field.starts_with("opt.add_allin")) return "Toggle Add All-in";
@@ -276,6 +324,8 @@ std::string edit_label(std::string_view field) {
   if (field == "opt.cap_limit") return "Change Cap Mode";
   if (field == "opt.force_flop") return "Change Force Flop Actions";
   if (field == "tree.syntax") return "Change Size Syntax";
+  if (field == "game.variant") return "Change Game Variant";
+  if (field == "game.limit") return "Change Betting Limit";
   return "Edit Setup";
 }
 
@@ -474,6 +524,117 @@ FieldCheck number_check(FieldKind k, const std::string& text) {
   return c;
 }
 
+std::pair<int32_t, int32_t> map_norm_span_to_orig(std::string_view orig, int32_t norm_pos, int32_t norm_len) {
+  if (norm_pos < 0) return {-1, 0};
+  const int32_t n_start = norm_pos;
+  const int32_t n_end = norm_pos + std::max<int32_t>(1, norm_len);
+  size_t oi = 0;
+  int32_t ni = 0;
+  size_t orig_start = orig.size();
+  size_t orig_end = orig.size();
+  auto is_suit_utf8 = [&](size_t pos) {
+    if (pos + 2 >= orig.size()) return false;
+    const auto b0 = static_cast<unsigned char>(orig[pos]);
+    const auto b1 = static_cast<unsigned char>(orig[pos + 1]);
+    const auto b2 = static_cast<unsigned char>(orig[pos + 2]);
+    return b0 == 0xE2 && b1 == 0x99 && (b2 == 0xA0 || b2 == 0xA3 || b2 == 0xA5 || b2 == 0xA6);
+  };
+  while (oi < orig.size()) {
+    if (ni == n_start && orig_start == orig.size()) orig_start = oi;
+    const size_t step = is_suit_utf8(oi) ? 3u : 1u;
+    oi += step;
+    ++ni;
+    if (ni == n_end && orig_end == orig.size()) {
+      orig_end = oi;
+      break;
+    }
+  }
+  if (orig_start == orig.size()) {
+    orig_start = orig.size();
+    orig_end = orig.size();
+  } else if (orig_end < orig_start) {
+    orig_end = orig.size();
+  }
+  const int32_t len = std::max<int32_t>(1, int32_t(orig_end - orig_start));
+  return {int32_t(orig_start), len};
+}
+
+bool is_iso_weights_obj(const Json& j) {
+  return j.is_object() && j.value("encoding", std::string()) == "iso_f32_b64" &&
+         j.contains("data") && j["data"].is_string() && !j["data"].get<std::string>().empty();
+}
+
+std::optional<Json> parse_iso_weights_json(const std::string& text) {
+  const std::string t = trim(text);
+  if (t.size() < 2 || t.front() != '{' || t.back() != '}') return std::nullopt;
+  const Json j = Json::parse(t, nullptr, false);
+  if (is_iso_weights_obj(j)) return j;
+  return std::nullopt;
+}
+
+std::vector<uint8_t> decode_b64_bytes(std::string_view s) {
+  auto val = [](unsigned char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+  std::vector<uint8_t> out;
+  out.reserve((s.size() * 3) / 4);
+  uint32_t acc = 0;
+  int bits = 0;
+  for (unsigned char c : s) {
+    if (c == '=' || std::isspace(c)) continue;
+    const int v = val(c);
+    if (v < 0) return {};
+    acc = (acc << 6) | uint32_t(v);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(uint8_t((acc >> bits) & 0xFFu));
+    }
+  }
+  return out;
+}
+
+FieldCheck check_iso_weights_field(const Json& wj, const std::string& variant) {
+  FieldCheck c;
+  if (variant != "plo4") {
+    c.state = FieldState::kError;
+    c.message = "stored iso_f32_b64 weights are only supported for PLO4";
+    return c;
+  }
+  constexpr size_t kClasses = 16432;
+  const std::string data = wj.value("data", std::string());
+  const auto bytes = decode_b64_bytes(data);
+  if (bytes.size() != kClasses * sizeof(float)) {
+    c.state = FieldState::kError;
+    c.message = "stored weights must contain 16,432 float32 classes";
+    return c;
+  }
+  size_t nonzero = 0;
+  for (size_t i = 0; i < kClasses; ++i) {
+    float w = 0.0f;
+    std::memcpy(&w, bytes.data() + i * sizeof(float), sizeof(float));
+    if (!std::isfinite(w) || w < 0.0f || w > 1.0f) {
+      c.state = FieldState::kError;
+      c.message = "stored weights contain out-of-range values";
+      return c;
+    }
+    if (w > 0.0f) ++nonzero;
+  }
+  if (nonzero == 0) {
+    c.state = FieldState::kError;
+    c.message = "stored weights match no hands";
+    return c;
+  }
+  c.summary = "Stored weights (" + NumberFormat::thousands(int64_t(nonzero)) + " classes)";
+  c.tip = "Stored as exact per-class weights (16,432 PLO4 preflop classes)";
+  return c;
+}
+
 }  // namespace
 
 std::optional<SpotSetup> SpotSetup::parse(const std::string& spot_json, std::string* error) {
@@ -548,11 +709,33 @@ double SpotSetup::big_blind() const {
   return it != g->end() && it->is_number() ? it->get<double>() : 0.0;
 }
 
+std::string SpotSetup::variant() const {
+  const auto g = impl_->j.find("game");
+  if (g == impl_->j.end() || !g->is_object()) return "nlhe";
+  const auto it = g->find("variant");
+  return it != g->end() && it->is_string() ? it->get<std::string>() : std::string("nlhe");
+}
+
+bool SpotSetup::is_omaha() const { return is_omaha_variant(variant()); }
+
+std::string SpotSetup::limit() const {
+  const auto g = impl_->j.find("game");
+  if (g != impl_->j.end() && g->is_object()) {
+    const auto it = g->find("limit");
+    if (it != g->end() && it->is_string()) return it->get<std::string>();
+  }
+  return is_omaha() ? "pl" : "nl";
+}
+
+bool SpotSetup::is_pot_limit() const { return limit() == "pl"; }
+
 bool SpotSetup::engine_syntax() const { return impl_->engine_syntax(); }
 
 std::string SpotSetup::range(int seat) const {
   const Json& p = impl_->j["seats"][size_t(impl_->player[size_t(seat & 1)])];
-  return p.is_object() ? p.value("range", std::string()) : std::string();
+  if (!p.is_object()) return std::string();
+  if (p.contains("range_weights") && is_iso_weights_obj(p["range_weights"])) return p["range_weights"].dump();
+  return p.value("range", std::string());
 }
 
 std::string SpotSetup::value(std::string_view field) const {
@@ -635,6 +818,51 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
         c.message = "empty range";
         return c;
       }
+      if (is_omaha()) {
+        if (const auto wj = parse_iso_weights_json(text)) return check_iso_weights_field(*wj, variant());
+        bool converted = false;
+        const std::string norm_in = normalize_suit_symbols(text, &converted);
+        const std::vector<int32_t> b = board();
+        const gs::api::HandCount hc = gs::api::count_hands(variant(), norm_in, b);
+        if (!hc.status.ok()) {
+          c.state = FieldState::kError;
+          c.message = hc.status.message;
+          for (const auto& d : hc.diagnostics) {
+            if (d.severity >= 2) {
+              std::tie(c.error_pos, c.error_len) = map_norm_span_to_orig(text, d.offset, d.length);
+              if (!d.message.empty()) c.message = d.message;
+              break;
+            }
+          }
+          return c;
+        }
+        if (hc.hands == 0) {
+          c.state = FieldState::kError;
+          c.message = !hc.diagnostics.empty() ? hc.diagnostics.front().message : "the range matches no hands";
+          if (!hc.diagnostics.empty() && hc.diagnostics.front().length > 0) {
+            std::tie(c.error_pos, c.error_len) =
+                map_norm_span_to_orig(text, hc.diagnostics.front().offset, hc.diagnostics.front().length);
+          }
+          return c;
+        }
+        if (hc.live == 0) {
+          c.state = FieldState::kError;
+          c.message = "every hand of the range conflicts with the board";
+          return c;
+        }
+        c.summary = NumberFormat::thousands(int64_t(hc.hands)) + " hands";
+        if (!b.empty()) c.summary += " · " + NumberFormat::thousands(int64_t(hc.live)) + " live";
+        if (!hc.normalized.empty()) c.tip = "Interpreted as " + hc.normalized;
+        if (converted) c.tip += std::string(c.tip.empty() ? "" : "\n") + "Converted suit symbols";
+        for (const auto& d : hc.diagnostics) {
+          if (d.severity == 1) {
+            c.state = FieldState::kWarning;
+            c.message = d.message;
+            break;
+          }
+        }
+        return c;
+      }
       const gs::api::RangeParse r = gs::api::parse_range(text);
       if (!r.status.ok()) {
         c.state = FieldState::kError;
@@ -696,7 +924,9 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
       if (pio && raise && t.find('c') != std::string::npos)
         c.tip += "\nOn a raise, Nc means N chips added over the call";
       if (pio)
-        c.tip += "\nSizes: 33 = 33% of the pot, 20c = 20 chips, 3x = three times the bet, e = geometric, a = all-in";
+        c.tip += is_pot_limit()
+                     ? "\nSizes: 75% or 75 = 75% of the pot, pot = 100%, max / a = pot-limit maximum, 20c = 20 chips"
+                     : "\nSizes: 33 = 33% of the pot, 20c = 20 chips, 3x = three times the bet, e = geometric, a = all-in";
       return c;
     }
     case K::kAccuracy: {
@@ -736,6 +966,72 @@ FieldCheck SpotSetup::check(std::string_view field, const std::string& text) con
   }
 }
 
+FieldCheck SpotSetup::check_fast(std::string_view field, const std::string& text) const {
+  const FieldSpec* spec = find_field(field);
+  if (!spec || spec->kind != K::kRange || !is_omaha()) return check(field, text);
+  FieldCheck c;
+  if (trim(text).empty()) {
+    c.state = FieldState::kError;
+    c.message = "empty range";
+    return c;
+  }
+  if (const auto wj = parse_iso_weights_json(text)) return check_iso_weights_field(*wj, variant());
+  bool converted = false;
+  const std::string norm_in = normalize_suit_symbols(text, &converted);
+  if (const size_t brace = norm_in.find('}'); brace != std::string::npos) {
+    c.state = FieldState::kError;
+    c.message = "unexpected '}' in range expression";
+    std::tie(c.error_pos, c.error_len) = map_norm_span_to_orig(text, int32_t(brace), 1);
+    return c;
+  }
+  const gs::api::HandFilterCheck chk = gs::api::check_hand_filter(variant(), "{" + norm_in + "}");
+  if (!chk.status.ok()) {
+    c.state = FieldState::kError;
+    c.message = chk.status.message;
+    for (const auto& d : chk.diagnostics) {
+      if (d.severity >= 2) {
+        const int32_t adj_pos = std::max<int32_t>(0, d.offset - 1);
+        std::tie(c.error_pos, c.error_len) = map_norm_span_to_orig(text, adj_pos, std::max<int32_t>(1, d.length));
+        if (!d.message.empty()) c.message = d.message;
+        break;
+      }
+    }
+    return c;
+  }
+  if (!chk.normalized.empty()) {
+    std::string n = chk.normalized;
+    if (n.size() >= 2 && n.front() == '{' && n.back() == '}') n = n.substr(1, n.size() - 2);
+    if (!n.empty()) c.tip = "Interpreted as " + n;
+  }
+  if (converted) c.tip += std::string(c.tip.empty() ? "" : "\n") + "Converted suit symbols";
+  for (const auto& d : chk.diagnostics) {
+    if (d.severity == 1) {
+      c.state = FieldState::kWarning;
+      c.message = d.message;
+      break;
+    }
+  }
+  return c;
+}
+
+std::optional<std::string> SpotSetup::apply_fast(std::string_view field, const std::string& text, bool same_sizes,
+                                                 FieldCheck* check_out) const {
+  if (!is_omaha() || (field != "range.oop" && field != "range.ip")) return apply(field, text, same_sizes, check_out);
+  FieldCheck c = check_fast(field, text);
+  if (check_out) *check_out = c;
+  if (!c.ok()) return std::nullopt;
+  Json j = impl_->j;
+  Json& seat_obj = j["seats"][size_t(impl_->player[field == "range.oop" ? 0 : 1])];
+  if (const auto wj = parse_iso_weights_json(text)) {
+    seat_obj["range_weights"] = *wj;
+    seat_obj.erase("range");
+  } else {
+    seat_obj["range"] = normalize_suit_symbols(trim(text));
+    seat_obj.erase("range_weights");
+  }
+  return j.dump();
+}
+
 std::optional<std::string> SpotSetup::apply(std::string_view field, const std::string& text, bool same_sizes,
                                             FieldCheck* check_out) const {
   FieldCheck c = check(field, text);
@@ -752,7 +1048,19 @@ std::optional<std::string> SpotSetup::apply(std::string_view field, const std::s
     return tr;
   };
   if (field == "range.oop" || field == "range.ip") {
-    j["seats"][size_t(m.player[field == "range.oop" ? 0 : 1])]["range"] = t;
+    Json& seat_obj = j["seats"][size_t(m.player[field == "range.oop" ? 0 : 1])];
+    if (is_omaha()) {
+      if (const auto wj = parse_iso_weights_json(text)) {
+        seat_obj["range_weights"] = *wj;
+        seat_obj.erase("range");
+      } else {
+        seat_obj["range"] = normalize_suit_symbols(t);
+        seat_obj.erase("range_weights");
+      }
+    } else {
+      seat_obj["range"] = t;
+      seat_obj.erase("range_weights");
+    }
   } else if (field == "board") {
     const auto b = parse_board_text(text);
     Json& s = j["start"];
@@ -918,8 +1226,7 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
     t["dont_3bet"] = on;
   } else if (id == "opt.cap_limit") {
     // PL3: "nl" is refused under pot-limit; its "no cap at call" spelling is "max".
-    const bool pl = j.contains("game") && j["game"].value("limit", std::string("nl")) == "pl";
-    t["cap_mode"] = on ? "limit" : (pl ? "max" : "nl");
+    t["cap_mode"] = on ? "limit" : (is_pot_limit() ? "max" : "nl");
   } else {
     return std::nullopt;
   }
@@ -927,6 +1234,8 @@ std::optional<std::string> SpotSetup::set_flag(std::string_view id, bool on) con
 }
 
 std::string SpotSetup::choice(std::string_view id) const {
+  if (id == "game.variant") return variant();
+  if (id == "game.limit") return limit();
   const Json& t = impl_->tree();
   if (id == "opt.force_flop") return t.value("force_flop", std::string("none"));
   if (id == "tree.syntax") return t.value("syntax", std::string("pio"));
@@ -935,6 +1244,28 @@ std::string SpotSetup::choice(std::string_view id) const {
 
 std::optional<std::string> SpotSetup::set_choice(std::string_view id, std::string_view v) const {
   Json j = impl_->j;
+  if (id == "game.variant") {
+    // PL7a (plo_ui.md §3.2, D-12): hold'em <-> Omaha never switches in setup (that is File ▸ New).
+    if (v != "nlhe" && v != "plo4" && v != "plo5" && v != "plo6") return std::nullopt;
+    if (is_omaha_variant(v) != is_omaha()) return std::nullopt;
+    Json& g = j["game"];
+    if (!g.is_object()) g = Json::object();
+    g["variant"] = std::string(v);
+    return j.dump();
+  }
+  if (id == "game.limit") {
+    if (v != "nl" && v != "pl") return std::nullopt;
+    Json& g = j["game"];
+    if (!g.is_object()) g = Json::object();
+    g["limit"] = std::string(v);
+    if (j.contains("tree") && j["tree"].is_object()) {
+      Json& tr = j["tree"];
+      const std::string cm = tr.value("cap_mode", std::string());
+      if (v == "pl" && cm == "nl") tr["cap_mode"] = "max";
+      if (v == "nl" && cm == "max") tr["cap_mode"] = "nl";
+    }
+    return j.dump();
+  }
   Json& t = j["tree"];
   if (!t.is_object()) return std::nullopt;
   if (id == "opt.force_flop") {
@@ -951,15 +1282,33 @@ std::optional<std::string> SpotSetup::set_choice(std::string_view id, std::strin
 
 std::optional<std::string> SpotSetup::swap_ranges() const {
   Json j = impl_->j;
-  const std::string a = range(0), b = range(1);
-  j["seats"][size_t(impl_->player[0])]["range"] = b;
-  j["seats"][size_t(impl_->player[1])]["range"] = a;
+  Json& sa = j["seats"][size_t(impl_->player[0])];
+  Json& sb = j["seats"][size_t(impl_->player[1])];
+  const bool a_has_r = sa.contains("range"), b_has_r = sb.contains("range");
+  const bool a_has_w = sa.contains("range_weights"), b_has_w = sb.contains("range_weights");
+  Json ra = a_has_r ? sa["range"] : Json();
+  Json rb = b_has_r ? sb["range"] : Json();
+  Json wa = a_has_w ? sa["range_weights"] : Json();
+  Json wb = b_has_w ? sb["range_weights"] : Json();
+  if (b_has_r) sa["range"] = std::move(rb); else sa.erase("range");
+  if (a_has_r) sb["range"] = std::move(ra); else sb.erase("range");
+  if (b_has_w) sa["range_weights"] = std::move(wb); else sa.erase("range_weights");
+  if (a_has_w) sb["range_weights"] = std::move(wa); else sb.erase("range_weights");
   return j.dump();
 }
 
 std::optional<std::string> SpotSetup::with_range(int seat, const std::string& text) const {
   Json j = impl_->j;
-  j["seats"][size_t(impl_->player[size_t(seat & 1)])]["range"] = trim(text);
+  Json& seat_obj = j["seats"][size_t(impl_->player[size_t(seat & 1)])];
+  if (is_omaha()) {
+    if (const auto wj = parse_iso_weights_json(text)) {
+      seat_obj["range_weights"] = *wj;
+      seat_obj.erase("range");
+      return j.dump();
+    }
+  }
+  seat_obj["range"] = is_omaha() ? normalize_suit_symbols(trim(text)) : trim(text);
+  seat_obj.erase("range_weights");
   return j.dump();
 }
 
@@ -1048,7 +1397,7 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
     const int pi = idx == "0" ? 0 : idx == "1" ? 1 : -1;
     if (pi < 0) return "";
     const bool oop = impl_->player[0] == pi;
-    if (rest == "range") return oop ? "range.oop" : "range.ip";
+    if (rest == "range" || rest == "range_weights") return oop ? "range.oop" : "range.ip";
     if (rest == "stack") return oop ? "stack.oop" : "stack.ip";
     if (rest == "committed") return "pot";
     return "";
@@ -1057,14 +1406,16 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
   if (p == "/game/rake/pct") return "rake.pct";
   if (p == "/game/rake/cap" || p.starts_with("/game/rake/cap_tiers")) return "rake.cap";  // UA5: the tiers' cap
   if (p.starts_with("/tree/sizes/donk/")) {
-    const std::string_view st = p.substr(17);
+    const std::string_view st = next(p.substr(17)).first;
     return st == "turn" ? "size.turn.donk" : st == "river" ? "size.river.donk" : "";
   }
   if (p.starts_with("/tree/sizes/")) {
     const auto [street, rest] = next(p.substr(12));
     const int st = street_index(street);
     if (st < 0) return "";
-    const auto [idx, member] = next(rest);
+    const auto [idx, member_rest] = next(rest);
+    const std::string_view member = next(member_rest).first;
+    if (member != "bet" && member != "raise") return "";
     const Json& t = impl_->tree();
     const Json* arr = nullptr;
     if (const auto s = t.find("sizes"); s != t.end() && s->is_object())
@@ -1076,11 +1427,10 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
     if (const auto ro = (*arr)[i].find("role"); ro != (*arr)[i].end() && ro->is_string())
       seat = *ro == "OOP" ? 0 : *ro == "IP" ? 1 : -1;
     if (seat < 0) return "";
-    const std::string kind = member == "raise" ? "raise" : "bet";
-    return "size." + std::string(street) + (seat == 0 ? ".oop." : ".ip.") + kind;
+    return "size." + std::string(street) + (seat == 0 ? ".oop." : ".ip.") + std::string(member);
   }
   if (p == "/tree/allin_threshold_pct_stack") return "opt.allin_threshold";
-  if (p.starts_with("/tree/add_allin/")) return "opt.add_allin_max_pot";
+  if (p == "/tree/add_allin" || p.starts_with("/tree/add_allin/")) return "opt.add_allin_max_pot";
   if (p == "/tree/add_allin_spr") return "opt.add_allin_spr";
   if (p == "/tree/force_allin_spr") return "opt.force_allin_spr";
   if (p == "/tree/merging") return "opt.merging_pct";
@@ -1089,9 +1439,25 @@ std::string SpotSetup::field_for_pointer(std::string_view p) const {
     return i == "1" ? "opt.bets.turn" : i == "2" ? "opt.bets.river" : "opt.bets.flop";
   }
   if (p == "/tree/min_bet") return "opt.min_bet";
-  if (p == "/tree/one_size_after_raise/bet") return "opt.one_size.bet";
-  if (p == "/tree/one_size_after_raise/raise") return "opt.one_size.raise";
+  if (p == "/tree/one_size_after_raise/bet" || p.starts_with("/tree/one_size_after_raise/bet/"))
+    return "opt.one_size.bet";
+  if (p == "/tree/one_size_after_raise/raise" || p.starts_with("/tree/one_size_after_raise/raise/"))
+    return "opt.one_size.raise";
   return "";
+}
+
+std::string plo_exact_solve_block_reason(const std::string& spot_json, uint64_t est_bytes,
+                                         uint64_t avail_bytes) {
+  const auto setup = SpotSetup::parse(spot_json);
+  if (!setup || !setup->is_omaha()) return {};
+  if (setup->start_street() == 0 && setup->spr() >= 5.0)
+    return "Single-raised-pot flops are too large to solve exactly. Solve a turn root, or study it in the blueprint.";
+  if (setup->start_street() <= 1 && est_bytes > 0 && avail_bytes > 0 &&
+      double(est_bytes) > 0.8 * double(avail_bytes)) {
+    return "Needs about " + NumberFormat::bytes(est_bytes) + "; this machine has " +
+           NumberFormat::bytes(avail_bytes) + ".";
+  }
+  return {};
 }
 
 }  // namespace gs::app

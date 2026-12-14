@@ -22,6 +22,7 @@
 // UI thread only.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,12 +33,14 @@
 #include "app/browser_layout.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
+#include "app/plo_browser.hpp"
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
 #include "app/settings.hpp"
 #include "app/views.hpp"
 #include "app/workspace.hpp"
 #include "component_adapters.hpp"
+#include "plo_hand_table_model.hpp"
 
 namespace isolver {
 
@@ -121,7 +124,7 @@ class BrowserViews {
 
   // Binds the models and callbacks to the window's ViewsBridge.
   void bind(gs::app::Workspace* ws);
-  void detach() { ws_ = nullptr; }  // the Workspace is gone (window closing): every call is a no-op
+  void detach();  // the Workspace is gone (window closing): detaches table model & cancels lanes
 
   // A new browser snapshot (navigation, refresh, a view change re-derived the grid): everything.
   void apply_snapshot();
@@ -160,6 +163,7 @@ class BrowserViews {
   bool has_hand_filter() const;
   // The expression field's text (typed; applies while it parses). The gate calls it like the field does.
   void filter_edited(const std::string& text);
+  void filter_committed();
   // The node as CSV (File ▸ Export ▸ Node as CSV…); "" without a node.
   std::string node_csv() const;
   // U15: Edit ▸ Copy Node Table (tab-separated per-class summary); "" without a node.
@@ -168,6 +172,11 @@ class BrowserViews {
   const gs::app::RangeGraph& graph() const { return graph_; }
   const std::string& hovered_row() const { return hovered_row_; }
   void hover_row(const std::string& id);  // the explorer's row hover (the gate calls it like the panel)
+  // PL7b: PLO hand layout accessors for menu state & tests.
+  gs::app::PloHandLayout plo_hand_layout() const { return plo_.layout(); }
+  bool plo_made_draw_enabled() const;
+  const gs::app::PloBrowserState& plo_state() const { return plo_; }
+  void plo_unfreeze_sort();
 
  private:
   const ViewsBridge& bridge() const;
@@ -204,6 +213,23 @@ class BrowserViews {
   void update_settings(const std::function<void(gs::app::Settings&)>& edit);
   std::vector<double> selection_weights() const;  // the action boxes' selection (empty = none)
   std::vector<std::vector<uint8_t>> filter_masks() const;  // per seat; empty without a hand filter
+  // PL7b / PL7c: PLO Browser hand views, explorer, graph & filters.
+  bool is_omaha_active() const;
+  std::string plo_variant() const;
+  const gs::app::CustomGroups& active_custom_groups() const;
+  std::string plo_compiled_filter_text() const;
+  void sync_plo_state();
+  void pump_plo_queries();
+  void apply_plo_ui();
+  void apply_plo_detail();
+  void set_plo_layout(gs::app::PloHandLayout layout);
+  void pump_plo_grid2();
+  void apply_plo_explorer();
+  void push_plo_explorer();
+  void apply_plo_graph();
+  void push_plo_graph();
+  void push_explorer_model(gs::app::RangeExplorer next);
+  void push_graph_model(gs::app::RangeGraph next, bool hover_only);
 
   slint::ComponentHandle<DocumentWindow>& window_;
   Host host_;
@@ -268,6 +294,7 @@ class BrowserViews {
   std::string hovered_row_;
   float graph_w_ = 300, graph_h_ = 180;
   int filter_epoch_ = 0;
+  int filter_force_epoch_ = 0;
   std::string filter_error_;
   int probe_epoch_ = 0;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -284,6 +311,32 @@ class BrowserViews {
   // later Solution may be allocated where a freed one was.
   std::weak_ptr<gs::api::Solution> initial_for_;
   std::vector<std::vector<float>> initial_;
+  // PL7b / PL7c: PLO Browser state & Slint models (unused on NLHE documents).
+  gs::app::PloBrowserState plo_;
+  gs::app::LiveFilterEditor live_filter_;
+  std::shared_ptr<PloHandTableSlintModel> plo_table_model_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> plo_chain_presets_;
+  std::shared_ptr<slint::VectorModel<PloCrumbData>> plo_breadcrumbs_;
+  std::shared_ptr<slint::VectorModel<PloActionColData>> plo_action_cols_;
+  std::shared_ptr<slint::VectorModel<PloSuitChipData>> plo_suit_chips_;
+  bool plo_dock_tabs_omaha_ = false;
+  bool plo_help_omaha_ = false;
+  std::shared_ptr<std::atomic<uint64_t>> plo_lane_ = std::make_shared<std::atomic<uint64_t>>(0);
+  std::shared_ptr<std::atomic<uint64_t>> plo_grid2_lane_ = std::make_shared<std::atomic<uint64_t>>(0);
+  std::shared_ptr<std::atomic<uint64_t>> plo_explorer_lane_ = std::make_shared<std::atomic<uint64_t>>(0);
+  std::shared_ptr<std::atomic<uint64_t>> plo_graph_lane_ = std::make_shared<std::atomic<uint64_t>>(0);
+  std::shared_ptr<std::atomic<uint64_t>> plo_graph_hover_lane_ = std::make_shared<std::atomic<uint64_t>>(0);
+  std::string plo_sync_key_;
+  std::string plo_grid2_key_;
+  gs::app::GridModel plo_grid2_;
+  gs::app::HeatScale plo_grid2_scale_;
+  int plo_context_row_ = -1;
+  bool plo_context_from_table_ = false;
+  gs::app::PloExplorerData plo_explorer_data_;
+  gs::app::PloGraphData plo_graph_data_;
+  std::string plo_explorer_key_;
+  std::string plo_graph_key_;
+  std::string plo_graph_hover_key_;
 };
 
 }  // namespace isolver

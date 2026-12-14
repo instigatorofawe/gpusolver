@@ -13,7 +13,9 @@
 #include "app/file_io.hpp"
 #include "app/grid_model.hpp"
 #include "app/node_path.hpp"
+#include "app/plo_browser.hpp"
 #include "app/spot_estimate.hpp"
+#include "app/spot_setup.hpp"
 #include "app/three_way.hpp"
 #include "app/views.hpp"
 #include "gpusolver/api/poker.hpp"
@@ -653,7 +655,7 @@ bool Workspace::can(std::string_view id) const {
   if (id == "tree.build") return !browse_mode_ && j.can(JobCommand::kBuild);
   if (id == "tree.copy_config") return true;
   if (id == "tree.paste_config") return !browse_mode_;
-  if (id == "solver.go") return !browse_mode_ && !parking_ && j.can(JobCommand::kGo);
+  if (id == "solver.go") return !browse_mode_ && !parking_ && j.can(JobCommand::kGo) && plo_solve_block_reason().empty();
   if (id == "solver.stop") return !browse_mode_ && j.can(JobCommand::kStop);
   if (id == "solver.reset")
     return !browse_mode_ && j.can(JobCommand::kBuild) && (has_solve(j.state()) || j.state() == JobState::kReady);
@@ -853,6 +855,16 @@ std::string Workspace::job_engine_id() const {
       return d.engine->engine_id;
     return "nlhe_mccfr";
   }
+  // PL7a: Omaha postflop spots route to hu_postflop_omaha; Omaha preflop spots route to nlhe_mccfr.
+  if (is_omaha_spot(d.spot_json)) {
+    if (is_preflop_spot(d.spot_json)) {
+      if (!env_.preflop_engine_id.empty()) return env_.preflop_engine_id;
+      return "nlhe_mccfr";
+    }
+    if (env_.force_engine_id && env_.engine_id.starts_with("hu_postflop_omaha")) return env_.engine_id;
+    if (d.engine && d.engine->engine_id.starts_with("hu_postflop_omaha")) return d.engine->engine_id;
+    return "hu_postflop_omaha";
+  }
   if (is_preflop_spot(d.spot_json)) {
     if (!env_.preflop_engine_id.empty()) return env_.preflop_engine_id;
     if (d.engine && !(env_.force_engine_id && is_stub_engine(env_.engine_id)) &&
@@ -877,6 +889,20 @@ bool Workspace::supports_runouts() const {
   if (!preflop()) return true;  // heads-up documents: the capability, as before UA1
   const BrowserSnapshot* s = browser_->snapshot();
   return s && s->node().flags.runouts;
+}
+
+std::string Workspace::runouts_disabled_reason() const {
+  if (supports_runouts()) return "";
+  if (!browser_ || !browser_->source()) return "No solution loaded.";
+  const auto caps = browser_->source()->capabilities();
+  const BrowserSnapshot* s = browser_->snapshot();
+  if (omaha()) {
+    static const gs::api::NodeView kEmptyNode;
+    return plo_runouts_disabled_reason(&caps, s ? s->node() : kEmptyNode);
+  }
+  if (three_way()) return "Runouts are not available in a 3-way solve (heads-up pots only).";
+  if (!caps.runouts) return "This engine does not support runouts.";
+  return "Runouts are not available at this node.";
 }
 
 Status Workspace::reopen_with_abstraction(const std::filesystem::path& file) {
@@ -908,6 +934,8 @@ bool Workspace::preflop() const { return is_preflop_spot(active_spot_json()); }
 
 bool Workspace::three_way() const { return is_three_way_spot(active_spot_json()); }
 
+bool Workspace::omaha() const { return is_omaha_spot(active_spot_json()); }
+
 std::unique_ptr<JobModel> Workspace::new_job(std::string engine_id) const {
   auto j = std::make_unique<JobModel>(engine_id);
   // UA4: a three-way postflop job's primary metric is % pot (sampled for nlhe_mccfr, exact for mw3_postflop),
@@ -935,9 +963,9 @@ gs::api::SaveMode Workspace::supported_save_mode(gs::api::SaveMode wanted) const
 }
 
 gs::api::EngineOptions Workspace::engine_options() const {
-  if (preflop() || three_way()) {  // UA4: a 3-way postflop spot takes nlhe_mccfr's options as well
-    // MC7: the preflop engines take their own options (mccfr.md §6): the document's block only, never the HU
-    // settings' backend / isomorphism keys, and no --backend override.
+  if (preflop() || three_way() || omaha()) {  // UA4: 3-way -> nlhe_mccfr; PL7a: Omaha -> hu_postflop_omaha / nlhe_mccfr
+    // MC7 / PL7a: preflop, 3-way and Omaha engines take their own options: the document's block only, never the
+    // NLHE HU settings' backend / isomorphism keys, and no --backend override.
     gs::api::EngineOptions fallback;
     fallback.engine_json = "{}";
     fallback.threads = settings_.engine_options().threads;
@@ -1033,6 +1061,18 @@ bool Workspace::has_cached_estimate(const std::string& spot_json, const gs::api:
   return cached_est_.has_value() && cached_est_key_ == estimate_cache_key(spot_json, opts);
 }
 
+std::string Workspace::plo_solve_block_reason() const {
+  if (preflop()) return {};
+  const std::string& spot = document_.doc().spot_json;
+  uint64_t est_bytes = 0, avail_bytes = 0;
+  const auto opts = build_options();
+  if (has_cached_estimate(spot, opts) && cached_est_->status.ok()) {
+    est_bytes = estimate_host_bytes(*cached_est_);
+    avail_bytes = cached_est_->bytes_available;
+  }
+  return plo_exact_solve_block_reason(spot, est_bytes, avail_bytes);
+}
+
 std::optional<gs::api::Estimate> Workspace::preflight_estimate(const std::string& spot_json,
                                                                const gs::api::EngineOptions& opts) const {
   if (env_.preflight_estimate) return env_.preflight_estimate(spot_json, opts);
@@ -1080,6 +1120,7 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
   // spot::estimate does not recognize, such as gpu_fraction), warn and let Build proceed.
   std::string est_warning;
   if (const auto est = preflight_estimate(spot_json, opts)) {
+    if (est->status.ok()) note_estimate(spot_json, opts, *est);
     if (!est->status.ok()) {
       est_warning = "Warning: memory estimate failed (" + describe(est->status) + ")";
     } else {
@@ -1166,6 +1207,11 @@ Outcome Workspace::build(bool confirmed_unsaved, bool confirmed_memory) {
 }
 
 Outcome Workspace::go() {
+  if (const std::string block = plo_solve_block_reason(); !block.empty()) {
+    const Status st{Code::kInvalidArgument, block, ""};
+    set_status(st, "Go");
+    return done(st);
+  }
   Status st = job_->go(go_targets());
   set_status(st, "Go");
   if (st.ok()) {
@@ -1941,6 +1987,13 @@ Workspace::NodeLockAccess Workspace::node_lock_access(const gs::api::NodeView& n
   if (three_way()) {  // UA4: locks are for heads-up pots and preflop nodes
     a.enabled = summarize_node_locks(locks_doc_, node).any_locked;
     a.reason = "Read-only: node locking is not available in a 3-way solve (heads-up pots and preflop nodes only).";
+    return a;
+  }
+  if (omaha()) {  // PL7b (plo_ui.md §4.8, §8): capability-gated node locking for PLO documents
+    const auto caps = capabilities();
+    a.enabled = false;
+    a.editable = false;
+    a.reason = plo_node_lock_disabled_reason(caps ? &*caps : nullptr, node);
     return a;
   }
   if (!preflop()) {  // heads-up documents: the capability (ua1.md §2.7 question 3)

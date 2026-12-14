@@ -11,6 +11,7 @@
 #include "gpusolver/hand_space.hpp"
 #include "gpusolver/platform.hpp"
 #include "gpusolver/plo_range.hpp"
+#include "gpusolver/plo_ranking.hpp"
 #include "spot/json.hpp"
 #include "spot/spot.hpp"
 
@@ -110,12 +111,24 @@ std::array<int, 2> omaha_hand_counts(const HuSpot& s) {
   const CardMask dead = mask_of(s.board);
   std::array<int, 2> n{};
   for (int p = 0; p < 2; ++p) {
-    const PloRangeExpr e = parse_range(s, p);
     int64_t live = 0, any = 0;
-    e.for_each([&](HandIndex, const HoleCards& h, float) {
-      ++any;
-      live += (h.mask() & dead) == 0;
-    });
+    if (s.plo_range_weights[size_t(p)] && !s.plo_range_weights[size_t(p)]->iso_weights.empty()) {
+      const auto& cls_w = s.plo_range_weights[size_t(p)]->iso_weights;
+      const HandSpace sp = HandSpace::of(s.variant);
+      sp.for_each_live(0, [&](HandIndex, const HoleCards& h) {
+        const uint32_t cls = preflop_class(h);
+        if (cls < cls_w.size() && cls_w[cls] > 0.0f) {
+          ++any;
+          live += (h.mask() & dead) == 0;
+        }
+      });
+    } else {
+      const PloRangeExpr e = parse_range(s, p);
+      e.for_each([&](HandIndex, const HoleCards& h, float) {
+        ++any;
+        live += (h.mask() & dead) == 0;
+      });
+    }
     if (live == 0) no_hands(s, p, any > 0);
     n[size_t(p)] = int(live);
   }
@@ -128,16 +141,30 @@ std::array<HandSet, 2> omaha_hand_sets(const HuSpot& s) {
   const CardMask dead = mask_of(s.board);
   std::array<HandSet, 2> out;
   for (int p = 0; p < 2; ++p) {
-    const PloRangeExpr e = parse_range(s, p);
     std::vector<HoleCards> hands;
     std::vector<float> weights;
     int64_t any = 0;
-    e.for_each([&](HandIndex, const HoleCards& h, float w) {
-      ++any;
-      if (h.mask() & dead) return;
-      hands.push_back(h);
-      weights.push_back(w);
-    });
+    if (s.plo_range_weights[size_t(p)] && !s.plo_range_weights[size_t(p)]->iso_weights.empty()) {
+      const auto& cls_w = s.plo_range_weights[size_t(p)]->iso_weights;
+      const HandSpace sp(k);
+      sp.for_each_live(0, [&](HandIndex, const HoleCards& h) {
+        const uint32_t cls = preflop_class(h);
+        if (cls < cls_w.size() && cls_w[cls] > 0.0f) {
+          ++any;
+          if (h.mask() & dead) return;
+          hands.push_back(h);
+          weights.push_back(cls_w[cls]);
+        }
+      });
+    } else {
+      const PloRangeExpr e = parse_range(s, p);
+      e.for_each([&](HandIndex, const HoleCards& h, float w) {
+        ++any;
+        if (h.mask() & dead) return;
+        hands.push_back(h);
+        weights.push_back(w);
+      });
+    }
     if (hands.empty()) no_hands(s, p, any > 0);
     out[size_t(p)] = make_hand_set(k, hands, weights);
   }

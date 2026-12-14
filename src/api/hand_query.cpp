@@ -8,6 +8,8 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <list>
 #include <mutex>
 #include <new>
@@ -112,15 +114,22 @@ namespace {
 // ---- Cache entries ----
 
 struct ListFacts final : HandQueryCache::Entry {
-  std::vector<uint8_t> pair, suits, high, second;
+  std::vector<uint8_t> pair, suits, high, second, top2s;
   std::vector<uint32_t> iso;  // preflop class
-  size_t bytes() const override { return pair.size() * 4 + iso.size() * 4; }
+  size_t bytes() const override { return pair.size() * 5 + iso.size() * 4; }
 };
 
 struct BoardFacts final : HandQueryCache::Entry {
   std::vector<uint8_t> made, draw;  // PloMade id (kPloNoCategory for blocked), PloDrawClass id
   std::vector<uint16_t> flags;      // PloDrawFlag bits
-  size_t bytes() const override { return made.size() * 4; }
+  std::vector<uint16_t> nut_rank;   // PL6x: distinct values above hand (0 = nuts)
+  std::vector<uint8_t> straight_outs;  // PL6x: unseen cards completing a straight
+  size_t bytes() const override { return made.size() * 7; }
+};
+
+struct EqqBins final : HandQueryCache::Entry {
+  std::vector<uint32_t> bins;
+  size_t bytes() const override { return bins.size() * 4; }
 };
 
 struct BoardIso final : HandQueryCache::Entry {
@@ -157,15 +166,33 @@ std::shared_ptr<const T> cached(HandQueryCache& c, const std::string& key, Build
   return std::static_pointer_cast<const T>(c.insert(key, std::move(built)));
 }
 
+uint8_t top2s_of(const HoleCards& h, uint8_t high, uint8_t second) {
+  const int row = 12 - int(high);
+  const int col = 12 - int(second);
+  if (high == second) return uint8_t(row * 13 + row);
+  // Cards in HoleCards are ascending, so h.c[h.k - 1] is the unique highest card.
+  const int top_suit = suit_of(h.c[size_t(h.k - 1)]);
+  bool suited = false;
+  for (int j = 0; j < h.k - 1; ++j) {
+    if (suit_of(h.c[size_t(j)]) == top_suit) {
+      suited = true;
+      break;
+    }
+  }
+  return uint8_t(suited ? row * 13 + col : col * 13 + row);
+}
+
 std::shared_ptr<const ListFacts> list_facts(HandQueryCache& c, const HandSet& hs, uint64_t lk) {
   return cached<ListFacts>(c, "L|" + std::to_string(hs.k) + "|" + hex(lk), [&] {
     auto f = std::make_shared<ListFacts>();
     const size_t n = size_t(hs.size());
-    f->pair.resize(n), f->suits.resize(n), f->high.resize(n), f->second.resize(n), f->iso.resize(n);
+    f->pair.resize(n), f->suits.resize(n), f->high.resize(n), f->second.resize(n), f->top2s.resize(n),
+        f->iso.resize(n);
     for (size_t i = 0; i < n; ++i) {
       const HandShape s = hand_shape(hs.cards[i]);
       f->pair[i] = uint8_t(s.pair), f->suits[i] = uint8_t(s.suits), f->high[i] = s.high,
       f->second[i] = s.second;
+      f->top2s[i] = top2s_of(hs.cards[i], s.high, s.second);
       f->iso[i] = preflop_class(hs.cards[i]);
     }
     return f;
@@ -186,9 +213,11 @@ std::shared_ptr<const BoardFacts> board_facts(HandQueryCache& c, const HandSet& 
         const OmahaBoardClassifier cl(board);
         const size_t n = size_t(hs.size());
         f->made.resize(n), f->draw.resize(n), f->flags.resize(n);
+        f->nut_rank.resize(n), f->straight_outs.resize(n);
         for (size_t i = 0; i < n; ++i) {
           const PloHandCategory h = cl.classify(hs.cards[i]);
           f->made[i] = h.made, f->flags[i] = h.draws, f->draw[i] = uint8_t(plo_draw_class_of(h.draws));
+          f->nut_rank[i] = h.nut_rank, f->straight_outs[i] = h.straight_outs;
         }
         return f;
       });
@@ -327,11 +356,12 @@ std::vector<Tok> tokenize(std::string_view s) {
 }
 
 struct FNode {
-  enum class Op : uint8_t { kAnd, kOr, kNot, kMade, kDraw, kFlag, kEquity, kEv, kPl2 };
+  enum class Op : uint8_t { kAnd, kOr, kNot, kMade, kDraw, kFlag, kEquity, kEv, kPl2, kCustomRef };
   Op op = Op::kAnd;
   std::vector<FNode> kids;
-  int id = 0;                      // kMade / kDraw: id; kFlag: bit; kPl2: index into the terms
-  double lo = -1e300, hi = 1e300;  // kEquity / kEv
+  int id = 0;  // kMade / kDraw: id; kFlag: bit; kPl2: index into pl2; kCustomRef: index into custom_refs
+  double lo = -std::numeric_limits<double>::infinity();
+  double hi = std::numeric_limits<double>::infinity();  // kEquity / kEv
   bool lo_incl = true, hi_incl = false;
 };
 
@@ -343,6 +373,7 @@ struct Pl2Term {
 struct CompiledFilter {
   std::optional<FNode> root;  // nullopt: no clause
   std::vector<Pl2Term> pl2;
+  std::vector<std::string> custom_refs;  // quoted "custom group" names
   uint32_t reads = 0;  // 1 categories, 2 equity, 4 ev
   bool whole_pl2 = false;
   std::string normalized;
@@ -465,8 +496,15 @@ class FilterParser {
     switch (t.t) {
       case Tok::T::kBad:
         fail(t.text, t.pos, t.len);
-      case Tok::T::kQuoted:
-        fail("custom groups are not available for PLO yet", t.pos, t.len);
+      case Tok::T::kQuoted: {
+        ++at_;
+        if (t.text.empty()) fail("empty custom group name", t.pos, t.len);
+        FNode n;
+        n.op = FNode::Op::kCustomRef;
+        n.id = int(out.custom_refs.size());
+        out.custom_refs.push_back(t.text);
+        return n;
+      }
       case Tok::T::kBrace: {
         ++at_;
         std::string body = t.text;
@@ -567,11 +605,13 @@ class FilterParser {
       case FNode::Op::kEquity:
       case FNode::Op::kEv: {
         const std::string w = n.op == FNode::Op::kEquity ? "eq" : "ev";
-        if (n.lo > -1e299) return w + (n.lo_incl ? " >= " : " > ") + num(n.lo);
+        if (std::isfinite(n.lo)) return w + (n.lo_incl ? " >= " : " > ") + num(n.lo);
         return w + (n.hi_incl ? " <= " : " < ") + num(n.hi);
       }
       case FNode::Op::kPl2:
         return "{" + out.pl2[size_t(n.id)].normalized + "}";
+      case FNode::Op::kCustomRef:
+        return "\"" + out.custom_refs[size_t(n.id)] + "\"";
     }
     return "";
   }
@@ -591,12 +631,13 @@ struct HandFacts {
   const BoardFacts* board = nullptr;
   std::span<const float> equity, ev;
   double pot = 0;
-  std::vector<std::shared_ptr<const Bits>> pl2;  // per PL2 term: over the list positions
+  std::vector<std::shared_ptr<const Bits>> pl2;              // per PL2 term: over the list positions
+  std::vector<std::shared_ptr<const Bits>> custom_ref_bits;  // per quoted custom group ref
 };
 
 bool in_range(const FNode& t, double x) {
-  if (t.lo > -1e299 && (t.lo_incl ? x < t.lo : x <= t.lo)) return false;
-  if (t.hi < 1e299 && (t.hi_incl ? x > t.hi : x >= t.hi)) return false;
+  if (std::isfinite(t.lo) && (t.lo_incl ? x < t.lo : x <= t.lo)) return false;
+  if (std::isfinite(t.hi) && (t.hi_incl ? x > t.hi : x >= t.hi)) return false;
   return true;
 }
 
@@ -624,6 +665,8 @@ bool eval(const FNode& n, const HandFacts& f, size_t i) {
       return !f.ev.empty() && f.pot > 0 && in_range(n, 100.0 * double(f.ev[i]) / f.pot);
     case FNode::Op::kPl2:
       return f.pl2[size_t(n.id)]->get(i);
+    case FNode::Op::kCustomRef:
+      return f.custom_ref_bits[size_t(n.id)] && f.custom_ref_bits[size_t(n.id)]->get(i);
   }
   return false;
 }
@@ -659,19 +702,42 @@ std::shared_ptr<const Bits> pl2_bits(HandQueryCache& c, const HandSet& hs, uint6
 // Group keys
 // ================================================================================================================
 
-enum class GKey : uint8_t { kPair, kHigh, kTop2, kSuits, kIso, kHand, kMade, kDraw, kIsoBoard };
-constexpr std::array<std::string_view, 9> kKeyNames{"pair", "high", "top2", "suits",    "iso",
-                                                    "hand", "made", "draw", "iso_board"};
+enum class GKey : uint8_t {
+  kPair,
+  kHigh,
+  kTop2,
+  kSuits,
+  kIso,
+  kHand,
+  kMade,
+  kDraw,
+  kIsoBoard,
+  kTop2s,
+  kFlag,
+  kEq,
+  kEv,
+  kEqq,
+  kCustom,
+  kCustom1,
+  kBucket
+};
+constexpr std::array<std::string_view, 17> kKeyNames{
+    "pair",  "high", "top2", "suits", "iso", "hand",   "made",    "draw",   "iso_board",
+    "top2s", "flag", "eq",   "ev",    "eqq", "custom", "custom1", "bucket"};
 
-std::optional<GKey> parse_gkey(std::string_view s) {
-  for (size_t i = 0; i < kKeyNames.size(); ++i)
-    if (kKeyNames[i] == s) return GKey(i);
-  return std::nullopt;
-}
-bool needs_board(GKey g) { return g == GKey::kMade || g == GKey::kDraw; }
+struct GroupSpec {
+  GKey key = GKey::kHand;
+  std::vector<double> edges;  // kEq, kEv: sorted unique finite edges
+  uint32_t bins = 0;          // kEqq: 1..5000
+};
+
+bool needs_board(GKey g) { return g == GKey::kMade || g == GKey::kDraw || g == GKey::kFlag; }
+bool needs_any_board(GKey g) { return needs_board(g) || g == GKey::kIsoBoard; }
 bool needs_list(GKey g) {
-  return g == GKey::kPair || g == GKey::kHigh || g == GKey::kTop2 || g == GKey::kSuits || g == GKey::kIso;
+  return g == GKey::kPair || g == GKey::kHigh || g == GKey::kTop2 || g == GKey::kTop2s || g == GKey::kSuits ||
+         g == GKey::kIso;
 }
+bool is_overlapping(GKey g) { return g == GKey::kFlag || g == GKey::kCustom; }
 
 constexpr std::array<std::string_view, 5> kPairLabels{"No pair", "One pair", "Two pair", "Trips", "Quads"};
 constexpr std::array<std::string_view, 6> kSuitLabels{"Rainbow",         "Single-suited", "Double-suited",
@@ -685,45 +751,230 @@ std::optional<uint64_t> parse_u64(std::string_view s) {
   return v;
 }
 
-// The ordinal of a key value text ("one_pair", "A", "AK", "1234"), or nullopt.
-std::optional<uint64_t> parse_value(GKey g, std::string_view v) {
+std::optional<double> parse_f64(std::string_view s) {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+  if (s.empty()) return std::nullopt;
+  double v = 0;
+  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (r.ec != std::errc() || r.ptr != s.data() + s.size() || !std::isfinite(v)) return std::nullopt;
+  return v;
+}
+
+std::string fmt_edge(double v) {
+  if (v == 0.0) v = 0.0;  // normalize -0.0
+  char buf[48];
+  const auto r = std::to_chars(buf, buf + sizeof buf, v);
+  return std::string(buf, r.ptr);
+}
+
+std::optional<std::vector<double>> parse_edge_list(std::string_view s) {
+  if (s.empty()) return std::nullopt;
+  std::vector<double> out;
+  size_t pos = 0;
+  while (pos <= s.size()) {
+    const size_t comma = s.find(',', pos);
+    const std::string_view item = s.substr(pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos);
+    const auto v = parse_f64(item);
+    if (!v) return std::nullopt;
+    out.push_back(*v);
+    if (comma == std::string_view::npos) break;
+    pos = comma + 1;
+  }
+  if (out.empty()) return std::nullopt;
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
+std::optional<GroupSpec> parse_gspec(std::string_view s) {
+  if (s.starts_with("eq:")) {
+    auto edges = parse_edge_list(s.substr(3));
+    if (!edges) return std::nullopt;
+    return GroupSpec{GKey::kEq, std::move(*edges), 0};
+  }
+  if (s.starts_with("ev:")) {
+    auto edges = parse_edge_list(s.substr(3));
+    if (!edges) return std::nullopt;
+    return GroupSpec{GKey::kEv, std::move(*edges), 0};
+  }
+  if (s.starts_with("eqq:")) {
+    const auto n = parse_u64(s.substr(4));
+    if (!n || *n < 1 || *n > 5000) return std::nullopt;
+    return GroupSpec{GKey::kEqq, {}, uint32_t(*n)};
+  }
+  for (size_t i = 0; i < kKeyNames.size(); ++i) {
+    const GKey g = GKey(i);
+    if (g == GKey::kEq || g == GKey::kEv || g == GKey::kEqq) continue;  // require parameter after ':'
+    if (kKeyNames[i] == s) return GroupSpec{g, {}, 0};
+  }
+  return std::nullopt;
+}
+
+std::optional<GKey> parse_within_key(std::string_view s) {
+  for (size_t i = 0; i < kKeyNames.size(); ++i)
+    if (kKeyNames[i] == s) return GKey(i);
+  return std::nullopt;
+}
+
+struct WithinCond {
+  GKey key = GKey::kHand;
+  uint64_t ord = 0;
+  double lo = -std::numeric_limits<double>::infinity();
+  double hi = std::numeric_limits<double>::infinity();
+  uint32_t eqq_bins = 0;
+};
+
+// Parses "<lo>-<hi>" with optional negative numbers, scientific notation (e.g. 1e-5, -1e-5-1e-4), and open ends:
+// "-25" (<25), "--25" (<-25), "75-" (>=75), "-50-" (>=-50), "25-50" ([25,50)), "-50-0" ([-50,0)), "-50--10" ([-50,-10)).
+bool parse_value_range(std::string_view v, double& lo, double& hi) {
+  lo = -std::numeric_limits<double>::infinity();
+  hi = std::numeric_limits<double>::infinity();
+  if (v.empty()) return false;
+  // Find first '-' at index >= 1 that is NOT an exponent sign (not preceded by 'e' or 'E').
+  size_t next = std::string_view::npos;
+  for (size_t i = 1; i < v.size(); ++i) {
+    if (v[i] == '-' && v[i - 1] != 'e' && v[i - 1] != 'E') {
+      next = i;
+      break;
+    }
+  }
+  size_t sep = std::string_view::npos;
+  if (v[0] == '-') {
+    if (next == std::string_view::npos || next == 1) {
+      sep = 0;  // "-25", "-1e-5", "--25", "--1e-5": open low end
+    } else {
+      sep = next;  // "-50-0", "-50-", "-50--10", "-1e-5-1e-4": negative lo
+    }
+  } else {
+    sep = next;
+  }
+  if (sep == std::string_view::npos) return false;
+  const std::string_view left = v.substr(0, sep);
+  const std::string_view right = v.substr(sep + 1);
+  if (left.empty() && right.empty()) return false;
+  if (!left.empty()) {
+    const auto x = parse_f64(left);
+    if (!x) return false;
+    lo = *x;
+  }
+  if (!right.empty()) {
+    const auto x = parse_f64(right);
+    if (!x) return false;
+    hi = *x;
+  }
+  if (!left.empty() && !right.empty() && !(lo < hi)) return false;
+  return true;
+}
+
+std::optional<WithinCond> parse_within_cond(GKey g, std::string_view v, const api::CustomHandGroupVec& cgroups) {
+  WithinCond c;
+  c.key = g;
   switch (g) {
     case GKey::kPair:
       for (int i = 0; i < 5; ++i)
-        if (pair_class_key(PairClass(i)) == v) return uint64_t(i);
+        if (pair_class_key(PairClass(i)) == v) return c.ord = uint64_t(i), c;
       return std::nullopt;
     case GKey::kSuits:
       for (int i = 0; i < 6; ++i)
-        if (suit_class_key(SuitClass(i)) == v) return uint64_t(i);
+        if (suit_class_key(SuitClass(i)) == v) return c.ord = uint64_t(i), c;
       return std::nullopt;
     case GKey::kHigh: {
       const size_t r = v.size() == 1 ? kRanks.find(v[0]) : std::string_view::npos;
-      return r == std::string_view::npos ? std::nullopt : std::optional<uint64_t>(r);
+      if (r == std::string_view::npos) return std::nullopt;
+      c.ord = r;
+      return c;
     }
     case GKey::kTop2: {
       if (v.size() != 2) return std::nullopt;
       const size_t a = kRanks.find(v[0]), b = kRanks.find(v[1]);
       if (a == std::string_view::npos || b == std::string_view::npos || b > a) return std::nullopt;
-      return uint64_t(a * 13 + b);
+      c.ord = uint64_t(a * 13 + b);
+      return c;
+    }
+    case GKey::kTop2s: {
+      if (v.size() == 2) {
+        const size_t a = kRanks.find(v[0]), b = kRanks.find(v[1]);
+        if (a == std::string_view::npos || b != a) return std::nullopt;
+        const uint64_t row = 12 - a;
+        c.ord = row * 13 + row;
+        return c;
+      }
+      if (v.size() == 3 && (v[2] == 's' || v[2] == 'o')) {
+        const size_t a = kRanks.find(v[0]), b = kRanks.find(v[1]);
+        if (a == std::string_view::npos || b == std::string_view::npos || a <= b) return std::nullopt;
+        const uint64_t row = 12 - a, col = 12 - b;
+        c.ord = v[2] == 's' ? row * 13 + col : col * 13 + row;
+        return c;
+      }
+      return std::nullopt;
     }
     case GKey::kMade: {
       const int id = made_id(v);
-      return id < 0 ? std::nullopt : std::optional<uint64_t>(uint64_t(id));
+      if (id < 0) return std::nullopt;
+      c.ord = uint64_t(id);
+      return c;
     }
     case GKey::kDraw: {
       const int id = draw_id(v);
-      return id < 0 ? std::nullopt : std::optional<uint64_t>(uint64_t(id));
+      if (id < 0) return std::nullopt;
+      c.ord = uint64_t(id);
+      return c;
+    }
+    case GKey::kFlag: {
+      const int bit = flag_bit(v);
+      if (bit < 0) return std::nullopt;
+      c.ord = uint64_t(bit);
+      return c;
+    }
+    case GKey::kEq:
+    case GKey::kEv: {
+      if (!parse_value_range(v, c.lo, c.hi)) return std::nullopt;
+      return c;
+    }
+    case GKey::kEqq: {
+      const size_t col = v.find(':');
+      if (col == std::string_view::npos) return std::nullopt;
+      const auto n = parse_u64(v.substr(0, col));
+      const auto b = parse_u64(v.substr(col + 1));
+      if (!n || !b || *n < 1 || *n > 5000 || *b >= *n) return std::nullopt;
+      c.eqq_bins = uint32_t(*n);
+      c.ord = *b;
+      return c;
+    }
+    case GKey::kCustom:
+    case GKey::kCustom1: {
+      if (v.empty()) return std::nullopt;
+      if (g == GKey::kCustom1 && v == "other") {
+        c.ord = uint64_t(cgroups.size());
+        return c;
+      }
+      if (const auto idx = parse_u64(v)) {
+        // Stale index (>= cgroups.size()): return valid cond with UINT64_MAX so query returns kNotFound.
+        c.ord = *idx < cgroups.size() ? *idx : UINT64_MAX;
+        return c;
+      }
+      for (size_t i = 0; i < cgroups.size(); ++i)
+        if (cgroups[i].name == v) return c.ord = uint64_t(i), c;
+      // Stale group name no longer present in custom_groups: return valid cond with UINT64_MAX -> kNotFound.
+      c.ord = UINT64_MAX;
+      return c;
     }
     case GKey::kIso:
     case GKey::kHand:
     case GKey::kIsoBoard:
-      return parse_u64(v);
+    case GKey::kBucket: {
+      const auto x = parse_u64(v);
+      if (!x) return std::nullopt;
+      c.ord = *x;
+      return c;
+    }
   }
   return std::nullopt;
 }
 
-std::string value_text(GKey g, uint64_t o) {
-  switch (g) {
+std::string value_text(const GroupSpec& gs, uint64_t o, const api::CustomHandGroupVec& cgroups) {
+  switch (gs.key) {
     case GKey::kPair:
       return std::string(pair_class_key(PairClass(o)));
     case GKey::kSuits:
@@ -732,10 +983,31 @@ std::string value_text(GKey g, uint64_t o) {
       return std::string(1, kRanks[size_t(o)]);
     case GKey::kTop2:
       return std::string{kRanks[size_t(o / 13)], kRanks[size_t(o % 13)]};
+    case GKey::kTop2s: {
+      const size_t row = size_t(o / 13), col = size_t(o % 13);
+      if (row == col) return std::string{kRanks[12 - row], kRanks[12 - row]};
+      if (row < col) return std::string{kRanks[12 - row], kRanks[12 - col], 's'};
+      return std::string{kRanks[12 - col], kRanks[12 - row], 'o'};
+    }
     case GKey::kMade:
       return std::string(plo_made_defs()[size_t(o)].key);
     case GKey::kDraw:
       return std::string(plo_draw_class_defs()[size_t(o)].key);
+    case GKey::kFlag:
+      return std::string(plo_draw_flag_defs()[size_t(o)].key);
+    case GKey::kEq:
+    case GKey::kEv: {
+      const size_t m = gs.edges.size();
+      if (o == 0) return "-" + fmt_edge(gs.edges[0]);
+      if (o < m) return fmt_edge(gs.edges[size_t(o) - 1]) + "-" + fmt_edge(gs.edges[size_t(o)]);
+      return fmt_edge(gs.edges[m - 1]) + "-";
+    }
+    case GKey::kEqq:
+      return std::to_string(gs.bins) + ":" + std::to_string(o);
+    case GKey::kCustom:
+      return std::to_string(o);
+    case GKey::kCustom1:
+      return o >= cgroups.size() ? "other" : std::to_string(o);
     default:
       return std::to_string(o);
   }
@@ -761,8 +1033,8 @@ std::string class_pattern(const HoleCards& h) {
   return best;
 }
 
-std::string label_of(GKey g, uint64_t o, const HoleCards& rep) {
-  switch (g) {
+std::string label_of(const GroupSpec& gs, uint64_t o, const HoleCards& rep, const api::CustomHandGroupVec& cgroups) {
+  switch (gs.key) {
     case GKey::kPair:
       return std::string(kPairLabels[size_t(o)]);
     case GKey::kSuits:
@@ -770,11 +1042,36 @@ std::string label_of(GKey g, uint64_t o, const HoleCards& rep) {
     case GKey::kHigh:
       return std::string(1, kRanks[size_t(o)]) + " high";
     case GKey::kTop2:
-      return value_text(g, o);
+      return std::string{kRanks[size_t(o / 13)], kRanks[size_t(o % 13)]};
+    case GKey::kTop2s: {
+      // plo_ui.md §4.4: "Labels are 'AK' in both halves"
+      const size_t row = size_t(o / 13), col = size_t(o % 13);
+      const size_t hi = row <= col ? 12 - row : 12 - col;
+      const size_t lo = row <= col ? 12 - col : 12 - row;
+      return std::string{kRanks[hi], kRanks[lo]};
+    }
     case GKey::kMade:
       return std::string(plo_made_defs()[size_t(o)].label);
     case GKey::kDraw:
       return std::string(plo_draw_class_defs()[size_t(o)].label);
+    case GKey::kFlag:
+      return std::string(plo_draw_flag_defs()[size_t(o)].label);
+    case GKey::kEq:
+    case GKey::kEv: {
+      const std::string title = gs.key == GKey::kEq ? "Eq " : "EV ";
+      const size_t m = gs.edges.size();
+      if (o == 0) return title + fmt_edge(gs.edges[0]) + "-";
+      if (o < m) return title + fmt_edge(gs.edges[size_t(o) - 1]) + "-" + fmt_edge(gs.edges[size_t(o)]);
+      return title + fmt_edge(gs.edges[m - 1]) + "+";
+    }
+    case GKey::kEqq:
+      return "Q" + std::to_string(o + 1) + "/" + std::to_string(gs.bins);
+    case GKey::kCustom:
+      return o < cgroups.size() ? cgroups[size_t(o)].name : "";
+    case GKey::kCustom1:
+      return o < cgroups.size() ? cgroups[size_t(o)].name : "Other";
+    case GKey::kBucket:
+      return "Bucket " + std::to_string(o);
     case GKey::kIso:
       return class_pattern(rep);
     case GKey::kHand:
@@ -784,19 +1081,75 @@ std::string label_of(GKey g, uint64_t o, const HoleCards& rep) {
   return "";
 }
 
+uint64_t eqq_values_key(const HandQueryView& v) {
+  if (v.values_key != 0) return v.values_key;
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint32_t x) { h = (h ^ uint64_t(x)) * 1099511628211ull; };
+  for (size_t i = 0; i < v.reach.size(); ++i) {
+    uint32_t rb = 0, eb = 0;
+    std::memcpy(&rb, &v.reach[i], sizeof rb);
+    std::memcpy(&eb, &v.equity[i], sizeof eb);
+    mix(rb);
+    mix(eb);
+  }
+  return h ? h : 1;
+}
+
+std::shared_ptr<const EqqBins> cached_eqq_bins(HandQueryCache& cache, const HandQueryView& v, uint64_t lk,
+                                               CardMask bm, uint32_t bins) {
+  const uint64_t vk = eqq_values_key(v);
+  const std::string key = "E|" + std::to_string(v.hands->k) + "|" + hex(lk) + "|" + hex(bm) + "|" +
+                          std::to_string(bins) + "|" + hex(vk);
+  return cached<EqqBins>(cache, key, [&] {
+    auto eb = std::make_shared<EqqBins>();
+    const HandSet& hs = *v.hands;
+    const size_t n = size_t(hs.size());
+    eb->bins.assign(n, UINT32_MAX);
+    std::vector<uint32_t> pres;
+    pres.reserve(n);
+    double total_reach = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      if ((hs.masks[i] & bm) || !(v.reach[i] > 0) || !(hs.weights[i] > 0)) continue;
+      pres.push_back(uint32_t(i));
+      total_reach += double(v.reach[i]);
+    }
+    if (pres.empty() || !(total_reach > 0)) return eb;
+    std::sort(pres.begin(), pres.end(), [&](uint32_t a, uint32_t b) {
+      if (v.equity[a] != v.equity[b]) return v.equity[a] < v.equity[b];
+      return hs.ids[a] < hs.ids[b];
+    });
+    double cum = 0.0;
+    for (const uint32_t i : pres) {
+      const double re = double(v.reach[i]);
+      const double mid = cum + 0.5 * re;
+      uint32_t b = uint32_t(std::floor((mid / total_reach) * double(bins)));
+      if (b >= bins) b = bins - 1;
+      eb->bins[i] = b;
+      cum += re;
+    }
+    return eb;
+  });
+}
+
 struct Facts {
+  const HandQueryView* v = nullptr;
   const HandSet* hs = nullptr;
   std::shared_ptr<const ListFacts> list;
   std::shared_ptr<const BoardFacts> board;
   std::shared_ptr<const BoardIso> iso_board;
-  uint64_t ordinal(GKey g, size_t i) const {
-    switch (g) {
+  std::vector<std::shared_ptr<const Bits>> custom_bits;
+  std::unordered_map<uint32_t, std::shared_ptr<const EqqBins>> eqq_bins;  // bins -> per-hand bin
+
+  uint64_t single_ordinal(const GroupSpec& gs, size_t i) const {
+    switch (gs.key) {
       case GKey::kPair:
         return list->pair[i];
       case GKey::kHigh:
         return list->high[i];
       case GKey::kTop2:
         return uint64_t(list->high[i]) * 13 + list->second[i];
+      case GKey::kTop2s:
+        return list->top2s[i];
       case GKey::kSuits:
         return list->suits[i];
       case GKey::kIso:
@@ -809,18 +1162,60 @@ struct Facts {
         return board->draw[i];
       case GKey::kIsoBoard:
         return iso_board->group[i] == UINT32_MAX ? UINT64_MAX : iso_board->index[iso_board->group[i]];
+      case GKey::kEq: {
+        const double x = 100.0 * double(v->equity[i]);
+        return uint64_t(std::upper_bound(gs.edges.begin(), gs.edges.end(), x) - gs.edges.begin());
+      }
+      case GKey::kEv: {
+        const double x = 100.0 * double(v->ev[i]) / v->pot;
+        return uint64_t(std::upper_bound(gs.edges.begin(), gs.edges.end(), x) - gs.edges.begin());
+      }
+      case GKey::kEqq: {
+        const auto it = eqq_bins.find(gs.bins);
+        if (it == eqq_bins.end() || !it->second) return UINT64_MAX;
+        const uint32_t b = it->second->bins[i];
+        return b == UINT32_MAX ? UINT64_MAX : uint64_t(b);
+      }
+      case GKey::kCustom1: {
+        for (size_t g = 0; g < custom_bits.size(); ++g)
+          if (custom_bits[g] && custom_bits[g]->get(i)) return uint64_t(g);
+        return uint64_t(custom_bits.size());
+      }
+      case GKey::kBucket:
+        return v->buckets[i] < 0 ? UINT64_MAX : uint64_t(v->buckets[i]);
+      case GKey::kFlag:
+      case GKey::kCustom:
+        return UINT64_MAX;
     }
     return 0;
   }
+
+  template <class Fn>
+  void emit_ordinals(const GroupSpec& gs, size_t i, Fn&& fn) const {
+    if (gs.key == GKey::kFlag) {
+      const uint16_t fl = board->flags[i];
+      for (uint64_t bit = 0; bit < uint64_t(kNumPloDrawFlags); ++bit)
+        if ((fl >> bit) & 1u) fn(bit);
+      return;
+    }
+    if (gs.key == GKey::kCustom) {
+      for (size_t g = 0; g < custom_bits.size(); ++g)
+        if (custom_bits[g] && custom_bits[g]->get(i)) fn(uint64_t(g));
+      return;
+    }
+    const uint64_t o = single_ordinal(gs, i);
+    if (o != UINT64_MAX) fn(o);
+  }
 };
 
-uint64_t domain(GKey g, int k) {
-  switch (g) {
+uint64_t domain(const GroupSpec& gs, int k, size_t custom_count) {
+  switch (gs.key) {
     case GKey::kPair:
       return 5;
     case GKey::kHigh:
       return 13;
     case GKey::kTop2:
+    case GKey::kTop2s:
       return 169;
     case GKey::kSuits:
       return 6;
@@ -828,10 +1223,21 @@ uint64_t domain(GKey g, int k) {
       return kNumPloMade;
     case GKey::kDraw:
       return kNumPloDrawClasses;
+    case GKey::kFlag:
+      return kNumPloDrawFlags;
+    case GKey::kEq:
+    case GKey::kEv:
+      return uint64_t(gs.edges.size()) + 1;
+    case GKey::kEqq:
+      return gs.bins;
+    case GKey::kCustom:
+      return custom_count;
+    case GKey::kCustom1:
+      return custom_count + 1;
     case GKey::kIso:
       return preflop_class_count(k);
     default:
-      return 0;  // unbounded: hand, iso_board
+      return 0;  // unbounded: hand, iso_board, bucket
   }
 }
 
@@ -842,18 +1248,21 @@ uint64_t domain(GKey g, int k) {
 struct Inputs {
   const HandQueryView* v = nullptr;
   size_t n = 0, na = 0;
-  bool strat = false, ev = false, eq = false, aev = false;                     // provided by the view
-  bool need_freq = false, need_aev = false, need_ev = false, need_eq = false;  // asked (fields or sort)
+  bool strat = false, ev = false, eq = false, aev = false, bucket = false;  // provided by the view
+  bool need_freq = false, need_aev = false, need_ev = false, need_eq = false, need_bucket = false;
+  bool force_eq = false;  // eqq rows always report mean equity
 };
 
 // Rows as columns (one allocation per column, not per row).
 struct Rows {
   size_t na = 0;
-  bool freq = false, aev = false;
+  bool freq = false, aev = false, track_bucket = false;
   std::vector<uint64_t> order;
   std::vector<uint32_t> rep, hands;
   std::vector<double> combos, reach, w, wev, weq, rs, ws, wsa;
-  Rows(const Inputs& in) : na(in.na), freq(in.need_freq), aev(in.need_aev) {}
+  std::vector<int32_t> bucket;  // -2 = unset, >= 0 = uniform bucket, -1 = mixed or unavailable
+  explicit Rows(const Inputs& in)
+      : na(in.na), freq(in.need_freq), aev(in.need_aev), track_bucket(in.need_bucket) {}
   size_t size() const { return order.size(); }
   // Rows with these orders and representatives, all sums zero.
   void init(std::vector<uint64_t> o, std::vector<uint32_t> r) {
@@ -863,12 +1272,14 @@ struct Rows {
     combos.assign(m, 0), reach.assign(m, 0), w.assign(m, 0), wev.assign(m, 0), weq.assign(m, 0);
     if (freq) rs.assign(m * na, 0.0);
     if (aev) ws.assign(m * na, 0.0), wsa.assign(m * na, 0.0);
+    if (track_bucket) bucket.assign(m, -2);
   }
   uint32_t add_row(uint64_t o, uint32_t r) {
     order.push_back(o), rep.push_back(r), hands.push_back(0);
     combos.push_back(0), reach.push_back(0), w.push_back(0), wev.push_back(0), weq.push_back(0);
     if (freq) rs.resize(rs.size() + na, 0.0);
     if (aev) ws.resize(ws.size() + na, 0.0), wsa.resize(wsa.size() + na, 0.0);
+    if (track_bucket) bucket.push_back(-2);
     return uint32_t(order.size() - 1);
   }
 };
@@ -883,6 +1294,14 @@ inline void add(Rows& R, uint32_t r, const Inputs& in, size_t i) {
   R.w[r] += w;
   if (in.need_ev) R.wev[r] += w * double(v.ev[i]);
   if (in.need_eq) R.weq[r] += w * double(v.equity[i]);
+  if (in.need_bucket) {
+    const int32_t b = v.buckets[i];
+    int32_t& cur = R.bucket[r];
+    if (cur == -2)
+      cur = b;
+    else if (cur != b)
+      cur = -1;
+  }
   if (in.need_freq || in.need_aev) {
     const size_t base = size_t(r) * in.na;
     for (size_t k = 0; k < in.na; ++k) {
@@ -899,12 +1318,23 @@ inline void add(Rows& R, uint32_t r, const Inputs& in, size_t i) {
 // The sum of every row, in row order (the totals of a grouped level).
 void sum_rows(const Rows& R, Rows& T) {
   const uint32_t t = T.add_row(0, R.size() ? R.rep[0] : 0);
+  int32_t cur_b = -2;
   for (size_t r = 0; r < R.size(); ++r) {
     T.hands[t] += R.hands[r], T.combos[t] += R.combos[r], T.reach[t] += R.reach[r], T.w[t] += R.w[r];
     T.wev[t] += R.wev[r], T.weq[t] += R.weq[r];
     for (size_t k = 0; k < T.rs.size(); ++k) T.rs[k] += R.rs[r * R.na + k];
     for (size_t k = 0; k < T.ws.size(); ++k) T.ws[k] += R.ws[r * R.na + k], T.wsa[k] += R.wsa[r * R.na + k];
+    if (R.track_bucket) {
+      const int32_t b = R.bucket[r];
+      if (b != -2) {
+        if (cur_b == -2)
+          cur_b = b;
+        else if (cur_b != b)
+          cur_b = -1;
+      }
+    }
   }
+  if (R.track_bucket) T.bucket[t] = cur_b == -2 ? -1 : cur_b;
 }
 
 double row_ev(const Rows& R, size_t r, const Inputs& in) {
@@ -931,9 +1361,10 @@ HandTableRow finish(const Rows& R, size_t r, const Inputs& in, uint32_t fields, 
   }
   const double ev = row_ev(R, r, in), eq = row_eq(R, r, in);
   if (want(HandTableField::kEv)) out.ev = ev;
-  if (want(HandTableField::kEquity)) out.equity = eq;
+  if (want(HandTableField::kEquity) || in.force_eq) out.equity = eq;
   if (want(HandTableField::kEqr) && in.need_ev && in.need_eq)
     out.eqr = eq > 0 && pot > 0 ? ev / (eq * pot) : 0;
+  if (in.need_bucket && want(HandTableField::kBucket)) out.bucket = R.bucket[r] >= 0 ? R.bucket[r] : -1;
   return out;
 }
 
@@ -948,7 +1379,8 @@ struct SortSpec {
     kEv,
     kActionEv,
     kEquity,
-    kEqr
+    kEqr,
+    kActionReach
   } k = K::kReach;
   size_t action = 0;
 };
@@ -978,6 +1410,8 @@ double sort_value(const SortSpec& s, const Rows& R, size_t r, const Inputs& in, 
       const double ev = row_ev(R, r, in), eq = row_eq(R, r, in);
       return eq > 0 && pot > 0 ? ev / (eq * pot) : 0;
     }
+    case SortSpec::K::kActionReach:
+      return in.need_freq ? R.rs[r * in.na + s.action] : 0;
   }
   return 0;
 }
@@ -1013,6 +1447,8 @@ double hand_value(const SortSpec& s, const Inputs& in, size_t i, double pot) {
       const double e = ev(), q = eq();
       return q > 0 && pot > 0 ? e / (q * pot) : 0;
     }
+    case SortSpec::K::kActionReach:
+      return in.need_freq ? re * double(v.strategy[s.action * in.n + i]) : 0;
   }
   return 0;
 }
@@ -1020,22 +1456,39 @@ double hand_value(const SortSpec& s, const Inputs& in, size_t i, double pot) {
 struct Item {
   double v;
   uint64_t o;
-  uint32_t r;  // row (grouped) or hand position (per-hand rows)
+  uint64_t o2;  // secondary ordinal for flattened 2-key rows (0 otherwise)
+  uint32_t r;   // row (grouped) or hand position (per-hand rows)
 };
 
 // Orders items so that [begin, end) holds that slice of the fully sorted sequence, sorted: nth_element, then
-// a partial sort. The comparator is a strict total order (ties broken by `o`, unique per row), so the result
-// does not depend on the algorithm.
+// a partial sort. The comparator is a strict total order (ties broken by (o, o2), unique per row), so the
+// result does not depend on the algorithm.
 void select_page(std::vector<Item>& items, size_t begin, size_t end, bool label, bool desc) {
   auto less = [label, desc](const Item& a, const Item& b) {
-    if (label) return desc ? a.o > b.o : a.o < b.o;
+    if (label) {
+      if (a.o != b.o) return desc ? a.o > b.o : a.o < b.o;
+      return desc ? a.o2 > b.o2 : a.o2 < b.o2;
+    }
     if (a.v != b.v) return desc ? a.v > b.v : a.v < b.v;
-    return a.o < b.o;
+    if (a.o != b.o) return a.o < b.o;
+    return a.o2 < b.o2;
   };
   if (begin >= end) return;
   if (begin > 0) std::nth_element(items.begin(), items.begin() + ptrdiff_t(begin), items.end(), less);
   std::partial_sort(items.begin() + ptrdiff_t(begin), items.begin() + ptrdiff_t(end), items.end(), less);
 }
+
+struct PairKey {
+  uint64_t a, b;
+  bool operator==(const PairKey&) const = default;
+};
+struct PairHash {
+  size_t operator()(const PairKey& p) const noexcept {
+    uint64_t h = p.a * 0x9e3779b97f4a7c15ull;
+    h ^= p.b + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return size_t(h);
+  }
+};
 
 HandTablePage fail(Code c, std::string msg, std::string loc) {
   HandTablePage p;
@@ -1047,34 +1500,194 @@ HandTablePage fail(Code c, std::string msg, std::string loc) {
 // sort key only and aggregate the page's rows afterwards (pl6.md §3.2).
 constexpr size_t kFullRows = 2048;
 
+std::shared_ptr<const Bits> eval_filter_bits(
+    HandQueryCache& cache, const HandSet& hs, uint64_t lk, CardMask bm, const CompiledFilter& cf,
+    const HandQueryView& v, const BoardFacts* bf,
+    const std::vector<std::shared_ptr<const Bits>>& custom_ref_bits = {}) {
+  const size_t n = size_t(hs.size());
+  if (!cf.root) return nullptr;
+  const bool value_free = (cf.reads & 6u) == 0 && cf.custom_refs.empty();
+  const std::string fkey =
+      "F|" + std::to_string(hs.k) + "|" + hex(lk) + "|" + hex(bm) + "|" + cf.normalized;
+  if (value_free) {
+    if (auto e = cache.find(fkey)) return std::static_pointer_cast<const Bits>(e);
+  }
+  HandFacts hf;
+  hf.board = bf;
+  hf.equity = v.equity, hf.ev = v.ev, hf.pot = v.pot;
+  for (const Pl2Term& t : cf.pl2) hf.pl2.push_back(pl2_bits(cache, hs, lk, t));
+  hf.custom_ref_bits = custom_ref_bits;
+  auto b = std::make_shared<Bits>(n);
+  for (size_t i = 0; i < n; ++i)
+    if (!(hs.masks[i] & bm) && eval(*cf.root, hf, i)) b->set(i);
+  return value_free ? std::static_pointer_cast<const Bits>(cache.insert(fkey, b)) : b;
+}
+
+std::string suit_class_pl2_term(int suit_cls, int k) {
+  switch (suit_cls) {
+    case 0: return k == 4 ? "$r" : "";
+    case 1: return k <= 5 ? "$ss" : "";
+    case 2: return "$ds";
+    case 3:
+      if (k == 4) return "xxx*!xxxx";
+      if (k == 5) return "xxx**!xxxx";
+      return "xxx***!xxxx";
+    case 4:
+      return "xxxx";
+    case 5:
+      return k == 6 ? "xxyyzz" : "";
+    default: return "";
+  }
+}
+
+std::string pair_class_pl2_term(std::string_view key, int k) {
+  if (key == "no_pair") return "$np";
+  if (key == "one_pair") return "$1p";
+  if (key == "two_pair") return "$2p";
+  if (key == "trips") return k == 4 ? "RRR*!RRRR" : (k == 5 ? "RRR**!RRRR" : "RRR***!RRRR");
+  if (key == "quads") return "RRRR";
+  return "";
+}
+
+std::string resolve_spec_filter(const api::HandFilterSpec& sp, int k) {
+  std::vector<std::string> clauses;
+  if (!sp.expr.empty()) {
+    const auto chk = check_hand_filter(k, sp.expr);
+    if (chk.status.ok() && chk.whole_pl2)
+      clauses.push_back("{" + sp.expr + "}");
+    else
+      clauses.push_back("(" + sp.expr + ")");
+  }
+  // Group picks by prefix (made, draw, flag, eq, ev, pair, suits, custom).
+  std::unordered_map<std::string, std::vector<std::string>> pos_by_group;
+  std::vector<std::string> group_order;
+  std::vector<std::string> neg_terms;
+  auto pick_term = [&](const std::string& id) -> std::string {
+    const size_t col = id.find(':');
+    if (col == std::string::npos) return id;
+    const std::string_view grp(id.data(), col);
+    const std::string_view val(id.data() + col + 1, id.size() - col - 1);
+    if (grp == "made" || grp == "draw" || grp == "flag") return id;
+    if (grp == "custom") return "\"" + std::string(val) + "\"";
+    if (grp == "pair") {
+      const std::string p = pair_class_pl2_term(val, k);
+      return p.empty() ? "" : "{" + p + "}";
+    }
+    if (grp == "suits") {
+      for (int s = 0; s < 6; ++s) {
+        if (suit_class_key(SuitClass(s)) == val) {
+          const std::string p = suit_class_pl2_term(s, k);
+          return p.empty() ? "" : "{" + p + "}";
+        }
+      }
+      return "";
+    }
+    if (grp == "eq" || grp == "ev") {
+      double lo = 0, hi = 0;
+      if (!parse_value_range(val, lo, hi)) return "";
+      const std::string w(grp);
+      if (std::isfinite(lo) && std::isfinite(hi))
+        return "(" + w + " >= " + fmt_edge(lo) + " && " + w + " < " + fmt_edge(hi) + ")";
+      if (std::isfinite(lo)) return w + " >= " + fmt_edge(lo);
+      if (std::isfinite(hi)) return w + " < " + fmt_edge(hi);
+      return "";
+    }
+    return id;
+  };
+  for (const auto& pk : sp.picks) {
+    const std::string term = pick_term(pk.id);
+    if (term.empty()) continue;
+    if (pk.negated) {
+      neg_terms.push_back("!" + term);
+    } else {
+      const size_t col = pk.id.find(':');
+      const std::string grp = col == std::string::npos ? "other" : pk.id.substr(0, col);
+      if (pos_by_group.find(grp) == pos_by_group.end()) group_order.push_back(grp);
+      pos_by_group[grp].push_back(term);
+    }
+  }
+  for (const std::string& grp : group_order) {
+    const auto& terms = pos_by_group[grp];
+    if (terms.size() == 1) {
+      clauses.push_back(terms[0]);
+    } else {
+      std::string s = "(";
+      for (size_t i = 0; i < terms.size(); ++i) {
+        if (i) s += " || ";
+        s += terms[i];
+      }
+      s += ")";
+      clauses.push_back(std::move(s));
+    }
+  }
+  for (const std::string& nt : neg_terms) clauses.push_back(nt);
+  if (sp.suit_classes != 0) {
+    std::string sc;
+    for (int s = 0; s < 6; ++s) {
+      if (!((sp.suit_classes >> s) & 1u)) continue;
+      const std::string p = suit_class_pl2_term(s, k);
+      if (p.empty()) continue;
+      if (!sc.empty()) sc += ",";
+      sc += p;
+    }
+    if (!sc.empty()) clauses.push_back("{" + sc + "}");
+  }
+  std::string out;
+  for (size_t i = 0; i < clauses.size(); ++i) {
+    if (i) out += " && ";
+    out += clauses[i];
+  }
+  return out;
+}
+
 HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQueryCache& cache) {
   if (!v.hands) return fail(Code::kInvalidArgument, "the view has no hand list", "");
   const HandSet& hs = *v.hands;
   const size_t n = size_t(hs.size());
   const int k = hole_cards(v.variant);
   if (hs.k != k) return fail(Code::kInvalidArgument, "the hand list's K does not match the variant", "");
-  if (v.board.size() < 3 || v.board.size() > 5)
-    return fail(Code::kInvalidArgument, "the board must have 3 to 5 cards", "");
+  const bool preflop = v.board.empty();
+  if (!preflop && (v.board.size() < 3 || v.board.size() > 5))
+    return fail(Code::kInvalidArgument, "the board must have 0 or 3 to 5 cards", "");
   const size_t na = v.actions.size();
   if (v.reach.size() != n || (!v.matchups.empty() && v.matchups.size() != n) ||
       (!v.ev.empty() && v.ev.size() != n) || (!v.equity.empty() && v.equity.size() != n) ||
       (!v.strategy.empty() && v.strategy.size() != na * n) ||
-      (!v.action_ev.empty() && v.action_ev.size() != na * n))
+      (!v.action_ev.empty() && v.action_ev.size() != na * n) ||
+      (!v.buckets.empty() && v.buckets.size() != n))
     return fail(Code::kInvalidArgument, "per-hand arrays do not match the hand list", "");
   const bool holdem = v.variant == Variant::kNlhe;
 
+  const api::CustomHandGroupVec& cgroups = q.custom_groups.empty() ? q.filter_spec.custom_groups : q.custom_groups;
+
   // ---- Validate the query ----
   if (q.limit < 1 || q.limit > 5000) return fail(Code::kInvalidArgument, "limit must be 1 to 5,000", "limit");
-  std::vector<GKey> chain;
+  std::vector<GroupSpec> chain;
   for (size_t i = 0; i < q.group_by.size(); ++i) {
-    const auto g = parse_gkey(q.group_by[i]);
+    const auto g = parse_gspec(q.group_by[i]);
     const std::string loc = "group_by/" + std::to_string(i);
     if (!g) return fail(Code::kInvalidArgument, "unknown group key \"" + q.group_by[i] + "\"", loc);
-    if (holdem && (needs_board(*g) || *g == GKey::kIsoBoard))
+    if (holdem && needs_any_board(g->key))
       return fail(Code::kUnsupported, "hold'em hands have no PLO categories", loc);
+    if (preflop && needs_any_board(g->key))
+      return fail(Code::kUnsupported, "board categories require a postflop board", loc);
+    const bool active_key = (i == 0) || (q.flatten && i == 1);
+    if (active_key) {
+      if ((g->key == GKey::kEq || g->key == GKey::kEqq) && v.equity.empty())
+        return fail(Code::kUnsupported, "equity is not available at this node", loc);
+      if (g->key == GKey::kEv && (v.ev.empty() || !(v.pot > 0)))
+        return fail(Code::kUnsupported, "EV is not available at this node", loc);
+      if (g->key == GKey::kBucket && v.buckets.empty())
+        return fail(Code::kUnsupported, "buckets are not available at this node", loc);
+    }
     chain.push_back(*g);
   }
-  const GKey g0 = chain.empty() ? GKey::kHand : chain.front();
+  if (q.flatten && chain.size() > 2)
+    return fail(Code::kInvalidArgument, "flatten supports at most 2 group_by keys", "group_by");
+  const bool flattened = q.flatten && chain.size() == 2;
+  const GroupSpec g0 = chain.empty() ? GroupSpec{GKey::kHand, {}, 0} : chain.front();
+  const GroupSpec g1 = flattened ? chain[1] : GroupSpec{GKey::kHand, {}, 0};
+
   SortSpec ss;
   {
     const std::string& s = q.sort_key;
@@ -1101,79 +1714,174 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
       ss.k = SortSpec::K::kFreq, ss.action = *action_index("freq:");
     else if (s.starts_with("action_ev:") && action_index("action_ev:"))
       ss.k = SortSpec::K::kActionEv, ss.action = *action_index("action_ev:");
+    else if (s.starts_with("action_reach:") && action_index("action_reach:"))
+      ss.k = SortSpec::K::kActionReach, ss.action = *action_index("action_reach:");
     else
       return fail(Code::kInvalidArgument, "unknown sort key \"" + s + "\"", "sort_key");
   }
   // within: "g:v/g:v".
-  std::vector<std::pair<GKey, uint64_t>> within;
+  std::vector<WithinCond> within;
   if (!q.within.empty()) {
     size_t start = 0;
     while (start <= q.within.size()) {
       const size_t slash = q.within.find('/', start);
       const std::string_view part = std::string_view(q.within).substr(
-          start, slash == std::string::npos ? std::string::npos : slash - start);
+          start, slash == std::string_view::npos ? std::string_view::npos : slash - start);
       const size_t colon = part.find(':');
-      const auto g = colon == std::string_view::npos ? std::nullopt : parse_gkey(part.substr(0, colon));
-      const auto o = g ? parse_value(*g, part.substr(colon + 1)) : std::nullopt;
-      if (!o || (holdem && (needs_board(*g) || *g == GKey::kIsoBoard)))
+      const auto g = colon == std::string_view::npos ? std::nullopt : parse_within_key(part.substr(0, colon));
+      const auto cond = g ? parse_within_cond(*g, part.substr(colon + 1), cgroups) : std::nullopt;
+      if (!cond)
         return fail(Code::kInvalidArgument, "malformed row key \"" + std::string(part) + "\"", "within");
-      within.emplace_back(*g, *o);
-      if (slash == std::string::npos) break;
+      if (holdem && needs_any_board(cond->key))
+        return fail(Code::kInvalidArgument, "malformed row key \"" + std::string(part) + "\"", "within");
+      if (preflop && needs_any_board(cond->key))
+        return fail(Code::kUnsupported, "board categories require a postflop board", "within");
+      if ((cond->key == GKey::kEq || cond->key == GKey::kEqq) && v.equity.empty())
+        return fail(Code::kUnsupported, "equity is not available at this node", "within");
+      if (cond->key == GKey::kEv && (v.ev.empty() || !(v.pot > 0)))
+        return fail(Code::kUnsupported, "EV is not available at this node", "within");
+      if (cond->key == GKey::kBucket && v.buckets.empty())
+        return fail(Code::kUnsupported, "buckets are not available at this node", "within");
+      within.push_back(*cond);
+      if (slash == std::string_view::npos) break;
       start = slash + 1;
     }
   }
 
   // ---- Filter ----
+  const std::string eff_filter = q.filter.empty() ? resolve_spec_filter(q.filter_spec, k) : q.filter;
   CompiledFilter filter;
   try {
-    filter = compile_filter(q.filter, k);
+    filter = compile_filter(eff_filter, k);
   } catch (const FilterError& e) {
     return fail(Code::kParseError, e.d.message, std::to_string(e.d.offset));
   }
   if (holdem && (filter.reads & 1u))
     return fail(Code::kUnsupported, "hold'em hands have no PLO categories", "filter");
+  if (preflop && (filter.reads & 1u))
+    return fail(Code::kUnsupported, "board categories require a postflop board", "filter");
   // A value term on a node without those values would select nothing (and its negation everything): refuse.
   if ((filter.reads & 2u) && v.equity.empty())
     return fail(Code::kUnsupported, "equity is not available at this node (eq filter)", "filter");
   if ((filter.reads & 4u) && (v.ev.empty() || !(v.pot > 0)))
     return fail(Code::kUnsupported, "EV is not available at this node (ev filter)", "filter");
 
+  // ---- Compile custom groups if referenced ----
+  bool want_custom = g0.key == GKey::kCustom || g0.key == GKey::kCustom1 ||
+                     (flattened && (g1.key == GKey::kCustom || g1.key == GKey::kCustom1)) ||
+                     !filter.custom_refs.empty();
+  for (const auto& w : within)
+    want_custom |= w.key == GKey::kCustom || w.key == GKey::kCustom1;
+
+  std::vector<CompiledFilter> compiled_custom;
+  uint32_t custom_reads = 0;
+  if (want_custom) {
+    compiled_custom.resize(cgroups.size());
+    for (size_t ci = 0; ci < cgroups.size(); ++ci) {
+      const std::string loc = "custom_groups/" + std::to_string(ci);
+      if (cgroups[ci].expr.empty()) continue;
+      try {
+        compiled_custom[ci] = compile_filter(cgroups[ci].expr, k);
+      } catch (const FilterError& e) {
+        return fail(Code::kParseError, e.d.message, loc);
+      }
+      const uint32_t cr = compiled_custom[ci].reads;
+      if (holdem && (cr & 1u)) return fail(Code::kUnsupported, "hold'em hands have no PLO categories", loc);
+      if (preflop && (cr & 1u)) return fail(Code::kUnsupported, "board categories require a postflop board", loc);
+      if ((cr & 2u) && v.equity.empty())
+        return fail(Code::kUnsupported, "equity is not available at this node", loc);
+      if ((cr & 4u) && (v.ev.empty() || !(v.pot > 0)))
+        return fail(Code::kUnsupported, "EV is not available at this node", loc);
+      custom_reads |= cr;
+    }
+    // Validate quoted custom group references in filter.
+    for (const std::string& ref : filter.custom_refs) {
+      bool found = false;
+      for (const auto& cg : cgroups)
+        if (cg.name == ref) {
+          found = true;
+          break;
+        }
+      if (!found) return fail(Code::kInvalidArgument, "unknown custom group \"" + ref + "\"", "filter");
+    }
+  }
+
   // ---- Facts ----
   const uint64_t lk = list_key(v);
+  const uint32_t fields = q.fields;
+  auto want = [&](HandTableField fld) { return (fields & uint32_t(fld)) != 0; };
+  const bool want_leaf_board =
+      !preflop && !holdem &&
+      (want(HandTableField::kFeatures) || want(HandTableField::kNutRank) || want(HandTableField::kStraightOuts));
   Facts f;
+  f.v = &v;
   f.hs = &hs;
-  bool want_list = false, want_board = (filter.reads & 1u) != 0, want_iso = false;
+  bool want_list = false, want_board = (((filter.reads | custom_reads) & 1u) != 0) || want_leaf_board,
+       want_iso = false;
   auto note = [&](GKey g) {
     want_list |= needs_list(g);
     want_board |= needs_board(g);
     want_iso |= g == GKey::kIsoBoard;
   };
-  note(g0);
-  for (const auto& w : within) note(w.first);
+  note(g0.key);
+  if (flattened) note(g1.key);
+  for (const auto& w : within) note(w.key);
   if (want_list) f.list = list_facts(cache, hs, lk);
   if (want_board) f.board = board_facts(cache, hs, lk, v.board);
   if (want_iso) f.iso_board = board_iso(cache, hs, lk, v.board);
 
-  // ---- Selection: present, filter, within ----
   const CardMask bm = board_mask(v.board);
+  if (want_custom) {
+    f.custom_bits.resize(cgroups.size());
+    std::vector<uint8_t> state(cgroups.size(), 0);  // 0=unvisited, 1=visiting, 2=done
+    auto eval_custom = [&](auto&& self, size_t ci) -> std::shared_ptr<const Bits> {
+      if (state[ci] == 2) return f.custom_bits[ci];
+      if (state[ci] == 1) return nullptr;  // cycle guard
+      state[ci] = 1;
+      if (compiled_custom[ci].root) {
+        std::vector<std::shared_ptr<const Bits>> ref_bits;
+        ref_bits.reserve(compiled_custom[ci].custom_refs.size());
+        for (const std::string& ref : compiled_custom[ci].custom_refs) {
+          std::shared_ptr<const Bits> rb;
+          for (size_t j = 0; j < cgroups.size(); ++j)
+            if (cgroups[j].name == ref) {
+              rb = self(self, j);
+              break;
+            }
+          ref_bits.push_back(std::move(rb));
+        }
+        f.custom_bits[ci] =
+            eval_filter_bits(cache, hs, lk, bm, compiled_custom[ci], v, f.board.get(), ref_bits);
+      }
+      state[ci] = 2;
+      return f.custom_bits[ci];
+    };
+    for (size_t ci = 0; ci < cgroups.size(); ++ci) eval_custom(eval_custom, ci);
+  }
+  auto ensure_eqq = [&](uint32_t bins) {
+    if (f.eqq_bins.find(bins) == f.eqq_bins.end())
+      f.eqq_bins.emplace(bins, cached_eqq_bins(cache, v, lk, bm, bins));
+  };
+  if (g0.key == GKey::kEqq) ensure_eqq(g0.bins);
+  if (flattened && g1.key == GKey::kEqq) ensure_eqq(g1.bins);
+  for (const auto& w : within)
+    if (w.key == GKey::kEqq) ensure_eqq(w.eqq_bins);
+
+  // ---- Selection: present, filter, within ----
   std::shared_ptr<const Bits> fbits;
   if (filter.root) {
-    const bool value_free = (filter.reads & 6u) == 0;
-    const std::string fkey =
-        "F|" + std::to_string(k) + "|" + hex(lk) + "|" + hex(bm) + "|" + filter.normalized;
-    if (value_free) {
-      if (auto e = cache.find(fkey)) fbits = std::static_pointer_cast<const Bits>(e);
+    std::vector<std::shared_ptr<const Bits>> ref_bits;
+    ref_bits.reserve(filter.custom_refs.size());
+    for (const std::string& ref : filter.custom_refs) {
+      std::shared_ptr<const Bits> rb;
+      for (size_t ci = 0; ci < cgroups.size(); ++ci)
+        if (cgroups[ci].name == ref) {
+          rb = f.custom_bits[ci];
+          break;
+        }
+      ref_bits.push_back(std::move(rb));
     }
-    if (!fbits) {
-      HandFacts hf;
-      hf.board = f.board.get();
-      hf.equity = v.equity, hf.ev = v.ev, hf.pot = v.pot;
-      for (const Pl2Term& t : filter.pl2) hf.pl2.push_back(pl2_bits(cache, hs, lk, t));
-      auto b = std::make_shared<Bits>(n);
-      for (size_t i = 0; i < n; ++i)
-        if (!(hs.masks[i] & bm) && eval(*filter.root, hf, i)) b->set(i);
-      fbits = value_free ? std::static_pointer_cast<const Bits>(cache.insert(fkey, b)) : b;
-    }
+    fbits = eval_filter_bits(cache, hs, lk, bm, filter, v, f.board.get(), ref_bits);
   }
   std::vector<uint32_t> sel;
   sel.reserve(n);
@@ -1181,19 +1889,48 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
     if ((hs.masks[i] & bm) || !(v.reach[i] > 0) || !(hs.weights[i] > 0)) continue;
     if (fbits && !fbits->get(i)) continue;
     bool ok = true;
-    for (const auto& [g, o] : within)
-      if (f.ordinal(g, i) != o) {
-        ok = false;
-        break;
+    for (const auto& wc : within) {
+      switch (wc.key) {
+        case GKey::kFlag:
+          ok = ((f.board->flags[i] >> wc.ord) & 1u) != 0;
+          break;
+        case GKey::kEq: {
+          const double x = 100.0 * double(v.equity[i]);
+          ok = x >= wc.lo && x < wc.hi;
+          break;
+        }
+        case GKey::kEv: {
+          const double x = 100.0 * double(v.ev[i]) / v.pot;
+          ok = x >= wc.lo && x < wc.hi;
+          break;
+        }
+        case GKey::kEqq: {
+          const auto& eb = f.eqq_bins.at(wc.eqq_bins);
+          ok = eb && eb->bins[i] != UINT32_MAX && uint64_t(eb->bins[i]) == wc.ord;
+          break;
+        }
+        case GKey::kCustom:
+          ok = wc.ord < f.custom_bits.size() && f.custom_bits[size_t(wc.ord)] &&
+               f.custom_bits[size_t(wc.ord)]->get(i);
+          break;
+        case GKey::kCustom1:
+          ok = f.single_ordinal(GroupSpec{GKey::kCustom1, {}, 0}, i) == wc.ord;
+          break;
+        case GKey::kBucket:
+          ok = v.buckets[i] >= 0 && uint64_t(v.buckets[i]) == wc.ord;
+          break;
+        default:
+          ok = f.single_ordinal(GroupSpec{wc.key, {}, 0}, i) == wc.ord;
+          break;
       }
+      if (!ok) break;
+    }
     if (ok) sel.push_back(uint32_t(i));
   }
   if (!within.empty() && sel.empty())
     return fail(Code::kNotFound, "group no longer present: \"" + q.within + "\"", "within");
 
   // ---- Aggregate ----
-  const uint32_t fields = q.fields;
-  auto want = [&](HandTableField f) { return (fields & uint32_t(f)) != 0; };
   Inputs in;
   in.v = &v;
   in.n = n;
@@ -1202,139 +1939,257 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   in.ev = !v.ev.empty();
   in.eq = !v.equity.empty();
   in.aev = in.strat && !v.action_ev.empty();
+  in.bucket = !v.buckets.empty();
+  const bool has_eqq = g0.key == GKey::kEqq || (flattened && g1.key == GKey::kEqq);
   const bool eqr = want(HandTableField::kEqr) || ss.k == SortSpec::K::kEqr;
-  in.need_freq = in.strat && (want(HandTableField::kFreq) || ss.k == SortSpec::K::kFreq);
+  in.need_freq = in.strat && (want(HandTableField::kFreq) || ss.k == SortSpec::K::kFreq ||
+                              ss.k == SortSpec::K::kActionReach);
   in.need_aev = in.aev && (want(HandTableField::kActionEv) || ss.k == SortSpec::K::kActionEv);
   in.need_ev = in.ev && (want(HandTableField::kEv) || ss.k == SortSpec::K::kEv || (eqr && in.eq));
-  in.need_eq = in.eq && (want(HandTableField::kEquity) || ss.k == SortSpec::K::kEquity || (eqr && in.ev));
-  const bool per_hand = chain.empty() || g0 == GKey::kHand;
+  in.need_eq = in.eq && (want(HandTableField::kEquity) || ss.k == SortSpec::K::kEquity || (eqr && in.ev) || has_eqq);
+  in.need_bucket = in.bucket && want(HandTableField::kBucket);
+  in.force_eq = has_eqq && in.eq;
+
+  const bool per_hand = !flattened && (chain.empty() || g0.key == GKey::kHand);
+  const bool overlapping = is_overlapping(g0.key) || (flattened && is_overlapping(g1.key));
   const bool label_sort = ss.k == SortSpec::K::kLabel;
-  Rows rows(in), tot(in);  // rows: only order / rep for grouped levels (pl6.md §3.2)
+
+  Rows rows(in), tot(in);
   std::vector<Item> items;
-  std::vector<uint32_t> member, member_start;  // grouped: the hands of row r are member[member_start[r] ..]
+  std::vector<uint32_t> member, member_start;  // grouped (when R > kFullRows): hands of row r
+  std::vector<uint64_t> flat_ord0, flat_ord1;  // flattened 2-key ordinals
+
+  auto accumulate_large = [&](size_t R, const std::vector<uint32_t>& entry_row,
+                              const std::vector<uint32_t>& entry_hand, const std::vector<uint64_t>& ord0,
+                              const std::vector<uint64_t>* ord1, std::vector<uint32_t>&& rep_in) {
+    std::vector<double> ka, kb, kc;
+    std::vector<uint32_t> cnt(R, 0);
+    using SK = SortSpec::K;
+    const bool two = ss.k == SK::kFreq || ss.k == SK::kEv || ss.k == SK::kEquity || ss.k == SK::kActionEv ||
+                     ss.k == SK::kEqr;
+    if (ss.k != SK::kLabel && ss.k != SK::kHands) ka.assign(R, 0.0);
+    if (two) kb.assign(R, 0.0);
+    if (ss.k == SK::kEqr) kc.assign(R, 0.0);
+    for (size_t j = 0; j < entry_row.size(); ++j) {
+      const uint32_t i = entry_hand[j], r = entry_row[j];
+      ++cnt[r];
+      const double re = v.reach[i];
+      const double w = v.matchups.empty() ? re : re * double(v.matchups[i]);
+      switch (ss.k) {
+        case SK::kLabel:
+        case SK::kHands:
+          break;
+        case SK::kCombos:
+          ka[r] += hs.weights[i];
+          break;
+        case SK::kReach:
+          ka[r] += re;
+          break;
+        case SK::kFreq:
+          if (in.need_freq) ka[r] += re * double(v.strategy[ss.action * n + i]);
+          kb[r] += re;
+          break;
+        case SK::kEv:
+          if (in.need_ev) ka[r] += w * double(v.ev[i]);
+          kb[r] += w;
+          break;
+        case SK::kEquity:
+          if (in.need_eq) ka[r] += w * double(v.equity[i]);
+          kb[r] += w;
+          break;
+        case SK::kActionEv:
+          if (in.need_aev) {
+            const double sa = v.strategy[ss.action * n + i];
+            kb[r] += w * sa;
+            ka[r] += w * sa * double(v.action_ev[ss.action * n + i]);
+          }
+          break;
+        case SK::kEqr:
+          if (in.need_ev) ka[r] += w * double(v.ev[i]);
+          if (in.need_eq) kc[r] += w * double(v.equity[i]);
+          kb[r] += w;
+          break;
+        case SK::kActionReach:
+          if (in.need_freq) ka[r] += re * double(v.strategy[ss.action * n + i]);
+          break;
+      }
+    }
+    items.reserve(R);
+    for (uint32_t r = 0; r < R; ++r) {
+      double val = 0;
+      switch (ss.k) {
+        case SK::kLabel:
+          break;
+        case SK::kHands:
+          val = cnt[r];
+          break;
+        case SK::kCombos:
+        case SK::kReach:
+        case SK::kActionReach:
+          val = ka[r];
+          break;
+        case SK::kFreq:
+        case SK::kEv:
+        case SK::kEquity:
+        case SK::kActionEv:
+          val = kb[r] > 0 ? ka[r] / kb[r] : 0;
+          break;
+        case SK::kEqr: {
+          const double ev = in.need_ev && kb[r] > 0 ? ka[r] / kb[r] : 0,
+                       eq = in.need_eq && kb[r] > 0 ? kc[r] / kb[r] : 0;
+          val = eq > 0 && v.pot > 0 ? ev / (eq * v.pot) : 0;
+          break;
+        }
+      }
+      items.push_back({val, ord0[r], ord1 ? (*ord1)[r] : 0ull, r});
+    }
+    std::vector<uint32_t> start(R + 1, 0);
+    for (uint32_t r = 0; r < R; ++r) start[r + 1] = start[r] + cnt[r];
+    member.resize(entry_row.size());
+    std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+    for (size_t j = 0; j < entry_row.size(); ++j) member[fill[entry_row[j]]++] = entry_hand[j];
+    member_start = std::move(start);
+    rows.order = ord0;
+    rows.rep = std::move(rep_in);
+  };
+
   if (per_hand) {
     // One row per hand: sort keys straight from the hand arrays; rows are built for the page only.
     tot.add_row(0, sel.empty() ? 0 : sel.front());
     items.reserve(sel.size());
     for (const uint32_t i : sel) {
       add(tot, 0, in, i);
-      items.push_back({label_sort ? 0.0 : hand_value(ss, in, i, v.pot), hs.ids[i], i});
+      items.push_back({label_sort ? 0.0 : hand_value(ss, in, i, v.pot), hs.ids[i], 0ull, i});
     }
+  } else if (flattened) {
+    // Flattened 2-key chain: every present (o0, o1) pair becomes one row.
+    tot.add_row(0, sel.empty() ? 0 : sel.front());
+    for (const uint32_t i : sel) add(tot, 0, in, i);
+
+    const uint64_t d0 = domain(g0, k, cgroups.size());
+    const uint64_t d1 = domain(g1, k, cgroups.size());
+    const bool dense_pair = d0 > 0 && d1 > 0 && d0 <= 65536 && d1 <= 65536 && d0 * d1 <= 65536;
+    std::vector<int32_t> dense_slot;
+    std::unordered_map<PairKey, int32_t, PairHash> map_slot;
+    if (dense_pair) dense_slot.assign(size_t(d0 * d1), -1);
+
+    std::vector<uint32_t> entry_row, entry_hand, rep;
+    entry_row.reserve(sel.size());
+    entry_hand.reserve(sel.size());
+    for (const uint32_t i : sel) {
+      f.emit_ordinals(g0, i, [&](uint64_t o0) {
+        f.emit_ordinals(g1, i, [&](uint64_t o1) {
+          int32_t s = -1;
+          if (dense_pair) {
+            int32_t& cell = dense_slot[size_t(o0 * d1 + o1)];
+            if (cell < 0) {
+              cell = int32_t(flat_ord0.size());
+              flat_ord0.push_back(o0);
+              flat_ord1.push_back(o1);
+              rep.push_back(i);
+            }
+            s = cell;
+          } else {
+            auto [it, inserted] = map_slot.emplace(PairKey{o0, o1}, int32_t(flat_ord0.size()));
+            if (inserted) {
+              flat_ord0.push_back(o0);
+              flat_ord1.push_back(o1);
+              rep.push_back(i);
+            }
+            s = it->second;
+          }
+          entry_row.push_back(uint32_t(s));
+          entry_hand.push_back(i);
+        });
+      });
+    }
+    const size_t R = flat_ord0.size();
+    if (R <= kFullRows) {
+      std::vector<uint64_t> comp_ord(R);
+      for (size_t r = 0; r < R; ++r) comp_ord[r] = (flat_ord0[r] << 32) | (flat_ord1[r] & 0xFFFFFFFFull);
+      rows.init(std::move(comp_ord), std::move(rep));
+      for (size_t j = 0; j < entry_row.size(); ++j) add(rows, entry_row[j], in, entry_hand[j]);
+      items.reserve(R);
+      for (uint32_t r = 0; r < R; ++r)
+        items.push_back({label_sort ? 0.0 : sort_value(ss, rows, r, in, v.pot), flat_ord0[r], flat_ord1[r], r});
+    } else {
+      accumulate_large(R, entry_row, entry_hand, flat_ord0, &flat_ord1, std::move(rep));
+    }
+  } else if (overlapping) {
+    // Multi-membership single level ("flag", "custom"): totals come from `sel` once; rows may overlap.
+    tot.add_row(0, sel.empty() ? 0 : sel.front());
+    for (const uint32_t i : sel) add(tot, 0, in, i);
+
+    const uint64_t d = domain(g0, k, cgroups.size());
+    std::vector<int32_t> slot(size_t(d), -1);
+    std::vector<uint64_t> order;
+    std::vector<uint32_t> rep;
+    std::vector<uint32_t> entry_row, entry_hand;
+    entry_row.reserve(sel.size());
+    entry_hand.reserve(sel.size());
+    for (const uint32_t i : sel) {
+      f.emit_ordinals(g0, i, [&](uint64_t o) {
+        int32_t& s = slot[size_t(o)];
+        if (s < 0) s = int32_t(order.size()), order.push_back(o), rep.push_back(i);
+        entry_row.push_back(uint32_t(s));
+        entry_hand.push_back(i);
+      });
+    }
+    const size_t R = order.size();
+    rows.init(std::move(order), std::move(rep));
+    for (size_t j = 0; j < entry_row.size(); ++j) add(rows, entry_row[j], in, entry_hand[j]);
+    items.reserve(R);
+    for (uint32_t r = 0; r < R; ++r)
+      items.push_back({label_sort ? 0.0 : sort_value(ss, rows, r, in, v.pot), rows.order[r], 0ull, r});
   } else {
-    uint64_t d = domain(g0, k);
-    if (g0 == GKey::kIsoBoard) d = f.iso_board->index.size();
-    // Number the rows (first appearance); accumulate only what the sort key needs; the page's rows are
-    // aggregated afterwards from their hands (in the same order, so their values equal the sort keys
-    // exactly).
-    std::vector<int32_t> slot(d, -1);
-    std::vector<uint32_t> row_of(sel.size());
+    // Partitioned single level.
+    uint64_t d = domain(g0, k, cgroups.size());
+    if (g0.key == GKey::kIsoBoard) d = f.iso_board->index.size();
+    const bool use_dense = d > 0;
+    std::vector<int32_t> slot;
+    std::unordered_map<uint64_t, int32_t> map_slot;
+    if (use_dense) slot.assign(size_t(d), -1);
+
+    std::vector<uint32_t> entry_row, entry_hand;
+    entry_row.reserve(sel.size());
+    entry_hand.reserve(sel.size());
     std::vector<uint64_t> order;
     std::vector<uint32_t> rep;
     for (size_t j = 0; j < sel.size(); ++j) {
       const uint32_t i = sel[j];
-      const uint64_t sl = g0 == GKey::kIsoBoard ? f.iso_board->group[i] : f.ordinal(g0, i);
-      int32_t& s = slot[sl];
-      if (s < 0) s = int32_t(order.size()), order.push_back(f.ordinal(g0, i)), rep.push_back(i);
-      row_of[j] = uint32_t(s);
+      const uint64_t ord = f.single_ordinal(g0, i);
+      if (ord == UINT64_MAX) continue;
+      int32_t s = -1;
+      if (use_dense) {
+        const uint64_t sl = g0.key == GKey::kIsoBoard ? f.iso_board->group[i] : ord;
+        int32_t& cell = slot[size_t(sl)];
+        if (cell < 0) cell = int32_t(order.size()), order.push_back(ord), rep.push_back(i);
+        s = cell;
+      } else {
+        auto [it, inserted] = map_slot.emplace(ord, int32_t(order.size()));
+        if (inserted) order.push_back(ord), rep.push_back(i);
+        s = it->second;
+      }
+      entry_row.push_back(uint32_t(s));
+      entry_hand.push_back(i);
     }
     const size_t R = order.size();
     if (R <= kFullRows) {
-      // Few rows: every column, one pass; totals are the sum of the rows.
       rows.init(std::move(order), std::move(rep));
-      for (size_t j = 0; j < sel.size(); ++j) add(rows, row_of[j], in, sel[j]);
-      sum_rows(rows, tot);
+      for (size_t j = 0; j < entry_row.size(); ++j) add(rows, entry_row[j], in, entry_hand[j]);
+      if (entry_row.size() == sel.size()) {
+        sum_rows(rows, tot);
+      } else {
+        tot.add_row(0, sel.empty() ? 0 : sel.front());
+        for (const uint32_t i : sel) add(tot, 0, in, i);
+      }
       items.reserve(R);
       for (uint32_t r = 0; r < R; ++r)
-        items.push_back({label_sort ? 0.0 : sort_value(ss, rows, r, in, v.pot), rows.order[r], r});
+        items.push_back({label_sort ? 0.0 : sort_value(ss, rows, r, in, v.pot), rows.order[r], 0ull, r});
     } else {
       tot.add_row(0, sel.empty() ? 0 : sel.front());
       for (const uint32_t i : sel) add(tot, 0, in, i);
-      std::vector<double> ka, kb, kc;
-      std::vector<uint32_t> cnt(R, 0);
-      using SK = SortSpec::K;
-      const bool two = ss.k == SK::kFreq || ss.k == SK::kEv || ss.k == SK::kEquity || ss.k == SK::kActionEv ||
-                       ss.k == SK::kEqr;
-      if (ss.k != SK::kLabel && ss.k != SK::kHands) ka.assign(R, 0.0);
-      if (two) kb.assign(R, 0.0);
-      if (ss.k == SK::kEqr) kc.assign(R, 0.0);
-      for (size_t j = 0; j < sel.size(); ++j) {
-        const uint32_t i = sel[j], r = row_of[j];
-        ++cnt[r];
-        const double re = v.reach[i];
-        const double w = v.matchups.empty() ? re : re * double(v.matchups[i]);
-        switch (ss.k) {
-          case SK::kLabel:
-          case SK::kHands:
-            break;
-          case SK::kCombos:
-            ka[r] += hs.weights[i];
-            break;
-          case SK::kReach:
-            ka[r] += re;
-            break;
-          case SK::kFreq:
-            if (in.need_freq) ka[r] += re * double(v.strategy[ss.action * n + i]);
-            kb[r] += re;
-            break;
-          case SK::kEv:
-            if (in.need_ev) ka[r] += w * double(v.ev[i]);
-            kb[r] += w;
-            break;
-          case SK::kEquity:
-            if (in.need_eq) ka[r] += w * double(v.equity[i]);
-            kb[r] += w;
-            break;
-          case SK::kActionEv:
-            if (in.need_aev) {
-              const double sa = v.strategy[ss.action * n + i];
-              kb[r] += w * sa;
-              ka[r] += w * sa * double(v.action_ev[ss.action * n + i]);
-            }
-            break;
-          case SK::kEqr:
-            if (in.need_ev) ka[r] += w * double(v.ev[i]);
-            if (in.need_eq) kc[r] += w * double(v.equity[i]);
-            kb[r] += w;
-            break;
-        }
-      }
-      items.reserve(R);
-      for (uint32_t r = 0; r < R; ++r) {
-        double val = 0;
-        switch (ss.k) {
-          case SK::kLabel:
-            break;
-          case SK::kHands:
-            val = cnt[r];
-            break;
-          case SK::kCombos:
-          case SK::kReach:
-            val = ka[r];
-            break;
-          case SK::kFreq:
-          case SK::kEv:
-          case SK::kEquity:
-          case SK::kActionEv:
-            val = kb[r] > 0 ? ka[r] / kb[r] : 0;
-            break;
-          case SK::kEqr: {
-            const double ev = in.need_ev && kb[r] > 0 ? ka[r] / kb[r] : 0,
-                         eq = in.need_eq && kb[r] > 0 ? kc[r] / kb[r] : 0;
-            val = eq > 0 && v.pot > 0 ? ev / (eq * v.pot) : 0;
-            break;
-          }
-        }
-        items.push_back({val, order[r], r});
-      }
-      // Hands of each row, in selection order (CSR), for the page rows.
-      std::vector<uint32_t> start(R + 1, 0);
-      for (uint32_t r = 0; r < R; ++r) start[r + 1] = start[r] + cnt[r];
-      member.resize(sel.size());
-      std::vector<uint32_t> fill(start.begin(), start.end() - 1);
-      for (size_t j = 0; j < sel.size(); ++j) member[fill[row_of[j]]++] = sel[j];
-      member_start = std::move(start);
-      rows.order = std::move(order);
-      rows.rep = std::move(rep);
+      accumulate_large(R, entry_row, entry_hand, order, nullptr, std::move(rep));
     }
   }
 
@@ -1345,6 +2200,7 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
 
   HandTablePage page;
   page.total_rows = items.size();
+  page.overlapping = overlapping;
   page.space = {std::string(variant_name(v.variant)), k, binom52(kNumCards, k), "colex"};
   if (in.strat) page.actions = v.actions;
   uint32_t avail = 0;
@@ -1353,13 +2209,23 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   if (in.aev) avail |= uint32_t(HandTableField::kActionEv);
   if (in.eq) avail |= uint32_t(HandTableField::kEquity);
   if (in.ev && in.eq) avail |= uint32_t(HandTableField::kEqr);
+  if (in.bucket) avail |= uint32_t(HandTableField::kBucket);
+  if (!preflop && !holdem) {
+    avail |= uint32_t(HandTableField::kFeatures) | uint32_t(HandTableField::kNutRank) |
+             uint32_t(HandTableField::kStraightOuts);
+  }
+  const bool has_blocks = !v.matchups.empty() && v.opp_total_reach > 0.0;
+  if (has_blocks) avail |= uint32_t(HandTableField::kBlocks);
   page.available = avail & fields;
   page.totals = finish(tot, 0, in, fields, v.pot);
   page.totals.key = q.within;
   page.totals.label = "All";
   const std::string prefix = q.within.empty() ? "" : q.within + "/";
-  const std::string gname(kKeyNames[size_t(g0)]);
-  const bool leaf = per_hand;
+  const std::string gname(kKeyNames[size_t(g0.key)]);
+  const std::string gname1 = flattened ? std::string(kKeyNames[size_t(g1.key)]) : std::string();
+  const bool leaf = per_hand || (flattened && (g0.key == GKey::kHand || g1.key == GKey::kHand));
+  const bool orbit_leaf =
+      leaf || g0.key == GKey::kIsoBoard || (flattened && (g0.key == GKey::kIsoBoard || g1.key == GKey::kIsoBoard));
   page.rows.reserve(end - begin);
   Rows one(in);
   for (size_t j = begin; j < end; ++j) {
@@ -1376,13 +2242,47 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
     } else {
       const uint32_t g = items[j].r;
       rep = rows.rep[g];
-      const uint32_t x = one.add_row(rows.order[g], rep);
+      const uint64_t comp_ord =
+          flattened ? ((flat_ord0[g] <= 0xFFFFFFFFull && flat_ord1[g] <= 0xFFFFFFFFull)
+                           ? ((flat_ord0[g] << 32) | flat_ord1[g])
+                           : flat_ord0[g])
+                    : rows.order[g];
+      const uint32_t x = one.add_row(comp_ord, rep);
       for (uint32_t m = member_start[g]; m < member_start[g + 1]; ++m) add(one, x, in, member[m]);
       r = finish(one, x, in, fields, v.pot);
     }
-    r.key = prefix + gname + ":" + value_text(g0, r.order);
-    r.label = label_of(g0, r.order, hs.cards[rep]);
+    if (flattened) {
+      const uint64_t o0 = items[j].o;
+      const uint64_t o1 = items[j].o2;
+      r.order2 = o1;
+      r.order = (o0 <= 0xFFFFFFFFull && o1 <= 0xFFFFFFFFull) ? ((o0 << 32) | o1) : o0;
+      r.key = prefix + gname + ":" + value_text(g0, o0, cgroups) + "/" + gname1 + ":" +
+              value_text(g1, o1, cgroups);
+      std::string lbl0 = label_of(g0, o0, hs.cards[rep], cgroups);
+      std::string lbl1 = label_of(g1, o1, hs.cards[rep], cgroups);
+      if (g0.key == GKey::kIsoBoard && r.hands > 1) lbl0 += " \xC3\x97" + std::to_string(r.hands);
+      if (g1.key == GKey::kIsoBoard && r.hands > 1) lbl1 += " \xC3\x97" + std::to_string(r.hands);
+      r.label = lbl0 + " \xC2\xB7 " + lbl1;
+    } else {
+      r.key = prefix + gname + ":" + value_text(g0, r.order, cgroups);
+      r.label = label_of(g0, r.order, hs.cards[rep], cgroups);
+      if (g0.key == GKey::kIsoBoard && r.hands > 1) r.label += " \xC3\x97" + std::to_string(r.hands);
+    }
     r.leaf = leaf;
+    if (orbit_leaf) {
+      if (f.board) {
+        if (want(HandTableField::kFeatures)) {
+          r.made_category = f.board->made[rep];
+          r.draw_class = f.board->draw[rep];
+          r.draw_flags = f.board->flags[rep];
+        }
+        if (want(HandTableField::kNutRank)) r.nut_rank = int32_t(f.board->nut_rank[rep]);
+        if (want(HandTableField::kStraightOuts)) r.straight_outs = int32_t(f.board->straight_outs[rep]);
+      }
+      if (has_blocks && want(HandTableField::kBlocks)) {
+        r.blocks = std::clamp(1.0 - double(v.matchups[rep]) / v.opp_total_reach, 0.0, 1.0);
+      }
+    }
     page.rows.push_back(std::move(r));
   }
   return page;
@@ -1395,9 +2295,21 @@ api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQu
   try {
     return run_query(view, q, cache);
   } catch (const std::bad_alloc&) {
-    return fail(Code::kOutOfMemory, "out of memory", "");
+    HandTablePage p;
+    p.status.code = Code::kOutOfMemory;
+    return p;
   } catch (const std::exception& e) {
-    return fail(Code::kInternal, e.what(), "");
+    try {
+      return fail(Code::kInternal, e.what(), "");
+    } catch (...) {
+      HandTablePage p;
+      p.status.code = Code::kInternal;
+      return p;
+    }
+  } catch (...) {
+    HandTablePage p;
+    p.status.code = Code::kInternal;
+    return p;
   }
 }
 
@@ -1538,9 +2450,21 @@ HandFilterCheck check_hand_filter(const std::string& variant, const std::string&
       return out;
     }
     return gs::check_hand_filter(gs::hole_cards(*v), text);
+  } catch (const std::bad_alloc&) {
+    HandFilterCheck out;
+    out.status.code = Code::kOutOfMemory;
+    return out;
   } catch (const std::exception& e) {
     HandFilterCheck out;
-    out.status = {Code::kInternal, e.what(), ""};
+    out.status.code = Code::kInternal;
+    try {
+      out.status.message = e.what();
+    } catch (...) {
+    }
+    return out;
+  } catch (...) {
+    HandFilterCheck out;
+    out.status.code = Code::kInternal;
     return out;
   }
 }

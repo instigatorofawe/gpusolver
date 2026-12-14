@@ -4,6 +4,7 @@
 #include <array>
 
 #include "app/preflop.hpp"
+#include "app/spot_templates.hpp"
 #include "app/three_way.hpp"
 
 namespace gs::app {
@@ -24,6 +25,15 @@ constexpr std::array kGames = {
               "Board, three ranges, stacks, bet menu (abstracted)",
               "Opens the 3-way setup with SB, BB and the button on QsJh2h; nlhe_mccfr solves it over card buckets.",
               Feature::kThreeWayPostflop},
+    // PL7a (plo_ui.md §3.1): PLO heads-up postflop (hu_postflop_omaha) and PLO preflop / blueprint (nlhe_mccfr).
+    GameEntry{GameKind::kPloHeadsUpPostflop, "plo_hu_postflop", "PLO heads-up postflop",
+              "Board, four-card ranges, pot-limit tree",
+              "Opens the tree-building setup with a PLO4 pot-limit turn root, ranges and sizes.",
+              Feature::kPloHeadsUp},
+    GameEntry{GameKind::kPloPreflop, "plo_preflop", "PLO preflop / blueprint",
+              "Seats, stacks, rake, pot-limit rules; postflop on or off",
+              "Opens the preflop setup with a heads-up PLO4 100bb pot-limit game.",
+              Feature::kPloPreflop},
 };
 
 }  // namespace
@@ -62,7 +72,9 @@ std::string_view game_key(GameKind kind) {
 }
 
 GameKind game_kind_of_spot(std::string_view spot_or_doc_json) {
-  if (is_preflop_spot(spot_or_doc_json)) return GameKind::kPreflop;
+  const bool omaha = is_omaha_spot(spot_or_doc_json);
+  if (is_preflop_spot(spot_or_doc_json)) return omaha ? GameKind::kPloPreflop : GameKind::kPreflop;
+  if (omaha) return GameKind::kPloHeadsUpPostflop;
   return spot_seat_count(spot_or_doc_json) == 3 ? GameKind::kThreeWayPostflop : GameKind::kHeadsUpPostflop;
 }
 
@@ -78,6 +90,13 @@ std::optional<SpotDocument> new_game_document(GameKind kind, const std::filesyst
       return default_spot_document(templates_dir);
     case GameKind::kThreeWayPostflop:  // UA4: the 3-way setup tab's default game
       return three_way_document();
+    case GameKind::kPloHeadsUpPostflop:  // PL7a: PLO4 pot-limit turn root on hu_postflop_omaha
+      return default_plo_spot_document();
+    case GameKind::kPloPreflop: {  // PL7a: HU PLO4 100bb pot-limit preflop / blueprint on nlhe_mccfr
+      const auto& presets = plo_preflop_presets();
+      if (presets.empty()) return std::nullopt;
+      return preflop_document(presets.front().setup);
+    }
   }
   return std::nullopt;
 }

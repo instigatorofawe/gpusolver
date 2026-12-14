@@ -254,10 +254,13 @@ export component RangeExplorerPanel inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     font-size: Type.body;
-                    placeholder-text: "Filter: top_pair && flush_draw, eq > 75, AK";
+                    placeholder-text: ViewsBridge.is-omaha
+                        ? "Filter: AA**:$ds, {AA**} && top_set, eq >= 50"
+                        : "Filter: top_pair && flush_draw, eq > 75, AK";
                     init => { self.text = ViewsBridge.filter-text; }
                     edited(t) => { ViewsBridge.filter-edited(t); }
-                    accepted(t) => { ViewsBridge.filter-edited(t); root.return-focus(); }
+                    accepted(t) => { ViewsBridge.filter-edited(t); ViewsBridge.filter-committed(); root.return-focus(); }
+                    changed has-focus => { if (!self.has-focus) { ViewsBridge.filter-committed(); } }
                 }
                 if ViewsBridge.filter-error != "": Tooltip { text: @markdown("\{ViewsBridge.filter-error}"); }
                 ViewsProbe { slot: 167; }
@@ -306,6 +309,10 @@ export component RangeExplorerPanel inherits Rectangle {
     changed epoch => {
         if (!field.has-focus) { field.text = ViewsBridge.filter-text; }
     }
+    private property <int> force-epoch: ViewsBridge.filter-force-epoch;
+    changed force-epoch => {
+        field.text = ViewsBridge.filter-text;
+    }
 }
 
 // Customize…: the custom groups as text, one "Name; expression" per line. Errors block OK.
@@ -338,7 +345,9 @@ export component ExplorerCustomizeSheet inherits Rectangle {
                 spacing: Space.sm;
                 SectionCaption { text: "Custom groups"; }
                 Caption {
-                    text: "One group per line: Name; expression (for example TRASH; (nothing) && (no_draw)). A group may use the groups above it by name in quotes.";
+                    text: ViewsBridge.is-omaha
+                        ? "One group per line: Name; expression (for example AAxx; AA, Rundowns; $0g, Double-suited aces; AA:$ds). A group may reference earlier groups by name in quotes."
+                        : "One group per line: Name; expression (for example TRASH; (nothing) && (no_draw)). A group may use the groups above it by name in quotes.";
                     wrap: word-wrap;
                 }
                 Rectangle {

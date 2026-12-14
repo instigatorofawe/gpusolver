@@ -29,6 +29,14 @@ namespace gs::app {
 
 // ---- Spot shape and engines -------------------------------------------------------------------------------
 
+// The spot's game.variant ("nlhe", "plo4", "plo5", "plo6"); missing or non-string -> "nlhe".
+std::string spot_variant(std::string_view spot_or_doc_json);
+// The spot's game.limit ("nl", "pl"); missing -> variant default ("pl" for Omaha, "nl" for NLHE).
+std::string spot_limit(std::string_view spot_or_doc_json);
+bool is_omaha_variant(std::string_view variant);
+bool is_omaha_spot(std::string_view spot_or_doc_json);
+// Display label for a variant ("plo4" -> "PLO4", "plo5" -> "PLO5", "plo6" -> "PLO6", "nlhe" -> "NLHE").
+std::string variant_display_name(std::string_view variant);
 // True for a gs.spot/2 spot (or a gs.spotdoc/2 holding one) that starts preflop (start.street "preflop", or a
 // rules tree without start.street). False for postflop spots and for text that is not JSON.
 bool is_preflop_spot(std::string_view spot_or_doc_json);
@@ -98,6 +106,8 @@ inline constexpr std::string_view kIsoRaise = "3x+1bb/caller";
 
 struct PreflopSetup {
   PreflopProfile profile = PreflopProfile::kStandard;
+  std::string variant = "nlhe";   // PL7a: "nlhe", "plo4", "plo5", "plo6"
+  std::string limit = "nl";       // PL7a: "nl" (no-limit) or "pl" (pot-limit)
   int seats = 6;
   double stack_bb = 100;  // equal stacks (unequal stacks keep their spot as "custom" stacks)
   double bb = 100;        // chips per big blind (game.bb): the presets use 100; a file may use another scale
@@ -133,9 +143,10 @@ struct PreflopSetup {
 std::string preflop_spot_json(const PreflopSetup& s);
 // MC7b: the blueprint's default heads-up postflop menu (tree.postflop, a gs.spot/2 rules list: flop 33/75 %,
 // turn and river 50/100 %, raises 3x, three bets a street with the last all-in, all-in at 67 % of the stack;
-// schemas/examples/v2/6max_100bb_blueprint.ispot) and the engine options a blueprint adds: the MC9 default
-// abstraction (B = 1,000 a street, kDefaultAbstraction) and its bucket counts.
-std::string default_postflop_json();
+// schemas/examples/v2/6max_100bb_blueprint.ispot; pot_limit = true uses pot-limit sizes and cap_mode "max") and
+// the engine options a blueprint adds: the MC9 default abstraction (B = 1,000 a street, kDefaultAbstraction)
+// and its bucket counts.
+std::string default_postflop_json(bool pot_limit = false);
 inline constexpr const char* kDefaultAbstraction =
     "sha256:83302f478e69102d490a5a33c2ce6781d8d46fc83fee033336696f384409fed3";
 // `options_json` (an engine_json object) with the blueprint keys set (on) or removed (off). Keys the options
@@ -198,7 +209,8 @@ std::string abstraction_preset_title(const gs::api::AbstractionPreset& p);
 std::optional<std::string> patch_preflop_spot(std::string_view spot_or_doc_json, const PreflopSetup& to);
 // One rule of a rules tree (a tree.preflop entry's JSON) in words: "Unopened, SB: fold, call, raise 3bb", "Facing a
 // 3-bet, in position: fold, call, raise 2.2x, all-in" (the setup tab's lines; MC21b: the editor's provenance).
-std::string preflop_rule_text(std::string_view rule_json);
+// With pot_limit = true, "max" / "allin" reads as "pot (max)".
+std::string preflop_rule_text(std::string_view rule_json, bool pot_limit = false);
 // MC21b: the setup fields each rule of the standard profile's list is generated from, parallel to the list
 // (PreflopSizes members: "open", "open_at:UTG", "sb_open", "bb_vs_limp", "iso_raise", "squeeze", "threebet_sb",
 // "threebet_bb", "threebet_ip", "cold_fourbet", "fourbet_ip", "fourbet_oop"; none for the catch-all). Empty for
@@ -239,6 +251,8 @@ struct PreflopPreset {
 // The user's 6-max 100bb game first (the default), then heads-up and 3-handed 100bb, the 6-max and heads-up
 // games with postflop play (MC7b blueprints), then push/fold depths.
 const std::vector<PreflopPreset>& preflop_presets();
+// PL7a: pot-limit PLO4 preflop / blueprint presets (heads-up 100bb first, the default for kPloPreflop).
+const std::vector<PreflopPreset>& plo_preflop_presets();
 const PreflopPreset* find_preflop_preset(std::string_view key);
 
 // ---- Engine metrics (the capability-gated calculation column) -----------------------------------------------

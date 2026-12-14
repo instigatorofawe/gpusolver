@@ -83,7 +83,7 @@ struct ActionChip {    // action summary (gui.md §2.6), display order
 // The line that replaces the mix bar while the pointer is on a box (action-box hover):
 // "Bet 18 (32.7%)  99.6 combos (47.80%)  ·  real 48.00%"; without a real frequency the part after "·" is left
 // out.
-std::string action_hover_text(const ActionChip& c);
+std::string action_hover_text(const ActionChip& c, std::string_view hand_noun = "combos");
 
 struct GridOptions {
   ViewMode mode = ViewMode::kStrategy;
@@ -125,6 +125,11 @@ struct GridModel {
   std::string title;  // "OOP (BB) to act   Strategy   287.3 of 412.0 combos"
   double combos = 0;
   int compare_a = -1, compare_b = -1;  // resolved Compare view engine action indices (-1 if unused)
+  // PL7b: optional axis label strips (Made x draw) and per-cell drill-down keys/tooltips; empty for NLHE.
+  std::vector<std::string> row_labels;
+  std::vector<std::string> col_labels;
+  std::vector<std::string> cell_keys;
+  std::vector<std::string> cell_tips;
 };
 
 // Resolve the two engine action indices compared in Compare view (A - B). Picks the user's valid pair or

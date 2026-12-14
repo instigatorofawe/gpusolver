@@ -91,8 +91,10 @@ void merge_into(json& base, const json& ours) {
 json explorer_json(const ExplorerSettings& e) {
   json custom = json::array();
   for (const auto& g : e.custom) custom.push_back({{"name", g.name}, {"expression", g.expression}});
-  return {{"show_eq", e.show_eq}, {"eq_edges", e.eq_edges}, {"show_ev", e.show_ev}, {"ev_edges", e.ev_edges},
-          {"custom", custom},     {"full_bars", e.full_bars}, {"percent", e.percent}};
+  json plo_custom = json::array();
+  for (const auto& g : e.plo_custom) plo_custom.push_back({{"name", g.name}, {"expression", g.expression}});
+  return {{"show_eq", e.show_eq},     {"eq_edges", e.eq_edges}, {"show_ev", e.show_ev},     {"ev_edges", e.ev_edges},
+          {"custom", custom},         {"plo_custom", plo_custom}, {"full_bars", e.full_bars}, {"percent", e.percent}};
 }
 
 void read_explorer(const json& j, ExplorerSettings& e) {
@@ -120,6 +122,13 @@ void read_explorer(const json& j, ExplorerSettings& e) {
       if (g.is_object() && g.contains("name") && g["name"].is_string() && g.contains("expression") &&
           g["expression"].is_string())
         e.custom.push_back({g["name"].get<std::string>(), g["expression"].get<std::string>()});
+  }
+  if (const auto it = j.find("plo_custom"); it != j.end() && it->is_array()) {
+    e.plo_custom.clear();
+    for (const auto& g : *it)
+      if (g.is_object() && g.contains("name") && g["name"].is_string() && g.contains("expression") &&
+          g["expression"].is_string())
+        e.plo_custom.push_back({g["name"].get<std::string>(), g["expression"].get<std::string>()});
   }
 }
 

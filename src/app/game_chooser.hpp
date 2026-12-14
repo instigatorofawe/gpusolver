@@ -28,10 +28,20 @@
 namespace gs::app {
 
 enum class GameKind : uint8_t {
-  kPreflop = 0,          // NLHE preflop or blueprint (an N-seat preflop-rooted spot; MC7, MC7b)
-  kHeadsUpPostflop = 1,  // NLHE heads-up postflop (the HU engine's flop / turn / river spots)
-  kThreeWayPostflop = 2, // UA4: NLHE 3-way postflop (after MC14); not offered yet
+  kPreflop = 0,            // NLHE preflop or blueprint (an N-seat preflop-rooted spot; MC7, MC7b)
+  kHeadsUpPostflop = 1,    // NLHE heads-up postflop (the HU engine's flop / turn / river spots)
+  kThreeWayPostflop = 2,   // UA4: NLHE 3-way postflop (after MC14)
+  kPloHeadsUpPostflop = 3, // PL7a: PLO heads-up postflop (hu_postflop_omaha)
+  kPloPreflop = 4,         // PL7a: PLO preflop or blueprint (nlhe_mccfr variant backend)
 };
+
+// PL7a (plo_ui.md §3.1): structural helpers so setup controllers are shared across variant families.
+constexpr bool is_preflop(GameKind kind) {
+  return kind == GameKind::kPreflop || kind == GameKind::kPloPreflop;
+}
+constexpr std::string_view variant_family(GameKind kind) {
+  return (kind == GameKind::kPloHeadsUpPostflop || kind == GameKind::kPloPreflop) ? "omaha" : "nlhe";
+}
 
 struct GameEntry {
   GameKind kind;
@@ -54,8 +64,8 @@ std::string_view game_key(GameKind kind);
 // The deterministic default (--no-restore, the gates, a first launch): heads-up postflop.
 inline constexpr GameKind kDefaultGame = GameKind::kHeadsUpPostflop;
 
-// The kind of a spot (gs.spot/2 text or a gs.spotdoc/2 holding one): preflop-rooted -> kPreflop; otherwise by its
-// seat count (3 -> kThreeWayPostflop, else kHeadsUpPostflop).
+// The kind of a spot (gs.spot/2 text or a gs.spotdoc/2 holding one): inspects game.variant first (missing = "nlhe"),
+// then preflop-rooted, then seat count (3 -> kThreeWayPostflop for NLHE, else heads-up postflop).
 GameKind game_kind_of_spot(std::string_view spot_or_doc_json);
 
 // The untitled document a game starts with: preflop -> the first preflop preset (6-max 100bb, the user's game;

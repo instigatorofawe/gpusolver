@@ -95,6 +95,59 @@ export struct ViewsGeometry {
     numbers-font: length,
 }
 
+// PL7b: one visible row of HandClassTable (fixed band & action-freq slots: zero nested repeaters).
+export struct PloTableRowData {
+    key: string,
+    label: string,
+    depth: int,
+    loaded: bool,
+    expandable: bool,
+    expanded: bool,
+    selected: bool,
+    heat: bool,
+    heat-color: color,
+    heat-ink: color,
+    heat-text: string,
+    bar-width: float,
+    band-count: int,
+    b0-x0: float, b0-x1: float, b0-color: color,
+    b1-x0: float, b1-x1: float, b1-color: color,
+    b2-x0: float, b2-x1: float, b2-color: color,
+    b3-x0: float, b3-x1: float, b3-color: color,
+    b4-x0: float, b4-x1: float, b4-color: color,
+    b5-x0: float, b5-x1: float, b5-color: color,
+    range-pct: string,
+    hands-text: string,
+    af0: string, af1: string, af2: string, af3: string, af4: string, af5: string,
+    ev-text: string,
+    eq-text: string,
+    bucket-text: string,
+    description: string,
+}
+
+// PL7b: one breadcrumb step above the PLO hand view ("All ▸ Top set").
+export struct PloCrumbData {
+    within: string,
+    label: string,
+}
+
+// PL7b: one action column header in HandClassTable.
+export struct PloActionColData {
+    label: string,
+    short-label: string,
+    color: color,
+    ink: color,
+    action: int,
+}
+
+// PL7c: one PLO suit-class chip (ds, ss, r, 3s, m, ts).
+export struct PloSuitChipData {
+    chip: int,
+    label: string,
+    tip: string,
+    checked: bool,
+}
+
 export global ViewsBridge {
     in property <bool> has-source;
     in property <bool> show-runout-boxes: false;  // U10: top-right runout boxes
@@ -135,6 +188,8 @@ export global ViewsBridge {
     in property <int> grid-columns: 0;          // the hand space's columns (GridModel::columns; 0 = square)
     in property <bool> grid-numbers: true;      // per-action numbers in wide cells (Settings ▸ action numbers)
     in property <string> grid-numbers-sample;   // GridModel::numbers_sample: the grid shows the numbers where it fits
+    in property <[string]> grid-row-labels;     // PL7b: optional Made x draw left strip (empty for NLHE)
+    in property <[string]> grid-col-labels;     // PL7b: optional Made x draw top strip (empty for NLHE)
     in property <bool> show-heat;
     in property <[color]> heat-stops;
     in property <string> heat-low;
@@ -155,6 +210,8 @@ export global ViewsBridge {
     in property <int> grid2-pinned-cell: -1;
     in property <int> grid2-columns: 0;
     in property <string> grid2-numbers-sample;
+    in property <[string]> grid2-row-labels;    // PL7b: Made x draw left strip for Double Grid
+    in property <[string]> grid2-col-labels;    // PL7b: Made x draw top strip for Double Grid
     in property <bool> grid2-show-heat;
     in property <[color]> grid2-heat-stops;
     in property <string> grid2-heat-low;
@@ -188,6 +245,8 @@ export global ViewsBridge {
     // ---- Node info (top left) and the values table of the graph slot.
     in property <bool> node-has-node;
     in property <string> node-heading;          // "OOP (BB) Decision", "Turn card"
+    in property <string> node-game-label;       // PL7b: "PLO4 · pot-limit" (empty for NLHE no-limit)
+    in property <string> node-badge;            // PL7b: "≈ abstracted" on PLO blueprint nodes (empty for NLHE)
     in property <[BoardCardData]> node-board-cards;
     in property <string> node-board;            // "Qs Jh 2h" (accessibility, e2e)
     in property <string> node-pot;
@@ -266,13 +325,38 @@ export global ViewsBridge {
     in property <bool> explorer-percent;
     in property <bool> explorer-filtered;          // a hand filter is active (Clear enabled)
     in property <string> filter-text;              // the expression field (the filter's expression)
-    in property <int> filter-epoch;                // bumped when filter-text must replace the field's text
+    in property <int> filter-epoch;                // bumped when filter-text must replace unfocused fields
+    in property <int> filter-force-epoch;          // bumped when focused field must also replace (suit conversion / commit drop)
     in property <string> filter-error;             // "" = parses
     in property <string> filter-help;              // the ? tooltip (gs::app::filter_syntax_help)
     in property <[int]> suit-on;                   // per suit row x 4 suits (card_suit order): 1 = allowed
     in property <bool> customize-open;
     in property <string> customize-text;
     in property <string> customize-errors;
+    // ---- PL7b: PLO Browser hand views (Classes | Top two | Made x draw, Hands paging). Off for NLHE.
+    in property <bool> is-omaha: false;
+    in property <int> plo-hand-layout: 0;            // 0 Classes, 1 Top two, 2 Made x draw
+    in property <bool> plo-made-draw-enabled: false; // postflop nodes only
+    in property <[string]> plo-chain-presets;
+    in-out property <int> plo-chain-preset-index: 0;
+    in property <[PloCrumbData]> plo-breadcrumbs;
+    in property <string> plo-totals-text;
+    in property <string> plo-table-status;
+    in property <[PloTableRowData]> plo-table-rows;
+    in property <[PloActionColData]> plo-action-cols;
+    in property <string> plo-sort-key: "reach";
+    in property <bool> plo-sort-descending: true;
+    in property <bool> plo-show-ev: true;
+    in property <bool> plo-show-eq: false;
+    in property <bool> plo-show-bucket: false;
+    in-out property <int> plo-focus-row: -1;
+    in property <int> plo-hands-total: 0;
+    in property <int> plo-hands-offset: 0;
+    in property <int> plo-hands-limit: 200;
+    in property <string> plo-hands-bucket-note;
+    // ---- PL7c: PLO suit-class chips & applied filter caption (empty on NLHE).
+    in property <[PloSuitChipData]> plo-suit-chips;
+    in property <string> plo-filter-caption;
     // ---- Written by BrowserViews; the gate's handles (probes-on: --gate, --e2e, --perf).
     in-out property <ViewsGeometry> geometry;
     in property <bool> probes-on;
@@ -302,6 +386,7 @@ export global ViewsBridge {
     callback explorer-row-clicked(string /* row id */, bool /* right click: exclude */);
     callback explorer-row-hovered(string /* row id, "" = none */);
     callback filter-edited(string);
+    callback filter-committed();
     callback customize-accepted(string);
     callback customize-edited(string);
     callback customize-cancelled();
@@ -326,6 +411,24 @@ export global ViewsBridge {
     callback compare-changed(int /* a */, int /* b */);
     callback compare-swapped();
     callback size-grouping-changed(int /* 0 All, 1 Bucket, 2 Simple */);
+    // PL7b: PLO hand views callbacks.
+    callback plo-layout-selected(int /* 0 Classes, 1 Top two, 2 Made x draw */);
+    callback plo-chain-preset-selected(int);
+    callback plo-crumb-clicked(int);
+    callback plo-crumb-cleared();
+    callback plo-table-toggle-expand(int /* flat row */);
+    callback plo-table-expand(int /* flat row */);
+    callback plo-table-collapse(int /* flat row */);
+    callback plo-table-expand-all();
+    callback plo-table-collapse-all();
+    callback plo-table-row-clicked(int /* flat row */);
+    callback plo-table-row-hovered(int /* flat row, -1 = left */);
+    callback plo-table-row-activated(int /* flat row */);
+    callback plo-table-context-row(int /* flat row for right-click context menu */);
+    callback plo-table-sort-requested(string /* sort key */);
+    callback plo-table-viewport-changed(int /* first */, int /* count */);
+    callback plo-hands-page-changed(int /* new offset */);
+    callback plo-suit-chip-toggled(int /* PloSuitChip */, bool /* solo */);
 }
 
 // Gate geometry: an invisible element over its parent that writes the parent's window rectangle into

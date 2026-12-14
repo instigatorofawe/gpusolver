@@ -93,6 +93,7 @@ void MenuAdapter::attach(DocumentWindow& w) {
   w.set_sub_cell(sub("sub:cell"));
   w.set_sub_panels(sub("sub:panels"));
   w.set_sub_layout(sub("sub:layout"));
+  w.set_sub_hand_layout(sub("sub:hand_layout"));
   w.set_sub_tree_templates(sub("sub:tree_templates"));
   w.set_sub_perf(sub("sub:perf"));
   w.set_sub_backend(sub("sub:backend"));
