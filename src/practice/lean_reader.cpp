@@ -245,10 +245,13 @@ class LeanSource final : public Source {
 
       // Check save_mode.
       std::string save_mode = "standard";
-      if (const sjson::Value* sm = h.find("save_mode"); sm && sm->is_string()) {
+      if (const sjson::Value* sm = h.find("save_mode")) {
+        if (!sm->is_string()) {
+          throw solfile::FormatError("gs.sol: header save_mode must be a string");
+        }
         save_mode = sm->as_string();
       }
-      if (save_mode != "standard" && save_mode != "full") {
+      if (save_mode != "standard" && save_mode != "full" && save_mode != "lean") {
         out = {api::Code::kUnsupported, "lean reader does not support save_mode \"" + save_mode + "\"", file};
         return false;
       }
@@ -307,16 +310,16 @@ class LeanSource final : public Source {
       if (game_ == LeanGame::kHuPostflop || game_ == LeanGame::kMw3Postflop) {
         iso_ = lay["isomorphism"].as_bool("layout.isomorphism");
         const std::string qstr = lay["quant"].as_string("layout.quant");
-        if (game_ == LeanGame::kHuPostflop) {
-          if (qstr != "u16" && qstr != "u8") throw solfile::FormatError("gs.sol: unknown layout.quant " + qstr);
-        } else {
-          if (qstr != "u16") throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16");
+        if (qstr != "u16" && qstr != "u8") {
+          throw solfile::FormatError("gs.sol: unknown layout.quant " + qstr);
         }
+        expected_strat_kind_ = (qstr == "u8") ? 2 : 1;
       } else {
         iso_ = false;
         if (lay["quant"].as_string("layout.quant") != "f32") {
           throw solfile::FormatError("gs.sol: nlhe_postflop3 layout.quant must be f32");
         }
+        expected_strat_kind_ = kChunkKindF32Strategy;
         const char* snames[3] = {"flop", "turn", "river"};
         for (int slot = 0; slot < 3; ++slot) {
           const int64_t B = lay["buckets"][snames[slot]].as_int("layout.buckets");
@@ -597,7 +600,7 @@ class LeanSource final : public Source {
             r[size_t(c)] *= probs[size_t(taken_a)];
           }
         } else {
-          // mw3_postflop dense u16.
+          // mw3_postflop dense u16 or u8.
           for (int c = 0; c < kNumCombos; ++c) {
             if (!(r[size_t(c)] > 0.0f)) continue;
             if (overlaps(combo_mask(c), bm)) {
@@ -1466,10 +1469,8 @@ class LeanSource final : public Source {
       if (!sec) throw solfile::FormatError("gs.sol: missing required section " + sname);
       const uint64_t nb = uint64_t(boards_.num_boards[size_t(s)]);
       const uint64_t expected = uint64_t(n_dec) * nb;
-      if (game_ == LeanGame::kHuPostflop) {
-        strat_sec_[size_t(s)] = parse_chunk_index(f, *sec, uint8_t(s), expected, true, 0);
-      } else if (game_ == LeanGame::kMw3Postflop) {
-        strat_sec_[size_t(s)] = parse_chunk_index(f, *sec, uint8_t(s), expected, false, 1);
+      if (game_ == LeanGame::kHuPostflop || game_ == LeanGame::kMw3Postflop) {
+        strat_sec_[size_t(s)] = parse_chunk_index(f, *sec, uint8_t(s), expected, false, expected_strat_kind_);
       } else {
         strat_sec_[size_t(s)] = parse_chunk_index(f, *sec, uint8_t(s), expected, false, kChunkKindF32Strategy);
       }
@@ -1821,7 +1822,8 @@ class LeanSource final : public Source {
       return hu_present_count(int(n.player), sidx, b) * (k - 1) * qbytes;
     }
     if (game_ == LeanGame::kMw3Postflop) {
-      return hands_[size_t(n.player)].size() * k * sizeof(uint16_t);
+      const size_t qbytes = (strat_sec_[size_t(sidx)].kind == 1) ? sizeof(uint16_t) : sizeof(uint8_t);
+      return hands_[size_t(n.player)].size() * k * qbytes;
     }
     return size_t(abs_buckets_[size_t(sidx)]) * (k - 1) * sizeof(float);
   }
@@ -1939,8 +1941,11 @@ class LeanSource final : public Source {
       sum += v;
       probs[size_t(a)] = float(double(v) / double(units));
     }
-    const uint32_t rem = (sum <= units) ? (units - sum) : 0u;
-    probs[size_t(k - 1)] = float(double(rem) / double(units));
+    if (sum > units) {
+      err = {api::Code::kFormat, "HU strategy record sums above 1", ""};
+      return false;
+    }
+    probs[size_t(k - 1)] = float(double(units - sum) / double(units));
     return true;
   }
 
@@ -1952,17 +1957,34 @@ class LeanSource final : public Source {
       err = {api::Code::kFormat, "MW3 strategy slice truncated or invalid hand index", ""};
       return false;
     }
-    const size_t entry_bytes = size_t(k) * sizeof(uint16_t);
+    const bool is_u8 = (rec.kind == 2);
+    const size_t qbytes = is_u8 ? sizeof(uint8_t) : sizeof(uint16_t);
+    const uint32_t units = is_u8 ? 255u : 65535u;
+    const size_t entry_bytes = size_t(k) * qbytes;
     const size_t off = size_t(hi) * entry_bytes;
     if (off > rec.len || entry_bytes > rec.len - off) {
       err = {api::Code::kFormat, "MW3 strategy entry outside record bounds", ""};
       return false;
     }
     const char* p = rec.ptr + off;
-    for (int a = 0; a < k; ++a, p += 2) {
-      uint16_t x = 0;
-      std::memcpy(&x, p, 2);
-      probs[size_t(a)] = float(double(x) / 65535.0);
+    uint32_t sum = 0;
+    if (is_u8) {
+      for (int a = 0; a < k; ++a, ++p) {
+        const uint8_t x = static_cast<uint8_t>(*p);
+        sum += x;
+        probs[size_t(a)] = float(double(x) / 255.0);
+      }
+    } else {
+      for (int a = 0; a < k; ++a, p += 2) {
+        uint16_t x = 0;
+        std::memcpy(&x, p, 2);
+        sum += x;
+        probs[size_t(a)] = float(double(x) / 65535.0);
+      }
+    }
+    if (sum != units) {
+      err = {api::Code::kFormat, "MW3 strategy record sum mismatch", ""};
+      return false;
     }
     return true;
   }
@@ -2104,6 +2126,7 @@ class LeanSource final : public Source {
   api::SourceKind kind_ = api::SourceKind::kExactHu;
   std::string label_ = "exact";
   bool iso_ = false;
+  uint8_t expected_strat_kind_ = 1;
 
   int num_seats_ = 2;
   std::vector<std::string> seat_ids_;
@@ -2171,9 +2194,10 @@ bool can_open_lean(const std::string& file) {
     if (game != solfile::kGameHuPostflop && game != "mw3_postflop" && game != "nlhe_postflop3") {
       return false;
     }
-    if (const sjson::Value* sm = fi.header.find("save_mode"); sm && sm->is_string()) {
+    if (const sjson::Value* sm = fi.header.find("save_mode")) {
+      if (!sm->is_string()) return false;
       const std::string& m = sm->as_string();
-      if (m != "standard" && m != "full") return false;
+      if (m != "standard" && m != "full" && m != "lean") return false;
     }
     return true;
   } catch (...) {

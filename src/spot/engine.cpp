@@ -57,7 +57,8 @@ api::EngineInfo hu_engine_info() {
   e.name = "Heads-up postflop (CFR)";
   e.version = "0.1.0";
   e.caps.tree_editing = true;  // E8: tree.edits applied by ActionTree; describe_tree / spot_outline
-  e.caps.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
+  e.caps.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull)) |
+                      (1u << uint32_t(api::SaveMode::kLean));
   e.caps.limits = {"nl", "pl"};  // PL3: pot-limit hold'em (variants: the default, nlhe)
   e.metrics = {{"exploitability_pct", "Exploitability", "% pot", true},
                {"exploitability_chips", "Exploitability", "chips", true},

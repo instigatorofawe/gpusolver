@@ -11,8 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <system_error>
 
@@ -68,9 +70,10 @@ const char* const kHelp =
     "  --threads N           worker threads (default 0 = all cores)\n"
     "  --perf P              background, balanced (default) or max: thread priority\n"
     "  --no-isomorphism      solve without suit isomorphism\n"
-    "  --save MODE           standard (default) or full (also the solver state, so --continue can resume\n"
-    "                        it; much larger); preflop-only for the preflop engines; no-rivers for PLO\n"
-    "                        spots (the default of PLO flop roots); no-turns is not available yet\n"
+    "  --save MODE           standard (default), lean (8-bit quantized strategy-only; compact) or full\n"
+    "                        (also the solver state, so --continue can resume it; much larger); preflop-only\n"
+    "                        for the preflop engines; no-rivers for PLO spots (the default of PLO flop roots);\n"
+    "                        no-turns is not available yet\n"
     "  --continue FILE       resume a Full save instead of solving a spot: the file's spot and isomorphism,\n"
     "                        the iteration count goes on (--max-iters counts from the start); --backend as\n"
     "                        for a spot (the same backend and GPU share continue bit for bit)\n"
@@ -208,7 +211,13 @@ int cmd_solve(int argc, char** argv, int first) {
   if (const auto v = a.get("target")) target = parse_number("solve", "target", *v, 0);
   if (const auto v = a.get("max-iters")) max_iters = parse_count("solve", "max-iters", *v);
   if (const auto v = a.get("max-seconds")) max_seconds = parse_number("solve", "max-seconds", *v, 0);
-  if (const auto v = a.get("threads")) threads = int32_t(parse_count("solve", "threads", *v));
+  if (const auto v = a.get("threads")) {
+    const uint32_t t = parse_count("solve", "threads", *v);
+    if (t > uint32_t(std::numeric_limits<int32_t>::max())) {
+      throw UsageError("solve", "--threads: value out of range '" + *v + "'");
+    }
+    threads = int32_t(t);
+  }
   if (const auto v = a.get("perf")) perf = parse_perf("solve", *v);
   if (const auto v = a.get("save")) s.save_mode = parse_save_mode("solve", *v);
 

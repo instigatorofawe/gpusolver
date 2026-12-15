@@ -750,7 +750,7 @@ package's design doc holds its results and open issues.
   T1 on turn-root T1 and −30.3% root-0 T1 on reduced HU PLO4 blueprint vs ES, ES kept as fallback; pl14.md). PL4k
   missed two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
   opt-in (3.5x river, 4.1x turn on full ranges; loses below a few thousand hands).
-- **Trainer (TR1, TR2, TR3, TR5 done 2026-12-14; tr1_tr3.md, tr2_tr5.md):**
+- **Trainer (TR1-TR5 complete 2026-12-14; trainer.md, tr1_tr3.md, tr2_tr5.md, tr4.md):**
   - **TR1 + TR3:** `Solution::hand_row` with fast single-combo overrides across all hold'em backends, `gs::practice`
     (`Dealer`, unified `Source` over preflop / pushfold / blueprint / exact HU / exact 3-way `mw3_postflop` /
     abstracted 3-way, `Table` for postflop drill / preflop drill / end-to-end with suit-isomorphic flop projection
@@ -761,6 +761,11 @@ package's design doc holds its results and open issues.
     (`gs.index/1` v3; also indexes `nlhe_preflop` / `nlhe_blueprint` / `nlhe_postflop3`), arena-free
     `LeanPostflopSource` (`hu_postflop` / `mw3_postflop` / `nlhe_postflop3`, on-demand zstd chunk LRU), background
     `PrefetchLoader`, and `practice_open_files` wired into `isolver practice`.
+  - **TR4:** 8-bit strategy-only `SaveMode::kLean` across `hu_postflop`, `mw3_postflop`, `LeanPostflopSource`,
+    `Store` (`mode:lean`), and `isolver solve --save lean`; deterministic texture-stratified canonical flop
+    subset presets (`25`, `49`, `95`, `184`, `all` 1,755 flops); resumable `gs::api::FlopSetJob` with atomic
+    `gs.flopset/1` manifest, blueprint flop-root projection (`derived_from` preserved), and Library indexing;
+    `isolver batch` CLI with graceful Ctrl-C stop and `--resume`.
   - **TR5:** persistent `trainer.sqlite` (`schemas/gs.trainer.v1.sql`, `gs::api::TrainerStore`), toolkit-free
     `gs::app::TrainerModel` (Practice/Play modes, 3-line SVG cumulative graph, step-by-step Replayer with Open in
     Browser), Slint `TrainerWindow` + `TrainerController` (`Analysis ▸ Trainer...`, zero token-lint violations),
@@ -769,9 +774,8 @@ package's design doc holds its results and open issues.
   `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
 
 **Next**
-Trainer **TR1, TR2, TR3, and TR5** are done (`docs/design/tr1_tr3.md`, `docs/design/tr2_tr5.md`). Remaining on
-the Trainer track (`trainer.md §10`): **TR4** (preset flop-subset solving with lean saves and resume; first slice
-of the Job Queue).
+The entire Trainer track (**TR1-TR5**) is complete (`docs/design/tr1_tr3.md`, `tr2_tr5.md`, `tr4.md`).
+Pick the next track from **Waiting on the user** or **Proposed** below.
 
 **Waiting on the user**
 - **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
@@ -785,9 +789,6 @@ of the Job Queue).
 - **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
 
 **Proposed, not scheduled**
-- **Trainer remainder (TR4; trainer.md):** TR1, TR2, TR3, and TR5 are done; TR4 (preset flop-subset solving over
-  25/49/95/184 flops with lean saves and resume, first slice of the Job Queue) remains. The user accepted the ten
-  §11 defaults on 2026-12-12.
 - **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of

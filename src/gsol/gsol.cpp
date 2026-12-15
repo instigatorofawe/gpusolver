@@ -120,6 +120,32 @@ void quantize_u16(const float* p, size_t stride, int k, uint16_t* q) {
   }
 }
 
+void quantize_u8(const float* p, size_t stride, int k, uint8_t* q) {
+  constexpr uint32_t kUnits = 255;
+  if (k < 1 || k > 256) throw std::invalid_argument("quantize_u8: 1..256 actions");
+  double x[256], sum = 0;
+  for (int a = 0; a < k; ++a) {
+    const double v = double(p[size_t(a) * stride]);
+    sum += (x[a] = std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0);
+  }
+  uint32_t total = 0;
+  for (int a = 0; a < k; ++a) {
+    x[a] = sum > 0 ? x[a] / sum * kUnits : double(kUnits) / k;
+    q[a] = uint8_t(std::min<double>(std::floor(x[a]), kUnits));
+    total += q[a];
+  }
+  for (uint32_t r = total; r < kUnits; ++r) {  // remaining units (< k): largest fraction first, ties to lower index
+    int best = -1;
+    double best_frac = -1;
+    for (int a = 0; a < k; ++a) {
+      const double frac = x[a] - q[a];
+      if (frac > best_frac) best = a, best_frac = frac;
+    }
+    ++q[best];
+    x[best] = q[best];
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Sections
 // ---------------------------------------------------------------------------------------------------------
@@ -528,6 +554,32 @@ std::string strategy_section(const Solver& s, Street street) {
   });
 }
 
+std::string strategy_section_u8(const Solver& s, Street street) {
+  const ActionTree& tree = s.tree();
+  const TreeLayout& L = s.layout();
+  const auto nodes = decision_nodes(tree, street);
+  if (nodes.empty()) return {};
+  const uint64_t nb = uint64_t(L.num_boards(street));
+  std::vector<float> st;
+  return chunked_section(2, uint64_t(nodes.size()) * nb, [&](uint64_t r, std::string& rec) {
+    const uint32_t node = nodes[size_t(r / nb)];
+    const int b = int(r % nb);
+    const TreeNode& n = tree.node(node);
+    const int k = n.num_children, actor = n.player;
+    const auto& hands = s.hands(actor);
+    const int nh = int(hands.size());
+    st.resize(size_t(k) * size_t(nh));
+    s.average_strategy(NodeRef{node, b}, st.data());
+    const CardMask bm = instance_mask(L, street, b);
+    uint8_t q[256];
+    for (int h = 0; h < nh; ++h) {
+      if (hands[size_t(h)].mask() & bm) continue;  // presence packing
+      quantize_u8(st.data() + h, size_t(nh), k, q);
+      for (int a = 0; a + 1 < k; ++a) put_le<uint8_t>(rec, q[a]);
+    }
+  });
+}
+
 std::string state_section(const Solver& s, const Arena& arena, Street street) {
   const ActionTree& tree = s.tree();
   const TreeLayout& L = s.layout();
@@ -602,12 +654,19 @@ std::string with_section_table(json::Value h, const std::vector<OutSection>& sec
 
 std::string assemble_header(const StandardInput& in, const std::vector<OutSection>& secs, const std::string& tree_fp,
                             size_t tree_nodes, const std::string& boards_fp) {
+  if (in.save_mode == "full" && in.quant_u8) {
+    throw std::invalid_argument("gs.sol: Full save cannot use u8 quantization");
+  }
+  const bool use_u8 = in.quant_u8 || in.save_mode == "lean";
   json::Value h = json::Value::object();
   h.set("schema", json::Value::string(kSchema));
   h.set("game", json::Value::string(kGameHuPostflop));
   h.set("seats", json::Value::number(2));
   h.set("solution_id", json::Value::string(in.solution_id));
-  h.set("save_mode", json::Value::string(in.save_mode.empty() ? std::string("standard") : in.save_mode));
+  const std::string mode = (use_u8 && (in.save_mode.empty() || in.save_mode == "standard"))
+                               ? std::string("lean")
+                               : (in.save_mode.empty() ? std::string("standard") : in.save_mode);
+  h.set("save_mode", json::Value::string(mode));
   if (!in.state_json.empty()) h.set("state", json::parse(in.state_json));
   h.set("spot", json::parse(in.spot_json));
   if (!in.spot_key.empty()) h.set("spot_key", json::Value::string(in.spot_key));
@@ -615,7 +674,7 @@ std::string assemble_header(const StandardInput& in, const std::vector<OutSectio
   if (!boards_fp.empty()) layout.set("boards_fingerprint", json::Value::string(boards_fp));
   layout.set("hand_order", json::Value::string("engine"));
   layout.set("isomorphism", json::Value::boolean(in.isomorphism));
-  layout.set("quant", json::Value::string("u16"));
+  layout.set("quant", json::Value::string(use_u8 ? "u8" : "u16"));
   h.set("layout", layout);
   json::Value tree = json::Value::object();
   tree.set("fingerprint", json::Value::string(tree_fp));
@@ -649,6 +708,10 @@ std::string with_section_table(json::Value h, const std::vector<OutSection>& sec
 
 std::vector<OutSection> build_sections(const StandardInput& in, std::string& tree_fp, std::string& boards_fp) {
   if (!in.solver) throw std::invalid_argument("gs.sol: no solver");
+  if (in.save_mode == "full" && in.quant_u8) {
+    throw std::invalid_argument("gs.sol: Full save cannot use u8 quantization");
+  }
+  const bool use_u8 = in.quant_u8 || in.save_mode == "lean";
   Solver& s = *in.solver;
   std::vector<OutSection> secs;
   secs.push_back({"tree", "raw", "", tree_section(s.tree())});
@@ -660,7 +723,7 @@ std::vector<OutSection> build_sections(const StandardInput& in, std::string& tre
     boards_fp = fingerprint(secs.back().bytes());
   }
   for (Street st : {Street::kFlop, Street::kTurn, Street::kRiver}) {
-    std::string b = strategy_section(s, st);
+    std::string b = use_u8 ? strategy_section_u8(s, st) : strategy_section(s, st);
     if (!b.empty()) secs.push_back({std::string("strategy/") + street_key(st), "chunked", street_key(st), std::move(b)});
   }
   secs.push_back({"summary/root", "json", "",
@@ -1024,6 +1087,17 @@ void read_strategy(const FileInfo& fi, const SectionRef& s, const Solver& solver
   read_at(f, fi.data_start + s.offset, head.data(), 16, fi.path);
   const uint8_t quant = get_le<uint8_t>(head, 0);
   if (quant != 1 && quant != 2) throw FormatError("gs.sol: unknown quantization in " + s.name);
+  if (const json::Value* lay = fi.header.is_object() ? fi.header.find("layout") : nullptr; lay && lay->is_object()) {
+    if (const json::Value* q = lay->find("quant")) {
+      if (!q->is_string() || (q->as_string() != "u16" && q->as_string() != "u8")) {
+        throw FormatError("gs.sol: invalid layout.quant in header");
+      }
+      const uint8_t expected_quant = q->as_string() == "u8" ? 2 : 1;
+      if (quant != expected_quant) {
+        throw FormatError("gs.sol: " + s.name + " quantization does not match header layout.quant");
+      }
+    }
+  }
   const uint32_t units = quant == 1 ? 65535u : 255u;
   const size_t qbytes = quant == 1 ? 2 : 1;
   const uint32_t records = get_le<uint32_t>(head, 4), nchunks = get_le<uint32_t>(head, 8);

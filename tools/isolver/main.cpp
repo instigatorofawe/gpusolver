@@ -10,6 +10,7 @@
 //   isolver equity [--variant plo4] H1 H2 [--board B] all-in equity: exact for hands, Monte Carlo for ranges (PL2)
 //   isolver range count [--variant plo4] EXPR       hands a PLO range matches (PL2)
 //   isolver practice --solution F [options]         play hands against a solution (TR1/TR3)
+//   isolver batch --spot F -o DIR [options]         solve a spot or blueprint root across a flop subset (TR4)
 //
 // Exit codes: 0 ok, 1 runtime error (bad spot, solve or file error), 2 usage error.
 #include <cstdio>
@@ -44,6 +45,7 @@ const char* const kUsage =
     "  equity HAND|RANGE ...     all-in equity of PLO or hold'em hands (exact) or ranges (Monte Carlo)\n"
     "  range count EXPR          count the hands a PLO (or hold'em) range matches\n"
     "  practice --solution FILE  play hands against a solution (preflop, postflop, or end-to-end)\n"
+    "  batch --spot FILE -o DIR  solve a spot or blueprint flop root across a flop subset (resumable)\n"
     "  help  [COMMAND]           show help for a command\n"
     "\n"
     "Run 'isolver <command> --help' for the options of a command.\n"
@@ -87,6 +89,7 @@ int dispatch(int argc, char** argv) {
   if (cmd == "equity") return isolver::cmd_equity(argc, argv, 2);
   if (cmd == "range") return isolver::cmd_range(argc, argv, 2);
   if (cmd == "practice") return isolver::cmd_practice(argc, argv, 2);
+  if (cmd == "batch") return isolver::cmd_batch(argc, argv, 2);
   std::fprintf(stderr, "isolver: unknown command '%s'\n\n%s", cmd.c_str(), kUsage);
   return isolver::kExitUsage;
 }

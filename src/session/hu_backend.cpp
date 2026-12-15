@@ -271,7 +271,8 @@ api::Capabilities HuBackend::capabilities() const {
   c.node_locking = true;  // E10
   c.resumable = true;
   c.isomorphism = eopt_.isomorphism;
-  c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull));
+  c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull)) |
+                 (1u << uint32_t(api::SaveMode::kLean));
   c.limits = {std::string(limit_name(spot_.config.limit))};  // PL4b: the solution's own limit (pl4.md §11.3)
   return c;
 }
@@ -306,13 +307,15 @@ api::SaveResult HuBackend::save(const std::string& file, api::SaveMode mode, con
   extras.parent_solution_id = parent_solution_id_;
   extras.derived_from_json = derived_from_;
   if (mode == api::SaveMode::kFull) extras.state = state_arena();
-  try {
-    // Optional summaries and values (gsol_format.md §4.6), from the stopped solve's last value pass.
-    extras.optional = solfile::optional_sections(*this, *solver_, values_.get(), solver_->iterations());
-  } catch (const std::bad_alloc&) {
-    throw;
-  } catch (const std::exception&) {  // the optional sections never block a save
-    extras.optional.clear();
+  if (mode != api::SaveMode::kLean) {
+    try {
+      // Optional summaries and values (gsol_format.md §4.6), from the stopped solve's last value pass.
+      extras.optional = solfile::optional_sections(*this, *solver_, values_.get(), solver_->iterations());
+    } catch (const std::bad_alloc&) {
+      throw;
+    } catch (const std::exception&) {  // the optional sections never block a save
+      extras.optional.clear();
+    }
   }
   // Bet-size provenance (E8b; gs.tree_provenance/1): optional section so reopened files keep provenance.
   if (tree_ && tree_->has_provenance()) {

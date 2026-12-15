@@ -11,7 +11,9 @@ namespace isolver {
 gs::api::DiagnosticVec apply_spotdoc_defaults(const std::string& text, SolveSettings& s) {
   gs::api::DiagnosticVec errors;
   const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
-  if (doc.is_discarded() || !doc.is_object() || doc.value("schema", "") != "gs.spotdoc/2") return errors;
+  if (doc.is_discarded() || !doc.is_object() || !doc.contains("schema") || !doc["schema"].is_string() ||
+      doc["schema"].get<std::string>() != "gs.spotdoc/2")
+    return errors;
   auto error = [&](const std::string& pointer, const std::string& message) {
     errors.push_back({2, pointer, message, 0});
   };
@@ -84,16 +86,19 @@ gs::api::Performance parse_perf(const std::string& command, const std::string& v
 gs::api::SaveMode parse_save_mode(const std::string& command, const std::string& v) {
   if (v == "standard") return gs::api::SaveMode::kStandard;
   if (v == "full") return gs::api::SaveMode::kFull;
+  if (v == "lean") return gs::api::SaveMode::kLean;
   if (v == "no-rivers" || v == "no_rivers") return gs::api::SaveMode::kNoRivers;
   if (v == "no-turns" || v == "no_turns") return gs::api::SaveMode::kNoTurns;
   if (v == "preflop-only" || v == "preflop_only") return gs::api::SaveMode::kPreflopOnly;
-  throw UsageError(command, "--save: expected standard, full, no-rivers, no-turns or preflop-only, got '" + v + "'");
+  throw UsageError(command,
+                   "--save: expected standard, full, lean, no-rivers, no-turns or preflop-only, got '" + v + "'");
 }
 
 const char* save_mode_name(gs::api::SaveMode m) {
   switch (m) {
     case gs::api::SaveMode::kFull: return "full";
     case gs::api::SaveMode::kStandard: return "standard";
+    case gs::api::SaveMode::kLean: return "lean";
     case gs::api::SaveMode::kNoRivers: return "no-rivers";
     case gs::api::SaveMode::kNoTurns: return "no-turns";
     case gs::api::SaveMode::kPreflopOnly: return "preflop-only";
@@ -126,10 +131,15 @@ gs::api::EngineOptions engine_options(const SolveSettings& s) {
       if (d.is_object() && d.contains("derived_from")) j["derived_from"] = d["derived_from"];
     }
   } else if (s.engine_id == "mw3_postflop") {
-    if (!s.doc_options.empty()) j = nlohmann::ordered_json::parse(s.doc_options);
+    if (!s.doc_options.empty()) {
+      const auto d = nlohmann::ordered_json::parse(s.doc_options, nullptr, false);
+      if (d.is_object()) j = d;
+    }
+    j.erase("backend");
     j["isomorphism"] = s.isomorphism;
   } else if (!s.doc_options.empty()) {
-    j = nlohmann::ordered_json::parse(s.doc_options);
+    const auto d = nlohmann::ordered_json::parse(s.doc_options, nullptr, false);
+    if (d.is_object()) j = d;
   }
   if (!s.engine_json.empty()) {
     const auto x = nlohmann::ordered_json::parse(s.engine_json, nullptr, false);
@@ -156,13 +166,14 @@ std::string autosave_file(const gs::api::EngineOptions& o) {
 
 std::string default_engine_for(const std::string& normalized_spot_json) {
   const auto j = nlohmann::json::parse(normalized_spot_json, nullptr, false);
-  if (j.is_object() && j.contains("start") && j["start"].is_object() && j["start"].value("street", "") == "preflop")
+  if (j.is_object() && j.contains("start") && j["start"].is_object() && j["start"].contains("street") &&
+      j["start"]["street"].is_string() && j["start"]["street"].get<std::string>() == "preflop")
     return "nlhe_mccfr";
   // MC14: a postflop spot of three seats is nlhe_mccfr's (abstracted three-way postflop).
   if (j.is_object() && j.contains("seats") && j["seats"].is_array() && j["seats"].size() == 3) return "nlhe_mccfr";
   // PL4b: a heads-up postflop PLO spot is the exact K-card engine's.
-  if (j.is_object() && j.contains("game") && j["game"].is_object() &&
-      j["game"].value("variant", "nlhe") != "nlhe")
+  if (j.is_object() && j.contains("game") && j["game"].is_object() && j["game"].contains("variant") &&
+      j["game"]["variant"].is_string() && j["game"]["variant"].get<std::string>() != "nlhe")
     return "hu_postflop_omaha";
   return "hu_postflop";
 }

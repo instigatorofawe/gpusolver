@@ -118,6 +118,7 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/practice/trainer_sql.inc
   "static const char kTrainerSql[] = R\"gstr(${GPUSOLVER_TRAINER_SQL})gstr\";\n")
 add_library(gpusolver_practice STATIC
   src/practice/dealer.cpp
+  src/practice/flop_subsets.cpp
   src/practice/format.cpp
   src/practice/lean_reader.cpp
   src/practice/prefetch.cpp
@@ -141,6 +142,7 @@ add_library(gpusolver_api STATIC
   src/api/facade.cpp
   src/api/flop_eval.cpp
   src/api/flop_eval3.cpp
+  src/api/flopset_api.cpp  # TR4: resumable flop-set batch solving (first slice of Job Queue)
   src/api/live_seats.cpp
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp
@@ -253,6 +255,7 @@ add_executable(isolver
   tools/isolver/main.cpp
   tools/isolver/cli.cpp
   tools/isolver/engine_opts.cpp
+  tools/isolver/cmd_batch.cpp
   tools/isolver/cmd_chart.cpp
   tools/isolver/cmd_check.cpp
   tools/isolver/cmd_equity.cpp

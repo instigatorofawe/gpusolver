@@ -64,12 +64,14 @@ class LoadedSolution final : public session::SolveBackend {
     // Header facts.
     const json::Value& layout = fi_.header["layout"];
     iso_ = layout["isomorphism"].as_bool("layout.isomorphism");
-    if (const json::Value* q = layout.find("quant"); q && q->is_string() && q->as_string() != "u16" && q->as_string() != "u8")
-      throw FormatError("gs.sol: unknown layout.quant " + q->as_string());
+    if (const json::Value* q = layout.find("quant");
+        q && (!q->is_string() || (q->as_string() != "u16" && q->as_string() != "u8")))
+      throw FormatError(q->is_string() ? ("gs.sol: unknown layout.quant " + q->as_string())
+                                       : "gs.sol: layout.quant must be a string");
     save_mode_ = header_string(fi_, "save_mode");
     if (save_mode_.empty()) save_mode_ = "standard";
-    // Standard and Full files open through their strategy sections; No rivers / No turns are v0.3 (E12).
-    if (save_mode_ != "standard" && save_mode_ != "full")
+    // Standard, Full, and Lean files open through their strategy sections; No rivers / No turns are v0.3 (E12).
+    if (save_mode_ != "standard" && save_mode_ != "full" && save_mode_ != "lean")
       throw std::domain_error("gs.sol: save mode " + save_mode_ + " cannot be opened by this version");
     spot_key_ = header_string(fi_, "spot_key");
     solution_id_ = header_string(fi_, "solution_id");
@@ -140,8 +142,8 @@ class LoadedSolution final : public session::SolveBackend {
     api::Capabilities c;
     c.resumable = save_mode_ == "full";  // its file continues through Job::build_from_file
     c.isomorphism = iso_;
-    // Save As (Solution::save, E7c): Standard always, Full when the opened file is Full (its state is copied).
-    c.save_modes = 1u << uint32_t(api::SaveMode::kStandard);
+    // Save As (Solution::save, E7c, TR4): Standard and Lean always, Full when the opened file is Full (its state is copied).
+    c.save_modes = (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kLean));
     if (save_mode_ == "full") c.save_modes |= 1u << uint32_t(api::SaveMode::kFull);
     c.limits = {
         std::string(limit_name(spot_.config.limit))};  // PL4b: the solution's own limit (pl4.md §11.3)
@@ -184,7 +186,7 @@ class LoadedSolution final : public session::SolveBackend {
   // provenance.parent_solution_id.
   api::SaveResult save(const std::string& file, api::SaveMode mode, const session::SaveContext& ctx) override {
     api::SaveResult r;
-    if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kFull) {
+    if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kFull && mode != api::SaveMode::kLean) {
       r.status = {api::Code::kUnsupported, "No rivers / No turns saves are v0.3 (E12)", ""};
       return r;
     }
@@ -244,7 +246,12 @@ class LoadedSolution final : public session::SolveBackend {
       in.provenance_json =
           in.solution_id != solution_id_ && !solution_id_.empty() ? with_parent(provenance_, solution_id_) : provenance_;
       in.summary_root_json = summary_root_;  // keep the solve's iteration and metrics (consistent with provenance)
-      in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
+      if (mode == api::SaveMode::kLean) {
+        in.save_mode = "lean";
+        in.quant_u8 = true;
+      } else {
+        in.optional = optional_sections(*this, *solver_, values_.get(), iteration_);
+      }
       if (!tree_provenance_.empty()) in.optional.push_back({"tree_provenance", "json", "", tree_provenance_});
       if (!locks_.empty()) in.optional.push_back({"locks", "json", "", locks_});
       if (mode == api::SaveMode::kFull) {
@@ -254,10 +261,10 @@ class LoadedSolution final : public session::SolveBackend {
       }
       r = save_standard(file, in);
       // Saved over the opened file itself: its sections moved, so read the new header (a later Full save copies
-      // the state from it), the file's save mode is the one just written (a Standard save over a Full file ends
-      // its Full capabilities), and the new file is now this solution's parent for later saves.
+      // the state from it), the file's save mode is the one just written (a Standard/Lean save over a Full file
+      // ends its Full capabilities), and the new file is now this solution's parent for later saves.
       if (r.status.ok() && same_file(file, fi_.path)) {
-        save_mode_ = mode == api::SaveMode::kFull ? "full" : "standard";
+        save_mode_ = mode == api::SaveMode::kFull ? "full" : mode == api::SaveMode::kLean ? "lean" : "standard";
         try {
           FileInfo fresh = read_info(fi_.path);
           std::string prov = "{}";
@@ -576,7 +583,7 @@ api::SaveResult save_solve(const std::string& file, api::SaveMode mode, Solver& 
                            const session::SaveContext& ctx, const std::string& backend,
                            const std::string& options_json, const SaveExtras& extras) {
   api::SaveResult r;
-  if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kFull) {
+  if (mode != api::SaveMode::kStandard && mode != api::SaveMode::kFull && mode != api::SaveMode::kLean) {
     r.status = {api::Code::kUnsupported, "No rivers / No turns saves are v0.3 (E12)", ""};
     return r;
   }
@@ -598,11 +605,20 @@ api::SaveResult save_solve(const std::string& file, api::SaveMode mode, Solver& 
       p.set("derived_from", json::parse(extras.derived_from_json));
       in.provenance_json = json::canonical(p);
     }
-    in.optional = extras.optional;
-    if (mode == api::SaveMode::kFull) {
-      in.save_mode = "full";
-      in.state_json = state_header_json(solver.iterations());
-      for (OptionalSection& s : state_sections(solver, *extras.state)) in.optional.push_back(std::move(s));
+    if (mode == api::SaveMode::kLean) {
+      in.save_mode = "lean";
+      in.quant_u8 = true;
+      for (const OptionalSection& s : extras.optional) {
+        if (s.name.rfind("values/", 0) == 0 || s.name.rfind("summary/", 0) == 0) continue;
+        in.optional.push_back(s);
+      }
+    } else {
+      in.optional = extras.optional;
+      if (mode == api::SaveMode::kFull) {
+        in.save_mode = "full";
+        in.state_json = state_header_json(solver.iterations());
+        for (OptionalSection& s : state_sections(solver, *extras.state)) in.optional.push_back(std::move(s));
+      }
     }
     return save_standard(file, in);
   } catch (const std::bad_alloc&) {

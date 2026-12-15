@@ -54,6 +54,9 @@ std::string fingerprint(const std::string& bytes);  // "fnv1a64:<16 hex>"
 // Largest-remainder u16 quantization of one hand's k action probabilities (gsol_format.md §4.4).
 // p[a * stride] = action a. Writes k values summing to 65535.
 void quantize_u16(const float* p, size_t stride, int k, uint16_t* q);
+// Largest-remainder u8 quantization of one hand's k action probabilities (TR4, lean saves).
+// p[a * stride] = action a. Writes k values summing to 255.
+void quantize_u8(const float* p, size_t stride, int k, uint8_t* q);
 
 // ---- Sections
 std::string tree_section(const ActionTree& tree);
@@ -67,6 +70,8 @@ std::string boards_section(const TreeLayout& layout);
 bool has_boards_section(const ActionTree& tree);
 // strategy/<street> (§4.4) from the solver's average strategies; empty when the street has no decision nodes.
 std::string strategy_section(const Solver& s, Street street);
+// strategy/<street> (kind = 2, u8 largest-remainder summing to 255) for Lean saves (TR4).
+std::string strategy_section_u8(const Solver& s, Street street);
 // Bytes of the summary/root JSON from the solver's current average strategy (§4.5).
 std::string summary_root(Solver& s);
 
@@ -129,9 +134,10 @@ struct StandardInput {
   // from the dequantized strategy, so recomputing would record iteration 0 and metrics that differ from the
   // provenance.
   std::string summary_root_json;
-  // v0.2 (E7b): "standard" or "full"; the header member "state" (Full saves: state_header_json()); optional
-  // sections written after the required ones (required = false), in this order.
+  // v0.2 (E7b): "standard", "full", or "lean" (TR4); the header member "state" (Full saves: state_header_json());
+  // optional sections written after the required ones (required = false), in this order.
   std::string save_mode = "standard";
+  bool quant_u8 = false;  // TR4: write strategy/<street> as kind = 2 (u8), layout.quant = "u8", save_mode = "lean"
   std::string state_json;
   std::vector<OptionalSection> optional;
 };

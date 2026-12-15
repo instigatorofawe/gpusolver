@@ -99,7 +99,7 @@
         "spot_key": { "$ref": "#/$defs/spot_key" },
         "parent_id": { "$ref": "#/$defs/solution_id" },
         "title": { "type": "string" },
-        "save_mode": { "enum": ["standard", "full", "no_rivers", "no_turns"] },
+        "save_mode": { "enum": ["standard", "full", "lean", "no_rivers", "no_turns", "preflop_only"] },
         "engine": { "type": "string" },
         "engine_version": { "type": "string" },
         "backend": { "type": "string" },

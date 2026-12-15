@@ -85,5 +85,6 @@ int cmd_eval(int argc, char** argv, int first);      // MC11
 int cmd_equity(int argc, char** argv, int first);    // PL2
 int cmd_range(int argc, char** argv, int first);     // PL2
 int cmd_practice(int argc, char** argv, int first);  // TR1/TR3
+int cmd_batch(int argc, char** argv, int first);     // TR4
 
 }  // namespace isolver

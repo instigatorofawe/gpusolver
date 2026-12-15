@@ -327,11 +327,12 @@ TEST(api_e7c_solution_save) {
   }
   const char* required[] = {"tree", "hands", "boards", "strategy/turn", "strategy/river", "summary/root"};
   for (const int32_t mode : {api::kLoadDefault, api::kLoadBrowseOnly}) {
-    {  // An opened Standard file: Standard only.
+    {  // An opened Standard file: Standard or Lean.
       SolRef s(api::solution_open(standard, mode, st));
       CHECK(st.ok() && bool(s));
       if (!s) continue;
-      CHECK_EQ(s->capabilities().save_modes, 1u << uint32_t(api::SaveMode::kStandard));
+      CHECK_EQ(s->capabilities().save_modes,
+               (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kLean)));
       const std::string out = tmp("sv_std_again.isol");
       const api::SaveResult r = s->save(out, api::SaveMode::kStandard);
       CHECK(r.status.ok() && r.solution_id != std_id && !r.solution_id.empty());
@@ -346,12 +347,13 @@ TEST(api_e7c_solution_save) {
       CHECK(s->save(tmp("no_dir/x/y.isol"), api::SaveMode::kStandard).status.code != api::Code::kOk);
       std::remove(out.c_str());
     }
-    {  // An opened Full file: Standard or Full; the Full copy continues exactly like the original.
+    {  // An opened Full file: Standard, Full, or Lean; the Full copy continues exactly like the original.
       SolRef s(api::solution_open(full, mode, st));
       CHECK(st.ok() && bool(s));
       if (!s) continue;
       CHECK_EQ(s->capabilities().save_modes,
-               (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull)));
+               (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kFull)) |
+                   (1u << uint32_t(api::SaveMode::kLean)));
       const std::string out = tmp("sv_full_again.isol"), out_std = tmp("sv_full_std.isol");
       const api::SaveResult r = s->save(out, api::SaveMode::kFull);
       CHECK(r.status.ok());
@@ -407,7 +409,8 @@ TEST(api_e7c_solution_save) {
       CHECK(r.status.ok());
       CHECK(!api::probe_solution(copy).resumable);
       const api::Capabilities c = s->capabilities();
-      CHECK_EQ(c.save_modes, 1u << uint32_t(api::SaveMode::kStandard));
+      CHECK_EQ(c.save_modes,
+               (1u << uint32_t(api::SaveMode::kStandard)) | (1u << uint32_t(api::SaveMode::kLean)));
       CHECK(!c.resumable);
       CHECK(s->provenance_json().find(full_id) != std::string::npos);  // the new file's provenance (parent)
       CHECK(s->save(out, api::SaveMode::kFull).status.code == api::Code::kUnsupported);

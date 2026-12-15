@@ -574,9 +574,9 @@ struct CategoryDefs {
   CategoryDefVec made, draw_flags, draw_classes;  // each sorted by id
 };
 
-// kPreflopOnly (MC6, gsol_format.md §8): an nlhe_preflop solution's strategy without postflop subtrees (today the
-// same sections as Standard: the flop roots are equity leaves until MC10).
-enum class SaveMode : uint8_t { kFull, kStandard, kNoRivers, kNoTurns, kPreflopOnly };
+// kPreflopOnly (MC6, gsol_format.md §8): an nlhe_preflop solution's strategy without postflop subtrees.
+// kLean (TR4, trainer.md §7.4): strategy-only 8-bit quantized save (required sections + u8 strategies, no values).
+enum class SaveMode : uint8_t { kFull, kStandard, kNoRivers, kNoTurns, kPreflopOnly, kLean };
 struct SaveResult {
   Status status;
   std::string solution_id, file;

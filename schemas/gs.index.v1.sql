@@ -55,7 +55,7 @@ CREATE TABLE solutions (
   spot_id             TEXT NOT NULL REFERENCES spots (spot_id),
   parent_id           TEXT,                     -- provenance.parent_solution_id when present (a re-save or
                                                 -- continuation of another solution); not a foreign key
-  save_mode           TEXT NOT NULL,            -- "standard" | "full" | "no_rivers" | "no_turns"
+  save_mode           TEXT NOT NULL,            -- "standard" | "full" | "lean" | "no_rivers" | "no_turns" | "preflop_only"
   engine              TEXT NOT NULL,            -- provenance.engine ("hu_postflop")
   engine_version      TEXT NOT NULL DEFAULT '',
   backend             TEXT NOT NULL DEFAULT '', -- provenance.backend ("hybrid" | "cpu")

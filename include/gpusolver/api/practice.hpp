@@ -16,12 +16,15 @@
 namespace gs::api {
 class PracticeTable;
 class TrainerStore;
+class FlopSetJob;
 }  // namespace gs::api
 
 void gs_api_practice_retain(gs::api::PracticeTable*) noexcept;
 void gs_api_practice_release(gs::api::PracticeTable*) noexcept;
 void gs_api_trainer_store_retain(gs::api::TrainerStore*) noexcept;
 void gs_api_trainer_store_release(gs::api::TrainerStore*) noexcept;
+void gs_api_flopset_retain(gs::api::FlopSetJob*) noexcept;
+void gs_api_flopset_release(gs::api::FlopSetJob*) noexcept;
 
 namespace gs::api {
 
@@ -294,6 +297,107 @@ class SWIFT_SHARED_REFERENCE(gs_api_trainer_store_retain, gs_api_trainer_store_r
   friend TrainerStore* trainer_store_open(const std::string&, Status&) noexcept;
   friend void ::gs_api_trainer_store_retain(TrainerStore*) noexcept;
   friend void ::gs_api_trainer_store_release(TrainerStore*) noexcept;
+};
+
+// TR4 (docs/design/trainer.md §7.4, Decision 10; docs/design/tr4.md): representative flop subsets (25 / 49 /
+// 95 / 184 / all 1,755 canonical flops) and resumable flop-set batch solving (first slice of the Job Queue).
+struct FlopSubsetEntry {
+  std::string board;       // canonical 3-card flop string, e.g. "AsKd7c"
+  int32_t flop_index = 0;  // canonical index in [0, 1755)
+  double weight = 0.0;     // calibrated weight (sums to 1.0 over the subset)
+};
+using FlopSubsetEntryVec = std::vector<FlopSubsetEntry>;
+
+struct FlopSubsetPreset {
+  Status status;
+  std::string id;     // "25" | "49" | "95" | "184" | "all"
+  std::string label;  // human-readable label
+  int32_t count = 0;
+  FlopSubsetEntryVec flops;
+};
+using FlopSubsetPresetVec = std::vector<FlopSubsetPreset>;
+
+FlopSubsetPresetVec flop_subset_presets() noexcept;
+FlopSubsetPreset flop_subset_preset(const std::string& id, Status& out) noexcept;
+
+struct FlopSetRequest {
+  // Either `spot_json` (postflop spot template whose start.board is replaced per flop) OR `blueprint_file` +
+  // `blueprint_path` (preflop path to a 2-way or 3-way flop root projected per flop via Solution::project).
+  std::string spot_json;
+  std::string blueprint_file;
+  std::string blueprint_path;
+  std::string blueprint_tree_json;  // optional postflop tree override when projecting from blueprint
+
+  std::string subset_id = "25";     // "25" | "49" | "95" | "184" | "all" | "custom"
+  FlopSubsetEntryVec custom_flops;  // used when subset_id == "custom"
+
+  std::string out_dir;       // directory for <board>.isol files and flopset.json manifest
+  std::string library_root;  // optional: index each solved flop into this Library root
+
+  std::string engine_id;  // "" = auto ("hu_postflop" for 2 seats, "mw3_postflop" for 3 seats)
+  EngineOptions engine_options;
+  Targets targets;
+  SaveMode save_mode = SaveMode::kLean;
+  bool resume = true;
+};
+
+enum class FlopItemState : int32_t {
+  kPending = 0,
+  kRunning = 1,
+  kDone = 2,
+  kFailed = 3,
+  kSkipped = 4,
+};
+
+struct FlopSetItem {
+  int32_t index = 0;
+  std::string board;
+  double weight = 0.0;
+  std::string spot_key;
+  std::string file;
+  FlopItemState state = FlopItemState::kPending;
+  uint32_t iterations = 0;
+  double exploitability_pct = -1.0;
+  double wall_s = 0.0;
+  std::string error;
+};
+using FlopSetItemVec = std::vector<FlopSetItem>;
+
+struct FlopSetProgress {
+  Status status;
+  bool running = false;
+  bool finished = false;
+  bool cancelled = false;
+  std::string family_key;
+  std::string manifest_path;
+  int32_t total = 0;
+  int32_t done = 0;
+  int32_t failed = 0;
+  int32_t skipped = 0;
+  int32_t current_index = -1;
+  std::string current_board;
+  double elapsed_s = 0.0;
+  FlopSetItemVec items;
+};
+
+FlopSetJob* flopset_create(const FlopSetRequest& req, Status& out) noexcept SWIFT_RETURNS_RETAINED;
+FlopSetProgress flopset_load_manifest(const std::string& manifest_or_dir) noexcept;
+
+class SWIFT_SHARED_REFERENCE(gs_api_flopset_retain, gs_api_flopset_release) SWIFT_UNCHECKED_SENDABLE FlopSetJob {
+ public:
+  Status start() noexcept;
+  Status stop() noexcept;
+  FlopSetProgress progress() const noexcept;
+  FlopSetProgress wait() noexcept;
+  ~FlopSetJob();
+
+ private:
+  FlopSetJob() noexcept;
+  struct Impl;
+  Impl* impl_;
+  friend FlopSetJob* flopset_create(const FlopSetRequest&, Status&) noexcept;
+  friend void ::gs_api_flopset_retain(FlopSetJob*) noexcept;
+  friend void ::gs_api_flopset_release(FlopSetJob*) noexcept;
 };
 
 }  // namespace gs::api

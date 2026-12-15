@@ -114,8 +114,8 @@ api::Status parse_search(const std::string& text, std::vector<Token>& out) {
       tok.value = val;
     } else if (key == "mode") {
       const std::string m = lower(val);
-      if (m != "standard" && m != "full" && m != "no_rivers" && m != "no_turns" && m != "preflop_only")
-        return invalid("mode: standard, full, no_rivers, no_turns or preflop_only: " + t, t);
+      if (m != "standard" && m != "full" && m != "lean" && m != "no_rivers" && m != "no_turns" && m != "preflop_only")
+        return invalid("mode: standard, full, lean, no_rivers, no_turns or preflop_only: " + t, t);
       tok.kind = Token::kMode;
       tok.value = m;
     } else if (key == "is") {

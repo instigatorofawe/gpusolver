@@ -693,11 +693,12 @@ class Mw3Backend final : public session::SolveBackend {
     c.isomorphism = eopt_.isomorphism;
     if (loaded_) {
       c.resumable = (loaded_mode_ == "full");
-      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) |
+      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kLean)) |
                      (loaded_mode_ == "full" ? (1u << uint32_t(SaveMode::kFull)) : 0u);
     } else {
       c.resumable = true;
-      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull));
+      c.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull)) |
+                     (1u << uint32_t(SaveMode::kLean));
     }
     return c;
   }
@@ -986,8 +987,8 @@ class Mw3Backend final : public session::SolveBackend {
       r.status = {Code::kInvalidArgument, "nothing to save: no solve", ""};
       return r;
     }
-    if (mode != SaveMode::kStandard && mode != SaveMode::kFull) {
-      r.status = {Code::kUnsupported, "only Standard and Full save modes are supported by mw3_postflop", ""};
+    if (mode != SaveMode::kStandard && mode != SaveMode::kFull && mode != SaveMode::kLean) {
+      r.status = {Code::kUnsupported, "only Standard, Full, and Lean save modes are supported by mw3_postflop", ""};
       return r;
     }
     if (loaded_ && mode == SaveMode::kFull && loaded_mode_ != "full") {
@@ -1049,15 +1050,18 @@ class Mw3Backend final : public session::SolveBackend {
         secs.push_back({"boards", "raw", "", mw3_boards_bytes(solver_->layout()), true});
       }
 
+      const bool lean = (mode == SaveMode::kLean);
+      const uint8_t strat_kind = lean ? 2 : 1;
       std::vector<float> st_buf;
-      std::vector<uint16_t> q_buf(256);
+      std::vector<uint16_t> q16_buf(256);
+      std::vector<uint8_t> q8_buf(256);
       for (Street st : {Street::kFlop, Street::kTurn, Street::kRiver}) {
         const std::vector<uint32_t> nodes = mw3_street_decisions(*tree_, st);
         if (nodes.empty()) continue;
         const uint64_t nb = uint64_t(solver_->layout().num_boards(st));
         const uint64_t records = uint64_t(nodes.size()) * nb;
         const char* sname = solfile::section_street(st);
-        std::string sec_bytes = solfile::chunked_section(1, records, [&](uint64_t rec_idx, std::string& out) {
+        std::string sec_bytes = solfile::chunked_section(strat_kind, records, [&](uint64_t rec_idx, std::string& out) {
           const uint32_t node = nodes[size_t(rec_idx / nb)];
           const int b = int(rec_idx % nb);
           const spot::MwNode& n = tree_->node(node);
@@ -1065,10 +1069,18 @@ class Mw3Backend final : public session::SolveBackend {
           const int nh = solver_->num_hands(int(n.player));
           st_buf.resize(size_t(k) * size_t(nh));
           solver_->average_strategy(node, b, st_buf.data());
-          out.reserve(size_t(nh) * size_t(k) * sizeof(uint16_t));
-          for (int h = 0; h < nh; ++h) {
-            solfile::quantize_u16(st_buf.data() + size_t(h), size_t(nh), k, q_buf.data());
-            for (int a = 0; a < k; ++a) put_le<uint16_t>(out, q_buf[size_t(a)]);
+          if (lean) {
+            out.reserve(size_t(nh) * size_t(k) * sizeof(uint8_t));
+            for (int h = 0; h < nh; ++h) {
+              solfile::quantize_u8(st_buf.data() + size_t(h), size_t(nh), k, q8_buf.data());
+              for (int a = 0; a < k; ++a) put_le<uint8_t>(out, q8_buf[size_t(a)]);
+            }
+          } else {
+            out.reserve(size_t(nh) * size_t(k) * sizeof(uint16_t));
+            for (int h = 0; h < nh; ++h) {
+              solfile::quantize_u16(st_buf.data() + size_t(h), size_t(nh), k, q16_buf.data());
+              for (int a = 0; a < k; ++a) put_le<uint16_t>(out, q16_buf[size_t(a)]);
+            }
           }
         });
         secs.push_back({std::string("strategy/") + sname, "chunked", sname, std::move(sec_bytes), true});
@@ -1175,22 +1187,23 @@ class Mw3Backend final : public session::SolveBackend {
         }
       }
 
+      const char* mode_str = (mode == SaveMode::kFull) ? "full" : (mode == SaveMode::kLean) ? "lean" : "standard";
       json h = json::object();
       h["schema"] = solfile::kSchema;
       h["game"] = kGameMw3Postflop;
       h["seats"] = kPlayers;
       h["solution_id"] = ctx.solution_id;
-      h["save_mode"] = (mode == SaveMode::kFull) ? "full" : "standard";
+      h["save_mode"] = mode_str;
       if (mode == SaveMode::kFull) h["state"] = header_state;
       h["spot"] = json::parse(spot_.normalized);
       if (!spot_.key.empty()) h["spot_key"] = spot_.key;
       h["provenance"] = prov;
-      h["layout"] = {{"isomorphism", eopt_.isomorphism}, {"quant", "u16"}};
+      h["layout"] = {{"isomorphism", eopt_.isomorphism}, {"quant", lean ? "u8" : "u16"}};
       h["tree"] = {{"fingerprint", tree_fp}, {"nodes", tree_->size()}, {"section", "tree/mw"}};
 
       r = solfile::save_container(file, ctx.solution_id, sjson::parse(h.dump()), secs);
       if (r.status.ok() && loaded_ && same_file(file, loaded_fi_.path)) {
-        loaded_mode_ = (mode == SaveMode::kFull) ? "full" : "standard";
+        loaded_mode_ = mode_str;
         try {
           solfile::FileInfo fresh = solfile::read_container(loaded_fi_.path, known_mw3_required);
           std::string fresh_prov = "{}";
@@ -1232,6 +1245,7 @@ class Mw3Backend final : public session::SolveBackend {
     const sjson::Value& h = fi.header;
 
     bool iso = true;
+    bool quant_u8 = false;
     std::string mode;
     std::string spot_json;
     std::string spot_key;
@@ -1248,7 +1262,7 @@ class Mw3Backend final : public session::SolveBackend {
         throw solfile::FormatError("gs.sol: an mw3_postflop solution must have 3 seats");
       }
       mode = h["save_mode"].as_string("save_mode");
-      if (mode != "standard" && mode != "full") {
+      if (mode != "standard" && mode != "full" && mode != "lean") {
         if (mode == "no_rivers" || mode == "no_turns" || mode == "preflop_only") {
           throw session::BuildError(Code::kUnsupported, "gs.sol: save_mode \"" + mode + "\" is not supported");
         }
@@ -1257,9 +1271,14 @@ class Mw3Backend final : public session::SolveBackend {
       const sjson::Value& layout = h["layout"];
       if (!layout.is_object()) throw solfile::FormatError("gs.sol: header missing layout");
       iso = layout["isomorphism"].as_bool("layout.isomorphism");
-      if (layout["quant"].as_string("layout.quant") != "u16") {
-        throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16");
+      const std::string quant = layout["quant"].as_string("layout.quant");
+      if (quant != "u16" && quant != "u8") {
+        throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16 or u8");
       }
+      if (mode == "full" && quant == "u8") {
+        throw solfile::FormatError("gs.sol: mw3_postflop Full save layout.quant must be u16");
+      }
+      quant_u8 = (quant == "u8");
       const sjson::Value* sp = h.find("spot");
       if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header missing spot");
       spot_json = sjson::canonical(*sp);
@@ -1334,6 +1353,9 @@ class Mw3Backend final : public session::SolveBackend {
     }
 
     // Load strategy/<street> sections.
+    const uint8_t strat_kind = quant_u8 ? 2 : 1;
+    const size_t qbytes = quant_u8 ? sizeof(uint8_t) : sizeof(uint16_t);
+    const uint32_t units = quant_u8 ? 255u : 65535u;
     std::vector<float> st_buf;
     for (Street st : {Street::kFlop, Street::kTurn, Street::kRiver}) {
       const std::vector<uint32_t> nodes = mw3_street_decisions(*tree_, st);
@@ -1347,11 +1369,11 @@ class Mw3Backend final : public session::SolveBackend {
       const uint64_t nb = uint64_t(solver_->layout().num_boards(st));
       const uint64_t total_records = uint64_t(nodes.size()) * nb;
       solfile::read_chunked(
-          fi, *sec, 1, total_records,
+          fi, *sec, strat_kind, total_records,
           [&](uint64_t rec_idx) -> size_t {
             const uint32_t node = nodes[size_t(rec_idx / nb)];
             const spot::MwNode& n = tree_->node(node);
-            return size_t(solver_->num_hands(int(n.player))) * size_t(n.num_children) * sizeof(uint16_t);
+            return size_t(solver_->num_hands(int(n.player))) * size_t(n.num_children) * qbytes;
           },
           [&](uint64_t rec_idx, const char* bytes) {
             const uint32_t node = nodes[size_t(rec_idx / nb)];
@@ -1362,13 +1384,21 @@ class Mw3Backend final : public session::SolveBackend {
             st_buf.assign(size_t(k) * size_t(nh), 0.f);
             for (int h_idx = 0; h_idx < nh; ++h_idx) {
               uint32_t sum = 0;
-              for (int a = 0; a < k; ++a, bytes += 2) {
-                uint16_t x = 0;
-                std::memcpy(&x, bytes, 2);
-                sum += x;
-                st_buf[size_t(a) * size_t(nh) + size_t(h_idx)] = float(double(x) / 65535.0);
+              if (quant_u8) {
+                for (int a = 0; a < k; ++a, ++bytes) {
+                  const uint8_t x = static_cast<uint8_t>(*bytes);
+                  sum += x;
+                  st_buf[size_t(a) * size_t(nh) + size_t(h_idx)] = float(double(x) / 255.0);
+                }
+              } else {
+                for (int a = 0; a < k; ++a, bytes += 2) {
+                  uint16_t x = 0;
+                  std::memcpy(&x, bytes, 2);
+                  sum += x;
+                  st_buf[size_t(a) * size_t(nh) + size_t(h_idx)] = float(double(x) / 65535.0);
+                }
               }
-              if (sum != 65535u) {
+              if (sum != units) {
                 throw solfile::FormatError("gs.sol: invalid quantized strategy sum in " + name);
               }
             }
@@ -2184,7 +2214,8 @@ api::EngineInfo mw3_engine_info() {
   e.caps.node_locking = false;
   e.caps.tree_editing = false;
   e.caps.hand_tables = false;
-  e.caps.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull));
+  e.caps.save_modes = (1u << uint32_t(SaveMode::kStandard)) | (1u << uint32_t(SaveMode::kFull)) |
+                      (1u << uint32_t(SaveMode::kLean));
   e.options_schema_json =
       R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{)"
       R"("isomorphism":{"type":"boolean","default":true},)"
@@ -2321,14 +2352,18 @@ uint64_t mw3_open_bytes(const std::string& path, bool browse_only) {
       throw solfile::FormatError("gs.sol: an mw3_postflop solution must have 3 seats");
     }
     mode = h["save_mode"].as_string("save_mode");
-    if (mode != "standard" && mode != "full") {
+    if (mode != "standard" && mode != "full" && mode != "lean") {
       throw solfile::FormatError("gs.sol: unsupported or unknown save_mode \"" + mode + "\"");
     }
     const sjson::Value& layout = h["layout"];
     if (!layout.is_object()) throw solfile::FormatError("gs.sol: header missing layout");
     iso = layout["isomorphism"].as_bool("layout.isomorphism");
-    if (layout["quant"].as_string("layout.quant") != "u16") {
-      throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16");
+    const std::string quant = layout["quant"].as_string("layout.quant");
+    if (quant != "u16" && quant != "u8") {
+      throw solfile::FormatError("gs.sol: mw3_postflop layout.quant must be u16 or u8");
+    }
+    if (mode == "full" && quant == "u8") {
+      throw solfile::FormatError("gs.sol: mw3_postflop Full save layout.quant must be u16");
     }
     const sjson::Value* sp = h.find("spot");
     if (!sp || !sp->is_object()) throw solfile::FormatError("gs.sol: header missing spot");
