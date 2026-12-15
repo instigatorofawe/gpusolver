@@ -35,6 +35,7 @@
 #include <string>
 
 #include "gpusolver/node_values.hpp"
+#include "gpusolver/range.hpp"
 #include "gpusolver/solver.hpp"
 #include "nav/navigator.hpp"
 #include "session/hu_spot.hpp"
@@ -76,6 +77,7 @@ class HuBackend final : public SolveBackend {
   api::NodeView node(const api::NodeQuery& q) override;
   api::ChanceView chance(const std::string& path) override;
   std::string canonical_path(const std::string& any_form, api::Status& out) override;
+  api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values) override;
 
   api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) override;
 
@@ -115,6 +117,7 @@ class HuBackend final : public SolveBackend {
   HuEngineOptions eopt_;
   std::unique_ptr<ActionTree> tree_;
   std::unique_ptr<Solver> solver_;
+  std::array<HandIndexMap, 2> hidx_{};
   std::unique_ptr<ValueEvaluator> values_;
   std::unique_ptr<nav::ValueSource> nav_values_;  // before nav_: destroyed after it
   std::unique_ptr<nav::Navigator> nav_;           // queries (E3 / E5); null until a build succeeds

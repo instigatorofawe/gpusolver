@@ -178,6 +178,16 @@ class SolveBackend {
                 "this solution has no hand tables (query_hands serves PLO postflop solutions)", ""};
     return r;
   }
+  // TR1 (docs/design/trainer.md §7.1): single-hand strategy (and optional EV/action EV) query for hold'em combo
+  // 0..1325. Default implementation slices node(); backends override for O(1) lookup without 1326-wide scatter.
+  virtual api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values);
+
+  // TR1 (docs/design/tr1_tr3.md): opaque practice snapshot for fast headless simulation (e.g. PreflopBackend /
+  // Flop3Backend). Default returns nullptr; gs::practice falls back to Solution/SolveBackend queries.
+  virtual std::shared_ptr<const void> practice_snapshot(api::Status& out) {
+    out = {};
+    return nullptr;
+  }
 
   // ---- Save hook (E7a). Stopped / Finished only; on the worker; blocking.
   virtual api::SaveResult save(const std::string& file, api::SaveMode mode, const SaveContext& ctx) = 0;

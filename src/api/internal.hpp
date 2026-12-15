@@ -2,14 +2,22 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
+#include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/types.hpp"
 #include "session/job_core.hpp"
 #include "session/solve_backend.hpp"
 
 namespace gs::api::detail {
+
+// Friend bridge letting src/api/practice_api.cpp run read-only backend queries / extract fast snapshots from a
+// gs::api::Solution without exposing Solution::Impl in public headers.
+struct SolutionAccess {
+  static Code run(Solution& sol, uint64_t epoch, const std::function<void(session::SolveBackend&)>& fn) noexcept;
+};
 
 // Engine registry: engine id -> backend. "hu_postflop" is the HU engine (session::HuBackend); the W0 stub stays
 // behind the test ids "hu_postflop_stub", "hu_postflop_stub_warmup" and "hu_postflop_fixtures" (C7 dumps).

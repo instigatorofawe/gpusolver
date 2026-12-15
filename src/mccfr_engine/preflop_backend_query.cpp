@@ -88,6 +88,110 @@ std::string PreflopBackend::canonical_path(const std::string& any_form, Status& 
   return w.empty() ? std::string() : path_of(w, w.size() - 1);
 }
 
+api::HandRow PreflopBackend::hand_row(const std::string& path, int32_t combo, bool want_values) {
+  if (want_values) return SolveBackend::hand_row(path, combo, true);
+  api::HandRow out;
+  out.path = path;
+  out.combo = combo;
+  if (combo < 0 || combo >= api::kNumCombos) {
+    out.status = {Code::kInvalidArgument, "combo out of range (expected 0..1325)", path};
+    return out;
+  }
+  const Walk w = walk(path, out.status);
+  if (w.empty()) return out;
+  const size_t last = w.size() - 1;
+  out.path = path_of(w, last);
+  if (!is_decision(w, last)) {
+    out.status = {Code::kInvalidArgument, "not a decision node", out.path};
+    return out;
+  }
+  const int actor = actor_of(w, last);
+  const int A = num_actions(w, last);
+  out.actor = actor;
+  out.values_estimated = true;
+  const bool post = w.is_post(last);
+  if (!post) {
+    out.actions = spot_.view->node(w.pre[last]).actions;
+  } else {
+    const uint32_t node = w.post[w.pj(last)];
+    out.actions.reserve(size_t(A));
+    for (int a = 0; a < A; ++a) out.actions.push_back(post_action(w.root, node, a));
+  }
+
+  const Hole hole = combo_hole(combo);
+  const int cls = hand_class_of(hole);
+  const CardMask bm = board_mask(w, last);
+  const bool blocked = bm != 0 && ((combo_mask(combo) & bm) != 0);
+
+  std::array<int32_t, 3> slot_bucket{-1, -1, -1};
+  auto bucket_of = [&](int slot) -> int32_t {
+    if (slot_bucket[size_t(slot)] < 0) {
+      slot_bucket[size_t(slot)] = int32_t(bk_->bucket(slot, hole, w.board.data()));
+    }
+    return slot_bucket[size_t(slot)];
+  };
+  if (post && !blocked) {
+    out.bucket = bucket_of(street_index(tnode(w, last).street));
+  }
+
+  const std::vector<double>* prof_ptr = nullptr;
+  auto get_profile = [&]() -> const std::vector<double>& {
+    if (!prof_ptr) prof_ptr = &profile();
+    return *prof_ptr;
+  };
+  const nlhe::PostflopPolicy* pol = post ? post_policy() : nullptr;
+
+  double stack_buf[mccfr::kMaxActions];
+  std::vector<double> heap_buf;
+  auto row_ptr = [&](size_t k) -> double* {
+    if (k <= size_t(mccfr::kMaxActions)) return stack_buf;
+    heap_buf.resize(k);
+    return heap_buf.data();
+  };
+
+  float r = blocked ? 0.f : spot_.view->spot().weights[size_t(actor)][size_t(combo)];
+  if (r > 0.f) {
+    for (size_t i = 0; i < last; ++i) {
+      if (!is_decision(w, i) || actor_of(w, i) != actor) continue;
+      const size_t k = size_t(num_actions(w, i));
+      const size_t a = size_t(taken(w, i));
+      if (!w.is_post(i)) {
+        const rules::Node& rn = spot_.tree->node(w.pre[i]);
+        const std::vector<double>& p = get_profile();
+        const double* base = p.data() + size_t(K) * size_t(spot_.tree->action_offset(rn.decision));
+        r *= float(base[size_t(cls) * k + a]);
+      } else {
+        const int slot = street_index(tnode(w, i).street);
+        const int32_t b = bucket_of(slot);
+        double* rw = row_ptr(k);
+        pol->row(public_id(w, i), uint32_t(b), rw);
+        r *= float(rw[a]);
+      }
+      if (!(r > 0.f)) {
+        r = 0.f;
+        break;
+      }
+    }
+  }
+
+  out.reach = r;
+  out.present = r > 0.f;
+  out.probs.assign(size_t(A), 0.f);
+  if (out.present) {
+    if (!post) {
+      const rules::Node& rn = spot_.tree->node(w.pre[last]);
+      const std::vector<double>& p = get_profile();
+      const double* base = p.data() + size_t(K) * size_t(spot_.tree->action_offset(rn.decision));
+      for (int a = 0; a < A; ++a) out.probs[size_t(a)] = float(base[size_t(cls) * size_t(A) + size_t(a)]);
+    } else {
+      double* rw = row_ptr(size_t(A));
+      pol->row(public_id(w, last), uint32_t(out.bucket), rw);
+      for (int a = 0; a < A; ++a) out.probs[size_t(a)] = float(rw[a]);
+    }
+  }
+  return out;
+}
+
 PreflopBackend::Walk PreflopBackend::fail(Walk& w) {
   w.pre.clear();
   w.post.clear();

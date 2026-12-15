@@ -909,6 +909,76 @@ class Mw3Backend final : public session::SolveBackend {
     return w.empty() ? std::string() : w.paths.back();
   }
 
+  api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values) override {
+    if (want_values) return SolveBackend::hand_row(path, combo, true);
+    api::HandRow out;
+    out.path = path;
+    out.combo = combo;
+    if (combo < 0 || combo >= api::kNumCombos) {
+      out.status = {Code::kInvalidArgument, "combo out of range (expected 0..1325)", path};
+      return out;
+    }
+    const Walk w = walk(path, out.status);
+    if (w.empty()) return out;
+    const size_t last = w.size() - 1;
+    out.path = w.paths[last];
+    const uint32_t node = w.nodes[last];
+    const spot::MwNode& tn = tree_->node(node);
+    if (tn.kind != gs::NodeKind::kDecision) {
+      out.status = {Code::kInvalidArgument, "not a decision node", out.path};
+      return out;
+    }
+
+    const int actor = int(tn.player);
+    const int A = int(tn.num_children);
+    out.actor = actor;
+    out.actions.reserve(size_t(A));
+    for (int a = 0; a < A; ++a) out.actions.push_back(action_of(node, a));
+
+    const CardMask bm = board_mask(w, last);
+    const bool blocked = (combo_mask(combo) & bm) != 0;
+    const Hole disp_hole = combo_hole(combo);
+    const auto& cmap = combo_to_hand_[size_t(actor)];
+    const size_t nh = size_t(solver_->num_hands(actor));
+
+    float r = blocked ? 0.f : spot_.ms.ranges[size_t(actor)].weights()[size_t(combo)];
+    std::vector<float> st_buf;
+    if (r > 0.f) {
+      for (size_t i = 0; i < last; ++i) {
+        if (actor_of(w, i) != actor) continue;
+        const uint32_t ni = w.nodes[i];
+        const Hole mh = permute_suit(disp_hole, w.suit_maps[i]);
+        const int ci = cmap[size_t(combo_index(mh))];
+        if (ci < 0) {
+          r = 0.f;
+          break;
+        }
+        const size_t k = size_t(tree_->node(ni).num_children);
+        st_buf.resize(k * nh);
+        solver_->average_strategy(ni, w.boards[i], st_buf.data());
+        r *= st_buf[size_t(taken(w, i)) * nh + size_t(ci)];
+        if (!(r > 0.f)) {
+          r = 0.f;
+          break;
+        }
+      }
+    }
+
+    out.reach = r;
+    out.present = r > 0.f;
+    out.probs.assign(size_t(A), 0.f);
+    if (out.present) {
+      const Hole mh = permute_suit(disp_hole, w.suit_maps[last]);
+      const int ci = cmap[size_t(combo_index(mh))];
+      if (ci >= 0) {
+        st_buf.resize(size_t(A) * nh);
+        solver_->average_strategy(node, w.boards[last], st_buf.data());
+        for (int a = 0; a < A; ++a) out.probs[size_t(a)] = st_buf[size_t(a) * nh + size_t(ci)];
+      }
+    }
+    return out;
+  }
+
   // ---- Save ----
   SaveResult save(const std::string& file, SaveMode mode, const session::SaveContext& ctx) override {
     SaveResult r;

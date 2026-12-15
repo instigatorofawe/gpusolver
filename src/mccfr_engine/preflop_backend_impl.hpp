@@ -156,6 +156,7 @@ class PreflopBackend final : public session::SolveBackend {
   NavResult navigate(const NodeQuery& q) override;
   ChanceView chance(const std::string& path) override;
   std::string canonical_path(const std::string& any_form, Status& out) override;
+  api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values) override;
 
   // ---- MC11: the projection of a 2-way or 3-way flop root (gui_contracts.md §4.16; preflop_scope.md §5.6)
   // A path below the projected spot's root (the suffix after the flop step) in that spot's own tree: canonical, or

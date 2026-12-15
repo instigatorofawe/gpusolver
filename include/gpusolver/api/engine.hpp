@@ -22,6 +22,9 @@ namespace gs::api {
 class Job;
 class Solution;
 class Store;
+namespace detail {
+struct SolutionAccess;
+}
 }  // namespace gs::api
 
 // Retain/release must be at global scope (verified, research_swiftui_tech.md §1.1). Thread-safe.
@@ -187,6 +190,10 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   // term), at the solution's iteration; `available` says which value columns carry data at the node.
   // kUnsupported for solutions without hand tables (every hold'em engine, PLO preflop solutions).
   HandTablePage query_hands(const HandTableQuery& q) const noexcept;
+  // TR1 (docs/design/trainer.md §7.1): single-hand strategy (and optional EV/action EV) row at `path` for hold'em
+  // `combo` (0..1325), without building a 1,326-wide NodeView.
+  HandRow hand_row(const std::string& path, int32_t combo) noexcept;
+  HandRow hand_row(const std::string& path, int32_t combo, bool want_values) noexcept;
   // Cancellation watermark (monotonic: a lower value is ignored). Every query whose epoch < watermark
   // returns kCancelled immediately: one already waiting in the worker queue is woken and answered at once,
   // one submitted later is answered without being queued. epoch 0 = never cancelled. Thread-safe, µs.
@@ -242,6 +249,7 @@ class SWIFT_SHARED_REFERENCE(gs_api_solution_retain, gs_api_solution_release) SW
   struct Impl;
   Impl* impl_;
   friend class Job;
+  friend struct detail::SolutionAccess;
   friend Solution* solution_open(const std::string&, int32_t, Status&) noexcept;
   friend Solution* solution_open(const std::string&, const OpenOptions&, Status&) noexcept;
   friend void ::gs_api_solution_retain(Solution*) noexcept;

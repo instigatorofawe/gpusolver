@@ -403,6 +403,72 @@ HandTablePage Solution::query_hands(const HandTableQuery& q) const noexcept {
   return r;
 }
 
+Code detail::SolutionAccess::run(Solution& sol, uint64_t epoch,
+                                 const std::function<void(session::SolveBackend&)>& fn) noexcept {
+  if (!sol.impl_) return Code::kStale;
+  return sol.impl_->run(epoch, fn);
+}
+
+HandRow Solution::hand_row(const std::string& path, int32_t combo) noexcept {
+  return hand_row(path, combo, false);
+}
+
+HandRow Solution::hand_row(const std::string& path, int32_t combo, bool want_values) noexcept {
+  HandRow r;
+  try {
+    r.path = path;
+    r.combo = combo;
+    if (!impl_) {
+      r.status = {Code::kStale, code_message(Code::kStale), path};
+      return r;
+    }
+    const Code c = impl_->run(0, [&](session::SolveBackend& b) {
+      try {
+        r = b.hand_row(path, combo, want_values);
+      } catch (const std::bad_alloc&) {
+        r = HandRow{};
+        r.path = path;
+        r.combo = combo;
+        r.status = {Code::kOutOfMemory, "out of memory", path};
+      } catch (const std::invalid_argument& e) {
+        r = HandRow{};
+        r.path = path;
+        r.combo = combo;
+        r.status = {Code::kInvalidArgument, e.what(), path};
+      } catch (const std::exception& e) {
+        r = HandRow{};
+        r.path = path;
+        r.combo = combo;
+        r.status = {Code::kInternal, e.what(), path};
+      } catch (...) {
+        r = HandRow{};
+        r.path = path;
+        r.combo = combo;
+        r.status = {Code::kInternal, "hand_row failed", path};
+      }
+    });
+    if (c != Code::kOk) {
+      r = HandRow{};
+      r.path = path;
+      r.combo = combo;
+      r.status = {c, code_message(c), path};
+    }
+  } catch (const std::bad_alloc&) {
+    r = HandRow{};
+    r.combo = combo;
+    r.status = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception& e) {
+    r = HandRow{};
+    r.combo = combo;
+    r.status = {Code::kInternal, e.what(), ""};
+  } catch (...) {
+    r = HandRow{};
+    r.combo = combo;
+    r.status = {Code::kInternal, "hand_row failed", ""};
+  }
+  return r;
+}
+
 RunoutReport Solution::runouts(const std::string& path_template, uint32_t fields) noexcept {
   RunoutQuery q;
   try {

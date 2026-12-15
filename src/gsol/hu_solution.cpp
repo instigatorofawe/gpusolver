@@ -122,6 +122,7 @@ class LoadedSolution final : public session::SolveBackend {
     // The values carry the solve's iteration (at least 1: 0 means "no pass yet", nodeview.md §6).
     cpu->set_iterations(std::max<uint32_t>(1, iteration_));
     solver_ = std::move(cpu);
+    for (int s = 0; s < 2; ++s) hidx_[size_t(s)] = hand_index_map(solver_->hands(s));
     values_ = std::make_unique<ValueEvaluator>(*solver_);
     values_->value_pass();
     source_ = std::make_unique<EvaluatorValueSource>(*solver_, *values_, nullptr);
@@ -169,6 +170,10 @@ class LoadedSolution final : public session::SolveBackend {
   api::NodeView node(const api::NodeQuery& q) override { return nav_->node(q, iteration_); }
   api::ChanceView chance(const std::string& path) override { return nav_->chance(path); }
   std::string canonical_path(const std::string& any, api::Status& out) override { return nav_->canonical_path(any, out); }
+  api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values) override {
+    if (want_values) return SolveBackend::hand_row(path, combo, true);
+    return hu_hand_row(*nav_, *solver_, hidx_, path, combo);
+  }
 
   // ---- Save (Solution::save, E7c; E7b for the Standard re-save): a loaded solution can be written again as
   // Standard, keeping its spot key, provenance and summary/root, and gaining the optional sections of v0.2
@@ -281,6 +286,7 @@ class LoadedSolution final : public session::SolveBackend {
   api::MetricVec metrics_;
   std::unique_ptr<ActionTree> tree_;
   std::unique_ptr<Solver> solver_;
+  std::array<HandIndexMap, 2> hidx_{};
   std::unique_ptr<ValueEvaluator> values_;
   std::unique_ptr<EvaluatorValueSource> source_;  // before nav_: destroyed after it
   std::unique_ptr<nav::Navigator> nav_;
@@ -402,6 +408,143 @@ std::optional<api::TreeOutline> loaded_outline(const session::SolveBackend& b, c
                                                int32_t depth) {
   if (const auto* ls = dynamic_cast<const LoadedSolution*>(&b)) return ls->outline(from_path, depth);
   return std::nullopt;
+}
+
+api::HandRow hu_hand_row(const nav::Navigator& nav, const Solver& solver,
+                         const std::array<HandIndexMap, 2>& hidx, const std::string& path, int32_t combo) {
+  api::HandRow out;
+  out.path = path;
+  out.combo = combo;
+  if (combo < 0 || combo >= api::kNumCombos) {
+    out.status = {api::Code::kInvalidArgument, "combo out of range (expected 0..1325)", path};
+    return out;
+  }
+
+  const auto w_opt = nav.walk(path, out.status);
+  if (!w_opt) return out;
+  const nav::Walk& w = *w_opt;
+  const size_t last = w.size() - 1;
+  const uint32_t node = w.nodes[last];
+  const ActionTree& tree = nav.tree();
+  const TreeNode& n = tree.node(node);
+  out.path = nav.display_path(w, w.steps.size());
+  if (n.kind != NodeKind::kDecision) {
+    out.status = {api::Code::kInvalidArgument, "not a decision node", out.path};
+    return out;
+  }
+
+  // Street-start commitments for this node (matches Navigator's street_base_).
+  uint32_t base_node = node;
+  while (tree.node(base_node).parent >= 0 &&
+         tree.node(uint32_t(tree.node(base_node).parent)).kind != NodeKind::kChance) {
+    base_node = uint32_t(tree.node(base_node).parent);
+  }
+  const std::array<int32_t, 2> sbase = tree.node(base_node).commit;
+
+  const int actor = int(n.player);
+  const int opp = 1 - actor;
+  const int A = int(n.num_children);
+  out.actor = actor;
+  out.actions.reserve(size_t(A));
+  const int64_t sc_actor = n.commit[actor] - sbase[actor];
+  const int64_t sc_opp = n.commit[opp] - sbase[opp];
+  const int64_t pot = tree.pot(node);
+  const int64_t to_call = sc_opp - sc_actor;
+  const auto kids = tree.children(node);
+  for (int a = 0; a < A; ++a) {
+    const TreeNode& c = tree.node(kids[size_t(a)]);
+    api::Action x;
+    x.seat = actor;
+    x.total_commit = c.commit[actor];
+    x.token = to_string(c.action);
+    switch (c.action.kind) {
+      case ActionKind::kFold:
+        x.kind = api::ActionKind::kFold;
+        x.street_to = sc_actor;
+        x.pio_token = "f";
+        x.label = "Fold";
+        break;
+      case ActionKind::kCheck:
+        x.kind = api::ActionKind::kCheck;
+        x.street_to = sc_actor;
+        x.pio_token = "c";
+        x.label = "Check";
+        break;
+      case ActionKind::kCall:
+        x.kind = api::ActionKind::kCall;
+        x.street_to = sc_opp;
+        x.pio_token = "c";
+        x.label = "Call";
+        break;
+      default: {
+        x.kind = c.action.kind == ActionKind::kBet     ? api::ActionKind::kBet
+                 : c.action.kind == ActionKind::kRaise ? api::ActionKind::kRaise
+                                                       : api::ActionKind::kAllIn;
+        x.street_to = c.action.amount;
+        x.pio_token = "b" + std::to_string(x.total_commit);
+        if (to_call > 0) x.pot_fraction = double(x.street_to) / double(pot + to_call);
+        else x.pot_fraction = double(x.street_to - sc_actor) / double(pot);
+        x.label = (x.kind == api::ActionKind::kBet     ? "Bet "
+                   : x.kind == api::ActionKind::kRaise ? "Raise to "
+                                                       : "All-in ") +
+                  std::to_string(x.street_to);
+        break;
+      }
+    }
+    x.bucket = nav::size_bucket(x.kind, x.pot_fraction);
+    out.actions.push_back(std::move(x));
+  }
+
+  constexpr std::array<uint8_t, 4> kIdentity{0, 1, 2, 3};
+  auto solved_idx = [&](size_t state) -> int {
+    const auto& perm = w.perms[state];
+    const int sc = (perm == kIdentity) ? combo : combo_index(permute_suit(combo_hole(combo), perm));
+    return hidx[size_t(actor)][size_t(sc)];
+  };
+
+  const CardMask cm = combo_mask(combo);
+  const CardMask bm_last = mask_of(w.display_boards[last]);
+  const bool blocked = overlaps(cm, bm_last);
+
+  const size_t nh = size_t(solver.num_hands(actor));
+  const int idx0 = solved_idx(0);
+  float r = (!blocked && idx0 >= 0) ? solver.initial_weights(actor)[size_t(idx0)] : 0.f;
+  std::vector<float> raw;
+  if (r > 0.f) {
+    for (size_t i = 0; i < w.steps.size(); ++i) {
+      const nav::Step& st = w.steps[i];
+      if (st.deal) continue;
+      const uint32_t ni = w.nodes[i];
+      const TreeNode& tni = tree.node(ni);
+      if (int(tni.player) != actor) continue;
+      const int hi = solved_idx(i);
+      if (hi < 0) {
+        r = 0.f;
+        break;
+      }
+      const size_t k = size_t(tni.num_children);
+      raw.resize(k * nh);
+      solver.average_strategy(NodeRef{ni, w.boards[i]}, raw.data());
+      r *= raw[size_t(st.action) * nh + size_t(hi)];
+      if (!(r > 0.f)) {
+        r = 0.f;
+        break;
+      }
+    }
+  }
+
+  out.reach = r;
+  out.present = r > 0.f;
+  out.probs.assign(size_t(A), 0.f);
+  if (!blocked) {
+    const int hi = solved_idx(last);
+    if (hi >= 0) {
+      raw.resize(size_t(A) * nh);
+      solver.average_strategy(NodeRef{node, w.boards[last]}, raw.data());
+      for (int a = 0; a < A; ++a) out.probs[size_t(a)] = raw[size_t(a) * nh + size_t(hi)];
+    }
+  }
+  return out;
 }
 
 uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only) {

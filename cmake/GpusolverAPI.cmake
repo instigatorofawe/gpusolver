@@ -19,6 +19,7 @@ add_library(gpusolver_session STATIC
   src/session/locks_doc.cpp
   src/session/progress_board.cpp
   src/session/query_queue.cpp
+  src/session/solve_backend.cpp
   src/session/uuid.cpp
   src/api/hand_query.cpp)  # PL6/PL6x: query_hands, caches, the PLO filter (used by OmahaBackend and VariantBackend)
 target_include_directories(gpusolver_session PUBLIC
@@ -108,6 +109,19 @@ include(GpusolverMccfr)
 # Exact 3-way postflop NLHE engine (gpusolver_mw3).
 include(GpusolverMw3)
 
+# TR1 + TR3: gs::practice trainer engine (dealer, sources, table state, AIVAT scoring, HH formatters).
+add_library(gpusolver_practice STATIC
+  src/practice/dealer.cpp
+  src/practice/format.cpp
+  src/practice/scoring.cpp
+  src/practice/source.cpp
+  src/practice/table.cpp)
+target_include_directories(gpusolver_practice PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(gpusolver_practice SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
+target_link_libraries(gpusolver_practice
+  PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_core
+  PRIVATE gs_mccfr_rules gs_abs gs_equity gs_pushfold gpusolver_mccfr gpusolver_mw3 gpusolver_options)
+
 add_library(gpusolver_api STATIC
   src/api/abstraction_build.cpp  # UA7: abstraction builds, files, import, delete
   src/api/abstraction_cache.cpp  # UA3: abstraction presets and their cache state
@@ -120,6 +134,7 @@ add_library(gpusolver_api STATIC
   src/api/lock_adjust.cpp
   src/api/plo_poker.cpp
   src/api/poker.cpp
+  src/api/practice_api.cpp  # TR1 + TR3: gs::api::PracticeTable facade
   src/api/preflop_describe.cpp  # MC21a: describe_tree / spot_outline of preflop-rooted spots
   src/api/registry.cpp
   src/api/spot_api.cpp
@@ -133,14 +148,14 @@ add_library(gpusolver_api STATIC
 target_include_directories(gpusolver_api SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # MC0 stub, MIT
 target_link_libraries(gpusolver_api
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_store gpusolver_core
-  PRIVATE gs_mccfr_rules gpusolver_options gpusolver_mccfr gpusolver_mw3)  # MC3: the stub's tree comes from the rule compiler; MC6 + mw3 engines
+  PRIVATE gs_mccfr_rules gpusolver_options gpusolver_mccfr gpusolver_mw3 gpusolver_practice)  # MC3: the stub's tree comes from the rule compiler; MC6 + mw3 + practice engines
 
 
 # ---------------------------------------------------------------------------------------------------------
 # Hygiene checks (gui.md §3.9)
 # ---------------------------------------------------------------------------------------------------------
 if(GPUSOLVER_BUILD_TESTS)
-  foreach(_h types engine poker threads abstractions hand_query)
+  foreach(_h types engine poker threads abstractions hand_query practice)
     add_test(NAME gpusolver_api_header_check_${_h}
       COMMAND ${CMAKE_COMMAND}
         -DCXX=${CMAKE_CXX_COMPILER} -DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include
@@ -233,6 +248,7 @@ add_executable(isolver
   tools/isolver/cmd_eval.cpp
   tools/isolver/cmd_info.cpp
   tools/isolver/cmd_pio.cpp
+  tools/isolver/cmd_practice.cpp
   tools/isolver/cmd_range.cpp
   tools/isolver/cmd_solve.cpp)
 target_include_directories(isolver SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)  # vendored, MIT

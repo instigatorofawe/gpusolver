@@ -48,6 +48,10 @@ std::unique_ptr<session::SolveBackend> open_solution(const std::string& path, ap
 std::optional<api::TreeOutline> loaded_outline(const session::SolveBackend& b, const std::string& from_path,
                                                int32_t depth);
 
+// TR1: fast single-combo strategy row for HU backends (HuBackend and LoadedSolution) without 1326-wide scatter.
+api::HandRow hu_hand_row(const nav::Navigator& nav, const Solver& solver,
+                         const std::array<HandIndexMap, 2>& hidx, const std::string& path, int32_t combo);
+
 // Bytes solution_open will allocate (arena + solver buffers + the value rows), from the header only (no arena).
 // Throws like read_info / compile_hu_spot. browse_only: the arena without the regret region.
 uint64_t estimate_open_bytes(const FileInfo& fi, bool browse_only = false);

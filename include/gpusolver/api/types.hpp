@@ -305,6 +305,28 @@ struct NodeView {
   // PL6x (plo_ui.md §7.3): the hand space of this node's solution (NLHE default: 2-card 1326 combo order).
   HandSpace hand_space;
 };
+
+// TR1 (docs/design/trainer.md §7.1): single-hand strategy and optional EV query at one node (avoids pulling
+// 1,326-wide NodeView arrays for a single combo).
+struct HandRow {
+  Status status;
+  std::string path;
+  int32_t combo = -1;
+  int32_t actor = -1;
+  bool present = false;
+  float reach = 0.0f;
+  ActionVec actions;
+  FloatVec probs;
+  float ev = 0.0f;
+  float ev_se = 0.0f;
+  bool has_ev = false;
+  FloatVec action_ev;
+  FloatVec action_ev_se;
+  bool has_action_ev = false;
+  bool values_estimated = false;
+  int32_t bucket = -1;
+};
+
 struct NavResult {  // one worker round trip (D35)
   Status status;
   NodeHeaderVec line;

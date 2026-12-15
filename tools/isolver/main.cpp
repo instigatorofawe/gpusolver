@@ -9,6 +9,7 @@
 //   isolver pio   export spot.json  [-o config.txt] gs.spot/2 -> PioSOLVER tree configuration text
 //   isolver equity [--variant plo4] H1 H2 [--board B] all-in equity: exact for hands, Monte Carlo for ranges (PL2)
 //   isolver range count [--variant plo4] EXPR       hands a PLO range matches (PL2)
+//   isolver practice --solution F [options]         play hands against a solution (TR1/TR3)
 //
 // Exit codes: 0 ok, 1 runtime error (bad spot, solve or file error), 2 usage error.
 #include <cstdio>
@@ -42,6 +43,7 @@ const char* const kUsage =
     "  pio   export SPOT         convert gs.spot/2 to PioSOLVER tree configuration text\n"
     "  equity HAND|RANGE ...     all-in equity of PLO or hold'em hands (exact) or ranges (Monte Carlo)\n"
     "  range count EXPR          count the hands a PLO (or hold'em) range matches\n"
+    "  practice --solution FILE  play hands against a solution (preflop, postflop, or end-to-end)\n"
     "  help  [COMMAND]           show help for a command\n"
     "\n"
     "Run 'isolver <command> --help' for the options of a command.\n"
@@ -84,6 +86,7 @@ int dispatch(int argc, char** argv) {
   if (cmd == "eval") return isolver::cmd_eval(argc, argv, 2);
   if (cmd == "equity") return isolver::cmd_equity(argc, argv, 2);
   if (cmd == "range") return isolver::cmd_range(argc, argv, 2);
+  if (cmd == "practice") return isolver::cmd_practice(argc, argv, 2);
   std::fprintf(stderr, "isolver: unknown command '%s'\n\n%s", cmd.c_str(), kUsage);
   return isolver::kExitUsage;
 }

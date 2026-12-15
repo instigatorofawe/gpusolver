@@ -750,12 +750,21 @@ package's design doc holds its results and open issues.
   T1 on turn-root T1 and −30.3% root-0 T1 on reduced HU PLO4 blueprint vs ES, ES kept as fallback; pl14.md). PL4k
   missed two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
   opt-in (3.5x river, 4.1x turn on full ranges; loses below a few thousand hands).
+- **Trainer (TR1, TR3 done 2026-12-14; tr1_tr3.md):** `Solution::hand_row` with fast single-combo overrides across all
+  hold'em backends, `gs::practice` (`Dealer`, unified `Source` over preflop / pushfold / blueprint / exact HU /
+  exact 3-way `mw3_postflop` / abstracted 3-way, `Table` for postflop drill / preflop drill / end-to-end with
+  suit-isomorphic flop projection and blueprint fallback, JSON `gs.hand/1` and generic text HH formatters),
+  `gs::api::PracticeTable` (`noexcept`), `isolver practice` CLI, and TR3 scoring (exact all-in adjustment,
+  unbiased AIVAT across all sources, hero EV loss, streaming session aggregates and breakdowns; 14/14 TR1/TR3
+  tests + all 14 API/include/`noexcept` boundary gates passing).
 - **Code health:** health1.md (self-registering gate steps, globbed sources, deterministic JobCore test,
   `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
 
 **Next**
-All previously scheduled items (PL10, PL11, PL14, exact 3-way, 3-way blueprint flop, and PL7 PLO GUI) are done.
-Pick the next track from **Waiting on the user** or **Proposed** below.
+Trainer **TR1** and **TR3** are done (`docs/design/tr1_tr3.md`). Next on the Trainer track (`trainer.md §10`):
+**TR5** (iSolver Trainer window, New Session, session panel/graph, replayer with Open in Browser, `trainer.sqlite`,
+export, gate steps) and **TR2** (flop-set `family_key` in `Store`, lean strategy-only reader, prefetching loader),
+which can run in parallel, followed by **TR4** (flop-set batch solving).
 
 **Waiting on the user**
 - **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
@@ -769,11 +778,9 @@ Pick the next track from **Waiting on the user** or **Proposed** below.
 - **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
 
 **Proposed, not scheduled**
-- **Trainer (TR1-TR5, trainer.md):** play against the solver's strategies: postflop drill over a spot's solved
-  flops, preflop drill (fixed or rotating seat, or a preflop spot), end-to-end 6-max with 3-way pots where a
-  source plays them; actual, all-in adjusted and AIVAT luck-adjusted results, EV loss, hand records and
-  replayer. ~6.75 cycles; first usable cut TR1 + TR3 + TR5's table (~4). The user accepted the ten §11 defaults
-  on 2026-12-12 and keeps it as a plan: other work first.
+- **Trainer remainder (TR2, TR4, TR5; trainer.md, tr1_tr3.md):** TR1 and TR3 are done; TR2 (flop-set families +
+  lean reader + prefetch), TR4 (preset flop-subset solving), and TR5 (iSolver Trainer window, replayer,
+  `trainer.sqlite`) remain. The user accepted the ten §11 defaults on 2026-12-12.
 - **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of

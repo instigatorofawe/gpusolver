@@ -431,6 +431,82 @@ class Flop3Backend final : public session::SolveBackend {
     const Walk w = walk(p, out);
     return w.empty() ? std::string() : w.paths.back();
   }
+  api::HandRow hand_row(const std::string& path, int32_t combo, bool want_values) override {
+    if (want_values) return SolveBackend::hand_row(path, combo, true);
+    api::HandRow out;
+    out.path = path;
+    out.combo = combo;
+    if (combo < 0 || combo >= api::kNumCombos) {
+      out.status = {Code::kInvalidArgument, "combo out of range (expected 0..1325)", path};
+      return out;
+    }
+    const Walk w = walk(path, out.status);
+    if (w.empty()) return out;
+    const size_t last = w.size() - 1;
+    out.path = w.paths[last];
+    const uint32_t node = w.nodes[last];
+    const spot::MwNode& tn = mt().node(node);
+    if (tn.kind != gs::NodeKind::kDecision) {
+      out.status = {Code::kInvalidArgument, "not a decision node", out.path};
+      return out;
+    }
+    const int actor = int(tn.player);
+    const int A = int(tn.num_children);
+    out.actor = actor;
+    out.values_estimated = true;
+    out.actions.reserve(size_t(A));
+    for (int a = 0; a < A; ++a) out.actions.push_back(action_of(node, a));
+
+    const Hole hole = combo_hole(combo);
+    const CardMask bm = board_mask(w, last);
+    const bool blocked = (combo_mask(combo) & bm) != 0;
+
+    std::array<int32_t, 3> slot_bucket{-1, -1, -1};
+    auto bucket_of = [&](int slot) -> int32_t {
+      if (slot_bucket[size_t(slot)] < 0) {
+        slot_bucket[size_t(slot)] = int32_t(bk_->bucket(slot, hole, w.board.data()));
+      }
+      return slot_bucket[size_t(slot)];
+    };
+    if (!blocked) {
+      out.bucket = bucket_of(game_->street_slot(node));
+    }
+
+    double stack_buf[mccfr::kMaxActions];
+    std::vector<double> heap_buf;
+    auto row_ptr = [&](size_t k) -> double* {
+      if (k <= size_t(mccfr::kMaxActions)) return stack_buf;
+      heap_buf.resize(k);
+      return heap_buf.data();
+    };
+
+    float r = blocked ? 0.f : spot_.ms.ranges[size_t(actor)].weights()[size_t(combo)];
+    if (r > 0.f) {
+      for (size_t i = 0; i < last; ++i) {
+        if (actor_of(w, i) != actor) continue;
+        const uint32_t ni = w.nodes[i];
+        const size_t k = mt().node(ni).num_children;
+        const int32_t b = bucket_of(game_->street_slot(ni));
+        double* rw = row_ptr(k);
+        row(ni, uint32_t(b), rw);
+        r *= float(rw[taken(w, i)]);
+        if (!(r > 0.f)) {
+          r = 0.f;
+          break;
+        }
+      }
+    }
+
+    out.reach = r;
+    out.present = r > 0.f;
+    out.probs.assign(size_t(A), 0.f);
+    if (out.present) {
+      double* rw = row_ptr(size_t(A));
+      row(node, uint32_t(out.bucket), rw);
+      for (int a = 0; a < A; ++a) out.probs[size_t(a)] = float(rw[a]);
+    }
+    return out;
+  }
 
   // ---- Save
   SaveResult save(const std::string& file, SaveMode mode, const session::SaveContext& ctx) override {
