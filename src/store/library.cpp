@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "gpusolver/hand_indexer.hpp"
 #include "gsol/gsol.hpp"
 #include "gsol/json.hpp"
 #include "session/job_state.hpp"
@@ -32,7 +34,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace json = solfile::json;
 
-constexpr int kIndexVersion = 2;  // 2: spots keyed by spot_id (MC0b fix round); 1 keyed them by spot_key
+constexpr int kIndexVersion = 3;  // 3: TR2 family_key column on spots; 2: spots keyed by spot_id; 1: by spot_key
 constexpr const char* kIndexSchema = "gs.index/1";
 constexpr const char* kWriter = "gpusolver E7b";
 
@@ -189,6 +191,16 @@ std::optional<double> arr_num(const json::Value& v, const char* k, size_t i) {
   return m->as_array()[i].as_number();
 }
 std::string number_text(double d) { return json::canonical_number(d); }
+std::string format_count(uint64_t n) {
+  const std::string s = std::to_string(n);
+  std::string out;
+  out.reserve(s.size() + s.size() / 3);
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (i > 0 && (s.size() - i) % 3 == 0) out += ',';
+    out += s[i];
+  }
+  return out;
+}
 json::Value arr_or_empty(const json::Value& v, const char* k) {
   const json::Value* m = member(v, k);
   return m && m->is_array() ? *m : json::Value::array();
@@ -245,34 +257,75 @@ RootNode read_root_node_mw(const solfile::FileInfo& fi, int64_t pot) {
   return r;
 }
 
+RootNode read_root_node_v2(const solfile::FileInfo& fi) {
+  const solfile::SectionRef* t = fi.find("tree/v2");
+  if (!t || t->length < 12 + 20) throw solfile::FormatError("gs.sol: tree/v2 section too short");
+  std::ifstream f(fi.path, std::ios::binary);
+  if (!f) throw StoreError(api::Code::kIo, "cannot open " + fi.path);
+  unsigned char b[12 + 20];
+  f.seekg(std::streamoff(fi.data_start + t->offset));
+  f.read(reinterpret_cast<char*>(b), sizeof b);
+  if (!f) throw solfile::FormatError("gs.sol: truncated tree/v2 section");
+  RootNode r;
+  r.kind = b[12 + 4];
+  const int actor = b[12 + 6];
+  r.actor = r.kind == 0 ? actor : -1;
+  int32_t pot = 0;
+  std::memcpy(&pot, b + 12 + 16, 4);
+  r.pot = pot;
+  return r;
+}
+
 solfile::FileInfo read_store_solution_info(const std::string& path) {
   solfile::FileInfo fi = solfile::read_container(path, [](const std::string&) { return true; });
   std::string game;
   try {
     game = fi.header["game"].as_string("game");
+    const int64_t seats = fi.header["seats"].as_int("seats");
     if (game == solfile::kGameHuPostflop) {
-      if (fi.header["seats"].as_int("seats") != 2) throw solfile::FormatError("gs.sol: a hu_postflop solution has 2 seats");
+      if (seats != 2) throw solfile::FormatError("gs.sol: a hu_postflop solution has 2 seats");
     } else if (game == "mw3_postflop") {
-      if (fi.header["seats"].as_int("seats") != 3) throw solfile::FormatError("gs.sol: a mw3_postflop solution has 3 seats");
+      if (seats != 3) throw solfile::FormatError("gs.sol: a mw3_postflop solution has 3 seats");
+    } else if (game == "nlhe_preflop" || game == "nlhe_blueprint") {
+      if (seats < 2 || seats > 10) throw solfile::FormatError("gs.sol: a " + game + " solution has 2 to 10 seats");
+    } else if (game == "nlhe_postflop3") {
+      if (seats != 3) throw solfile::FormatError("gs.sol: an nlhe_postflop3 solution has 3 seats");
     } else {
       throw solfile::FormatError(
-          "gs.sol: a \"" + game + "\" solution is not a supported postflop NLHE one" +
-          (game == "nlhe_preflop" || game == "nlhe_blueprint" || game == "nlhe_postflop3"
-               ? std::string(" (the nlhe_mccfr engine opens it)")
-           : game == "hu_postflop_omaha" ? std::string(" (the hu_postflop_omaha engine opens it)")
-                                         : std::string(": it needs an engine this version does not have")));
+          "gs.sol: a \"" + game + "\" solution is not a supported NLHE solution" +
+          (game == "hu_postflop_omaha" ? std::string(" (the hu_postflop_omaha engine opens it)")
+                                       : std::string(": it needs an engine this version does not have")));
     }
   } catch (const std::invalid_argument& e) {
     throw solfile::FormatError(std::string("gs.sol: bad header: ") + e.what());
   }
   const bool mw3 = game == "mw3_postflop";
-  auto known_req = [mw3](const std::string& n) {
+  const bool preflop = game == "nlhe_preflop";
+  const bool blueprint = game == "nlhe_blueprint";
+  const bool flop3 = game == "nlhe_postflop3";
+  auto is_bucket_strat = [](const std::string& n) {
+    return n == "strategy/flop/buckets" || n == "strategy/turn/buckets" || n == "strategy/river/buckets";
+  };
+  auto known_req = [&](const std::string& n) {
+    if (preflop) return n == "tree/v2" || n == "strategy/preflop" || n == "summary/root";
+    if (blueprint) return n == "tree/v2" || n == "strategy/preflop" || n == "summary/root" || is_bucket_strat(n);
+    if (flop3) return n == "tree/mw" || n == "summary/root" || is_bucket_strat(n);
     return (mw3 ? n == "tree/mw" : n == "tree") || n == "hands" || n == "boards" || n == "strategy/flop" ||
            n == "strategy/turn" || n == "strategy/river" || n == "summary/root";
   };
   for (const solfile::SectionRef& s : fi.sections)
     if (s.required && !known_req(s.name)) throw solfile::FormatError("gs.sol: unknown required section " + s.name);
-  const char* req[3] = {mw3 ? "tree/mw" : "tree", "hands", "summary/root"};
+  std::vector<const char*> req;
+  if (preflop) {
+    req = {"tree/v2", "strategy/preflop", "summary/root"};
+  } else if (blueprint) {
+    req = {"tree/v2", "strategy/preflop", "summary/root", "strategy/flop/buckets", "strategy/turn/buckets",
+           "strategy/river/buckets"};
+  } else if (flop3) {
+    req = {"tree/mw", "summary/root", "strategy/flop/buckets", "strategy/turn/buckets", "strategy/river/buckets"};
+  } else {
+    req = {mw3 ? "tree/mw" : "tree", "hands", "summary/root"};
+  }
   for (const char* r : req)
     if (!fi.find(r)) throw solfile::FormatError(std::string("gs.sol: missing required section ") + r);
   return fi;
@@ -556,10 +609,15 @@ struct Library::Impl {
     if (spot_key.empty()) spot_key = spot::spot_key(spot_json).spot_key;
     const size_t colon = spot_key.find(':');
     const int64_t key_v = colon == std::string::npos ? 0 : std::strtoll(spot_key.substr(0, colon).c_str(), nullptr, 10);
+    // TR2: board-free family key computed from the file's normalized spot_json BEFORE board stripping.
+    api::Status fk_st;
+    std::string family_key = spot::spot_family_key(spot_json, fk_st);
+    if (!fk_st.ok()) family_key.clear();
 
     // Spot facts.
     const json::Value& game = (*spot)["game"];
     const json::Value& start = (*spot)["start"];
+    const std::string street = str_or(start, "street");
     const std::string board = str_or(start, "board");
     std::vector<int> ranks = board_ranks(board);
     std::sort(ranks.rbegin(), ranks.rend());
@@ -576,8 +634,10 @@ struct Library::Impl {
         SeatRow s;
         s.index = i;
         s.id = str_or(p, "id");
-        if (n == 2) s.role = i == 0 ? "OOP" : "IP";
-        else if (n == 3) s.role = i == 0 ? "OOP" : i == 1 ? "MID" : "IP";
+        if (street != "preflop") {
+          if (n == 2) s.role = i == 0 ? "OOP" : "IP";
+          else if (n == 3) s.role = i == 0 ? "OOP" : i == 1 ? "MID" : "IP";
+        }
         ++i;
         const double stack = num_opt(p, "stack").value_or(0);
         eff = eff < 0 ? stack : std::min(eff, stack);
@@ -591,7 +651,12 @@ struct Library::Impl {
     const double rake = member(game, "rake") ? num_opt(game["rake"], "pct").value_or(0) : 0;
     std::string title;
     for (size_t i = 0; i < seats.size(); ++i) title += (i ? " vs " : "") + seats[i].id;
-    title += " \xC2\xB7 " + board + " \xC2\xB7 " + number_text(bb > 0 ? eff / bb : eff) + "bb";
+    if (!board.empty()) {
+      title += " \xC2\xB7 " + board;
+    } else if (!street.empty()) {
+      title += " \xC2\xB7 " + std::string(1, char(std::toupper(static_cast<unsigned char>(street[0])))) + street.substr(1);
+    }
+    title += " \xC2\xB7 " + number_text(bb > 0 ? eff / bb : eff) + "bb";
 
     // Provenance and summary/root.
     const json::Value& prov = h["provenance"];
@@ -619,13 +684,14 @@ struct Library::Impl {
     // Previous solution of this path (a save over an existing file), to drop it if it loses its last file.
     Stmt(db,
          "INSERT INTO spots (spot_id, spot_key, spot_key_v, variant, street, board, board_ranks, pot, eff_stack, bb, "
-         "seat_ids, rake_pct, spot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(spot_id) DO UPDATE "
-         "SET spot_key = excluded.spot_key, spot_key_v = excluded.spot_key_v")
+         "seat_ids, rake_pct, family_key, spot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+         "ON CONFLICT(spot_id) DO UPDATE SET spot_key = excluded.spot_key, spot_key_v = excluded.spot_key_v, "
+         "family_key = excluded.family_key")
         .bind(1, spot_id)
         .bind(2, spot_key)
         .bind(3, key_v)
         .bind(4, str_or(game, "variant", "nlhe"))
-        .bind(5, str_or(start, "street"))
+        .bind(5, street)
         .bind(6, board)
         .bind(7, branks)
         .bind(8, pot)
@@ -633,7 +699,8 @@ struct Library::Impl {
         .bind(10, bb)
         .bind(11, seat_ids)
         .bind(12, rake)
-        .bind(13, spot_json)
+        .bind(13, family_key)
+        .bind(14, spot_json)
         .run();
     const std::string parent = str_or(prov, "parent_solution_id");
     Stmt(db,
@@ -696,9 +763,11 @@ struct Library::Impl {
     if (!paths.count("-")) {
       const double chip_unit = num_opt(game, "chip_unit").value_or(1.0);
       const int64_t engine_pot = int64_t(std::llround(chip_unit > 0.0 ? pot / chip_unit : pot));
-      const RootNode rn = fi.find("tree") ? read_root_node(fi) : read_root_node_mw(fi, engine_pot);
+      const RootNode rn = fi.find("tree")      ? read_root_node(fi)
+                        : fi.find("tree/v2")   ? read_root_node_v2(fi)
+                                               : read_root_node_mw(fi, engine_pot);
       json::Value seat_ev = arr_or_empty(summary, "ev"), seat_eq = arr_or_empty(summary, "equity");
-      ins.bind(1, id).bind(2, "-").bind(3, "summary/root").bind(4, str_or(start, "street")).bind(5, kind_name(rn.kind));
+      ins.bind(1, id).bind(2, "-").bind(3, "summary/root").bind(4, street).bind(5, kind_name(rn.kind));
       ins.bind(6, int64_t(rn.actor)).bind(7, rn.pot).bind(8, std::optional<double>()).bind(9, "[]").bind(10, "[]");
       ins.bind(11, "[]").bind(12, json::canonical(seat_ev)).bind(13, json::canonical(seat_eq)).bind(14, "[]").run();
     }
@@ -901,7 +970,7 @@ struct Library::Impl {
       std::string sql =
           "SELECT s.solution_id, p.spot_key, s.parent_id, s.title, s.save_mode, s.engine, s.engine_version, s.backend, "
           "s.created, s.iterations, s.wall_s, s.primary_metric, s.primary_value, s.exploitability_pct, s.isomorphism, "
-          "p.variant, p.board, p.street, p.pot, p.eff_stack, p.bb, p.rake_pct, p.spot_json, s.header_json "
+          "p.variant, p.board, p.street, p.pot, p.eff_stack, p.bb, p.rake_pct, p.spot_json, s.header_json, p.family_key "
           "FROM solutions s JOIN spots p ON p.spot_id = s.spot_id";
       if (only) sql += " WHERE s.solution_id = ?";
       Stmt s(db, sql.c_str());
@@ -932,6 +1001,7 @@ struct Library::Impl {
         r.rake_pct = s.dbl(21);
         r.spot_json = s.text(22);
         r.header_json = s.text(23);
+        r.family_key = s.text(24);
         at[r.solution_id] = out.size();
         out.push_back(std::move(r));
       }
@@ -985,6 +1055,7 @@ struct Library::Impl {
     json::Value v = json::Value::object();
     v.set("solution_id", json::Value::string(r.solution_id));
     v.set("spot_key", json::Value::string(r.spot_key));
+    v.set("family_key", json::Value::string(r.family_key));
     if (!r.parent_id.empty()) v.set("parent_id", json::Value::string(r.parent_id));
     v.set("title", json::Value::string(r.title));
     v.set("save_mode", json::Value::string(r.save_mode));
@@ -1061,6 +1132,92 @@ struct Library::Impl {
     v.set("total", json::Value::number(double(hits.size())));
     v.set("offset", json::Value::number(double(q.offset)));
     v.set("records", records);
+    return json::canonical(v);
+  }
+
+  std::string families_json() {
+    constexpr uint64_t kFlopsTotal = 1755;
+    constexpr double kNaturalTotal = 22100.0;
+    std::vector<Record> all = load_records(std::nullopt);
+    struct FamilyGroup {
+      std::string family_key;
+      std::vector<const Record*> recs;
+      std::set<uint64_t> flop_indices;
+      uint64_t natural_weight_sum = 0;
+    };
+    std::map<std::string, FamilyGroup> groups;
+    for (const Record& r : all) {
+      if (r.street != "flop" || r.family_key.empty() || r.missing()) continue;
+      FamilyGroup& g = groups[r.family_key];
+      if (g.family_key.empty()) g.family_key = r.family_key;
+      g.recs.push_back(&r);
+      if (const auto cards = parse_cards(r.board); cards && cards->size() == 3) {
+        const CanonicalResult cb = canonicalize_board(*cards, /*ordered_streets=*/false);
+        if (g.flop_indices.insert(cb.index).second) {
+          g.natural_weight_sum += uint64_t(cb.multiplicity);
+        }
+      }
+    }
+    std::vector<FamilyGroup*> ordered;
+    ordered.reserve(groups.size());
+    for (auto& kv : groups) {
+      FamilyGroup& g = kv.second;
+      std::sort(g.recs.begin(), g.recs.end(), [](const Record* a, const Record* b) {
+        if (a->board != b->board) return a->board < b->board;
+        return a->solution_id < b->solution_id;
+      });
+      ordered.push_back(&g);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const FamilyGroup* a, const FamilyGroup* b) {
+      if (a->flop_indices.size() != b->flop_indices.size()) return a->flop_indices.size() > b->flop_indices.size();
+      if (a->natural_weight_sum != b->natural_weight_sum) return a->natural_weight_sum > b->natural_weight_sum;
+      return a->family_key < b->family_key;
+    });
+
+    json::Value fam_arr = json::Value::array();
+    for (const FamilyGroup* g : ordered) {
+      const Record* ref = g->recs.front();
+      const uint64_t flops_covered = uint64_t(g->flop_indices.size());
+      const double natural_coverage = double(g->natural_weight_sum) / kNaturalTotal;
+
+      std::string name;
+      for (size_t i = 0; i < ref->seats.size(); ++i) name += (i ? " vs " : "") + ref->seats[i].id;
+      const double stack_bb = ref->bb > 0 ? ref->eff_stack / ref->bb : ref->eff_stack;
+      if (!name.empty()) name += " \xC2\xB7 ";
+      name += number_text(stack_bb) + "bb (" + format_count(flops_covered) + " of " + format_count(kFlopsTotal) +
+              " flops)";
+
+      json::Value sols = json::Value::array();
+      for (const Record* r : g->recs) {
+        json::Value s = json::Value::object();
+        s.set("solution_id", json::Value::string(r->solution_id));
+        s.set("spot_key", json::Value::string(r->spot_key));
+        s.set("board", json::Value::string(r->board));
+        s.set("path", json::Value::string(r->files.empty() ? std::string() : r->files.front().path));
+        s.set("engine", json::Value::string(r->engine));
+        if (r->exploitability_pct) s.set("exploitability_pct", json::Value::number(*r->exploitability_pct));
+        sols.mutable_array().push_back(std::move(s));
+      }
+
+      json::Value f = json::Value::object();
+      f.set("family_key", json::Value::string(g->family_key));
+      f.set("name", json::Value::string(name));
+      f.set("flops_covered", json::Value::number(double(flops_covered)));
+      f.set("flops_total", json::Value::number(double(kFlopsTotal)));
+      f.set("natural_weight_sum", json::Value::number(double(g->natural_weight_sum)));
+      f.set("natural_coverage", json::Value::number(natural_coverage));
+      f.set("variant", json::Value::string(ref->variant));
+      f.set("pot", json::Value::number(ref->pot));
+      f.set("eff_stack", json::Value::number(ref->eff_stack));
+      f.set("bb", json::Value::number(ref->bb));
+      f.set("solutions", std::move(sols));
+      fam_arr.mutable_array().push_back(std::move(f));
+    }
+
+    json::Value v = json::Value::object();
+    v.set("schema", json::Value::string("gs.store.families/1"));
+    v.set("status", status_json({}));
+    v.set("families", std::move(fam_arr));
     return json::canonical(v);
   }
 };
@@ -1144,6 +1301,11 @@ std::string Library::tags_json() {
   v.set("status", status_json({}));
   v.set("tags", tags);
   return json::canonical(v);
+}
+
+std::string Library::families_json() {
+  std::lock_guard lk(impl_->mu);
+  return impl_->families_json();
 }
 
 api::Status Library::remove(const std::string& id, bool delete_file) {

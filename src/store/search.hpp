@@ -25,7 +25,7 @@ struct SeatRow {
   std::optional<double> ev, equity, mes;
 };
 struct Record {
-  std::string solution_id, spot_key, parent_id, title, save_mode, engine, engine_version, backend, created;
+  std::string solution_id, spot_key, family_key, parent_id, title, save_mode, engine, engine_version, backend, created;
   int64_t iterations = 0;
   std::optional<double> wall_s, primary_value, exploitability_pct;
   std::string primary_metric;
@@ -42,7 +42,7 @@ struct Record {
 
 // One search-text filter (§4.6 grammar).
 struct Token {
-  enum Kind { kBoardRanks, kBoardCards, kTag, kSpot, kEngine, kMode, kExploLt, kExploLe, kMissing, kWord } kind;
+  enum Kind { kBoardRanks, kBoardCards, kTag, kSpot, kFamily, kEngine, kMode, kExploLt, kExploLe, kMissing, kWord } kind;
   std::string text;          // the token as typed
   std::string value;         // lower-cased for tag / word; as given otherwise
   std::vector<int> ranks;    // kBoardRanks: 0 = deuce .. 12 = ace
@@ -52,7 +52,7 @@ struct Token {
 
 struct Query {
   std::vector<Token> tokens;
-  std::optional<std::string> solution_id, spot_key, folder;
+  std::optional<std::string> solution_id, spot_key, family_key, folder;
   std::vector<std::string> tags;  // lower-cased; all required
   std::optional<double> max_exploitability_pct;
   bool include_missing = true;

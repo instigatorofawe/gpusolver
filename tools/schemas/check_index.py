@@ -23,7 +23,7 @@ DDL = (ROOT / "schemas" / "gs.index.v1.sql").read_text()
 EXPECTED = {
     "meta": {"key", "value"},
     "spots": {"spot_id", "spot_key", "spot_key_v", "variant", "street", "board", "board_ranks", "pot", "eff_stack", "bb",
-              "seat_ids", "rake_pct", "spot_json"},
+              "seat_ids", "rake_pct", "family_key", "spot_json"},
     "solutions": {"solution_id", "spot_id", "parent_id", "save_mode", "engine", "engine_version", "backend",
                   "created", "iterations", "wall_s", "primary_metric", "primary_value", "exploitability_pct",
                   "exploitability_chips", "isomorphism", "tree_fingerprint", "tree_nodes", "title", "header_json"},
@@ -49,7 +49,7 @@ def check(cond, what):
 db = sqlite3.connect(":memory:")
 db.executescript(DDL)
 db.execute("PRAGMA foreign_keys = ON")
-check(db.execute("PRAGMA user_version").fetchone()[0] == 2, "user_version 2")
+check(db.execute("PRAGMA user_version").fetchone()[0] == 3, "user_version 3")
 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 check(tables == set(EXPECTED), f"tables {sorted(tables)}")
 for t, cols in EXPECTED.items():
@@ -61,10 +61,10 @@ lst = json.loads((ROOT / "tests" / "fixtures" / "store" / "list_example.json").r
 db.execute("INSERT INTO meta VALUES ('schema', 'gs.index/1'), ('spot_key_v', '3')")
 r0, r1 = lst["records"]
 SPOT_ID = "0" * 64
-db.execute("INSERT INTO spots VALUES (?, ?, 3, 'nlhe', 'flop', 'QsJh2h', 'QJ2', 55, 975, 10, 'BB,BTN', 0, '{}')",
+db.execute("INSERT INTO spots VALUES (?, ?, 3, 'nlhe', 'flop', 'QsJh2h', 'QJ2', 55, 975, 10, 'BB,BTN', 0, '3f:fam0', '{}')",
            (SPOT_ID, r0["spot_key"]))
 # A suit-isomorphic spot: the same spot_key (a group), its own row, board and spot.
-db.execute("INSERT INTO spots VALUES (?, ?, 3, 'nlhe', 'flop', 'QhJs2s', 'QJ2', 55, 975, 10, 'BB,BTN', 0, '{}')",
+db.execute("INSERT INTO spots VALUES (?, ?, 3, 'nlhe', 'flop', 'QhJs2s', 'QJ2', 55, 975, 10, 'BB,BTN', 0, '3f:fam0', '{}')",
            ("1" * 64, r0["spot_key"]))
 check(db.execute("SELECT count(*) FROM spots WHERE spot_key = ?", (r0["spot_key"],)).fetchone()[0] == 2,
       "suit-isomorphic spots share a spot_key, not a row")

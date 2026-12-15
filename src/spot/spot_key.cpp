@@ -193,4 +193,77 @@ SpotKeyResult spot_key(const std::string& spot_json) {
   return spot_key_of(*chk.hu, chk.normalized_json);
 }
 
+std::string spot_family_key(const std::string& spot_json, api::Status& out) {
+  out = {};
+  CheckResult chk = check(spot_json);
+  if (chk.preflop_rooted) {
+    chk = check_preflop(spot_json);
+  } else if (chk.multiway && !chk.legacy) {
+    chk = check_multiway(spot_json);
+  }
+  if (const api::Diagnostic* err = chk.first_error()) {
+    out = {chk.legacy ? api::Code::kFormat : api::Code::kInvalidArgument, err->message, err->pointer};
+    return {};
+  }
+  if (chk.normalized_json.empty()) {
+    out = {api::Code::kInternal, "spot check succeeded without normalized JSON", ""};
+    return {};
+  }
+
+  // Use the pre-board-strip normalized JSON (never dead-combo-stripped).
+  json j = json::parse(chk.normalized_json);
+  if (j.contains("start") && j["start"].is_object()) {
+    j["start"]["board"] = "";
+  }
+
+  const std::string variant =
+      (j.contains("game") && j["game"].is_object() && j["game"].contains("variant") && j["game"]["variant"].is_string())
+          ? j["game"]["variant"].get<std::string>()
+          : std::string("nlhe");
+  const std::string street =
+      (j.contains("start") && j["start"].is_object() && j["start"].contains("street") && j["start"]["street"].is_string())
+          ? j["start"]["street"].get<std::string>()
+          : std::string();
+
+  // For postflop NLHE spots with seat range strings, canonicalize seat ranges across all 24 permutations of S_4.
+  if (variant == "nlhe" && street != "preflop" && j.contains("seats") && j["seats"].is_array() && !j["seats"].empty()) {
+    std::vector<size_t> range_indices;
+    std::vector<Range> orig;
+    bool all_valid = true;
+    for (size_t p = 0; p < j["seats"].size(); ++p) {
+      const auto& seat = j["seats"][p];
+      if (seat.is_object() && seat.contains("range") && seat["range"].is_string()) {
+        const std::string rtext = seat["range"].get<std::string>();
+        if (!rtext.empty()) {
+          try {
+            orig.push_back(Range::parse(rtext));
+            range_indices.push_back(p);
+          } catch (const RangeParseError&) {
+            all_valid = false;
+            break;
+          }
+        }
+      }
+    }
+    if (all_valid && !orig.empty()) {
+      std::array<uint8_t, 4> perm{0, 1, 2, 3};
+      std::vector<Range> best = orig;
+      while (std::next_permutation(perm.begin(), perm.end())) {
+        std::vector<Range> cand;
+        cand.reserve(orig.size());
+        for (const Range& r : orig) cand.push_back(permute_range(r, perm));
+        if (range_vec_less(cand, best)) {
+          best = std::move(cand);
+        }
+      }
+      for (size_t i = 0; i < range_indices.size(); ++i) {
+        j["seats"][range_indices[i]]["range"] = best[i].to_string();
+      }
+    }
+  }
+
+  const std::string canon = canonical(j);
+  return "3f:" + sha256_hex(canon).substr(0, 32);
+}
+
 }  // namespace gs::spot

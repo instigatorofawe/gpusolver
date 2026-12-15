@@ -82,6 +82,7 @@ constexpr std::array kExtras = {
     Extra{"analysis.solve_subtree", M::kAnalysis, "Solve Subtree from Here...", None(), false, Feature::kSubtreeSolve},
     Extra{"analysis.round_strategies", M::kAnalysis, "Round Strategies...", None(), false, Feature::kRoundStrategies},
     Extra{"analysis.console", M::kAnalysis, "Console", PA("C"), false, Feature::kConsole},
+    Extra{"analysis.trainer", M::kAnalysis, "Trainer...", None(), false, Feature::kTrainer},
     // Favorites
     Extra{"fav.add_node", M::kFavorites, "Add Current Node", P("D"), false, Feature::kFavorites},
     Extra{"fav.add_spot", M::kFavorites, "Add Current Spot", None(), false, Feature::kFavorites},
@@ -236,6 +237,7 @@ constexpr std::array kLayout = {
     MenuSlot{"analysis.solve_subtree", M::kAnalysis, "s1"},
     MenuSlot{"analysis.round_strategies", M::kAnalysis, "s1"},
     MenuSlot{"analysis.console", M::kAnalysis, "s1"},
+    MenuSlot{"analysis.trainer", M::kAnalysis, "s1"},
     // Window (s1 is the dynamic window list)
     MenuSlot{"window.minimize", M::kWindow, "s0"},
     MenuSlot{"window.zoom", M::kWindow, "s0"},

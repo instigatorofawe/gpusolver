@@ -223,4 +223,8 @@ HandEquity equity(const std::string& variant, const StringVec& hands, const I32V
 HandEquity equity_mc(const std::string& variant, const StringVec& ranges, const I32Vec& board, uint64_t samples,
                      uint64_t seed, int32_t threads) noexcept;
 
+// TR2 (docs/design/trainer.md §7.2): board-free family key ("3f:<32 hex>") grouping solutions of one spot
+// across different flops. Computed from normalized gs.spot/2 JSON before dead-combo stripping.
+std::string spot_family_key(const std::string& spot_json, Status& out) noexcept;
+
 }  // namespace gs::api

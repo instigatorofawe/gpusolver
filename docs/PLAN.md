@@ -750,21 +750,28 @@ package's design doc holds its results and open issues.
   T1 on turn-root T1 and −30.3% root-0 T1 on reduced HU PLO4 blueprint vs ES, ES kept as fallback; pl14.md). PL4k
   missed two of its speed targets (K4 1.61x vs 2x, full turn 1.18x vs 1.3x; river 2.63x); PL4g's CUDA offload is
   opt-in (3.5x river, 4.1x turn on full ranges; loses below a few thousand hands).
-- **Trainer (TR1, TR3 done 2026-12-14; tr1_tr3.md):** `Solution::hand_row` with fast single-combo overrides across all
-  hold'em backends, `gs::practice` (`Dealer`, unified `Source` over preflop / pushfold / blueprint / exact HU /
-  exact 3-way `mw3_postflop` / abstracted 3-way, `Table` for postflop drill / preflop drill / end-to-end with
-  suit-isomorphic flop projection and blueprint fallback, JSON `gs.hand/1` and generic text HH formatters),
-  `gs::api::PracticeTable` (`noexcept`), `isolver practice` CLI, and TR3 scoring (exact all-in adjustment,
-  unbiased AIVAT across all sources, hero EV loss, streaming session aggregates and breakdowns; 14/14 TR1/TR3
-  tests + all 14 API/include/`noexcept` boundary gates passing).
+- **Trainer (TR1, TR2, TR3, TR5 done 2026-12-14; tr1_tr3.md, tr2_tr5.md):**
+  - **TR1 + TR3:** `Solution::hand_row` with fast single-combo overrides across all hold'em backends, `gs::practice`
+    (`Dealer`, unified `Source` over preflop / pushfold / blueprint / exact HU / exact 3-way `mw3_postflop` /
+    abstracted 3-way, `Table` for postflop drill / preflop drill / end-to-end with suit-isomorphic flop projection
+    and blueprint fallback, JSON `gs.hand/1` and generic text HH formatters), `gs::api::PracticeTable` (`noexcept`),
+    `isolver practice` CLI, and TR3 scoring (exact all-in adjustment, unbiased AIVAT across all sources, hero EV
+    loss, streaming session aggregates and breakdowns).
+  - **TR2:** board-free `spot_family_key` (`3f:...`), `family_key` column/index and `Store::families_json()`
+    (`gs.index/1` v3; also indexes `nlhe_preflop` / `nlhe_blueprint` / `nlhe_postflop3`), arena-free
+    `LeanPostflopSource` (`hu_postflop` / `mw3_postflop` / `nlhe_postflop3`, on-demand zstd chunk LRU), background
+    `PrefetchLoader`, and `practice_open_files` wired into `isolver practice`.
+  - **TR5:** persistent `trainer.sqlite` (`schemas/gs.trainer.v1.sql`, `gs::api::TrainerStore`), toolkit-free
+    `gs::app::TrainerModel` (Practice/Play modes, 3-line SVG cumulative graph, step-by-step Replayer with Open in
+    Browser), Slint `TrainerWindow` + `TrainerController` (`Analysis ▸ Trainer...`, zero token-lint violations),
+    and self-registering GUI gate `gate_tr5.cpp`.
 - **Code health:** health1.md (self-registering gate steps, globbed sources, deterministic JobCore test,
   `SolveBackend::route`), ASan + UBSan and TSan builds in CI.
 
 **Next**
-Trainer **TR1** and **TR3** are done (`docs/design/tr1_tr3.md`). Next on the Trainer track (`trainer.md §10`):
-**TR5** (iSolver Trainer window, New Session, session panel/graph, replayer with Open in Browser, `trainer.sqlite`,
-export, gate steps) and **TR2** (flop-set `family_key` in `Store`, lean strategy-only reader, prefetching loader),
-which can run in parallel, followed by **TR4** (flop-set batch solving).
+Trainer **TR1, TR2, TR3, and TR5** are done (`docs/design/tr1_tr3.md`, `docs/design/tr2_tr5.md`). Remaining on
+the Trainer track (`trainer.md §10`): **TR4** (preset flop-subset solving with lean saves and resume; first slice
+of the Job Queue).
 
 **Waiting on the user**
 - **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
@@ -778,9 +785,9 @@ which can run in parallel, followed by **TR4** (flop-set batch solving).
 - **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
 
 **Proposed, not scheduled**
-- **Trainer remainder (TR2, TR4, TR5; trainer.md, tr1_tr3.md):** TR1 and TR3 are done; TR2 (flop-set families +
-  lean reader + prefetch), TR4 (preset flop-subset solving), and TR5 (iSolver Trainer window, replayer,
-  `trainer.sqlite`) remain. The user accepted the ten §11 defaults on 2026-12-12.
+- **Trainer remainder (TR4; trainer.md):** TR1, TR2, TR3, and TR5 are done; TR4 (preset flop-subset solving over
+  25/49/95/184 flops with lean saves and resume, first slice of the Job Queue) remains. The user accepted the ten
+  §11 defaults on 2026-12-12.
 - **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
 
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of

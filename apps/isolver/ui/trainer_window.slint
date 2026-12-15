@@ -1,0 +1,1555 @@
+// TR5: Trainer window (Analysis ▸ Trainer…; docs/design/trainer.md §8, docs/design/tr2_tr5.md).
+// Play against solved trees with Practice/Play feedback, 3-line cumulative graph (Actual, All-in adj,
+// AIVAT), session breakdowns, newest-first hand list, step-by-step Replayer with "Open in Browser",
+// and persistent trainer.sqlite sessions. Strictly on design tokens (0 raw px, 0 raw colours).
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    Accent, ActionColor, Border, CardColors, ChartColors, DataColors, Ink, Opacity, Radius, Size,
+    Space, Status, Stroke, Surface, ThemeSync, Type,
+    Body, Caption, Emphasis, Numeric, PanelHeader, Title, Tone,
+    ButtonVariant, PkButton, PkTab
+} from "tokens/tokens.slint";
+import { AppWindowBase } from "@shell-platform/app_window_base.slint";
+
+export struct TrSeatData {
+    seat: int,
+    seat-id: string,
+    stack-text: string,
+    bet-text: string,
+    card1: string,
+    card2: string,
+    suit1: int,       // 0..3 (c,d,h,s) or -1
+    suit2: int,
+    cards-visible: bool,
+    is-hero: bool,
+    is-button: bool,
+    is-actor: bool,
+    folded: bool,
+    all-in: bool,
+}
+
+export struct TrBoardCardData {
+    text: string,
+    rank: string,
+    suit: int,        // 0..3 (c,d,h,s) or -1
+    present: bool,
+}
+
+export struct TrActionData {
+    index: int,
+    label: string,
+    shortcut: string,
+    color-key: string,
+}
+
+export struct TrProbData {
+    label: string,
+    pct-text: string,
+    ev-text: string,
+    prob: float,
+    chosen: bool,
+    color-key: string,
+}
+
+export struct TrBreakdownData {
+    key: string,
+    hands: int,
+    actual-text: string,
+    allin-text: string,
+    aivat-text: string,
+    ev-loss-text: string,
+}
+
+export struct TrHandRowData {
+    hand-index: int,
+    hero-cards: string,
+    board-text: string,
+    pot-type: string,
+    actual-text: string,
+    aivat-text: string,
+    ev-loss-text: string,
+    has-mistake: bool,
+    selected: bool,
+}
+
+export struct TrStepData {
+    step-index: int,
+    summary: string,
+    source-label: string,
+    node-path: string,
+    is-hero: bool,
+    ev-loss-text: string,
+    has-ev-loss: bool,
+    active: bool,
+}
+
+export struct TrSessionRowData {
+    session-id: string,
+    name: string,
+    created: string,
+    mode-label: string,
+    hands: int,
+    actual-text: string,
+    aivat-text: string,
+    ev-loss-text: string,
+    active: bool,
+}
+
+component TrBadge inherits Rectangle {
+    in property <string> label;
+    in property <bool> accented: false;
+    in property <bool> warned: false;
+    visible: label != "";
+    height: Size.icon + Space.xxs;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: warned ? Status.warning : accented ? Accent.base : Border.subtle;
+    background: warned ? Status.warning-surface : accented ? Accent.base : Surface.control;
+
+    HorizontalLayout {
+        padding-left: Space.xs;
+        padding-right: Space.xs;
+        alignment: center;
+        Caption {
+            text: root.label;
+            tone: root.accented ? Tone.on-accent : Tone.primary;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TrMiniCard inherits Rectangle {
+    in property <string> text;
+    in property <int> suit: -1;
+    in property <bool> face-up: false;
+    in property <bool> empty-slot: false;
+
+    pure function suit-ink(s: int) -> color {
+        return s >= 0 && s < DataColors.suits.length ? DataColors.suits[s] : Ink.primary;
+    }
+
+    width: Size.control-h * 1.5;
+    height: Size.control-h * 1.9;
+    border-radius: Radius.control;
+    border-width: Stroke.hairline;
+    border-color: empty-slot ? Border.subtle : face-up ? Border.control : Border.field;
+    background: empty-slot ? Surface.base : face-up ? CardColors.face : CardColors.dead;
+
+    if face-up && text != "": Emphasis {
+        text: root.text;
+        color: root.suit-ink(root.suit);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if !face-up && !empty-slot: Caption {
+        text: "••";
+        tone: Tone.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component TrSeatCard inherits Rectangle {
+    in property <TrSeatData> seat;
+
+    min-width: Space.xxxl * 4 + Space.lg;
+    border-radius: Radius.panel;
+    border-width: seat.is-actor ? Stroke.thick : Stroke.hairline;
+    border-color: seat.is-actor ? Accent.focus : seat.is-hero ? Accent.base : Border.subtle;
+    background: seat.is-hero ? Surface.raised : Surface.base;
+    opacity: seat.folded ? Opacity.inactive : 1.0;
+
+    VerticalLayout {
+        padding: Space.sm;
+        spacing: Space.xs;
+
+        HorizontalLayout {
+            spacing: Space.xs;
+            if seat.is-button: Rectangle {
+                width: Size.icon;
+                height: Size.icon;
+                border-radius: Size.icon / 2;
+                background: Accent.base;
+                Caption {
+                    text: "D";
+                    tone: Tone.on-accent;
+                    font-weight: Type.semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Emphasis {
+                text: seat.seat-id + (seat.is-hero ? " (Hero)" : "");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if seat.all-in: TrBadge { label: "ALL-IN"; warned: true; }
+            if seat.folded: TrBadge { label: "FOLD"; }
+        }
+
+        HorizontalLayout {
+            spacing: Space.sm;
+            alignment: space-between;
+            Numeric {
+                text: seat.stack-text;
+                vertical-alignment: center;
+            }
+            if seat.bet-text != "": Caption {
+                text: "Bet " + seat.bet-text;
+                tone: Tone.link;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Space.xs;
+            alignment: center;
+            TrMiniCard {
+                text: seat.card1;
+                suit: seat.suit1;
+                face-up: seat.cards-visible && seat.card1 != "";
+                empty-slot: seat.folded && !seat.cards-visible;
+            }
+            TrMiniCard {
+                text: seat.card2;
+                suit: seat.suit2;
+                face-up: seat.cards-visible && seat.card2 != "";
+                empty-slot: seat.folded && !seat.cards-visible;
+            }
+        }
+    }
+}
+
+component TrActionButton inherits Rectangle {
+    in property <TrActionData> item;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    pure function swatch-for(k: string) -> ActionColor {
+        return k == "fold" ? DataColors.fold
+             : k == "check" ? DataColors.check
+             : k == "call" ? DataColors.call
+             : (k == "bet-le25" || k == "bet.le25") ? DataColors.bet-le25
+             : (k == "bet-le50" || k == "bet.le50") ? DataColors.bet-le50
+             : (k == "bet-le80" || k == "bet.le80") ? DataColors.bet-le80
+             : (k == "bet-le125" || k == "bet.le125") ? DataColors.bet-le125
+             : (k == "bet-over" || k == "bet.over") ? DataColors.bet-over
+             : k == "allin" ? DataColors.allin
+             : { fill: Surface.control, ink: Ink.primary };
+    }
+
+    private property <ActionColor> sw: root.swatch-for(root.item.color-key);
+
+    min-height: Size.toolbar-h + Space.xs;
+    min-width: Space.xxxl * 2 + Space.lg;
+    border-radius: Radius.control;
+    border-width: ta.has-hover ? Stroke.thick : Stroke.hairline;
+    border-color: ta.has-hover ? Accent.focus : Border.control;
+    background: sw.fill;
+    opacity: root.enabled ? 1.0 : Opacity.disabled;
+    accessible-role: AccessibleRole.button;
+    accessible-label: item.label;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.md;
+        padding-right: Space.md;
+        padding-top: Space.xs;
+        padding-bottom: Space.xs;
+        spacing: Space.xs;
+        alignment: center;
+        if item.shortcut != "": Rectangle {
+            width: Size.icon;
+            height: Size.icon;
+            border-radius: Radius.chip;
+            border-width: Stroke.hairline;
+            border-color: sw.ink;
+            background: transparent;
+            Caption {
+                text: item.shortcut;
+                color: sw.ink;
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Emphasis {
+            text: item.label;
+            color: sw.ink;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TrProbChip inherits Rectangle {
+    in property <TrProbData> item;
+
+    pure function swatch-for(k: string) -> ActionColor {
+        return k == "fold" ? DataColors.fold
+             : k == "check" ? DataColors.check
+             : k == "call" ? DataColors.call
+             : (k == "bet-le25" || k == "bet.le25") ? DataColors.bet-le25
+             : (k == "bet-le50" || k == "bet.le50") ? DataColors.bet-le50
+             : (k == "bet-le80" || k == "bet.le80") ? DataColors.bet-le80
+             : (k == "bet-le125" || k == "bet.le125") ? DataColors.bet-le125
+             : (k == "bet-over" || k == "bet.over") ? DataColors.bet-over
+             : k == "allin" ? DataColors.allin
+             : { fill: Surface.control, ink: Ink.primary };
+    }
+
+    private property <ActionColor> sw: root.swatch-for(root.item.color-key);
+
+    border-radius: Radius.chip;
+    border-width: item.chosen ? Stroke.thick : Stroke.hairline;
+    border-color: item.chosen ? Accent.focus : Border.control;
+    background: sw.fill;
+
+    VerticalLayout {
+        padding-left: Space.sm;
+        padding-right: Space.sm;
+        padding-top: Space.xxs;
+        padding-bottom: Space.xxs;
+        spacing: Space.none;
+        alignment: center;
+        Emphasis {
+            text: item.label + "  " + item.pct-text;
+            color: sw.ink;
+            horizontal-alignment: center;
+        }
+        if item.ev-text != "": Caption {
+            text: "EV " + item.ev-text;
+            color: sw.ink;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component TrainerWindow inherits AppWindowBase {
+    title: session-name != "" ? "Trainer — " + session-name : "Trainer";
+    preferred-width: Space.xxxl * 36;
+    preferred-height: Space.xxxl * 24;
+    min-width: Space.xxxl * 26;
+    min-height: Space.xxxl * 18;
+    background: Surface.base;
+
+    // ---- Table / Live session state
+    in property <bool> session-active: false;
+    in property <bool> hand-over: false;
+    in property <bool> hero-to-act: false;
+    in property <int> hand-index: 0;
+    in property <string> session-name: "Trainer";
+    in property <string> mode-label: "";
+    in property <string> feedback-label: "";
+    in property <string> source-label: "";
+    in property <string> pot-text: "";
+    in property <string> status-line: "";
+    in property <string> hand-result-line: "";
+    in property <[TrSeatData]> top-seats;
+    in property <[TrSeatData]> bottom-seats;
+    in property <[TrBoardCardData]> board;
+    in property <[TrActionData]> actions;
+
+    // ---- Feedback strip
+    in property <bool> feedback-visible: false;
+    in property <string> feedback-header: "";
+    in property <string> feedback-ev-loss: "";
+    in property <bool> feedback-has-ev-loss: false;
+    in property <bool> feedback-estimated: false;
+    in property <string> feedback-source: "";
+    in property <bool> feedback-can-open-browser: false;
+    in property <[TrProbData]> feedback-probs;
+
+    // ---- Session panel (graph, metrics, breakdowns, hand list)
+    in property <int> total-hands: 0;
+    in property <string> actual-summary: "0.0 bb";
+    in property <string> allin-summary: "0.0 bb";
+    in property <string> aivat-summary: "0.0 bb";
+    in property <string> variance-text: "—";
+    in property <string> ev-loss-summary: "0.00 bb/100";
+    in property <bool> aivat-estimated: false;
+
+    in property <float> graph-view-width: 360;
+    in property <float> graph-view-height: 140;
+    in property <string> actual-path: "";
+    in property <string> allin-path: "";
+    in property <string> aivat-path: "";
+    in property <float> graph-zero-y: 70;
+    in property <string> graph-min-label: "0.0 bb";
+    in property <string> graph-max-label: "0.0 bb";
+    in property <bool> graph-has-data: false;
+
+    in property <int> breakdown-tab: 0;  // 0 Seat, 1 Pot, 2 Street, 3 Source
+    in property <[TrBreakdownData]> breakdown-rows;
+    in property <[TrHandRowData]> hand-rows;
+
+    // ---- Replayer panel
+    in property <bool> replayer-active: false;
+    in property <int> replayer-hand-index: 0;
+    in property <int> replayer-step: 0;
+    in property <int> replayer-total-steps: 0;
+    in property <string> replayer-header: "";
+    in property <string> replayer-settlement: "";
+    in property <[TrStepData]> replayer-steps;
+    in property <string> replayer-detail-header: "";
+    in property <string> replayer-detail-ev-loss: "";
+    in property <bool> replayer-detail-has-ev-loss: false;
+    in property <bool> replayer-can-open-browser: false;
+    in property <[TrProbData]> replayer-probs;
+
+    // ---- Footer status
+    in property <string> status-message: "";
+
+    // ---- In-window New Session sheet
+    in-out property <bool> new-session-open: false;
+    in-out property <string> new-session-name: "Training Session";
+    in-out property <int> new-session-mode: 0;       // 0 Preflop Drill, 1 Postflop Drill, 2 End to End
+    in-out property <string> new-session-primary: "";
+    in-out property <string> new-session-postflop: "";
+    in property <[string]> library-solutions;
+    in-out property <int> new-session-library-index: -1;
+    in-out property <int> new-session-rotation: 0;   // 0 Fixed, 1 Rotating
+    in-out property <string> new-session-hero-seat: "0";
+    in-out property <string> new-session-start-path: "-";
+    in-out property <int> new-session-feedback: 0;   // 0 Practice, 1 Play
+    in-out property <int> new-session-flop-draw: 0;  // 0 Natural, 1 Uniform
+    in-out property <string> new-session-seed: "1";
+    in-out property <string> new-session-bot-speed: "250";
+    in property <string> new-session-error: "";
+
+    // ---- In-window Saved Sessions sheet
+    in-out property <bool> sessions-open: false;
+    in property <[TrSessionRowData]> saved-sessions;
+
+    // ---- Callbacks
+    callback open-new-session();
+    callback new-session-start();
+    callback new-session-cancel();
+    callback browse-primary();
+    callback browse-postflop();
+    callback browse-postflop-file();
+    callback library-solution-picked(int);
+
+    callback open-sessions();
+    callback sessions-close();
+    callback load-session(string);
+    callback delete-session(string);
+
+    callback action-clicked(int);
+    callback key-pressed(string) -> bool;
+    callback next-hand();
+    callback hand-selected(int);
+    callback breakdown-tab-changed(int);
+    callback graph-resized(length, length);
+
+    callback toggle-replayer();
+    callback replayer-first();
+    callback replayer-prev();
+    callback replayer-next();
+    callback replayer-last();
+    callback replayer-jump(int);
+    callback replayer-close();
+    callback open-in-browser(bool /* from-replayer */);
+
+    callback export-jsonl();
+    callback export-hh();
+
+    public function focus-table() { keys.focus(); }
+
+    ThemeSync {}
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if (root.new-session-open) {
+                if (ev.text == Key.Escape) {
+                    root.new-session-cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.sessions-open) {
+                if (ev.text == Key.Escape) {
+                    root.sessions-close();
+                    return accept;
+                }
+                return reject;
+            }
+            if (ev.modifiers.control || ev.modifiers.meta || ev.modifiers.alt) { return reject; }
+            if (ev.text == "") { return reject; }
+            if (ev.text == Key.Escape && root.replayer-active) {
+                root.replayer-close();
+                return accept;
+            }
+            if (ev.text == Key.LeftArrow && root.replayer-active) {
+                root.replayer-prev();
+                return accept;
+            }
+            if (ev.text == Key.RightArrow && root.replayer-active) {
+                root.replayer-next();
+                return accept;
+            }
+            if ((ev.text == Key.Space || ev.text == Key.Return) && root.hand-over && !root.replayer-active) {
+                root.next-hand();
+                return accept;
+            }
+            if (root.hero-to-act && !root.replayer-active) {
+                return root.key-pressed(ev.text) ? accept : reject;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: Space.sm;
+            spacing: Space.sm;
+
+            // ---- Top toolbar
+            Rectangle {
+                background: Surface.raised;
+                border-radius: Radius.panel;
+                border-width: Stroke.hairline;
+                border-color: Border.subtle;
+                clip: true;
+
+                HorizontalLayout {
+                    padding: Space.sm;
+                    spacing: Space.xs;
+
+                    PanelHeader {
+                        text: root.session-name != "" ? root.session-name : "Trainer";
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: Space.none;
+                        overflow: elide;
+                    }
+                    if root.mode-label != "": TrBadge { label: root.mode-label; }
+                    if root.source-label != "": TrBadge { label: root.source-label; accented: true; }
+                    if root.feedback-label != "": TrBadge { label: root.feedback-label; }
+
+                    PkButton {
+                        text: "New Session";
+                        variant: root.session-active ? ButtonVariant.toolbar : ButtonVariant.primary;
+                        clicked => { root.open-new-session(); }
+                    }
+                    PkButton {
+                        text: "Sessions";
+                        variant: ButtonVariant.toolbar;
+                        clicked => { root.open-sessions(); }
+                    }
+                    PkButton {
+                        text: "Replayer";
+                        variant: ButtonVariant.toolbar;
+                        checked: root.replayer-active;
+                        enabled: root.total-hands > 0 || root.replayer-active;
+                        clicked => { root.toggle-replayer(); }
+                    }
+                    PkButton {
+                        text: "JSONL";
+                        variant: ButtonVariant.toolbar;
+                        enabled: root.total-hands > 0;
+                        clicked => { root.export-jsonl(); }
+                    }
+                    PkButton {
+                        text: "HH";
+                        variant: ButtonVariant.toolbar;
+                        enabled: root.total-hands > 0;
+                        clicked => { root.export-hh(); }
+                    }
+                    PkButton {
+                        text: "Next Hand";
+                        variant: root.hand-over && !root.replayer-active ? ButtonVariant.primary : ButtonVariant.secondary;
+                        enabled: root.session-active && !root.replayer-active;
+                        clicked => { root.next-hand(); }
+                    }
+                }
+            }
+
+            // ---- Main 2-column content area
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: Space.sm;
+
+                // ---- Left column: Table + Action Bar + Feedback
+                VerticalLayout {
+                    horizontal-stretch: 3;
+                    spacing: Space.sm;
+
+                    // Table surface
+                    Rectangle {
+                        vertical-stretch: 2;
+                        background: Surface.raised;
+                        border-radius: Radius.panel;
+                        border-width: Stroke.hairline;
+                        border-color: Border.subtle;
+                        clip: true;
+
+                        if !root.session-active && !root.replayer-active: VerticalLayout {
+                            alignment: center;
+                            padding: Space.xl;
+                            spacing: Space.md;
+                            Title {
+                                text: "Practice Trainer";
+                                horizontal-alignment: center;
+                            }
+                            Body {
+                                text: root.total-hands > 0
+                                    ? "Saved session loaded — click a hand on the right to replay"
+                                    : "Start a new session or load a saved session to drill against your solved trees.";
+                                tone: Tone.muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: Space.sm;
+                                PkButton {
+                                    text: "New Session…";
+                                    variant: ButtonVariant.primary;
+                                    clicked => { root.open-new-session(); }
+                                }
+                                PkButton {
+                                    text: "Saved Sessions";
+                                    clicked => { root.open-sessions(); }
+                                }
+                            }
+                        }
+
+                        if root.session-active || root.replayer-active: VerticalLayout {
+                            padding: Space.md;
+                            spacing: Space.md;
+
+                            // Status strip inside table
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Emphasis {
+                                    text: root.status-line;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if root.hand-result-line != "" && !root.replayer-active: Emphasis {
+                                    text: root.hand-result-line;
+                                    tone: Tone.link;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // Top seats (opponents) — horizontally scrollable for 6-max / 9-max
+                            if root.top-seats.length > 0: top-seats-box := Rectangle {
+                                height: top-seats-row.preferred-height + (top-seats-row.preferred-width > self.width ? Space.lg : Space.none);
+                                clip: true;
+
+                                ScrollView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewport-width: Math.max(top-seats-box.width, top-seats-row.preferred-width);
+                                    viewport-height: top-seats-row.preferred-height;
+
+                                    top-seats-row := HorizontalLayout {
+                                        width: Math.max(top-seats-box.width, self.preferred-width);
+                                        height: self.preferred-height;
+                                        alignment: center;
+                                        spacing: Space.sm;
+                                        for s in root.top-seats: TrSeatCard { seat: s; }
+                                    }
+                                }
+                            }
+
+                            // Center felt: Pot + 5 board slots
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: Space.xxxl * 3 + Space.lg;
+                                background: Surface.sunken;
+                                border-radius: Radius.panel;
+                                border-width: Stroke.hairline;
+                                border-color: Border.subtle;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    padding: Space.md;
+                                    spacing: Space.sm;
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: Space.sm;
+                                        PanelHeader {
+                                            text: root.pot-text != "" ? "Pot: " + root.pot-text : "Pot: 0";
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: Space.xs;
+                                        for c in root.board: TrMiniCard {
+                                            text: c.text;
+                                            suit: c.suit;
+                                            face-up: c.present;
+                                            empty-slot: !c.present;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Bottom seat (Hero)
+                            if root.bottom-seats.length > 0: HorizontalLayout {
+                                alignment: center;
+                                spacing: Space.sm;
+                                for s in root.bottom-seats: TrSeatCard { seat: s; }
+                            }
+                        }
+                    }
+
+                    // Action bar
+                    Rectangle {
+                        min-height: Size.toolbar-h + Space.md * 2;
+                        background: Surface.raised;
+                        border-radius: Radius.panel;
+                        border-width: Stroke.hairline;
+                        border-color: Border.subtle;
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding: Space.sm;
+                            spacing: Space.xs;
+                            alignment: center;
+
+                            if !root.replayer-active && root.hero-to-act && root.actions.length > 0: actions-box := Rectangle {
+                                horizontal-stretch: 1;
+                                height: actions-row.preferred-height + (actions-row.preferred-width > self.width ? Space.lg : Space.none);
+                                clip: true;
+
+                                ScrollView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewport-width: Math.max(actions-box.width, actions-row.preferred-width);
+                                    viewport-height: actions-row.preferred-height;
+
+                                    actions-row := HorizontalLayout {
+                                        width: Math.max(actions-box.width, self.preferred-width);
+                                        height: self.preferred-height;
+                                        spacing: Space.xs;
+                                        alignment: center;
+                                        for a in root.actions: TrActionButton {
+                                            item: a;
+                                            clicked => { root.action-clicked(a.index); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !root.replayer-active && root.hand-over: HorizontalLayout {
+                                spacing: Space.md;
+                                alignment: center;
+                                Body {
+                                    text: root.hand-result-line != "" ? root.hand-result-line : "Hand complete.";
+                                    vertical-alignment: center;
+                                }
+                                PkButton {
+                                    text: "Next Hand (Space)";
+                                    variant: ButtonVariant.primary;
+                                    clicked => { root.next-hand(); }
+                                }
+                            }
+
+                            if !root.replayer-active && root.session-active && !root.hero-to-act && !root.hand-over: Caption {
+                                text: "Opponent acting…";
+                                vertical-alignment: center;
+                            }
+
+                            if !root.replayer-active && !root.session-active: Caption {
+                                text: "Keyboard shortcuts: 1–9 actions, F fold, C call, K check, Space next hand.";
+                                vertical-alignment: center;
+                            }
+
+                            if root.replayer-active: Caption {
+                                text: "Replayer active — use ← / → to step or Esc to close.";
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Practice / Play feedback strip
+                    if root.feedback-visible && !root.replayer-active: Rectangle {
+                        background: Surface.raised;
+                        border-radius: Radius.panel;
+                        border-width: Stroke.hairline;
+                        border-color: Border.subtle;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: Space.sm;
+                            spacing: Space.xs;
+
+                            HorizontalLayout {
+                                spacing: Space.sm;
+                                Emphasis {
+                                    text: root.feedback-header;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.feedback-has-ev-loss: Caption {
+                                    text: "EV loss: " + root.feedback-ev-loss;
+                                    tone: Tone.danger;
+                                    font-weight: Type.semibold;
+                                    vertical-alignment: center;
+                                }
+                                if root.feedback-estimated: TrBadge { label: "estimated"; warned: true; }
+                                if root.feedback-source != "": TrBadge { label: root.feedback-source; }
+                                PkButton {
+                                    text: "Open in Browser";
+                                    variant: ButtonVariant.toolbar;
+                                    enabled: root.feedback-can-open-browser;
+                                    clicked => { root.open-in-browser(false); }
+                                }
+                            }
+
+                            if root.feedback-probs.length > 0: probs-box := Rectangle {
+                                height: probs-row.preferred-height + (probs-row.preferred-width > self.width ? Space.lg : Space.none);
+                                clip: true;
+
+                                ScrollView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewport-width: Math.max(probs-box.width, probs-row.preferred-width);
+                                    viewport-height: probs-row.preferred-height;
+
+                                    probs-row := HorizontalLayout {
+                                        width: Math.max(probs-box.width, self.preferred-width);
+                                        height: self.preferred-height;
+                                        spacing: Space.xs;
+                                        alignment: start;
+                                        for p in root.feedback-probs: TrProbChip { item: p; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Right column: Session Panel OR Replayer Panel
+                Rectangle {
+                    horizontal-stretch: 2;
+                    min-width: Space.xxxl * 11;
+                    background: Surface.raised;
+                    border-radius: Radius.panel;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    clip: true;
+
+                    // ---- Session Panel
+                    if !root.replayer-active: VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.sm;
+
+                        // Graph header & legend
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            PanelHeader {
+                                text: "Session";
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: Space.xxs;
+                                alignment: center;
+                                Rectangle {
+                                    width: Space.sm;
+                                    height: Space.sm;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: Radius.chip;
+                                    background: ChartColors.series[0];
+                                }
+                                Caption { text: "Actual"; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.xxs;
+                                alignment: center;
+                                Rectangle {
+                                    width: Space.sm;
+                                    height: Space.sm;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: Radius.chip;
+                                    background: ChartColors.series[1];
+                                }
+                                Caption { text: "All-in"; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.xxs;
+                                alignment: center;
+                                Rectangle {
+                                    width: Space.sm;
+                                    height: Space.sm;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: Radius.chip;
+                                    background: ChartColors.series[2];
+                                }
+                                Caption { text: "AIVAT"; vertical-alignment: center; }
+                            }
+                            if root.aivat-estimated: TrBadge { label: "est."; warned: true; }
+                        }
+
+                        // 3-line cumulative SVG graph
+                        Rectangle {
+                            height: Space.xxxl * 4 + Space.md;
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            clip: true;
+
+                            changed width => { root.graph-resized(self.width, self.height); }
+                            changed height => { root.graph-resized(self.width, self.height); }
+                            init => { root.graph-resized(self.width, self.height); }
+
+                            // Zero reference line
+                            Rectangle {
+                                x: Space.none;
+                                y: parent.height * (root.graph-zero-y / Math.max(1, root.graph-view-height)) - Stroke.hairline / 2;
+                                width: parent.width;
+                                height: Stroke.hairline;
+                                background: Border.control;
+                            }
+
+                            if root.graph-has-data && root.actual-path != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: root.graph-view-width;
+                                viewbox-height: root.graph-view-height;
+                                commands: root.actual-path;
+                                stroke: ChartColors.series[0];
+                                stroke-width: Stroke.thick;
+                                fill: transparent;
+                            }
+                            if root.graph-has-data && root.allin-path != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: root.graph-view-width;
+                                viewbox-height: root.graph-view-height;
+                                commands: root.allin-path;
+                                stroke: ChartColors.series[1];
+                                stroke-width: Stroke.thick;
+                                fill: transparent;
+                            }
+                            if root.graph-has-data && root.aivat-path != "": Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-width: root.graph-view-width;
+                                viewbox-height: root.graph-view-height;
+                                commands: root.aivat-path;
+                                stroke: ChartColors.series[2];
+                                stroke-width: Stroke.thick;
+                                fill: transparent;
+                            }
+
+                            Caption {
+                                x: Space.xs;
+                                y: Space.xxs;
+                                text: root.graph-max-label;
+                            }
+                            Caption {
+                                x: Space.xs;
+                                y: parent.height - self.height - Space.xxs;
+                                text: root.graph-min-label;
+                            }
+
+                            if !root.graph-has-data: Caption {
+                                text: "Play hands to plot cumulative results";
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Summary metrics
+                        Rectangle {
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+
+                            VerticalLayout {
+                                padding: Space.xs;
+                                spacing: Space.xxs;
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    Caption { text: "Actual"; width: Space.xxxl * 2; vertical-alignment: center; }
+                                    Numeric { text: root.actual-summary; horizontal-stretch: 1; overflow: elide; }
+                                    Caption { text: "Hands: " + root.total-hands; vertical-alignment: center; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    Caption { text: "All-in adj"; width: Space.xxxl * 2; vertical-alignment: center; }
+                                    Numeric { text: root.allin-summary; horizontal-stretch: 1; overflow: elide; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    Caption { text: "AIVAT"; width: Space.xxxl * 2; vertical-alignment: center; }
+                                    Numeric { text: root.aivat-summary; horizontal-stretch: 1; overflow: elide; }
+                                    Caption { text: root.variance-text; vertical-alignment: center; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Space.sm;
+                                    Caption { text: "EV loss"; width: Space.xxxl * 2; vertical-alignment: center; }
+                                    Numeric { text: root.ev-loss-summary; horizontal-stretch: 1; overflow: elide; }
+                                }
+                            }
+                        }
+
+                        // Breakdown tabs + table
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            PkTab { text: "Seat"; active: root.breakdown-tab == 0; horizontal-stretch: 1; clicked => { root.breakdown-tab-changed(0); } }
+                            PkTab { text: "Pot"; active: root.breakdown-tab == 1; horizontal-stretch: 1; clicked => { root.breakdown-tab-changed(1); } }
+                            PkTab { text: "Street"; active: root.breakdown-tab == 2; horizontal-stretch: 1; clicked => { root.breakdown-tab-changed(2); } }
+                            PkTab { text: "Source"; active: root.breakdown-tab == 3; horizontal-stretch: 1; clicked => { root.breakdown-tab-changed(3); } }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            min-height: Space.xxxl * 3;
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            clip: true;
+
+                            VerticalLayout {
+                                padding: Space.xs;
+                                spacing: Space.xxs;
+
+                                HorizontalLayout {
+                                    spacing: Space.xs;
+                                    Caption { text: "Group"; font-weight: Type.semibold; horizontal-stretch: 1.2; overflow: elide; }
+                                    Caption { text: "N"; font-weight: Type.semibold; width: Size.control-h * 1.5; horizontal-alignment: right; }
+                                    Caption { text: "Actual (bb/100)"; font-weight: Type.semibold; horizontal-stretch: 1; horizontal-alignment: right; overflow: elide; }
+                                    Caption { text: "AIVAT (bb/100)"; font-weight: Type.semibold; horizontal-stretch: 1; horizontal-alignment: right; overflow: elide; }
+                                    Caption { text: "Loss (bb/100)"; font-weight: Type.semibold; horizontal-stretch: 1; horizontal-alignment: right; overflow: elide; }
+                                }
+                                Rectangle { height: Stroke.hairline; background: Border.subtle; }
+
+                                ScrollView {
+                                    vertical-stretch: 1;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        spacing: Space.xxs;
+                                        for row in root.breakdown-rows: HorizontalLayout {
+                                            height: Size.row-h;
+                                            spacing: Space.xs;
+                                            Caption { text: row.key; tone: Tone.primary; horizontal-stretch: 1.2; vertical-alignment: center; overflow: elide; }
+                                            Caption { text: "\{row.hands}"; width: Size.control-h * 1.5; horizontal-alignment: right; vertical-alignment: center; }
+                                            Caption { text: row.actual-text; tone: Tone.primary; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                            Caption { text: row.aivat-text; tone: Tone.primary; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                            Caption { text: row.ev-loss-text; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                        }
+                                        if root.breakdown-rows.length == 0: Caption {
+                                            text: "No breakdown data yet.";
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hand list (newest first)
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            Emphasis { text: "Hands (" + root.total-hands + ")"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Caption { text: "Click to replay"; vertical-alignment: center; }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 2;
+                            min-height: Space.xxxl * 4;
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            clip: true;
+
+                            ScrollView {
+                                VerticalLayout {
+                                    padding: Space.xs;
+                                    spacing: Space.xxs;
+                                    alignment: start;
+
+                                    for h in root.hand-rows: Rectangle {
+                                        min-height: Size.row-h + Space.xs;
+                                        border-radius: Radius.chip;
+                                        border-width: Stroke.hairline;
+                                        border-color: h.selected ? Accent.base : (hta.has-hover ? Border.control : transparent);
+                                        background: h.selected ? Surface.control : (hta.has-hover ? Surface.raised : transparent);
+
+                                        hta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.hand-selected(h.hand-index); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: Space.xs;
+                                            padding-right: Space.xs;
+                                            spacing: Space.xs;
+                                            Caption { text: "#" + (h.hand-index + 1); width: Size.control-h * 1.5; vertical-alignment: center; }
+                                            Caption { text: h.hero-cards; tone: Tone.primary; font-family: Type.family-mono; width: Size.control-h * 2.2; vertical-alignment: center; }
+                                            Caption { text: h.board-text; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                            Caption { text: h.actual-text; tone: Tone.primary; width: Size.control-h * 2.5; horizontal-alignment: right; vertical-alignment: center; }
+                                            Caption {
+                                                text: h.ev-loss-text;
+                                                tone: h.has-mistake ? Tone.danger : Tone.muted;
+                                                font-weight: h.has-mistake ? Type.semibold : Type.regular;
+                                                width: Size.control-h * 2.5;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    if root.hand-rows.length == 0: Caption {
+                                        text: "Completed hands will appear here.";
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- Replayer Panel
+                    if root.replayer-active: VerticalLayout {
+                        padding: Space.sm;
+                        spacing: Space.sm;
+
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            PanelHeader {
+                                text: root.replayer-header != "" ? root.replayer-header : "Replayer";
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            PkButton {
+                                text: "Close";
+                                variant: ButtonVariant.toolbar;
+                                clicked => { root.replayer-close(); }
+                            }
+                        }
+
+                        if root.replayer-settlement != "": Caption {
+                            text: root.replayer-settlement;
+                            tone: Tone.primary;
+                            wrap: word-wrap;
+                        }
+
+                        // Step controls
+                        HorizontalLayout {
+                            spacing: Space.xs;
+                            PkButton { text: "|<"; variant: ButtonVariant.toolbar; enabled: root.replayer-step > 0; clicked => { root.replayer-first(); } }
+                            PkButton { text: "<"; variant: ButtonVariant.toolbar; enabled: root.replayer-step > 0; clicked => { root.replayer-prev(); } }
+                            Caption {
+                                text: root.replayer-total-steps > 0
+                                    ? "Step " + (root.replayer-step + 1) + " / " + root.replayer-total-steps
+                                    : "Step 0 / 0";
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            PkButton { text: ">"; variant: ButtonVariant.toolbar; enabled: root.replayer-step + 1 < root.replayer-total-steps; clicked => { root.replayer-next(); } }
+                            PkButton { text: ">|"; variant: ButtonVariant.toolbar; enabled: root.replayer-step + 1 < root.replayer-total-steps; clicked => { root.replayer-last(); } }
+                        }
+
+                        // Decision step list
+                        Rectangle {
+                            vertical-stretch: 2;
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+                            clip: true;
+
+                            ScrollView {
+                                VerticalLayout {
+                                    padding: Space.xs;
+                                    spacing: Space.xxs;
+                                    alignment: start;
+
+                                    for st in root.replayer-steps: Rectangle {
+                                        min-height: Size.row-h + Space.xs;
+                                        border-radius: Radius.chip;
+                                        border-width: Stroke.hairline;
+                                        border-color: st.active ? Accent.base : (sta.has-hover ? Border.control : transparent);
+                                        background: st.active ? Surface.control : (sta.has-hover ? Surface.raised : transparent);
+
+                                        sta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.replayer-jump(st.step-index); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: Space.xs;
+                                            padding-right: Space.xs;
+                                            spacing: Space.xs;
+                                            Caption {
+                                                text: (st.step-index + 1) + ".";
+                                                width: Size.icon;
+                                                vertical-alignment: center;
+                                            }
+                                            Caption {
+                                                text: st.summary;
+                                                tone: Tone.primary;
+                                                font-weight: st.is-hero ? Type.semibold : Type.regular;
+                                                horizontal-stretch: 1;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            if st.has-ev-loss: Caption {
+                                                text: st.ev-loss-text;
+                                                tone: Tone.danger;
+                                                font-weight: Type.semibold;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    if root.replayer-steps.length == 0: Caption {
+                                        text: "No decision steps recorded for this hand.";
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Selected step solver strategy + Open in Browser
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Surface.sunken;
+                            border-radius: Radius.chip;
+                            border-width: Stroke.hairline;
+                            border-color: Border.subtle;
+
+                            VerticalLayout {
+                                padding: Space.sm;
+                                spacing: Space.xs;
+
+                                HorizontalLayout {
+                                    spacing: Space.xs;
+                                    Emphasis {
+                                        text: root.replayer-detail-header != "" ? root.replayer-detail-header : "Solver strategy";
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if root.replayer-detail-has-ev-loss: Caption {
+                                        text: "Loss " + root.replayer-detail-ev-loss;
+                                        tone: Tone.danger;
+                                        font-weight: Type.semibold;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                if root.replayer-probs.length > 0: ScrollView {
+                                    vertical-stretch: 1;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        spacing: Space.xs;
+                                        for p in root.replayer-probs: TrProbChip { item: p; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: end;
+                                    PkButton {
+                                        text: "Open in Browser";
+                                        variant: ButtonVariant.primary;
+                                        enabled: root.replayer-can-open-browser;
+                                        clicked => { root.open-in-browser(true); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Footer status bar
+            if root.status-message != "": Caption {
+                text: root.status-message;
+                overflow: elide;
+            }
+        }
+    }
+
+    // ---- In-window New Session sheet
+    if root.new-session-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Surface.scrim;
+
+        TouchArea {}
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(parent.width - Space.xxxl, Space.xxxl * 18);
+            height: Math.min(parent.height - Space.xxxl, Space.xxxl * 17);
+            background: Surface.raised;
+            border-radius: Radius.panel;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            drop-shadow-blur: Space.xl;
+            drop-shadow-color: Surface.shadow;
+            clip: true;
+
+            FocusScope {
+                focus-on-click: false;
+                width: parent.width;
+                height: parent.height;
+                key-pressed(ev) => {
+                    if (ev.text == Key.Escape) {
+                        root.new-session-cancel();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                    padding: Space.lg;
+                    spacing: Space.sm;
+                    alignment: start;
+
+                    Title { text: "New Training Session"; }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Session Name"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-name; placeholder-text: "Training Session"; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Mode"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["Preflop Drill", "Postflop Drill", "End to End"];
+                            current-index <=> root.new-session-mode;
+                        }
+                    }
+
+                    if root.library-solutions.length > 0: HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Library Solution"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: root.library-solutions;
+                            current-index <=> root.new-session-library-index;
+                            selected => { root.library-solution-picked(self.current-index); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Primary Solution"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-primary; placeholder-text: "/path/to/solution.isol"; }
+                        PkButton { text: "Browse…"; clicked => { root.browse-primary(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Postflop Path(s)"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-postflop; placeholder-text: "Optional folder or .isol file(s)"; }
+                        PkButton { text: "Folder…"; clicked => { root.browse-postflop(); } }
+                        PkButton { text: "File…"; clicked => { root.browse-postflop-file(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Seat & Rotation"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["Fixed", "Rotating"];
+                            current-index <=> root.new-session-rotation;
+                        }
+                        Caption { text: "Seat"; vertical-alignment: center; }
+                        LineEdit { width: Space.xxxl * 2; text <=> root.new-session-hero-seat; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Start Path"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-start-path; placeholder-text: "- (root)"; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Feedback Mode"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["Practice", "Play"];
+                            current-index <=> root.new-session-feedback;
+                        }
+                        Caption { text: "Flop Draw"; vertical-alignment: center; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            model: ["Natural", "Uniform"];
+                            current-index <=> root.new-session-flop-draw;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        Caption { text: "Seed"; width: Space.xxxl * 3 + Space.md; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-seed; }
+                        Caption { text: "Bot Speed (ms)"; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.new-session-bot-speed; }
+                    }
+
+                    if root.new-session-error != "": Caption {
+                        text: root.new-session-error;
+                        tone: Tone.danger;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        alignment: end;
+                        PkButton {
+                            text: "Cancel";
+                            clicked => { root.new-session-cancel(); }
+                        }
+                        PkButton {
+                            text: "Start Session";
+                            variant: ButtonVariant.primary;
+                            clicked => { root.new-session-start(); }
+                        }
+                    }
+                }
+                }
+            }
+        }
+    }
+
+    // ---- In-window Saved Sessions sheet
+    if root.sessions-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Surface.scrim;
+
+        TouchArea {}
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(parent.width - Space.xxxl, Space.xxxl * 20);
+            height: Math.min(parent.height - Space.xxxl, Space.xxxl * 15);
+            background: Surface.raised;
+            border-radius: Radius.panel;
+            border-width: Stroke.hairline;
+            border-color: Border.subtle;
+            drop-shadow-blur: Space.xl;
+            drop-shadow-color: Surface.shadow;
+            clip: true;
+
+            FocusScope {
+                focus-on-click: false;
+                width: parent.width;
+                height: parent.height;
+                key-pressed(ev) => {
+                    if (ev.text == Key.Escape) {
+                        root.sessions-close();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                VerticalLayout {
+                padding: Space.lg;
+                spacing: Space.sm;
+
+                Title { text: "Saved Training Sessions"; }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Surface.sunken;
+                    border-radius: Radius.chip;
+                    border-width: Stroke.hairline;
+                    border-color: Border.subtle;
+                    clip: true;
+
+                    if root.saved-sessions.length == 0: VerticalLayout {
+                        alignment: center;
+                        padding: Space.xl;
+                        Body {
+                            text: "No saved sessions yet.";
+                            tone: Tone.muted;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if root.saved-sessions.length > 0: ScrollView {
+                        VerticalLayout {
+                            padding: Space.xs;
+                            spacing: Space.xs;
+                            alignment: start;
+
+                            for s in root.saved-sessions: Rectangle {
+                                border-radius: Radius.chip;
+                                border-width: Stroke.hairline;
+                                border-color: s.active ? Accent.base : Border.subtle;
+                                background: s.active ? Surface.control : Surface.raised;
+
+                                HorizontalLayout {
+                                    padding: Space.sm;
+                                    spacing: Space.sm;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Space.xxs;
+                                        HorizontalLayout {
+                                            spacing: Space.xs;
+                                            Emphasis { text: s.name; vertical-alignment: center; overflow: elide; }
+                                            TrBadge { label: s.mode-label; }
+                                            Caption { text: s.hands + " hands"; vertical-alignment: center; }
+                                        }
+                                        Caption {
+                                            text: s.created + " · Actual " + s.actual-text + " · AIVAT " + s.aivat-text + " · Loss " + s.ev-loss-text;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    PkButton {
+                                        text: "Load";
+                                        variant: ButtonVariant.primary;
+                                        clicked => { root.load-session(s.session-id); }
+                                    }
+                                    PkButton {
+                                        text: "Delete";
+                                        variant: ButtonVariant.danger;
+                                        clicked => { root.delete-session(s.session-id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    PkButton {
+                        text: "Close";
+                        clicked => { root.sessions-close(); }
+                    }
+                }
+            }
+            }
+        }
+    }
+}

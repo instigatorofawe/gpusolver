@@ -43,7 +43,8 @@ class Library {
   std::string list_json(const std::string& query_json);  // gs.store.query/1 -> gs.store.list/1
   std::string get_json(const std::string& solution_id);  // gs.store.list/1, 0 or 1 record (+ spot, provenance)
   api::Status set_tags(const std::string& solution_id, const api::StringVec& tags);
-  std::string tags_json();  // gs.store.tags/1
+  std::string tags_json();      // gs.store.tags/1
+  std::string families_json();  // gs.store.families/1 (TR2: flop-set families + coverage)
   api::Status remove(const std::string& solution_id, bool delete_file);
 
  private:

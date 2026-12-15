@@ -106,13 +106,16 @@ api::Status parse_search(const std::string& text, std::vector<Token>& out) {
     } else if (key == "spot") {
       tok.kind = Token::kSpot;
       tok.value = val;
+    } else if (key == "family") {
+      tok.kind = Token::kFamily;
+      tok.value = val;
     } else if (key == "engine") {
       tok.kind = Token::kEngine;
       tok.value = val;
     } else if (key == "mode") {
       const std::string m = lower(val);
-      if (m != "standard" && m != "full" && m != "no_rivers" && m != "no_turns")
-        return invalid("mode: standard, full, no_rivers or no_turns: " + t, t);
+      if (m != "standard" && m != "full" && m != "no_rivers" && m != "no_turns" && m != "preflop_only")
+        return invalid("mode: standard, full, no_rivers, no_turns or preflop_only: " + t, t);
       tok.kind = Token::kMode;
       tok.value = m;
     } else if (key == "is") {
@@ -144,9 +147,12 @@ api::Status parse_query(const std::string& text, Query& q) {
     if (k == "text") {
       if (!m.is_string()) return type_error("a string");
       if (api::Status st = parse_search(m.as_string(), q.tokens); !st.ok()) return st;
-    } else if (k == "solution_id" || k == "spot_key" || k == "folder") {
+    } else if (k == "solution_id" || k == "spot_key" || k == "family_key" || k == "folder") {
       if (!m.is_string()) return type_error("a string");
-      (k == "solution_id" ? q.solution_id : k == "spot_key" ? q.spot_key : q.folder) = m.as_string();
+      (k == "solution_id" ? q.solution_id
+       : k == "spot_key"  ? q.spot_key
+       : k == "family_key" ? q.family_key
+                           : q.folder) = m.as_string();
     } else if (k == "tags") {
       if (!m.is_array()) return type_error("an array of strings");
       for (const json::Value& t : m.as_array()) {
@@ -225,6 +231,7 @@ bool token_matches(const Token& t, const Record& r) {
     case Token::kBoardCards: return board_matches(t, r.board);
     case Token::kTag: return has_tag(r, t.value);
     case Token::kSpot: return r.spot_key == t.value;
+    case Token::kFamily: return !r.family_key.empty() && r.family_key.rfind(t.value, 0) == 0;
     case Token::kEngine: return r.engine == t.value;
     case Token::kMode: return r.save_mode == t.value;
     case Token::kExploLt: return r.exploitability_pct && *r.exploitability_pct < t.number;
@@ -244,6 +251,7 @@ bool token_matches(const Token& t, const Record& r) {
 bool matches(const Query& q, const Record& r) {
   if (q.solution_id && r.solution_id != *q.solution_id) return false;
   if (q.spot_key && r.spot_key != *q.spot_key) return false;
+  if (q.family_key && r.family_key != *q.family_key) return false;
   for (const std::string& t : q.tags)
     if (!has_tag(r, t)) return false;
   if (q.folder) {

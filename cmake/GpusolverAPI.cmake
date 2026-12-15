@@ -109,18 +109,29 @@ include(GpusolverMccfr)
 # Exact 3-way postflop NLHE engine (gpusolver_mw3).
 include(GpusolverMw3)
 
-# TR1 + TR3: gs::practice trainer engine (dealer, sources, table state, AIVAT scoring, HH formatters).
+# TR1 + TR2 + TR3 + TR5: gs::practice trainer engine (dealer, sources, table state, lean reader, prefetcher,
+# AIVAT scoring, HH formatters, and trainer.sqlite persistence).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/schemas/gs.trainer.v1.sql)
+file(READ ${PROJECT_SOURCE_DIR}/schemas/gs.trainer.v1.sql GPUSOLVER_TRAINER_SQL)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/practice/trainer_sql.inc
+  "// Generated from schemas/gs.trainer.v1.sql by cmake/GpusolverAPI.cmake. Do not edit.\n"
+  "static const char kTrainerSql[] = R\"gstr(${GPUSOLVER_TRAINER_SQL})gstr\";\n")
 add_library(gpusolver_practice STATIC
   src/practice/dealer.cpp
   src/practice/format.cpp
+  src/practice/lean_reader.cpp
+  src/practice/prefetch.cpp
   src/practice/scoring.cpp
   src/practice/source.cpp
-  src/practice/table.cpp)
+  src/practice/table.cpp
+  src/practice/trainer_store.cpp)
 target_include_directories(gpusolver_practice PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(gpusolver_practice PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(gpusolver_practice SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/json)
 target_link_libraries(gpusolver_practice
   PUBLIC  gpusolver_session gpusolver_spot gpusolver_gsol gpusolver_nav gpusolver_hu gpusolver_core
-  PRIVATE gs_mccfr_rules gs_abs gs_equity gs_pushfold gpusolver_mccfr gpusolver_mw3 gpusolver_options)
+  PRIVATE gs_mccfr_rules gs_abs gs_equity gs_pushfold gpusolver_mccfr gpusolver_mw3 gpusolver_zstd
+          gpusolver_sqlite gpusolver_options)
 
 add_library(gpusolver_api STATIC
   src/api/abstraction_build.cpp  # UA7: abstraction builds, files, import, delete

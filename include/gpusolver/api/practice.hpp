@@ -15,10 +15,13 @@
 
 namespace gs::api {
 class PracticeTable;
+class TrainerStore;
 }  // namespace gs::api
 
 void gs_api_practice_retain(gs::api::PracticeTable*) noexcept;
 void gs_api_practice_release(gs::api::PracticeTable*) noexcept;
+void gs_api_trainer_store_retain(gs::api::TrainerStore*) noexcept;
+void gs_api_trainer_store_release(gs::api::TrainerStore*) noexcept;
 
 namespace gs::api {
 
@@ -195,6 +198,11 @@ PracticeTable* practice_open(Solution* primary, const SolutionPtrVec& postflop_s
                              const PracticeOptions& opts, Status& out) noexcept SWIFT_RETURNS_RETAINED;
 PracticeTable* practice_open(Solution* primary, const PracticeOptions& opts, Status& out) noexcept
     SWIFT_RETURNS_RETAINED;
+// TR2 (docs/design/trainer.md §7.2): opens a practice table directly from solution file paths using the lean
+// strategy-only reader (no solver arena) for hu_postflop / mw3_postflop / nlhe_postflop3 files and a
+// background prefetching loader for multi-flop sets.
+PracticeTable* practice_open_files(const std::string& primary_file, const StringVec& postflop_files,
+                                   const PracticeOptions& opts, Status& out) noexcept SWIFT_RETURNS_RETAINED;
 
 class SWIFT_SHARED_REFERENCE(gs_api_practice_retain, gs_api_practice_release) SWIFT_UNCHECKED_SENDABLE
     PracticeTable {
@@ -230,6 +238,8 @@ class SWIFT_SHARED_REFERENCE(gs_api_practice_retain, gs_api_practice_release) SW
   struct Impl;
   Impl* impl_;
   friend PracticeTable* practice_open(Solution*, const SolutionPtrVec&, const PracticeOptions&, Status&) noexcept;
+  friend PracticeTable* practice_open_files(const std::string&, const StringVec&, const PracticeOptions&,
+                                            Status&) noexcept;
   friend void ::gs_api_practice_retain(PracticeTable*) noexcept;
   friend void ::gs_api_practice_release(PracticeTable*) noexcept;
 };
@@ -238,5 +248,52 @@ class SWIFT_SHARED_REFERENCE(gs_api_practice_retain, gs_api_practice_release) SW
 std::string practice_record_json(const PracticeHandRecord& rec) noexcept;
 std::string practice_record_text(const PracticeHandRecord& rec) noexcept;
 PracticeSessionStats practice_aggregate(const PracticeHandRecordVec& records) noexcept;
+
+// TR5 (docs/design/trainer.md §8, Decision 9): persistent SQLite storage (trainer.sqlite) for trainer
+// sessions and hand records, next to the library root. Thread-safe, noexcept, non-destructive.
+struct TrainerSessionMeta {
+  std::string session_id;
+  std::string created;
+  std::string name;
+  PracticeMode mode = PracticeMode::kPreflopDrill;
+  std::string primary_path;
+  StringVec postflop_paths;
+  std::string start_path = "-";
+  SeatRotation rotation = SeatRotation::kFixed;
+  int32_t hero_seat = 0;
+  uint64_t seed = 1;
+  std::string feedback_mode = "practice";  // "practice" | "play"
+  FlopDrawMode flop_draw = FlopDrawMode::kNatural;
+  uint64_t hands = 0;
+  double actual_bb = 0.0;
+  double allin_adj_bb = 0.0;
+  double aivat_bb = 0.0;
+  double ev_loss_bb = 0.0;
+};
+using TrainerSessionMetaVec = std::vector<TrainerSessionMeta>;
+
+TrainerStore* trainer_store_open(const std::string& db_path, Status& out) noexcept SWIFT_RETURNS_RETAINED;
+
+class SWIFT_SHARED_REFERENCE(gs_api_trainer_store_retain, gs_api_trainer_store_release) SWIFT_UNCHECKED_SENDABLE
+    TrainerStore {
+ public:
+  Status save_session(const TrainerSessionMeta& meta) noexcept;
+  Status append_hand(const std::string& session_id, const PracticeHandRecord& rec) noexcept;
+  TrainerSessionMetaVec list_sessions(Status& out) noexcept;
+  PracticeHandRecordVec load_hands(const std::string& session_id, Status& out) noexcept;
+  Status delete_session(const std::string& session_id) noexcept;
+  Status export_jsonl(const std::string& session_id, const std::string& out_file) noexcept;
+  Status export_hh(const std::string& session_id, const std::string& out_file) noexcept;
+  std::string db_path() const noexcept;
+  ~TrainerStore();
+
+ private:
+  TrainerStore() noexcept;
+  struct Impl;
+  Impl* impl_;
+  friend TrainerStore* trainer_store_open(const std::string&, Status&) noexcept;
+  friend void ::gs_api_trainer_store_retain(TrainerStore*) noexcept;
+  friend void ::gs_api_trainer_store_release(TrainerStore*) noexcept;
+};
 
 }  // namespace gs::api

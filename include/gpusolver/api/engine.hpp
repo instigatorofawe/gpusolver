@@ -298,6 +298,9 @@ class SWIFT_SHARED_REFERENCE(gs_api_store_retain, gs_api_store_release) SWIFT_UN
   StoreScan scan(const std::string& path) noexcept;
   // Every tag in use with its solution count: {"schema":"gs.store.tags/1","status":{...},"tags":[{"tag","count"}]}.
   std::string tags_json() noexcept;
+  // TR2 (docs/design/trainer.md §7.2): flop-set families grouped by family_key with coverage per flop:
+  // {"schema":"gs.store.families/1","status":{...},"families":[...]}.
+  std::string families_json() noexcept;
   std::string library_root() const noexcept;
   ~Store();
 

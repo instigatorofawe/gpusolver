@@ -24,6 +24,7 @@
 #include "png.hpp"
 #include "shell_catalog.hpp"
 #include "shell_store.hpp"
+#include "trainer_controller.hpp"
 #include "tree_tab.hpp"
 
 namespace isolver {
@@ -225,6 +226,7 @@ App::~App() {
   model_.on_favorites_changed = nullptr;
   model_.on_solution_file_used = nullptr;
   quitting_ = true;  // document_closed must not start a quit (or rewrite the session) from here
+  trainer_.reset();
   library_.reset();
   // close_now detaches each Workspace before the AppModel goes; document_closed moves the document out of
   // docs_, so walk a copy.
@@ -783,8 +785,8 @@ void App::document_closed(Document& d, gs::app::Workspace* ws) {
 bool App::is_app_command(std::string_view id) {
   return id.starts_with("app.") || id == "file.new" || id == "file.open" || id.starts_with("file.recent") ||
          id.starts_with("file.template:") || id.starts_with("file.preflop:") || id == "file.ranges_folder" ||
-         id == "fav.manage" || id.starts_with("fav.open:") || id == "window.library" || id == "help.shortcuts" ||
-         id == "help.numbers" || id.starts_with("window.doc:");
+         id == "fav.manage" || id.starts_with("fav.open:") || id == "analysis.trainer" || id == "window.library" ||
+         id == "help.shortcuts" || id == "help.numbers" || id.starts_with("window.doc:");
 }
 
 void App::app_command(std::string_view id, Document* from) {
@@ -829,6 +831,8 @@ void App::app_command(std::string_view id, Document* from) {
     open_favorite(size_t(std::atoi(std::string(id.substr(9)).c_str())));
   } else if (id == "window.library") {
     show_library();
+  } else if (id == "analysis.trainer") {
+    open_trainer();
   } else if (id == "help.shortcuts") {
     show_shortcuts();
   } else if (id == "help.numbers") {
@@ -1071,8 +1075,8 @@ void App::quit_now(int exit_code) {
     model_.save_state();
   }
   for (const auto& d : documents()) d->close_now();
-  save_ui_state();
   hide_app_windows();
+  save_ui_state();
   if (confirm_) (*confirm_)->hide();
   slint::quit_event_loop();
 }
@@ -1084,6 +1088,7 @@ void App::hide_app_windows() {
   if (numbers_) (*numbers_)->hide();
   if (favorites_win_) (*favorites_win_)->hide();
   if (library_) library_->hide();
+  if (trainer_) trainer_->hide();
 }
 
 void App::attach_library_menus(LibraryWindow& w, std::function<void()> close) {
@@ -1116,6 +1121,20 @@ void App::attach_runouts_menus(RunoutsWindow& w, std::function<void()> close) {
 
 void App::push_theme_to_window(RunoutsWindow& w, const gs::app::Settings& s) {
   push_theme_and_data_colors(w, s);
+}
+
+void App::attach_trainer_menus(TrainerWindow& w, std::function<void()> close) {
+  attach_app_menus(w, std::move(close));
+}
+
+void App::push_theme_to_window(TrainerWindow& w, const gs::app::Settings& s) {
+  push_theme_and_data_colors(w, s);
+}
+
+TrainerController* App::open_trainer() {
+  if (!trainer_) trainer_ = std::make_unique<TrainerController>(*this);
+  trainer_->show();
+  return trainer_.get();
 }
 
 slint::ComponentHandle<LibraryWindow>* App::library_window() {
@@ -1505,6 +1524,7 @@ void App::apply_theme_to_windows() {
   if (numbers_) push_theme_and_data_colors(**numbers_, s);
   if (favorites_win_) push_theme_and_data_colors(**favorites_win_, s);
   if (library_) library_->apply_theme(s);
+  if (trainer_) trainer_->apply_theme(s);
   if (confirm_) push_theme_and_data_colors(**confirm_, s);
 }
 
@@ -1517,6 +1537,7 @@ void App::set_settings(const gs::app::Settings& s) {
   if (model_.library_root() != root_before) {
     reload_templates_and_ranges();
     if (library_) library_->set_root(model_.library_root());
+    if (trainer_) trainer_->set_library_root(model_.library_root());
   }
   refresh_dynamic_menus();  // menu states that read settings (number keys, folded hands)
 }

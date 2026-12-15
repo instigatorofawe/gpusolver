@@ -4,6 +4,7 @@
 
 #include "gpusolver/api/poker.hpp"
 #include "spot/spot.hpp"
+#include "spot/spot_key.hpp"
 
 namespace gs::api {
 
@@ -82,6 +83,20 @@ PioConfigImport import_pio_config(const std::string& text, const std::string& ba
     t.status = {Code::kInternal, "import_pio_config failed", ""};
   }
   return t;
+}
+
+std::string spot_family_key(const std::string& spot_json, Status& out) noexcept {
+  out = {};
+  try {
+    return spot::spot_family_key(spot_json, out);
+  } catch (const std::bad_alloc&) {
+    out = {Code::kOutOfMemory, "out of memory", ""};
+  } catch (const std::exception& e) {
+    out = {Code::kInternal, std::string("spot_family_key failed: ") + e.what(), ""};
+  } catch (...) {
+    out = {Code::kInternal, "spot_family_key failed", ""};
+  }
+  return {};
 }
 
 }  // namespace gs::api

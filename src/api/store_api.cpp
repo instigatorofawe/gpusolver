@@ -5,6 +5,8 @@
 #include <new>
 
 #include "gpusolver/api/engine.hpp"
+#include "gsol/json.hpp"
+#include "session/job_state.hpp"
 #include "store/library.hpp"
 
 namespace gs::api {
@@ -35,6 +37,21 @@ auto guarded(F&& f, E&& on_error) noexcept -> decltype(f()) {
 std::string list_error(const Status& st) noexcept {
   try {
     return store::error_list_json(st);
+  } catch (...) {
+    return {};
+  }
+}
+std::string families_error(const Status& st) noexcept {
+  try {
+    solfile::json::Value s = solfile::json::Value::object();
+    s.set("code", solfile::json::Value::string(std::string(session::code_name(st.code))));
+    s.set("location", solfile::json::Value::string(st.location));
+    s.set("message", solfile::json::Value::string(st.message));
+    solfile::json::Value v = solfile::json::Value::object();
+    v.set("schema", solfile::json::Value::string("gs.store.families/1"));
+    v.set("status", std::move(s));
+    v.set("families", solfile::json::Value::array());
+    return solfile::json::canonical(v);
   } catch (...) {
     return {};
   }
@@ -76,6 +93,9 @@ std::string Store::tags_json() noexcept {
                      return {};
                    }
                  });
+}
+std::string Store::families_json() noexcept {
+  return guarded([&] { return impl_->lib->families_json(); }, families_error);
 }
 std::string Store::library_root() const noexcept {
   try {

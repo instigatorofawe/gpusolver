@@ -58,6 +58,8 @@ enum class Feature : uint8_t {
   // PL7a (plo_ui.md §3.1): File ▸ New's PLO heads-up postflop and PLO preflop / blueprint games
   kPloHeadsUp,
   kPloPreflop,
+  // TR5 (trainer.md §8): Analysis ▸ Trainer window
+  kTrainer,
   kCount,
 };
 
@@ -123,6 +125,9 @@ inline constexpr std::array<FeatureSpec, size_t(Feature::kCount)> kFeatureSpecs 
     // PL7a: PLO games in File ▸ New (gs::app::game_catalog)
     {Feature::kPloHeadsUp, "pl7a.plo_hu", "PL7a", true},
     {Feature::kPloPreflop, "pl7a.plo_preflop", "PL7a", true},
+
+    // TR5: Trainer window
+    {Feature::kTrainer, "tr5.trainer", "TR5", true},
 }};
 
 namespace detail {

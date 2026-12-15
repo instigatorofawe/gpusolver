@@ -14,9 +14,8 @@
 --
 -- Opened with: PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000.
 
--- user_version 2 (MC0b fix round): spots keyed by spot_id, spot_key a grouping column. Version 1 keyed spots
--- by spot_key, which merged suit-isomorphic spots once the key became suit-canonical (spot key version 3).
-PRAGMA user_version = 2;
+-- user_version 3 (TR2): spots adds family_key (board-free spot key for flop-set families) + spots_by_family index.
+PRAGMA user_version = 3;
 
 -- Key-value facts about this index: schema ('gs.index/1'), spot_key_v (the spot key version the rows use),
 -- library_root, built_at, writer (engine version that built it).
@@ -42,9 +41,11 @@ CREATE TABLE spots (
   bb          REAL NOT NULL,              -- game.bb
   seat_ids    TEXT NOT NULL,              -- seat ids in table order, comma-separated ("BB,BTN")
   rake_pct    REAL NOT NULL DEFAULT 0,
+  family_key  TEXT NOT NULL DEFAULT '',   -- TR2: "3f:<hex>" board-free flop-set family key
   spot_json   TEXT NOT NULL               -- the normalized gs.spot/2, canonical
 ) WITHOUT ROWID;
 CREATE INDEX spots_by_key ON spots (spot_key);
+CREATE INDEX spots_by_family ON spots (family_key);
 CREATE INDEX spots_by_board ON spots (board_ranks);
 
 -- One row per SolutionID. Job::save draws a fresh SolutionID for every save, and a copied file keeps it, so

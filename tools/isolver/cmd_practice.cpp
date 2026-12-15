@@ -4,6 +4,7 @@
 // gs::api facade only, writes optional JSONL hand records and plain-text hand histories, and prints actual,
 // all-in adjusted, and AIVAT luck-adjusted results with 95% confidence intervals and EV loss.
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -56,28 +57,44 @@ const char* const kHelp =
     "\n"
     "Exit codes: 0 ok, 1 error, 2 usage error.\n";
 
-struct SolutionRef {
-  gs::api::Solution* s = nullptr;
-  ~SolutionRef() {
-    if (s) gs_api_solution_release(s);
-  }
-};
-
-struct SolutionList {
-  gs::api::SolutionPtrVec ptrs;
-  ~SolutionList() {
-    for (gs::api::Solution* s : ptrs) {
-      if (s) gs_api_solution_release(s);
-    }
-  }
-};
-
 struct PracticeTableRef {
   gs::api::PracticeTable* t = nullptr;
   ~PracticeTableRef() {
     if (t) gs_api_practice_release(t);
   }
 };
+
+gs::api::PracticeMode detect_practice_mode(const std::string& solution_file, bool has_postflop) {
+  using gs::api::PracticeMode;
+  const gs::api::SolutionProbe probe = gs::api::probe_solution(solution_file);
+  if (!probe.header_json.empty()) {
+    const nlohmann::json hdr = nlohmann::json::parse(probe.header_json, nullptr, false);
+    if (hdr.is_object()) {
+      const std::string game = hdr.value("game", std::string());
+      if (game == "nlhe_blueprint") {
+        return PracticeMode::kEndToEnd;
+      }
+      if (game == "nlhe_preflop" || game == "pushfold_exact") {
+        return has_postflop ? PracticeMode::kEndToEnd : PracticeMode::kPreflopDrill;
+      }
+      if (game == "hu_postflop" || game == "mw3_postflop" || game == "nlhe_postflop3" ||
+          game == "hu_postflop_omaha") {
+        return PracticeMode::kPostflopDrill;
+      }
+      if (hdr.contains("spot") && hdr["spot"].is_object()) {
+        const auto& sp = hdr["spot"];
+        if (sp.contains("start") && sp["start"].is_object() &&
+            sp["start"].value("street", std::string()) == "preflop") {
+          const bool has_abs = hdr.contains("abstraction") && !hdr["abstraction"].is_null();
+          return (has_postflop || has_abs) ? PracticeMode::kEndToEnd : PracticeMode::kPreflopDrill;
+        }
+        return PracticeMode::kPostflopDrill;
+      }
+    }
+  }
+  // .pfref files (push/fold exact) are preflop-rooted; invalid/missing paths fail cleanly in practice_open_files.
+  return has_postflop ? PracticeMode::kEndToEnd : PracticeMode::kPreflopDrill;
+}
 
 enum class HeroPolicy { kSolver, kRandom, kFold };
 
@@ -181,10 +198,15 @@ std::vector<std::string> expand_postflop_paths(const std::vector<std::string>& r
       std::vector<std::string> dir_files;
       fs::recursive_directory_iterator it(p, ec);
       if (ec) throw Failure("cannot scan directory " + raw + ": " + ec.message());
+      auto is_isol_ext = [](const fs::path& fp) {
+        std::string ext = fp.extension().string();
+        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return ext == ".isol";
+      };
       for (const fs::recursive_directory_iterator end; it != end; it.increment(ec)) {
         if (ec) throw Failure("error scanning directory " + raw + ": " + ec.message());
         std::error_code fe;
-        if (it->is_regular_file(fe) && it->path().extension() == ".isol") {
+        if (it->is_regular_file(fe) && is_isol_ext(it->path())) {
           dir_files.push_back(it->path().string());
         }
       }
@@ -416,37 +438,18 @@ int cmd_practice(int argc, char** argv, int first) {
   if (jsonl_path) open_out_file(*jsonl_path, jsonl_out);
   if (hh_path) open_out_file(*hh_path, hh_out);
 
-  // Open primary solution and any postflop solutions.
-  Status st;
-  SolutionRef primary;
-  primary.s = solution_open(solution_file, kLoadBrowseOnly, st);
-  if (!primary.s) throw Failure(solution_file + ": " + status_text(st));
-
-  SolutionList postflop;
-  postflop.ptrs.reserve(postflop_files.size());
-  for (const std::string& pf_file : postflop_files) {
-    Status pf_st;
-    Solution* pf = solution_open(pf_file, kLoadBrowseOnly, pf_st);
-    if (!pf) throw Failure(pf_file + ": " + status_text(pf_st));
-    postflop.ptrs.push_back(pf);
-  }
-
-  // Determine practice mode (explicit --mode or auto-detected from primary capabilities and --postflop).
-  const Capabilities caps = primary.s->capabilities();
-  const bool is_blueprint = caps.preflop && caps.card_abstraction;
+  // Determine practice mode (explicit --mode or auto-detected via lightweight header probe).
   if (explicit_mode) {
     opts.mode = *explicit_mode;
   } else {
-    if (caps.preflop) {
-      opts.mode = (!postflop.ptrs.empty() || is_blueprint) ? PracticeMode::kEndToEnd : PracticeMode::kPreflopDrill;
-    } else {
-      opts.mode = PracticeMode::kPostflopDrill;
-    }
+    opts.mode = detect_practice_mode(solution_file, !postflop_files.empty());
   }
 
+  // Open primary + postflop files via lean strategy-only reader (arena-free for postflop .isol).
+  Status st;
   PracticeTableRef table;
-  table.t = practice_open(primary.s, postflop.ptrs, opts, st);
-  if (!table.t) throw Failure("practice_open: " + status_text(st));
+  table.t = practice_open_files(solution_file, postflop_files, opts, st);
+  if (!table.t) throw Failure("practice_open_files: " + status_text(st));
 
   const auto t0 = std::chrono::steady_clock::now();
   SplitMix64 hero_rng(opts.seed);
@@ -519,7 +522,7 @@ int cmd_practice(int argc, char** argv, int first) {
     ojson doc;
     doc["schema"] = "gs.practice.summary/1";
     doc["solution"] = solution_file;
-    doc["postflop_count"] = postflop.ptrs.size();
+    doc["postflop_count"] = postflop_files.size();
     doc["mode"] = mode_name(opts.mode);
     doc["start_path"] = opts.start_path;
     doc["hero"] = hero_name(hero_policy);

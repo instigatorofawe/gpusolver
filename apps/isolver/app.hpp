@@ -27,6 +27,7 @@ namespace isolver {
 
 class Document;
 class LibraryController;
+class TrainerController;
 
 struct LaunchOptions {
   std::vector<std::filesystem::path> files;  // documents to open (.ispot / .json / .isol)
@@ -153,6 +154,8 @@ class App {
   void show_favorites();
   void show_library();
   LibraryController* library() { return library_.get(); }
+  TrainerController* open_trainer();
+  TrainerController* trainer() const { return trainer_.get(); }
   slint::ComponentHandle<SettingsWindow>* settings_window() { return settings_win_ ? &*settings_win_ : nullptr; }
   slint::ComponentHandle<AboutWindow>* about_window() { return about_ ? &*about_ : nullptr; }
   slint::ComponentHandle<ShortcutsWindow>* shortcuts_window() { return shortcuts_ ? &*shortcuts_ : nullptr; }
@@ -167,6 +170,8 @@ class App {
   void push_theme_to_window(PreflopTreeEditorWindow& w, const gs::app::Settings& s);
   void attach_runouts_menus(RunoutsWindow& w, std::function<void()> close);
   void push_theme_to_window(RunoutsWindow& w, const gs::app::Settings& s);
+  void attach_trainer_menus(TrainerWindow& w, std::function<void()> close);
+  void push_theme_to_window(TrainerWindow& w, const gs::app::Settings& s);
   void hide_app_windows();
 
   // A three-button question; `done` gets the answer on the event loop (closing the dialog = Cancel).
@@ -257,6 +262,7 @@ class App {
   std::optional<slint::ComponentHandle<NumbersWindow>> numbers_;
   std::optional<slint::ComponentHandle<FavoritesWindow>> favorites_win_;
   std::unique_ptr<LibraryController> library_;
+  std::unique_ptr<TrainerController> trainer_;
   std::optional<slint::ComponentHandle<ConfirmDialog>> confirm_;
   bool quit_cancels_build_ = false;  // UA7: the user said Quit while an abstraction build ran
   bool quit_from_close_ = false;     // UA7: the next request_quit comes from closing the last window

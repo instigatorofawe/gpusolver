@@ -53,4 +53,8 @@ SpotKeyResult spot_key_of(const MultiwaySpot& mw, const std::string& normalized_
 // check() + spot_key_of() for any gs.spot/2 or gs.spotdoc/2 text (gs::api::spot_key_v3, Store rescans).
 SpotKeyResult spot_key(const std::string& spot_json);
 
+// TR2 (docs/design/trainer.md §7.2): board-free family key ("3f:<32 lowercase hex digits>") computed from
+// normalized gs.spot/2 JSON before dead-combo stripping, canonicalizing NLHE seat ranges across S_4.
+std::string spot_family_key(const std::string& spot_json, api::Status& out);
+
 }  // namespace gs::spot
