@@ -202,6 +202,12 @@ if(GPUSOLVER_SANITIZE STREQUAL "thread")
     -mc19_values_hu_equity_leaves_exact -mc19_values_3way_pushfold_vs_brute_force -mc8_class_game_leaves_match_es_game
     -mc18_lock_train_clear_converges_back -ua4_pot_equity3_brute_force -nlhe_game_hu_expected_showdown
     -pl8_classes_plo5_orbits  # PL8: a single-threaded brute force over 2.6M hands x 24 suit permutations
+    # MC11c averaging / PL10 / PL14 / bp3 numeric cases (23-415 s each native on an M-series Mac, 2026-12-17):
+    # hours under TSan, so the binary hit the 1,800 s ctest timeout; they stay with the ASan job.
+    -mc11c_fw_coupling_averaging_modes -pl10_harness_pv7_blueprint_t1_t0_t3
+    -pl10_harness_extract_blueprint_root_ranges_multiseat -pl14_fw_blueprint_coupled_t1_and_iter0_exact
+    -pl14_fw_deterministic_threads_and_offload_parity -pl14_es_fallback_identical
+    -pl14_fw_streaming_allin_ranks_and_multiflop_budget -bp3_eval_cross_check_iso_c16_and_oom
     # The nightly entry's cases (below): about 2,650 s of the binary's 2,916 s under TSan (CI, 2026-12-12).
     -chip_unit_es_evaluator_lbr_match_unit_1 -mc11c_fw_coupling_values_match_evaluator
     -mc11c_fw_coupling_flop_sampling -mc11c_fw_preflop_reaches_reference -mc11c_fw_harness_reduced_game

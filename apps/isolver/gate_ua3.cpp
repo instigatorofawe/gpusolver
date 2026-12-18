@@ -575,7 +575,9 @@ void add_ua3_steps(const GateHooks& hooks) {
       auto& w = **sw;
       const auto names = w.get_game_names();
       u->need(w.get_show_game_chooser() && u->h.app->settings().files.show_game_chooser, "the chooser on by default");
-      u->need(names && names->row_count() == 3 && std::string(*names->row_data(0)) == "NLHE preflop / blueprint",
+      // Every game File ▸ New offers (PL7 added the PLO games), preflop first.
+      u->need(names && names->row_count() == gs::app::available_games().size() &&
+                  std::string(*names->row_data(0)) == "NLHE preflop / blueprint",
               "the games");
       gs::app::set_last_game(u->h.app->model().ui_state(), GameKind::kHeadsUpPostflop);
       w.invoke_last_game_picked(0);  // preflop / blueprint

@@ -1401,7 +1401,7 @@ void PloBrowserState::set_chain(std::vector<std::string> chain) {
   apply_table_settings();
 }
 
-void PloBrowserState::drill_into(const std::string& within_key, PloHandLayout from_layout) {
+void PloBrowserState::drill_into(std::string within_key, PloHandLayout from_layout) {
   if (within_key.empty()) return;
   root_within_ = within_key;
   breadcrumb_ = build_breadcrumb(root_within_);

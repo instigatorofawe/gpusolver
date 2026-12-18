@@ -206,7 +206,9 @@ class PloBrowserState {
   // Breadcrumb & drill-down (`within` scoping Classes).
   const std::string& root_within() const { return root_within_; }
   const std::vector<PloCrumb>& breadcrumb() const { return breadcrumb_; }
-  void drill_into(const std::string& within_key, PloHandLayout from_layout);
+  // Takes the key by value: callers pass keys that live in table rows or pages, which
+  // apply_table_settings() frees.
+  void drill_into(std::string within_key, PloHandLayout from_layout);
   bool pop_to_crumb(int index);
   bool breadcrumb_up();
 

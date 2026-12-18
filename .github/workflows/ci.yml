@@ -250,10 +250,10 @@ jobs:
 
       # The app core and its tests, the shell (isolver_gui), its pure C++ tests, the components' gallery and
       # input tests (headless: Slint's software renderer) and the isolver CLI, whose end-to-end tests
-      # (isolver_*) the ctest filter below also selects.
+      # (isolver_*) the ctest filter below also selects; isolver_bp3_eval also runs mc14_threeway.
       - name: Build
         if: runner.os == 'Linux'
-        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver_token_tests isolver
+        run: cmake --build build/gui --target gpusolver_app_tests isolver_gui isolver_shell_tests isolver_components isolver_token_tests isolver mc14_threeway
 
       - name: App core, shell, component and CLI tests
         if: runner.os == 'Linux'
