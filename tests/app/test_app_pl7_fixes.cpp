@@ -328,7 +328,10 @@ TEST(app_pl7_fix_plo_browser_state_races_and_recovery) {
   // Drill into a group -> sets breadcrumb & pinned_key; breadcrumb_up() must clear pinned_key_!
   const auto vr0 = st.table().row(0);
   CHECK(vr0.loaded && vr0.row != nullptr);
-  st.drill_into(vr0.row->key, PloHandLayout::kClasses);
+  // Copy out: vr0.row points into the table's rows, which drill_into() resets.
+  const std::string key0 = vr0.row->key;
+  const std::string label0 = vr0.row->label;
+  st.drill_into(key0, PloHandLayout::kClasses);
   CHECK(st.breadcrumb().size() > 1);
   CHECK(!st.pinned_key().empty());
   CHECK(st.breadcrumb_up());
@@ -336,7 +339,7 @@ TEST(app_pl7_fix_plo_browser_state_races_and_recovery) {
   CHECK(st.pinned_key().empty());
 
   // Stale root_within kNotFound recovery: drill into a group, then deliver kNotFound for root page -> collapses breadcrumb!
-  st.drill_into(vr0.row->key, PloHandLayout::kClasses);
+  st.drill_into(key0, PloHandLayout::kClasses);
   CHECK(st.breadcrumb().size() > 1);
   const auto reqs = st.take_table_requests();
   CHECK(!reqs.empty());
@@ -346,7 +349,7 @@ TEST(app_pl7_fix_plo_browser_state_races_and_recovery) {
   CHECK_EQ(st.breadcrumb().size(), size_t(1));
 
   // Stale pinned_key_ kNotFound on deliver_hands clears stale hands_page_ & hover_tiles_.
-  st.set_pinned(vr0.row->key, vr0.row->label, false);
+  st.set_pinned(key0, label0, false);
   st.run_sync(*sol);
   CHECK(!st.hands_page().table.rows.empty());
   st.set_pinned("custom:99", "Gone", false);
@@ -648,13 +651,15 @@ TEST(app_pl7_fix_workspace_and_link_bar_guards) {
   Settings st;
 
   // SRP flop (SPR = 90/10 = 9.0 >= 5.0): Workspace::can("solver.go") must be false and go() must refuse!
+  // Narrow ranges keep the tree small (~0.2 GB): with AA** vs KK** it was ~14.5 GB, over the 95% memory
+  // preflight on 16 GB CI runners, so tree.build failed there.
   const std::string srp_flop = R"({
     "schema": "gs.spot/2",
     "game": {"variant": "plo4", "limit": "pl", "chip_unit": 1, "bb": 2},
     "start": {"street": "flop", "board": "Kh7d2c", "pot": 10},
     "seats": [
-      {"id": "BB", "stack": 90, "committed": 5, "range": "AA**"},
-      {"id": "BTN", "stack": 90, "committed": 5, "range": "KK**"}
+      {"id": "BB", "stack": 90, "committed": 5, "range": "AAQJ"},
+      {"id": "BTN", "stack": 90, "committed": 5, "range": "KKT9"}
     ],
     "tree": {"kind": "sizes", "sizes": {
       "flop": [{"seat": "BB", "bet": "75%", "raise": "pot"}, {"seat": "BTN", "bet": "75%", "raise": "pot"}],
