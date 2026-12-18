@@ -170,7 +170,9 @@ void add_pl7_steps(const GateHooks& h) {
           st->start();
           st->need(!tm.edit("range.oop", "AA**:$ds, AKs"), "hold'em AKs rejected instantly");
           st->need(tm.field("range.oop").check.state == gs::app::FieldState::kError, "AKs error state");
-          st->need(tm.edit("range.oop", "AA**,KK**,QQ**"), "valid PLO range accepted");
+          // Differs from the range the setup step opened with (AA**,KK**,QQ**): an edit that leaves the spot
+          // unchanged returns false.
+          st->need(tm.edit("range.oop", "AA**,KK**,QQ**,JJ**"), "valid PLO range accepted");
           return false;
         }
         tm.tick(gs::app::TreeTabModel::Clock::now() + std::chrono::milliseconds(200));
