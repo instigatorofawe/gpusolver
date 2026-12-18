@@ -41,6 +41,11 @@ Progress wait_for(Job& j, JobState s) {
 
 // MC0: the N-seat preflop seeds on the 6-max 100bb default spot of nlhe_mccfr_fixtures (seats SB BB UTG HJ CO BTN;
 // UTG acts first; bb = 100 chips). Same reproducibility rules as the HU dump (fixed batches, simulated time).
+// The running snapshot polls for iteration 40 of a stub that sleeps ~2 ms per iteration; a loaded machine (CI's
+// macOS runners under ctest -j) can oversleep past it. main() then reruns the whole dump.
+constexpr int kMissedSnapshot = 3;
+constexpr int kSnapshotAttempts = 5;
+
 int dump_mccfr(const std::string& dir) {
   Status st;
   Job* job = job_create("nlhe_mccfr_fixtures", st);
@@ -68,9 +73,11 @@ int dump_mccfr(const std::string& dir) {
     running = job->progress(0);
   }
   if (running.iteration != kRunningAt || running.state != JobState::kRunning) {
-    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u); rerun\n",
+    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u)\n",
                  running.iteration, kRunningAt);
-    return 1;
+    job->stop();
+    gs_api_job_release(job);
+    return kMissedSnapshot;
   }
   write(dir, "progress_running.json", json::to_json(running));
   write(dir, "progress_finished.json", json::to_json(wait_for(*job, JobState::kFinished)));
@@ -159,7 +166,7 @@ int dump_plo(const std::string& dir) {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
   bool composed = false;
   std::vector<std::string> args;
   for (int i = 1; i < argc; ++i) {
@@ -201,9 +208,11 @@ int main(int argc, char** argv) {
     running = job->progress(0);
   }
   if (running.iteration != kRunningAt || running.state != JobState::kRunning) {
-    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u); rerun\n",
+    std::fprintf(stderr, "dump_fixtures: missed the running snapshot (iteration %u, want %u)\n",
                  running.iteration, kRunningAt);
-    return 1;
+    job->stop();
+    gs_api_job_release(job);
+    return kMissedSnapshot;
   }
   write(dir, "progress_running.json", json::to_json(running));
   Progress fin = wait_for(*job, JobState::kFinished);
@@ -247,4 +256,13 @@ int main(int argc, char** argv) {
   gs_api_solution_release(sol);
   gs_api_job_release(job);
   return 0;
+}
+
+int main(int argc, char** argv) {
+  for (int attempt = 1;; ++attempt) {
+    const int rc = run(argc, argv);
+    if (rc != kMissedSnapshot) return rc;
+    if (attempt == kSnapshotAttempts) return 1;
+    std::fprintf(stderr, "dump_fixtures: rerunning (attempt %d of %d)\n", attempt + 1, kSnapshotAttempts);
+  }
 }
