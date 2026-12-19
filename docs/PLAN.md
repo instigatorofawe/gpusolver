@@ -778,15 +778,15 @@ The entire Trainer track (**TR1-TR5**) is complete (`docs/design/tr1_tr3.md`, `t
 Pick the next track from **Waiting on the user** or **Proposed** below.
 
 **Waiting on the user**
-- **The Linux box** is off limits since 2026-12-11. Pending there: a GPU check and timing of the merged PLO
-  tree (PL4g + PL4k), PL14 CUDA runs, MC14's deferred runs (mc14.md §11), and 9/10-max V6 certification.
+- **The Linux box** is back online (2026-12-19; disk cleaned, main `7da35ac8` passes its CPU and CUDA ctest
+  suites there). Waiting for the GPU to be free: timing of the merged PLO tree (PL4g + PL4k) and PL14 CUDA runs.
+  Also pending: MC14's deferred runs (mc14.md §11) and 9/10-max V6 certification.
 - **MC17** (6-max production run and V8 report; about 10-15 min of training at B = 1,000 plus hours of report,
   now with 3-way blueprint evaluation via `bp3_flop.md`) needs the user's OK. Whether it uses the 3-way postflop
   blueprint (mc14.md §8: 4.05 GB store, trained only as a smoke so far) is open.
 - **`isolver pio`:** the CLI subcommand and its help name the commercial format (the no-product-names rule vs
   interop).
 - **PL4k's remaining speed targets** need inexact math.
-- **Box cleanup:** old workflow directories under `~/gpusolver/wf/`.
 
 **Proposed, not scheduled**
 - **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
