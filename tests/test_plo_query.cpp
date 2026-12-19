@@ -1120,7 +1120,7 @@ TEST(pl7e_holds_group_key) {
   const HandTablePage p = all_rows(v, q, cache);
   CHECK(p.status.ok() && !p.rows.empty());
   for (size_t i = 1; i < p.rows.size(); ++i) CHECK(p.rows[i - 1].order < p.rows[i].order);
-  const HandTableRow* ah = nullptr;
+  const gs::api::HandTableRow* ah = nullptr;
   for (const auto& r : p.rows)
     if (r.key == "holds:Ah") ah = &r;
   CHECK(ah != nullptr);
@@ -1144,7 +1144,10 @@ TEST(pl7e_holds_group_key) {
     const HandTablePage mp = all_rows(v, w, cache);
     CHECK(mp.status.ok());
     uint32_t sum = 0;
-    for (const auto& r : mp.rows) sum += r.hands, CHECK(r.key.rfind("holds:Ah/made:", 0) == 0);
+    for (const auto& r : mp.rows) {
+      sum += r.hands;
+      CHECK(r.key.rfind("holds:Ah/made:", 0) == 0);
+    }
     CHECK_EQ(sum, ah->hands);
   }
   // A board card's row does not exist: a stale `within` (kNotFound); malformed card keys: kInvalidArgument.

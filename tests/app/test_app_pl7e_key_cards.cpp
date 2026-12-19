@@ -17,6 +17,7 @@
 #include "app/cards.hpp"
 #include "app/filter_set.hpp"
 #include "app/key_cards.hpp"
+#include "app/live_seats.hpp"
 #include "app/pk_cards.hpp"
 #include "app/plo_browser.hpp"
 #include "fixtures.hpp"
@@ -29,14 +30,17 @@ namespace api = gs::api;
 
 namespace {
 
-std::string plo4_turn_spot() {
+// `small`: ranges of a few hundred hands each (the real engine's turn solve stays far below 300 MB).
+std::string plo4_turn_spot(bool small = false) {
+  const std::string bb = small ? "AAQ*,KKJ*,QQT*" : "AA**,KK**,QQ**,JT98";
+  const std::string btn = small ? "AAJ*,KKT*,JJ9*" : "AA**,KK**,JJ**,T987";
   return R"({
     "schema": "gs.spot/2",
     "game": {"variant": "plo4", "limit": "pl", "chip_unit": 1, "bb": 2},
     "start": {"street": "turn", "board": "Kh7d2c9s", "pot": 20},
     "seats": [
-      {"id": "BB", "stack": 90, "committed": 10, "range": "AA**,KK**,QQ**,JT98"},
-      {"id": "BTN", "stack": 90, "committed": 10, "range": "AA**,KK**,JJ**,T987"}
+      {"id": "BB", "stack": 90, "committed": 10, "range": ")" + bb + R"("},
+      {"id": "BTN", "stack": 90, "committed": 10, "range": ")" + btn + R"("}
     ],
     "tree": {
       "kind": "sizes",
@@ -70,12 +74,12 @@ struct Solved {
   }
 };
 
-void solve(Solved& out, const char* engine, int iterations, int threads = 1) {
+void solve(Solved& out, const char* engine, int iterations, int threads = 1, bool small = false) {
   api::Status st;
   out.job = api::job_create(engine, st);
   if (!out.job || !st.ok()) return;
   api::EngineOptions eo{engine, threads, api::Performance::kBalanced, "{}"};
-  if (!out.job->build(plo4_turn_spot(), eo).ok()) return;
+  if (!out.job->build(plo4_turn_spot(small), eo).ok()) return;
   if (wait_state(*out.job, api::JobState::kReady).state != api::JobState::kReady) return;
   api::Targets t;
   t.target_metric = 0;
@@ -416,10 +420,10 @@ TEST(app_pl7e_key_cards_stub_browser) {
   CHECK(!plo_layout_available(PloHandLayout::kKeyCards, pf));
 }
 
-// The real engine, a small turn spot (two seats of a few thousand hands: a few MB).
+// The real engine, a small turn spot (a few hundred hands a seat: well under the 300 MB CI budget).
 TEST(app_pl7e_key_cards_real_omaha_turn) {
   Solved s;
-  solve(s, "hu_postflop_omaha", 4, 2);
+  solve(s, "hu_postflop_omaha", 4, 2, true);
   CHECK(bool(s.sol));
   if (!s.sol) return;
   const api::Capabilities caps = s.sol->capabilities();
