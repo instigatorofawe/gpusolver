@@ -59,6 +59,9 @@ struct HandTableQuery {
                        // empty = one row per hand. Keys: pair, high, top2, top2s, suits, iso, hand, custom,
                        // custom1, bucket, eq:<e1,e2,...>, ev:<e1,e2,...>, eqq:<n> (any node with the required
                        // data); made, draw, flag, iso_board (postflop). Unknown: kInvalidArgument at "group_by/<i>"
+                       // PL7e: holds (any hand space, hold'em included): one row per card the hands hold
+                       // (overlapping; key "holds:Ah", label "A♥", order = card index 4 x rank + suit; board
+                       // cards give no row); only as the single key of a chain, else kInvalidArgument
   std::string within;  // a row key of an earlier page: only the hands below it ("" = top level)
   std::string filter;  // the PLO filter grammar (pl6.md §3.4; check_hand_filter); "" = all
   std::string sort_key =
@@ -111,7 +114,8 @@ struct HandTablePage {
   // also on a job built but not yet run, as NodeView's). Solution::query_hands computes a node's values when
   // asked, so they are never stale.
   uint32_t values_iteration = 0;
-  // PL6x (plo_ui.md §7.2): true when rows may overlap ("flag", "custom"), so row counts do not sum to totals.
+  // PL6x (plo_ui.md §7.2): true when rows may overlap ("flag", "custom"; PL7e "holds"), so row counts do not sum
+  // to totals.
   bool overlapping = false;
 };
 

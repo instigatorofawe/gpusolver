@@ -175,6 +175,7 @@ class BrowserViews {
   // PL7b: PLO hand layout accessors for menu state & tests.
   gs::app::PloHandLayout plo_hand_layout() const { return plo_.layout(); }
   bool plo_made_draw_enabled() const;
+  bool plo_key_cards_enabled() const;  // PL7e: postflop PLO nodes
   const gs::app::PloBrowserState& plo_state() const { return plo_; }
   void plo_unfreeze_sort();
 
@@ -223,6 +224,8 @@ class BrowserViews {
   void apply_plo_ui();
   void apply_plo_detail();
   void set_plo_layout(gs::app::PloHandLayout layout);
+  // PL7e: Key cards ⌘-click and menu: AND "hands holding / without <card>" into the Browser filter.
+  void apply_key_card_filter(int card, bool holding);
   void pump_plo_grid2();
   void apply_plo_explorer();
   void push_plo_explorer();
@@ -329,6 +332,7 @@ class BrowserViews {
   std::string plo_sync_key_;
   std::string plo_grid2_key_;
   gs::app::GridModel plo_grid2_;
+  gs::app::KeyCardsModel plo_grid2_key_cards_;  // PL7e: Double Grid's other seat on Key cards (Copy row)
   gs::app::HeatScale plo_grid2_scale_;
   int plo_context_row_ = -1;
   bool plo_context_from_table_ = false;

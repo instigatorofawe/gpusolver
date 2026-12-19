@@ -335,8 +335,9 @@ export global ViewsBridge {
     in property <string> customize-errors;
     // ---- PL7b: PLO Browser hand views (Classes | Top two | Made x draw, Hands paging). Off for NLHE.
     in property <bool> is-omaha: false;
-    in property <int> plo-hand-layout: 0;            // 0 Classes, 1 Top two, 2 Made x draw
+    in property <int> plo-hand-layout: 0;            // 0 Classes, 1 Top two, 2 Made x draw, 3 Key cards (PL7e)
     in property <bool> plo-made-draw-enabled: false; // postflop nodes only
+    in property <bool> plo-key-cards-enabled: false; // PL7e: postflop nodes only
     in property <[string]> plo-chain-presets;
     in-out property <int> plo-chain-preset-index: 0;
     in property <[PloCrumbData]> plo-breadcrumbs;

@@ -222,6 +222,12 @@ component GridRegion inherits VerticalLayout {
         tone: Tone.muted;
         overflow: elide;
     }
+    if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 3: Caption {
+        vertical-stretch: 0;
+        text: "cell: the hands holding the card · corner: change vs the whole range";
+        tone: Tone.muted;
+        overflow: elide;
+    }
     if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout != 0: PloBreadcrumbBar {
         vertical-stretch: 0;
         return-focus => { root.return-focus(); }

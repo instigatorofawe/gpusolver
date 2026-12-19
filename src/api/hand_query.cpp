@@ -719,11 +719,12 @@ enum class GKey : uint8_t {
   kEqq,
   kCustom,
   kCustom1,
-  kBucket
+  kBucket,
+  kHolds  // PL7e (pl7e.md §2): one row per card the seat's hands hold (multi-membership, single level only)
 };
-constexpr std::array<std::string_view, 17> kKeyNames{
+constexpr std::array<std::string_view, 18> kKeyNames{
     "pair",  "high", "top2", "suits", "iso", "hand",   "made",    "draw",   "iso_board",
-    "top2s", "flag", "eq",   "ev",    "eqq", "custom", "custom1", "bucket"};
+    "top2s", "flag", "eq",   "ev",    "eqq", "custom", "custom1", "bucket", "holds"};
 
 struct GroupSpec {
   GKey key = GKey::kHand;
@@ -737,7 +738,7 @@ bool needs_list(GKey g) {
   return g == GKey::kPair || g == GKey::kHigh || g == GKey::kTop2 || g == GKey::kTop2s || g == GKey::kSuits ||
          g == GKey::kIso;
 }
-bool is_overlapping(GKey g) { return g == GKey::kFlag || g == GKey::kCustom; }
+bool is_overlapping(GKey g) { return g == GKey::kFlag || g == GKey::kCustom || g == GKey::kHolds; }
 
 constexpr std::array<std::string_view, 5> kPairLabels{"No pair", "One pair", "Two pair", "Trips", "Quads"};
 constexpr std::array<std::string_view, 6> kSuitLabels{"Rainbow",         "Single-suited", "Double-suited",
@@ -927,6 +928,16 @@ std::optional<WithinCond> parse_within_cond(GKey g, std::string_view v, const ap
       c.ord = uint64_t(bit);
       return c;
     }
+    case GKey::kHolds: {
+      // A card as the row key spells it ("Ah"; the suit letter in lower case).
+      if (v.size() != 2 || kRanks.find(v[0]) == std::string_view::npos ||
+          !std::islower(static_cast<unsigned char>(v[1])))
+        return std::nullopt;
+      const auto card = parse_card(v);
+      if (!card) return std::nullopt;
+      c.ord = uint64_t(*card);
+      return c;
+    }
     case GKey::kEq:
     case GKey::kEv: {
       if (!parse_value_range(v, c.lo, c.hi)) return std::nullopt;
@@ -995,6 +1006,8 @@ std::string value_text(const GroupSpec& gs, uint64_t o, const api::CustomHandGro
       return std::string(plo_draw_class_defs()[size_t(o)].key);
     case GKey::kFlag:
       return std::string(plo_draw_flag_defs()[size_t(o)].key);
+    case GKey::kHolds:
+      return card_string(Card(o));
     case GKey::kEq:
     case GKey::kEv: {
       const size_t m = gs.edges.size();
@@ -1056,6 +1069,12 @@ std::string label_of(const GroupSpec& gs, uint64_t o, const HoleCards& rep, cons
       return std::string(plo_draw_class_defs()[size_t(o)].label);
     case GKey::kFlag:
       return std::string(plo_draw_flag_defs()[size_t(o)].label);
+    case GKey::kHolds: {
+      // "A♥": the rank and the suit glyph (♣ ♦ ♥ ♠ in card suit order c d h s).
+      static constexpr std::array<std::string_view, 4> kGlyph{"\xE2\x99\xA3", "\xE2\x99\xA6", "\xE2\x99\xA5",
+                                                              "\xE2\x99\xA0"};
+      return std::string(1, kRanks[size_t(rank_of(Card(o)))]) + std::string(kGlyph[size_t(suit_of(Card(o)))]);
+    }
     case GKey::kEq:
     case GKey::kEv: {
       const std::string title = gs.key == GKey::kEq ? "Eq " : "EV ";
@@ -1185,6 +1204,7 @@ struct Facts {
         return v->buckets[i] < 0 ? UINT64_MAX : uint64_t(v->buckets[i]);
       case GKey::kFlag:
       case GKey::kCustom:
+      case GKey::kHolds:
         return UINT64_MAX;
     }
     return 0;
@@ -1201,6 +1221,12 @@ struct Facts {
     if (gs.key == GKey::kCustom) {
       for (size_t g = 0; g < custom_bits.size(); ++g)
         if (custom_bits[g] && custom_bits[g]->get(i)) fn(uint64_t(g));
+      return;
+    }
+    if (gs.key == GKey::kHolds) {
+      // The hand's cards: none is on the board (a hand touching the board is never selected).
+      const HoleCards& h = hs->cards[i];
+      for (int c = 0; c < h.k; ++c) fn(uint64_t(h.c[size_t(c)]));
       return;
     }
     const uint64_t o = single_ordinal(gs, i);
@@ -1225,6 +1251,8 @@ uint64_t domain(const GroupSpec& gs, int k, size_t custom_count) {
       return kNumPloDrawClasses;
     case GKey::kFlag:
       return kNumPloDrawFlags;
+    case GKey::kHolds:
+      return kNumCards;
     case GKey::kEq:
     case GKey::kEv:
       return uint64_t(gs.edges.size()) + 1;
@@ -1684,6 +1712,12 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   }
   if (q.flatten && chain.size() > 2)
     return fail(Code::kInvalidArgument, "flatten supports at most 2 group_by keys", "group_by");
+  // PL7e: "holds" rows overlap (a hand sits in one row per card it holds), so it is only ever the single level.
+  if (chain.size() > 1)
+    for (size_t i = 0; i < chain.size(); ++i)
+      if (chain[i].key == GKey::kHolds)
+        return fail(Code::kInvalidArgument, "\"holds\" groups hands only as the single level of a chain",
+                    "group_by/" + std::to_string(i));
   const bool flattened = q.flatten && chain.size() == 2;
   const GroupSpec g0 = chain.empty() ? GroupSpec{GKey::kHand, {}, 0} : chain.front();
   const GroupSpec g1 = flattened ? chain[1] : GroupSpec{GKey::kHand, {}, 0};
@@ -1893,6 +1927,9 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
       switch (wc.key) {
         case GKey::kFlag:
           ok = ((f.board->flags[i] >> wc.ord) & 1u) != 0;
+          break;
+        case GKey::kHolds:
+          ok = (hs.masks[i] & card_bit(Card(wc.ord))) != 0;
           break;
         case GKey::kEq: {
           const double x = 100.0 * double(v.equity[i]);
@@ -2116,7 +2153,7 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
       accumulate_large(R, entry_row, entry_hand, flat_ord0, &flat_ord1, std::move(rep));
     }
   } else if (overlapping) {
-    // Multi-membership single level ("flag", "custom"): totals come from `sel` once; rows may overlap.
+    // Multi-membership single level ("flag", "custom", "holds"): totals come from `sel` once; rows may overlap.
     tot.add_row(0, sel.empty() ? 0 : sel.front());
     for (const uint32_t i : sel) add(tot, 0, in, i);
 
