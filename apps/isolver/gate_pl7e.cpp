@@ -13,6 +13,11 @@
 //                   the table's Hands column (with its tooltip), "48 / 48 cards"; a navigation away cancels it, a
 //                   way back refocuses; off again: the chip goes with the pin; the NLHE host document offers no
 //                   focus without a pinned class.
+//   pl7e-runouts-focus-pins  The review's paths: a Classes child row pin at the chance node (breadcrumb label,
+//                   the pin's node, no card above the pinned count), the table's sort across the focus column,
+//                   Double Grid's second grid (the other seat; the caption when it does not act), a drill-in pin
+//                   after an earlier pin (its own label and seat); the NLHE host: a pinned class (Focus: AKs, the
+//                   Combos column), no chip unpinned.
 #include <algorithm>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -53,6 +58,11 @@ struct PL7e {
   int other_action = -1;                  // an action chip other than the corner's default
   std::vector<std::string> def_corners;   // the actor's corners without an action filter
   std::vector<std::string> other_corners; // ... with other_action filtered
+  // pl7e-runouts-focus-pins
+  std::string expect_label;  // the chip's expected label
+  int expect_seat = -1;
+  uint32_t pinned_hands = 0;  // the pinned row's hands at the pin's node
+  std::string host_path;      // the NLHE host's Browser path before the step
 
   bool alive(const Document* d) const {
     if (!d) return false;
@@ -330,6 +340,314 @@ void add_pl7e_runouts_focus(const std::shared_ptr<PL7e>& st) {
       900);
 }
 
+// PL7e review: the other pins and paths of the Focus offer. PLO: a Classes child row (the breadcrumb label, the
+// pin's node, membership kept across the rivers), the table's sort column across the focus column, Double Grid's
+// second grid (the other seat, which does not act at the target: the caption says so), a drill-in pin after an
+// earlier pin (its own label and seat). NLHE host: a pinned class offers "Focus: AKs", fills the Combos column,
+// and unpinned the window has no chip.
+void add_pl7e_runouts_focus_pins(const std::shared_ptr<PL7e>& st) {
+  st->h.add(
+      "pl7e-runouts-focus-pins",
+      [st] {
+        auto* nlhe = st->h.doc;
+        auto finish = [&](const std::string& detail) {
+          if (st->alive(st->plo)) st->plo->close_now();
+          st->plo = nullptr;
+          if (st->alive(nlhe) && nlhe->runouts()) {  // the host as it was
+            if (nlhe->runouts()->focus_on()) nlhe->runouts()->toggle_focus();
+            if (nlhe->views().runout_focus_offer().valid()) nlhe->views().escape();
+            nlhe->runouts()->hide();
+            if (!st->host_path.empty()) nlhe->workspace()->browser().go_to(st->host_path);
+          }
+          st->h.record("pl7e-runouts-focus-pins", st->ok, st->ok ? detail : "wrong: " + st->why + " (" + detail + ")");
+          return true;
+        };
+        if (st->h.waited() == 0) {
+          st->ok = true;
+          st->why.clear();
+          st->phase = 0;
+          st->phase_tick = 0;
+          st->cell = -1;
+          st->key.clear();
+          st->face.clear();
+          st->expect_label.clear();
+          st->expect_seat = -1;
+          st->host_path.clear();
+          st->plo = open_plo_stub(*st);
+          if (!st->plo) return finish("no PLO document");
+          return false;
+        }
+        if (st->phase < 10 && !st->alive(st->plo)) {
+          st->need(false, "the PLO document stayed open");
+          return finish("PLO document closed");
+        }
+        const std::string chance = "X/X";
+        if (st->phase < 10) {
+          auto* w = st->plo->workspace();
+          const auto& vb = st->plo->window()->global<ViewsBridge>();
+          auto& views = st->plo->views();
+          RunoutsController* rc = st->plo->runouts();
+          RunoutsWindow* rw = (rc && rc->window()) ? &**rc->window() : nullptr;
+          auto focus_done = [&] {
+            const auto& fm = rc->focus_model();
+            return fm.active() && !fm.loading() && fm.total() == 48 && fm.done() == 48;
+          };
+          switch (st->phase) {
+            case 0: {  // solve; the Browser at the chance node X/X on Classes
+              if (w->job().state() == gs::api::JobState::kReady) {
+                st->plo->command("solver.go");
+                return false;
+              }
+              if (w->job().state() != gs::api::JobState::kFinished) {
+                if (st->h.waited() < 200) return false;
+                st->need(false, "the stub solve finished");
+                return finish("no solution");
+              }
+              if (w->tab() != gs::app::Tab::kBrowser) {
+                st->plo->command("view.tab.browser");
+                return false;
+              }
+              w->browser().go_to(chance);
+              st->plo->command("view.hand_layout.classes");
+              st->next();
+              return false;
+            }
+            case 1: {  // the Runouts window
+              const bool at = w->browser().path() == chance && !w->browser().loading() &&
+                              vb.get_plo_hand_layout() == 0 && views.plo_state().table().row_count() > 0 &&
+                              views.plo_state().table().row(0).loaded;
+              if (!at && st->in_phase() < 150) return false;
+              st->need(at, "Browser at " + chance + " on Classes");
+              if (!at) return finish("no Classes table at " + chance);
+              if (!rc || !rc->visible()) st->plo->command("analysis.runouts");
+              const auto r0 = views.plo_state().table().row(0);
+              st->expect_label = r0.row ? r0.row->label : std::string();
+              if (r0.expandable) vb.invoke_plo_table_expand(0);
+              st->next();
+              return false;
+            }
+            case 2: {  // a Classes child row (or the top row of a one-level chain) pins: its breadcrumb label
+              const auto& tbl = views.plo_state().table();
+              const bool child = tbl.row_count() > 1 && tbl.row(1).loaded && tbl.parent_row(1) == 0;
+              const bool one_level = !tbl.row(0).expandable;
+              const bool ready = rc && rw && rc->visible() && rw->get_has_report() && (child || one_level);
+              if (!ready && st->in_phase() < 200) return false;
+              st->need(ready, "the report and the expanded Classes row");
+              if (!ready) return finish("no report or child row");
+              st->need(!rw->get_focus_available(), "no pin: no Focus chip");
+              const int r = child ? 1 : 0;
+              const auto vr = tbl.row(r);
+              if (child && vr.row) st->expect_label += " · " + vr.row->label;
+              st->key = vr.row ? vr.row->key : std::string();
+              st->pinned_hands = vr.row ? vr.row->hands : 0;
+              vb.invoke_plo_table_row_clicked(r);
+              st->need(views.plo_state().pinned_key() == st->key, "the row click pins " + st->key);
+              st->next();
+              return false;
+            }
+            case 3: {
+              if (!rw->get_focus_available() && st->in_phase() < 40) return false;
+              const auto& offer = rc->focus_offer();
+              st->need(std::string(rw->get_focus_label()) == "Focus: " + st->expect_label,
+                       "Classes row chip: Focus: " + st->expect_label + " (" + std::string(rw->get_focus_label()) + ")");
+              st->need(offer.key == st->key && offer.at_path == chance && offer.seat == views.plo_state().seat(),
+                       "the offer: the row's key, its node, the hand view's seat");
+              // The table sorted by Weight (column 1) keeps Weight when the focus column comes and goes.
+              rw->set_active_tab(1);
+              rw->invoke_tab_changed(1);
+              rw->invoke_table_sort_requested(1);
+              st->need(str_at(rw->get_table_columns(), 1) == "Weight" && rw->get_table_sort_column() == 1,
+                       "sorted by Weight");
+              rw->invoke_focus_toggled();
+              st->next();
+              return false;
+            }
+            case 4: {
+              if (!focus_done() && st->in_phase() < 300) return false;
+              st->need(focus_done(), "Classes row: 48 cards (" + std::to_string(rc->focus_model().done()) + ")");
+              int kept = 0;
+              bool above = false;
+              for (const auto& c : rc->focus_model().cards()) {
+                if (!c.done) continue;
+                above |= c.hands > st->pinned_hands;
+                kept += c.hands > 0;
+              }
+              st->need(!above, "no card shows more hands than pinned");
+              st->need(kept > 40, "the group keeps its hands on most cards (" + std::to_string(kept) + ")");
+              st->need(rw->get_table_sort_column() == 2 && str_at(rw->get_table_columns(), 2) == "Weight",
+                       "focus on: still sorted by Weight (column " + std::to_string(rw->get_table_sort_column()) + ")");
+              rw->invoke_focus_toggled();
+              st->need(rw->get_table_sort_column() == 1 && str_at(rw->get_table_columns(), 1) == "Weight",
+                       "focus off: still sorted by Weight");
+              rw->set_active_tab(0);
+              rw->invoke_tab_changed(0);
+              // Double Grid on Key cards: the second grid is the other seat's.
+              st->plo->command("view.hand_layout.key_cards");
+              st->plo->command("view.double_grid");
+              st->next();
+              return false;
+            }
+            case 5: {
+              const bool ready = vb.get_double_grid() && vb.get_grid2_cells()->row_count() == 52 &&
+                                 vb.get_plo_hand_layout() == 3;
+              if (!ready && st->in_phase() < 150) return false;
+              st->need(ready, "Double Grid on Key cards");
+              if (!ready) return finish("no Double Grid");
+              int c2 = -1;
+              for (size_t i = 0; i < vb.get_grid2_cells()->row_count(); ++i)
+                if (vb.get_grid2_cells()->row_data(i)->state == 0) {  // in range
+                  c2 = int(i);
+                  break;
+                }
+              st->need(c2 >= 0, "grid 2: a card in range");
+              if (c2 < 0) return finish("no card in grid 2");
+              st->face = gs::app::card_face(gs::app::key_card_of_cell(c2));
+              vb.invoke_grid2_cell_clicked(c2);
+              st->expect_seat = views.plo_state().seat() == 0 ? 1 : 0;
+              st->next();
+              return false;
+            }
+            case 6: {
+              if (st->in_phase() < 3) return false;
+              st->need(rw->get_focus_available(), "grid 2: the pin offers focus");
+              st->need(std::string(rw->get_focus_label()) == "Focus: Hands holding " + st->face,
+                       "grid 2 chip (" + std::string(rw->get_focus_label()) + ")");
+              st->need(rc->focus_offer().seat == st->expect_seat, "grid 2: the other seat's group");
+              rw->invoke_focus_toggled();
+              st->need(rc->focus_on(), "grid 2: focus on");
+              st->next();
+              return false;
+            }
+            case 7: {
+              if (!focus_done() && st->in_phase() < 300) return false;
+              st->need(focus_done(), "grid 2: 48 cards");
+              const bool acts = rc->window_model().report() &&
+                                rc->window_model().report()->actor == st->expect_seat;
+              const bool noted = std::string(rw->get_summary_text()).find("does not act") != std::string::npos;
+              st->need(acts != noted, "the caption says when the focused seat does not act (" +
+                                          std::string(rw->get_summary_text()) + ")");
+              rw->invoke_focus_toggled();
+              // Away and back (the pin goes), then a Made x draw drill-in on the first grid.
+              w->browser().go_to("X/X/D3h");
+              st->next();
+              return false;
+            }
+            case 8: {
+              const bool there = w->browser().path() == "X/X/D3h" && !w->browser().loading();
+              if (!there && st->in_phase() < 120) return false;
+              if (st->in_phase() < 120 && !views.plo_state().pinned_key().empty()) return false;
+              st->need(views.plo_state().pinned_key().empty(), "navigation drops the pin");
+              w->browser().go_to(chance);
+              st->plo->command("view.hand_layout.made_draw");
+              st->next();
+              return false;
+            }
+            case 9: {
+              const auto& g = views.plo_state().active_grid();
+              int cell = -1;
+              for (size_t i = 0; i < g.cell_keys.size(); ++i)
+                if (!g.cell_keys[i].empty() && g.cells[i].state == gs::app::CellState::kInRange) {
+                  cell = int(i);
+                  break;
+                }
+              const bool ready = w->browser().path() == chance && !w->browser().loading() &&
+                                 vb.get_plo_hand_layout() == 2 && cell >= 0;
+              if (!ready && st->in_phase() < 150) return false;
+              st->need(ready, "Made x draw at " + chance);
+              if (!ready) return finish("no Made x draw cell");
+              vb.invoke_cell_activated(cell);  // double-click: drill in (pins the cell's key)
+              const auto& ps = views.plo_state();
+              st->need(!ps.pinned_key().empty(), "the drill-in pins");
+              const auto offer = views.runout_focus_offer();
+              st->need(offer.key == ps.pinned_key() && offer.label == ps.pinned_label() && offer.seat == ps.seat(),
+                       "drill-in after a grid 2 pin: its own label (" + offer.label + ") and seat");
+              st->need(offer.label.find("Hands holding") == std::string::npos, "not the earlier pin's label");
+              st->plo->command("view.double_grid");
+              rc->hide();
+              st->plo->close_now();
+              st->plo = nullptr;
+              // NLHE host.
+              if (!st->alive(nlhe) || !nlhe->runouts()) {
+                st->need(false, "NLHE host document alive");
+                return finish("no NLHE host");
+              }
+              st->host_path = nlhe->workspace()->browser().path();
+              if (nlhe->views().runout_focus_offer().valid()) nlhe->views().escape();
+              nlhe->workspace()->browser().go_to("X/B18/C/D8d");
+              st->next();
+              return false;
+            }
+          }
+        }
+        // ---- NLHE host ----
+        if (!st->alive(nlhe) || !nlhe->runouts()) {
+          st->need(false, "NLHE host document alive");
+          return finish("NLHE host closed");
+        }
+        auto* nw = nlhe->workspace();
+        const auto& nb = nlhe->window()->global<ViewsBridge>();
+        RunoutsController* nrc = nlhe->runouts();
+        RunoutsWindow* nrw = nrc->window() ? &**nrc->window() : nullptr;
+        switch (st->phase) {
+          case 10: {
+            const bool at = nw->browser().path() == "X/B18/C/D8d" && !nw->browser().loading();
+            if (!at && st->in_phase() < 150) return false;
+            st->need(at, "NLHE Browser at X/B18/C/D8d");
+            if (!at) return finish("NLHE: no turn node");
+            if (!nrc->visible()) nlhe->command("analysis.runouts");
+            st->next();
+            return false;
+          }
+          case 11: {
+            const bool ready = nrw && nrc->visible() && !nrc->window_model().loading() && nrw->get_has_report();
+            if (!ready && st->in_phase() < 200) return false;
+            st->need(ready, "NLHE: the Runouts window shows a report");
+            if (!ready) return finish("NLHE: no runouts report");
+            st->need(!nrw->get_focus_available(), "NLHE without a pin: no chip");
+            st->need(str_at(nrw->get_table_columns(), 1) == "Weight", "NLHE without focus: the table as before");
+            nb.invoke_cell_clicked(1);  // AKs
+            st->next();
+            return false;
+          }
+          case 12: {
+            if (st->in_phase() < 3) return false;
+            st->need(nrw->get_focus_available(), "NLHE: a pinned class offers focus");
+            st->need(std::string(nrw->get_focus_label()) == "Focus: AKs",
+                     "NLHE chip: Focus: AKs (" + std::string(nrw->get_focus_label()) + ")");
+            nrw->invoke_focus_toggled();
+            st->need(nrc->focus_on(), "NLHE: focus on");
+            st->next();
+            return false;
+          }
+          case 13: {
+            const auto& fm = nrc->focus_model();
+            const bool done = fm.active() && !fm.loading() && fm.total() > 0 && fm.done() == fm.total();
+            if (!done && st->in_phase() < 300) return false;
+            st->need(done, "NLHE: every card answered");
+            nrw->set_active_tab(1);
+            nrw->invoke_tab_changed(1);
+            st->next();
+            return false;
+          }
+          case 14: {
+            if (st->in_phase() < 3) return false;
+            st->need(str_at(nrw->get_table_columns(), 1) == "Combos", "NLHE: the Combos column");
+            st->need(str_at(nrw->get_table_column_tips(), 1).find("combos") != std::string::npos,
+                     "NLHE: the Combos column's tooltip");
+            st->h.shot(nrw->window(), "pl7e_runouts_focus_nlhe.png");
+            nrw->set_active_tab(0);
+            nrw->invoke_tab_changed(0);
+            nrw->invoke_focus_toggled();
+            nb.invoke_cell_clicked(1);  // unpin
+            st->need(!nrc->focus_on() && !nrw->get_focus_available(), "NLHE: off and unpinned: no chip");
+            return finish("Classes child row / sort / grid 2 seat / drill-in / NLHE AKs");
+          }
+        }
+        return finish("unknown phase");
+      },
+      1500);
+}
+
 void add_pl7e_steps(const GateHooks& h) {
   auto st = std::make_shared<PL7e>();
   st->h = h;
@@ -578,6 +896,7 @@ void add_pl7e_steps(const GateHooks& h) {
       },
       600);
   add_pl7e_runouts_focus(st);
+  add_pl7e_runouts_focus_pins(st);
 }
 
 const GateStepRegistration kGateSteps(2650, "pl7e", add_pl7e_steps);

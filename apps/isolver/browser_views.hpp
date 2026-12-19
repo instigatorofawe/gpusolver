@@ -360,6 +360,7 @@ class BrowserViews {
   // PL7e: the PLO pin's seat (Double Grid's second grid pins the other seat's cell) and its focus label.
   int plo_pin_seat_ = -1;
   std::string plo_pin_focus_label_;
+  std::string plo_pin_focus_key_;  // the key the seat and label above were recorded for (a click's pin)
   gs::app::RunoutFocusTarget focus_offer_;  // the last offer notify_focus_offer() reported
 };
 

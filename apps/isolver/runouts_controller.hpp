@@ -116,6 +116,7 @@ class RunoutsController {
   gs::app::RunoutFilter window_filter_;
   int table_sort_col_ = 0;
   bool table_sort_desc_ = true;
+  bool table_focus_col_ = false;  // PL7e: the last table built had the focus column (index 1)
   std::string cached_table_tsv_;
 
   std::shared_ptr<slint::VectorModel<RunoutMetricData>> win_metrics_;

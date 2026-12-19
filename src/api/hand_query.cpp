@@ -1668,7 +1668,11 @@ std::string resolve_spec_filter(const api::HandFilterSpec& sp, int k) {
   return out;
 }
 
-HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQueryCache& cache) {
+// PL7e `within_at`: `pre` (one byte per hand of the list; null = none) is a selection made at another node:
+// `within` and the filter were evaluated there, so here only `pre`'s hands are selected (and `q.within` only
+// names the rows). `sel_out` (non-null): the selection only, one byte per hand; the page carries the status.
+HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQueryCache& cache,
+                        const std::vector<uint8_t>* pre = nullptr, std::vector<uint8_t>* sel_out = nullptr) {
   if (!v.hands) return fail(Code::kInvalidArgument, "the view has no hand list", "");
   const HandSet& hs = *v.hands;
   const size_t n = size_t(hs.size());
@@ -1755,7 +1759,7 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   }
   // within: "g:v/g:v".
   std::vector<WithinCond> within;
-  if (!q.within.empty()) {
+  if (!q.within.empty() && !pre) {
     size_t start = 0;
     while (start <= q.within.size()) {
       const size_t slash = q.within.find('/', start);
@@ -1783,7 +1787,8 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   }
 
   // ---- Filter ----
-  const std::string eff_filter = q.filter.empty() ? resolve_spec_filter(q.filter_spec, k) : q.filter;
+  const std::string eff_filter =
+      pre ? std::string() : q.filter.empty() ? resolve_spec_filter(q.filter_spec, k) : q.filter;
   CompiledFilter filter;
   try {
     filter = compile_filter(eff_filter, k);
@@ -1921,6 +1926,7 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
   sel.reserve(n);
   for (size_t i = 0; i < n; ++i) {
     if ((hs.masks[i] & bm) || !(v.reach[i] > 0) || !(hs.weights[i] > 0)) continue;
+    if (pre && !(*pre)[i]) continue;
     if (fbits && !fbits->get(i)) continue;
     bool ok = true;
     for (const auto& wc : within) {
@@ -1964,8 +1970,13 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
     }
     if (ok) sel.push_back(uint32_t(i));
   }
-  if (!within.empty() && sel.empty())
+  if ((!within.empty() || (pre && !q.within.empty())) && sel.empty())
     return fail(Code::kNotFound, "group no longer present: \"" + q.within + "\"", "within");
+  if (sel_out) {
+    sel_out->assign(n, 0);
+    for (const uint32_t i : sel) (*sel_out)[i] = 1;
+    return HandTablePage{};
+  }
 
   // ---- Aggregate ----
   Inputs in;
@@ -2327,10 +2338,37 @@ HandTablePage run_query(const HandQueryView& v, const HandTableQuery& q, HandQue
 
 }  // namespace
 
-api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQuery& q,
-                               HandQueryCache& cache) noexcept {
-  try {
+namespace {
+
+HandTablePage run_query_at(const HandQueryView& view, const HandQueryView* within_view, const HandTableQuery& q,
+                           HandQueryCache& cache) {
+  if (!within_view) {
+    if (!q.within_at.empty())
+      return fail(Code::kUnsupported, "this engine does not evaluate a group at another node", "within_at");
     return run_query(view, q, cache);
+  }
+  // PL7e: the hands `within` and the filter select at `within_view`, aggregated at `view`.
+  const HandQueryView& w = *within_view;
+  if (!view.hands || !w.hands || w.variant != view.variant || w.hands->size() != view.hands->size() ||
+      (w.hands != view.hands && list_key(w) != list_key(view)))
+    return fail(Code::kInvalidArgument, "the two nodes' hand lists differ", "within_at");
+  HandTableQuery sq = q;  // the selection: within and filter (custom groups) only
+  sq.group_by.clear();
+  sq.flatten = false;
+  sq.sort_key = "reach";
+  sq.fields = 0;
+  sq.offset = 0;
+  sq.limit = 1;
+  std::vector<uint8_t> mask;
+  HandTablePage sp = run_query(w, sq, cache, nullptr, &mask);
+  if (!sp.status.ok()) return sp;
+  return run_query(view, q, cache, &mask);
+}
+
+HandTablePage guarded(const HandQueryView& view, const HandQueryView* within_view, const HandTableQuery& q,
+                      HandQueryCache& cache) noexcept {
+  try {
+    return run_query_at(view, within_view, q, cache);
   } catch (const std::bad_alloc&) {
     HandTablePage p;
     p.status.code = Code::kOutOfMemory;
@@ -2348,6 +2386,18 @@ api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQu
     p.status.code = Code::kInternal;
     return p;
   }
+}
+
+}  // namespace
+
+api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQuery& q,
+                               HandQueryCache& cache) noexcept {
+  return guarded(view, nullptr, q, cache);
+}
+
+api::HandTablePage query_hands(const HandQueryView& view, const HandQueryView& within_view,
+                               const api::HandTableQuery& q, HandQueryCache& cache) noexcept {
+  return guarded(view, &within_view, q, cache);
 }
 
 api::HandFilterCheck check_hand_filter(int cards, const std::string& text) {

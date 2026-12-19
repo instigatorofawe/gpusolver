@@ -5,7 +5,10 @@
 //   combos in the target's 1,326-combo view), focused_runout_report (weights, the focus seat's columns, the
 //   average), the grid's "N hands" details and the table's Hands column with its tooltip.
 // * RunoutFocusModel: one query per next card, filled progressively, superseded by a new request or clear(),
-//   preempted cards (a navigation raised the solution's watermark: QueryQueue epochs) retried at the new one.
+//   a preempted card (a navigation raised the solution's watermark while its query ran: QueryQueue epochs)
+//   sent again; past the retries it stays loading until the same focus is requested again.
+// * Membership: a PLO group is the hands its key selects at the pin's node (within_at), less the card holders.
+// * A focus seat that does not act keeps the actor's actions, with a note.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -122,6 +125,7 @@ api::HandTablePage direct(api::Solution& sol, const RunoutFocusTarget& t, const 
   q.path = path;
   q.seat = t.seat;
   q.within = t.key;
+  q.within_at = t.at_path;
   q.limit = 1;
   q.fields = uint32_t(api::HandTableField::kFreq) | uint32_t(api::HandTableField::kEv) |
              uint32_t(api::HandTableField::kEquity);
@@ -254,25 +258,176 @@ TEST(app_pl7e_runouts_plo_stub_focus) {
   for (size_t i = 2; i < ts.rows.size(); ++i) CHECK(ts.rows[i - 1].sort_keys[1] >= ts.rows[i].sort_keys[1]);
   CHECK(ts.to_tsv().find("Card\tHands\tWeight") == 0);
 
-  // A made-category row of the chance node (a Classes pin) and a filter: every card answered.
-  api::HandTableQuery mq;
-  mq.path = "X/X";
-  mq.seat = 0;
-  mq.group_by = {"made"};
-  const api::HandTablePage made = s.sol->query_hands(mq);
-  CHECK(made.status.ok() && !made.rows.empty());
-  if (!made.rows.empty()) {
+  // A made-category row and a draw row of the chance node (Classes pins at "X/X"): the group keeps the hands
+  // pinned there (within_at), less the ones holding each card. Never more than pinned; a turn draw stays a
+  // group on the river (where every draw class reads as none).
+  for (const char* gk : {"made", "draw"}) {
+    api::HandTableQuery mq;
+    mq.path = "X/X";
+    mq.seat = 0;
+    mq.group_by = {gk};
+    const api::HandTablePage page = s.sol->query_hands(mq);
+    CHECK(page.status.ok() && !page.rows.empty());
+    const api::HandTableRow* row = nullptr;
+    for (const auto& r : page.rows)
+      if (r.hands > 0 && r.key != "draw:no_draw" && r.key != "made:no_made_hand") {
+        row = &r;
+        break;
+      }
+    CHECK(row != nullptr);
+    if (!row) continue;
     RunoutFocusTarget mt;
-    mt.key = made.rows.front().key;
-    mt.label = made.rows.front().label;
+    mt.key = row->key;
+    mt.label = row->label;
     mt.seat = 0;
+    mt.at_path = "X/X";
     fm.request(s.sol, rep, mt, fields);
     CHECK(fm.target().same(mt) && fm.done() == 0);
     CHECK(finish(fm, poster));
     check_plo_focus(*s.sol, *rep, fm);
+    api::HandTableQuery hq;
+    hq.path = "X/X";
+    hq.seat = 0;
+    hq.within = row->key;
+    hq.group_by = {"holds"};
+    hq.limit = 64;
+    const api::HandTablePage holds = s.sol->query_hands(hq);
+    CHECK(holds.status.ok());
+    std::vector<uint32_t> holding(52, 0);
+    for (const auto& r : holds.rows)
+      if (r.order < 52) holding[size_t(r.order)] = r.hands;
+    int kept = 0;
+    for (const auto& r : rep->rows) {
+      if (!r.available) continue;
+      const RunoutFocusCard& c = fm.cards()[size_t(r.card)];
+      CHECK(c.hands <= row->hands);
+      CHECK_EQ(c.hands, row->hands - holding[size_t(r.card)]);
+      if (c.hands > 0) ++kept;
+    }
+    CHECK(kept > 40);
+    // Without the pin's node (each card's own reading) a turn draw is gone on every river.
+    if (std::string(gk) == "draw") {
+      RunoutFocusTarget own = mt;
+      own.at_path.clear();
+      const RunoutFocusCard c = query_runout_focus(*s.sol, own, "X/X/D3h", fields, 0);
+      CHECK(c.status.ok() && c.hands == 0);
+    }
   }
   fm.clear();
   CHECK(!fm.active() && fm.cards().empty());
+}
+
+// PL7e review: a focus seat that does not act at the target keeps the acting seat's whole-range actions (under
+// the group's weights), and says so; the acting seat's focus shows its own.
+TEST(app_pl7e_runouts_focus_non_actor) {
+  Solved s;
+  solve(s, "hu_postflop_omaha_stub", plo4_turn_spot(), 3);
+  CHECK(s.sol != nullptr);
+  if (!s.sol) return;
+  const uint32_t fields = api::kStrategy | api::kValues;
+  const auto rep = fetch(s.sol, "X/X/D*", fields);
+  CHECK(rep && rep->status.ok() && rep->actor == 0);
+  if (!rep || !rep->status.ok()) return;
+  ManualPoster poster;
+  RunoutFocusModel fm(poster.poster());
+  RunoutFocusTarget t;
+  t.key = "holds:As";
+  t.label = "A♠";
+  t.seat = 1;  // IP: OOP acts at the river root
+  t.at_path = "X/X";
+  fm.request(s.sol, rep, t, fields);
+  CHECK(finish(fm, poster));
+  bool note = false;
+  const api::RunoutReport fr = focused_runout_report(*rep, t, fm.cards(), &note);
+  CHECK(note);
+  CHECK(runout_focus_actor_note().find("does not act") != std::string::npos);
+  int rows = 0;
+  for (const auto& r : fr.rows) {
+    if (!r.available || fm.cards()[size_t(r.card)].hands == 0) continue;
+    ++rows;
+    CHECK(r.action_freq == rep->rows[size_t(r.card)].action_freq);  // the actor's
+    CHECK(r.seat_ev.size() == 2 && std::isnan(r.seat_ev[0]) && std::isfinite(r.seat_ev[1]));  // the group's EV
+  }
+  CHECK(rows > 40);
+  CHECK(fr.average.action_freq.size() == rep->actions.size());
+  t.seat = 0;
+  fm.request(s.sol, rep, t, fields);
+  CHECK(finish(fm, poster));
+  const api::RunoutReport fo = focused_runout_report(*rep, t, fm.cards(), &note);
+  CHECK(!note);
+  for (const auto& r : fo.rows)
+    if (r.available && fm.cards()[size_t(r.card)].hands > 0) CHECK(r.action_freq == fm.cards()[size_t(r.card)].freq);
+}
+
+// PL7e review: a live solve's refreshes raise the watermark while the cards load: only the card in flight is
+// preempted (its epoch is taken when it starts), it goes out again, and every card ends answered. A card
+// preempted more than kFocusRetries times in a row is not an answer: it stays loading until the next request of
+// the same focus sends it again.
+TEST(app_pl7e_runouts_focus_refresh_preempts_in_flight) {
+  Solved s;
+  solve(s, "hu_postflop_omaha_stub", plo4_turn_spot(), 3);
+  CHECK(s.sol != nullptr);
+  if (!s.sol) return;
+  const auto rep = fetch(s.sol, "X/X/D*", api::kStrategy);
+  CHECK(rep && rep->status.ok());
+  if (!rep || !rep->status.ok()) return;
+  RunoutFocusTarget t;
+  t.key = "holds:Ks";
+  t.label = "K♠";
+  t.seat = 0;
+  t.at_path = "X/X";
+
+  std::atomic<int> raises{20}, cancelled{0};
+  ManualPoster poster;
+  RunoutFocusModel fm(poster.poster(), [&](api::Solution& sol, const RunoutFocusTarget& ft, const std::string& path,
+                                           uint32_t fields, uint64_t epoch) {
+    if (raises.fetch_sub(1) > 0) sol.cancel_before(std::max<uint64_t>(1, sol.cancel_watermark()) + 1);  // a refresh mid-query
+    RunoutFocusCard c = query_runout_focus(sol, ft, path, fields, epoch);
+    if (c.status.code == api::Code::kCancelled) ++cancelled;
+    return c;
+  });
+  fm.request(s.sol, rep, t, api::kStrategy);
+  CHECK(finish(fm, poster));
+  CHECK_EQ(cancelled.load(), 20);
+  CHECK_EQ(fm.done(), 48);
+  CHECK_EQ(fm.queries_sent(), uint64_t(48 + 20));
+  for (const auto& r : rep->rows)
+    if (r.available) CHECK(fm.cards()[size_t(r.card)].done && fm.cards()[size_t(r.card)].status.ok());
+
+  // One card preempted every time: past the retries it stays loading (not "cancelled"), and the same request
+  // sends it again.
+  std::atomic<bool> block{true};
+  std::atomic<int> as_calls{0};
+  const std::string as_path = "X/X/DAs";
+  RunoutFocusModel fm2(poster.poster(), [&](api::Solution& sol, const RunoutFocusTarget& ft, const std::string& path,
+                                            uint32_t fields, uint64_t epoch) {
+    if (path == as_path) {
+      ++as_calls;
+      if (block.load()) {
+        RunoutFocusCard c;
+        c.done = true;
+        c.status = {api::Code::kCancelled, "cancelled", path};
+        return c;
+      }
+    }
+    return query_runout_focus(sol, ft, path, fields, epoch);
+  });
+  fm2.request(s.sol, rep, t, api::kStrategy);
+  CHECK(test::wait_until(30.0, [&] {
+    poster.drain();
+    return fm2.done() == 47 && as_calls.load() == 1 + RunoutFocusModel::kFocusRetries;
+  }));
+  poster.drain();
+  const int c_as = card_of("As");
+  CHECK(fm2.loading() && !fm2.cards()[size_t(c_as)].done);
+  const uint64_t sent = fm2.queries_sent();
+  block = false;
+  fm2.request(s.sol, rep, t, api::kStrategy);  // the same focus (e.g. the next report or offer change)
+  CHECK_EQ(fm2.queries_sent(), sent + 1);
+  CHECK(finish(fm2, poster));
+  CHECK(fm2.done() == 48 && fm2.cards()[size_t(c_as)].done && fm2.cards()[size_t(c_as)].status.ok());
+  fm2.request(s.sol, rep, t, api::kStrategy);  // nothing left to send
+  CHECK_EQ(fm2.queries_sent(), sent + 1);
 }
 
 // Progressive fill, supersession, and cancellation through the solution's watermark (QueryQueue epochs): a
@@ -331,8 +486,10 @@ TEST(app_pl7e_runouts_focus_progress_and_cancel) {
   }
   cv.notify_all();
   CHECK(finish(fm, poster));
-  CHECK(cancelled.load() > 0);
-  CHECK(fm.queries_sent() > uint64_t(48));
+  // Only the card in flight (its query had started at the old watermark) is preempted; the queued ones start
+  // at the new one.
+  CHECK_EQ(cancelled.load(), 1);
+  CHECK_EQ(fm.queries_sent(), uint64_t(49));
   for (const auto& r : rep->rows)
     if (r.available) CHECK(fm.cards()[size_t(r.card)].status.ok());
 

@@ -177,46 +177,49 @@ class OmahaStubBackend final : public session::SolveBackend {
 
   ChanceView chance(const std::string& path) override { return nav_->chance(path); }
 
-  HandTablePage query_hands(const HandTableQuery& q) override {
-    HandTablePage page;
-    auto fail_page = [&](Code c, std::string msg, std::string loc) {
-      page.status = {c, std::move(msg), std::move(loc)};
-      return page;
-    };
-    if (!nav_ || !tree_) return fail_page(Code::kStale, "no solution", "");
-    if (q.seat < -1 || q.seat > 1)
-      return fail_page(Code::kInvalidArgument, "seat must be -1 (the actor), 0 or 1", "seat");
+  // One seat at one node: the synthetic arrays a HandQueryView points into (PL7e: two at once for within_at).
+  struct StubView {
+    std::vector<Card> board;
+    std::array<std::vector<float>, 2> reach;
+    std::vector<float> matchups, equity, ev, strategy, action_ev;
+    std::vector<int32_t> buckets;
+    HandQueryView v;
+  };
+
+  // Fills `d` for `path` and `seat` (-1: the node's actor, resolved into `seat`); a failed status otherwise.
+  Status make_view(const std::string& path, int& seat, StubView& d) {
     Status st;
-    const auto w = nav_->walk(q.path, st);
-    if (!w) {
-      page.status = st;
-      return page;
-    }
+    const auto w = nav_->walk(path, st);
+    if (!w) return st;
     const uint32_t node_id = w->nodes.back();
     const TreeNode& tn = tree_->node(node_id);
-    int seat = q.seat;
     if (seat < 0) {
       if (tn.kind != gs::NodeKind::kDecision)
-        return fail_page(Code::kInvalidArgument, "no seat acts at this node: name a seat (0 or 1)", "seat");
+        return {Code::kInvalidArgument, "no seat acts at this node: name a seat (0 or 1)", "seat"};
       seat = tn.player;
     }
 
-    const std::vector<Card> board = walk_board(*w);
+    d.board = walk_board(*w);
+    const std::vector<Card>& board = d.board;
     const CardMask bm = board_mask(board);
     const uint64_t bh = hash_board(board);
     const uint64_t node_seed = mix64(uint64_t(node_id) * 0x9E3779B97F4A7C15ull ^ bh);
     const HandSet& hs = hands_[size_t(seat)];
     const size_t n = size_t(hs.size());
 
-    std::array<std::vector<float>, 2> reach = compute_reach(*w, board);
+    d.reach = compute_reach(*w, board);
+    const auto& reach = d.reach;
     const int opp = 1 - seat;
     double opp_tot = 0.0;
     for (float r : reach[size_t(opp)]) opp_tot += double(r);
 
     // Deterministic synthetic matchups, equity, EV, action_ev, strategy, and (optional) buckets.
-    std::vector<float> matchups(n, 0.0f);
-    std::vector<float> equity(n, 0.0f);
-    std::vector<float> ev(n, 0.0f);
+    std::vector<float>& matchups = d.matchups;
+    std::vector<float>& equity = d.equity;
+    std::vector<float>& ev = d.ev;
+    matchups.assign(n, 0.0f);
+    equity.assign(n, 0.0f);
+    ev.assign(n, 0.0f);
     const double pot = double(tree_->pot(node_id));
     for (size_t i = 0; i < n; ++i) {
       if ((hs.masks[i] & bm) || !(reach[size_t(seat)][i] > 0.0f)) continue;
@@ -229,8 +232,8 @@ class OmahaStubBackend final : public session::SolveBackend {
     }
 
     StringVec actions;
-    std::vector<float> strategy;
-    std::vector<float> action_ev;
+    std::vector<float>& strategy = d.strategy;
+    std::vector<float>& action_ev = d.action_ev;
     if (tn.kind == gs::NodeKind::kDecision && seat == tn.player) {
       const size_t na = size_t(tn.num_children);
       actions.reserve(na);
@@ -257,16 +260,16 @@ class OmahaStubBackend final : public session::SolveBackend {
       }
     }
 
-    std::vector<int32_t> buckets;
+    std::vector<int32_t>& buckets = d.buckets;
     if (opts_.blueprint) {
       buckets.assign(n, -1);
       for (size_t i = 0; i < n; ++i)
         if (!(hs.masks[i] & bm)) buckets[i] = int32_t((hs.ids[i] + bh) % 64);
     }
 
-    HandQueryView v;
+    HandQueryView& v = d.v;
     v.variant = spot_.variant;
-    v.board = board;
+    v.board = d.board;
     v.hands = &hs;
     v.hands_key = hands_key_[size_t(seat)];
     v.reach = reach[size_t(seat)];
@@ -280,7 +283,37 @@ class OmahaStubBackend final : public session::SolveBackend {
     v.pot = pot;
     v.buckets = buckets;
     v.values_key = mix64(node_seed ^ uint64_t(seat) ^ (uint64_t(values_it_) << 16));
-    page = gs::query_hands(v, q, cache_);
+    return {};
+  }
+
+  HandTablePage query_hands(const HandTableQuery& q) override {
+    HandTablePage page;
+    auto fail_page = [&](Code c, std::string msg, std::string loc) {
+      page.status = {c, std::move(msg), std::move(loc)};
+      return page;
+    };
+    if (!nav_ || !tree_) return fail_page(Code::kStale, "no solution", "");
+    if (q.seat < -1 || q.seat > 1)
+      return fail_page(Code::kInvalidArgument, "seat must be -1 (the actor), 0 or 1", "seat");
+    int seat = q.seat;
+    StubView at;
+    if (Status st = make_view(q.path, seat, at); !st.ok()) {
+      page.status = std::move(st);
+      return page;
+    }
+    if (!q.within_at.empty()) {  // PL7e: the group is selected at another node
+      if (opts_.blueprint)  // as the real blueprint (variant_backend)
+        return fail_page(Code::kUnsupported, "this engine does not evaluate a group at another node", "within_at");
+      StubView wv;
+      if (Status st = make_view(q.within_at, seat, wv); !st.ok()) {
+        st.location = "within_at";
+        page.status = std::move(st);
+        return page;
+      }
+      page = gs::query_hands(at.v, wv.v, q, cache_);
+    } else {
+      page = gs::query_hands(at.v, q, cache_);
+    }
     if (page.status.ok()) page.values_iteration = std::max<uint32_t>(1, values_it_);
     return page;
   }

@@ -923,9 +923,10 @@ void RunoutsController::apply_window() {
   // PL7e: with focus on, the group's metrics per card (the cards answered so far).
   std::shared_ptr<const gs::api::RunoutReport> rep = base_rep;
   const std::vector<gs::app::RunoutFocusCard>* focus_cards = nullptr;
+  bool focus_actor_actions = false;  // the focused seat does not act: the actions are the actor's range
   if (focus_live && window_focus_.report() == base_rep) {
-    rep = std::make_shared<gs::api::RunoutReport>(
-        gs::app::focused_runout_report(*base_rep, focus_target_, window_focus_.cards()));
+    rep = std::make_shared<gs::api::RunoutReport>(gs::app::focused_runout_report(
+        *base_rep, focus_target_, window_focus_.cards(), &focus_actor_actions));
     focus_cards = &window_focus_.cards();
   }
 
@@ -962,7 +963,12 @@ void RunoutsController::apply_window() {
   const gs::app::RunoutGridModel grid = gs::app::build_runout_grid(*rep, opts);
 
   w.set_is_strategy(grid.is_strategy);
-  w.set_summary_text(ss(grid.summary_line + (focus_cards ? " · " + gs::app::runout_focus_caption(focus_target_) : "")));
+  std::string summary = grid.summary_line;
+  if (focus_cards) {
+    summary += " · " + gs::app::runout_focus_caption(focus_target_);
+    if (focus_actor_actions) summary += " · " + gs::app::runout_focus_actor_note();
+  }
+  w.set_summary_text(ss(summary));
   w.set_default_detail(ss(window_filter_.active() ? grid.filtered_average.detail : grid.average.detail));
 
   std::vector<RunoutCellData> cells;
@@ -998,6 +1004,19 @@ void RunoutsController::apply_window() {
   };
   win_highest_->set_vector(to_shortlist(grid.highest));
   win_lowest_->set_vector(to_shortlist(grid.lowest));
+
+  // PL7e: the focus column (index 1) comes and goes with the focus: keep the sort on the same column.
+  if ((focus_cards != nullptr) != table_focus_col_) {
+    table_focus_col_ = focus_cards != nullptr;
+    if (table_focus_col_ && table_sort_col_ >= 1) {
+      ++table_sort_col_;
+    } else if (!table_focus_col_ && table_sort_col_ == 1) {  // sorted by the focus column: back to the default
+      table_sort_col_ = 0;
+      table_sort_desc_ = true;
+    } else if (!table_focus_col_ && table_sort_col_ > 1) {
+      --table_sort_col_;
+    }
+  }
 
   // Build Table model (always keep cached_table_tsv_ fresh for Copy TSV).
   const gs::app::RunoutTableModel table = gs::app::build_runout_table(*rep, opts, table_sort_col_, table_sort_desc_);

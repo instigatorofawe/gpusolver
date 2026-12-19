@@ -1139,7 +1139,11 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 bool RunoutFocusTarget::same(const RunoutFocusTarget& o) const {
   return key == o.key && hand_class == o.hand_class && label == o.label && seat == o.seat && filter == o.filter &&
-         same_groups(custom_groups, o.custom_groups);
+         at_path == o.at_path && same_groups(custom_groups, o.custom_groups);
+}
+
+std::string runout_focus_actor_note() {
+  return "the focused seat does not act here: actions are the acting seat's whole range";
 }
 
 std::string runout_focus_caption(const RunoutFocusTarget& t) { return "Focus: " + t.label; }
@@ -1161,6 +1165,7 @@ RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarg
     q.path = path;
     q.seat = t.seat;
     q.within = t.key;
+    q.within_at = t.at_path;  // the group as pinned: its hands are selected at the pin's node
     q.filter = t.filter;
     q.custom_groups = t.custom_groups;
     q.limit = 1;
@@ -1246,8 +1251,12 @@ RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarg
 }
 
 RunoutReport focused_runout_report(const RunoutReport& base, const RunoutFocusTarget& t,
-                                   const std::vector<RunoutFocusCard>& cards) {
+                                   const std::vector<RunoutFocusCard>& cards, bool* actor_actions) {
   RunoutReport r = base;
+  // A focus seat that does not act at the target: the acting seat's (whole-range) actions stay.
+  const bool keep_actions = base.target_kind == gs::api::NodeKind::kDecision && !base.actions.empty() &&
+                            base.actor >= 0 && base.actor != t.seat;
+  if (actor_actions) *actor_actions = keep_actions;
   int si = -1;
   for (size_t i = 0; i < r.seats.size(); ++i)
     if (r.seats[i].index == t.seat) si = int(i);
@@ -1262,18 +1271,24 @@ RunoutReport focused_runout_report(const RunoutReport& base, const RunoutFocusTa
     const double base_w = row.weight * row.target_freq;
     const double seat_reach =
         si >= 0 && size_t(si) < row.seat_combos.size() ? row.seat_combos[size_t(si)] : 0.0;
-    row.action_freq.clear();
-    row.action_ev_avg.clear();
+    if (!keep_actions) {
+      row.action_freq.clear();
+      row.action_ev_avg.clear();
+    }
     row.seat_ev.clear();
     row.seat_equity.clear();
     row.seat_combos.assign(ns, kNaN);
     row.target_freq = 1;
     row.weight = 0;
-    if (!c || !c->done || !c->status.ok() || si < 0) continue;
+    if (!c || !c->done || !c->status.ok() || si < 0) {
+      row.action_freq.clear();
+      row.action_ev_avg.clear();
+      continue;
+    }
     row.seat_combos[size_t(si)] = c->reach;
     if (c->hands > 0) {
-      if (na > 0 && c->freq.size() == na) row.action_freq = c->freq;
-      if (na > 0 && c->action_ev.size() == na) row.action_ev_avg = c->action_ev;
+      if (!keep_actions && na > 0 && c->freq.size() == na) row.action_freq = c->freq;
+      if (!keep_actions && na > 0 && c->action_ev.size() == na) row.action_ev_avg = c->action_ev;
       if (std::isfinite(c->ev)) {
         row.seat_ev.assign(ns, kNaN);
         row.seat_ev[size_t(si)] = c->ev;
@@ -1282,6 +1297,9 @@ RunoutReport focused_runout_report(const RunoutReport& base, const RunoutFocusTa
         row.seat_equity.assign(ns, kNaN);
         row.seat_equity[size_t(si)] = c->equity;
       }
+    } else {
+      row.action_freq.clear();  // no hand of the group here: nothing to show
+      row.action_ev_avg.clear();
     }
     row.weight = seat_reach > 0 ? base_w * c->reach / seat_reach : 0;
     wsum += row.weight;
@@ -1356,6 +1374,7 @@ void RunoutFocusModel::clear() {
   target_ = {};
   fields_ = 0;
   cards_.clear();
+  in_flight_.clear();
   done_ = total_ = 0;
   if (had) notify();
 }
@@ -1367,8 +1386,15 @@ void RunoutFocusModel::request(SolutionRef source, std::shared_ptr<const RunoutR
     return;
   }
   const auto cur = source_.lock();
-  if (cur && cur.get() == source.get() && report_ == report && target_.same(target) && (fields & ~fields_) == 0)
+  if (cur && cur.get() == source.get() && report_ == report && target_.same(target) && (fields & ~fields_) == 0) {
+    // The same request: keep its answers; a card whose query was preempted too often goes out again.
+    for (int c = kDeckSize - 1; c >= 0; --c)
+      if (size_t(c) < report_->rows.size() && !cards_[size_t(c)].done && !in_flight_[size_t(c)]) {
+        const RunoutRow& row = report_->rows[size_t(c)];
+        if (row.available && row.card == c) submit(source, c, row.path, kFocusRetries);
+      }
     return;
+  }
   ++req_seq_;
   shared_->latest_req.store(req_seq_);
   source_ = source;
@@ -1376,6 +1402,7 @@ void RunoutFocusModel::request(SolutionRef source, std::shared_ptr<const RunoutR
   target_ = target;
   fields_ = fields;
   cards_.assign(size_t(kDeckSize), RunoutFocusCard{});
+  in_flight_.assign(size_t(kDeckSize), 0);
   done_ = total_ = 0;
   for (const RunoutRow& row : report_->rows)
     if (row.available && row.card >= 0 && row.card < kDeckSize) ++total_;
@@ -1383,7 +1410,7 @@ void RunoutFocusModel::request(SolutionRef source, std::shared_ptr<const RunoutR
   for (int c = kDeckSize - 1; c >= 0; --c) {
     if (size_t(c) >= report_->rows.size()) continue;
     const RunoutRow& row = report_->rows[size_t(c)];
-    if (row.available && row.card == c) submit(source, c, row.path, /*retries_left=*/3);
+    if (row.available && row.card == c) submit(source, c, row.path, kFocusRetries);
   }
   notify();
 }
@@ -1391,20 +1418,28 @@ void RunoutFocusModel::request(SolutionRef source, std::shared_ptr<const RunoutR
 void RunoutFocusModel::submit(const SolutionRef& source, int card, const std::string& path, int retries_left) {
   const uint64_t req = req_seq_;
   ++queries_sent_;
-  // The solution's watermark, not raised: a Browser navigation preempts the queued cards (QueryQueue epochs).
-  const uint64_t epoch = std::max<uint64_t>(1, source->cancel_watermark());
+  if (card >= 0 && size_t(card) < in_flight_.size()) in_flight_[size_t(card)] = 1;
   worker_->submit([src = source, sh = shared_, post = post_, fn = query_fn_, target = target_, fields = fields_, card,
-                   path, req, epoch, retries_left] {
-    if (req < sh->latest_req.load()) return;  // superseded
+                   path, req, retries_left] {
+    if (req < sh->latest_req.load()) return;  // superseded (the UI side drops the request's state)
+    // The solution's watermark when this card's query starts, not raised: a Browser navigation (or a live
+    // solve's refresh) preempts the card in flight only (QueryQueue epochs), never the ones still queued.
+    const uint64_t epoch = std::max<uint64_t>(1, src->cancel_watermark());
     RunoutFocusCard c = fn ? fn(*src, target, path, fields, epoch) : query_runout_focus(*src, target, path, fields, epoch);
     post([sh, src, c = std::move(c), card, path, req, retries_left]() mutable {
       if (!sh->alive) return;
       RunoutFocusModel& m = *sh->self;
       if (req != m.req_seq_ || card < 0 || size_t(card) >= m.cards_.size() || m.cards_[size_t(card)].done) return;
-      if (c.status.code == Code::kCancelled && retries_left > 0) {
-        m.submit(src, card, path, retries_left - 1);  // preempted by a navigation: again at the new watermark
+      if (c.status.code == Code::kCancelled) {
+        // Preempted: again at the watermark of its next start. Not an answer: past the retries the card stays
+        // not done (and loading) until the next request() of the same focus sends it again.
+        if (retries_left > 0)
+          m.submit(src, card, path, retries_left - 1);
+        else
+          m.in_flight_[size_t(card)] = 0;
         return;
       }
+      m.in_flight_[size_t(card)] = 0;
       c.done = true;
       m.cards_[size_t(card)] = std::move(c);
       ++m.done_;

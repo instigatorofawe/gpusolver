@@ -327,6 +327,7 @@ void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle, bool c
               }
           }
         plo_pin_focus_label_ = tip;
+        plo_pin_focus_key_ = key;
       }
       bridge().set_pinned_cell(interaction_.pinned);
       pump_plo_queries();
@@ -347,6 +348,7 @@ void BrowserViews::on_grid_activated(int grid_index, int cell) {
     const bool dbl = ws_ && ws_->browser().view().is_double_grid();
     const GridModel& pg = (dbl && grid_index == 1) ? plo_grid2_ : plo_.active_grid();
     if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
+      plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
       plo_.drill_into(pg.cell_keys[size_t(cell)], plo_.layout());
       interaction_.pinned = -1;
       pump_plo_queries();
@@ -888,6 +890,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
       plo_pin_seat_ = plo_.seat();
       plo_pin_focus_label_ = plo_row_focus_label(r);
+      plo_pin_focus_key_ = vr.row->key;
     }
     plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
     plo_table_model_->notify_all_changed();
@@ -913,6 +916,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
       plo_pin_seat_ = plo_.seat();
       plo_pin_focus_label_ = plo_row_focus_label(r);
+      plo_pin_focus_key_ = vr.row->key;
       plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
       plo_table_model_->notify_all_changed();
       pump_plo_queries();
@@ -1445,6 +1449,7 @@ void BrowserViews::cell_menu(std::string_view id) {
     }
     if (key.empty()) return;
     if (id == "plo.drill_row") {
+      plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
       plo_.drill_into(key, plo_.layout());
       interaction_.pinned = -1;
       pump_plo_queries();
@@ -1463,6 +1468,7 @@ void BrowserViews::cell_menu(std::string_view id) {
         if (!rf.empty()) {
           expr = rf;
         } else {
+          plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
           plo_.drill_into(key, plo_.layout());
           pump_plo_queries();
           apply_plo_ui();
@@ -1472,6 +1478,7 @@ void BrowserViews::cell_menu(std::string_view id) {
       } else if (expr.starts_with("hand:")) {
         expr = "{" + expr.substr(5) + "}";
       } else {
+        plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
         plo_.drill_into(key, plo_.layout());
         pump_plo_queries();
         apply_plo_ui();
@@ -1690,9 +1697,13 @@ gs::app::RunoutFocusTarget BrowserViews::runout_focus_offer() const {
   if (is_omaha_active()) {
     if (plo_.pinned_key().empty()) return t;
     t.key = plo_.pinned_key();
-    t.label = plo_pin_focus_label_.empty() ? plo_.pinned_label() : plo_pin_focus_label_;
-    t.seat = plo_pin_seat_ >= 0 ? plo_pin_seat_ : plo_.seat();
+    // The label and seat a click recorded belong to that click's key only: a pin made another way (a drill-in
+    // from a cell or the context menu) is the hand view's own row, under the PLO state's label.
+    const bool clicked = !plo_pin_focus_key_.empty() && plo_pin_focus_key_ == t.key;
+    t.label = clicked && !plo_pin_focus_label_.empty() ? plo_pin_focus_label_ : plo_.pinned_label();
+    t.seat = clicked && plo_pin_seat_ >= 0 ? plo_pin_seat_ : plo_.seat();
     t.filter = plo_compiled_filter_text();
+    t.at_path = plo_.node().header.path;  // the group's hands are the ones pinned here (within_at)
     t.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
     return t;
   }
@@ -1705,6 +1716,7 @@ gs::app::RunoutFocusTarget BrowserViews::runout_focus_offer() const {
 }
 
 void BrowserViews::notify_focus_offer() {
+  if (plo_.pinned_key().empty()) plo_pin_focus_key_.clear();  // the click's label and seat went with its pin
   gs::app::RunoutFocusTarget now = runout_focus_offer();
   if (now.same(focus_offer_)) return;
   focus_offer_ = std::move(now);

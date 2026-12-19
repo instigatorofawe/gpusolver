@@ -74,6 +74,12 @@ struct HandTableQuery {
   bool flatten = false;              // return the innermost level of a 2-key chain (e.g. ["made","draw"]) in one page
   CustomHandGroupVec custom_groups;  // definitions for group keys "custom" and "custom1"
   HandFilterSpec filter_spec;        // optional structured filter (used when `filter` is empty)
+  // PL7e (pl7e.md §3, runout group focus): a node path whose hands `within`, `filter` / `filter_spec` (and the
+  // custom groups they name) select, evaluated on that node's board and values; the rows aggregate the selected
+  // hands still present at `path` (e.g. the turn's "Top set · Nut FD" hands at each river). "" = `path`. The
+  // node must hold the same hand list (any node of the same solution); `seat` resolves at `path`. An engine
+  // that cannot evaluate at another node: kUnsupported at "within_at"; a bad path: its navigate status.
+  std::string within_at;
 };
 
 struct HandTableRow {

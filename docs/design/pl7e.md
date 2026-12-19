@@ -68,8 +68,9 @@ views carry no 1,326-combo arrays:
 - per next card `c`, the child `NodeView`'s range-level aggregates (action freqs, action EV averages, seat EV, Eq,
   EQR and the seat hand counts), which PLO node views already have (ActionSummary uses them);
 - the row weight = the chance node's reach without the hands holding `c`, from one `query_hands` call per seat at
-  the chance node with `group_by = ["holds"]` (§2): reach(all) − reach(holds:c). That makes the runout weight
-  exact without per-hand arrays on the API.
+  the chance node with `group_by = ["holds"]` (§2): reach(all) − reach(holds:c), per seat, without per-hand
+  arrays on the API (as built the weight is the product of the two seats' marginals, which leaves out the card
+  collisions between the seats' hands: see the as-built notes).
 - `Solution::capabilities()` then sets `runouts` for heads-up postflop backends whose `hand_tables` is set
   (exact PLO); the PLO4 blueprint's postflop nodes keep it off (sampled, bucketed; `variant_backend.cpp:444`).
 - No isomorphism in `hu_postflop_omaha` (`caps.isomorphism = false`), so every card is its own child; a "No
@@ -104,6 +105,25 @@ views carry no 1,326-combo arrays:
   pin clears on navigation, a click on a runout card included) and stays until the chip turns it off or the
   solution changes; the queries stop while the window has no report and restart when it has one again. The
   focus column is "Hands" for PLO and "Combos" for NLHE.
+- *Review fix (membership):* "within = the pinned key at the child node" re-read board-dependent keys (made,
+  draw, flag, equity / EV buckets, a board-relative filter) on every card's board, so a turn draw had 0 hands
+  on every river and made classes grew. `HandTableQuery` gains **`within_at`** (additive): `within`, the filter
+  and the custom groups select the hands at that node, and the rows aggregate the selected hands still present
+  at `path`. The focus sets `within_at` = the node the row was pinned at (the Browser's), so a group is the
+  pinned hands less the ones holding the card, as the tooltip says, for every key. A pin made past the deal (at
+  a river root) is that node's group: its hands never hold the Browser's own card. `hu_postflop_omaha` and the
+  exact stub serve it (both views index one hand list); the blueprint answers kUnsupported at `"within_at"`.
+- *Review fix (preempted cards):* each card's query takes the solution's watermark when it starts, so a
+  navigation (or a live solve's Browser refresh) preempts only the card in flight. A preempted card is sent again
+  (up to 8 times in a row); it is never shown as an answer: past that it stays loading ("47 / 48 cards") until
+  the next request of the same focus (a new report, the offer, the chip) sends it again.
+- *Review fix (a seat that does not act):* focusing a group of the seat that does not act at the target (Double
+  Grid's second grid, or the seat rows) keeps the acting seat's whole-range action frequencies and action EVs
+  (weighted by the group's cards), shows the group's EV / equity in its own seat's column, and the caption adds
+  "the focused seat does not act here: actions are the acting seat's whole range".
+- *Review fix (offer):* a click's label and seat only name that click's pin; a drill-in pin (double-click,
+  Drill into, the Filter-row fallback) uses the hand view's row label and seat. The Runouts table keeps its sort
+  column when the focus column comes or goes (sorted by the focus column: back to the default).
 
 ## 4. Compare with Blueprint for PLO (PL7e-3)
 
@@ -146,7 +166,7 @@ follow-ups, calibrated from the PL4g / PL4k timing runs on the box once the GPU 
 | Package | Content | Size | Depends |
 |---|---|---:|---|
 | PL7e-1 Key cards | `holds` key + cost test; `KeyCardsModel`; tab, menu, ⌃⌘4, hover / pin / ⌘-click / menu; gallery page 8 entry; gate `pl7e-key-cards` | 0.25 | — |
-| PL7e-2 PLO runouts + focus | hand-space `runout_report`, capability; group focus (PLO and NLHE); C7 fixture `runouts_plo4.json` from the stub's real successor; gate `pl7e-runouts-focus` | 0.3 | PL7e-1's `holds` |
+| PL7e-2 PLO runouts + focus | hand-space `runout_report`, capability; group focus (PLO and NLHE); C7 fixture `runouts_plo4.json` from the stub's real successor; gates `pl7e-runouts-focus`, `pl7e-runouts-focus-pins` (review) | 0.3 | PL7e-1's `holds` |
 | PL7e-3 Compare with Blueprint | gating and reasons; `PloCompareModel`; compare table; gate `pl7e-compare-blueprint` | 0.15 | — |
 
 Total **0.7 cycles** (plo_ui.md had 0.6, before the runout report was known to be missing).

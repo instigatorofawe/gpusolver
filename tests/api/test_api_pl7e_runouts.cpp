@@ -301,3 +301,151 @@ TEST(api_pl7e_runouts_fixture) {
     std::printf("  %s differs at %s (regenerate: dump_fixtures --plo tests/fixtures/plo/api)\n", rep.file.c_str(),
                 where.c_str());
 }
+
+namespace {
+
+// PL7e within_at: per river card of "X/X" (the turn's chance node), the group `within` (and `filter`) selected
+// at the chance node keeps its hands, less the ones holding the card: hands(X/X/Dc) = hands(X/X) - holds(c).
+// Returns the cards checked with hands left.
+int check_within_at(Solution& sol, int seat, const std::string& within, const std::string& filter) {
+  HandTableQuery base;
+  base.path = "X/X";
+  base.seat = seat;
+  base.within = within;
+  base.filter = filter;
+  base.limit = 1;
+  const HandTablePage at = sol.query_hands(base);
+  CHECK(at.status.ok());
+  if (!at.status.ok()) {
+    std::printf("  X/X %s %s: %s\n", within.c_str(), filter.c_str(), at.status.message.c_str());
+    return 0;
+  }
+  HandTableQuery hq = base;
+  hq.group_by = {"holds"};
+  hq.limit = 64;
+  const HandTablePage holds = sol.query_hands(hq);
+  CHECK(holds.status.ok());
+  uint32_t holding[52] = {};
+  for (const HandTableRow& r : holds.rows)
+    if (r.order < 52) holding[r.order] = r.hands;
+  int with_hands = 0;
+  const std::set<std::string> board = {"Jc", "8d", "5d", "2s"};
+  for (int c = 0; c < 52; ++c) {
+    const std::string cs = gs::card_string(gs::Card(c));
+    if (board.count(cs)) continue;
+    HandTableQuery q = base;
+    q.path = "X/X/D" + cs;
+    q.within_at = "X/X";
+    q.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv);
+    const HandTablePage p = sol.query_hands(q);
+    const uint32_t want = at.totals.hands - holding[c];
+    if (want == 0 && !within.empty()) {
+      CHECK(p.status.code == Code::kNotFound && p.status.location == "within");
+      continue;
+    }
+    CHECK(p.status.ok());
+    if (!p.status.ok()) {
+      std::printf("  %s: %s at %s\n", q.path.c_str(), p.status.message.c_str(), p.status.location.c_str());
+      continue;
+    }
+    CHECK_EQ(p.totals.hands, want);
+    CHECK(p.totals.hands <= at.totals.hands);
+    CHECK(p.totals.key == within);
+    if (p.totals.hands > 0) ++with_hands;
+    if (seat == 0 && p.totals.hands > 0) {  // OOP acts at the river root
+      CHECK(p.totals.freq.size() == 2 && rel(p.totals.freq[0] + p.totals.freq[1], 1.0, 1e-5));
+      CHECK(std::isfinite(p.totals.ev));
+    }
+  }
+  return with_hands;
+}
+
+// A draw row (and a made row) of seat `seat` at "X/X" with hands.
+std::string first_row(Solution& sol, int seat, const char* key, bool skip_none) {
+  HandTableQuery q;
+  q.path = "X/X";
+  q.seat = seat;
+  q.group_by = {key};
+  const HandTablePage p = sol.query_hands(q);
+  CHECK(p.status.ok());
+  for (const HandTableRow& r : p.rows)
+    if (r.hands > 0 && !(skip_none && (r.key == "draw:no_draw" || r.key == "made:no_made_hand"))) return r.key;
+  return {};
+}
+
+void check_within_at_solution(Solution& sol) {
+  // A turn draw: on every river the draw classes are re-read as none, so without within_at the group is gone;
+  // with it the turn's drawing hands stay (less the ones holding the card).
+  const std::string draw = first_row(sol, 0, "draw", true);
+  CHECK(!draw.empty());
+  if (!draw.empty()) {
+    CHECK(check_within_at(sol, 0, draw, "") > 40);
+    HandTableQuery plain;
+    plain.path = "X/X/D3h";
+    plain.seat = 0;
+    plain.within = draw;
+    plain.limit = 1;
+    CHECK(sol.query_hands(plain).status.code == Code::kNotFound);  // the river's own reading: no draw
+  }
+  const std::string made = first_row(sol, 1, "made", true);
+  CHECK(!made.empty());
+  if (!made.empty()) {
+    CHECK(check_within_at(sol, 1, made, "") > 40);
+    CHECK(check_within_at(sol, 1, "", made) > 40);  // a board-category filter, read at the chance node too
+  }
+  CHECK(check_within_at(sol, 1, "holds:As", "") > 0);  // board-independent keys are unchanged by it
+  // within_at = path is the plain query.
+  HandTableQuery a;
+  a.path = "X/X/D3h";
+  a.seat = 0;
+  a.within = made.empty() ? "holds:As" : made;
+  a.limit = 1;
+  HandTableQuery b = a;
+  b.within_at = a.path;
+  const HandTablePage pa = sol.query_hands(a), pb = sol.query_hands(b);
+  CHECK(pa.status.code == pb.status.code && pa.totals.hands == pb.totals.hands);
+  // A path that does not resolve: the error at "within_at".
+  HandTableQuery bad = a;
+  bad.within_at = "X/B999";
+  const HandTablePage pbad = sol.query_hands(bad);
+  CHECK(!pbad.status.ok() && pbad.status.location == "within_at");
+}
+
+}  // namespace
+
+// PL7e (pl7e.md §3, runout group focus): HandTableQuery::within_at on the exact stub, the real engine (the
+// fixture's turn spot: well under 300 MB) and the blueprint stub (unsupported).
+TEST(api_pl7e_within_at) {
+  {
+    JobRef job(built("hu_postflop_omaha_stub", turn_spot("AA**,KK**,QQ**", "AA**,KK**,JJ**"), 3));
+    CHECK(bool(job));
+    if (job) {
+      SolRef sol(job->solution());
+      check_within_at_solution(*sol.p);
+    }
+  }
+  {
+    // 20 iterations (the fixture's): after a couple OOP may check no hand at all.
+    JobRef job(built(gs::spot::kOmahaEngineId, turn_spot("AA**,KK**,QJT9", "AA**,QQ**,T987"), 20));
+    CHECK(bool(job));
+    if (job) {
+      SolRef sol(job->solution());
+      check_within_at_solution(*sol.p);
+    }
+  }
+  {
+    JobRef bp(built("hu_postflop_omaha_stub_blueprint", turn_spot(), 0));
+    CHECK(bool(bp));
+    if (bp) {
+      SolRef sol(bp->solution());
+      HandTableQuery q;
+      q.path = "X/X/D3h";
+      q.seat = 0;
+      q.within = "holds:As";
+      q.within_at = "X/X";
+      q.limit = 1;
+      const HandTablePage p = sol->query_hands(q);
+      CHECK(p.status.code == Code::kUnsupported && p.status.location == "within_at");
+    }
+  }
+}

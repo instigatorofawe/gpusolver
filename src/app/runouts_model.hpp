@@ -183,6 +183,11 @@ struct RunoutFocusTarget {
   std::string label;     // "Top set · Nut FD", "A♥", "AKs"
   int seat = 0;          // the solution seat whose hands the group holds
   std::string filter;    // PLO: the hand view's filter the row was pinned under ("" = none)
+  // PLO: the node the row was pinned at (the Browser's). The group's hands are the ones `key` and `filter`
+  // select there (query_hands within_at): board categories, equity and EV buckets keep the pinned node's
+  // meaning, so each card only loses the hands holding it. "" = each target's own (the categories re-read on
+  // every card's board).
+  std::string at_path;
   gs::api::CustomHandGroupVec custom_groups;  // PLO: the definitions a custom key needs
   bool valid() const { return !key.empty() || hand_class >= 0; }
   bool same(const RunoutFocusTarget& o) const;  // every field
@@ -205,8 +210,9 @@ struct RunoutFocusCard {
   double equity = std::numeric_limits<double>::quiet_NaN();  // NaN: not asked or not available
 };
 
-// The query behind one card: PLO (target.key) one query_hands with group_by [], within = key, the seat, filter
-// and custom groups, limit 1 (the page's totals); NLHE (target.hand_class) one navigate of `path`. `fields`:
+// The query behind one card: PLO (target.key) one query_hands at `path` with group_by [], within = key,
+// within_at = at_path, the seat, filter and custom groups, limit 1 (the page's totals); NLHE (target.hand_class)
+// one navigate of `path`. `fields`:
 // gs::api::Fields bits of the report (kValues / kEquity add EV / equity). `epoch` as NodeQuery::epoch.
 RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarget& target, const std::string& path,
                                    uint32_t fields, uint64_t epoch);
@@ -216,15 +222,24 @@ RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarg
 // equity and reach (the other seat's are NaN, shown "–"); weight = the card's weight x the group's share of the
 // seat's reach at the target, renormalized over the answered cards; target_freq 1 (folded into the weight). A
 // card not answered yet keeps no metrics (and weight 0). The average row is recomputed over the answered cards.
+// A focus seat that does not act at the target has no frequencies of its own: the rows keep the acting seat's
+// whole-range action frequencies and action EVs (under the group's weights), and `actor_actions` (if given) is
+// set true so the window can say so (runout_focus_actor_note).
 gs::api::RunoutReport focused_runout_report(const gs::api::RunoutReport& base, const RunoutFocusTarget& target,
-                                            const std::vector<RunoutFocusCard>& cards);
+                                            const std::vector<RunoutFocusCard>& cards,
+                                            bool* actor_actions = nullptr);
+// The caption part for a focus whose seat does not act at the target.
+std::string runout_focus_actor_note();
 
 // Group focus fetcher: one query per available row of a report, one QueryWorker task each, results posted to
-// the UI thread as they come (progressive fill). Each query shares the solution's cancel watermark (as
-// RunoutsModel), so a Browser navigation preempts the queued ones (QueryQueue epochs); a preempted card is
-// retried while its request is current. A new request or clear() supersedes the earlier one's tasks.
+// the UI thread as they come (progressive fill). Each query takes the solution's cancel watermark when it
+// starts (as RunoutsModel), so a Browser navigation preempts the card in flight only (QueryQueue epochs); a
+// preempted card is not an answer: it is sent again (up to kFocusRetries times in a row) while its request is
+// current, and past that stays loading until the next request() of the same focus sends it again. A new
+// request or clear() supersedes the earlier one's tasks.
 class RunoutFocusModel {
  public:
+  static constexpr int kFocusRetries = 8;  // a card's preempted queries resent in a row
   using QueryFn = std::function<RunoutFocusCard(gs::api::Solution&, const RunoutFocusTarget&, const std::string&,
                                                 uint32_t, uint64_t)>;
   explicit RunoutFocusModel(UiPoster post_to_ui, QueryFn query_fn = {});
@@ -263,6 +278,7 @@ class RunoutFocusModel {
   RunoutFocusTarget target_;
   uint32_t fields_ = 0;
   std::vector<RunoutFocusCard> cards_;
+  std::vector<uint8_t> in_flight_;  // per card: a query of the current request is queued or running
   int done_ = 0, total_ = 0;
   uint64_t req_seq_ = 0;
   uint64_t queries_sent_ = 0;
