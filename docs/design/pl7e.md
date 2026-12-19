@@ -27,6 +27,9 @@ main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 - Cost (the open `plo_ui.md` §10.3 item): one pass over the seat's hands adding each hand's aggregates to its 4
   (or 5 / 6) card rows: about 4 × 211,876 adds on a PLO4 flop. Target ≤ 16 ms per query on the real engine;
   measured in the test that adds the key (Mac and box CPU), reported, not gated.
+  *Measured (PL7e-1, `pl7e_holds_cost`, box CPU, one run each, the box shared with other builds):* 211,876 hands,
+  10.2 ms with the Key cards tab's fields (freq + EV) and 14.4 ms with all fields; 15.2 / 18.2 ms under a
+  concurrent GUI build. The Mac was not measured (no Mac runs during PL7e).
 
 **App core (`src/app/key_cards.{hpp,cpp}`, new, toolkit-free).**
 - `KeyCardsModel` builds a 13 × 4 grid (`GridModel`, ranks A→2 across, suits ♠♥♦♣ down, the Runouts window's

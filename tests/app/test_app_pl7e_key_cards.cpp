@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -333,8 +334,12 @@ TEST(app_pl7e_key_cards_stub_browser) {
   CHECK(ace >= 0);
   if (ace < 0) return;
   const std::string key = g.cell_keys[size_t(ace)];
-  const api::HandTableRow* row = st.key_cards().row_for_cell(ace);
-  CHECK(row != nullptr);
+  // A copy: the model's page (and so the row) is replaced whenever the grid re-queries below.
+  const api::HandTableRow* row_ptr = st.key_cards().row_for_cell(ace);
+  CHECK(row_ptr != nullptr);
+  const std::optional<api::HandTableRow> row_copy =
+      row_ptr ? std::optional<api::HandTableRow>(*row_ptr) : std::nullopt;
+  const api::HandTableRow* row = row_copy ? &*row_copy : nullptr;
   st.set_hovered(key, g.cell_tips[size_t(ace)], false);
   CHECK(st.run_sync(*s.sol) > 0);
   CHECK(st.detail_within() == key);
