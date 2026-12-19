@@ -1,7 +1,10 @@
 // U11: Compare Nodes window (gui.md §2.11, ui_layout_plan.md §3.6): before / after comparison of a node's
 // strategies and EVs. Pure presentation on design tokens (ux_tokens.md); all logic lives in
 // gs::app::CompareNodesModel (src/app/compare_nodes.hpp) and isolver::CompareNodesController.
-import { ScrollView } from "std-widgets.slint";
+// PL7e-3 (pl7e.md §4): for a PLO exact solve against its blueprint (`plo`), the per-combo grids and the combo
+// table give way to the compare table of the hand view's groups (gs::app::PloCompareModel, src/app/plo_compare.hpp):
+// Hand · %Rng · per action freq before → after with the change in points · EV before / after / change.
+import { ScrollView, ListView } from "std-widgets.slint";
 import { GridCellData, GridBandData } from "types.slint";
 import {
     ThemeSync, Surface, Ink, Border, Accent, Status, ChartColors, Space, Radius, Stroke, Size, Type, Opacity,
@@ -39,6 +42,262 @@ export struct CompareComboData {
     delta-ev: string,
     positive: bool,
     negative: bool,
+}
+
+// PL7e-3: one action column of the compare table.
+export struct CompareColumnData {
+    label: string,
+    color: color,
+    ink: color,
+}
+
+// PL7e-3: one group row of the compare table. Fixed slots for up to six actions (no nested repeaters in the
+// ListView rows, as HandClassTable): aN "45% → 60%", dN the change in points, hN / kN its heat and ink, eN set
+// when the change exists.
+export struct CompareGroupData {
+    label: string,
+    note: string,  // "Blueprint only" / "Exact only" / ""
+    range: string,
+    a0: string, d0: string, h0: color, k0: color, e0: bool,
+    a1: string, d1: string, h1: color, k1: color, e1: bool,
+    a2: string, d2: string, h2: color, k2: color, e2: bool,
+    a3: string, d3: string, h3: color, k3: color, e3: bool,
+    a4: string, d4: string, h4: color, k4: color, e4: bool,
+    a5: string, d5: string, h5: color, k5: color, e5: bool,
+    ev-before: string,
+    ev-after: string,
+    ev-delta: string,
+    ev-heat: color,
+    ev-ink: color,
+    ev-has: bool,
+    shift: string,  // the largest absolute frequency change ("15%")
+    description: string,
+}
+
+// PL7e-3: a sortable header of the compare table.
+component CompareSortHeader inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> descending: true;
+    in property <bool> align-right: true;
+    in property <bool> has-chip: false;
+    in property <color> chip-color: transparent;
+    in property <color> chip-ink: Ink.muted;
+    callback clicked();
+
+    height: Size.row-h;
+    border-radius: has-chip ? Radius.chip : Radius.none;
+    background: has-chip ? chip-color : (ta.has-hover ? Surface.control : transparent);
+    accessible-role: AccessibleRole.button;
+    accessible-label: "Sort by " + label;
+    accessible-action-default => { root.clicked(); }
+
+    Caption {
+        x: Space.xxs;
+        width: Math.max(Space.none, parent.width - 2 * Space.xxs);
+        height: parent.height;
+        text: root.label + (root.active ? (root.descending ? " ▼" : " ▲") : "");
+        color: root.has-chip ? root.chip-ink : (root.active ? Ink.primary : Ink.muted);
+        font-weight: Type.semibold;
+        horizontal-alignment: root.align-right ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// PL7e-3: one before → after action cell with its change on the diverging heat.
+component CompareDeltaCell inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> delta;
+    in property <color> heat;
+    in property <color> ink;
+    in property <bool> has-delta;
+    in property <length> text-w;
+    in property <length> delta-w;
+    spacing: Space.xxs;
+    Caption {
+        width: root.text-w;
+        text: root.text;
+        tone: Tone.primary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        width: root.delta-w;
+        border-radius: Radius.chip;
+        background: root.has-delta ? root.heat : transparent;
+        Caption {
+            width: parent.width - Space.xxs;
+            text: root.delta;
+            color: root.has-delta ? root.ink : Ink.muted;
+            font-weight: root.has-delta ? Type.semibold : Type.regular;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// PL7e-3: the compare table of the hand view's groups (virtualized rows of Size.row-h).
+component PloCompareTable inherits Rectangle {
+    in property <[CompareColumnData]> columns;
+    in property <[CompareGroupData]> rows;
+    in property <string> sort-key: "shift";
+    in property <bool> sort-descending: true;
+    in property <string> before-label;
+    in property <string> after-label;
+    callback sort(string);
+
+    private property <int> cols: Math.min(6, root.columns.length);
+    private property <length> range-w: Size.control-h * 4;
+    private property <length> text-w: Size.control-h * 3;
+    private property <length> delta-w: Size.control-h * 2;
+    private property <length> act-w: self.text-w + self.delta-w + Space.xxs;
+    private property <length> ev-w: Size.control-h * 3;
+
+    background: Surface.sunken;
+    border-radius: Radius.panel;
+    border-width: Stroke.hairline;
+    border-color: Border.subtle;
+    clip: true;
+    accessible-role: AccessibleRole.table;
+    accessible-label: "Compare with Blueprint table";
+
+    VerticalLayout {
+        spacing: Space.none;
+        Rectangle {
+            height: Size.row-h + Space.xxs;
+            background: Surface.raised;
+            HorizontalLayout {
+                padding-left: Space.xs;
+                padding-right: Space.xs;
+                spacing: Space.xs;
+                CompareSortHeader {
+                    horizontal-stretch: 1;
+                    label: "Hand";
+                    align-right: false;
+                    active: root.sort-key == "label";
+                    descending: root.sort-descending;
+                    clicked => { root.sort("label"); }
+                }
+                CompareSortHeader {
+                    width: root.range-w;
+                    label: "%Rng";
+                    active: root.sort-key == "range";
+                    descending: root.sort-descending;
+                    clicked => { root.sort("range"); }
+                }
+                for c[i] in root.columns: CompareSortHeader {
+                    visible: i < 6;
+                    width: i < 6 ? root.act-w : Space.none;
+                    label: c.label + " Δ";
+                    has-chip: true;
+                    chip-color: c.color;
+                    chip-ink: c.ink;
+                    active: root.sort-key == "freq:" + i;
+                    descending: root.sort-descending;
+                    clicked => { root.sort("freq:" + i); }
+                }
+                CompareSortHeader {
+                    width: root.ev-w * 2 + Space.xs;
+                    label: "EV " + root.before-label + " / " + root.after-label;
+                    clicked => { root.sort("ev"); }
+                }
+                CompareSortHeader {
+                    width: root.ev-w;
+                    label: "EV Δ";
+                    active: root.sort-key == "ev";
+                    descending: root.sort-descending;
+                    clicked => { root.sort("ev"); }
+                }
+                CompareSortHeader {
+                    width: root.delta-w;
+                    label: "Shift";
+                    active: root.sort-key == "shift";
+                    descending: root.sort-descending;
+                    clicked => { root.sort("shift"); }
+                }
+            }
+        }
+        Rectangle { height: Stroke.hairline; background: Border.subtle; }
+        ListView {
+            vertical-stretch: 1;
+            for r in root.rows: Rectangle {
+                height: Size.row-h;
+                background: row-ta.has-hover ? Surface.control : Surface.sunken;
+                accessible-role: AccessibleRole.text;
+                accessible-label: r.description;
+                row-ta := TouchArea {}
+                HorizontalLayout {
+                    padding-left: Space.xs;
+                    padding-right: Space.xs;
+                    spacing: Space.xs;
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: r.note == "" ? r.label : r.label + " · " + r.note;
+                        tone: r.note == "" ? Tone.primary : Tone.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Caption {
+                        width: root.range-w;
+                        text: r.range;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.cols > 0: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a0; delta: r.d0; heat: r.h0; ink: r.k0; has-delta: r.e0; }
+                    if root.cols > 1: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a1; delta: r.d1; heat: r.h1; ink: r.k1; has-delta: r.e1; }
+                    if root.cols > 2: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a2; delta: r.d2; heat: r.h2; ink: r.k2; has-delta: r.e2; }
+                    if root.cols > 3: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a3; delta: r.d3; heat: r.h3; ink: r.k3; has-delta: r.e3; }
+                    if root.cols > 4: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a4; delta: r.d4; heat: r.h4; ink: r.k4; has-delta: r.e4; }
+                    if root.cols > 5: CompareDeltaCell { width: root.act-w; text-w: root.text-w; delta-w: root.delta-w; text: r.a5; delta: r.d5; heat: r.h5; ink: r.k5; has-delta: r.e5; }
+                    Caption {
+                        width: root.ev-w;
+                        text: r.ev-before;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Caption {
+                        width: root.ev-w;
+                        text: r.ev-after;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: root.ev-w;
+                        border-radius: Radius.chip;
+                        background: r.ev-has ? r.ev-heat : transparent;
+                        Caption {
+                            width: parent.width - Space.xxs;
+                            text: r.ev-delta;
+                            color: r.ev-has ? r.ev-ink : Ink.muted;
+                            font-weight: r.ev-has ? Type.semibold : Type.regular;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Caption {
+                        width: root.delta-w;
+                        text: r.shift;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        if root.rows.length == 0: Body {
+            text: "No hand groups to compare at this node.";
+            tone: Tone.muted;
+        }
+    }
 }
 
 component CompareButton inherits Rectangle {
@@ -126,6 +385,17 @@ export component CompareNodesWindow inherits Window {
     in property <string> combo-heading: "Hover or click a hand in the grid";
     in property <[CompareComboData]> combo-rows;
 
+    // PL7e-3: the PLO compare table (`plo`: a PLO exact solve against its blueprint)
+    in property <bool> plo: false;
+    in property <string> plo-heading;
+    in property <string> plo-caption;
+    in property <bool> plo-busy: false;
+    in property <[CompareColumnData]> plo-columns;
+    in property <[CompareGroupData]> plo-rows;
+    in property <string> plo-sort-key: "shift";
+    in property <bool> plo-sort-descending: true;
+    callback plo-sort(string);
+
     callback mode-changed(int);
     callback seat-changed(int);
     callback cell-hovered(int);
@@ -146,10 +416,10 @@ export component CompareNodesWindow inherits Window {
                 overflow: elide;
             }
             Rectangle { width: Space.sm; }
-            CompareButton { text: "Strategy"; active: root.mode == 0; clicked => { root.mode-changed(0); } }
-            CompareButton { text: "EV"; active: root.mode == 1; clicked => { root.mode-changed(1); } }
-            CompareButton { text: "EV Diff"; active: root.mode == 2; clicked => { root.mode-changed(2); } }
-            CompareButton { text: "Strategy Diff"; active: root.mode == 3; clicked => { root.mode-changed(3); } }
+            if !root.plo: CompareButton { text: "Strategy"; active: root.mode == 0; clicked => { root.mode-changed(0); } }
+            if !root.plo: CompareButton { text: "EV"; active: root.mode == 1; clicked => { root.mode-changed(1); } }
+            if !root.plo: CompareButton { text: "EV Diff"; active: root.mode == 2; clicked => { root.mode-changed(2); } }
+            if !root.plo: CompareButton { text: "Strategy Diff"; active: root.mode == 3; clicked => { root.mode-changed(3); } }
             Rectangle { width: Space.sm; }
             for s[i] in root.seat-labels: CompareButton {
                 text: s;
@@ -231,8 +501,36 @@ export component CompareNodesWindow inherits Window {
             }
         }
 
+        // ---- PL7e-3: the compare table of the hand view's groups (PLO)
+        if root.plo: VerticalLayout {
+            vertical-stretch: 4;
+            spacing: Space.xxs;
+            HorizontalLayout {
+                spacing: Space.sm;
+                Emphasis { text: root.plo-heading; vertical-alignment: center; overflow: elide; }
+                if root.plo-busy: Caption { text: "Updating…"; tone: Tone.muted; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.plo-caption != "": Caption {
+                    text: root.plo-caption;
+                    tone: Tone.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            PloCompareTable {
+                vertical-stretch: 1;
+                columns: root.plo-columns;
+                rows: root.plo-rows;
+                sort-key: root.plo-sort-key;
+                sort-descending: root.plo-sort-descending;
+                before-label: root.before-label;
+                after-label: root.after-label;
+                sort(k) => { root.plo-sort(k); }
+            }
+        }
+
         // ---- Main comparison grids
-        if root.mode <= 1: HorizontalLayout {
+        if !root.plo && root.mode <= 1: HorizontalLayout {
             vertical-stretch: 3;
             spacing: Space.sm;
             VerticalLayout {
@@ -275,7 +573,7 @@ export component CompareNodesWindow inherits Window {
             }
         }
 
-        if root.mode >= 2: VerticalLayout {
+        if !root.plo && root.mode >= 2: VerticalLayout {
             vertical-stretch: 3;
             spacing: Space.xxs;
             Emphasis {
@@ -299,7 +597,7 @@ export component CompareNodesWindow inherits Window {
             }
         }
 
-        if root.show-heat: HeatLegend {
+        if !root.plo && root.show-heat: HeatLegend {
             stops: root.heat-stops;
             low-label: root.heat-low;
             mid-label: root.heat-mid;
@@ -308,7 +606,7 @@ export component CompareNodesWindow inherits Window {
         }
 
         // ---- Bottom combo delta table
-        Rectangle {
+        if !root.plo: Rectangle {
             vertical-stretch: 1;
             min-height: Size.control-h * 6;
             background: Surface.raised;

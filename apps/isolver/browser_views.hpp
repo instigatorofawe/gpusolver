@@ -34,6 +34,7 @@
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/plo_browser.hpp"
+#include "app/plo_compare.hpp"  // PL7e-3
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
 #include "app/runouts_model.hpp"
@@ -179,6 +180,8 @@ class BrowserViews {
   bool plo_key_cards_enabled() const;  // PL7e: postflop PLO nodes
   const gs::app::PloBrowserState& plo_state() const { return plo_; }
   void plo_unfreeze_sort();
+  // PL7e-3: what Compare with Blueprint queries on both sides: the hand view's chain, scope, filter and groups.
+  gs::app::PloCompareQuery plo_compare_query() const;
 
   // PL7e (pl7e.md §3): the hand group the Runouts window can focus on: the pinned PLO row or cell (Classes,
   // Top two, Made x draw, Key cards) or the pinned NLHE grid class, with the seat whose hands it holds; invalid

@@ -2343,6 +2343,15 @@ std::string BrowserViews::plo_compiled_filter_text() const {
   return compiled.text;
 }
 
+gs::app::PloCompareQuery BrowserViews::plo_compare_query() const {
+  gs::app::PloCompareQuery q;
+  if (!plo_.chain().empty()) q.chain = plo_.chain();
+  q.within = plo_.root_within();
+  q.filter = plo_compiled_filter_text();
+  q.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
+  return q;
+}
+
 bool BrowserViews::plo_made_draw_enabled() const {
   const auto* s = snapshot();
   return is_omaha_active() && s && gs::app::plo_layout_available(gs::app::PloHandLayout::kMadeDraw, s->node());
