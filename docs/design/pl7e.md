@@ -27,6 +27,9 @@ main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 - Cost (the open `plo_ui.md` §10.3 item): one pass over the seat's hands adding each hand's aggregates to its 4
   (or 5 / 6) card rows: about 4 × 211,876 adds on a PLO4 flop. Target ≤ 16 ms per query on the real engine;
   measured in the test that adds the key (Mac and box CPU), reported, not gated.
+  *Measured (PL7e-1, `pl7e_holds_cost`, box CPU, one run each, the box shared with other builds):* 211,876 hands,
+  10.2 ms with the Key cards tab's fields (freq + EV) and 14.4 ms with all fields; 15.2 / 18.2 ms under a
+  concurrent GUI build. The Mac was not measured (no Mac runs during PL7e).
 
 **App core (`src/app/key_cards.{hpp,cpp}`, new, toolkit-free).**
 - `KeyCardsModel` builds a 13 × 4 grid (`GridModel`, ranks A→2 across, suits ♠♥♦♣ down, the Runouts window's
@@ -36,6 +39,12 @@ main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 - Corner: the **change against the whole range** of the chosen action's frequency, in points ("+12", "−4"); the
   chosen action is the action filter's if one is set, else the most aggressive action. In value modes (EV, Eq,
   EQR) the corner shows the change of the mean instead (in the mode's unit).
+  *As built (PL7e-1):* Strategy+EV shows the change of the mean EV, not the action's frequency: that mode's
+  other grids put EV in the corner, and with the frequency it would draw the same grid as Strategy. Range and
+  Compare EV are value modes here too (the change of the mean weight in points, of the EV difference in the
+  number format's unit). A seat that does not act shows its share of the range, as the Top two grid does. The
+  action filter is the Browser's chips: Esc, Clear and navigation drop it, and the corner goes back to the most
+  aggressive action, in both grids of Double Grid.
 - Built variant-neutral: nothing reads `plo/1` or 4-card hands, so the NLHE Blockers view (`kBlockersView`,
   gui.md §2.9) can use it later. **NLHE stays unchanged in PL7e** (decision 4).
 
@@ -45,8 +54,12 @@ tab is hidden). StrategyGrid as is: 52 cells, so no new component; label strips 
 - Hover: the tiles and Hands tab list the card's hands (`within = holds:Ah`), as for a Classes row.
 - Click: pins; **⌘-click adds `Ah` to the filter** as the PL2 hand text `{Ah***}` (plo_ui.md says "click adds";
   a plain click pins everywhere else, so the filter action moves to ⌘-click and the context menu: decision 5).
-- Context menu: Filter to hands holding A♥ · Filter to hands without A♥ · Copy row (TSV).
-- Double Grid: Key cards may be either side.
+  ⇧-click is a plain click here (the hand views keep no multi-selection).
+- Context menu: Filter to hands holding A♥ · Filter to hands without A♥ · Copy row (TSV); all three only on a
+  card some hand of the seat holds under the filter (not on board cards or "not in range" cards).
+- Double Grid: Key cards may be either side (as built: both grids show Key cards, one per seat, as Top two and
+  Made × draw do). Cells are at most 1.4 × as tall as wide and the suit strip is one control wide, so the
+  13 × 4 grid stays readable in narrow halves.
 
 ## 3. PLO runouts and group focus (PL7e-2)
 
@@ -55,8 +68,9 @@ views carry no 1,326-combo arrays:
 - per next card `c`, the child `NodeView`'s range-level aggregates (action freqs, action EV averages, seat EV, Eq,
   EQR and the seat hand counts), which PLO node views already have (ActionSummary uses them);
 - the row weight = the chance node's reach without the hands holding `c`, from one `query_hands` call per seat at
-  the chance node with `group_by = ["holds"]` (§2): reach(all) − reach(holds:c). That makes the runout weight
-  exact without per-hand arrays on the API.
+  the chance node with `group_by = ["holds"]` (§2): reach(all) − reach(holds:c), per seat, without per-hand
+  arrays on the API (as built the weight is the product of the two seats' marginals, which leaves out the card
+  collisions between the seats' hands: see the as-built notes).
 - `Solution::capabilities()` then sets `runouts` for heads-up postflop backends whose `hand_tables` is set
   (exact PLO); the PLO4 blueprint's postflop nodes keep it off (sampled, bucketed; `variant_backend.cpp:444`).
 - No isomorphism in `hu_postflop_omaha` (`caps.isomorphism = false`), so every card is its own child; a "No
@@ -73,6 +87,43 @@ views carry no 1,326-combo arrays:
   per card. Its tooltip says so.
 - Focus is available for NLHE too, with the same code: NLHE's pin is a grid cell (a class), whose `within` is the
   class key. No NLHE change otherwise (decision 3).
+
+*As built (PL7e-2):*
+- The row weight is the product of the two seats' marginals, (reach₀ − holds₀(c)) × (reach₁ − holds₁(c)), from
+  the `holds` rows. It ignores card collisions between the two seats' hands, as the per-seat reach does. The
+  target frequency of a path past the deal (`X/X/D*/X`) is the same product ratio at the target, capped at 1.
+- `hu_postflop_omaha` node views carry seat EV only at the root, so the report takes a target's EV, equity and
+  action EVs from `query_hands` totals (one call per seat) whenever the view lacks them, and only when both seats
+  answer. A card whose navigate says `kNotFound` / `kUnsupported` (a "No rivers" save) is an unavailable row.
+- The capability rule is in `Solution::capabilities()` (`!preflop`, ≤ 2 seats, `hand_tables`, not
+  `card_abstraction`, not `sampled`): the exact stub (`hu_postflop_omaha_stub`) gets runouts too (the gate uses
+  it); the engine catalog's own caps (`capabilities_omaha.json`) are unchanged.
+- `runouts_plo4.json` comes from the real `hu_postflop_omaha` (the pl5 turn spot, 20 iterations).
+- The NLHE focus reads the class's combos from each target's 1,326-combo `NodeView` (`kReach | kStrategy`, plus
+  values / equity), because the hold'em engine serves no `query_hands`; one query per card as for PLO.
+- The focus query carries the Browser's filter and custom groups; the focus is latched when turned on (the PLO
+  pin clears on navigation, a click on a runout card included) and stays until the chip turns it off or the
+  solution changes; the queries stop while the window has no report and restart when it has one again. The
+  focus column is "Hands" for PLO and "Combos" for NLHE.
+- *Review fix (membership):* "within = the pinned key at the child node" re-read board-dependent keys (made,
+  draw, flag, equity / EV buckets, a board-relative filter) on every card's board, so a turn draw had 0 hands
+  on every river and made classes grew. `HandTableQuery` gains **`within_at`** (additive): `within`, the filter
+  and the custom groups select the hands at that node, and the rows aggregate the selected hands still present
+  at `path`. The focus sets `within_at` = the node the row was pinned at (the Browser's), so a group is the
+  pinned hands less the ones holding the card, as the tooltip says, for every key. A pin made past the deal (at
+  a river root) is that node's group: its hands never hold the Browser's own card. `hu_postflop_omaha` and the
+  exact stub serve it (both views index one hand list); the blueprint answers kUnsupported at `"within_at"`.
+- *Review fix (preempted cards):* each card's query takes the solution's watermark when it starts, so a
+  navigation (or a live solve's Browser refresh) preempts only the card in flight. A preempted card is sent again
+  (up to 8 times in a row); it is never shown as an answer: past that it stays loading ("47 / 48 cards") until
+  the next request of the same focus (a new report, the offer, the chip) sends it again.
+- *Review fix (a seat that does not act):* focusing a group of the seat that does not act at the target (Double
+  Grid's second grid, or the seat rows) keeps the acting seat's whole-range action frequencies and action EVs
+  (weighted by the group's cards), shows the group's EV / equity in its own seat's column, and the caption adds
+  "the focused seat does not act here: actions are the acting seat's whole range".
+- *Review fix (offer):* a click's label and seat only name that click's pin; a drill-in pin (double-click,
+  Drill into, the Filter-row fallback) uses the hand view's row label and seat. The Runouts table keeps its sort
+  column when the focus column comes or goes (sorted by the focus column: back to the default).
 
 ## 4. Compare with Blueprint for PLO (PL7e-3)
 
@@ -115,7 +166,7 @@ follow-ups, calibrated from the PL4g / PL4k timing runs on the box once the GPU 
 | Package | Content | Size | Depends |
 |---|---|---:|---|
 | PL7e-1 Key cards | `holds` key + cost test; `KeyCardsModel`; tab, menu, ⌃⌘4, hover / pin / ⌘-click / menu; gallery page 8 entry; gate `pl7e-key-cards` | 0.25 | — |
-| PL7e-2 PLO runouts + focus | hand-space `runout_report`, capability; group focus (PLO and NLHE); C7 fixture `runouts_plo4.json` from the stub's real successor; gate `pl7e-runouts-focus` | 0.3 | PL7e-1's `holds` |
+| PL7e-2 PLO runouts + focus | hand-space `runout_report`, capability; group focus (PLO and NLHE); C7 fixture `runouts_plo4.json` from the stub's real successor; gates `pl7e-runouts-focus`, `pl7e-runouts-focus-pins` (review) | 0.3 | PL7e-1's `holds` |
 | PL7e-3 Compare with Blueprint | gating and reasons; `PloCompareModel`; compare table; gate `pl7e-compare-blueprint` | 0.15 | — |
 
 Total **0.7 cycles** (plo_ui.md had 0.6, before the runout report was known to be missing).

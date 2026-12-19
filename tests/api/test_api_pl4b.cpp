@@ -307,7 +307,7 @@ TEST(api_pl4b_solve_end_to_end) {
     SolRef sol(job->solution());
     CHECK(bool(sol));
     const Capabilities caps = sol->capabilities();
-    CHECK(caps.variants == StringVec{"plo4"} && !caps.runouts);
+    CHECK(caps.variants == StringVec{"plo4"} && caps.runouts);  // PL7e: exact PLO serves runout reports
     // PL5: Standard, and No rivers below a turn root (pl5.md §2.2).
     CHECK(caps.save_modes == (spot["start"]["street"] == "river"
                                   ? 1u << uint32_t(SaveMode::kStandard)
@@ -443,7 +443,8 @@ TEST(api_pl4b_review_fixes) {
     CHECK(bool(sol) && sol->capabilities().limits == StringVec{"pl"} && sol->capabilities().runouts);
   }
 
-  // runouts() on a PLO solution: kUnsupported (its node views have no 1,326-combo arrays).
+  // runouts() on a PLO solution: PL4b answered kUnsupported (its node views have no 1,326-combo arrays); PL7e
+  // serves it from range-level views and query_hands (pl7e.md §3): one row per card, the 48 rivers available.
   Status st;
   const json turn = plo_spot("plo4", "turn", "Jc8d5d2s", "AA**", "QQ**", "pot", "");
   {
@@ -454,7 +455,10 @@ TEST(api_pl4b_review_fixes) {
     SolRef sol(job->solution());
     CHECK(bool(sol));
     const RunoutReport rr = sol->runouts("X/X/D*", kStrategy);
-    CHECK(rr.status.code == Code::kUnsupported && rr.rows.empty());
+    CHECK(rr.status.ok() && rr.rows.size() == 52u);
+    int avail = 0;
+    for (const RunoutRow& row : rr.rows) avail += row.available;
+    CHECK_EQ(avail, 48);
     CHECK(sol->capabilities().limits == StringVec{"pl"});
   }
 

@@ -60,10 +60,11 @@ constexpr std::array kExtras = {
     Extra{"view.layout.auto", M::kView, "Auto", None(), false, Feature::kAdaptiveLayout, "", true},
     Extra{"view.layout.large", M::kView, "Large", None(), false, Feature::kAdaptiveLayout, "", true},
     Extra{"view.layout.small", M::kView, "Small", None(), false, Feature::kAdaptiveLayout, "", true},
-    // PL7b (plo_ui.md §4.1): View ▸ Hand Layout for PLO hand views (⌃⌘1-3).
+    // PL7b (plo_ui.md §4.1): View ▸ Hand Layout for PLO hand views (⌃⌘1-3; PL7e Key Cards ⌃⌘4).
     Extra{"view.hand_layout.classes", M::kView, "Classes", PC("Digit1"), false, Feature::kPloHeadsUp, "", true},
     Extra{"view.hand_layout.top_two", M::kView, "Top Two", PC("Digit2"), false, Feature::kPloHeadsUp, "", true},
     Extra{"view.hand_layout.made_draw", M::kView, "Made x Draw", PC("Digit3"), false, Feature::kPloHeadsUp, "", true},
+    Extra{"view.hand_layout.key_cards", M::kView, "Key Cards", PC("Digit4"), false, Feature::kPloHeadsUp, "", true},
     Extra{"view.fullscreen", M::kView, "Enter Full Screen", kFullScreen},
     // Tree
     Extra{"tree.editor", M::kTree, "Tree Editor...", PA("E"), false, Feature::kTreeEditor},
@@ -185,6 +186,7 @@ constexpr std::array kLayout = {
     MenuSlot{"view.hand_layout.classes", M::kView, "sub:hand_layout"},
     MenuSlot{"view.hand_layout.top_two", M::kView, "sub:hand_layout"},
     MenuSlot{"view.hand_layout.made_draw", M::kView, "sub:hand_layout"},
+    MenuSlot{"view.hand_layout.key_cards", M::kView, "sub:hand_layout"},
     MenuSlot{"view.zoom_in", M::kView, "s6"},
     MenuSlot{"view.zoom_out", M::kView, "s6"},
     MenuSlot{"view.fullscreen", M::kView, "s7"},

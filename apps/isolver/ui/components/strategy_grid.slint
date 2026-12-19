@@ -53,11 +53,17 @@ export component StrategyGrid inherits Rectangle {
     // PL7b additions: optional axis label strips (Made x draw); empty arrays leave NLHE pixel-identical.
     in property <[string]> row-labels;
     in property <[string]> column-labels;
+    // PL7e additions (Key cards, 13 x 4): 0 / 0px leave every other grid pixel-identical.
+    in property <float> max-cell-aspect: 0;    // cap on a cell's height / width; 0 = the cells fill the height
+    in property <length> row-label-width: 0px; // the row label strip's width; 0px = room for Made x draw's labels
 
     callback cell-hovered(int);              // -1 when the pointer leaves the grid
     callback cell-clicked(int);              // plain click
     callback cell-double-clicked(int);
     callback cell-toggled(int);              // ⇧-click or ⌘ / Ctrl-click: toggle the cell in the selection
+    // PL7e: whether the last cell-toggled came with ⌘ / Ctrl held (set before the callback; Key cards filters
+    // on ⌘-click only, ⇧-click is a plain click there).
+    out property <bool> toggle-command: false;
     callback cell-activated(int);            // Return on the focus cell
     callback focus-moved(int);               // an arrow key moved `focus-cell`
     callback freeze-changed(bool);           // ⌥ (Alt) held / let go: see `freeze` below
@@ -78,7 +84,8 @@ export component StrategyGrid inherits Rectangle {
         }
     }
 
-    background: GridColors.line;
+    // With the aspect cap the area below the rows stays the parent's (the rectangle below draws the gaps).
+    background: capped ? transparent : GridColors.line;
     clip: true;
     accessible-role: AccessibleRole.table;
     accessible-label: "Hand grid";
@@ -88,14 +95,18 @@ export component StrategyGrid inherits Rectangle {
     private property <length> gap: Size.cell-gap;
     private property <bool> has-row-labels: row-labels.length > 0;
     private property <bool> has-col-labels: column-labels.length > 0;
-    private property <length> row-hdr-w: has-row-labels ? Size.control-h * 4 + Space.sm : 0px;
+    private property <length> row-hdr-w:
+        !has-row-labels ? 0px : row-label-width > 0px ? row-label-width : Size.control-h * 4 + Space.sm;
     private property <length> col-hdr-h: has-col-labels ? Size.row-h + Space.xxs : 0px;
     private property <length> grid-x: row-hdr-w;
     private property <length> grid-y: col-hdr-h;
     private property <length> grid-w: Math.max(0px, self.width - grid-x);
     private property <length> grid-h: Math.max(0px, self.height - grid-y);
     private property <length> cw: (grid-w - (cols - 1) * gap) / cols;
-    private property <length> ch: (grid-h - (rows - 1) * gap) / rows;
+    private property <length> ch-fill: (grid-h - (rows - 1) * gap) / rows;
+    private property <bool> capped: max-cell-aspect > 0;
+    private property <length> ch: capped ? Math.min(ch-fill, cw * max-cell-aspect) : ch-fill;
+    private property <length> rows-h: rows * ch + (rows - 1) * gap;  // the cells' height (grid-h uncapped)
     private property <length> label-size: Math.clamp(ch * 0.30, Type.grid-label-min, Type.grid-label-max);
     private property <length> number-size: Math.clamp(label-size * 0.75, Type.grid-num-min, Type.grid-num-max);
     private property <length> inset: Stroke.thick + Stroke.hairline;
@@ -117,6 +128,14 @@ export component StrategyGrid inherits Rectangle {
         visible: false;
         sample-at-max := Text { text: numbers-sample; font-size: number-size; font-weight: Type.regular; }
         sample-at-size := Text { text: numbers-sample; font-size: num-size; font-weight: Type.regular; }
+    }
+
+    if capped: Rectangle {  // the grid lines behind the cells when they do not fill the height
+        x: grid-x;
+        y: grid-y;
+        width: grid-w;
+        height: rows-h;
+        background: GridColors.line;
     }
 
     // Optional axis label strips (PL7b Made x draw; uninstantiated when empty so NLHE is pixel-identical).
@@ -159,7 +178,7 @@ export component StrategyGrid inherits Rectangle {
         x: 0px;
         y: grid-y;
         width: grid-x;
-        height: grid-h;
+        height: capped ? rows-h : grid-h;
         background: Surface.raised;
         for lbl[r] in row-labels: Rectangle {
             x: 0px;
@@ -424,6 +443,7 @@ export component StrategyGrid inherits Rectangle {
         touch := TouchArea {
             function cell-at(px: length, py: length) -> int {
                 if (cells.length == 0 || px < grid-x || py < grid-y) { return -1; }
+                if (capped && py >= grid-y + rows-h) { return -1; }
                 return Math.min(cells.length - 1,
                     Math.clamp(Math.floor((py - grid-y) / (ch + gap)), 0, rows - 1) * cols +
                     Math.clamp(Math.floor((px - grid-x) / (cw + gap)), 0, cols - 1));
@@ -457,6 +477,7 @@ export component StrategyGrid inherits Rectangle {
                     let c = self.cell-at(self.pressed-x, self.pressed-y);
                     if (c < 0) { return; }
                     if (e.modifiers.shift || e.modifiers.control || e.modifiers.meta) {
+                        root.toggle-command = e.modifiers.control || e.modifiers.meta;
                         root.cell-toggled(c);
                     } else {
                         root.cell-clicked(c);

@@ -668,13 +668,16 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
-             id == "view.hand_layout.made_draw") {
+             id == "view.hand_layout.made_draw" || id == "view.hand_layout.key_cards") {
     const bool omaha = src && (w.browser().is_omaha() || w.omaha());
-    m.enabled = omaha && (id != "view.hand_layout.made_draw" || views_.plo_made_draw_enabled());
+    // Made x draw and Key cards (PL7e): postflop nodes only.
+    m.enabled = omaha && (id != "view.hand_layout.made_draw" || views_.plo_made_draw_enabled()) &&
+                (id != "view.hand_layout.key_cards" || views_.plo_key_cards_enabled());
     const auto cur = views_.plo_hand_layout();
     m.checked = omaha && ((id == "view.hand_layout.classes" && cur == gs::app::PloHandLayout::kClasses) ||
                           (id == "view.hand_layout.top_two" && cur == gs::app::PloHandLayout::kTopTwo) ||
-                          (id == "view.hand_layout.made_draw" && cur == gs::app::PloHandLayout::kMadeDraw));
+                          (id == "view.hand_layout.made_draw" && cur == gs::app::PloHandLayout::kMadeDraw) ||
+                          (id == "view.hand_layout.key_cards" && cur == gs::app::PloHandLayout::kKeyCards));
   } else if (id == "analysis.node_locking") {
     // UA1 / MC18 (gui_contracts.md §4.15): in a preflop document the node's flags decide (a live nlhe_mccfr job's
     // preflop decisions lock by hand class; an opened file shows the locks it holds read-only); heads-up documents
@@ -870,7 +873,7 @@ bool Document::shell_command(std::string_view id) {
     else if (const std::string reason = w.runouts_disabled_reason(); !reason.empty())
       set_status(reason);
   } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
-             id == "view.hand_layout.made_draw") {
+             id == "view.hand_layout.made_draw" || id == "view.hand_layout.key_cards") {
     w.set_tab(Tab::kBrowser);
     apply_view();
     views_.command(id);

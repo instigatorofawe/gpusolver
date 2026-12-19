@@ -80,8 +80,17 @@ class HandQueryCache {
 // Serves one query. Never throws: errors are in the page's status (kInvalidArgument with a location for a bad
 // query, kNotFound for a `within` with no hands left, kUnsupported for category keys on a hold'em view and
 // for an `eq` / `ev` filter term on a view without equity / EV, at "filter").
+// A query with a non-empty `within_at` is kUnsupported at "within_at" here (the engine resolves that node and
+// calls the overload below).
 api::HandTablePage query_hands(const HandQueryView& view, const api::HandTableQuery& q,
                                HandQueryCache& cache) noexcept;
+
+// PL7e `within_at`: `within`, the filter and the custom groups select hands at `within_view` (the within_at
+// node); the selected hands present at `view` are grouped and aggregated there. Both views must index the same
+// hand list (kInvalidArgument at "within_at" otherwise). A `within` group with no hand at `within_view`, or
+// none left at `view`: kNotFound at "within".
+api::HandTablePage query_hands(const HandQueryView& view, const HandQueryView& within_view,
+                               const api::HandTableQuery& q, HandQueryCache& cache) noexcept;
 
 // The PLO filter of pl6.md §3.4 (api::check_hand_filter is this, for a variant name).
 api::HandFilterCheck check_hand_filter(int cards, const std::string& text);

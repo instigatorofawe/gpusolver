@@ -82,6 +82,9 @@ HandTableQuery query(const char* path, StringVec group_by, const char* sort_key 
   return q;
 }
 
+// The turn spot of make() and make_runouts().
+std::string turn_spot() { return spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", ""); }
+
 }  // namespace
 
 std::vector<Page> make(std::string& error) {
@@ -94,7 +97,7 @@ std::vector<Page> make(std::string& error) {
   const Spot spots[] = {
       {"river",
        spot("river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876", "50,pot", "pot"), 40},
-      {"turn", spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", ""), 20},
+      {"turn", turn_spot(), 20},
       {"flop", spot("flop", "Jc8d5d", "AAKK,QQJJ,T987", "AAQQ,KKJJ,9876", "pot", ""), 10},
   };
   for (const Spot& s : spots) {
@@ -127,6 +130,23 @@ std::vector<Page> make(std::string& error) {
     }
   }
   return out;
+}
+
+Report make_runouts(std::string& error) {
+  Report r{"runouts_plo4.json", "X/X/D*", kStrategy | kValues | kEquity, {}};
+  Job* job = nullptr;
+  Solution* sol = solve(turn_spot(), 20, job, error);
+  if (!sol) {
+    if (job) gs_api_job_release(job);
+    error = "turn: " + error;
+    r.report.status = {Code::kInternal, error, ""};
+    return r;
+  }
+  r.report = sol->runouts(r.path_template, r.fields);
+  if (!r.report.status.ok()) error = "runouts " + r.path_template + ": " + r.report.status.message;
+  gs_api_solution_release(sol);
+  gs_api_job_release(job);
+  return r;
 }
 
 }  // namespace gs::api::plo_fixtures

@@ -36,6 +36,7 @@
 #include "app/plo_browser.hpp"
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
+#include "app/runouts_model.hpp"
 #include "app/settings.hpp"
 #include "app/views.hpp"
 #include "app/workspace.hpp"
@@ -175,8 +176,15 @@ class BrowserViews {
   // PL7b: PLO hand layout accessors for menu state & tests.
   gs::app::PloHandLayout plo_hand_layout() const { return plo_.layout(); }
   bool plo_made_draw_enabled() const;
+  bool plo_key_cards_enabled() const;  // PL7e: postflop PLO nodes
   const gs::app::PloBrowserState& plo_state() const { return plo_; }
   void plo_unfreeze_sort();
+
+  // PL7e (pl7e.md §3): the hand group the Runouts window can focus on: the pinned PLO row or cell (Classes,
+  // Top two, Made x draw, Key cards) or the pinned NLHE grid class, with the seat whose hands it holds; invalid
+  // without a pin. on_focus_offer_changed runs when it changes (the Runouts window's Focus control).
+  gs::app::RunoutFocusTarget runout_focus_offer() const;
+  std::function<void()> on_focus_offer_changed;
 
  private:
   const ViewsBridge& bridge() const;
@@ -191,7 +199,8 @@ class BrowserViews {
   void bump_probes();
   void on_grid_hovered(int grid_index, int cell);
   void on_grid_context(int grid_index, int cell);
-  void on_grid_clicked(int grid_index, int cell, bool toggle);
+  // toggle: ⇧ / ⌘ / Ctrl-click; command: ⌘ / Ctrl was held (Key cards filters on ⌘-click only, pl7e.md §2).
+  void on_grid_clicked(int grid_index, int cell, bool toggle, bool command = false);
   void on_grid_activated(int grid_index, int cell);
   void on_grid_focus_moved(int grid_index, int cell);
   void on_splitter_start(std::string_view id);
@@ -199,6 +208,8 @@ class BrowserViews {
   void on_splitter_end(std::string_view id);
   void on_splitter_reset(std::string_view id);
   void apply_menus();
+  void notify_focus_offer();  // PL7e: runs on_focus_offer_changed when runout_focus_offer() changed
+  std::string plo_row_focus_label(int r) const;  // PL7e: "Top set · Nut FD" (breadcrumb, parents, the row)
   void apply_node();
   void apply_data();
   void apply_combo_vs_box();  // U10: top-right box #1 ("Frequencies vs one combo")
@@ -223,6 +234,12 @@ class BrowserViews {
   void apply_plo_ui();
   void apply_plo_detail();
   void set_plo_layout(gs::app::PloHandLayout layout);
+  // PL7e: Key cards ⌘-click and menu: AND "hands holding / without <card>" into the Browser filter.
+  void apply_key_card_filter(int card, bool holding);
+  // The action filter changed (a chip, Clear, Esc, navigation): hand it to the PLO state (the Key cards corner,
+  // the Classes sort) and re-derive Double Grid's other Key cards grid; queues the table's re-queries.
+  void sync_plo_action_filter();
+  void rederive_plo_grid2_key_cards();
   void pump_plo_grid2();
   void apply_plo_explorer();
   void push_plo_explorer();
@@ -329,6 +346,9 @@ class BrowserViews {
   std::string plo_sync_key_;
   std::string plo_grid2_key_;
   gs::app::GridModel plo_grid2_;
+  gs::app::KeyCardsModel plo_grid2_key_cards_;  // PL7e: Double Grid's other seat on Key cards (Copy row)
+  std::string plo_grid2_key_cards_path_;        // the node path of plo_grid2_key_cards_'s page
+  int plo_grid2_key_cards_seat_ = -1;
   gs::app::HeatScale plo_grid2_scale_;
   int plo_context_row_ = -1;
   bool plo_context_from_table_ = false;
@@ -337,6 +357,11 @@ class BrowserViews {
   std::string plo_explorer_key_;
   std::string plo_graph_key_;
   std::string plo_graph_hover_key_;
+  // PL7e: the PLO pin's seat (Double Grid's second grid pins the other seat's cell) and its focus label.
+  int plo_pin_seat_ = -1;
+  std::string plo_pin_focus_label_;
+  std::string plo_pin_focus_key_;  // the key the seat and label above were recorded for (a click's pin)
+  gs::app::RunoutFocusTarget focus_offer_;  // the last offer notify_focus_offer() reported
 };
 
 }  // namespace isolver

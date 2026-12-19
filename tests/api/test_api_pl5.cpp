@@ -257,7 +257,7 @@ void round_trip_mode(Job& job, const Direct& d, uint32_t iterations, SaveMode mo
   CHECK(bool(sol) && bool(live));
   if (!sol || !live) return;
   const Capabilities caps = sol->capabilities();
-  CHECK(caps.variants == StringVec{"plo4"} && !caps.resumable && !caps.runouts);
+  CHECK(caps.variants == StringVec{"plo4"} && !caps.resumable && caps.runouts);  // PL7e: runouts for exact PLO
   NodeQuery q;
   q.path = "-";
   q.fields = kStrategy | kValues;

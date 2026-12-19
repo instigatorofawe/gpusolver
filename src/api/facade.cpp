@@ -284,8 +284,10 @@ Capabilities Solution::capabilities() const noexcept {
   // E9: runouts() works over every heads-up postflop backend (v02_queries.cpp). Preflop engines keep their
   // own value: mccfr.md §7 lists runouts() as unsupported for them (mc7.md §8, merge note 10); so do
   // standalone three-way postflop spots (MC14: max_seats 3, runout reports are heads-up). PL4b: hold'em only
-  // (the runout report reads 1,326-combo node views; a PLO solution's variants do not list nlhe).
-  if (!c.preflop && c.max_seats <= 2 && detail::holdem_variant(c)) c.runouts = true;
+  // (the runout report reads 1,326-combo node views; a PLO solution's variants do not list nlhe). PL7e
+  // (pl7e.md §3): also exact heads-up postflop solutions with hand tables (hu_postflop_omaha), whose report is
+  // built from range-level views and query_hands; the PLO4 blueprint (card abstraction, sampled) keeps it off.
+  if (!c.preflop && c.max_seats <= 2 && (detail::holdem_variant(c) || detail::hand_space_runouts(c))) c.runouts = true;
   if (impl_->spot_tree_outline) c.tree_editing = true;  // E8: HU solutions support tree edits
   return c;
 }
