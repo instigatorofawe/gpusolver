@@ -87,6 +87,24 @@ views carry no 1,326-combo arrays:
 - Focus is available for NLHE too, with the same code: NLHE's pin is a grid cell (a class), whose `within` is the
   class key. No NLHE change otherwise (decision 3).
 
+*As built (PL7e-2):*
+- The row weight is the product of the two seats' marginals, (reach₀ − holds₀(c)) × (reach₁ − holds₁(c)), from
+  the `holds` rows. It ignores card collisions between the two seats' hands, as the per-seat reach does. The
+  target frequency of a path past the deal (`X/X/D*/X`) is the same product ratio at the target, capped at 1.
+- `hu_postflop_omaha` node views carry seat EV only at the root, so the report takes a target's EV, equity and
+  action EVs from `query_hands` totals (one call per seat) whenever the view lacks them, and only when both seats
+  answer. A card whose navigate says `kNotFound` / `kUnsupported` (a "No rivers" save) is an unavailable row.
+- The capability rule is in `Solution::capabilities()` (`!preflop`, ≤ 2 seats, `hand_tables`, not
+  `card_abstraction`, not `sampled`): the exact stub (`hu_postflop_omaha_stub`) gets runouts too (the gate uses
+  it); the engine catalog's own caps (`capabilities_omaha.json`) are unchanged.
+- `runouts_plo4.json` comes from the real `hu_postflop_omaha` (the pl5 turn spot, 20 iterations).
+- The NLHE focus reads the class's combos from each target's 1,326-combo `NodeView` (`kReach | kStrategy`, plus
+  values / equity), because the hold'em engine serves no `query_hands`; one query per card as for PLO.
+- The focus query carries the Browser's filter and custom groups; the focus is latched when turned on (the PLO
+  pin clears on navigation, a click on a runout card included) and stays until the chip turns it off or the
+  solution changes; the queries stop while the window has no report and restart when it has one again. The
+  focus column is "Hands" for PLO and "Combos" for NLHE.
+
 ## 4. Compare with Blueprint for PLO (PL7e-3)
 
 - Enable `analysis.compare_blueprint` for PLO4 when the document has an exact link (PLO4 blueprint → exact flop,

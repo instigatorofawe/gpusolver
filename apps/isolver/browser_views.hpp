@@ -36,6 +36,7 @@
 #include "app/plo_browser.hpp"
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
+#include "app/runouts_model.hpp"
 #include "app/settings.hpp"
 #include "app/views.hpp"
 #include "app/workspace.hpp"
@@ -179,6 +180,12 @@ class BrowserViews {
   const gs::app::PloBrowserState& plo_state() const { return plo_; }
   void plo_unfreeze_sort();
 
+  // PL7e (pl7e.md §3): the hand group the Runouts window can focus on: the pinned PLO row or cell (Classes,
+  // Top two, Made x draw, Key cards) or the pinned NLHE grid class, with the seat whose hands it holds; invalid
+  // without a pin. on_focus_offer_changed runs when it changes (the Runouts window's Focus control).
+  gs::app::RunoutFocusTarget runout_focus_offer() const;
+  std::function<void()> on_focus_offer_changed;
+
  private:
   const ViewsBridge& bridge() const;
   const gs::app::BrowserSnapshot* snapshot() const;
@@ -201,6 +208,8 @@ class BrowserViews {
   void on_splitter_end(std::string_view id);
   void on_splitter_reset(std::string_view id);
   void apply_menus();
+  void notify_focus_offer();  // PL7e: runs on_focus_offer_changed when runout_focus_offer() changed
+  std::string plo_row_focus_label(int r) const;  // PL7e: "Top set · Nut FD" (breadcrumb, parents, the row)
   void apply_node();
   void apply_data();
   void apply_combo_vs_box();  // U10: top-right box #1 ("Frequencies vs one combo")
@@ -348,6 +357,10 @@ class BrowserViews {
   std::string plo_explorer_key_;
   std::string plo_graph_key_;
   std::string plo_graph_hover_key_;
+  // PL7e: the PLO pin's seat (Double Grid's second grid pins the other seat's cell) and its focus label.
+  int plo_pin_seat_ = -1;
+  std::string plo_pin_focus_label_;
+  gs::app::RunoutFocusTarget focus_offer_;  // the last offer notify_focus_offer() reported
 };
 
 }  // namespace isolver

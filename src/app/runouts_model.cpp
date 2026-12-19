@@ -14,6 +14,7 @@
 #include "app/live_seats.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_cards.hpp"
+#include "app/views.hpp"  // hand_noun
 
 namespace gs::app {
 
@@ -223,6 +224,13 @@ HeatScale build_scale(const RunoutReport& report, const RunoutMetricChoice& metr
     }
   }
   return HeatScale::fitting(vals, HeatScale::Kind::kDiverging, centre, pal.heat);
+}
+
+// PL7e: "12 hands" / "focus: loading…" for a card's focus answer.
+std::string focus_count_text(const RunoutFocusCard& c, bool omaha) {
+  if (!c.done) return "Focus: loading…";
+  if (!c.status.ok()) return "Focus: " + c.status.message;
+  return std::to_string(c.hands) + " " + hand_noun(omaha, c.hands != 1, false);
 }
 
 std::string tsv_escape(std::string_view s) {
@@ -638,6 +646,8 @@ RunoutGridModel build_runout_grid(const RunoutReport& report, const RunoutGridOp
     cell.path = r.path;
     cell.matched = matches_runout_filter(opts.board, c, opts.filter);
     cell.detail = row_detail_text(report, r, opts.format, opts.pot, perm);
+    if (opts.focus && size_t(c) < opts.focus->size())  // PL7e: the group's hands at this card
+      cell.detail += "  ·  " + focus_count_text((*opts.focus)[size_t(c)], opts.focus_omaha);
     ++g.available_count;
     if (cell.matched) {
       ++g.matched_count;
@@ -764,8 +774,9 @@ RunoutTableModel build_runout_table(const RunoutReport& report, const RunoutGrid
       break;
     }
 
-  // Columns: Card | Weight | [Reach] | <actions...> | per-seat EV / Eq / Combos
+  // Columns: Card | [Hands (focus)] | Weight | [Reach] | <actions...> | per-seat EV / Eq / Combos
   t.columns.push_back({"Card", "Runout card"});
+  if (opts.focus) t.columns.push_back({hand_noun(opts.focus_omaha, true, true), runout_focus_tip(opts.focus_omaha)});
   t.columns.push_back({"Weight", "Deal probability given both ranges"});
   if (show_reach) t.columns.push_back({"Reach", "Probability of reaching the target after the deal"});
   for (const int a : perm) {
@@ -793,6 +804,13 @@ RunoutTableModel build_runout_table(const RunoutReport& report, const RunoutGrid
     row.suit_color = !is_avg && r.card >= 0 ? suit_cols[size_t(card_suit(r.card))] : Rgb{};
 
     row.sort_keys.push_back(is_avg ? 1e9 : double(r.card));  // col 0: Card
+    if (opts.focus) {  // PL7e: the group's hands at this card
+      const RunoutFocusCard* fc =
+          !is_avg && r.card >= 0 && size_t(r.card) < opts.focus->size() ? &(*opts.focus)[size_t(r.card)] : nullptr;
+      const bool known = fc && fc->done && fc->status.ok();
+      row.values.push_back(is_avg ? std::string() : known ? std::to_string(fc->hands) : fc && fc->done ? "–" : "…");
+      row.sort_keys.push_back(known ? double(fc->hands) : -1.0);
+    }
     // Weight
     row.values.push_back((is_avg && r.weight >= 0.9999) ? "100%" : NumberFormat::percent(r.weight, 2));
     row.sort_keys.push_back(r.weight);
@@ -1100,6 +1118,296 @@ void RunoutsModel::submit(SolutionRef source, const std::string& template_path, 
       } else if (rep->status.code != Code::kCancelled) {
         m.error_ = rep->status;
       }
+      m.notify();
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// PL7e: group focus (docs/design/pl7e.md §3)
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+bool same_groups(const gs::api::CustomHandGroupVec& a, const gs::api::CustomHandGroupVec& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (a[i].name != b[i].name || a[i].expr != b[i].expr) return false;
+  return true;
+}
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+}  // namespace
+
+bool RunoutFocusTarget::same(const RunoutFocusTarget& o) const {
+  return key == o.key && hand_class == o.hand_class && label == o.label && seat == o.seat && filter == o.filter &&
+         same_groups(custom_groups, o.custom_groups);
+}
+
+std::string runout_focus_caption(const RunoutFocusTarget& t) { return "Focus: " + t.label; }
+
+std::string runout_focus_tip(bool is_omaha) {
+  const std::string n = hand_noun(is_omaha, true, false);
+  return "Each card shows the group's " + n + " that are left once it is dealt: " + n +
+         " holding the card drop out, so the count changes with the card.";
+}
+
+RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarget& t, const std::string& path,
+                                   uint32_t fields, uint64_t epoch) {
+  RunoutFocusCard out;
+  out.done = true;
+  const bool want_ev = (fields & gs::api::kValues) != 0, want_eq = (fields & gs::api::kEquity) != 0;
+  if (!t.key.empty()) {  // PLO: one aggregate of the pinned row's hands
+    using F = gs::api::HandTableField;
+    gs::api::HandTableQuery q;
+    q.path = path;
+    q.seat = t.seat;
+    q.within = t.key;
+    q.filter = t.filter;
+    q.custom_groups = t.custom_groups;
+    q.limit = 1;
+    q.epoch = epoch;
+    q.fields = uint32_t(F::kFreq);
+    if (want_ev) q.fields |= uint32_t(F::kEv) | uint32_t(F::kActionEv);
+    if (want_eq) q.fields |= uint32_t(F::kEquity);
+    const gs::api::HandTablePage p = sol.query_hands(q);
+    if (p.status.code == Code::kNotFound && p.status.location == "within") return out;  // no hand left: 0
+    out.status = p.status;
+    if (!p.status.ok()) return out;
+    out.hands = p.totals.hands;
+    out.reach = p.totals.reach;
+    if ((p.available & uint32_t(F::kFreq)) && !p.actions.empty()) out.freq = p.totals.freq;
+    if (p.available & uint32_t(F::kActionEv)) out.action_ev = p.totals.action_ev;
+    if (p.available & uint32_t(F::kEv)) out.ev = p.totals.ev;
+    if (p.available & uint32_t(F::kEquity)) out.equity = p.totals.equity;
+    return out;
+  }
+  if (t.hand_class < 0 || t.hand_class >= kNumClasses) {
+    out.status = {Code::kInvalidArgument, "no hand group to focus on", path};
+    return out;
+  }
+  // NLHE: the class's combos of the seat in the target's 1,326-combo view.
+  gs::api::NodeQuery q;
+  q.path = path;
+  q.fields = gs::api::kReach | gs::api::kStrategy;
+  if (want_ev) q.fields |= gs::api::kValues | gs::api::kActionValues;
+  if (want_eq) q.fields |= gs::api::kEquity;
+  if (want_ev || want_eq) q.fields |= gs::api::kMatchups;
+  q.epoch = epoch;
+  q.with_line = false;
+  const gs::api::NodeView v = sol.node(q);
+  out.status = v.status;
+  if (!v.status.ok()) return out;
+  constexpr size_t kN = size_t(gs::api::kNumCombos);
+  const size_t s = size_t(std::max(0, t.seat));
+  if (v.reach.size() < (s + 1) * kN || v.present.size() < (s + 1) * kN) {
+    out.status = {Code::kUnsupported, "this node has no per-combo reach", path};
+    return out;
+  }
+  const size_t na = v.header.actions.size();
+  const bool acts = v.header.kind == gs::api::NodeKind::kDecision && v.header.actor == t.seat && na > 0 &&
+                    v.strategy.size() >= na * kN;
+  const bool aev = acts && want_ev && v.action_ev.size() >= na * kN;
+  const bool ev = want_ev && v.ev.size() >= (s + 1) * kN;
+  const bool eq = want_eq && v.equity.size() >= (s + 1) * kN;
+  const bool mu = v.matchups.size() >= (s + 1) * kN;
+  gs::api::DoubleVec freq(acts ? na : 0, 0.0), aev_num(aev ? na : 0, 0.0), aev_den(aev ? na : 0, 0.0);
+  double ev_num = 0, eq_num = 0, w_sum = 0;
+  const HandClassInfo& info = class_table()[size_t(t.hand_class)];
+  for (int k = 0; k < info.count; ++k) {
+    const size_t c = size_t(info.combos[size_t(k)]);
+    const size_t i = s * kN + c;
+    const double r = v.reach[i];
+    if (!v.present[i] || !(r > 0)) continue;
+    ++out.hands;
+    out.reach += r;
+    const double w = mu ? r * double(v.matchups[i]) : r;
+    w_sum += w;
+    if (ev) ev_num += w * double(v.ev[i]);
+    if (eq) eq_num += w * double(v.equity[i]);
+    for (size_t a = 0; a < freq.size(); ++a) {
+      const double sa = v.strategy[a * kN + c];
+      freq[a] += r * sa;
+      if (aev) {
+        aev_num[a] += w * sa * double(v.action_ev[a * kN + c]);
+        aev_den[a] += w * sa;
+      }
+    }
+  }
+  if (out.hands == 0) return out;
+  for (double& f : freq) f = out.reach > 0 ? f / out.reach : 0;
+  out.freq = std::move(freq);
+  if (aev) {
+    out.action_ev.assign(na, kNaN);
+    for (size_t a = 0; a < na; ++a)
+      if (aev_den[a] > 0) out.action_ev[a] = aev_num[a] / aev_den[a];
+  }
+  if (ev && w_sum > 0) out.ev = ev_num / w_sum;
+  if (eq && w_sum > 0) out.equity = eq_num / w_sum;
+  return out;
+}
+
+RunoutReport focused_runout_report(const RunoutReport& base, const RunoutFocusTarget& t,
+                                   const std::vector<RunoutFocusCard>& cards) {
+  RunoutReport r = base;
+  int si = -1;
+  for (size_t i = 0; i < r.seats.size(); ++i)
+    if (r.seats[i].index == t.seat) si = int(i);
+  if (si < 0 && t.seat >= 0 && size_t(t.seat) < r.seats.size()) si = t.seat;
+  const size_t ns = r.seats.size();
+  const size_t na = r.actions.size();
+  double wsum = 0;
+  for (RunoutRow& row : r.rows) {
+    if (!row.available) continue;
+    const RunoutFocusCard* c =
+        row.card >= 0 && size_t(row.card) < cards.size() ? &cards[size_t(row.card)] : nullptr;
+    const double base_w = row.weight * row.target_freq;
+    const double seat_reach =
+        si >= 0 && size_t(si) < row.seat_combos.size() ? row.seat_combos[size_t(si)] : 0.0;
+    row.action_freq.clear();
+    row.action_ev_avg.clear();
+    row.seat_ev.clear();
+    row.seat_equity.clear();
+    row.seat_combos.assign(ns, kNaN);
+    row.target_freq = 1;
+    row.weight = 0;
+    if (!c || !c->done || !c->status.ok() || si < 0) continue;
+    row.seat_combos[size_t(si)] = c->reach;
+    if (c->hands > 0) {
+      if (na > 0 && c->freq.size() == na) row.action_freq = c->freq;
+      if (na > 0 && c->action_ev.size() == na) row.action_ev_avg = c->action_ev;
+      if (std::isfinite(c->ev)) {
+        row.seat_ev.assign(ns, kNaN);
+        row.seat_ev[size_t(si)] = c->ev;
+      }
+      if (std::isfinite(c->equity)) {
+        row.seat_equity.assign(ns, kNaN);
+        row.seat_equity[size_t(si)] = c->equity;
+      }
+    }
+    row.weight = seat_reach > 0 ? base_w * c->reach / seat_reach : 0;
+    wsum += row.weight;
+  }
+  for (RunoutRow& row : r.rows)
+    if (row.available) row.weight = wsum > 0 ? row.weight / wsum : 0;
+
+  RunoutRow& a = r.average;
+  a.target_freq = 1;
+  a.weight = 1;
+  a.seat_combos.assign(ns, kNaN);
+  a.action_freq.clear();
+  a.action_ev_avg.clear();
+  a.seat_ev.clear();
+  a.seat_equity.clear();
+  if (si >= 0) {
+    double reach = 0;
+    for (const RunoutRow& row : r.rows)
+      if (row.available && size_t(si) < row.seat_combos.size() && std::isfinite(row.seat_combos[size_t(si)]))
+        reach += row.weight * row.seat_combos[size_t(si)];
+    a.seat_combos[size_t(si)] = reach;
+  }
+  auto mean = [&](gs::api::DoubleVec& out, gs::api::DoubleVec RunoutRow::*field) {
+    double w = 0;
+    for (const RunoutRow& row : r.rows) {
+      const gs::api::DoubleVec& v = row.*field;
+      if (!row.available || v.empty() || !(row.weight > 0)) continue;
+      if (out.empty()) out.assign(v.size(), 0.0);
+      if (v.size() != out.size()) continue;
+      for (size_t i = 0; i < v.size(); ++i) out[i] += row.weight * v[i];
+      w += row.weight;
+    }
+    for (double& x : out) x = w > 0 ? x / w : kNaN;
+  };
+  mean(a.action_freq, &RunoutRow::action_freq);
+  mean(a.action_ev_avg, &RunoutRow::action_ev_avg);
+  mean(a.seat_ev, &RunoutRow::seat_ev);
+  mean(a.seat_equity, &RunoutRow::seat_equity);
+  return r;
+}
+
+struct RunoutFocusModel::Shared {
+  std::atomic<uint64_t> latest_req{0};
+  RunoutFocusModel* self = nullptr;  // UI thread only
+  bool alive = true;                 // UI thread only
+};
+
+RunoutFocusModel::RunoutFocusModel(UiPoster post_to_ui, QueryFn query_fn)
+    : post_(std::move(post_to_ui)),
+      query_fn_(std::move(query_fn)),
+      shared_(std::make_shared<Shared>()),
+      worker_(std::make_unique<QueryWorker>()) {
+  shared_->self = this;
+}
+
+RunoutFocusModel::~RunoutFocusModel() {
+  shared_->alive = false;
+  shared_->latest_req.store(std::numeric_limits<uint64_t>::max());
+  worker_.reset();
+}
+
+void RunoutFocusModel::notify() {
+  if (on_changed) on_changed();
+}
+
+void RunoutFocusModel::clear() {
+  ++req_seq_;
+  shared_->latest_req.store(req_seq_);
+  const bool had = report_ != nullptr;
+  source_.reset();
+  report_.reset();
+  target_ = {};
+  fields_ = 0;
+  cards_.clear();
+  done_ = total_ = 0;
+  if (had) notify();
+}
+
+void RunoutFocusModel::request(SolutionRef source, std::shared_ptr<const RunoutReport> report,
+                               const RunoutFocusTarget& target, uint32_t fields) {
+  if (!source || !report || !report->status.ok() || !target.valid()) {
+    clear();
+    return;
+  }
+  const auto cur = source_.lock();
+  if (cur && cur.get() == source.get() && report_ == report && target_.same(target) && (fields & ~fields_) == 0)
+    return;
+  ++req_seq_;
+  shared_->latest_req.store(req_seq_);
+  source_ = source;
+  report_ = std::move(report);
+  target_ = target;
+  fields_ = fields;
+  cards_.assign(size_t(kDeckSize), RunoutFocusCard{});
+  done_ = total_ = 0;
+  for (const RunoutRow& row : report_->rows)
+    if (row.available && row.card >= 0 && row.card < kDeckSize) ++total_;
+  // High cards first, the strip's reading order.
+  for (int c = kDeckSize - 1; c >= 0; --c) {
+    if (size_t(c) >= report_->rows.size()) continue;
+    const RunoutRow& row = report_->rows[size_t(c)];
+    if (row.available && row.card == c) submit(source, c, row.path, /*retries_left=*/3);
+  }
+  notify();
+}
+
+void RunoutFocusModel::submit(const SolutionRef& source, int card, const std::string& path, int retries_left) {
+  const uint64_t req = req_seq_;
+  ++queries_sent_;
+  // The solution's watermark, not raised: a Browser navigation preempts the queued cards (QueryQueue epochs).
+  const uint64_t epoch = std::max<uint64_t>(1, source->cancel_watermark());
+  worker_->submit([src = source, sh = shared_, post = post_, fn = query_fn_, target = target_, fields = fields_, card,
+                   path, req, epoch, retries_left] {
+    if (req < sh->latest_req.load()) return;  // superseded
+    RunoutFocusCard c = fn ? fn(*src, target, path, fields, epoch) : query_runout_focus(*src, target, path, fields, epoch);
+    post([sh, src, c = std::move(c), card, path, req, retries_left]() mutable {
+      if (!sh->alive) return;
+      RunoutFocusModel& m = *sh->self;
+      if (req != m.req_seq_ || card < 0 || size_t(card) >= m.cards_.size() || m.cards_[size_t(card)].done) return;
+      if (c.status.code == Code::kCancelled && retries_left > 0) {
+        m.submit(src, card, path, retries_left - 1);  // preempted by a navigation: again at the new watermark
+        return;
+      }
+      c.done = true;
+      m.cards_[size_t(card)] = std::move(c);
+      ++m.done_;
       m.notify();
     });
   });

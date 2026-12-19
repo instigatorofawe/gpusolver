@@ -12,6 +12,16 @@ are pl5's test spots (pot 100, stacks 300, pot-limit), solved on a job for a fix
 | `query_hands_plo4_turn.json` | turn root Jc8d5d2s, 20 iterations | `X`, IP, `group_by ["made"]` | turn equity over the 48 rivers |
 | `query_hands_plo4_flop.json` | flop root Jc8d5d, 10 iterations | `-`, OOP, `group_by ["made"]` | no flop equity: `available` 7 (`freq`, `ev`, `action_ev`), equity columns 0 |
 
+PL7e-2 adds one `RunoutReport` (`Solution::runouts`, the hand-space report of exact PLO, pl7e.md §3), also from the
+real engine:
+
+| File | Spot | Query | Shows |
+|---|---|---|---|
+| `runouts_plo4.json` | turn root Jc8d5d2s, 20 iterations | `X/X/D*`, `kStrategy \| kValues \| kEquity` | the 48 rivers: weights from the `holds` reach, seat EV / equity from `query_hands` totals |
+
+`api_pl7e_runouts_fixture` regenerates and compares it with the same tolerance (card, representative, iteration,
+values_iteration and actor exactly).
+
 Units: chips (`ev`, `action_ev`: the pot share at the node, nodeview.md §5), combos (`combos`, `reach`), fractions
 (`freq`, `equity`). Real-engine floats are not byte-stable across compilers, so the check is a tolerance:
 `api_pl6w_fixtures` regenerates the pages and compares them (strings, booleans and counts exactly, other numbers

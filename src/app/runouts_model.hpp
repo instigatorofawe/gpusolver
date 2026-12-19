@@ -12,12 +12,14 @@
 //  * build_runout_table(): sortable report table with pinned Average row and TSV export;
 //  * build_picker_metrics(): card-picker colouring by a metric (52 cards in card-index order);
 //  * build_runout_strip(): compact horizontal runout strip;
-//  * RunoutsModel: async QueryWorker + UiPoster fetcher with caching and navigation-preemption retry.
+//  * RunoutsModel: async QueryWorker + UiPoster fetcher with caching and navigation-preemption retry;
+//  * PL7e group focus: RunoutFocusTarget, query_runout_focus(), focused_runout_report(), RunoutFocusModel.
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -32,6 +34,7 @@
 #include "app/pk_grid.hpp"
 #include "app/query_worker.hpp"
 #include "gpusolver/api/engine.hpp"
+#include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
 
 namespace gs::app {
@@ -166,6 +169,106 @@ struct RunoutShortlistItem {
   Rgb text_color;
 };
 
+// ---- PL7e group focus (docs/design/pl7e.md §3) -----------------------------------------------------------
+//
+// "Focus: <pinned row>": each next card shows the metrics of one hand group of one seat instead of the seat's
+// whole range. PLO: the pinned HandClassTable row, Top two / Made x draw cell or Key cards cell, whose
+// query_hands row key is the `within` of one query_hands (group_by [], one aggregate) per next card at the
+// card's target. NLHE: the pinned grid cell (a hand class), aggregated from the target's 1,326-combo view
+// (the hold'em engine serves no hand tables).
+
+struct RunoutFocusTarget {
+  std::string key;       // PLO: the pinned row's key ("made:top_set/draw:nut_fd", "holds:Ah"); NLHE: ""
+  int hand_class = -1;   // NLHE: the pinned class (0..168, grid order); PLO: -1
+  std::string label;     // "Top set · Nut FD", "A♥", "AKs"
+  int seat = 0;          // the solution seat whose hands the group holds
+  std::string filter;    // PLO: the hand view's filter the row was pinned under ("" = none)
+  gs::api::CustomHandGroupVec custom_groups;  // PLO: the definitions a custom key needs
+  bool valid() const { return !key.empty() || hand_class >= 0; }
+  bool same(const RunoutFocusTarget& o) const;  // every field
+};
+
+// The window's caption for a target: "Focus: Top set · Nut FD".
+std::string runout_focus_caption(const RunoutFocusTarget& t);
+// The tooltip of the focus control and of the per-card hand count.
+std::string runout_focus_tip(bool is_omaha);
+
+// One next card's focus aggregate (at the card's target node).
+struct RunoutFocusCard {
+  bool done = false;      // answered (ok or not)
+  gs::api::Status status;  // kNotFound from query_hands = no hand of the group left after the card (hands 0)
+  uint32_t hands = 0;     // the group's hands present at the target (PLO hands, NLHE combos)
+  double reach = 0;       // their summed reach
+  gs::api::DoubleVec freq;       // per action, when the seat acts at the target
+  gs::api::DoubleVec action_ev;  // per action, with values
+  double ev = std::numeric_limits<double>::quiet_NaN();      // NaN: not asked or not available
+  double equity = std::numeric_limits<double>::quiet_NaN();  // NaN: not asked or not available
+};
+
+// The query behind one card: PLO (target.key) one query_hands with group_by [], within = key, the seat, filter
+// and custom groups, limit 1 (the page's totals); NLHE (target.hand_class) one navigate of `path`. `fields`:
+// gs::api::Fields bits of the report (kValues / kEquity add EV / equity). `epoch` as NodeQuery::epoch.
+RunoutFocusCard query_runout_focus(gs::api::Solution& sol, const RunoutFocusTarget& target, const std::string& path,
+                                   uint32_t fields, uint64_t epoch);
+
+// The report with the focus group's metrics in place of the range's, for the grid, table and strip builders:
+// per available row the group's action frequencies and action EVs, and in the focus seat's column its EV,
+// equity and reach (the other seat's are NaN, shown "–"); weight = the card's weight x the group's share of the
+// seat's reach at the target, renormalized over the answered cards; target_freq 1 (folded into the weight). A
+// card not answered yet keeps no metrics (and weight 0). The average row is recomputed over the answered cards.
+gs::api::RunoutReport focused_runout_report(const gs::api::RunoutReport& base, const RunoutFocusTarget& target,
+                                            const std::vector<RunoutFocusCard>& cards);
+
+// Group focus fetcher: one query per available row of a report, one QueryWorker task each, results posted to
+// the UI thread as they come (progressive fill). Each query shares the solution's cancel watermark (as
+// RunoutsModel), so a Browser navigation preempts the queued ones (QueryQueue epochs); a preempted card is
+// retried while its request is current. A new request or clear() supersedes the earlier one's tasks.
+class RunoutFocusModel {
+ public:
+  using QueryFn = std::function<RunoutFocusCard(gs::api::Solution&, const RunoutFocusTarget&, const std::string&,
+                                                uint32_t, uint64_t)>;
+  explicit RunoutFocusModel(UiPoster post_to_ui, QueryFn query_fn = {});
+  ~RunoutFocusModel();
+  RunoutFocusModel(const RunoutFocusModel&) = delete;
+  RunoutFocusModel& operator=(const RunoutFocusModel&) = delete;
+
+  // Focus `report` (an ok report of `source`) on `target`. The same source, report, target and fields as the
+  // current request keep its results and tasks.
+  void request(SolutionRef source, std::shared_ptr<const gs::api::RunoutReport> report,
+               const RunoutFocusTarget& target, uint32_t fields);
+  void clear();
+
+  bool active() const { return report_ != nullptr; }
+  bool loading() const { return active() && done_ < total_; }
+  int done() const { return done_; }
+  int total() const { return total_; }
+  const std::vector<RunoutFocusCard>& cards() const { return cards_; }  // 52, card-index order
+  const RunoutFocusTarget& target() const { return target_; }
+  const std::shared_ptr<const gs::api::RunoutReport>& report() const { return report_; }
+  uint32_t fields() const { return fields_; }
+  uint64_t queries_sent() const { return queries_sent_; }
+
+  std::function<void()> on_changed;
+
+ private:
+  struct Shared;
+  void submit(const SolutionRef& source, int card, const std::string& path, int retries_left);
+  void notify();
+
+  UiPoster post_;
+  QueryFn query_fn_;
+  std::shared_ptr<Shared> shared_;
+  std::weak_ptr<gs::api::Solution> source_;
+  std::shared_ptr<const gs::api::RunoutReport> report_;
+  RunoutFocusTarget target_;
+  uint32_t fields_ = 0;
+  std::vector<RunoutFocusCard> cards_;
+  int done_ = 0, total_ = 0;
+  uint64_t req_seq_ = 0;
+  uint64_t queries_sent_ = 0;
+  std::unique_ptr<QueryWorker> worker_;  // last: destroyed (joined) first
+};
+
 struct RunoutGridOptions {
   RunoutMetricChoice metric;
   RunoutFilter filter;
@@ -177,6 +280,10 @@ struct RunoutGridOptions {
   BandOrder band_order = BandOrder::kAggressiveFirst;
   bool four_colour_deck = true;
   UiTheme theme = UiTheme::kLight;
+  // PL7e: with group focus, the per-card answers (52, card-index order): the grid's hover details gain
+  // "N hands" (or "loading"), the table a Hands column after Card. Null: no focus (the builders as before).
+  const std::vector<RunoutFocusCard>* focus = nullptr;
+  bool focus_omaha = true;  // the count's noun: hands (PLO) or combos (NLHE)
 };
 
 struct RunoutGridModel {

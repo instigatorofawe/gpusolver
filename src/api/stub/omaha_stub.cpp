@@ -384,7 +384,9 @@ class OmahaStubBackend final : public session::SolveBackend {
     v.live_seats = {0, 1};
     v.flags.abstracted = opts_.blueprint;
     v.flags.locks = false;
-    v.flags.runouts = false;
+    // PL7e (pl7e.md §3): the navigator's flag (a dealt card or a street still to come); the solution's
+    // capabilities bound it (the blueprint's runouts are off).
+    if (opts_.blueprint) v.flags.runouts = false;
     v.values_estimated = opts_.blueprint;
     v.values_iteration = std::max<uint32_t>(1, values_it_);
     v.values_stale = false;

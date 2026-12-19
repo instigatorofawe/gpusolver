@@ -7,6 +7,12 @@
 //                   context menu filter (with / without the card; off on a card no hand holds), Copy row (TSV);
 //                   the corner follows the action filter and Esc's clearing of it, in both grids of Double Grid
 //                   (Key cards either side); the NLHE host document shows none of it.
+//   pl7e-runouts-focus  PL7e-2 (pl7e.md §3): a PLO4 turn document on hu_postflop_omaha_stub: the Runouts window
+//                   (Analysis menu) at a river root shows the river report (48 cards); a Key cards pin offers
+//                   "Focus: <card>", the chip turns it on, one query per card fills the "N hands" details and
+//                   the table's Hands column (with its tooltip), "48 / 48 cards"; a navigation away cancels it, a
+//                   way back refocuses; off again: the chip goes with the pin; the NLHE host document offers no
+//                   focus without a pinned class.
 #include <algorithm>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -21,6 +27,7 @@
 #include "app/view_state.hpp"
 #include "browser_views.hpp"
 #include "document.hpp"
+#include "runouts_controller.hpp"
 #include "gate_steps.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "shell_catalog.hpp"
@@ -87,6 +94,240 @@ bool menu_has(const std::shared_ptr<slint::Model<MenuEntry>>& m, const std::stri
     if (e && std::string(e->id) == id && std::string(e->title) == title && e->enabled == enabled) return true;
   }
   return false;
+}
+
+// A PLO4 turn root (the chooser's default) on the deterministic stub engine, small ranges; built (tree.build).
+Document* open_plo_stub(PL7e& st) {
+  auto doc = gs::app::new_game_document(gs::app::GameKind::kPloHeadsUpPostflop);
+  if (!doc) {
+    st.need(false, "new_game_document(kPloHeadsUpPostflop)");
+    return nullptr;
+  }
+  doc->engine = gs::app::SpotDocument::Engine{"hu_postflop_omaha_stub", 1, gs::api::Performance::kBalanced, "{}"};
+  json sj = json::parse(doc->spot_json, nullptr, false);
+  if (sj.is_object() && sj.contains("seats") && sj["seats"].is_array() && sj["seats"].size() == 2) {
+    sj["seats"][0]["range"] = "AA**,KK**,QQ**";
+    sj["seats"][1]["range"] = "AA**,KK**,JJ**";
+    doc->spot_json = sj.dump();
+  }
+  auto& model = st.h.app->model();
+  const auto old_customize = model.customize_env;
+  model.customize_env = [old_customize](gs::app::WorkspaceEnv& e) {
+    if (old_customize) old_customize(e);
+    e.engine_id = "hu_postflop_omaha_stub";
+  };
+  Document* d = st.h.app->open_spot_document(std::move(*doc));
+  model.customize_env = old_customize;
+  if (!st.alive(d)) {
+    st.need(false, "opened the PLO4 document");
+    return nullptr;
+  }
+  d->command("tree.build");
+  return d;
+}
+
+std::string str_at(const std::shared_ptr<slint::Model<slint::SharedString>>& m, size_t i) {
+  if (!m || i >= m->row_count()) return {};
+  const auto v = m->row_data(i);
+  return v ? std::string(*v) : std::string();
+}
+
+void add_pl7e_runouts_focus(const std::shared_ptr<PL7e>& st) {
+  st->h.add(
+      "pl7e-runouts-focus",
+      [st] {
+        auto finish = [&](const std::string& detail) {
+          if (st->alive(st->plo)) st->plo->close_now();
+          st->plo = nullptr;
+          st->h.record("pl7e-runouts-focus", st->ok, st->ok ? detail : "wrong: " + st->why + " (" + detail + ")");
+          return true;
+        };
+        if (st->h.waited() == 0) {
+          st->ok = true;
+          st->why.clear();
+          st->phase = 0;
+          st->phase_tick = 0;
+          st->cell = -1;
+          st->key.clear();
+          st->face.clear();
+          st->plo = open_plo_stub(*st);
+          if (!st->plo) return finish("no PLO document");
+          return false;
+        }
+        if (!st->alive(st->plo)) {
+          st->need(false, "the PLO document stayed open");
+          return finish("PLO document closed");
+        }
+        auto* w = st->plo->workspace();
+        const auto& vb = st->plo->window()->global<ViewsBridge>();
+        auto& views = st->plo->views();
+        RunoutsController* rc = st->plo->runouts();
+        RunoutsWindow* rw = (rc && rc->window()) ? &**rc->window() : nullptr;
+        const std::string chance = "X/X";
+        const std::string river = "X/X/D3h";  // a river root (the board is Kh7d2c9s)
+        switch (st->phase) {
+          case 0: {  // build, solve, Browser at a river root, Key cards
+            if (w->job().state() == gs::api::JobState::kReady) {
+              st->plo->command("solver.go");
+              return false;
+            }
+            if (w->job().state() != gs::api::JobState::kFinished) {
+              if (st->h.waited() < 200) return false;
+              st->need(false, "the stub solve finished");
+              return finish("no solution");
+            }
+            if (w->tab() != gs::app::Tab::kBrowser) {
+              st->plo->command("view.tab.browser");
+              return false;
+            }
+            st->need(w->supports_runouts(), "exact PLO supports runouts");
+            w->browser().go_to(river);
+            st->plo->command("view.hand_layout.key_cards");
+            st->next();
+            return false;
+          }
+          case 1: {  // the Runouts window: the river report
+            const bool at = w->browser().path() == river && !w->browser().loading() &&
+                            vb.get_plo_hand_layout() == 3 && vb.get_grid_cells()->row_count() == 52;
+            if (!at && st->in_phase() < 120) return false;
+            st->need(at, "Browser at " + river + " on Key cards");
+            if (!rc || !rc->visible()) {
+              st->plo->refresh_menus();
+              st->need(st->plo->menu_state("analysis.runouts").enabled, "Analysis > Runouts enabled for PLO");
+              st->plo->command("analysis.runouts");
+              st->next();
+              return false;
+            }
+            st->next();
+            return false;
+          }
+          case 2: {
+            const bool ready = rc && rw && rc->visible() && !rc->window_model().loading() && rw->get_has_report();
+            if (!ready && st->in_phase() < 200) return false;
+            st->need(ready, "the Runouts window shows a report");
+            if (!ready) return finish("no runouts report");
+            const auto rep = rc->window_model().report();
+            int avail = 0;
+            for (const auto& r : rep->rows) avail += r.available;
+            st->need(rep->template_path == chance + "/D*", "template " + chance + "/D* (" + rep->template_path + ")");
+            st->need(avail == 48, "48 river cards (" + std::to_string(avail) + ")");
+            st->need(!rw->get_focus_available() && !rw->get_focus_on(), "no pin: no Focus chip");
+            // Pin a Key cards card (a plain click).
+            const auto& g = views.plo_state().key_cards().grid();
+            for (int k = 0; k < int(g.cells.size()); ++k)
+              if (g.cells[size_t(k)].state == gs::app::CellState::kInRange && !g.cell_keys[size_t(k)].empty()) {
+                st->cell = k;
+                st->key = g.cell_keys[size_t(k)];
+                st->face = gs::app::card_face(gs::app::key_card_of_cell(k));
+                break;
+              }
+            st->need(st->cell >= 0, "a card in range");
+            if (st->cell < 0) return finish("no card in range");
+            vb.invoke_cell_clicked(st->cell);
+            st->need(views.plo_state().pinned_key() == st->key, "click pins " + st->key);
+            st->next();
+            return false;
+          }
+          case 3: {  // the chip offers the pin
+            if (!rw->get_focus_available() && st->in_phase() < 40) return false;
+            st->need(rw->get_focus_available(), "the pin offers focus");
+            // The Key cards cell's own words (its tooltip), as the Browser shows the pin.
+            st->need(std::string(rw->get_focus_label()) == "Focus: Hands holding " + st->face,
+                     "chip label Focus: Hands holding " + st->face + " (" + std::string(rw->get_focus_label()) + ")");
+            st->need(std::string(rw->get_focus_tip()).find("drop out") != std::string::npos, "chip tooltip");
+            st->need(rc->focus_offer().key == st->key, "offer key " + st->key);
+            st->h.clear_events();
+            rw->invoke_focus_toggled();  // the chip
+            st->need(rc->focus_on() && rw->get_focus_on(), "the chip turns focus on");
+            st->need(st->h.saw_prefix("runouts:focus:on:"), "focus on event");
+            st->next();
+            return false;
+          }
+          case 4: {  // filled, one query per card
+            const auto& fm = rc->focus_model();
+            const bool done = fm.active() && !fm.loading() && fm.total() == 48 && fm.done() == 48;
+            if (!done && st->in_phase() < 300) return false;
+            st->need(done, "48 focus queries answered (" + std::to_string(fm.done()) + ")");
+            st->need(std::string(rw->get_focus_status()) == "48 / 48 cards",
+                     "progress caption (" + std::string(rw->get_focus_status()) + ")");
+            st->need(!rw->get_focus_loading(), "not loading");
+            const auto cells = rw->get_cells();
+            int with_count = 0;
+            for (size_t i = 0; cells && i < cells->row_count(); ++i) {
+              const auto c = *cells->row_data(i);
+              if (c.available && std::string(c.detail).find(" hands") != std::string::npos) ++with_count;
+            }
+            st->need(with_count == 48, "every card's details give its hand count (" + std::to_string(with_count) + ")");
+            st->h.shot(rw->window(), "pl7e_runouts_focus_grid.png");
+            rw->set_active_tab(1);
+            rw->invoke_tab_changed(1);
+            st->next();
+            return false;
+          }
+          case 5: {  // the table's Hands column
+            if (st->in_phase() < 3) return false;
+            st->need(str_at(rw->get_table_columns(), 0) == "Card", "table: Card first");
+            st->need(str_at(rw->get_table_columns(), 1) == "Hands", "table: Hands second");
+            st->need(str_at(rw->get_table_column_tips(), 1).find("drop out") != std::string::npos,
+                     "table: the Hands column's tooltip");
+            const auto rows = rw->get_table_rows();
+            int counted = 0;
+            for (size_t i = 0; rows && i < rows->row_count(); ++i) {
+              const auto r = *rows->row_data(i);
+              if (r.is_average || !r.values || r.values->row_count() == 0) continue;
+              const std::string v(*r.values->row_data(0));
+              if (!v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                ++counted;
+            }
+            st->need(counted == 48, "table: 48 hand counts (" + std::to_string(counted) + ")");
+            st->h.shot(rw->window(), "pl7e_runouts_focus_table.png");
+            rw->set_active_tab(0);
+            rw->invoke_tab_changed(0);
+            // Away: the turn root has no runouts; the focus queries stop (the focus stays on).
+            w->browser().go_to("-");
+            st->next();
+            return false;
+          }
+          case 6: {
+            const bool away = w->browser().path() == "-" && !w->browser().loading() && !rw->get_has_report();
+            if (!away && st->in_phase() < 120) return false;
+            st->need(away, "the turn root: no runouts report");
+            st->need(!rc->focus_model().active(), "away: the focus queries dropped");
+            st->need(rc->focus_on(), "away: focus stays on");
+            st->need(views.plo_state().pinned_key().empty(), "navigation drops the Browser pin");
+            w->browser().go_to(chance);
+            st->next();
+            return false;
+          }
+          case 7: {  // back: refocused
+            const auto& fm = rc->focus_model();
+            const bool done = rw->get_has_report() && fm.active() && !fm.loading() && fm.done() == 48;
+            if (!done && st->in_phase() < 300) return false;
+            st->need(done, "back at " + chance + ": refocused (" + std::to_string(fm.done()) + ")");
+            st->need(fm.target().key == st->key, "the latched group");
+            st->h.clear_events();
+            rw->invoke_focus_toggled();
+            st->need(!rc->focus_on() && !rw->get_focus_on(), "the chip turns focus off");
+            st->need(!rw->get_focus_available(), "no pin: the chip goes");
+            st->need(!rc->focus_model().active(), "off: no focus queries");
+            st->need(st->h.saw("runouts:focus:off"), "focus off event");
+            const auto cells = rw->get_cells();
+            bool plain = true;
+            for (size_t i = 0; cells && i < cells->row_count(); ++i)
+              if (std::string(cells->row_data(i)->detail).find(" hands") != std::string::npos) plain = false;
+            st->need(plain, "off: the details as before");
+            rc->hide();
+            // NLHE host: no pinned class, no focus.
+            auto* nlhe = st->h.doc;
+            if (st->alive(nlhe) && nlhe->runouts())
+              st->need(nlhe->views().runout_focus_offer().valid() == nlhe->runouts()->focus_offer().valid(),
+                       "NLHE: the controller follows the offer");
+            return finish("Runouts focus " + st->face + ": 48 cards, chip / grid / table / away / back / off");
+          }
+        }
+        return finish("unknown phase");
+      },
+      900);
 }
 
 void add_pl7e_steps(const GateHooks& h) {
@@ -336,6 +577,7 @@ void add_pl7e_steps(const GateHooks& h) {
         return finish("unknown phase");
       },
       600);
+  add_pl7e_runouts_focus(st);
 }
 
 const GateStepRegistration kGateSteps(2650, "pl7e", add_pl7e_steps);

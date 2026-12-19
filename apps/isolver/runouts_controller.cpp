@@ -152,6 +152,8 @@ RunoutsController::RunoutsController(App& app, Document& doc, gs::app::Workspace
       win_highest_(std::make_shared<slint::VectorModel<RunoutShortlistData>>()),
       win_lowest_(std::make_shared<slint::VectorModel<RunoutShortlistData>>()),
       win_table_cols_(std::make_shared<slint::VectorModel<slint::SharedString>>()),
+      win_table_tips_(std::make_shared<slint::VectorModel<slint::SharedString>>()),
+      window_focus_([](gs::app::UiTask t) { slint::invoke_from_event_loop(std::move(t)); }),
       win_table_rows_(std::make_shared<slint::VectorModel<RunoutTableRowData>>()),
       pick_metric_labels_(std::make_shared<slint::VectorModel<slint::SharedString>>()),
       pick_metric_colors_(std::make_shared<slint::VectorModel<slint::Color>>()),
@@ -168,12 +170,18 @@ RunoutsController::RunoutsController(App& app, Document& doc, gs::app::Workspace
   };
   window_runouts_.on_changed = [this] {
     if (!ws_) return;
+    request_focus();  // PL7e: a new report (or none) restarts (or drops) the focus queries
     apply_window();
   };
   picker_runouts_.on_changed = [this] {
     if (!ws_) return;
     apply_picker();
   };
+  window_focus_.on_changed = [this] {
+    if (!ws_) return;
+    apply_window();
+  };
+  doc_.views().on_focus_offer_changed = [this] { sync_focus_offer(); };
   bind_browser_bridges();
 }
 
@@ -182,6 +190,8 @@ RunoutsController::~RunoutsController() {
   browser_runouts_.on_changed = nullptr;
   window_runouts_.on_changed = nullptr;
   picker_runouts_.on_changed = nullptr;
+  window_focus_.on_changed = nullptr;
+  doc_.views().on_focus_offer_changed = nullptr;
   unbind_browser_bridges();
   unbind_window();
   // Defer dropping ComponentHandle<RunoutsWindow> via the event loop (Slint 1.19.1 timer safety).
@@ -198,9 +208,13 @@ void RunoutsController::detach() {
   browser_runouts_.on_changed = nullptr;
   window_runouts_.on_changed = nullptr;
   picker_runouts_.on_changed = nullptr;
+  window_focus_.on_changed = nullptr;
+  doc_.views().on_focus_offer_changed = nullptr;
   browser_runouts_.clear();
   window_runouts_.clear();
   picker_runouts_.clear();
+  window_focus_.clear();
+  focus_on_ = false;
   ws_ = nullptr;
   unbind_browser_bridges();
   unbind_window();
@@ -298,6 +312,7 @@ void RunoutsController::bind_window() {
   w.set_highest_cards(win_highest_);
   w.set_lowest_cards(win_lowest_);
   w.set_table_columns(win_table_cols_);
+  w.set_table_column_tips(win_table_tips_);
   w.set_table_rows(win_table_rows_);
 
   w.window().on_close_requested([this] {
@@ -381,6 +396,7 @@ void RunoutsController::bind_window() {
     request_window(false);
     apply_window();
   });
+  w.on_focus_toggled([this] { toggle_focus(); });
 }
 
 void RunoutsController::unbind_window() {
@@ -398,6 +414,7 @@ void RunoutsController::unbind_window() {
   w.on_follow_toggled([](bool) {});
   w.on_refresh_requested([] {});
   w.on_tab_changed([](int) {});
+  w.on_focus_toggled([] {});
   w.on_close_requested([] {});
 }
 
@@ -422,6 +439,47 @@ void RunoutsController::show() {
 void RunoutsController::hide() {
   visible_ = false;
   if (win_) (*win_)->hide();
+}
+
+// ---- PL7e: group focus (pl7e.md §3) ------------------------------------------------------------------------
+
+void RunoutsController::sync_focus_offer() {
+  if (!ws_) return;
+  focus_offer_ = doc_.views().runout_focus_offer();
+  apply_window();
+}
+
+void RunoutsController::toggle_focus() {
+  if (!ws_) return;
+  if (focus_on_) {
+    focus_on_ = false;
+    focus_target_ = {};
+    window_focus_.clear();
+    doc_.emit("runouts:focus:off");
+  } else {
+    focus_offer_ = doc_.views().runout_focus_offer();
+    if (!focus_offer_.valid()) return;
+    // Latched: the Browser drops a PLO pin on navigation (a click on a runout card), the focus stays.
+    focus_on_ = true;
+    focus_target_ = focus_offer_;
+    doc_.emit("runouts:focus:on:" + focus_target_.label);
+    request_focus();
+  }
+  apply_window();
+}
+
+void RunoutsController::request_focus() {
+  if (!ws_ || !focus_on_ || !window_ctx_.tpl) {
+    window_focus_.clear();
+    return;
+  }
+  const auto rep = window_runouts_.report();
+  const auto src = ws_->browser().source();
+  if (!src || !rep || !rep->status.ok() || rep->template_path != window_ctx_.tpl->template_path) {
+    window_focus_.clear();
+    return;
+  }
+  window_focus_.request(src, rep, focus_target_, window_runouts_.report_fields());
 }
 
 void RunoutsController::apply_settings() {
@@ -529,6 +587,9 @@ void RunoutsController::sync_from_browser(bool force) {
     window_runouts_.clear();
     picker_ctx_ = {};
     picker_runouts_.clear();
+    focus_on_ = false;  // PL7e: a group of another solution means nothing here
+    focus_target_ = {};
+    window_focus_.clear();
   }
 
   if (!src || !ws_->supports_runouts()) {
@@ -813,6 +874,22 @@ void RunoutsController::apply_window() {
   w.set_filter_tags(int(window_filter_.required_tags));
   w.set_filter_active(window_filter_.active());
 
+  // PL7e: the Focus chip offers the Browser's pinned group, or shows the latched one while on.
+  const bool omaha = ws_->omaha();
+  const gs::app::RunoutFocusTarget& shown_focus = focus_on_ ? focus_target_ : focus_offer_;
+  w.set_focus_available(shown_focus.valid());
+  w.set_focus_on(focus_on_);
+  w.set_focus_label(ss(shown_focus.valid() ? gs::app::runout_focus_caption(shown_focus) : std::string()));
+  w.set_focus_tip(ss(shown_focus.valid() ? gs::app::runout_focus_tip(omaha) : std::string()));
+  const bool focus_live = focus_on_ && window_focus_.active();
+  w.set_focus_loading(focus_live && window_focus_.loading());
+  w.set_focus_progress(focus_live && window_focus_.total() > 0
+                           ? float(window_focus_.done()) / float(window_focus_.total())
+                           : 0.f);
+  w.set_focus_status(ss(focus_live ? std::to_string(window_focus_.done()) + " / " +
+                                         std::to_string(window_focus_.total()) + " cards"
+                                   : std::string()));
+
   const auto suit_cols = gs::app::deck_suit_colors(s.appearance.four_colour_deck);
   std::vector<slint::Color> sc_vec;
   sc_vec.reserve(4);
@@ -830,8 +907,8 @@ void RunoutsController::apply_window() {
     return;
   }
 
-  const auto rep = window_runouts_.report();
-  if (!rep || !rep->status.ok() || rep->template_path != window_ctx_.tpl->template_path) {
+  const auto base_rep = window_runouts_.report();
+  if (!base_rep || !base_rep->status.ok() || base_rep->template_path != window_ctx_.tpl->template_path) {
     w.set_has_report(false);
     w.set_headline(ss("Runouts"));
     w.set_subtitle(ss(window_ctx_.tpl->template_path));
@@ -841,6 +918,15 @@ void RunoutsController::apply_window() {
     w.set_empty_text(ss(has_err ? "Runout report unavailable." : "No runout report available for this node."));
     cached_table_tsv_.clear();
     return;
+  }
+
+  // PL7e: with focus on, the group's metrics per card (the cards answered so far).
+  std::shared_ptr<const gs::api::RunoutReport> rep = base_rep;
+  const std::vector<gs::app::RunoutFocusCard>* focus_cards = nullptr;
+  if (focus_live && window_focus_.report() == base_rep) {
+    rep = std::make_shared<gs::api::RunoutReport>(
+        gs::app::focused_runout_report(*base_rep, focus_target_, window_focus_.cards()));
+    focus_cards = &window_focus_.cards();
   }
 
   w.set_has_report(true);
@@ -869,12 +955,14 @@ void RunoutsController::apply_window() {
   }
   win_metrics_->set_vector(metrics);
 
-  const auto opts = make_grid_options(metric, window_filter_, window_ctx_.board_before_deal,
-                                      window_ctx_.tpl->current_card, window_ctx_.pot);
+  auto opts = make_grid_options(metric, window_filter_, window_ctx_.board_before_deal,
+                                window_ctx_.tpl->current_card, window_ctx_.pot);
+  opts.focus = focus_cards;
+  opts.focus_omaha = omaha;
   const gs::app::RunoutGridModel grid = gs::app::build_runout_grid(*rep, opts);
 
   w.set_is_strategy(grid.is_strategy);
-  w.set_summary_text(ss(grid.summary_line));
+  w.set_summary_text(ss(grid.summary_line + (focus_cards ? " · " + gs::app::runout_focus_caption(focus_target_) : "")));
   w.set_default_detail(ss(window_filter_.active() ? grid.filtered_average.detail : grid.average.detail));
 
   std::vector<RunoutCellData> cells;
@@ -915,10 +1003,15 @@ void RunoutsController::apply_window() {
   const gs::app::RunoutTableModel table = gs::app::build_runout_table(*rep, opts, table_sort_col_, table_sort_desc_);
   cached_table_tsv_ = table.to_tsv();
 
-  std::vector<slint::SharedString> cols;
+  std::vector<slint::SharedString> cols, tips;
   cols.reserve(table.columns.size());
-  for (const auto& c : table.columns) cols.push_back(ss(c.title));
+  for (const auto& c : table.columns) {
+    cols.push_back(ss(c.title));
+    // PL7e: only the focus column's tooltip (the other columns keep none, as before).
+    tips.push_back(ss(focus_cards && cols.size() == 2 ? c.tip : std::string()));
+  }
   win_table_cols_->set_vector(cols);
+  win_table_tips_->set_vector(tips);
   w.set_table_sort_column(table.sort_column);
   w.set_table_sort_descending(table.sort_descending);
 

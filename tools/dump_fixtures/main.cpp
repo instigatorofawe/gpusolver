@@ -119,7 +119,8 @@ int dump_mccfr(const std::string& dir) {
   return 0;
 }
 // PL6w / PL6x: the PLO4 query_hands fixtures (real engine; checked within a tolerance by api_pl6w_fixtures),
-// plus PL6x category_defs_plo1.json, capabilities_omaha.json, and query_hands_plo4_blueprint.json.
+// plus PL6x category_defs_plo1.json, capabilities_omaha.json, and query_hands_plo4_blueprint.json, and PL7e's
+// runouts_plo4.json.
 int dump_plo(const std::string& dir) {
   std::string error;
   const auto pages = gs::api::plo_fixtures::make(error);
@@ -128,6 +129,14 @@ int dump_plo(const std::string& dir) {
     return 1;
   }
   for (const auto& p : pages) write(dir, p.file, json::to_json(p.page));
+  // PL7e: the hand-space runout report of the turn spot (real engine; checked within a tolerance by
+  // api_pl7e_runouts_fixture).
+  const auto rep = gs::api::plo_fixtures::make_runouts(error);
+  if (!rep.report.status.ok()) {
+    std::fprintf(stderr, "dump_fixtures --plo: %s\n", error.c_str());
+    return 1;
+  }
+  write(dir, rep.file, json::to_json(rep.report));
   write(dir, "category_defs_plo1.json", json::to_json(category_defs("plo/1")));
   for (const EngineInfo& e : engines()) {
     if (e.id == "hu_postflop_omaha") {

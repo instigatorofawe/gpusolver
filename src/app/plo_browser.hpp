@@ -249,6 +249,7 @@ class PloBrowserState {
   const std::string& detail_label() const;
   bool detail_is_leaf() const;
   const std::string& pinned_key() const { return pinned_key_; }
+  const std::string& pinned_label() const { return pinned_label_; }  // PL7e: the Runouts window's Focus
 
   // Hands tab pagination & sort.
   uint32_t hands_offset() const { return hands_offset_; }

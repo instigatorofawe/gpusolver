@@ -315,6 +315,18 @@ void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle, bool c
       } else {
         interaction_.pinned = cell;
         plo_.set_pinned(key, tip, false);
+        // PL7e: the cell's seat (Double Grid's second grid is the other seat's) and its name for Focus.
+        plo_pin_seat_ = plo_.seat();
+        if (dbl && grid_index == 1)  // pump_plo_grid2's seat: the first listed seat other than the hand view's
+          if (const auto* s = snapshot()) {
+            plo_pin_seat_ = plo_.seat() == 0 ? 1 : 0;
+            for (const int si : gs::app::panel_seats(s->node()))
+              if (si != plo_.seat()) {
+                plo_pin_seat_ = si;
+                break;
+              }
+          }
+        plo_pin_focus_label_ = tip;
       }
       bridge().set_pinned_cell(interaction_.pinned);
       pump_plo_queries();
@@ -870,10 +882,13 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     if (!ws_) return;
     const auto vr = plo_.table().row(r);
     if (!vr.loaded || !vr.row) return;
-    if (plo_.pinned_key() == vr.row->key)
+    if (plo_.pinned_key() == vr.row->key) {
       plo_.clear_pin();
-    else
+    } else {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+      plo_pin_seat_ = plo_.seat();
+      plo_pin_focus_label_ = plo_row_focus_label(r);
+    }
     plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
     plo_table_model_->notify_all_changed();
     pump_plo_queries();
@@ -896,6 +911,8 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       apply_plo_ui();
     } else {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+      plo_pin_seat_ = plo_.seat();
+      plo_pin_focus_label_ = plo_row_focus_label(r);
       plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
       plo_table_model_->notify_all_changed();
       pump_plo_queries();
@@ -1530,6 +1547,7 @@ void BrowserViews::cell_menu(std::string_view id) {
 // The combo tiles and the Combos table of GridInteraction::detail_class().
 void BrowserViews::apply_combo() {
   if (!ws_) return;
+  notify_focus_offer();  // PL7e: a pin or navigation may change what the Runouts window can focus on
   if (is_omaha_active()) {
     apply_plo_detail();
     return;
@@ -1662,6 +1680,50 @@ void BrowserViews::apply_combo_vs_box() {
   b.set_combo_box_subtitle(str(m.subtitle));
   b.set_combo_box_note(str(m.note));
   b.set_combo_box_has_data(m.has_data);
+}
+
+// ---- PL7e: what the Runouts window can focus on -------------------------------------------------------------
+
+gs::app::RunoutFocusTarget BrowserViews::runout_focus_offer() const {
+  gs::app::RunoutFocusTarget t;
+  if (!ws_ || !snapshot()) return t;
+  if (is_omaha_active()) {
+    if (plo_.pinned_key().empty()) return t;
+    t.key = plo_.pinned_key();
+    t.label = plo_pin_focus_label_.empty() ? plo_.pinned_label() : plo_pin_focus_label_;
+    t.seat = plo_pin_seat_ >= 0 ? plo_pin_seat_ : plo_.seat();
+    t.filter = plo_compiled_filter_text();
+    t.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
+    return t;
+  }
+  const int cls = interaction_.pinned;
+  if (cls < 0 || cls >= gs::app::kNumClasses) return t;
+  t.hand_class = cls;
+  t.label = gs::app::class_table()[size_t(cls)].name;
+  t.seat = active_seat();
+  return t;
+}
+
+void BrowserViews::notify_focus_offer() {
+  gs::app::RunoutFocusTarget now = runout_focus_offer();
+  if (now.same(focus_offer_)) return;
+  focus_offer_ = std::move(now);
+  if (on_focus_offer_changed) on_focus_offer_changed();
+}
+
+std::string BrowserViews::plo_row_focus_label(int r) const {
+  std::vector<std::string> parts;
+  const auto& tbl = plo_.table();
+  for (int i = r; i >= 0; i = tbl.parent_row(i)) {
+    const auto vr = tbl.row(i);
+    if (!vr.loaded || !vr.row) break;
+    parts.insert(parts.begin(), vr.row->label);
+  }
+  const auto& crumbs = plo_.breadcrumb();
+  for (size_t i = crumbs.size(); i-- > 1;) parts.insert(parts.begin(), crumbs[i].label);
+  std::string out;
+  for (const auto& p : parts) out += (out.empty() ? "" : " · ") + p;
+  return out;
 }
 
 void BrowserViews::escape() {
@@ -2441,6 +2503,7 @@ void BrowserViews::pump_plo_grid2() {
 }
 
 void BrowserViews::pump_plo_queries() {
+  notify_focus_offer();  // PL7e: every PLO pin change ends here
   if (!ws_ || !ws_->browser().source() || !ws_->browser().supports_hand_tables()) return;
   auto& bm = ws_->browser();
   const uint64_t ep = plo_lane_->load(std::memory_order_relaxed);
