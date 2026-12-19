@@ -1,6 +1,6 @@
 # PL7e: Key cards, PLO runouts with group focus, and Compare with Blueprint for PLO
 
-Status: design, 2026-12-19, decisions open (§6). Refines the PL7e row of `plo_ui.md` §10.2 against the code on
+Status: design, 2026-12-19; every §6 recommendation accepted by the user the same day. Refines the PL7e row of `plo_ui.md` §10.2 against the code on
 main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 
 ## 1. What plo_ui.md planned, and what the code says now
@@ -97,7 +97,7 @@ Closed for PLO: the memory figure and the 0.8 × RAM refusal already come from `
 estimate is missing for every engine (`est_ms_per_iteration` is never set). That belongs with the engine
 follow-ups, calibrated from the PL4g / PL4k timing runs on the box once the GPU is free, not with PL7e.
 
-## 6. Decisions for the user
+## 6. Decisions (each recommendation accepted by the user, 2026-12-19)
 
 1. **Runouts for PLO.** Make `runout_report` hand-space aware so the Runouts window and strip work for exact PLO
    (needed before group focus means anything). *Recommended:* yes, in PL7e. Alternative: drop runouts from PL7e.
