@@ -2,13 +2,16 @@
 // Owns one Slint CompareNodesWindow per Document and binds it to gs::app::CompareNodesModel. UI thread only.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "app.h"
+#include "app/app_model.hpp"  // PL7e-3: CrossCompare
 #include "app/compare_nodes.hpp"
+#include "app/plo_compare.hpp"  // PL7e-3
 #include "app/query_worker.hpp"
 #include "app/workspace.hpp"
 #include "component_adapters.hpp"
@@ -34,6 +37,9 @@ class CompareNodesController {
   // Opens Compare Nodes comparing an arbitrary Before/After pair (e.g. Original vs Adjusted in Node Locking).
   bool open_pair(const gs::api::NodeView& before, const gs::api::NodeView& after, std::string before_label,
                  std::string after_label, bool live_refreshable = false);
+  // PL7e-3: Compare with Blueprint for a PLO exact solve: the summary strip from the nodes, the compare table of the
+  // hand view's groups from c.plo_pages (a seat change queries both sides again off the UI thread).
+  bool open_plo(const gs::app::AppModel::CrossCompare& c);
   void close();
   void detach();
   bool is_open() const { return shown_ && model_.valid(); }
@@ -44,6 +50,8 @@ class CompareNodesController {
 
   gs::app::CompareNodesModel& model() { return model_; }
   const gs::app::CompareNodesModel& model() const { return model_; }
+  bool plo_mode() const { return plo_mode_; }
+  const gs::app::PloCompareModel& plo_model() const { return plo_; }
   CompareNodesWindow* window() { return window_ ? window_->operator->() : nullptr; }
   void push_all();
 
@@ -54,6 +62,8 @@ class CompareNodesController {
   void push_grids();
   void push_summary();
   void push_combos();
+  void push_plo();
+  void requery_plo(int seat_row);
 
   App& app_;
   gs::app::Workspace* ws_;
@@ -69,6 +79,17 @@ class CompareNodesController {
   std::shared_ptr<slint::VectorModel<CompareSeatData>> seat_deltas_;
   std::shared_ptr<slint::VectorModel<CompareActionData>> action_deltas_;
   std::shared_ptr<slint::VectorModel<CompareComboData>> combo_rows_;
+
+  // PL7e-3: the PLO compare table and what it queries again.
+  bool plo_mode_ = false;
+  bool plo_busy_ = false;
+  gs::app::PloCompareModel plo_;
+  gs::app::SolutionRef plo_before_src_, plo_after_src_;
+  std::string plo_before_path_, plo_after_path_;
+  gs::app::PloCompareQuery plo_query_;
+  std::array<uint8_t, 4> plo_suits_{0, 1, 2, 3};
+  std::shared_ptr<slint::VectorModel<CompareColumnData>> plo_columns_;
+  std::shared_ptr<slint::VectorModel<CompareGroupData>> plo_rows_;
 
   bool live_refreshable_ = false;
   bool shown_ = false;

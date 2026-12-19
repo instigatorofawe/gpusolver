@@ -15,6 +15,7 @@
 #include "app/deep_link.hpp"
 #include "app/errors.hpp"
 #include "app/live_seats.hpp"
+#include "app/plo_browser.hpp"
 #include "app/spot_estimate.hpp"
 #include "app/spot_setup.hpp"
 #include "app/three_way.hpp"
@@ -769,6 +770,33 @@ void AppModel::refresh_exact_root(Workspace& exact, std::function<void()> done) 
 }
 
 void AppModel::compare_with_blueprint(Workspace& exact, std::function<void(const CrossCompare&)> done) {
+  if (exact.browser().is_omaha() || exact.omaha()) {  // PL7e-3: the node's default chain
+    PloCompareQuery q;
+    q.chain.clear();
+    compare_with_blueprint(exact, q, std::move(done));
+    return;
+  }
+  compare_impl(exact, nullptr, std::move(done));
+}
+
+void AppModel::compare_with_blueprint(Workspace& exact, const PloCompareQuery& query,
+                                      std::function<void(const CrossCompare&)> done) {
+  if (!exact.browser().is_omaha() && !exact.omaha()) {
+    compare_impl(exact, nullptr, std::move(done));
+    return;
+  }
+  PloCompareQuery q = query;
+  if (q.chain.empty()) {  // no hand view yet: the node's default chain
+    if (const BrowserSnapshot* snap = exact.browser().snapshot()) {
+      const auto caps = exact.capabilities();
+      q.chain = default_plo_chain(snap->node(), caps ? &*caps : nullptr);
+    }
+    if (q.chain.empty()) q.chain = PloCompareQuery{}.chain;
+  }
+  compare_impl(exact, &q, std::move(done));
+}
+
+void AppModel::compare_impl(Workspace& exact, const PloCompareQuery* plo, std::function<void(const CrossCompare&)> done) {
   CrossCompare c;
   const auto link = exact.exact_link();
   const auto info = link ? parse_exact_link(link->link_json) : std::nullopt;
@@ -792,25 +820,67 @@ void AppModel::compare_with_blueprint(Workspace& exact, std::function<void(const
     done(c);
     return;
   }
+  std::string bpath = t.path;
+  if (plo && !bp->preflop()) {
+    // PL7e-3: a postflop-rooted blueprint (its root is the linked flop decision itself, as the PLO stub blueprint's):
+    // the translated path without the "<prefix>/D<flop>" part.
+    const gs::api::PathTranslation root = gs::api::to_blueprint_path(link->link_json, "-", {});
+    const std::string& r = root.path;
+    if (root.status.ok() && !r.empty()) {
+      if (bpath == r)
+        bpath = "-";
+      else if (bpath.size() > r.size() + 1 && bpath.compare(0, r.size(), r) == 0 && bpath[r.size()] == '/')
+        bpath = bpath.substr(r.size() + 1);
+    }
+  }
   const SuitPerm back = inverse_suits(link->suit_map);  // the solve's suits -> the blueprint's
+  const SuitPerm fwd = link->suit_map;
   std::weak_ptr<bool> alive_flag = exact_alive_;
   UiPoster post = post_;
-  const std::string bpath = t.path;
-  exact_worker_.submit([xs, bs, xpath, bpath, back, alive_flag, post, done] {
+  const std::optional<PloCompareQuery> pq = plo ? std::optional<PloCompareQuery>(*plo) : std::nullopt;
+  exact_worker_.submit([xs, bs, xpath, bpath, back, fwd, pq, alive_flag, post, done] {
     gs::api::NodeQuery q;
-    q.fields = kExactFields | gs::api::kMatchups;
+    q.fields = kExactFields | (pq ? 0u : uint32_t(gs::api::kMatchups));
     q.with_line = false;
     auto cc = std::make_shared<CrossCompare>();
     q.path = bpath;
     cc->before = bs->navigate(q).node;
     q.path = xpath;
     cc->after = xs->navigate(q).node;
-    if (!cc->before.status.ok())
-      cc->status = cc->before.status;
-    else if (!cc->after.status.ok())
-      cc->status = cc->after.status;
-    cc->before = three_way_pot(cc->before) ? three_seat_pot_view(cc->before) : two_seat_view(cc->before);
-    cc->after = permute_node_suits(cc->after, back);
+    if (pq) {
+      // PL7e-3: the hand tables of both sides; a blueprint without node views here (PLO4 blueprints serve hand
+      // tables at postflop paths only) gets its range-level numbers from the tables.
+      cc->plo = true;
+      cc->plo_query = *pq;
+      cc->before_source = bs;
+      cc->after_source = xs;
+      cc->before_path = bpath;
+      cc->after_path = xpath;
+      cc->suit_map = fwd;
+      if (!cc->after.status.ok()) {
+        cc->status = cc->after.status;
+      } else {
+        cc->after = permute_node_suits(cc->after, back);
+        const gs::api::NodeView after2 = two_seat_view(cc->after);
+        if (!cc->before.status.ok() || cc->before.seats.empty())
+          cc->before = plo_range_node(*bs, bpath, after2, *pq);
+        else
+          cc->before = three_way_pot(cc->before) ? three_seat_pot_view(cc->before) : two_seat_view(cc->before);
+        if (!cc->before.status.ok()) {
+          cc->status = cc->before.status;
+        } else {
+          cc->plo_pages = fetch_plo_compare(*bs, bpath, -1, *xs, xpath, -1, *pq);
+          cc->status = cc->plo_pages.status;
+        }
+      }
+    } else {
+      if (!cc->before.status.ok())
+        cc->status = cc->before.status;
+      else if (!cc->after.status.ok())
+        cc->status = cc->after.status;
+      cc->before = three_way_pot(cc->before) ? three_seat_pot_view(cc->before) : two_seat_view(cc->before);
+      cc->after = permute_node_suits(cc->after, back);
+    }
     cc->before_label = "Blueprint";
     cc->after_label = "Exact";
     post([cc, alive_flag, done] {

@@ -34,6 +34,7 @@
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
 #include "app/plo_browser.hpp"
+#include "app/plo_compare.hpp"  // PL7e-3
 #include "app/range_explorer.hpp"
 #include "app/range_graph.hpp"
 #include "app/settings.hpp"
@@ -177,6 +178,8 @@ class BrowserViews {
   bool plo_made_draw_enabled() const;
   const gs::app::PloBrowserState& plo_state() const { return plo_; }
   void plo_unfreeze_sort();
+  // PL7e-3: what Compare with Blueprint queries on both sides: the hand view's chain, scope, filter and groups.
+  gs::app::PloCompareQuery plo_compare_query() const;
 
  private:
   const ViewsBridge& bridge() const;
