@@ -838,7 +838,8 @@ void AppModel::compare_impl(Workspace& exact, const PloCompareQuery* plo, std::f
   std::weak_ptr<bool> alive_flag = exact_alive_;
   UiPoster post = post_;
   const std::optional<PloCompareQuery> pq = plo ? std::optional<PloCompareQuery>(*plo) : std::nullopt;
-  exact_worker_.submit([xs, bs, xpath, bpath, back, fwd, pq, alive_flag, post, done] {
+  const std::vector<std::string> link_seat_ids = info->seat_ids;
+  exact_worker_.submit([xs, bs, xpath, bpath, back, fwd, pq, link_seat_ids, alive_flag, post, done] {
     gs::api::NodeQuery q;
     q.fields = kExactFields | (pq ? 0u : uint32_t(gs::api::kMatchups));
     q.with_line = false;
@@ -862,14 +863,24 @@ void AppModel::compare_impl(Workspace& exact, const PloCompareQuery* plo, std::f
       } else {
         cc->after = permute_node_suits(cc->after, back);
         const gs::api::NodeView after2 = two_seat_view(cc->after);
-        if (!cc->before.status.ok() || cc->before.seats.empty())
-          cc->before = plo_range_node(*bs, bpath, after2, *pq);
-        else
+        for (const auto& s : after2.seats) cc->after_seats.push_back(int(s.index));
+        if (!cc->before.status.ok() || cc->before.seats.empty()) {
+          // The range-level numbers from the tables over each seat's whole range (as navigate's node), for the
+          // blueprint's own seats of the two rows (its numbering need not be the exact solve's {0, 1}).
+          gs::api::Status seat_status;
+          const std::vector<int> bseats = plo_blueprint_seats(after2, link_seat_ids, bs->spot_json(), seat_status);
+          if (seat_status.ok())
+            cc->before = plo_range_node(*bs, bpath, after2, bseats);
+          else
+            cc->before.status = seat_status;
+        } else {
           cc->before = three_way_pot(cc->before) ? three_seat_pot_view(cc->before) : two_seat_view(cc->before);
+        }
         if (!cc->before.status.ok()) {
           cc->status = cc->before.status;
         } else {
-          cc->plo_pages = fetch_plo_compare(*bs, bpath, -1, *xs, xpath, -1, *pq);
+          for (const auto& s : cc->before.seats) cc->before_seats.push_back(int(s.index));
+          cc->plo_pages = fetch_plo_compare(*bs, bpath, -1, *xs, xpath, -1, *pq, back);
           cc->status = cc->plo_pages.status;
         }
       }

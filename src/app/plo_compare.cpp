@@ -1,8 +1,11 @@
 #include "app/plo_compare.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
+#include <string_view>
+#include <nlohmann/json.hpp>
 
 #include "app/cards.hpp"
 #include "app/line_view.hpp"
@@ -65,6 +68,58 @@ HeatScale diverging(double max_abs, double fallback, HeatScale::Palette palette)
 
 }  // namespace
 
+std::string plo_filter_in_suits(const std::string& filter, const std::array<uint8_t, 4>& perm,
+                                const std::string& variant) {
+  if (filter.empty() || (perm[0] == 0 && perm[1] == 1 && perm[2] == 2 && perm[3] == 3)) return filter;
+  const gs::api::HandFilterCheck chk =
+      gs::api::check_hand_filter(variant.empty() ? std::string("plo4") : variant, filter);
+  if (!chk.status.ok()) return filter;  // refused on both sides alike
+  static constexpr char kSuits[] = "cdhs";
+  auto ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+  std::string out;
+  out.reserve(filter.size());
+  bool pl2 = chk.whole_pl2;  // inside a PL2 part
+  bool quoted = false;       // inside a "custom group name" (outer grammar)
+  for (size_t i = 0; i < filter.size(); ++i) {
+    const char c = filter[i];
+    if (!pl2) {
+      if (quoted) {
+        if (c == '"') quoted = false;
+      } else if (c == '"') {
+        quoted = true;
+      } else if (c == '{') {
+        pl2 = true;
+      }
+      out += c;
+      continue;
+    }
+    if (!chk.whole_pl2 && c == '}') {
+      pl2 = false;
+      out += c;
+      continue;
+    }
+    if (c == '$' || c == '%') {  // a macro name ("$ds", "$1p") or a ranking name ("15%plo4_eq_v1"): no suits
+      out += c;
+      while (i + 1 < filter.size() && ident(filter[i + 1])) out += filter[++i];
+      continue;
+    }
+    if (const std::string_view sv(kSuits); sv.find(c) != std::string_view::npos) {
+      out += kSuits[perm[sv.find(c)] & 3];
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+PloCompareQuery plo_query_in_suits(const PloCompareQuery& q, const std::array<uint8_t, 4>& perm,
+                                   const std::string& variant) {
+  PloCompareQuery out = q;
+  out.filter = plo_filter_in_suits(q.filter, perm, variant);
+  for (auto& g : out.custom_groups) g.expr = plo_filter_in_suits(g.expr, perm, variant);
+  return out;
+}
+
 gs::api::HandTableQuery plo_compare_hand_query(const std::string& path, int seat, const PloCompareQuery& q) {
   gs::api::HandTableQuery h;
   h.path = path;
@@ -84,9 +139,10 @@ gs::api::HandTableQuery plo_compare_hand_query(const std::string& path, int seat
 
 PloComparePages fetch_plo_compare(const gs::api::Solution& before, const std::string& before_path, int before_seat,
                                   const gs::api::Solution& after, const std::string& after_path, int after_seat,
-                                  const PloCompareQuery& q) {
+                                  const PloCompareQuery& q, const std::array<uint8_t, 4>& after_to_before_suits) {
   PloComparePages out;
-  out.before = before.query_hands(plo_compare_hand_query(before_path, before_seat, q));
+  const PloCompareQuery bq = plo_query_in_suits(q, after_to_before_suits, after.hand_space().variant);
+  out.before = before.query_hands(plo_compare_hand_query(before_path, before_seat, bq));
   out.after = after.query_hands(plo_compare_hand_query(after_path, after_seat, q));
   if (!out.before.status.ok())
     out.status = out.before.status;
@@ -95,27 +151,56 @@ PloComparePages fetch_plo_compare(const gs::api::Solution& before, const std::st
   return out;
 }
 
+std::vector<int> plo_blueprint_seats(const gs::api::NodeView& shape, const std::vector<std::string>& link_seat_ids,
+                                     const std::string& blueprint_spot_json, gs::api::Status& out) {
+  out = {};
+  std::vector<std::string> ids;  // the blueprint's seat ids by seat index
+  const nlohmann::json spot = nlohmann::json::parse(blueprint_spot_json.empty() ? "null" : blueprint_spot_json,
+                                                    nullptr, false);
+  if (spot.is_object())
+    if (const auto it = spot.find("seats"); it != spot.end() && it->is_array())
+      for (const auto& x : *it)
+        ids.push_back(x.is_object() && x.contains("id") && x["id"].is_string() ? x["id"].get<std::string>() : "");
+  std::vector<int> seats;
+  for (size_t r = 0; r < shape.seats.size(); ++r) {
+    const bool from_link = r < link_seat_ids.size() && !link_seat_ids[r].empty();
+    const std::string& id = from_link ? link_seat_ids[r] : shape.seats[r].id;
+    int found = -1;
+    for (size_t s = 0; s < ids.size() && !id.empty(); ++s)
+      if (ids[s] == id) found = int(s);
+    if (found < 0 && from_link && !ids.empty()) {
+      out = {gs::api::Code::kNotFound, "the blueprint has no seat \"" + id + "\"", "seat_ids"};
+      return {};
+    }
+    seats.push_back(found >= 0 ? found : int(shape.seats[r].index));
+  }
+  return seats;
+}
+
 gs::api::NodeView plo_range_node(const gs::api::Solution& sol, const std::string& path,
-                                 const gs::api::NodeView& shape, const PloCompareQuery& q) {
+                                 const gs::api::NodeView& shape, const std::vector<int>& seats) {
   gs::api::NodeView v;
   v.header = shape.header;
   v.header.path = path;
   v.seats = shape.seats;
-  v.live_seats = shape.live_seats;
   v.hand_space = shape.hand_space;
   v.flags.abstracted = true;
   v.values_estimated = true;
   const size_t n = shape.seats.size();
-  v.seat_ev.assign(n, 0.0);
-  v.seat_equity.assign(n, 0.0);
+  if (seats.size() == n)
+    for (size_t r = 0; r < n; ++r) v.seats[r].index = seats[r];
+  if (n == 2)
+    v.live_seats = {v.seats[0].index, v.seats[1].index};
+  else
+    v.live_seats = shape.live_seats;
+  std::vector<double> ev(n, 0.0), equity(n, 0.0);
+  bool all_ev = n > 0, all_equity = n > 0;
   v.seat_combos.assign(n, 0.0);
   for (size_t r = 0; r < n; ++r) {
+    // The whole range at the node, as navigate's range-level numbers: no filter, no drill-down scope.
     gs::api::HandTableQuery h;
     h.path = path;
-    h.seat = int(shape.seats[r].index);
-    h.within = q.within;
-    h.filter = q.filter;
-    h.custom_groups = q.custom_groups;
+    h.seat = int(v.seats[r].index);
     h.limit = 1;
     h.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv) | uint32_t(HandTableField::kEquity);
     const HandTablePage p = sol.query_hands(h);
@@ -123,8 +208,14 @@ gs::api::NodeView plo_range_node(const gs::api::Solution& sol, const std::string
       v.status = p.status;
       return v;
     }
-    if (has(p.available, HandTableField::kEv)) v.seat_ev[r] = p.totals.ev;
-    if (has(p.available, HandTableField::kEquity)) v.seat_equity[r] = p.totals.equity;
+    if (has(p.available, HandTableField::kEv))
+      ev[r] = p.totals.ev;
+    else
+      all_ev = false;
+    if (has(p.available, HandTableField::kEquity))
+      equity[r] = p.totals.equity;
+    else
+      all_equity = false;
     v.seat_combos[r] = p.totals.combos;
     if (int(r) == shape.header.actor && has(p.available, HandTableField::kFreq)) {
       v.action_freq.assign(v.header.actions.size(), 0.0);
@@ -133,6 +224,9 @@ gs::api::NodeView plo_range_node(const gs::api::Solution& sol, const std::string
           if (v.header.actions[j].token == p.actions[i]) v.action_freq[j] = p.totals.freq[i];
     }
   }
+  // Seat values only where the engine gives them (CompareNodesModel shows "–" for a missing side).
+  if (all_ev) v.seat_ev = std::move(ev);
+  if (all_equity) v.seat_equity = std::move(equity);
   return v;
 }
 
@@ -152,6 +246,8 @@ void PloCompareModel::set_pages(const gs::api::NodeView& before, const gs::api::
 
 void PloCompareModel::clear() {
   valid_ = false;
+  truncated_ = false;
+  total_groups_ = 0;
   status_ = {};
   pages_ = {};
   columns_.clear();
@@ -191,15 +287,27 @@ std::string PloCompareModel::caption() const {
 std::string PloCompareModel::heading() const {
   if (!valid_) return "Compare with Blueprint";
   const size_t n = rows_.size();
-  return std::to_string(n) + (n == 1 ? " group" : " groups") + " · " + before_label_ + " → " + after_label_;
+  const std::string sides = " · " + before_label_ + " → " + after_label_;
+  if (truncated_)
+    return NumberFormat::thousands(int64_t(n)) + " of " + NumberFormat::thousands(int64_t(total_groups_)) +
+           " groups (the first " + NumberFormat::thousands(kPloCompareRowLimit) + " by reach of each side)" + sides;
+  return std::to_string(n) + (n == 1 ? " group" : " groups") + sides;
 }
 
 void PloCompareModel::rebuild() {
   columns_.clear();
   rows_.clear();
+  truncated_ = false;
+  total_groups_ = 0;
   if (!valid_) return;
   const HandTablePage& b = pages_.before;
   const HandTablePage& a = pages_.after;
+  // A page cut at the row limit: a row missing from it may be past the cut, so rows only the other side has are
+  // left out rather than shown as that side's alone.
+  const bool b_cut = b.total_rows > b.rows.size();
+  const bool a_cut = a.total_rows > a.rows.size();
+  truncated_ = b_cut || a_cut;
+  total_groups_ = std::max<uint64_t>(b.total_rows, a.total_rows);
   const double pot = double(before_.header.pot > 0 ? before_.header.pot : after_.header.pot);
 
   // Columns: the union of the two sides' actions by token, in the before side's band order, then after-only ones.
@@ -286,6 +394,7 @@ void PloCompareModel::rebuild() {
   double max_points = 0, max_ev = 0;
   for (const auto& k : order) {
     const Pair& p = joined[k];
+    if ((!p.a && a_cut) || (!p.b && b_cut)) continue;
     PloCompareRow row;
     row.key = k;
     row.label = p.b ? p.b->label : !p.after_label.empty() ? p.after_label : p.a->label;

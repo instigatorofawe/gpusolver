@@ -12,6 +12,9 @@ namespace gs::api::stub {
 struct OmahaStubOptions {
   bool blueprint = false;  // when true: sets card_abstraction/sampled/abstracted + synthetic buckets
   uint32_t ms_per_iter = 2;
+  // PL7e-3 (tests): navigate / node answer kUnsupported below the root while query_hands answers everywhere, as a
+  // PLO4 blueprint's postflop (engine option "root_node_views_only": true).
+  bool root_node_views_only = false;
 };
 
 std::unique_ptr<session::SolveBackend> make_omaha_stub_backend(OmahaStubOptions opts = {});

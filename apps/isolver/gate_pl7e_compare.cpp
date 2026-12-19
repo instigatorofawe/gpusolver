@@ -8,7 +8,8 @@
 //                           opens the Compare window in its PLO form: the compare table of the hand view's groups
 //                           (Hand, %Rng, per-action before → after with the change, EV), largest shift first, the
 //                           blueprint caption, sortable; no per-combo grids
-//   pl7e-compare-seat       the other seat: both sides query again; that seat does not act, so EV only
+//   pl7e-compare-seat       the other seat: both sides query again; that seat does not act, so EV only; closing
+//                           the window releases both solutions
 //   pl7e-compare-close      both documents close cleanly
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -253,8 +254,12 @@ void add_pl7e_compare_steps(const GateHooks& h) {
         st->need(m.valid() && m.columns().empty() && !m.rows().empty(), "EV-only rows for the other seat");
         st->need(w.get_plo_rows()->row_count() == m.rows().size() && w.get_plo_columns()->row_count() == 0,
                  "table pushed");
-        st->h.record("pl7e-compare-seat", st->ok, st->verdict(std::to_string(m.rows().size()) + " groups, EV only"));
+        const size_t groups = m.rows().size();
+        st->need(c->plo_holds_sources(), "holds both solutions while open");
         c->close();
+        // Closed: the blueprint's solution is no longer held by the hidden window.
+        st->need(!c->plo_holds_sources() && !c->is_open(), "solutions released on close");
+        st->h.record("pl7e-compare-seat", st->ok, st->verdict(std::to_string(groups) + " groups, EV only"));
         return true;
       },
       220);

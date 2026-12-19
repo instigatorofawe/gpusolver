@@ -117,7 +117,8 @@ void CompareNodesController::bind_window() {
     if (!ws_ || !model_.valid()) return;
     const auto& seats = model_.before().seats;
     if (idx < 0 || size_t(idx) >= seats.size()) return;
-    model_.set_seat(seats[size_t(idx)].index);
+    // PL7e-3: in the PLO form the seat is a row [OOP, IP] (the blueprint numbers its seats its own way).
+    model_.set_seat(plo_mode_ ? idx : seats[size_t(idx)].index);
     if (host_.emit) host_.emit("compare-seat:" + std::to_string(idx));
     if (window_) {
       (*window_)->set_window_title(str("Compare Nodes — " + model_.heading()));
@@ -150,6 +151,7 @@ void CompareNodesController::bind_window() {
     ++op_gen_;
     busy_ = false;
     shown_ = false;
+    release_plo();
     return slint::CloseRequestResponse::HideWindow;
   });
 }
@@ -242,6 +244,8 @@ bool CompareNodesController::open_plo(const gs::app::AppModel::CrossCompare& c) 
   plo_busy_ = false;
   plo_before_src_ = c.before_source;
   plo_after_src_ = c.after_source;
+  plo_before_seats_ = c.before_seats;
+  plo_after_seats_ = c.after_seats;
   plo_before_path_ = c.before_path;
   plo_after_path_ = c.after_path;
   plo_query_ = c.plo_query;
@@ -264,18 +268,32 @@ bool CompareNodesController::open_plo(const gs::app::AppModel::CrossCompare& c) 
 
 void CompareNodesController::requery_plo(int seat_row) {
   if (!ws_ || !plo_mode_ || !plo_before_src_ || !plo_after_src_) return;
-  const auto& bs = model_.before().seats;
-  const auto& as = model_.after().seats;
-  const int bseat = seat_row >= 0 && size_t(seat_row) < bs.size() ? int(bs[size_t(seat_row)].index) : -1;
-  const int aseat = seat_row >= 0 && size_t(seat_row) < as.size() ? int(as[size_t(seat_row)].index) : -1;
+  // The blueprint window was closed: its solution is not queried again (and no longer held here).
+  bool blueprint_open = false;
+  const auto link = ws_->exact_link();
+  for (const gs::app::Workspace* w : app_.model().windows())
+    if (w && (w->browser().source() == plo_before_src_ || (link && link->blueprint == w))) blueprint_open = true;
+  if (!blueprint_open) {
+    release_plo();
+    if (host_.status) host_.status("Compare with Blueprint: open the blueprint first (From Blueprint)");
+    push_plo();
+    return;
+  }
+  // Each side's own seat numbers for the row (CrossCompare::before_seats / after_seats).
+  auto seat_of = [seat_row](const std::vector<int>& v) {
+    return seat_row >= 0 && size_t(seat_row) < v.size() ? v[size_t(seat_row)] : -1;
+  };
+  const int bseat = seat_of(plo_before_seats_);
+  const int aseat = seat_of(plo_after_seats_);
+  const std::array<uint8_t, 4> back = gs::app::inverse_suits(plo_suits_);  // exact suit -> blueprint suit
   const uint64_t gen = ++op_gen_;
   const std::weak_ptr<bool> alive = alive_;
   plo_busy_ = true;
   if (window_) (*window_)->set_plo_busy(true);
   worker_.submit([this, alive, gen, bsrc = plo_before_src_, asrc = plo_after_src_, bpath = plo_before_path_,
-                  apath = plo_after_path_, q = plo_query_, bseat, aseat] {
+                  apath = plo_after_path_, q = plo_query_, bseat, aseat, back] {
     auto pages = std::make_shared<gs::app::PloComparePages>(
-        gs::app::fetch_plo_compare(*bsrc, bpath, bseat, *asrc, apath, aseat, q));
+        gs::app::fetch_plo_compare(*bsrc, bpath, bseat, *asrc, apath, aseat, q, back));
     slint::invoke_from_event_loop([this, alive, gen, pages] {
       if (alive.expired() || !ws_ || !plo_mode_ || gen != op_gen_) return;
       plo_busy_ = false;
@@ -293,7 +311,16 @@ void CompareNodesController::close() {
   ++op_gen_;
   busy_ = false;
   shown_ = false;
+  release_plo();
   if (window_) (*window_)->hide();
+}
+
+void CompareNodesController::release_plo() {
+  // PL7e-3: a hidden Compare window does not keep the blueprint's solution (and its arena) alive.
+  plo_before_src_.reset();
+  plo_after_src_.reset();
+  plo_busy_ = false;
+  plo_.clear();
 }
 
 void CompareNodesController::apply_settings() {
@@ -388,8 +415,15 @@ void CompareNodesController::push_grids() {
   w.set_mode(int(model_.mode()));
   // Selected seat index in seat_labels.
   int seat_idx = 0;
-  for (size_t i = 0; i < model_.before().seats.size(); ++i)
-    if (model_.before().seats[i].index == model_.seat()) seat_idx = int(i);
+  if (plo_mode_) {  // PL7e-3: the model's seat is a row there
+    const int n = int(model_.before().seats.size());
+    seat_idx = model_.seat() >= 0 && model_.seat() < n ? model_.seat()
+               : model_.before().header.actor >= 0 && model_.before().header.actor < n ? model_.before().header.actor
+                                                                                        : 0;
+  } else {
+    for (size_t i = 0; i < model_.before().seats.size(); ++i)
+      if (model_.before().seats[i].index == model_.seat()) seat_idx = int(i);
+  }
   w.set_selected_seat(seat_idx);
   if (plo_mode_) return;  // PL7e-3: the compare table replaces the per-combo grids
 

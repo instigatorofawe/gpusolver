@@ -47,8 +47,8 @@ session::BackendFactory backend_factory() {
     // nlhe_mccfr is, MC6). Tests and the C7 fixtures use it; the fixtures id for dump_fixtures.
     if (engine_id == "nlhe_mccfr_stub") return stub::make_mccfr_stub_backend();
     if (engine_id == "nlhe_mccfr_fixtures") return stub::make_mccfr_stub_backend({15});
-    if (engine_id == "hu_postflop_omaha_stub") return stub::make_omaha_stub_backend({false, 2});
-    if (engine_id == "hu_postflop_omaha_stub_blueprint") return stub::make_omaha_stub_backend({true, 2});
+    if (engine_id == "hu_postflop_omaha_stub") return stub::make_omaha_stub_backend({false, 2, false});
+    if (engine_id == "hu_postflop_omaha_stub_blueprint") return stub::make_omaha_stub_backend({true, 2, false});
     out = {Code::kNotFound, "unknown engine id: " + engine_id, ""};
     return nullptr;
   };
@@ -185,7 +185,7 @@ std::unique_ptr<session::SolveBackend> open_backend(const SolHeader& h, Status& 
   if (is_omaha_file(h)) {
     if (stub_file(h)) {
       std::string spot = json_raw_value(h.header_json, "spot");
-      auto b = stub::make_omaha_stub_backend({false, 0});
+      auto b = stub::make_omaha_stub_backend({false, 0, false});
       session::BuildRequest req;
       req.spot_json = spot;
       try {

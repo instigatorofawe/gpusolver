@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
@@ -343,9 +344,9 @@ TEST(app_pl7e_compare_stub_engines) {
   CHECK(!fetch_plo_compare(*bp.sol, "-", -1, *ex.sol, "-", -1, bad).status.ok());
 
   // A range-level node from the tables alone (a blueprint without node views at a path).
-  const api::NodeView rn = plo_range_node(*bp.sol, "-", two_seat_view(xn), q);
+  const api::NodeView rn = plo_range_node(*bp.sol, "-", two_seat_view(xn));
   CHECK(rn.status.ok() && rn.flags.abstracted && rn.values_estimated && rn.header.path == "-");
-  CHECK(rn.seat_ev.size() == 2 && rn.seat_equity.size() == 2 && rn.action_freq.size() == xn.header.actions.size());
+  CHECK(rn.seat_ev.size() == 2 && rn.action_freq.size() == xn.header.actions.size());
   double sum = 0;
   for (double x : rn.action_freq) sum += x;
   CHECK(std::abs(sum - 1.0) < 1e-3);
@@ -375,10 +376,10 @@ TEST(app_pl7e_compare_app_model) {
       return pred();
     });
   };
-  auto open = [&](const char* engine) -> Workspace* {
+  auto open = [&](const char* engine, const char* engine_json = "{}") -> Workspace* {
     SpotDocument d;
     d.spot_json = plo4_3bp_flop_spot();
-    d.engine = SpotDocument::Engine{engine, 1, api::Performance::kBalanced, "{}"};
+    d.engine = SpotDocument::Engine{engine, 1, api::Performance::kBalanced, engine_json};
     Workspace* w = app.new_window(std::move(d));
     if (!w) return nullptr;
     if (!w->perform("tree.build").status.ok()) return nullptr;
@@ -453,10 +454,277 @@ TEST(app_pl7e_compare_app_model) {
   CHECK(cc.plo_pages.before.totals.hands == cc.plo_pages.after.totals.hands);
   CHECK(cc.plo_pages.after.totals.hands > 0);
 
+  CHECK(cc.before_seats == std::vector<int>({0, 1}) && cc.after_seats == std::vector<int>({0, 1}));
+
+  // A blueprint with node views at its root only (as every PLO4 blueprint's postflop): below the root its
+  // range-level node comes from the tables, over each seat's whole range whatever the hand view's scope and filter.
+  Workspace* bp2 = open("hu_postflop_omaha_stub_blueprint", R"({"root_node_views_only":true})");
+  CHECK(bp2 != nullptr);
+  if (!bp2) return;
+  {
+    api::NodeQuery nq;
+    nq.path = child;
+    nq.with_line = false;
+    CHECK(!bp2->browser().source()->navigate(nq).node.status.ok());  // no node view there
+  }
+  link.blueprint = bp2;
+  ex->set_exact_link(link);
+  const api::Solution& bsol = *bp2->browser().source();
+  auto totals = [&](int seat) {
+    api::HandTableQuery h;
+    h.path = child;
+    h.seat = seat;
+    h.limit = 1;
+    h.fields = kFreqEv | uint32_t(api::HandTableField::kEquity);
+    return bsol.query_hands(h);
+  };
+  const api::HandTablePage t0 = totals(0), t1 = totals(1);
+  CHECK(t0.status.ok() && t1.status.ok() && t0.totals.combos > 0 && t1.totals.combos > 0);
+  // A drill-down scope the other seat (BB, not to act after the check) does not hold: a key of the actor's top
+  // level that seat 0's top level lacks.
+  std::string scope;
+  {
+    api::HandTableQuery h;
+    h.path = child;
+    h.group_by = {"made"};
+    h.limit = 200;
+    h.seat = 1;
+    const api::HandTablePage actor = bsol.query_hands(h);
+    h.seat = 0;
+    const api::HandTablePage other = bsol.query_hands(h);
+    for (const auto& r : actor.rows) {
+      bool in_other = false;
+      for (const auto& o : other.rows) in_other = in_other || o.key == r.key;
+      if (!in_other && scope.empty()) scope = r.key;
+    }
+  }
+  CHECK(!scope.empty());
+  auto check_range_node = [&](const AppModel::CrossCompare& c, const char* what) {
+    if (!c.status.ok()) std::fprintf(stderr, "  %s: %s at %s\n", what, c.status.message.c_str(), c.status.location.c_str());
+    CHECK(c.status.ok());
+    CHECK(c.plo && c.before.status.ok() && c.before.flags.abstracted && c.before.header.path == child);
+    CHECK(c.before_seats == std::vector<int>({0, 1}));
+    CHECK(c.before.seat_combos.size() == 2);
+    if (c.before.seat_combos.size() == 2) {
+      // The whole ranges, not the scope's or the filter's hands.
+      CHECK(std::abs(c.before.seat_combos[0] - t0.totals.combos) < 1e-9);
+      CHECK(std::abs(c.before.seat_combos[1] - t1.totals.combos) < 1e-9);
+    }
+    // EV only where the tables give it (both seats); the stub's flop pages have no equity: "–", not 0%.
+    const bool ev = (t0.available & uint32_t(api::HandTableField::kEv)) && (t1.available & uint32_t(api::HandTableField::kEv));
+    const bool eq = (t0.available & uint32_t(api::HandTableField::kEquity)) &&
+                    (t1.available & uint32_t(api::HandTableField::kEquity));
+    CHECK(c.before.seat_ev.size() == (ev ? 2u : 0u) && c.before.seat_equity.size() == (eq ? 2u : 0u));
+    if (ev && c.before.seat_ev.size() == 2) CHECK(std::abs(c.before.seat_ev[1] - t1.totals.ev) < 1e-9);
+    // The actor's (BTN, row 1) frequencies over its whole range.
+    CHECK(c.before.header.actor == 1 && c.before.action_freq.size() == c.before.header.actions.size());
+    for (size_t j = 0; j < c.before.action_freq.size(); ++j)
+      for (size_t i = 0; i < t1.actions.size() && i < t1.totals.freq.size(); ++i)
+        if (t1.actions[i] == c.before.header.actions[j].token)
+          CHECK(std::abs(c.before.action_freq[j] - t1.totals.freq[i]) < 1e-9);
+    CompareNodesModel m2;
+    m2.set_nodes(c.before, c.after, c.before_label, c.after_label);
+    CHECK(m2.valid() && m2.seat_deltas().size() == 2);
+    if (!eq && m2.seat_deltas().size() == 2) CHECK(m2.seat_deltas()[0].before_eq == "–");
+  };
+  PloCompareQuery qs;
+  qs.chain = {"made", "draw", "hand"};
+  qs.within = scope;
+  called = false;
+  app.compare_with_blueprint(*ex, qs, done);
+  CHECK(until(30, [&] { return called; }));
+  check_range_node(cc, "drill-down");
+  CHECK(!cc.plo_pages.before.rows.empty() && !cc.plo_pages.after.rows.empty());
+  PloCompareQuery qf2;
+  qf2.chain = {"made", "draw", "hand"};
+  qf2.filter = "made:set";
+  called = false;
+  app.compare_with_blueprint(*ex, qf2, done);
+  CHECK(until(30, [&] { return called; }));
+  check_range_node(cc, "filter");
+  // The table is filtered alike on both sides.
+  CHECK(cc.plo_pages.before.totals.hands == cc.plo_pages.after.totals.hands && cc.plo_pages.after.totals.hands > 0);
+  // A link naming a seat the blueprint does not have: refused, not read from another seat.
+  ExactLink bad_link = link;
+  {
+    json j = json::parse(link.link_json);
+    j["seat_ids"] = json::array({"BB", "CO"});
+    bad_link.link_json = j.dump();
+  }
+  bad_link.derived_from_json = bad_link.link_json;
+  ex->set_exact_link(bad_link);
+  called = false;
+  app.compare_with_blueprint(*ex, qf2, done);
+  CHECK(until(30, [&] { return called; }));
+  CHECK(!cc.status.ok() && cc.status.code == api::Code::kNotFound && cc.status.message.find("CO") != std::string::npos);
+  ex->set_exact_link(link);
+  app.close_window(bp2);
+
   // The blueprint window closed: "open the blueprint first".
+  link.blueprint = bp;
+  ex->set_exact_link(link);
   app.close_window(bp);
   called = false;
   app.compare_with_blueprint(*ex, q, done);
   CHECK(until(30, [&] { return called; }));
   CHECK(!cc.status.ok() && cc.status.code == api::Code::kNotFound);
+}
+
+// Review fixes: the blueprint's own seat numbers (through the link's seat ids), and plo_range_node on them.
+TEST(app_pl7e_compare_blueprint_seats) {
+  api::NodeView shape = node(false);  // the exact solve's two-seat form: rows [BB, BTN] = seats {0, 1}
+  const std::string six_max = json{{"seats", json::array({json{{"id", "UTG"}}, json{{"id", "HJ"}}, json{{"id", "CO"}},
+                                                         json{{"id", "BTN"}}, json{{"id", "SB"}}, json{{"id", "BB"}}})}}
+                                  .dump();
+  api::Status st;
+  CHECK(plo_blueprint_seats(shape, {"BB", "BTN"}, six_max, st) == std::vector<int>({5, 3}) && st.ok());
+  // Without link ids: the exact seats' ids.
+  CHECK(plo_blueprint_seats(shape, {}, six_max, st) == std::vector<int>({5, 3}) && st.ok());
+  // A link id the blueprint lacks: refused.
+  CHECK(plo_blueprint_seats(shape, {"BB", "MP"}, six_max, st).empty() && st.code == api::Code::kNotFound);
+  // No ids on the blueprint side: the exact seat numbers.
+  CHECK(plo_blueprint_seats(shape, {"BB", "BTN"}, "{}", st) == std::vector<int>({0, 1}) && st.ok());
+
+  // On the stubs: a blueprint numbering its seats the other way round reads each row from its own seat.
+  StubSol ex = solve_stub("hu_postflop_omaha_stub");
+  StubSol bp = solve_stub("hu_postflop_omaha_stub_blueprint");
+  CHECK(ex.sol && bp.sol);
+  if (!ex.sol || !bp.sol) return;
+  const api::NodeView xn = two_seat_view(nav(*ex.sol, "-"));
+  auto seat_totals = [&](int seat) {
+    api::HandTableQuery h;
+    h.path = "-";
+    h.seat = seat;
+    h.limit = 1;
+    h.fields = kFreqEv;
+    return bp.sol->query_hands(h);
+  };
+  const api::HandTablePage s0 = seat_totals(0), s1 = seat_totals(1);
+  CHECK(s0.status.ok() && s1.status.ok() && std::abs(s0.totals.combos - s1.totals.combos) > 1e-9);
+  const api::NodeView swapped = plo_range_node(*bp.sol, "-", xn, {1, 0});
+  CHECK(swapped.status.ok() && swapped.seats.size() == 2);
+  if (swapped.seats.size() == 2 && swapped.seat_combos.size() == 2) {
+    CHECK(swapped.seats[0].index == 1 && swapped.seats[1].index == 0);
+    CHECK(swapped.live_seats == api::I32Vec({1, 0}));
+    CHECK(std::abs(swapped.seat_combos[0] - s1.totals.combos) < 1e-9);
+    CHECK(std::abs(swapped.seat_combos[1] - s0.totals.combos) < 1e-9);
+    CHECK(swapped.header.actor == 0);  // the exact node's actor row is kept
+  }
+  // Compare Nodes takes the node as it is (rows already [OOP, IP]).
+  CompareNodesModel cm;
+  cm.set_nodes(swapped, xn, "Blueprint", "Exact");
+  CHECK(cm.valid() && cm.before().seats.size() == 2 && cm.before().seats[0].index == 1 && cm.seat_deltas().size() == 2);
+}
+
+// Review fixes: a suit named in the filter is carried to the blueprint's suits.
+TEST(app_pl7e_compare_filter_suits) {
+  const std::array<uint8_t, 4> id{0, 1, 2, 3};
+  const std::array<uint8_t, 4> swap{1, 0, 3, 2};  // c <-> d, h <-> s
+  CHECK(plo_filter_in_suits("Ah***", id) == "Ah***");
+  CHECK(plo_filter_in_suits("Ah***", swap) == "As***");
+  CHECK(plo_filter_in_suits("ssxx", swap) == "hhxx");      // a suit alone; the suit variables kept
+  CHECK(plo_filter_in_suits("AA$ds", swap) == "AA$ds");    // a macro names no suit
+  CHECK(plo_filter_in_suits("AA**:$ss", swap) == "AA**:$ss");
+  // Outer grammar: only the braced PL2 parts; keys ("made:top_set", "set") untouched.
+  CHECK(plo_filter_in_suits("made:top_set && {Ah***:$ds}", swap) == "made:top_set && {As***:$ds}");
+  CHECK(plo_filter_in_suits("set || {Kc**}", swap) == "set || {Kd**}");
+  CHECK(plo_filter_in_suits("made:top_set", swap) == "made:top_set");
+  CHECK(plo_filter_in_suits("", swap).empty());
+  // A text the parser refuses comes back as it is (both sides refuse it alike).
+  CHECK(plo_filter_in_suits("Ah*** &&", swap) == "Ah*** &&");
+  // The query: filter and custom group expressions moved, chain and scope kept.
+  PloCompareQuery q;
+  q.chain = {"made", "hand"};
+  q.within = "made:flush";
+  q.filter = "{Ah***}";
+  q.custom_groups = {{"nut blocker", "Ah***"}};
+  const PloCompareQuery b = plo_query_in_suits(q, swap);
+  CHECK(b.chain == q.chain && b.within == q.within && b.filter == "{As***}");
+  CHECK(b.custom_groups.size() == 1 && b.custom_groups[0].expr == "As***" && b.custom_groups[0].name == "nut blocker");
+}
+
+// Review fixes: a page cut at the row limit does not make rows look one-sided.
+TEST(app_pl7e_compare_model_truncated) {
+  api::HandTablePage b = page({row("k:a", "A", 5, {0.5, 0.5}, 1), row("k:b", "B", 4, {0.5, 0.5}, 1)}, 20);
+  api::HandTablePage a = page({row("k:a", "A", 5, {0.7, 0.3}, 1), row("k:c", "C", 1, {0.5, 0.5}, 1)}, 6);
+  b.total_rows = 9;  // the blueprint's page holds 2 of its 9 rows
+  PloComparePages pages{{}, b, a};
+  PloCompareModel m;
+  m.set_pages(node(true), node(false), pages);
+  CHECK(m.valid() && m.truncated() && m.total_groups() == 9);
+  // C (only in the exact page) may be past the blueprint's cut: left out. B is surely blueprint-only (the exact page
+  // is complete): kept.
+  CHECK(find_row(m, "A") && find_row(m, "B") && !find_row(m, "C") && m.rows().size() == 2);
+  CHECK(m.heading().starts_with("2 of 9 groups (the first 5,000 by reach of each side)"));
+  // Complete pages: every row, a plain heading.
+  pages.before.total_rows = 2;
+  m.set_pages(node(true), node(false), pages);
+  CHECK(!m.truncated() && m.rows().size() == 3 && m.heading().starts_with("3 groups ·"));
+}
+
+// One real hu_postflop_omaha turn spot (narrow ranges, far below 300 MB) against the stub blueprint of the same spot
+// with node views at the root only: the joined table and the range-level node below the root.
+TEST(app_pl7e_compare_real_turn) {
+  const std::string spot = R"({
+    "schema": "gs.spot/2",
+    "game": {"variant": "plo4", "limit": "pl", "chip_unit": 1, "bb": 2},
+    "start": {"street": "turn", "board": "Kh7d2c9s", "pot": 40},
+    "seats": [
+      {"id": "BB", "stack": 60, "committed": 20, "range": "AAQJ,QJT9,AsAd8h8c"},
+      {"id": "BTN", "stack": 60, "committed": 20, "range": "KKT9,T987,7766"}
+    ],
+    "tree": {"kind": "sizes", "sizes": {
+      "turn": [{"seat": "BB", "bet": "pot"}, {"seat": "BTN", "bet": "pot"}],
+      "river": [{"seat": "BB", "bet": "pot"}, {"seat": "BTN", "bet": "pot"}]
+    }}
+  })";
+  auto solve = [&](const char* engine, const char* engine_json, uint32_t iters) {
+    StubSol out;
+    api::Status st;
+    out.job = JobRef(api::job_create(engine, st), gs_api_job_release);
+    if (!out.job || !st.ok()) return out;
+    api::EngineOptions eo{engine, 2, api::Performance::kBalanced, engine_json};
+    if (!out.job->build(spot, eo).ok()) return out;
+    if (wait_state(*out.job, api::JobState::kReady, 60.0).state != api::JobState::kReady) return out;
+    api::Targets t;
+    t.max_iterations = iters;
+    out.job->go(t);
+    if (wait_state(*out.job, api::JobState::kFinished, 120.0).state != api::JobState::kFinished) return out;
+    out.sol = SolutionRef(out.job->solution(), gs_api_solution_release);
+    return out;
+  };
+  StubSol ex = solve("hu_postflop_omaha", "{}", 20);
+  StubSol bp = solve("hu_postflop_omaha_stub_blueprint", R"({"root_node_views_only":true})", 2);
+  CHECK(ex.sol && bp.sol);
+  if (!ex.sol || !bp.sol) return;
+  CHECK(ex.sol->memory_bytes() < 300ull * 1000 * 1000);
+  const api::NodeView xn = nav(*ex.sol, "-");
+  CHECK(xn.status.ok() && !xn.header.actions.empty());
+  if (xn.header.actions.empty()) return;
+  PloCompareQuery q;
+  q.chain = {"made", "draw", "hand"};
+  const PloComparePages pages = fetch_plo_compare(*bp.sol, "-", -1, *ex.sol, "-", -1, q);
+  CHECK(pages.status.ok() && pages.before.totals.hands == pages.after.totals.hands && pages.after.totals.hands > 0);
+  PloCompareModel m;
+  m.set_pages(nav(*bp.sol, "-"), xn, pages);
+  CHECK(m.valid() && !m.rows().empty() && !m.truncated());
+  for (const auto& r : m.rows()) CHECK(r.in_before && r.in_after);
+  // Below the root (after the first action): the blueprint has no node view; its range-level node from the tables.
+  const std::string child = xn.header.actions[0].token;
+  const api::NodeView xc = two_seat_view(nav(*ex.sol, child));
+  CHECK(xc.status.ok());
+  CHECK(!nav(*bp.sol, child).status.ok());
+  api::Status st;
+  const std::vector<int> seats = plo_blueprint_seats(xc, {"BB", "BTN"}, bp.sol->spot_json(), st);
+  CHECK(st.ok() && seats == std::vector<int>({0, 1}));
+  const api::NodeView rn = plo_range_node(*bp.sol, child, xc, seats);
+  CHECK(rn.status.ok() && rn.seat_combos.size() == 2 && rn.seat_combos[0] > 0 && rn.seat_combos[1] > 0);
+  CompareNodesModel cm;
+  cm.set_nodes(rn, xc, "Blueprint", "Exact");
+  CHECK(cm.valid() && cm.seat_deltas().size() == 2);
+  const PloComparePages cp = fetch_plo_compare(*bp.sol, child, -1, *ex.sol, child, -1, q);
+  CHECK(cp.status.ok() && !cp.after.rows.empty() && !cp.before.rows.empty());
+  PloCompareModel mc;
+  mc.set_pages(rn, xc, cp);
+  CHECK(mc.valid() && !mc.rows().empty() && !mc.columns().empty());
 }

@@ -46,6 +46,9 @@ class OmahaStubBackend final : public session::SolveBackend {
   void build(const session::BuildRequest& req, const PhaseFn& set_phase, const LogFn& log) override {
     set_phase("tree");
     if (req.options.engine_json.find("\"blueprint\":true") != std::string::npos) opts_.blueprint = true;
+    // PL7e-3 (tests): node views at the root only, hand tables everywhere, as a PLO4 blueprint's postflop.
+    if (req.options.engine_json.find("\"root_node_views_only\":true") != std::string::npos)
+      opts_.root_node_views_only = true;
     const spot::CheckResult r = spot::check(req.spot_json);
     if (const Diagnostic* e = r.first_error())
       throw std::invalid_argument((e->pointer.empty() ? std::string("/") : e->pointer) + ": " + e->message);
@@ -152,6 +155,11 @@ class OmahaStubBackend final : public session::SolveBackend {
   }
 
   NodeView node(const NodeQuery& q) override {
+    if (opts_.root_node_views_only && !(q.path.empty() || q.path == "-")) {
+      NodeView u;
+      u.status = {Code::kUnsupported, "node views are served at the root only (stub option)", q.path};
+      return u;
+    }
     NodeView v = nav_->node(q, iteration_);
     if (!v.status.ok()) return v;
     Status st;

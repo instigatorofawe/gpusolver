@@ -90,6 +90,24 @@ views carry no 1,326-combo arrays:
   blueprint's hands in a bucket share a strategy (≈)" shows (the existing wording).
 - The seat-level and action-level deltas (`seat_deltas`, `action_deltas`) are range-level and work for PLO as
   they are; only the per-combo grids (`before_grid`, `after_grid`, `diff_grid`) are replaced by the table.
+- As built (PL7e-3): the table shows up to 6 action columns (the band order's first six; Copy's TSV has all) and a
+  Shift column (the row's largest absolute frequency change, the default sort); the Strategy / EV / Diff mode
+  buttons are hidden in the PLO form. A seat change queries both sides again off the UI thread (gate step
+  `pl7e-compare-seat`); closing the window releases both solutions, and a seat change after the blueprint window
+  closed is refused with "open the blueprint first".
+- PLO4 blueprints serve hand tables but no node views postflop (`navigate` is `kUnsupported` there). The blueprint
+  side's range-level node is then built from `query_hands` totals (`plo_range_node`): per seat over the whole range
+  (no filter, no drill-down scope, as `navigate`'s node), for the blueprint's own seat numbers (the link's
+  `seat_ids` looked up in the blueprint's spot seats, `plo_blueprint_seats`), with seat EV / equity only when the
+  tables carry them (else "–").
+- The filter (and custom group expressions) is in the exact solve's suits; the blueprint side gets it with every
+  suit named in a PL2 part carried through the inverse of the link's suit map (`plo_filter_in_suits`), so
+  `Ah***` selects the same hands on both sides of a canonical-suit blueprint.
+- Each side is one page of at most 5,000 top-level rows by reach. When a page is cut (`total_rows` larger), rows
+  the other side's page lacks are left out rather than shown one-sided, and the heading reads "N of M groups (the
+  first 5,000 by reach of each side)".
+- The gate step lives in `apps/isolver/gate_pl7e_compare.cpp` (key 2680, its own registration), so PL7e-1's
+  `gate_pl7e.cpp` does not conflict.
 
 ## 5. Solve-dialog estimates
 

@@ -198,6 +198,8 @@ class AppModel {
     SolutionRef before_source, after_source;
     std::string before_path, after_path;
     SuitPerm suit_map{0, 1, 2, 3};  // blueprint suit -> the exact solve's suit
+    // The solution seat of each row [OOP, IP] on each side (the blueprint's through the link's seat ids).
+    std::vector<int> before_seats, after_seats;
   };
   void compare_with_blueprint(Workspace& exact, std::function<void(const CrossCompare&)> done);
   // PL7e-3: the same for a PLO exact solve with the hand view's chain, scope and filter (the one-argument form uses

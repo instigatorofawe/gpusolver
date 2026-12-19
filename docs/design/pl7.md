@@ -50,7 +50,7 @@ This document summarizes the implementation of **PL6x** (API & backend query ext
 Per `docs/design/plo_ui.md §10`, the following items are intentionally deferred to PL7e / later milestones:
 - **Key cards** grid layout (postflop board-card interaction grid).
 - **Runouts** group-focused hotness breakdown on PLO nodes.
-- **Compare Nodes** side-by-side diff on `HandClassTable` (`analysis.compare_nodes` and `analysis.compare_blueprint` currently show `"Compare Nodes is not available for this game"` on PLO).
+- **Compare Nodes** side-by-side diff on `HandClassTable`: done in PL7e-3 (pl7e.md §4) as Compare with Blueprint for PLO (`analysis.compare_blueprint` with an exact link); `analysis.compare_nodes` stays off on PLO with "Compare Nodes compares a node before and after node locks; this engine does not support node locks."
 - **PLO Node Locking** (exact-solve & blueprint lock editor over PLO hand classes; currently capability-gated).
 - **PLO5 / PLO6 preflop hand rankings** (Top-X% controls remain disabled with explanatory message when `rankings(variant)` is empty).
 - **Postflop category tokens inside PL2 syntax** (`#top_set`).

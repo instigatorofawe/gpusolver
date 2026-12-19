@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "app.h"
 #include "app/app_model.hpp"  // PL7e-3: CrossCompare
@@ -51,6 +52,8 @@ class CompareNodesController {
   gs::app::CompareNodesModel& model() { return model_; }
   const gs::app::CompareNodesModel& model() const { return model_; }
   bool plo_mode() const { return plo_mode_; }
+  // PL7e-3: the PLO form holds both sides' solutions (released when the window closes).
+  bool plo_holds_sources() const { return plo_before_src_ || plo_after_src_; }
   const gs::app::PloCompareModel& plo_model() const { return plo_; }
   CompareNodesWindow* window() { return window_ ? window_->operator->() : nullptr; }
   void push_all();
@@ -64,6 +67,7 @@ class CompareNodesController {
   void push_combos();
   void push_plo();
   void requery_plo(int seat_row);
+  void release_plo();
 
   App& app_;
   gs::app::Workspace* ws_;
@@ -86,6 +90,7 @@ class CompareNodesController {
   gs::app::PloCompareModel plo_;
   gs::app::SolutionRef plo_before_src_, plo_after_src_;
   std::string plo_before_path_, plo_after_path_;
+  std::vector<int> plo_before_seats_, plo_after_seats_;  // each side's seat per row [OOP, IP]
   gs::app::PloCompareQuery plo_query_;
   std::array<uint8_t, 4> plo_suits_{0, 1, 2, 3};
   std::shared_ptr<slint::VectorModel<CompareColumnData>> plo_columns_;
