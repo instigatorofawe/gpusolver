@@ -371,6 +371,7 @@ export global ViewsBridge {
     callback cell-hovered(int);
     callback cell-clicked(int);
     callback cell-toggled(int);
+    callback cell-command-clicked(int);         // ⌘ / Ctrl-click (PL7e): cell-toggled for every view but Key cards
     callback cell-activated(int);
     callback focus-moved(int);
     callback freeze-changed(bool);
@@ -400,6 +401,7 @@ export global ViewsBridge {
     callback grid2-cell-hovered(int);
     callback grid2-cell-clicked(int);
     callback grid2-cell-toggled(int);
+    callback grid2-cell-command-clicked(int);
     callback grid2-cell-activated(int);
     callback grid2-focus-moved(int);
     callback grid2-context-cell(int);

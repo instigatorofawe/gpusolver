@@ -3,9 +3,10 @@
 // Steps registered at key 2650 (after gate_pl7's 2600):
 //   pl7e-key-cards  A PLO4 turn document on hu_postflop_omaha_stub: the Key cards tab (enabled postflop, View ▸
 //                   Hand Layout ⌃⌘4), a 13 x 4 grid with suit / rank label strips and the board cards dead; hover
-//                   lists the card's hands (Hands tab), a click pins, ⌘-click and the context menu filter (with /
-//                   without the card), Copy row (TSV), Double Grid on Key cards; the NLHE host document shows none
-//                   of it.
+//                   lists the card's hands (Hands tab), a click pins, ⇧-click does not filter, ⌘-click and the
+//                   context menu filter (with / without the card; off on a card no hand holds), Copy row (TSV);
+//                   the corner follows the action filter and Esc's clearing of it, in both grids of Double Grid
+//                   (Key cards either side); the NLHE host document shows none of it.
 #include <algorithm>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -17,6 +18,7 @@
 #include "app/key_cards.hpp"
 #include "app/pk_cards.hpp"
 #include "app/plo_browser.hpp"
+#include "app/view_state.hpp"
 #include "browser_views.hpp"
 #include "document.hpp"
 #include "gate_steps.hpp"
@@ -40,6 +42,10 @@ struct PL7e {
   int cell = -1;       // the Key cards cell the step works on
   std::string key;     // its row key ("holds:Ah")
   std::string face;    // "A♥"
+  int other_cell = -1;  // the card the menu filtered out ("without")
+  int other_action = -1;                  // an action chip other than the corner's default
+  std::vector<std::string> def_corners;   // the actor's corners without an action filter
+  std::vector<std::string> other_corners; // ... with other_action filtered
 
   bool alive(const Document* d) const {
     if (!d) return false;
@@ -62,6 +68,16 @@ struct PL7e {
     return alive(plo) ? plo->workspace()->browser().view().filter.typed : std::string();
   }
 };
+
+std::vector<std::string> corners(const std::shared_ptr<slint::Model<GridCellData>>& m) {
+  std::vector<std::string> out;
+  if (!m) return out;
+  for (size_t i = 0; i < m->row_count(); ++i) {
+    const auto c = m->row_data(i);
+    out.push_back(c ? std::string(c->corner) : std::string());
+  }
+  return out;
+}
 
 bool menu_has(const std::shared_ptr<slint::Model<MenuEntry>>& m, const std::string& id, const std::string& title,
               bool enabled) {
@@ -186,6 +202,24 @@ void add_pl7e_steps(const GateHooks& h) {
             st->need(st->cell >= 0, "a card in range");
             if (st->cell < 0) return finish("no card in range");
             st->h.shot(st->plo->window()->window(), "pl7e_key_cards.png");
+            // The corner follows the action filter: a chip moves it to that action, Esc (which clears the chips)
+            // back to the most aggressive action.
+            const std::vector<int> def = gs::app::key_cards_corner_actions(node, {});
+            st->need(views.plo_state().key_cards().corner_actions() == def, "corner: the most aggressive action");
+            st->need(def.size() == 1 && node.header.actions.size() >= 2, "two actions or more at the turn root");
+            if (def.size() == 1 && node.header.actions.size() >= 2) {
+              st->other_action = def[0] == 0 ? 1 : 0;
+              st->def_corners = corners(vb.get_grid_cells());
+              vb.invoke_action_clicked(st->other_action, false);
+              st->need(views.plo_state().key_cards().corner_actions() == std::vector<int>{st->other_action},
+                       "chip: the corner shows the chip's action");
+              st->other_corners = corners(vb.get_grid_cells());
+              for (int i = 0; i < 3 && views.plo_state().key_cards().corner_actions() != def; ++i) views.escape();
+              st->need(views.plo_state().key_cards().corner_actions() == def,
+                       "Esc clears the chip: the corner is back on the most aggressive action");
+              st->need(views.plo_state().action_filter().empty(), "Esc clears the PLO action filter");
+              st->need(corners(vb.get_grid_cells()) == st->def_corners, "Esc: the corners are back");
+            }
             vb.invoke_cell_hovered(st->cell);
             st->next();
             return false;
@@ -200,8 +234,11 @@ void add_pl7e_steps(const GateHooks& h) {
             st->need(views.plo_state().pinned_key() == st->key, "click pins the card");
             st->need(views.plo_state().detail_within() == st->key, "the pin keeps the card's hands");
             st->need(st->typed_filter().empty(), "a plain click does not filter");
+            vb.invoke_cell_toggled(st->cell);  // ⇧-click: a plain click on Key cards (unpins the pinned card)
+            st->need(st->typed_filter().empty(), "Shift-click does not filter");
+            st->need(views.plo_state().pinned_key().empty(), "Shift-click on the pinned card unpins it");
             st->h.clear_events();
-            vb.invoke_cell_toggled(st->cell);  // ⌘-click
+            vb.invoke_cell_command_clicked(st->cell);  // ⌘-click
             st->next();
             return false;
           }
@@ -226,26 +263,60 @@ void add_pl7e_steps(const GateHooks& h) {
             st->h.clear_events();
             vb.invoke_cell_menu("plo.key_card_tsv");
             st->need(st->h.saw_prefix("copied:Card\t%Range\tHands"), "Copy row (TSV) put the row on the clipboard");
+            st->other_cell = other;
             if (other >= 0) {
               vb.invoke_cell_menu("plo.key_card_without");
               const std::string without =
                   "(" + with + ") && !{" + gs::app::card_name(gs::app::key_card_of_cell(other)) + "***}";
               st->need(st->typed_filter() == without, "menu: filter " + without + " (got " + st->typed_filter() + ")");
             }
+            st->next();
+            return false;
+          }
+          case 4: {  // the card filtered out is "not in range": its menu cannot filter
+            if (st->other_cell >= 0) {
+              const auto& g = views.plo_state().key_cards().grid();
+              const bool nir = size_t(st->other_cell) < g.cells.size() &&
+                               g.cells[size_t(st->other_cell)].state == gs::app::CellState::kNotInRange;
+              if (!nir && st->in_phase() < 80) return false;  // the filtered grid is on its way
+              st->need(nir, "the card filtered out is not in range");
+              vb.invoke_context_cell(st->other_cell);
+              const std::string oface = gs::app::card_face(gs::app::key_card_of_cell(st->other_cell));
+              st->need(menu_has(vb.get_menu_select(), "plo.key_card_with", "Filter to hands holding " + oface, false),
+                       "not in range: Filter to hands holding " + oface + " disabled");
+              st->need(menu_has(vb.get_menu_select(), "plo.key_card_without", "Filter to hands without " + oface, false),
+                       "not in range: Filter to hands without " + oface + " disabled");
+              st->need(menu_has(vb.get_menu_copy(), "plo.key_card_tsv", "Copy row (TSV)", false),
+                       "not in range: Copy row (TSV) disabled");
+            }
             vb.invoke_command("explorer.clear");
+            // The non-acting seat in the first grid, so Double Grid's second grid is the actor's (strategy corners).
+            // (The grid seat as the VIEW menu's seat entries set it; PLO has no menu entry for it yet.)
+            const int actor = views.plo_state().node().header.actor;
+            w->browser().set_grid({gs::app::GridSelection::Kind::kSeat, actor == 0 ? 1 : 0});
             st->plo->command("view.double_grid");
             st->next();
             return false;
           }
-          case 4: {  // Double Grid: Key cards on both sides
-            if ((!vb.get_double_grid() || vb.get_grid2_cells()->row_count() != 52) && st->in_phase() < 120)
-              return false;
+          case 5: {  // Double Grid: Key cards on both sides
+            const bool ready = vb.get_double_grid() && vb.get_grid2_cells()->row_count() == 52 &&
+                               (st->def_corners.empty() || corners(vb.get_grid2_cells()) == st->def_corners);
+            if (!ready && st->in_phase() < 120) return false;
             st->need(vb.get_double_grid(), "Double Grid on");
             st->need(vb.get_grid2_cells()->row_count() == 52, "the second grid shows Key cards (52 cells)");
             st->need(vb.get_grid2_row_labels()->row_count() == 4 && vb.get_grid2_col_labels()->row_count() == 13,
                      "the second grid's label strips");
+            if (!st->def_corners.empty() && st->other_action >= 0) {
+              // The second grid (the actor) follows the chips too.
+              st->need(corners(vb.get_grid2_cells()) == st->def_corners, "grid 2: the most aggressive action's corners");
+              vb.invoke_action_clicked(st->other_action, false);
+              st->need(corners(vb.get_grid2_cells()) == st->other_corners, "grid 2: a chip moves its corners");
+              vb.invoke_filter_cleared();
+              st->need(corners(vb.get_grid2_cells()) == st->def_corners, "grid 2: Clear moves them back");
+            }
             st->h.shot(st->plo->window()->window(), "pl7e_key_cards_double.png");
             st->plo->command("view.double_grid");
+            w->browser().set_grid({});
             // NLHE: no PLO hand view, no Key cards.
             auto* nlhe = st->h.doc;
             st->need(st->alive(nlhe), "NLHE host document alive");
@@ -257,7 +328,9 @@ void add_pl7e_steps(const GateHooks& h) {
               st->need(!nlhe->menu_state("view.hand_layout.key_cards").enabled, "NLHE: Key Cards menu item disabled");
               st->need(nb.get_grid_cells()->row_count() == 169, "NLHE grid keeps 169 cells");
             }
-            return finish("Key cards " + st->face + ": 52 cells, hover / pin / Cmd-click / menu / Copy row / Double Grid");
+            return finish("Key cards " + st->face +
+                          ": 52 cells, chip / Esc corner, hover / pin / Shift-click / Cmd-click / menu / Copy row / "
+                          "Double Grid");
           }
         }
         return finish("unknown phase");

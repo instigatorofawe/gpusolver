@@ -192,7 +192,8 @@ class BrowserViews {
   void bump_probes();
   void on_grid_hovered(int grid_index, int cell);
   void on_grid_context(int grid_index, int cell);
-  void on_grid_clicked(int grid_index, int cell, bool toggle);
+  // toggle: ⇧ / ⌘ / Ctrl-click; command: ⌘ / Ctrl was held (Key cards filters on ⌘-click only, pl7e.md §2).
+  void on_grid_clicked(int grid_index, int cell, bool toggle, bool command = false);
   void on_grid_activated(int grid_index, int cell);
   void on_grid_focus_moved(int grid_index, int cell);
   void on_splitter_start(std::string_view id);
@@ -226,6 +227,10 @@ class BrowserViews {
   void set_plo_layout(gs::app::PloHandLayout layout);
   // PL7e: Key cards ⌘-click and menu: AND "hands holding / without <card>" into the Browser filter.
   void apply_key_card_filter(int card, bool holding);
+  // The action filter changed (a chip, Clear, Esc, navigation): hand it to the PLO state (the Key cards corner,
+  // the Classes sort) and re-derive Double Grid's other Key cards grid; queues the table's re-queries.
+  void sync_plo_action_filter();
+  void rederive_plo_grid2_key_cards();
   void pump_plo_grid2();
   void apply_plo_explorer();
   void push_plo_explorer();
@@ -333,6 +338,8 @@ class BrowserViews {
   std::string plo_grid2_key_;
   gs::app::GridModel plo_grid2_;
   gs::app::KeyCardsModel plo_grid2_key_cards_;  // PL7e: Double Grid's other seat on Key cards (Copy row)
+  std::string plo_grid2_key_cards_path_;        // the node path of plo_grid2_key_cards_'s page
+  int plo_grid2_key_cards_seat_ = -1;
   gs::app::HeatScale plo_grid2_scale_;
   int plo_context_row_ = -1;
   bool plo_context_from_table_ = false;

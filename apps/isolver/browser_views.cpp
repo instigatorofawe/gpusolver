@@ -143,6 +143,7 @@ BrowserViews::~BrowserViews() {
   b.on_context_cell([](int) {});
   b.on_cell_clicked([](int) {});
   b.on_cell_toggled([](int) {});
+  b.on_cell_command_clicked([](int) {});
   b.on_cell_activated([](int) {});
   b.on_focus_moved([](int) {});
   b.on_freeze_changed([](bool) {});
@@ -164,6 +165,7 @@ BrowserViews::~BrowserViews() {
   b.on_grid2_cell_hovered([](int) {});
   b.on_grid2_cell_clicked([](int) {});
   b.on_grid2_cell_toggled([](int) {});
+  b.on_grid2_cell_command_clicked([](int) {});
   b.on_grid2_cell_activated([](int) {});
   b.on_grid2_focus_moved([](int) {});
   b.on_grid2_context_cell([](int) {});
@@ -290,7 +292,7 @@ void BrowserViews::on_grid_context(int grid_index, int cell) {
   apply_menus();
 }
 
-void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
+void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle, bool command) {
   host_.emit(std::string(toggle ? "cell-toggled:" : "cell-clicked:") + std::to_string(cell));
   if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
     const bool dbl = ws_ && ws_->browser().view().is_double_grid();
@@ -298,11 +300,14 @@ void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
     if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
       const std::string& key = pg.cell_keys[size_t(cell)];
       const std::string& tip = size_t(cell) < pg.cell_tips.size() ? pg.cell_tips[size_t(cell)] : pg.cells[size_t(cell)].label;
-      // PL7e (pl7e.md §2, decision 5): on Key cards a plain click pins; ⌘-click (the grid's toggle) filters to
-      // the hands holding the card.
-      if (toggle && plo_.layout() == gs::app::PloHandLayout::kKeyCards) {
-        if (const auto card = gs::app::key_card_of_key(key)) apply_key_card_filter(*card, true);
-        return;
+      // PL7e (pl7e.md §2, decision 5): on Key cards a plain click pins; ⌘-click filters to the hands holding
+      // the card; ⇧-click (the grid's other toggle) is a plain click there (the hand views have no selection).
+      if (plo_.layout() == gs::app::PloHandLayout::kKeyCards) {
+        if (command) {
+          if (const auto card = gs::app::key_card_of_key(key)) apply_key_card_filter(*card, true);
+          return;
+        }
+        toggle = false;
       }
       if (interaction_.pinned == cell && !toggle) {
         interaction_.pinned = -1;
@@ -617,12 +622,14 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.on_context_cell([this](int c) { on_grid_context(0, c); });
   b.on_cell_clicked([this](int c) { on_grid_clicked(0, c, false); });
   b.on_cell_toggled([this](int c) { on_grid_clicked(0, c, true); });
+  b.on_cell_command_clicked([this](int c) { on_grid_clicked(0, c, true, true); });
   b.on_cell_activated([this](int c) { on_grid_activated(0, c); });
   b.on_focus_moved([this](int c) { on_grid_focus_moved(0, c); });
   b.on_grid2_cell_hovered([this](int c) { on_grid_hovered(1, c); });
   b.on_grid2_context_cell([this](int c) { on_grid_context(1, c); });
   b.on_grid2_cell_clicked([this](int c) { on_grid_clicked(1, c, false); });
   b.on_grid2_cell_toggled([this](int c) { on_grid_clicked(1, c, true); });
+  b.on_grid2_cell_command_clicked([this](int c) { on_grid_clicked(1, c, true, true); });
   b.on_grid2_cell_activated([this](int c) { on_grid_activated(1, c); });
   b.on_grid2_focus_moved([this](int c) { on_grid_focus_moved(1, c); });
   b.on_small_tab_clicked([this](int i) {
@@ -676,8 +683,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       }
     }
     if (is_omaha_active()) {
-      plo_.set_action_filter(filter_);
-      pump_plo_queries();
+      sync_plo_action_filter();
       apply_plo_ui();
     }
     apply_grid();
@@ -722,8 +728,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     host_.emit("filter-cleared");
     filter_.clear();
     if (is_omaha_active()) {
-      plo_.set_action_filter(filter_);
-      pump_plo_queries();
+      sync_plo_action_filter();
       apply_plo_ui();
     }
     apply_grid();
@@ -1215,6 +1220,7 @@ void BrowserViews::apply_grid() {
   if (path != filter_path_) {
     filter_.clear();
     filter_path_ = path;
+    sync_plo_action_filter();  // before g1 below: Double Grid's Key cards grid may re-derive
   }
   const GridModel& g0 =
       is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses
@@ -1342,8 +1348,11 @@ void BrowserViews::apply_menus() {
                         pg.cells[size_t(context_cell_)].state == gs::app::CellState::kBlocked;
       const std::string face = card >= 0 ? gs::app::card_face(card) : std::string("this card");
       g0.push_back(mk("plo.key_card_tsv", "Copy row (TSV)", has_target));
-      g1.push_back(mk("plo.key_card_with", "Filter to hands holding " + face, card >= 0 && !dead));
-      g1.push_back(mk("plo.key_card_without", "Filter to hands without " + face, card >= 0 && !dead));
+      // Only a card some hand of the seat holds under the filter: a dead or "not in range" card would empty the
+      // view (holding) or change nothing (without).
+      const bool filterable = card >= 0 && !dead && has_target;
+      g1.push_back(mk("plo.key_card_with", "Filter to hands holding " + face, filterable));
+      g1.push_back(mk("plo.key_card_without", "Filter to hands without " + face, filterable));
       pk::sync(*menu_copy_, g0);
       pk::sync(*menu_select_, g1);
       pk::sync(*menu_later_, g2);
@@ -1676,6 +1685,10 @@ void BrowserViews::escape() {
   if (interaction_.clear()) {
   } else if (!filter_.empty()) {
     filter_.clear();
+    if (is_omaha_active()) {
+      sync_plo_action_filter();
+      apply_plo_ui();
+    }
   } else if (has_hand_filter()) {
     set_filter({}, true);
     return;
@@ -2275,6 +2288,27 @@ void BrowserViews::apply_key_card_filter(int card, bool holding) {
              true);
 }
 
+void BrowserViews::sync_plo_action_filter() {
+  if (!ws_ || !is_omaha_active()) return;
+  plo_.set_action_filter(filter_);
+  rederive_plo_grid2_key_cards();
+  pump_plo_queries();
+}
+
+void BrowserViews::rederive_plo_grid2_key_cards() {
+  if (!ws_ || plo_.layout() != gs::app::PloHandLayout::kKeyCards || !plo_grid2_key_cards_.has_page()) return;
+  const auto* s = snapshot();
+  const int seat2 = plo_grid2_key_cards_seat_;
+  // A page of another node waits for its re-query (pump_plo_grid2): its action indices mean nothing here.
+  if (!s || seat2 < 0 || s->node().header.path != plo_grid2_key_cards_path_) return;
+  gs::app::GridOptions o = ws_->browser().grid_options();
+  o.seat = seat2;
+  o.mode = gs::app::double_grid_seat_mode(o.mode, seat2, s->node().header.actor);
+  plo_grid2_key_cards_.rederive(s->node(), o, seat2, filter_);
+  plo_grid2_ = plo_grid2_key_cards_.grid();
+  plo_grid2_scale_ = plo_grid2_key_cards_.heat_scale();
+}
+
 void BrowserViews::set_plo_layout(gs::app::PloHandLayout layout) {
   if (!ws_ || !is_omaha_active()) return;
   if (!plo_.set_layout(layout)) return;
@@ -2395,6 +2429,8 @@ void BrowserViews::pump_plo_grid2() {
           plo_grid2_ = gs::app::build_top2s_grid(snap->node(), page, o, seat2);
         } else if (layout == gs::app::PloHandLayout::kKeyCards) {
           plo_grid2_key_cards_.set_page(snap->node(), page, o, seat2, filter_);
+          plo_grid2_key_cards_path_ = snap->node().header.path;
+          plo_grid2_key_cards_seat_ = seat2;
           plo_grid2_ = plo_grid2_key_cards_.grid();
           plo_grid2_scale_ = plo_grid2_key_cards_.heat_scale();
         } else {

@@ -231,6 +231,7 @@ class PloBrowserState {
   bool sort_descending() const { return sort_desc_; }
   void sort_by(const std::string& key);
   // Apply action-filter sibling re-sort (reach * action_freq, plo_ui.md §4.3); empty restores prior sort.
+  // sync_node to another path drops the filter (it names the old node's actions), as the Browser's does.
   void set_action_filter(const ActionFilter& af);
   void unfreeze_sort() { table_.unfreeze(); }
   bool expand(int row) { return table_.expand(row); }

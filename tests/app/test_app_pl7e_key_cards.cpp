@@ -458,3 +458,58 @@ TEST(app_pl7e_key_cards_real_omaha_turn) {
   for (const auto& c : st.key_cards().grid().cells)
     if (c.state == CellState::kInRange) CHECK(c.corner.find('%') != std::string::npos);
 }
+
+// The action filter names one node's actions: navigating drops it (as the Browser's chips do), so the corner goes
+// back to the most aggressive action of the new node and the Classes table leaves the action_reach sort.
+TEST(app_pl7e_key_cards_action_filter_follows_navigation) {
+  Solved s;
+  solve(s, "hu_postflop_omaha_stub", 2);
+  CHECK(bool(s.sol));
+  if (!s.sol) return;
+  const api::Capabilities caps = s.sol->capabilities();
+  const uint32_t f = api::kStrategy | api::kEquity | api::kValues;
+  const api::NodeView root = s.sol->node({"-", f});
+  CHECK(root.status.ok());
+  CHECK(root.header.actions.size() >= 2);
+  if (root.header.actions.size() < 2) return;
+
+  GridOptions o;
+  PloBrowserState st;
+  st.sync_node("stub", root, &caps, o, "", false);
+  CHECK(st.set_layout(PloHandLayout::kKeyCards));
+  CHECK(st.run_sync(*s.sol) > 0);
+  const std::vector<int> def = key_cards_corner_actions(root, {});
+  CHECK(st.key_cards().corner_actions() == def);
+  CHECK_EQ(def.size(), size_t(1));
+  const int other = def[0] == 0 ? 1 : 0;
+  const std::string sort_before = st.sort_key();
+  st.set_action_filter({other});
+  CHECK(st.action_filter() == ActionFilter{other});
+  CHECK(st.key_cards().corner_actions() == std::vector<int>{other});
+  CHECK(st.sort_key() == "action_reach:" + std::to_string(other));
+
+  // Same node again (a values refresh): the filter stays.
+  st.sync_node("stub", root, &caps, o, "", false);
+  CHECK(st.action_filter() == ActionFilter{other});
+
+  // Navigate to the most aggressive action's child (a decision node facing the bet).
+  const api::NodeView child = s.sol->node({root.header.actions[size_t(def[0])].token, f});
+  CHECK(child.status.ok());
+  if (!child.status.ok()) return;
+  CHECK(child.header.path != root.header.path);
+  st.sync_node("stub", child, &caps, o, "", false);
+  CHECK(st.action_filter().empty());
+  CHECK(st.sort_key() == sort_before);
+  if (postflop_node(child) && child.header.actor >= 0 && !child.header.actions.empty()) {
+    CHECK(st.layout() == PloHandLayout::kKeyCards);
+    CHECK(st.run_sync(*s.sol) > 0);
+    CHECK(st.key_cards().has_page());
+    CHECK(st.key_cards().corner_actions() == key_cards_corner_actions(child, {}));
+  }
+
+  // Back at the root: still no filter, the corner is the default again.
+  st.sync_node("stub", root, &caps, o, "", false);
+  CHECK(st.action_filter().empty());
+  st.run_sync(*s.sol);
+  CHECK(st.key_cards().corner_actions() == def);
+}

@@ -1278,6 +1278,7 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
                                 const std::string& filter_text, bool solving,
                                 const gs::api::CustomHandGroupVec& custom_groups) {
   const bool node_changed = !has_node_ || solution_id != solution_id_ || node.header.path != node_.header.path;
+  const bool path_changed = has_node_ && node.header.path != node_.header.path;
   const bool street_changed = !has_node_ || postflop_node(node) != postflop_node(node_) ||
                               node.header.street != node_.header.street;
   const int resolved_seat = options.seat >= 0 && size_t(options.seat) < node.seats.size()
@@ -1316,6 +1317,17 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
     }
   }
   if (!plo_layout_available(layout_, node)) layout_ = PloHandLayout::kClasses;
+
+  // The action filter names engine actions of one node, and the Browser drops it on navigation: so does this
+  // state, or the Key cards corner and the action_reach sort would keep reading the old node's action indices.
+  if (path_changed && !action_filter_.empty()) {
+    action_filter_.clear();
+    if (!saved_sort_key_.empty()) {
+      sort_key_ = saved_sort_key_;
+      sort_desc_ = saved_sort_desc_;
+      saved_sort_key_.clear();
+    }
+  }
 
   if (node_changed || seat_changed) {
     root_within_.clear();

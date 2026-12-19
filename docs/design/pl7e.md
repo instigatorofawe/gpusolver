@@ -39,6 +39,12 @@ main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 - Corner: the **change against the whole range** of the chosen action's frequency, in points ("+12", "−4"); the
   chosen action is the action filter's if one is set, else the most aggressive action. In value modes (EV, Eq,
   EQR) the corner shows the change of the mean instead (in the mode's unit).
+  *As built (PL7e-1):* Strategy+EV shows the change of the mean EV, not the action's frequency: that mode's
+  other grids put EV in the corner, and with the frequency it would draw the same grid as Strategy. Range and
+  Compare EV are value modes here too (the change of the mean weight in points, of the EV difference in the
+  number format's unit). A seat that does not act shows its share of the range, as the Top two grid does. The
+  action filter is the Browser's chips: Esc, Clear and navigation drop it, and the corner goes back to the most
+  aggressive action, in both grids of Double Grid.
 - Built variant-neutral: nothing reads `plo/1` or 4-card hands, so the NLHE Blockers view (`kBlockersView`,
   gui.md §2.9) can use it later. **NLHE stays unchanged in PL7e** (decision 4).
 
@@ -48,8 +54,12 @@ tab is hidden). StrategyGrid as is: 52 cells, so no new component; label strips 
 - Hover: the tiles and Hands tab list the card's hands (`within = holds:Ah`), as for a Classes row.
 - Click: pins; **⌘-click adds `Ah` to the filter** as the PL2 hand text `{Ah***}` (plo_ui.md says "click adds";
   a plain click pins everywhere else, so the filter action moves to ⌘-click and the context menu: decision 5).
-- Context menu: Filter to hands holding A♥ · Filter to hands without A♥ · Copy row (TSV).
-- Double Grid: Key cards may be either side.
+  ⇧-click is a plain click here (the hand views keep no multi-selection).
+- Context menu: Filter to hands holding A♥ · Filter to hands without A♥ · Copy row (TSV); all three only on a
+  card some hand of the seat holds under the filter (not on board cards or "not in range" cards).
+- Double Grid: Key cards may be either side (as built: both grids show Key cards, one per seat, as Top two and
+  Made × draw do). Cells are at most 1.4 × as tall as wide and the suit strip is one control wide, so the
+  13 × 4 grid stays readable in narrow halves.
 
 ## 3. PLO runouts and group focus (PL7e-2)
 
