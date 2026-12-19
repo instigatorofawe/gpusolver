@@ -253,7 +253,8 @@ TEST(app_pl7e_key_cards_grid_from_page) {
   CHECK(g.cells[size_t(key_card_cell(card_of("Kh")))].state == CellState::kBlocked);
   CHECK(g.cells[size_t(key_card_cell(card_of("Jd")))].state == CellState::kNotInRange);
   CHECK(g.cell_keys[size_t(key_card_cell(card_of("Ah")))] == "holds:Ah");
-  CHECK(g.cell_tips[size_t(key_card_cell(card_of("Ah")))].find("4 hands") != std::string::npos);
+  CHECK(g.cell_tips[size_t(key_card_cell(card_of("Ah")))] == key_card_tip(card_of("Ah")));
+  CHECK(g.cell_tips[size_t(key_card_cell(card_of("Kh")))] == card_face(card_of("Kh")));
   int banded = 0;
   for (const auto& b : g.bands) banded += b.cell == key_card_cell(card_of("Ah"));
   CHECK_EQ(banded, 2);

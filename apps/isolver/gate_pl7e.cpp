@@ -185,7 +185,7 @@ void add_pl7e_steps(const GateHooks& h) {
               }
             st->need(st->cell >= 0, "a card in range");
             if (st->cell < 0) return finish("no card in range");
-            st->h.shot(st->plo->window()->window(), "pl7e_key_cards");
+            st->h.shot(st->plo->window()->window(), "pl7e_key_cards.png");
             vb.invoke_cell_hovered(st->cell);
             st->next();
             return false;
@@ -244,7 +244,7 @@ void add_pl7e_steps(const GateHooks& h) {
             st->need(vb.get_grid2_cells()->row_count() == 52, "the second grid shows Key cards (52 cells)");
             st->need(vb.get_grid2_row_labels()->row_count() == 4 && vb.get_grid2_col_labels()->row_count() == 13,
                      "the second grid's label strips");
-            st->h.shot(st->plo->window()->window(), "pl7e_key_cards_double");
+            st->h.shot(st->plo->window()->window(), "pl7e_key_cards_double.png");
             st->plo->command("view.double_grid");
             // NLHE: no PLO hand view, no Key cards.
             auto* nlhe = st->h.doc;

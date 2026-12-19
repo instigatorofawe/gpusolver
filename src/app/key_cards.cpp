@@ -148,7 +148,9 @@ KeyCardsGrid build_key_cards_grid(const NodeView& node, const HandTablePage& pag
     c.text_color = Rgb{1, 1, 1};
     const bool on_board = (dead >> card) & 1u;
     c.state = on_board ? CellState::kBlocked : CellState::kNotInRange;
-    g.cell_tips[size_t(k)] = on_board ? card_face(card) + ": on the board" : key_card_tip(card);
+    // The tip names the cell (the grid's description appends "blocked by the board" / "not in range" / the mix;
+    // the hover and pin titles append the hand count).
+    g.cell_tips[size_t(k)] = on_board ? card_face(card) : key_card_tip(card);
   }
 
   const auto groups = group_actions(node.header.actions, o.palette, o.band_order, o.size_grouping, o.format,
@@ -207,8 +209,6 @@ KeyCardsGrid build_key_cards_grid(const NodeView& node, const HandTablePage& pag
     const int k = key_card_cell(card);
     GridCell& c = g.cells[size_t(k)];
     g.cell_keys[size_t(k)] = r.key.empty() ? key_card_row_key(card) : r.key;
-    g.cell_tips[size_t(k)] = key_card_tip(card) + " (" + NumberFormat::thousands(int64_t(r.hands)) + " " +
-                             hand_noun(true, r.hands != 1) + ")";
     populate_group_grid_cell(c, g.bands, k, r, groups, o, g.actor_shown, value_mode, out.scale, page.available,
                              total_reach, max_reach, pot, ca, cb, node.values_estimated, true);
     // The corner: the change against the whole range.
