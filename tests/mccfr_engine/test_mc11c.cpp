@@ -377,21 +377,22 @@ TEST(mc11c_flops_eval_matches_brute_force) {
   }
 }
 
-// Full ranges, two flops with unequal weights: the exact value equals the Monte Carlo mean of the game's own deals
-// (deal() with the flop set, the profile enumerated preflop and sampled postflop) within 4 standard errors; the
-// game is zero-sum without rake. The same numbers for 1 and 5 threads (bit for bit).
+// Full ranges, two flops with unequal weights: the exact value equals the Monte Carlo mean of the game's own
+// deals (deal() with the flop set, the profile enumerated preflop and sampled postflop) within 4 standard
+// errors; the game is zero-sum without rake. The same numbers for 3 and 5 threads (bit for bit). 3 bb: the
+// evaluator's cost is its river nodes (69 a flop here, 95 at 5 bb).
 TEST(mc11c_flops_eval_full_ranges_and_threads) {
-  Game gm(small_spot(500), {{cards3("Kd7h2c"), 1.0}, {cards3("9s8s8d"), 2.5}}, {4, 4, 4});
+  Game gm(small_spot(300), {{cards3("Kd7h2c"), 1.0}, {cards3("9s8s8d"), 2.5}}, {4, 4, 4});
   const nlhe::PreflopGame& g = *gm.game;
   const std::vector<double> prof = mixed_profile(*gm.tree, 1);
   const MixedPost post(g, 2);
   const nlhe::Policy pol{prof, &post};
   nlhe::FlopsEvalOptions o;
-  o.ir_sweeps = 2;
-  gs::ThreadPool p1(gs::ThreadPoolOptions{1, 0, gs::ThreadQos::kUserInitiated});
+  o.ir_sweeps = 1;
+  gs::ThreadPool p3(gs::ThreadPoolOptions{3, 0, gs::ThreadQos::kUserInitiated});
   gs::ThreadPool p5(gs::ThreadPoolOptions{5, 0, gs::ThreadQos::kUserInitiated});
-  const nlhe::HuFlopsEvaluator e1(g, &p1), e5(g, &p5);
-  const nlhe::FlopsEval a = e1.evaluate(pol, o), b = e5.evaluate(pol, o);
+  const nlhe::HuFlopsEvaluator e3(g, &p3), e5(g, &p5);
+  const nlhe::FlopsEval a = e3.evaluate(pol, o), b = e5.evaluate(pol, o);
   for (int s = 0; s < 2; ++s) {
     CHECK_EQ(a.value[size_t(s)], b.value[size_t(s)]);
     CHECK_EQ(a.br_pr[size_t(s)], b.br_pr[size_t(s)]);
@@ -399,7 +400,7 @@ TEST(mc11c_flops_eval_full_ranges_and_threads) {
   }
   CHECK(a.action_cfv == b.action_cfv);
   CHECK_NEAR(a.value[0] + a.value[1], 0.0, 1e-9);
-  std::printf("  values %.4f / %.4f chips, NashConv PR %.3f, IR %.3f chips; %.2f s (1 thread)\n", a.value[0],
+  std::printf("  values %.4f / %.4f chips, NashConv PR %.3f, IR %.3f chips; %.2f s (3 threads)\n", a.value[0],
               a.value[1], a.nash_conv_pr(), a.nash_conv_ir(), a.seconds);
   // Monte Carlo over the game's deals.
   gs::mccfr::RngStream rng(99, 0, 0, gs::mccfr::RngPurpose::kTraversal);
@@ -576,22 +577,26 @@ TEST(mc11c_distances) {
   CHECK(!mixb.edge_by_values);
 }
 
-// ES on a flop-set blueprint: deterministic mode with one seed gives the same tables at 1 and 4 threads and on a
-// repeat of the same run; another seed differs; the flop-set evaluator's values of the average (preflop profile and
-// postflop rows copied out of the engine) are the same, bit for bit, for the runs whose tables are.
+// ES on a flop-set blueprint: deterministic mode with one seed gives the same tables at 1 and 4 threads and
+// on a repeat of the same run; another seed differs; the flop-set evaluator's values of the average (preflop
+// profile and postflop rows copied out of the engine) are the same, bit for bit, for the 1- and 4-thread
+// runs, whose tables are, and differ for the other seed. The evaluator's passes are the test's time: its
+// value pass only (the best responses read the same tables; mc11c_flops_eval_full_ranges_and_threads checks
+// them across thread counts), and the repeat is held to its tables alone.
 TEST(mc11c_es_on_flop_set_deterministic) {
   Game gm(small_spot(500), {{cards3("Kd7h2c"), 1.0}}, {4, 4, 4});
-  gs::ThreadPool pool(gs::ThreadPoolOptions{3, 0, gs::ThreadQos::kUserInitiated});
+  gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
   const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
-  nlhe::FlopsEvalOptions eo;
-  eo.ir_sweeps = 1;
+  nlhe::FlopsEvalOptions value_only;
+  value_only.pr_best_response = false;
+  value_only.ir_sweeps = 0;
   struct Out {
     uint64_t hash;
     std::vector<double> profile;
     std::vector<float> post;
     nlhe::FlopsEval eval;
   };
-  auto run = [&](uint64_t seed, int threads) {
+  auto run = [&](uint64_t seed, int threads, const nlhe::FlopsEvalOptions* opt) {
     gs::mccfr::TrainerOptions o = nlhe::default_options(true);
     o.mode = gs::mccfr::Mode::kDeterministic;
     o.seed = seed;
@@ -603,10 +608,11 @@ TEST(mc11c_es_on_flop_set_deterministic) {
     Out out{e.store_hash(), e.average_profile(), {}, {}};
     const nlhe::TablePolicy post = nlhe::TablePolicy::of_engine(e);
     out.post = post.rows();
-    out.eval = ev.evaluate(nlhe::Policy{out.profile, &post}, eo);
+    if (opt) out.eval = ev.evaluate(nlhe::Policy{out.profile, &post}, *opt);
     return out;
   };
-  const Out a = run(3, 1), b = run(3, 4), a2 = run(3, 1), c = run(4, 2);
+  const Out a = run(3, 1, &value_only), b = run(3, 4, &value_only), a2 = run(3, 1, nullptr),
+            c = run(4, 2, &value_only);
   CHECK_EQ(a.hash, b.hash);
   CHECK_EQ(a.hash, a2.hash);
   CHECK(a.hash != c.hash);
@@ -614,18 +620,13 @@ TEST(mc11c_es_on_flop_set_deterministic) {
   CHECK(a.profile == a2.profile);
   CHECK(a.post == b.post);
   CHECK(a.post == a2.post);
-  for (const Out* x : {&b, &a2}) {
-    for (int s = 0; s < 2; ++s) {
-      CHECK_EQ(x->eval.value[size_t(s)], a.eval.value[size_t(s)]);
-      CHECK_EQ(x->eval.br_pr[size_t(s)], a.eval.br_pr[size_t(s)]);
-      CHECK_EQ(x->eval.br_ir[size_t(s)], a.eval.br_ir[size_t(s)]);
-      CHECK(x->eval.class_value[size_t(s)] == a.eval.class_value[size_t(s)]);
-    }
-    CHECK(x->eval.action_cfv == a.eval.action_cfv);
+  for (int s = 0; s < 2; ++s) {
+    CHECK_EQ(b.eval.value[size_t(s)], a.eval.value[size_t(s)]);
+    CHECK(b.eval.class_value[size_t(s)] == a.eval.class_value[size_t(s)]);
   }
+  CHECK(b.eval.action_cfv == a.eval.action_cfv);
   CHECK(c.eval.value[0] != a.eval.value[0]);
-  std::printf("  seed 3: value %.6f chips, NashConv PR %.3f / IR %.3f chips; seed 4: value %.6f\n", a.eval.value[0],
-              a.eval.nash_conv_pr(), a.eval.nash_conv_ir(), c.eval.value[0]);
+  std::printf("  seed 3: value %.6f chips; seed 4: value %.6f\n", a.eval.value[0], c.eval.value[0]);
 }
 
 // Game (c)'s distance weights account for the flop's card removal: the basis built with the evaluator's joint class

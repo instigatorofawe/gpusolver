@@ -383,11 +383,11 @@ Progress wait_for(Job& j, JobState s, double seconds = 300) {
   }
 }
 
-// MC11's tiny blueprint: heads-up 20 bb, the HU example's preflop rules, one bet size a street, synthetic 8/8/8.
+// MC11's tiny blueprint: heads-up 6 bb, the HU example's preflop rules, one size a street, synthetic 8/8/8.
 std::string tiny_spot() {
   std::ifstream f(fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2" / "hu_100bb_blueprint.ispot");
   json s = json::parse(f)["spot"];
-  for (json& seat : s["seats"]) seat["stack"] = 2000;
+  for (json& seat : s["seats"]) seat["stack"] = 600;
   json& e = s["tree"]["postflop"][0]["tree"];
   for (const char* st : {"flop", "turn", "river"})
     for (json& r : e["sizes"][st]) {
@@ -492,11 +492,11 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
     }
   }
 
-  // The flop subgame against T1. Values relative to half the root's pot, chips, as the exact engine's.
+  // The flop subgame against T1. Values relative to half the root's pot, chips, as the exact engine's. T1
+  // reads no exact iteration: a target above any exploitability stops the exact solve before its first.
   FlopEvalQuery fq;
   fq.path = kFlop;
-  fq.target_pct = 2.0;
-  fq.max_iterations = 40;
+  fq.target_pct = 1e9;
   fq.threads = 4;
   fq.t2_sizes = "";
   const FlopEval fe = sol->evaluate_flop(fq);
@@ -504,7 +504,7 @@ TEST(mc12a_lbr_api_and_exact_subgame) {
   if (!fe.status.ok()) return;
   const json t1 = json::parse(fe.report_json)["t1"];
   LbrQuery sq;
-  sq.deals = 3000;
+  sq.deals = 1000;
   sq.threads = 4;
   sq.path = kFlop;
   sq.seed = 7;

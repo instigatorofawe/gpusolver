@@ -344,11 +344,12 @@ TEST(chip_unit_game_terms_match_unit_1) {
   }
 }
 
-// ES (deterministic, pruning on) trains the same bits at both units; HuFlopsEvaluator gives the same values at the
-// uniform profile and at the trained average; LBR on the trained average gives the same result.
+// ES (deterministic, pruning on) trains the same bits at both units; HuFlopsEvaluator gives the same values
+// at the uniform profile and at the trained average; LBR on the trained average gives the same result. 5 bb:
+// the evaluator's cost is its river nodes (95 here, 239 at 8 bb).
 TEST(chip_unit_es_evaluator_lbr_match_unit_1) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
-  const json spot = cu_hu_spot(800, false);
+  const json spot = cu_hu_spot(500, false);
   const std::vector<nlhe::GameSettings::Flop> flops{{cu_cards3("Kd7h2c"), 1.0}};
   const CuGame a(spot, 1, flops, 0, 0.01), b(spot, 10, flops, 0, 0.01);
   const bool same = cu_same_game(a, b, 10);
@@ -401,9 +402,11 @@ TEST(chip_unit_es_evaluator_lbr_match_unit_1) {
   CHECK(xa.stats().pruned_actions > 0);
   const std::vector<double> pa = xa.average_profile(), pb = xb.average_profile();
   const nlhe::TablePolicy ta = nlhe::TablePolicy::of_engine(xa), tb = nlhe::TablePolicy::of_engine(xb);
-  compare("ES average after 4 rounds", ea.evaluate(nlhe::Policy{pa, &ta}, eo), eb.evaluate(nlhe::Policy{pb, &tb}, eo));
-  // The trained profile of unit 1 evaluated in both games (the games alone, whatever ES did).
-  compare("unit 1's ES average in both games", ea.evaluate(nlhe::Policy{pa, &ta}, eo),
+  // The two averages are the same numbers (preflop profile and postflop rows), so both games evaluate the
+  // unit-1 one: the trained average at both units and the games alone (whatever ES did), in one comparison.
+  CHECK(pa == pb);
+  CHECK(ta.rows() == tb.rows());
+  compare("ES average after 4 rounds (unit 1's) in both games", ea.evaluate(nlhe::Policy{pa, &ta}, eo),
           eb.evaluate(nlhe::Policy{pa, &ta}, eo));
 
   nlhe::LbrOptions lo;

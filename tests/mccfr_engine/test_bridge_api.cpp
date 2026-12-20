@@ -69,11 +69,12 @@ json read_json(const fs::path& p) {
   return json::parse(ss.str());
 }
 
-// Heads-up 20 bb, the HU blueprint example's preflop rules, one bet size a street (the MC10 tests' spot).
+// Heads-up 6 bb, the HU blueprint example's preflop rules, one bet size a street (the MC10 tests' spot,
+// shallower: the flop's exact solves and best responses, the tests' time here, grow with the tree's depth).
 std::string spot() {
   const fs::path ex = fs::path(GPUSOLVER_SOURCE_DIR) / "schemas" / "examples" / "v2" / "hu_100bb_blueprint.ispot";
   json s = read_json(ex)["spot"];
-  for (json& seat : s["seats"]) seat["stack"] = 2000;
+  for (json& seat : s["seats"]) seat["stack"] = 600;
   json& e = s["tree"]["postflop"][0]["tree"];
   for (const char* st : {"flop", "turn", "river"})
     for (json& r : e["sizes"][st]) {
@@ -165,14 +166,14 @@ TEST(mc11_project_live_blueprint) {
   CHECK(p.root_path == kFlop && p.projected_path == "-" && p.blueprint_tree);
   CHECK(p.seats == I32Vec({0, 1}));
   CHECK(p.seat_ids == StringVec({"BB", "SB"}));
-  CHECK(p.pot == 200 && p.stack == 1900);
+  CHECK(p.pot == 200 && p.stack == 500);
   CHECK(p.spot_key.rfind("3:", 0) == 0);
   const json s = json::parse(p.spot_json);
   CHECK(s["schema"] == "gs.spot/2");
   CHECK(s["start"]["street"] == "flop" && s["start"]["board"] == "QsJh2h");
   CHECK(s["start"]["pot"].get<double>() == 200);
   CHECK(s["seats"][0]["id"] == "BB" && s["seats"][1]["id"] == "SB");
-  CHECK(s["seats"][0]["stack"].get<double>() == 1900 && s["seats"][1]["stack"].get<double>() == 1900);
+  CHECK(s["seats"][0]["stack"].get<double>() == 500 && s["seats"][1]["stack"].get<double>() == 500);
   // Ranges: each seat's reach at the flop root, board combos removed, exactly (range text round-trips floats).
   const NavResult fr = nav(*live.p, kRoot, kReach);
   CHECK(fr.status.ok() && fr.node.reach.size() == 2 * size_t(gs::kNumCombos));
@@ -305,14 +306,16 @@ TEST(mc11_project_round_trip_and_exact_solve) {
   CHECK(wait_for(*hu.p, JobState::kReady).state == JobState::kReady);
   Targets t;
   t.target_metric = 0;
-  t.max_iterations = 3;
+  t.max_iterations = 1;  // the solve's numbers are not compared
   hu->go(t);
   CHECK(wait_for(*hu.p, JobState::kFinished).state == JobState::kFinished);
   SolRef ex(hu->solution());
   const json prov = json::parse(ex->provenance_json());
   CHECK(prov.contains("derived_from") && prov["derived_from"]["path"] == kFlop);
   const fs::path exf = scratch("exact.gsol");
-  CHECK(hu->save(exf.string(), SaveMode::kStandard).status.ok());
+  // A Lean save (strategies only): the provenance is the header's, and a Standard save's value sections are
+  // most of the test's time.
+  CHECK(hu->save(exf.string(), SaveMode::kLean).status.ok());
   const json hdr = json::parse(probe_solution(exf.string()).header_json);
   CHECK(hdr["provenance"]["derived_from"] == df);
   SolRef opened(solution_open(exf.string(), kLoadBrowseOnly, st));
@@ -557,9 +560,9 @@ TEST(mc11_evaluate_flop_tiny) {
   FlopEvalQuery q;
   q.path = kFlop;
   q.target_pct = 2.0;
-  q.max_iterations = 40;
+  q.max_iterations = 10;  // a short exact solve: its accuracy is not under test (a trace of a few points)
   q.threads = 4;
-  q.t2_sizes = "25,100";
+  q.t2_sizes = "25";  // one size more for the responder: a richer tree, at half the cost of two
   const FlopEval e = sol->evaluate_flop(q);
   CHECK(e.status.ok());
   if (!e.status.ok()) {
@@ -575,7 +578,7 @@ TEST(mc11_evaluate_flop_tiny) {
                ex["exploitability_pct"].get<double>(), ex["iterations"].get<int>(),
                t1["exploitability_pct"].get<double>(), t1["gain_pct"][0].get<double>(),
                t1["gain_pct"][1].get<double>(), t1["l1"]["all"].get<double>());
-  CHECK(ex["iterations"].get<int>() >= 1 && ex["iterations"].get<int>() <= 40);
+  CHECK(ex["iterations"].get<int>() >= 1 && ex["iterations"].get<int>() <= int(q.max_iterations));
   // Review fix: the trace is [iteration, seconds, pct] (gui_contracts.md §4.16), in order, ending at the reported
   // exploitability.
   CHECK(ex["trace"].is_array() && ex["trace"].size() >= 2);
@@ -643,11 +646,12 @@ TEST(mc11_evaluate_flop_tiny) {
                  t2["unmapped_decisions"][0].get<int>(), t2["unmapped_decisions"][1].get<int>());
   }
 
-  // The lifted strategy does not depend on suit isomorphism: the same T1 numbers without it (the exact solve is a
-  // different run; only its own numbers move).
+  // The lifted strategy does not depend on suit isomorphism: the same T1 numbers without it (the exact solve
+  // is a different run; only its own numbers move: here none at all, a target above any exploitability stops
+  // it before its first iteration, as T1 reads no exact iteration).
   FlopEvalQuery qn = q;
   qn.isomorphism = false;
-  qn.max_iterations = 5;
+  qn.target_pct = 1e9;
   qn.t2_sizes.clear();
   const FlopEval en = sol->evaluate_flop(qn);
   CHECK(en.status.ok());
@@ -699,8 +703,8 @@ TEST(mc11_evaluate_flop_iso_needs_invariant_buckets) {
   };
   FlopEvalQuery q;
   q.path = kFlop;
-  q.max_iterations = 2;
-  q.threads = 2;
+  q.target_pct = 1e9;  // no exact iterations: only the projection's flags, its arena and T1 are compared
+  q.threads = 4;
   q.t2_sizes.clear();
   auto run = [&](const gs::session::AbstractRootPolicy& p, bool iso) {
     FlopEvalQuery qq = q;

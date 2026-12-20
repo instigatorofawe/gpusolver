@@ -133,15 +133,16 @@ struct Blue {
   }
 };
 
-// Buckets: the game's (Bucketing), the same function the coupling uses (combo -> bucket on the board).
+// Buckets: the game's (Bucketing), the same function the coupling uses (combo -> bucket on the board), as
+// Bucketing::board_buckets gives it, for the asked hands only (board_buckets indexes all 1,326 combos on
+// every board: most of an engine's build with narrow ranges).
 gs::TiedBucketFn bucket_fn(std::shared_ptr<const nlhe::Bucketing> b) {
   return [b](gs::Street, std::span<const gs::Card> board, std::span<const gs::Hole> hs, uint32_t* out) {
-    std::array<uint16_t, gs::kNumCombos> ids{};
-    b->board_buckets(board, ids);
-    for (size_t i = 0; i < hs.size(); ++i) {
-      const uint16_t v = ids[size_t(gs::combo_index(hs[i]))];
-      out[i] = v == gs::cardabs::kNoBucket ? gs::kNoTiedBucket : v;
-    }
+    const int slot = int(board.size()) - 3;
+    gs::CardMask bm = 0;
+    for (const gs::Card c : board) bm |= gs::card_bit(c);
+    for (size_t i = 0; i < hs.size(); ++i)
+      out[i] = (hs[i].mask() & bm) ? gs::kNoTiedBucket : uint32_t(b->bucket(slot, hs[i], board.data()));
   };
 }
 
@@ -264,7 +265,9 @@ double rel_diff(const std::vector<double>& x, const std::vector<double>& y) {
 struct Diff {
   double rows = 0, value = 0, regrets = 0, cumulative = 0;
 };
-Diff compare(const std::vector<std::unique_ptr<Root>>& g, const std::vector<std::unique_ptr<Root>>& c) {
+// (Only the native-device tests compare two runs; the parity test compares against the CPU run's states.)
+[[maybe_unused]] Diff compare(const std::vector<std::unique_ptr<Root>>& g,
+                              const std::vector<std::unique_ptr<Root>>& c) {
   Diff d;
   for (size_t r = 0; r < g.size(); ++r) {
     for (int p = 0; p < 2; ++p) {
@@ -304,6 +307,41 @@ std::vector<std::unique_ptr<Root>> build_roots(const nlhe::Blueprint& bp, const 
         },
         range, topt));
   return out;
+}
+
+// A coupled run's state after a pass: each root's rows and values (the hooks') and its tables.
+struct RootState {
+  std::array<std::vector<double>, 2> rows;
+  std::array<double, 2> value{}, scale{};
+  std::vector<double> regrets, cumulative;
+};
+std::vector<RootState> state_of(const std::vector<std::unique_ptr<Root>>& roots) {
+  std::vector<RootState> out;
+  for (const auto& r : roots)
+    out.push_back({r->rows, r->value, r->scale, r->t->regrets(), r->t->cumulative()});
+  return out;
+}
+Diff compare(const std::vector<std::unique_ptr<Root>>& g, const std::vector<RootState>& c) {
+  Diff d;
+  for (size_t r = 0; r < g.size(); ++r) {
+    for (int p = 0; p < 2; ++p) {
+      d.rows = std::max(d.rows, rel_diff(g[r]->rows[size_t(p)], c[r].rows[size_t(p)]));
+      d.value = std::max(d.value, std::fabs(g[r]->value[size_t(p)] - c[r].value[size_t(p)]) /
+                                      std::max(c[r].scale[size_t(p)], 1e-300));
+    }
+    d.regrets = std::max(d.regrets, rel_diff(g[r]->t->regrets(), c[r].regrets));
+    d.cumulative = std::max(d.cumulative, rel_diff(g[r]->t->cumulative(), c[r].cumulative));
+  }
+  return d;
+}
+bool bitwise(const std::vector<std::unique_ptr<Root>>& g, const std::vector<RootState>& c) {
+  for (size_t r = 0; r < g.size(); ++r) {
+    for (int p = 0; p < 2; ++p)
+      if (g[r]->rows[size_t(p)] != c[r].rows[size_t(p)] || g[r]->value[size_t(p)] != c[r].value[size_t(p)])
+        return false;
+    if (g[r]->t->regrets() != c[r].regrets || g[r]->t->cumulative() != c[r].cumulative) return false;
+  }
+  return true;
 }
 
 std::vector<int> all_roots(const nlhe::Blueprint& bp) {
@@ -398,16 +436,36 @@ TEST(mc11c_fw_gpu_factory) {
 // the host operations). Both run CpuSolver's arithmetic, so the coupled iterations equal the CPU engines' bit
 // for bit: the root reach written by the hook reaches the device's boards through the traversal, and the root
 // values come back. Two roots (the first and the last), two flops, much narrower ranges than the trainer's
-// (kSmall: the test's time and memory, about 3 GB). The device roots' seat passes run at once (overlap: a thread per root), the CPU's one after
-// the other.
+// (kSmall: the test's time and memory), 6 bb. The CPU engines run once: each device configuration matches
+// their state after every iteration and after the evaluation. The device roots' seat passes run at once
+// (overlap: a thread per root), the CPU's one after the other.
 TEST(mc11c_fw_gpu_host_device_parity) {
-  const Blue blue(hu_spot(2000, true));
+  const Blue blue(hu_spot(600, true));
   const auto b = std::make_shared<const nlhe::Bucketing>(nlhe::Bucketing::synthetic({32, 32, 32}));
   const auto flops = first_flops(2);
   const std::vector<int> which{0, int(blue.bp->roots().size()) - 1};
   const std::string range = kSmall;
+  gs::TiedOptions topt;
+  topt.num_threads = 4;
   nlhe::FwEngineOptions co;
   co.threads = 4;
+  constexpr int kIters = 3;
+  std::vector<std::vector<RootState>> ref_it;  // after each iteration
+  std::vector<RootState> ref_eval;              // after the evaluation below
+  {
+    auto ref = build_roots(*blue.bp, which, flops, b, co, range, topt);
+    for (int it = 0; it < kIters; ++it) {
+      iterate(ref, it);
+      ref_it.push_back(state_of(ref));
+    }
+    // The values of the current profile without an update (the trainer's evaluation).
+    for (auto& r : ref)
+      for (int p = 0; p < 2; ++p) r->t->evaluate_player(p, r->hooks(p, 7));
+    ref_eval = state_of(ref);
+    int nonzero = 0;
+    for (const double x : ref[0]->rows[0]) nonzero += x != 0;
+    CHECK(nonzero > 20);  // of kSmall's 25 classes (class_reach is 0 for about 1 in 17)
+  }
   for (const double fraction : {0.5, 1.0}) {
     for (const bool resident : {false, true}) {
       if (fraction == 1.0 && !resident) continue;  // zero-copy at 0.5 covers it (the test's time)
@@ -423,16 +481,12 @@ TEST(mc11c_fw_gpu_host_device_parity) {
         return std::make_unique<gs::hybrid::HybridSolver<gs::hybrid::HostDevice>>(t, std::move(bd),
                                                                                   std::move(h), o);
       };
-      gs::TiedOptions topt;
-      topt.num_threads = 4;
       auto dev = build_roots(*blue.bp, which, flops, b, ho, range, topt);
-      auto ref = build_roots(*blue.bp, which, flops, b, co, range, topt);
       const int64_t s0 = gs::hybrid::ResidentHostDevice::shard_syncs_to_device.load();
-      for (int it = 0; it < 3; ++it) {
-        iterate(ref, it);
+      for (int it = 0; it < kIters; ++it) {
         iterate(dev, it, /*overlap=*/true);  // the device roots' passes at once: the same results
-        const Diff d = compare(dev, ref);
-        const bool same = bitwise(dev, ref);
+        const Diff d = compare(dev, ref_it[size_t(it)]);
+        const bool same = bitwise(dev, ref_it[size_t(it)]);
         std::printf(
             "    %s gpu_fraction %.1f iteration %d: bitwise %s (rows %.3g, values %.3g, regrets %.3g, "
             "cumulative %.3g)\n",
@@ -442,15 +496,10 @@ TEST(mc11c_fw_gpu_host_device_parity) {
       }
       if (resident)
         CHECK(gs::hybrid::ResidentHostDevice::shard_syncs_to_device.load() > s0);  // the generic path
-      // The values of the current profile without an update (the trainer's evaluation): the same, tables
-      // unchanged.
-      for (auto* v : {&ref, &dev})
-        for (auto& r : *v)
-          for (int p = 0; p < 2; ++p) r->t->evaluate_player(p, r->hooks(p, 7));
-      CHECK(bitwise(dev, ref));
-      int nonzero = 0;
-      for (const double x : ref[0]->rows[0]) nonzero += x != 0;
-      CHECK(nonzero > 20);  // of kSmall's 25 classes (class_reach is 0 for about 1 in 17)
+      // The evaluation: the same values, tables unchanged.
+      for (auto& r : dev)
+        for (int p = 0; p < 2; ++p) r->t->evaluate_player(p, r->hooks(p, 7));
+      CHECK(bitwise(dev, ref_eval));
     }
   }
 }
