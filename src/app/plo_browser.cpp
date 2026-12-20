@@ -7,6 +7,8 @@
 #include <set>
 
 #include "app/cards.hpp"
+#include "app/key_cards.hpp"
+#include "app/pk_cards.hpp"
 #include "app/live_seats.hpp"
 #include "app/preflop.hpp"
 #include "app/size_group.hpp"
@@ -344,7 +346,8 @@ std::string plo_runouts_disabled_reason(const gs::api::Capabilities* caps, const
 // ---- Layouts, chains & breadcrumbs -------------------------------------------------------------------------
 
 bool plo_layout_available(PloHandLayout layout, const NodeView& node) {
-  if (layout == PloHandLayout::kMadeDraw) return postflop_node(node);
+  // Key cards: at preflop every card is held by about the same share of the range (pl7e.md §2).
+  if (layout == PloHandLayout::kMadeDraw || layout == PloHandLayout::kKeyCards) return postflop_node(node);
   return true;
 }
 
@@ -390,6 +393,10 @@ std::vector<std::string> drill_chain_for(PloHandLayout from_layout, bool is_post
   if (from_layout == PloHandLayout::kMadeDraw) {
     return {"iso_board"};
   }
+  if (from_layout == PloHandLayout::kKeyCards) {
+    if (!is_postflop) return {"iso"};
+    return {"made", "iso_board"};
+  }
   return is_postflop ? std::vector<std::string>{"iso_board"} : std::vector<std::string>{"iso"};
 }
 
@@ -404,6 +411,7 @@ std::string group_key_label(std::string_view key) {
   if (key == "iso_board" || key == "hand") return "Hand";
   if (key == "bucket") return "Bucket";
   if (key == "custom" || key == "custom1") return "Custom";
+  if (key == "holds") return "Key card";
   if (key.starts_with("eq:")) return "Equity bucket";
   if (key.starts_with("ev:")) return "EV bucket";
   return std::string(key);
@@ -475,6 +483,9 @@ std::string format_within_segment(std::string_view segment) {
       if (d.key == val) return d.label;
   }
   if (kind == "bucket") return "Bucket " + std::string(val);
+  if (kind == "holds") {
+    if (const auto card = key_card_of_key(segment)) return "Holding " + card_face(*card);
+  }
   if (kind == "pair") {
     if (val == "no_pair") return "No pair";
     if (val == "one_pair") return "One pair";
@@ -1250,12 +1261,13 @@ void PloBrowserState::clear() {
   hands_inflight_label_.clear();
   hands_offset_ = 0;
   hands_loaded_within_.clear();
-  top2s_dirty_ = made_draw_dirty_ = hands_dirty_ = false;
+  top2s_dirty_ = made_draw_dirty_ = key_cards_dirty_ = hands_dirty_ = false;
   top2s_page_.reset();
   made_draw_page_.reset();
   hands_page_raw_.reset();
   top2s_grid_ = {};
   made_draw_grid_ = {};
+  key_cards_.clear();
   hands_page_ = {};
   hover_tiles_ = {};
   table_.set_context({});
@@ -1266,6 +1278,7 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
                                 const std::string& filter_text, bool solving,
                                 const gs::api::CustomHandGroupVec& custom_groups) {
   const bool node_changed = !has_node_ || solution_id != solution_id_ || node.header.path != node_.header.path;
+  const bool path_changed = has_node_ && node.header.path != node_.header.path;
   const bool street_changed = !has_node_ || postflop_node(node) != postflop_node(node_) ||
                               node.header.street != node_.header.street;
   const int resolved_seat = options.seat >= 0 && size_t(options.seat) < node.seats.size()
@@ -1305,6 +1318,17 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
   }
   if (!plo_layout_available(layout_, node)) layout_ = PloHandLayout::kClasses;
 
+  // The action filter names engine actions of one node, and the Browser drops it on navigation: so does this
+  // state, or the Key cards corner and the action_reach sort would keep reading the old node's action indices.
+  if (path_changed && !action_filter_.empty()) {
+    action_filter_.clear();
+    if (!saved_sort_key_.empty()) {
+      sort_key_ = saved_sort_key_;
+      sort_desc_ = saved_sort_desc_;
+      saved_sort_key_.clear();
+    }
+  }
+
   if (node_changed || seat_changed) {
     root_within_.clear();
     breadcrumb_ = {{"", "All"}};
@@ -1318,6 +1342,7 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
     hands_inflight_id_ = 0;
     top2s_page_.reset();
     made_draw_page_.reset();
+    key_cards_.clear();
     hands_page_raw_.reset();
   }
   // Reset action-indexed sort keys when navigating to a node with fewer actions or a non-acting seat.
@@ -1348,6 +1373,7 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
     if (stamp_changed) {
       top2s_dirty_ = true;
       made_draw_dirty_ = postflop_node(node_);
+      key_cards_dirty_ = postflop_node(node_);
       hands_dirty_ = true;
     }
   }
@@ -1357,6 +1383,7 @@ void PloBrowserState::sync_node(const std::string& solution_id, const NodeView& 
     hands_inflight_id_ = 0;
     top2s_dirty_ = true;
     made_draw_dirty_ = postflop_node(node_);
+    key_cards_dirty_ = postflop_node(node_);
     hands_dirty_ = true;
   } else {
     rederive_views(options_);
@@ -1381,6 +1408,8 @@ bool PloBrowserState::set_layout(PloHandLayout l) {
   layout_ = l;
   if (l == PloHandLayout::kTopTwo && !top2s_page_) top2s_dirty_ = true;
   if (l == PloHandLayout::kMadeDraw && !made_draw_page_ && has_node_ && postflop_node(node_)) made_draw_dirty_ = true;
+  if (l == PloHandLayout::kKeyCards && !key_cards_.has_page() && has_node_ && postflop_node(node_))
+    key_cards_dirty_ = true;
   return true;
 }
 
@@ -1451,6 +1480,7 @@ void PloBrowserState::set_action_filter(const ActionFilter& af) {
   const bool was_empty = action_filter_.empty();
   action_filter_ = af;
   if (!has_node_) return;
+  key_cards_.rederive(node_, options_, seat_, action_filter_);  // PL7e: the corner follows the filter's action
   if (af.empty()) {
     if (!saved_sort_key_.empty()) {
       sort_key_ = saved_sort_key_;
@@ -1570,6 +1600,16 @@ std::optional<PloBrowserState::PendingGridQuery> PloBrowserState::take_grid_requ
     grid_inflight_layout_ = pq.layout;
     return pq;
   }
+  if (layout_ == PloHandLayout::kKeyCards && key_cards_dirty_ && postflop_node(node_)) {
+    key_cards_dirty_ = false;
+    PendingGridQuery pq;
+    pq.id = next_aux_id_++;
+    pq.layout = PloHandLayout::kKeyCards;
+    pq.query = key_cards_query(node_.header.path, seat_, filter_text_, fields);
+    grid_inflight_id_ = pq.id;
+    grid_inflight_layout_ = pq.layout;
+    return pq;
+  }
   return std::nullopt;
 }
 
@@ -1632,6 +1672,8 @@ void PloBrowserState::deliver_grid(uint64_t id, const HandTablePage& page) {
   } else if (grid_inflight_layout_ == PloHandLayout::kMadeDraw) {
     made_draw_page_ = page;
     made_draw_grid_ = build_made_draw_grid(node_, page, options_, seat_);
+  } else if (grid_inflight_layout_ == PloHandLayout::kKeyCards) {
+    key_cards_.set_page(node_, page, options_, seat_, action_filter_);
   }
 }
 
@@ -1688,6 +1730,7 @@ void PloBrowserState::rederive_views(const GridOptions& options) {
   if (!has_node_) return;
   if (top2s_page_) top2s_grid_ = build_top2s_grid(node_, *top2s_page_, options_, seat_);
   if (made_draw_page_) made_draw_grid_ = build_made_draw_grid(node_, *made_draw_page_, options_, seat_);
+  key_cards_.rederive(node_, options_, seat_, action_filter_);
   if (hands_page_raw_) {
     hands_page_ = build_plo_hands_table(node_, *hands_page_raw_, detail_label(), options_, seat_, hands_offset_,
                                         kPloHandsPageSize, show_bucket_);
@@ -1860,5 +1903,23 @@ std::string plo_node_csv(const PloBrowserState& state, const NumberFormat& forma
   }
   return out;
 }
+
+// ---- PL7e: the shared group-grid cell code ------------------------------------------------------------------
+
+void populate_group_grid_cell(GridCell& c, std::vector<GridBand>& bands_out, int cell_idx, const HandTableRow& r,
+                              const std::vector<ActionGroup>& groups, const GridOptions& o, bool actor_shown,
+                              bool value_mode, const HeatScale& scale, uint32_t avail, double total_reach,
+                              double max_reach, double pot, int compare_a, int compare_b, bool values_estimated,
+                              bool show_range_pct_corner) {
+  populate_grid_cell(c, bands_out, cell_idx, r, groups, o, actor_shown, value_mode, scale, avail, total_reach,
+                     max_reach, pot, compare_a, compare_b, values_estimated, show_range_pct_corner);
+}
+
+std::optional<double> group_row_value(const HandTableRow& r, ViewMode mode, uint32_t avail, int compare_a,
+                                      int compare_b, double total_reach) {
+  return row_value_for_mode(r, mode, avail, compare_a, compare_b, total_reach);
+}
+
+std::string group_grid_seat_name(const NodeView& node, int seat) { return seat_display_name(node, seat); }
 
 }  // namespace gs::app

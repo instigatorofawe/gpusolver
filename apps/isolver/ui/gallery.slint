@@ -114,6 +114,7 @@ component Caption inherits Emphasis { }
 component GridTile inherits VerticalLayout {
     in property <GridSample> sample;
     in property <length> side: 290px;
+    in property <length> grid-height: side;  // PL7e: a non-square grid (Key cards, 13 x 4)
     out property <length> grid-x: g.absolute-position.x;
     out property <length> grid-y: g.absolute-position.y;
     spacing: Space.xs;
@@ -121,7 +122,7 @@ component GridTile inherits VerticalLayout {
     Caption { text: sample.title; }
     g := StrategyGrid {
         width: side;
-        height: side;
+        height: grid-height;
         cells: sample.cells;
         bands: sample.bands;
         descriptions: sample.descriptions;
@@ -203,7 +204,7 @@ export component Gallery inherits Window {
     in property <[BoardSample]> board-samples;    // page 4: 4
     in property <[SummarySample]> summary-samples;  // page 5: 4
     in property <[ComboSample]> combo-samples;    // page 6: 4
-    in property <[GridSample]> plo-grid-samples;  // page 8: Top two + Made x draw (with label strips)
+    in property <[GridSample]> plo-grid-samples;  // page 8: Top two + Made x draw (with label strips) + Key cards
     in property <ComboSample> plo-hands-sample;   // page 8: PLO Hands table (no 4x4 matrix)
     in property <[LineBoxData]> line-boxes;       // page 7
     in property <[LineBoxData]> line-boxes-long;  // page 7: a long line (scrolls to the current box)
@@ -582,6 +583,7 @@ export component Gallery inherits Window {
                     alignment: start;
                     if plo-grid-samples.length > 0: GridTile { side: Size.control-h * 11; sample: plo-grid-samples[0]; }
                     if plo-grid-samples.length > 1: GridTile { side: Size.control-h * 12; sample: plo-grid-samples[1]; }
+                    if plo-grid-samples.length > 2: GridTile { side: Size.control-h * 20; grid-height: Size.control-h * 7; sample: plo-grid-samples[2]; }
                 }
             }
         }

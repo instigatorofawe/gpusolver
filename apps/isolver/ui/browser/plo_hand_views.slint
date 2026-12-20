@@ -1,7 +1,7 @@
 // PL7b (docs/design/plo_ui.md §4, §7.4, §8): PLO Browser hand views.
 //
 // Provides:
-//   * PloHandViewTabs: Classes | Top two | Made × draw tab strip (hidden for NLHE documents);
+//   * PloHandViewTabs: Classes | Top two | Made × draw | Key cards tab strip (hidden for NLHE documents);
 //   * PloChainBar: group-by chain preset selector, expand/collapse all, breadcrumb bar, and totals readout;
 //   * HandClassTable: virtualized ListView tree table with fixed row height (Size.row-h), indentation,
 //     disclosure triangle, strategy mix bar (fixed band slots — zero nested repeaters!), %Range, Hands,
@@ -20,7 +20,7 @@ import { SmallButton } from "browser_widgets.slint";
 import { ComboDetail } from "../components/combo_detail.slint";
 import { HeatLegend } from "../components/heat_map.slint";
 
-// Tab strip above the PLO hand view: Classes | Top two | Made × draw.
+// Tab strip above the PLO hand view: Classes | Top two | Made × draw | Key cards.
 export component PloHandViewTabs inherits HorizontalLayout {
     callback return-focus();
     spacing: Space.xxs;
@@ -45,6 +45,14 @@ export component PloHandViewTabs inherits HorizontalLayout {
         active: ViewsBridge.plo-hand-layout == 2;
         enabled: ViewsBridge.plo-made-draw-enabled;
         clicked => { ViewsBridge.plo-layout-selected(2); root.return-focus(); }
+    }
+    // PL7e (pl7e.md §2): hands holding each card, postflop only.
+    PkTab {
+        horizontal-stretch: 1;
+        text: "Key cards";
+        active: ViewsBridge.plo-hand-layout == 3;
+        enabled: ViewsBridge.plo-key-cards-enabled;
+        clicked => { ViewsBridge.plo-layout-selected(3); root.return-focus(); }
     }
 }
 

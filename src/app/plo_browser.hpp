@@ -23,9 +23,11 @@
 #include "app/format.hpp"
 #include "app/grid_model.hpp"
 #include "app/hand_table_model.hpp"
+#include "app/key_cards.hpp"
 #include "app/palette.hpp"
 #include "app/pk_combo.hpp"
 #include "app/pk_grid.hpp"
+#include "app/size_group.hpp"
 #include "gpusolver/api/engine.hpp"
 #include "gpusolver/api/hand_query.hpp"
 #include "gpusolver/api/types.hpp"
@@ -50,6 +52,7 @@ enum class PloHandLayout : uint8_t {
   kClasses = 0,
   kTopTwo = 1,
   kMadeDraw = 2,
+  kKeyCards = 3,  // PL7e (pl7e.md §2): postflop nodes only
 };
 
 bool plo_layout_available(PloHandLayout layout, const gs::api::NodeView& node);
@@ -134,6 +137,17 @@ gs::api::HandTableQuery made_draw_query(const std::string& path, int seat, const
 GridModel build_made_draw_grid(const gs::api::NodeView& node, const gs::api::HandTablePage& page,
                                const GridOptions& options, int seat);
 
+// PL7e: the cell code the group grids share (Top two, Made x draw, Key cards): one group row as a StrategyGrid
+// cell (fill, bands or heat, corner), the value a value view shows for a row, and the seat's display name.
+void populate_group_grid_cell(GridCell& c, std::vector<GridBand>& bands_out, int cell_idx,
+                              const gs::api::HandTableRow& r, const std::vector<ActionGroup>& groups,
+                              const GridOptions& o, bool actor_shown, bool value_mode, const HeatScale& scale,
+                              uint32_t avail, double total_reach, double max_reach, double pot, int compare_a,
+                              int compare_b, bool values_estimated, bool show_range_pct_corner);
+std::optional<double> group_row_value(const gs::api::HandTableRow& r, ViewMode mode, uint32_t avail, int compare_a,
+                                      int compare_b, double total_reach);
+std::string group_grid_seat_name(const gs::api::NodeView& node, int seat);
+
 // ---- Paged Hands tab & hover tiles -------------------------------------------------------------------------
 
 inline constexpr uint32_t kPloHandsPageSize = 200;
@@ -192,7 +206,7 @@ class PloBrowserState {
                  const gs::api::CustomHandGroupVec& custom_groups = {});
   void clear();
 
-  // Active layout (Classes | Top two | Made x draw).
+  // Active layout (Classes | Top two | Made x draw | Key cards).
   PloHandLayout layout() const { return layout_; }
   bool set_layout(PloHandLayout l);
 
@@ -217,6 +231,7 @@ class PloBrowserState {
   bool sort_descending() const { return sort_desc_; }
   void sort_by(const std::string& key);
   // Apply action-filter sibling re-sort (reach * action_freq, plo_ui.md §4.3); empty restores prior sort.
+  // sync_node to another path drops the filter (it names the old node's actions), as the Browser's does.
   void set_action_filter(const ActionFilter& af);
   void unfreeze_sort() { table_.unfreeze(); }
   bool expand(int row) { return table_.expand(row); }
@@ -234,6 +249,7 @@ class PloBrowserState {
   const std::string& detail_label() const;
   bool detail_is_leaf() const;
   const std::string& pinned_key() const { return pinned_key_; }
+  const std::string& pinned_label() const { return pinned_label_; }  // PL7e: the Runouts window's Focus
 
   // Hands tab pagination & sort.
   uint32_t hands_offset() const { return hands_offset_; }
@@ -263,7 +279,14 @@ class PloBrowserState {
   const HandTableModel& table() const { return table_; }
   const GridModel& top2s_grid() const { return top2s_grid_; }
   const GridModel& made_draw_grid() const { return made_draw_grid_; }
-  const GridModel& active_grid() const { return layout_ == PloHandLayout::kMadeDraw ? made_draw_grid_ : top2s_grid_; }
+  const KeyCardsModel& key_cards() const { return key_cards_; }  // PL7e
+  const GridModel& active_grid() const {
+    return layout_ == PloHandLayout::kMadeDraw   ? made_draw_grid_
+           : layout_ == PloHandLayout::kKeyCards ? key_cards_.grid()
+                                                 : top2s_grid_;
+  }
+  const ActionFilter& action_filter() const { return action_filter_; }
+  const std::string& filter_text() const { return filter_text_; }
   const PloHandsPage& hands_page() const { return hands_page_; }
   const ComboTiles& hover_tiles() const { return hover_tiles_; }
   bool show_bucket() const { return show_bucket_; }
@@ -314,10 +337,12 @@ class PloBrowserState {
   PloHandLayout grid_inflight_layout_ = PloHandLayout::kTopTwo;
   bool top2s_dirty_ = false;
   bool made_draw_dirty_ = false;
+  bool key_cards_dirty_ = false;  // PL7e
   std::optional<gs::api::HandTablePage> top2s_page_;
   std::optional<gs::api::HandTablePage> made_draw_page_;
   GridModel top2s_grid_;
   GridModel made_draw_grid_;
+  KeyCardsModel key_cards_;  // PL7e
 
   // Hands tab & hover tiles query state.
   std::string hovered_key_, hovered_label_;

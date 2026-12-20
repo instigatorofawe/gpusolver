@@ -33,6 +33,7 @@
 
 #include "app/cards.hpp"
 #include "app/grid_model.hpp"
+#include "app/key_cards.hpp"
 #include "app/line_view.hpp"
 #include "app/pk_cards.hpp"
 #include "app/pk_combo.hpp"
@@ -533,6 +534,41 @@ void fill_gallery(Gallery& g, const Data& d) {
       }
     }
     plo_grids.push_back(grid_sample("Made × draw (with row & column label strips)", md));
+
+    // PL7e: Key cards (13 x 4: ranks A..2 across, suits down; board cards dead, corner = change of the most
+    // aggressive action vs the whole range). A hand-made "holds" page over the sample node's actions.
+    {
+      const api::NodeView& kn = d.root.node;
+      const size_t na = kn.header.actions.size();
+      api::HandTablePage kp;
+      kp.available = uint32_t(api::HandTableField::kFreq);
+      kp.overlapping = true;
+      kp.totals.hands = 400;
+      kp.totals.reach = 400;
+      kp.totals.combos = 400;
+      kp.totals.freq.assign(na, na ? 1.0 / double(na) : 0.0);
+      const app::CardMask dead = app::board_mask(kn.header.board);
+      for (int card = 0; card < app::kNumCards; ++card) {
+        if ((dead >> card) & 1u) continue;
+        if (card % 7 == 3) continue;  // a few cards no hand holds: "not in range"
+        api::HandTableRow r;
+        r.key = app::key_card_row_key(card);
+        r.order = uint64_t(card);
+        r.hands = uint32_t(20 + card % 11);
+        r.reach = r.hands;
+        r.combos = r.hands;
+        r.freq.assign(na, 0.0);
+        if (na > 0) {
+          const double agg = 0.15 + 0.7 * double((card * 37) % 52) / 51.0;  // the most aggressive action's share
+          const auto order = app::band_permutation(kn.header.actions, app::BandOrder::kAggressiveFirst);
+          r.freq[size_t(order.front())] = na > 1 ? agg : 1.0;
+          for (size_t a = 1; a < na; ++a) r.freq[size_t(order[a])] = (1.0 - agg) / double(na - 1);
+        }
+        kp.rows.push_back(std::move(r));
+      }
+      plo_grids.push_back(grid_sample("Key cards (13 × 4; corner: change vs the whole range)",
+                                      app::build_key_cards_grid(kn, kp, {}, kn.header.actor).grid));
+    }
     g.set_plo_grid_samples(std::make_shared<slint::VectorModel<GridSample>>(plo_grids));
 
     // PLO Hands table sample (no 4x4 matrix).

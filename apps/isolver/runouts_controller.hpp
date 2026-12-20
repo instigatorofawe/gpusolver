@@ -32,6 +32,10 @@ class RunoutsController {
 
   void show();
   void hide();
+  // PL7e (pl7e.md §3): the Browser's pin changed: the Focus control offers the pinned group.
+  void sync_focus_offer();
+  // The Focus control (the window's chip; the gate calls it like the chip): on with the offered group, off.
+  void toggle_focus();
   void detach();  // parent Document is closing: unbind all callbacks, detach Workspace, hide window
   void apply_settings();
   void sync_from_browser(bool force = false);
@@ -42,6 +46,10 @@ class RunoutsController {
   const gs::app::RunoutsModel& browser_model() const { return browser_runouts_; }
   const gs::app::RunoutsModel& window_model() const { return window_runouts_; }
   const gs::app::RunoutsModel& picker_model() const { return picker_runouts_; }
+  const gs::app::RunoutFocusModel& focus_model() const { return window_focus_; }
+  bool focus_on() const { return focus_on_; }
+  const gs::app::RunoutFocusTarget& focus_target() const { return focus_target_; }
+  const gs::app::RunoutFocusTarget& focus_offer() const { return focus_offer_; }
 
  private:
   struct ContextInfo {
@@ -75,6 +83,8 @@ class RunoutsController {
   void apply_picker();
 
   void navigate_to_runout(const std::string& path);
+  void request_focus();  // PL7e: (re)starts the focus queries of the window's report
+
 
   App& app_;
   Document& doc_;
@@ -106,6 +116,7 @@ class RunoutsController {
   gs::app::RunoutFilter window_filter_;
   int table_sort_col_ = 0;
   bool table_sort_desc_ = true;
+  bool table_focus_col_ = false;  // PL7e: the last table built had the focus column (index 1)
   std::string cached_table_tsv_;
 
   std::shared_ptr<slint::VectorModel<RunoutMetricData>> win_metrics_;
@@ -116,6 +127,13 @@ class RunoutsController {
   std::shared_ptr<slint::VectorModel<RunoutShortlistData>> win_highest_;
   std::shared_ptr<slint::VectorModel<RunoutShortlistData>> win_lowest_;
   std::shared_ptr<slint::VectorModel<slint::SharedString>> win_table_cols_;
+  std::shared_ptr<slint::VectorModel<slint::SharedString>> win_table_tips_;  // PL7e: column tooltips
+
+  // PL7e group focus: the offered group (the Browser's pin), the latched one while Focus is on, its fetcher.
+  gs::app::RunoutFocusModel window_focus_;
+  gs::app::RunoutFocusTarget focus_offer_;
+  gs::app::RunoutFocusTarget focus_target_;
+  bool focus_on_ = false;
   std::shared_ptr<slint::VectorModel<RunoutTableRowData>> win_table_rows_;
 
   // Card picker colouring state

@@ -722,43 +722,57 @@ api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
       return fail(api::Code::kInvalidArgument, "no seat acts at this node: name a seat (0 or 1)", "seat");
     seat = n.player;
   }
-  // What the query reads (a filter that does not parse reads nothing; query_hands reports it).
+  // What the query reads (a filter that does not parse reads nothing; query_hands reports it): the selection
+  // (within, filter, picks and the custom groups they name) and the rows (fields, sort, group keys). PL7e: with
+  // `within_at` the selection reads the within_at node's values and the rows the target's.
   const int k = hole_cards(spot_.variant);
+  const auto& cgs = q.custom_groups.empty() ? q.filter_spec.custom_groups : q.custom_groups;
+  auto custom_reads = [&] {
+    uint32_t r = 0;
+    for (const auto& cg : cgs)
+      if (!cg.expr.empty()) r |= check_hand_filter(k, cg.expr).reads;
+    return r;
+  };
   const std::string& fstr = q.filter.empty() ? q.filter_spec.expr : q.filter;
-  uint32_t reads = fstr.empty() ? 0u : check_hand_filter(k, fstr).reads;
-  bool group_eq = false, group_ev = false, uses_custom = fstr.find('"') != std::string::npos;
-  // Only inspect active group_by keys (g0, and g1 when flattened) so trailing unused keys do not trigger values.
-  const size_t active_g = std::min<size_t>(q.group_by.size(), q.flatten ? 2u : 1u);
-  for (size_t gi = 0; gi < active_g; ++gi) {
-    const std::string& g = q.group_by[gi];
-    if (g.rfind("eq:", 0) == 0 || g.rfind("eqq:", 0) == 0) group_eq = true;
-    if (g.rfind("ev:", 0) == 0) group_ev = true;
-    if (g == "custom" || g == "custom1") uses_custom = true;
-  }
+  uint32_t sel_reads = fstr.empty() ? 0u : check_hand_filter(k, fstr).reads;
+  bool sel_eq = false, sel_ev = false, sel_custom = fstr.find('"') != std::string::npos;
   if (!q.within.empty()) {
     size_t pos = 0;
     while (pos <= q.within.size()) {
       const size_t sl = q.within.find('/', pos);
       const std::string_view seg(q.within.data() + pos,
                                  sl == std::string::npos ? q.within.size() - pos : sl - pos);
-      if (seg.rfind("eq:", 0) == 0 || seg.rfind("eqq:", 0) == 0) group_eq = true;
-      if (seg.rfind("ev:", 0) == 0) group_ev = true;
-      if (seg.rfind("custom:", 0) == 0 || seg.rfind("custom1:", 0) == 0) uses_custom = true;
+      if (seg.rfind("eq:", 0) == 0 || seg.rfind("eqq:", 0) == 0) sel_eq = true;
+      if (seg.rfind("ev:", 0) == 0) sel_ev = true;
+      if (seg.rfind("custom:", 0) == 0 || seg.rfind("custom1:", 0) == 0) sel_custom = true;
       if (sl == std::string::npos) break;
       pos = sl + 1;
     }
   }
   if (q.filter.empty()) {
     for (const auto& pk : q.filter_spec.picks) {
-      if (pk.id.rfind("eq:", 0) == 0) group_eq = true;
-      if (pk.id.rfind("ev:", 0) == 0) group_ev = true;
-      if (pk.id.rfind("custom:", 0) == 0) uses_custom = true;
+      if (pk.id.rfind("eq:", 0) == 0) sel_eq = true;
+      if (pk.id.rfind("ev:", 0) == 0) sel_ev = true;
+      if (pk.id.rfind("custom:", 0) == 0) sel_custom = true;
     }
   }
-  if (uses_custom) {
-    const auto& cgs = q.custom_groups.empty() ? q.filter_spec.custom_groups : q.custom_groups;
-    for (const auto& cg : cgs)
-      if (!cg.expr.empty()) reads |= check_hand_filter(k, cg.expr).reads;
+  if (sel_custom) sel_reads |= custom_reads();
+  sel_eq |= (sel_reads & 2u) != 0;
+  sel_ev |= (sel_reads & 4u) != 0;
+
+  bool row_eq = false, row_ev = false, row_custom = false;
+  // Only inspect active group_by keys (g0, and g1 when flattened) so trailing unused keys do not trigger values.
+  const size_t active_g = std::min<size_t>(q.group_by.size(), q.flatten ? 2u : 1u);
+  for (size_t gi = 0; gi < active_g; ++gi) {
+    const std::string& g = q.group_by[gi];
+    if (g.rfind("eq:", 0) == 0 || g.rfind("eqq:", 0) == 0) row_eq = true;
+    if (g.rfind("ev:", 0) == 0) row_ev = true;
+    if (g == "custom" || g == "custom1") row_custom = true;
+  }
+  if (row_custom) {
+    const uint32_t r = custom_reads();
+    row_eq |= (r & 2u) != 0;
+    row_ev |= (r & 4u) != 0;
   }
   using F = api::HandTableField;
   auto asks = [&](F f) { return (q.fields & uint32_t(f)) != 0; };
@@ -766,16 +780,11 @@ api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
   const bool sort_ev = sk == "ev" || sk == "eqr" || sk.rfind("action_ev:", 0) == 0;
   const bool sort_eq = sk == "equity" || sk == "eqr";
   const bool want_blocks = asks(F::kBlocks);
-  const bool want_ev = asks(F::kEv) || asks(F::kActionEv) || asks(F::kEqr) || sort_ev || (reads & 4u) || group_ev;
-  const bool want_eq = asks(F::kEquity) || asks(F::kEqr) || sort_eq || (reads & 2u) || group_eq;
-
-  const std::shared_ptr<NodeData> d = node_data(*w, st);
-  if (!d) {
-    st.location = q.path;
-    page.status = st;
-    return page;
-  }
-  if (want_ev || want_eq) fill_values(*d, want_ev, want_eq);
+  row_ev |= asks(F::kEv) || asks(F::kActionEv) || asks(F::kEqr) || sort_ev;
+  row_eq |= asks(F::kEquity) || asks(F::kEqr) || sort_eq;
+  const bool split = !q.within_at.empty();
+  const bool want_ev = row_ev || (!split && sel_ev);
+  const bool want_eq = row_eq || (!split && sel_eq);
 
   if (hands_key_[size_t(seat)] == 0) {  // PL6's list key (hashed once per seat)
     const HandSet& hs = solver_->hands(seat);
@@ -783,42 +792,74 @@ api::HandTablePage OmahaBackend::query_hands(const api::HandTableQuery& q) {
     for (const HandIndex id : hs.ids) h = (h ^ id) * 1099511628211ull;
     hands_key_[size_t(seat)] = h ? h : 1;
   }
+  // One node's view of `seat` (its arrays live in `d`, which the node cache may share).
+  auto make_view = [&](const nav::Walk& wk, bool ev, bool eq, bool blocks, std::shared_ptr<NodeData>& d,
+                       HandQueryView& v) -> bool {
+    d = node_data(wk, st);
+    if (!d) return false;
+    if (ev || eq) fill_values(*d, ev, eq);
+    v.variant = spot_.variant;
+    v.board = d->board;
+    v.hands = &solver_->hands(seat);
+    v.hands_key = hands_key_[size_t(seat)];
+    v.reach = d->reach[size_t(seat)];
+    if (ev || eq || blocks) {
+      v.matchups = d->matchups[size_t(seat)];
+      const int opp = 1 - seat;
+      double opp_tot = 0.0;
+      for (float r : d->reach[size_t(opp)]) opp_tot += double(r);
+      v.opp_total_reach = opp_tot;
+    }
+    if (d->kind == NodeKind::kDecision && seat == d->actor) {
+      v.actions = d->actions;
+      v.strategy = d->strategy;
+      if (ev) v.action_ev = d->action_ev;
+    }
+    if (ev) v.ev = d->ev[size_t(seat)];
+    if (eq) v.equity = d->equity[size_t(seat)];
+    v.pot = d->pot;
+    {
+      const uint32_t it_tag = loaded_ ? ev_it_ : d->iteration;
+      uint64_t vk = 1469598103934665603ull;
+      auto mix = [&](uint64_t x) { vk = (vk ^ x) * 1099511628211ull; };
+      mix(uint64_t(wk.nodes.back()));
+      for (const Card c : d->board) mix(uint64_t(c) + 1);
+      mix(uint64_t(seat));
+      mix(uint64_t(it_tag));
+      v.values_key = vk ? vk : 1;
+    }
+    return true;
+  };
+
+  std::shared_ptr<NodeData> d;
   HandQueryView v;
-  v.variant = spot_.variant;
-  v.board = d->board;
-  v.hands = &solver_->hands(seat);
-  v.hands_key = hands_key_[size_t(seat)];
-  v.reach = d->reach[size_t(seat)];
-  if (want_ev || want_eq || want_blocks) {
-    v.matchups = d->matchups[size_t(seat)];
-    const int opp = 1 - seat;
-    double opp_tot = 0.0;
-    for (float r : d->reach[size_t(opp)]) opp_tot += double(r);
-    v.opp_total_reach = opp_tot;
-  }
-  if (d->kind == NodeKind::kDecision && seat == d->actor) {
-    v.actions = d->actions;
-    v.strategy = d->strategy;
-    if (want_ev) v.action_ev = d->action_ev;
-  }
-  if (want_ev) v.ev = d->ev[size_t(seat)];
-  if (want_eq) v.equity = d->equity[size_t(seat)];
-  v.pot = d->pot;
-  {
-    const uint32_t it_tag = loaded_ ? ev_it_ : d->iteration;
-    uint64_t vk = 1469598103934665603ull;
-    auto mix = [&](uint64_t x) { vk = (vk ^ x) * 1099511628211ull; };
-    mix(uint64_t(w->nodes.back()));
-    for (const Card c : d->board) mix(uint64_t(c) + 1);
-    mix(uint64_t(seat));
-    mix(uint64_t(it_tag));
-    v.values_key = vk ? vk : 1;
+  if (!make_view(*w, want_ev, want_eq, want_blocks, d, v)) {
+    st.location = q.path;
+    page.status = st;
+    return page;
   }
   {
     std::lock_guard lk(qh_mu_);
     if (!hq_cache_) hq_cache_ = std::make_unique<HandQueryCache>();
   }
-  page = gs::query_hands(v, q, *hq_cache_);
+  if (split) {  // PL7e: the group is selected at the within_at node
+    const auto ww = nav_->walk(q.within_at, st);
+    if (!ww) {
+      st.location = "within_at";
+      page.status = st;
+      return page;
+    }
+    std::shared_ptr<NodeData> wd;
+    HandQueryView wv;
+    if (!make_view(*ww, sel_ev, sel_eq, false, wd, wv)) {
+      st.location = "within_at";
+      page.status = st;
+      return page;
+    }
+    page = gs::query_hands(v, wv, q, *hq_cache_);
+  } else {
+    page = gs::query_hands(v, q, *hq_cache_);
+  }
   // At least 1 with EVs (a job built but not run serves the uniform profile's; NodeView's convention).
   if (page.status.ok() && !v.ev.empty())
     page.values_iteration = std::max<uint32_t>(1, loaded_ ? ev_it_ : d->iteration);

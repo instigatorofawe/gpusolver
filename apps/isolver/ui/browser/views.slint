@@ -124,6 +124,9 @@ component GridPane inherits VerticalLayout {
                 numbers-sample: secondary ? ViewsBridge.grid2-numbers-sample : ViewsBridge.grid-numbers-sample;
                 row-labels: secondary ? ViewsBridge.grid2-row-labels : ViewsBridge.grid-row-labels;
                 column-labels: secondary ? ViewsBridge.grid2-col-labels : ViewsBridge.grid-col-labels;
+                // PL7e Key cards (13 x 4): card-shaped cells at most, a suit-wide row strip.
+                max-cell-aspect: ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 3 ? 1.4 : 0;
+                row-label-width: ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 3 ? Size.control-h : 0px;
                 dimmed: BrowserNav.dim;
                 pinned-cell: secondary ? ViewsBridge.grid2-pinned-cell : ViewsBridge.pinned-cell;
                 empty-text: ViewsBridge.has-source ? "Loading…" : "No node";
@@ -144,7 +147,11 @@ component GridPane inherits VerticalLayout {
                     if (secondary) { ViewsBridge.grid2-cell-activated(c); } else { ViewsBridge.cell-activated(c); }
                 }
                 cell-toggled(c) => {
-                    if (secondary) { ViewsBridge.grid2-cell-toggled(c); } else { ViewsBridge.cell-toggled(c); }
+                    if (self.toggle-command) {
+                        if (secondary) { ViewsBridge.grid2-cell-command-clicked(c); } else { ViewsBridge.cell-command-clicked(c); }
+                    } else {
+                        if (secondary) { ViewsBridge.grid2-cell-toggled(c); } else { ViewsBridge.cell-toggled(c); }
+                    }
                     root.return-focus();
                 }
                 cell-activated(c) => {
@@ -219,6 +226,12 @@ component GridRegion inherits VerticalLayout {
     if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 1: Caption {
         vertical-stretch: 0;
         text: "upper right: top card suited · lower left: top card unsuited";
+        tone: Tone.muted;
+        overflow: elide;
+    }
+    if ViewsBridge.is-omaha && ViewsBridge.plo-hand-layout == 3: Caption {
+        vertical-stretch: 0;
+        text: "cell: the hands holding the card · corner: change vs the whole range";
         tone: Tone.muted;
         overflow: elide;
     }

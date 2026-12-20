@@ -19,6 +19,7 @@
 #include "app/exact_solves.hpp"
 #include "app/library.hpp"
 #include "app/library_model.hpp"  // StoreRef
+#include "app/plo_compare.hpp"    // PL7e-3
 #include "app/query_worker.hpp"
 #include "app/abstraction_builds.hpp"   // UA7
 #include "app/abstraction_library.hpp"  // UA7
@@ -188,8 +189,23 @@ class AppModel {
     gs::api::Status status;
     gs::api::NodeView before, after;
     std::string before_label, after_label;
+    // PL7e-3 (pl7e.md §4): a K-card hand space (PLO). Per-combo grids do not exist there: both sides answered
+    // query_hands with `plo_query` (the top level of the hand view's chain), at before_path / after_path for the
+    // actor. The sources, paths and suit map let the Compare window query again for another seat.
+    bool plo = false;
+    PloCompareQuery plo_query;
+    PloComparePages plo_pages;
+    SolutionRef before_source, after_source;
+    std::string before_path, after_path;
+    SuitPerm suit_map{0, 1, 2, 3};  // blueprint suit -> the exact solve's suit
+    // The solution seat of each row [OOP, IP] on each side (the blueprint's through the link's seat ids).
+    std::vector<int> before_seats, after_seats;
   };
   void compare_with_blueprint(Workspace& exact, std::function<void(const CrossCompare&)> done);
+  // PL7e-3: the same for a PLO exact solve with the hand view's chain, scope and filter (the one-argument form uses
+  // the node's default chain). For a hold'em window it is compare_with_blueprint(exact, done).
+  void compare_with_blueprint(Workspace& exact, const PloCompareQuery& query,
+                              std::function<void(const CrossCompare&)> done);
 
   // The session's exact solves (open windows and the ones saved and closed), refreshed from their windows.
   std::vector<ExactSolveRecord> exact_session() const;
@@ -202,6 +218,7 @@ class AppModel {
 
  private:
   WorkspaceEnv env();
+  void compare_impl(Workspace& exact, const PloCompareQuery* plo, std::function<void(const CrossCompare&)> done);
   void used(const std::filesystem::path& p);
   void restore_ui_state(Workspace& w, const std::filesystem::path& key);
   void switch_library(const std::filesystem::path& root);  // Settings ▸ Files ▸ library root changed

@@ -9,7 +9,8 @@
 #include <cmath>
 #include <vector>
 
-#include "gpusolver/api/poker.hpp"  // live_seat_view (UA1)
+#include "gpusolver/api/hand_query.hpp"  // PL7e: the hand-space runout report
+#include "gpusolver/api/poker.hpp"       // live_seat_view (UA1)
 #include "gsol/gsol.hpp"
 #include "nav/reach_mass.hpp"
 #include "spot/spot.hpp"
@@ -88,6 +89,31 @@ RunoutReport failed(const std::string& templ, Status st) {
   return r;
 }
 
+// Normalizes the rows' weights by `mass_total` and fills the average row (gui_contracts.md §4.3).
+void finish_report(RunoutReport& r, double mass_total) {
+  for (RunoutRow& row : r.rows)
+    if (row.available) row.weight = mass_total > 0 ? row.weight / mass_total : 0;
+
+  RunoutRow& a = r.average;
+  a.card = -1;
+  a.available = true;
+  a.state = CardState::kDealt;
+  a.representative = -1;
+  a.path = r.template_path;
+  a.weight = 1;
+  for (const RunoutRow& row : r.rows) {
+    if (!row.available) continue;
+    a.target_freq += row.weight * row.target_freq;
+    if (a.seat_combos.empty()) a.seat_combos.assign(row.seat_combos.size(), 0.0);
+    for (size_t s = 0; s < row.seat_combos.size() && s < a.seat_combos.size(); ++s)
+      a.seat_combos[s] += row.weight * row.seat_combos[s];
+  }
+  weighted_mean(a.action_freq, r.rows, &RunoutRow::action_freq);
+  weighted_mean(a.seat_ev, r.rows, &RunoutRow::seat_ev);
+  weighted_mean(a.seat_equity, r.rows, &RunoutRow::seat_equity);
+  weighted_mean(a.action_ev_avg, r.rows, &RunoutRow::action_ev_avg);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -96,6 +122,164 @@ RunoutReport failed(const std::string& templ, Status st) {
 bool holdem_variant(const Capabilities& c) {
   return std::find(c.variants.begin(), c.variants.end(), "nlhe") != c.variants.end();
 }
+
+bool hand_space_runouts(const Capabilities& c) {
+  return !c.preflop && c.max_seats <= 2 && c.hand_tables && !c.card_abstraction && !c.sampled;
+}
+
+namespace {
+
+constexpr int kDeck = 52;
+
+// PL7e (pl7e.md §3): the runout report of a solution whose node views carry no 1,326-combo arrays (exact PLO).
+// Per next card the target's range-level NodeView aggregates (seat hand counts, action frequencies; seat EV,
+// equity and action EVs from a query_hands total where the view leaves them out). The weight of card c is the
+// product of the seats' reach at the chance node without the hands holding c, one query_hands
+// group_by ["holds"] per seat: reach(all) - reach(holds:c). Unlike the hold'em report's joint reach mass it
+// leaves out the card overlap between the two seats' hands; target_freq is the same product's ratio.
+// A card whose target the backend cannot reach (kNotFound, kUnsupported) is an unavailable row.
+RunoutReport hand_space_report(session::SolveBackend& b, const RunoutQuery& q, const std::function<bool()>& cancelled,
+                               const std::string& deal_step, const std::string& prefix,
+                               const std::vector<std::string>& suffix) {
+  const std::string& t = q.path_template;
+  const ChanceView cv = b.chance(prefix);
+  if (!cv.status.ok()) return failed(t, cv.status);
+  if (cv.cards_per_deal != 1)
+    return failed(t, {Code::kUnsupported, "runout reports deal one card (the turn or the river), not a flop",
+                      deal_step});
+  const NodeView raw = b.node(reach_query(prefix));
+  if (!raw.status.ok()) return failed(t, raw.status);
+  if (raw.live_seats.size() > 2 || raw.flags.pot_players > 2)
+    return failed(t, {Code::kUnsupported, "runout reports need a heads-up pot (a three-way pot is played here)",
+                      deal_step});
+
+  // The seats' reach at the chance node, and the part of it held by the hands holding each card.
+  std::array<double, 2> total{};
+  std::array<std::array<double, kDeck>, 2> holding{};
+  for (int s = 0; s < 2; ++s) {
+    if (cancelled && cancelled()) return failed(t, {Code::kCancelled, "cancelled", t});
+    HandTableQuery hq;
+    hq.path = cv.path.empty() ? prefix : cv.path;
+    hq.seat = s;
+    hq.group_by = {"holds"};
+    hq.sort_key = "label";
+    hq.descending = false;
+    hq.limit = 64;
+    const HandTablePage p = b.query_hands(hq);
+    if (!p.status.ok()) return failed(t, p.status);
+    total[size_t(s)] = p.totals.reach;
+    for (const HandTableRow& row : p.rows)
+      if (row.order < uint64_t(kDeck)) holding[size_t(s)][size_t(row.order)] = row.reach;
+  }
+
+  RunoutReport r;
+  r.template_path = t;
+  r.chance_path = cv.path.empty() ? prefix : cv.path;
+  r.street = cv.street;
+  uint32_t qf = kReach;
+  if (q.fields & kStrategy) qf |= kStrategy;
+  if (q.fields & kValues) qf |= kValues | kActionValues;
+  if (q.fields & kEquity) qf |= kEquity;
+  double mass_total = 0;
+  bool first = true;
+  uint32_t page_values_it = 0;  // the values iteration of the query_hands totals used below
+  for (const CardOutcome& o : cv.cards) {
+    RunoutRow row;
+    row.card = o.card;
+    row.state = o.state;
+    row.representative = o.representative;
+    if (o.state != CardState::kDead && o.card >= 0 && o.card < kDeck) {
+      if (cancelled && cancelled()) return failed(t, {Code::kCancelled, "cancelled", t});
+      std::string target = child(prefix, "D" + card_name(o.card));
+      for (const std::string& s : suffix) target = child(target, s);
+      NodeQuery nq;
+      nq.path = target;
+      nq.fields = qf;
+      nq.allow_stale_values = q.allow_stale_values;
+      nq.with_line = false;
+      NavResult n = b.navigate(nq);
+      if (!n.status.ok()) {
+        if (n.status.code == Code::kNotFound || n.status.code == Code::kUnsupported) {
+          r.rows.push_back(std::move(row));  // e.g. a target past the save's streets: no data for this card
+          continue;
+        }
+        return failed(t, n.status);
+      }
+      n.node = live_seat_view(n.node);
+      std::array<double, 2> dealt{};
+      for (int s = 0; s < 2; ++s)
+        dealt[size_t(s)] = std::max(0.0, total[size_t(s)] - holding[size_t(s)][size_t(o.card)]);
+      const double m = dealt[0] * dealt[1];
+      mass_total += m;
+      row.available = true;
+      row.path = n.node.header.path.empty() ? target : n.node.header.path;
+      row.weight = m;  // normalized below
+      const DoubleVec& sc = n.node.seat_combos;
+      row.target_freq = suffix.empty() ? 1.0 : (m > 0 && sc.size() == 2) ? std::min(1.0, sc[0] * sc[1] / m) : 0;
+      row.seat_combos = sc;
+      const bool decision = n.node.header.kind == NodeKind::kDecision;
+      const int actor = n.node.header.actor;
+      if ((q.fields & kStrategy) && decision) row.action_freq = n.node.action_freq;
+      const bool want_ev = (q.fields & kValues) != 0, want_eq = (q.fields & kEquity) != 0;
+      if (want_ev) {
+        if (n.node.seat_ev.size() == 2) row.seat_ev = n.node.seat_ev;
+        if (decision && n.node.action_ev_avg.size() == n.node.header.actions.size())
+          row.action_ev_avg = n.node.action_ev_avg;
+      }
+      if (want_eq && n.node.seat_equity.size() == 2) row.seat_equity = n.node.seat_equity;
+      // The values the view leaves out: the seat totals of one query_hands per seat at the target.
+      const bool need_ev = want_ev && (row.seat_ev.empty() || (decision && row.action_ev_avg.empty()));
+      const bool need_eq = want_eq && row.seat_equity.empty();
+      if (need_ev || need_eq) {
+        DoubleVec ev(2, 0.0), eq(2, 0.0);
+        int got_ev = 0, got_eq = 0;  // seats answered (both or none: a report row holds both seats)
+        for (int s = 0; s < 2; ++s) {
+          if (cancelled && cancelled()) return failed(t, {Code::kCancelled, "cancelled", t});
+          HandTableQuery hq;
+          hq.path = row.path;
+          hq.seat = s;
+          hq.limit = 1;
+          if (need_ev) hq.fields |= uint32_t(HandTableField::kEv);
+          if (need_ev && decision && s == actor) hq.fields |= uint32_t(HandTableField::kActionEv);
+          if (need_eq) hq.fields |= uint32_t(HandTableField::kEquity);
+          const HandTablePage p = b.query_hands(hq);
+          if (!p.status.ok()) continue;
+          page_values_it = std::max(page_values_it, p.values_iteration);
+          if (p.available & uint32_t(HandTableField::kEv)) {
+            ev[size_t(s)] = p.totals.ev;
+            ++got_ev;
+          }
+          if (p.available & uint32_t(HandTableField::kEquity)) {
+            eq[size_t(s)] = p.totals.equity;
+            ++got_eq;
+          }
+          if ((p.available & uint32_t(HandTableField::kActionEv)) && decision && s == actor &&
+              row.action_ev_avg.empty() && p.totals.action_ev.size() == n.node.header.actions.size())
+            row.action_ev_avg = p.totals.action_ev;
+        }
+        if (need_ev && row.seat_ev.empty() && got_ev == 2) row.seat_ev = ev;
+        if (need_eq && got_eq == 2) row.seat_equity = eq;
+      }
+      if (first) {
+        first = false;
+        r.target_kind = n.node.header.kind;
+        r.actor = actor;
+        if (decision) r.actions = n.node.header.actions;
+        r.seats = n.node.seats;
+        r.iteration = n.node.iteration;
+        r.values_iteration = n.node.values_iteration;
+        r.values_stale = n.node.values_stale;
+        r.values_estimated = n.node.values_estimated;
+      }
+    }
+    r.rows.push_back(std::move(row));
+  }
+  if (r.values_iteration == 0) r.values_iteration = page_values_it;
+  finish_report(r, mass_total);
+  return r;
+}
+
+}  // namespace
 
 RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const std::function<bool()>& cancelled) {
   const std::string& t = q.path_template;
@@ -106,9 +290,12 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
   if (stars != 1) return failed(t, {Code::kInvalidArgument, "a runout template needs exactly one D* step", t});
   const std::string prefix = join_steps(steps, 0, at);
   const std::vector<std::string> suffix(steps.begin() + std::ptrdiff_t(at) + 1, steps.end());
-  if (!holdem_variant(b.capabilities()))  // PL4b: a PLO solution's node views have no 1,326-combo arrays
+  if (!holdem_variant(b.capabilities())) {  // PL4b: a PLO solution's node views have no 1,326-combo arrays
+    if (hand_space_runouts(b.capabilities()))  // PL7e: exact PLO, from its hand tables
+      return hand_space_report(b, q, cancelled, steps[at], prefix, suffix);
     return failed(t,
                   {Code::kUnsupported, "runout reports are available for hold'em solutions only", steps[at]});
+  }
 
   const ChanceView cv = b.chance(prefix);  // kNotFound (token), kInvalidArgument (not a chance node)
   if (!cv.status.ok()) return failed(t, cv.status);
@@ -195,27 +382,7 @@ RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const
     }
     r.rows.push_back(std::move(row));
   }
-  for (RunoutRow& row : r.rows)
-    if (row.available) row.weight = mass_total > 0 ? row.weight / mass_total : 0;
-
-  RunoutRow& a = r.average;
-  a.card = -1;
-  a.available = true;
-  a.state = CardState::kDealt;
-  a.representative = -1;
-  a.path = t;
-  a.weight = 1;
-  for (const RunoutRow& row : r.rows) {
-    if (!row.available) continue;
-    a.target_freq += row.weight * row.target_freq;
-    if (a.seat_combos.empty()) a.seat_combos.assign(row.seat_combos.size(), 0.0);
-    for (size_t s = 0; s < row.seat_combos.size() && s < a.seat_combos.size(); ++s)
-      a.seat_combos[s] += row.weight * row.seat_combos[s];
-  }
-  weighted_mean(a.action_freq, r.rows, &RunoutRow::action_freq);
-  weighted_mean(a.seat_ev, r.rows, &RunoutRow::seat_ev);
-  weighted_mean(a.seat_equity, r.rows, &RunoutRow::seat_equity);
-  weighted_mean(a.action_ev_avg, r.rows, &RunoutRow::action_ev_avg);
+  finish_report(r, mass_total);
   return r;
 }
 

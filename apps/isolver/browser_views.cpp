@@ -143,6 +143,7 @@ BrowserViews::~BrowserViews() {
   b.on_context_cell([](int) {});
   b.on_cell_clicked([](int) {});
   b.on_cell_toggled([](int) {});
+  b.on_cell_command_clicked([](int) {});
   b.on_cell_activated([](int) {});
   b.on_focus_moved([](int) {});
   b.on_freeze_changed([](bool) {});
@@ -164,6 +165,7 @@ BrowserViews::~BrowserViews() {
   b.on_grid2_cell_hovered([](int) {});
   b.on_grid2_cell_clicked([](int) {});
   b.on_grid2_cell_toggled([](int) {});
+  b.on_grid2_cell_command_clicked([](int) {});
   b.on_grid2_cell_activated([](int) {});
   b.on_grid2_focus_moved([](int) {});
   b.on_grid2_context_cell([](int) {});
@@ -290,7 +292,7 @@ void BrowserViews::on_grid_context(int grid_index, int cell) {
   apply_menus();
 }
 
-void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
+void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle, bool command) {
   host_.emit(std::string(toggle ? "cell-toggled:" : "cell-clicked:") + std::to_string(cell));
   if (is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses) {
     const bool dbl = ws_ && ws_->browser().view().is_double_grid();
@@ -298,12 +300,34 @@ void BrowserViews::on_grid_clicked(int grid_index, int cell, bool toggle) {
     if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
       const std::string& key = pg.cell_keys[size_t(cell)];
       const std::string& tip = size_t(cell) < pg.cell_tips.size() ? pg.cell_tips[size_t(cell)] : pg.cells[size_t(cell)].label;
+      // PL7e (pl7e.md §2, decision 5): on Key cards a plain click pins; ⌘-click filters to the hands holding
+      // the card; ⇧-click (the grid's other toggle) is a plain click there (the hand views have no selection).
+      if (plo_.layout() == gs::app::PloHandLayout::kKeyCards) {
+        if (command) {
+          if (const auto card = gs::app::key_card_of_key(key)) apply_key_card_filter(*card, true);
+          return;
+        }
+        toggle = false;
+      }
       if (interaction_.pinned == cell && !toggle) {
         interaction_.pinned = -1;
         plo_.clear_pin();
       } else {
         interaction_.pinned = cell;
         plo_.set_pinned(key, tip, false);
+        // PL7e: the cell's seat (Double Grid's second grid is the other seat's) and its name for Focus.
+        plo_pin_seat_ = plo_.seat();
+        if (dbl && grid_index == 1)  // pump_plo_grid2's seat: the first listed seat other than the hand view's
+          if (const auto* s = snapshot()) {
+            plo_pin_seat_ = plo_.seat() == 0 ? 1 : 0;
+            for (const int si : gs::app::panel_seats(s->node()))
+              if (si != plo_.seat()) {
+                plo_pin_seat_ = si;
+                break;
+              }
+          }
+        plo_pin_focus_label_ = tip;
+        plo_pin_focus_key_ = key;
       }
       bridge().set_pinned_cell(interaction_.pinned);
       pump_plo_queries();
@@ -324,6 +348,7 @@ void BrowserViews::on_grid_activated(int grid_index, int cell) {
     const bool dbl = ws_ && ws_->browser().view().is_double_grid();
     const GridModel& pg = (dbl && grid_index == 1) ? plo_grid2_ : plo_.active_grid();
     if (cell >= 0 && size_t(cell) < pg.cell_keys.size() && !pg.cell_keys[size_t(cell)].empty()) {
+      plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
       plo_.drill_into(pg.cell_keys[size_t(cell)], plo_.layout());
       interaction_.pinned = -1;
       pump_plo_queries();
@@ -611,12 +636,14 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   b.on_context_cell([this](int c) { on_grid_context(0, c); });
   b.on_cell_clicked([this](int c) { on_grid_clicked(0, c, false); });
   b.on_cell_toggled([this](int c) { on_grid_clicked(0, c, true); });
+  b.on_cell_command_clicked([this](int c) { on_grid_clicked(0, c, true, true); });
   b.on_cell_activated([this](int c) { on_grid_activated(0, c); });
   b.on_focus_moved([this](int c) { on_grid_focus_moved(0, c); });
   b.on_grid2_cell_hovered([this](int c) { on_grid_hovered(1, c); });
   b.on_grid2_context_cell([this](int c) { on_grid_context(1, c); });
   b.on_grid2_cell_clicked([this](int c) { on_grid_clicked(1, c, false); });
   b.on_grid2_cell_toggled([this](int c) { on_grid_clicked(1, c, true); });
+  b.on_grid2_cell_command_clicked([this](int c) { on_grid_clicked(1, c, true, true); });
   b.on_grid2_cell_activated([this](int c) { on_grid_activated(1, c); });
   b.on_grid2_focus_moved([this](int c) { on_grid_focus_moved(1, c); });
   b.on_small_tab_clicked([this](int i) {
@@ -670,8 +697,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       }
     }
     if (is_omaha_active()) {
-      plo_.set_action_filter(filter_);
-      pump_plo_queries();
+      sync_plo_action_filter();
       apply_plo_ui();
     }
     apply_grid();
@@ -716,8 +742,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     host_.emit("filter-cleared");
     filter_.clear();
     if (is_omaha_active()) {
-      plo_.set_action_filter(filter_);
-      pump_plo_queries();
+      sync_plo_action_filter();
       apply_plo_ui();
     }
     apply_grid();
@@ -792,7 +817,7 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
   // PL7b: PLO hand-view callbacks.
   b.on_plo_layout_selected([this](int l) {
     if (!ws_) return;
-    set_plo_layout(gs::app::PloHandLayout(std::clamp(l, 0, 2)));
+    set_plo_layout(gs::app::PloHandLayout(std::clamp(l, 0, 3)));
   });
   b.on_plo_chain_preset_selected([this](int i) {
     if (!ws_) return;
@@ -859,10 +884,14 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
     if (!ws_) return;
     const auto vr = plo_.table().row(r);
     if (!vr.loaded || !vr.row) return;
-    if (plo_.pinned_key() == vr.row->key)
+    if (plo_.pinned_key() == vr.row->key) {
       plo_.clear_pin();
-    else
+    } else {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+      plo_pin_seat_ = plo_.seat();
+      plo_pin_focus_label_ = plo_row_focus_label(r);
+      plo_pin_focus_key_ = vr.row->key;
+    }
     plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
     plo_table_model_->notify_all_changed();
     pump_plo_queries();
@@ -885,6 +914,9 @@ void BrowserViews::bind(gs::app::Workspace* ws) {
       apply_plo_ui();
     } else {
       plo_.set_pinned(vr.row->key, vr.row->label, vr.row->leaf);
+      plo_pin_seat_ = plo_.seat();
+      plo_pin_focus_label_ = plo_row_focus_label(r);
+      plo_pin_focus_key_ = vr.row->key;
       plo_table_model_->set_display_state(ws_->browser().grid_options(), filter_, plo_.pinned_key());
       plo_table_model_->notify_all_changed();
       pump_plo_queries();
@@ -1209,6 +1241,7 @@ void BrowserViews::apply_grid() {
   if (path != filter_path_) {
     filter_.clear();
     filter_path_ = path;
+    sync_plo_action_filter();  // before g1 below: Double Grid's Key cards grid may re-derive
   }
   const GridModel& g0 =
       is_omaha_active() && plo_.layout() != gs::app::PloHandLayout::kClasses
@@ -1272,8 +1305,11 @@ void BrowserViews::apply_grid() {
     o.mode = m;
     o.seat = g.seat;
     const gs::app::HeatScale scale =
-        is_omaha_active() ? (secondary ? plo_grid2_scale_ : plo_.table_heat_scale())
-                          : gs::app::value_scale(s->node(), o);
+        is_omaha_active()
+            ? (secondary ? plo_grid2_scale_
+                         : (plo_.layout() == gs::app::PloHandLayout::kKeyCards ? plo_.key_cards().heat_scale()
+                                                                               : plo_.table_heat_scale()))
+            : gs::app::value_scale(s->node(), o);
     feed.apply(gs::app::heat_legend(scale, o.mode, o.format, double(s->node().header.pot)));
     if (secondary) {
       b.set_grid2_heat_low(str(feed.low));
@@ -1324,6 +1360,25 @@ void BrowserViews::apply_menus() {
       e.enabled = menabled;
       return e;
     };
+    if (!plo_context_from_table_ && plo_.layout() == gs::app::PloHandLayout::kKeyCards) {
+      // PL7e (pl7e.md §2): Filter to hands holding A♥ · Filter to hands without A♥ · Copy row (TSV).
+      const bool dbl = ws_->browser().view().is_double_grid();
+      const GridModel& pg = (dbl && context_grid_ == 1) ? plo_grid2_ : plo_.active_grid();
+      const int card = gs::app::key_card_of_cell(context_cell_);
+      const bool dead = context_cell_ >= 0 && size_t(context_cell_) < pg.cells.size() &&
+                        pg.cells[size_t(context_cell_)].state == gs::app::CellState::kBlocked;
+      const std::string face = card >= 0 ? gs::app::card_face(card) : std::string("this card");
+      g0.push_back(mk("plo.key_card_tsv", "Copy row (TSV)", has_target));
+      // Only a card some hand of the seat holds under the filter: a dead or "not in range" card would empty the
+      // view (holding) or change nothing (without).
+      const bool filterable = card >= 0 && !dead && has_target;
+      g1.push_back(mk("plo.key_card_with", "Filter to hands holding " + face, filterable));
+      g1.push_back(mk("plo.key_card_without", "Filter to hands without " + face, filterable));
+      pk::sync(*menu_copy_, g0);
+      pk::sync(*menu_select_, g1);
+      pk::sync(*menu_later_, g2);
+      return;
+    }
     g0.push_back(mk("plo.copy_range", "Copy as range text", s != nullptr));
     g0.push_back(mk("plo.copy_tsv", "Copy rows (TSV)", s != nullptr && plo_.table().row_count() > 0));
     g1.push_back(mk("plo.filter_row", plo_context_from_table_ ? "Filter to this row" : "Filter to this cell", has_target));
@@ -1366,6 +1421,23 @@ void BrowserViews::cell_menu(std::string_view id) {
       if (!tsv.empty()) host_.copy(tsv, "hand class table");
       return;
     }
+    if (id == "plo.key_card_with" || id == "plo.key_card_without") {
+      const int card = gs::app::key_card_of_cell(context_cell_);
+      if (card >= 0) apply_key_card_filter(card, id == "plo.key_card_with");
+      return;
+    }
+    if (id == "plo.key_card_tsv") {
+      const bool dbl = ws_->browser().view().is_double_grid();
+      std::string tsv;
+      if (dbl && context_grid_ == 1) {
+        tsv = plo_grid2_key_cards_.row_tsv(context_cell_, s->node(), ws_->browser().grid_options());
+      } else {
+        tsv = plo_.key_cards().row_tsv(context_cell_, s->node(), ws_->browser().grid_options());
+      }
+      const int card = gs::app::key_card_of_cell(context_cell_);
+      if (!tsv.empty()) host_.copy(tsv, "hands holding " + (card >= 0 ? gs::app::card_face(card) : std::string()));
+      return;
+    }
     std::string key;
     if (plo_context_from_table_ || plo_.layout() == gs::app::PloHandLayout::kClasses) {
       const auto vr = plo_.table().row(plo_context_row_);
@@ -1377,6 +1449,7 @@ void BrowserViews::cell_menu(std::string_view id) {
     }
     if (key.empty()) return;
     if (id == "plo.drill_row") {
+      plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
       plo_.drill_into(key, plo_.layout());
       interaction_.pinned = -1;
       pump_plo_queries();
@@ -1395,6 +1468,7 @@ void BrowserViews::cell_menu(std::string_view id) {
         if (!rf.empty()) {
           expr = rf;
         } else {
+          plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
           plo_.drill_into(key, plo_.layout());
           pump_plo_queries();
           apply_plo_ui();
@@ -1404,6 +1478,7 @@ void BrowserViews::cell_menu(std::string_view id) {
       } else if (expr.starts_with("hand:")) {
         expr = "{" + expr.substr(5) + "}";
       } else {
+        plo_pin_focus_key_.clear();  // PL7e: a drill-in pins the hand view's row
         plo_.drill_into(key, plo_.layout());
         pump_plo_queries();
         apply_plo_ui();
@@ -1479,6 +1554,7 @@ void BrowserViews::cell_menu(std::string_view id) {
 // The combo tiles and the Combos table of GridInteraction::detail_class().
 void BrowserViews::apply_combo() {
   if (!ws_) return;
+  notify_focus_offer();  // PL7e: a pin or navigation may change what the Runouts window can focus on
   if (is_omaha_active()) {
     apply_plo_detail();
     return;
@@ -1613,6 +1689,55 @@ void BrowserViews::apply_combo_vs_box() {
   b.set_combo_box_has_data(m.has_data);
 }
 
+// ---- PL7e: what the Runouts window can focus on -------------------------------------------------------------
+
+gs::app::RunoutFocusTarget BrowserViews::runout_focus_offer() const {
+  gs::app::RunoutFocusTarget t;
+  if (!ws_ || !snapshot()) return t;
+  if (is_omaha_active()) {
+    if (plo_.pinned_key().empty()) return t;
+    t.key = plo_.pinned_key();
+    // The label and seat a click recorded belong to that click's key only: a pin made another way (a drill-in
+    // from a cell or the context menu) is the hand view's own row, under the PLO state's label.
+    const bool clicked = !plo_pin_focus_key_.empty() && plo_pin_focus_key_ == t.key;
+    t.label = clicked && !plo_pin_focus_label_.empty() ? plo_pin_focus_label_ : plo_.pinned_label();
+    t.seat = clicked && plo_pin_seat_ >= 0 ? plo_pin_seat_ : plo_.seat();
+    t.filter = plo_compiled_filter_text();
+    t.at_path = plo_.node().header.path;  // the group's hands are the ones pinned here (within_at)
+    t.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
+    return t;
+  }
+  const int cls = interaction_.pinned;
+  if (cls < 0 || cls >= gs::app::kNumClasses) return t;
+  t.hand_class = cls;
+  t.label = gs::app::class_table()[size_t(cls)].name;
+  t.seat = active_seat();
+  return t;
+}
+
+void BrowserViews::notify_focus_offer() {
+  if (plo_.pinned_key().empty()) plo_pin_focus_key_.clear();  // the click's label and seat went with its pin
+  gs::app::RunoutFocusTarget now = runout_focus_offer();
+  if (now.same(focus_offer_)) return;
+  focus_offer_ = std::move(now);
+  if (on_focus_offer_changed) on_focus_offer_changed();
+}
+
+std::string BrowserViews::plo_row_focus_label(int r) const {
+  std::vector<std::string> parts;
+  const auto& tbl = plo_.table();
+  for (int i = r; i >= 0; i = tbl.parent_row(i)) {
+    const auto vr = tbl.row(i);
+    if (!vr.loaded || !vr.row) break;
+    parts.insert(parts.begin(), vr.row->label);
+  }
+  const auto& crumbs = plo_.breadcrumb();
+  for (size_t i = crumbs.size(); i-- > 1;) parts.insert(parts.begin(), crumbs[i].label);
+  std::string out;
+  for (const auto& p : parts) out += (out.empty() ? "" : " · ") + p;
+  return out;
+}
+
 void BrowserViews::escape() {
   if (is_omaha_active()) {
     if (!plo_.pinned_key().empty()) {
@@ -1634,6 +1759,10 @@ void BrowserViews::escape() {
   if (interaction_.clear()) {
   } else if (!filter_.empty()) {
     filter_.clear();
+    if (is_omaha_active()) {
+      sync_plo_action_filter();
+      apply_plo_ui();
+    }
   } else if (has_hand_filter()) {
     set_filter({}, true);
     return;
@@ -2150,6 +2279,8 @@ bool BrowserViews::command(std::string_view id) {
     set_plo_layout(gs::app::PloHandLayout::kTopTwo);
   } else if (id == "view.hand_layout.made_draw") {
     set_plo_layout(gs::app::PloHandLayout::kMadeDraw);
+  } else if (id == "view.hand_layout.key_cards") {
+    set_plo_layout(gs::app::PloHandLayout::kKeyCards);
   } else if (id == "analysis.range_explorer") {
     if (ws_->active_layout() == gs::app::ActiveBrowserLayout::kSmall) {
       ws_->set_small_main_tab(1);
@@ -2212,9 +2343,53 @@ std::string BrowserViews::plo_compiled_filter_text() const {
   return compiled.text;
 }
 
+gs::app::PloCompareQuery BrowserViews::plo_compare_query() const {
+  gs::app::PloCompareQuery q;
+  if (!plo_.chain().empty()) q.chain = plo_.chain();
+  q.within = plo_.root_within();
+  q.filter = plo_compiled_filter_text();
+  q.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
+  return q;
+}
+
 bool BrowserViews::plo_made_draw_enabled() const {
   const auto* s = snapshot();
   return is_omaha_active() && s && gs::app::plo_layout_available(gs::app::PloHandLayout::kMadeDraw, s->node());
+}
+
+bool BrowserViews::plo_key_cards_enabled() const {
+  const auto* s = snapshot();
+  return is_omaha_active() && s && gs::app::plo_layout_available(gs::app::PloHandLayout::kKeyCards, s->node());
+}
+
+void BrowserViews::apply_key_card_filter(int card, bool holding) {
+  if (!ws_ || !is_omaha_active()) return;
+  const std::string variant = plo_variant();
+  host_.emit(std::string("key-card-filter:") + (holding ? "with:" : "without:") + gs::app::card_name(card));
+  set_filter(gs::app::with_key_card(ws_->browser().view().filter, card, gs::app::hand_cards_for_variant(variant),
+                                    holding, variant, active_custom_groups()),
+             true);
+}
+
+void BrowserViews::sync_plo_action_filter() {
+  if (!ws_ || !is_omaha_active()) return;
+  plo_.set_action_filter(filter_);
+  rederive_plo_grid2_key_cards();
+  pump_plo_queries();
+}
+
+void BrowserViews::rederive_plo_grid2_key_cards() {
+  if (!ws_ || plo_.layout() != gs::app::PloHandLayout::kKeyCards || !plo_grid2_key_cards_.has_page()) return;
+  const auto* s = snapshot();
+  const int seat2 = plo_grid2_key_cards_seat_;
+  // A page of another node waits for its re-query (pump_plo_grid2): its action indices mean nothing here.
+  if (!s || seat2 < 0 || s->node().header.path != plo_grid2_key_cards_path_) return;
+  gs::app::GridOptions o = ws_->browser().grid_options();
+  o.seat = seat2;
+  o.mode = gs::app::double_grid_seat_mode(o.mode, seat2, s->node().header.actor);
+  plo_grid2_key_cards_.rederive(s->node(), o, seat2, filter_);
+  plo_grid2_ = plo_grid2_key_cards_.grid();
+  plo_grid2_scale_ = plo_grid2_key_cards_.heat_scale();
 }
 
 void BrowserViews::set_plo_layout(gs::app::PloHandLayout layout) {
@@ -2236,6 +2411,7 @@ void BrowserViews::sync_plo_state() {
     plo_lane_->fetch_add(1, std::memory_order_relaxed);
     plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
     plo_grid2_ = {};
+    plo_grid2_key_cards_.clear();
     plo_grid2_key_.clear();
     plo_.clear();
     plo_table_model_->apply_changes();
@@ -2269,6 +2445,7 @@ void BrowserViews::pump_plo_grid2() {
       plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed);
       plo_grid2_key_.clear();
       plo_grid2_ = {};
+      plo_grid2_key_cards_.clear();
     }
     return;
   }
@@ -2294,9 +2471,10 @@ void BrowserViews::pump_plo_grid2() {
   const uint32_t fields = uint32_t(gs::api::HandTableField::kEv) | uint32_t(gs::api::HandTableField::kActionEv) |
                           uint32_t(gs::api::HandTableField::kEquity);
   gs::api::HandTableQuery q =
-      plo_.layout() == gs::app::PloHandLayout::kTopTwo
-          ? gs::app::top2s_query(node.header.path, seat2, filt, fields, 0)
-          : gs::app::made_draw_query(node.header.path, seat2, filt, fields, 0);
+      plo_.layout() == gs::app::PloHandLayout::kTopTwo     ? gs::app::top2s_query(node.header.path, seat2, filt, fields, 0)
+      : plo_.layout() == gs::app::PloHandLayout::kKeyCards ? gs::app::key_cards_query(node.header.path, seat2, filt,
+                                                                                     fields | uint32_t(gs::api::HandTableField::kFreq), 0)
+                                                           : gs::app::made_draw_query(node.header.path, seat2, filt, fields, 0);
   q.custom_groups = gs::app::to_api_custom_groups(active_custom_groups());
 
   const uint64_t ep = plo_grid2_lane_->fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2330,15 +2508,23 @@ void BrowserViews::pump_plo_grid2() {
             (seat2 >= 0 && size_t(seat2) < snap->node().seat_ev.size()) ? snap->node().seat_ev[size_t(seat2)] : 0.0;
         plo_grid2_scale_ = gs::app::value_heat_scale(o.mode, vals, range_ev, double(snap->node().header.pot),
                                                      o.palette.heat);
-        if (layout == gs::app::PloHandLayout::kTopTwo)
+        if (layout == gs::app::PloHandLayout::kTopTwo) {
           plo_grid2_ = gs::app::build_top2s_grid(snap->node(), page, o, seat2);
-        else
+        } else if (layout == gs::app::PloHandLayout::kKeyCards) {
+          plo_grid2_key_cards_.set_page(snap->node(), page, o, seat2, filter_);
+          plo_grid2_key_cards_path_ = snap->node().header.path;
+          plo_grid2_key_cards_seat_ = seat2;
+          plo_grid2_ = plo_grid2_key_cards_.grid();
+          plo_grid2_scale_ = plo_grid2_key_cards_.heat_scale();
+        } else {
           plo_grid2_ = gs::app::build_made_draw_grid(snap->node(), page, o, seat2);
+        }
         apply_grid();
       });
 }
 
 void BrowserViews::pump_plo_queries() {
+  notify_focus_offer();  // PL7e: every PLO pin change ends here
   if (!ws_ || !ws_->browser().source() || !ws_->browser().supports_hand_tables()) return;
   auto& bm = ws_->browser();
   const uint64_t ep = plo_lane_->load(std::memory_order_relaxed);
@@ -2379,6 +2565,7 @@ void BrowserViews::apply_plo_ui() {
   b.set_is_omaha(is_omaha_active());
   b.set_plo_hand_layout(int(plo_.layout()));
   b.set_plo_made_draw_enabled(plo_made_draw_enabled());
+  b.set_plo_key_cards_enabled(plo_key_cards_enabled());
   b.set_plo_sort_key(str(plo_.sort_key()));
   b.set_plo_sort_descending(plo_.sort_descending());
   b.set_plo_totals_text(str(plo_.totals_text()));

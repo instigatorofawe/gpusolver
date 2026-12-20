@@ -2,8 +2,10 @@
 // on an OmahaSolver node (G2), the PLO filter grammar (G3), the per-board cache bound (G4).
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <random>
 #include <string>
@@ -1045,4 +1047,233 @@ TEST(pl6x_api_edge_cases_and_spec_additions) {
       gs_api_job_release(j);
     }
   }
+}
+
+// ---- PL7e (docs/design/pl7e.md §2): the "holds" group key ----
+
+namespace {
+
+// Brute-force "holds" rows: every present hand adds its aggregates to the row of each card it holds.
+std::map<uint64_t, BruteRow> brute_holds(const Synth& s) {
+  const CardMask bm = mask_of_cards(s.board);
+  const size_t m = size_t(s.hs.size()), na = s.actions.size();
+  std::map<uint64_t, BruteRow> out;
+  for (size_t i = 0; i < m; ++i) {
+    if ((s.hs.masks[i] & bm) || s.reach[i] <= 0) continue;
+    const HoleCards& h = s.hs.cards[i];
+    for (int c = 0; c < h.k; ++c) {
+      BruteRow& r = out[uint64_t(h.c[size_t(c)])];
+      if (r.rs.empty()) r.rs.assign(na, 0), r.ws.assign(na, 0), r.wsa.assign(na, 0);
+      const double re = s.reach[i], w = re * s.matchups[i];
+      ++r.hands;
+      r.combos += s.hs.weights[i];
+      r.reach += re;
+      r.w += w;
+      r.wev += w * s.ev[i];
+      r.weq += w * s.equity[i];
+      for (size_t a = 0; a < na; ++a) {
+        r.rs[a] += re * s.strategy[a * m + i];
+        r.ws[a] += w * s.strategy[a * m + i];
+        r.wsa[a] += w * s.strategy[a * m + i] * s.action_ev[a * m + i];
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+// holds: one overlapping row per held card (brute force), board cards give no row, keys / labels / order,
+// `within` = holds:<card>, single-level only, hold'em and PLO5 hand spaces, preflop.
+TEST(pl7e_holds_group_key) {
+  HandQueryCache cache;
+  for (const char* board : {"Kh9h4c", "Kh9h4c2d", "Kh9h4c2d7h"}) {
+    const Synth s = make_synth(Variant::kPlo4, board, 3000, 71);
+    const HandQueryView v = s.view();
+    HandTableQuery q;
+    q.group_by = {"holds"};
+    q.fields = kAllFields;
+    const HandTablePage p = all_rows(v, q, cache);
+    CHECK(p.status.ok());
+    CHECK(p.overlapping);
+    CHECK(rows_match(p, brute_holds(s), 100));
+    const CardMask bm = mask_of_cards(s.board);
+    uint32_t held = 0;
+    for (const auto& r : p.rows) {
+      CHECK(r.order < 52 && !(bm & card_bit(Card(r.order))));  // board cards give no row
+      CHECK(r.key == "holds:" + card_string(Card(r.order)));
+      CHECK(!r.leaf);
+      held += r.hands;
+    }
+    CHECK_EQ(held, 4 * p.totals.hands);  // each hand sits in its 4 card rows
+    CHECK(p.total_rows <= uint64_t(52 - s.board.size()));
+  }
+
+  // Labels, label order, `within`.
+  const Synth s = make_synth(Variant::kPlo4, "Kh9h4c", 3000, 72);
+  const HandQueryView v = s.view();
+  HandTableQuery q;
+  q.group_by = {"holds"};
+  q.sort_key = "label";
+  q.descending = false;
+  q.fields = kAllFields;
+  const HandTablePage p = all_rows(v, q, cache);
+  CHECK(p.status.ok() && !p.rows.empty());
+  for (size_t i = 1; i < p.rows.size(); ++i) CHECK(p.rows[i - 1].order < p.rows[i].order);
+  const gs::api::HandTableRow* ah = nullptr;
+  for (const auto& r : p.rows)
+    if (r.key == "holds:Ah") ah = &r;
+  CHECK(ah != nullptr);
+  if (ah) {
+    CHECK(ah->label == "A\xE2\x99\xA5");  // A♥
+    CHECK_EQ(ah->order, uint64_t(*parse_card("Ah")));
+    // within = holds:Ah lists exactly the row's hands; a grouped level below it sums to the row.
+    HandTableQuery w;
+    w.within = "holds:Ah";
+    w.fields = kAllFields;
+    const HandTablePage hp = all_rows(v, w, cache);
+    CHECK(hp.status.ok());
+    CHECK_EQ(hp.total_rows, uint64_t(ah->hands));
+    CHECK(rel_close(hp.totals.reach, ah->reach, 1e-9));
+    CHECK(rel_close(hp.totals.ev, ah->ev, 1e-9));
+    for (const auto& r : hp.rows) {
+      CHECK(r.key.rfind("holds:Ah/hand:", 0) == 0);
+      CHECK(r.label.find("Ah") != std::string::npos);
+    }
+    w.group_by = {"made"};
+    const HandTablePage mp = all_rows(v, w, cache);
+    CHECK(mp.status.ok());
+    uint32_t sum = 0;
+    for (const auto& r : mp.rows) {
+      sum += r.hands;
+      CHECK(r.key.rfind("holds:Ah/made:", 0) == 0);
+    }
+    CHECK_EQ(sum, ah->hands);
+  }
+  // A board card's row does not exist: a stale `within` (kNotFound); malformed card keys: kInvalidArgument.
+  {
+    HandTableQuery w;
+    w.within = "holds:Kh";
+    CHECK(query_hands(v, w, cache).status.code == gs::api::Code::kNotFound);
+    for (const char* bad : {"holds:ah", "holds:AH", "holds:A", "holds:Ahh", "holds:1h", "holds:"}) {
+      w.within = bad;
+      const auto st = query_hands(v, w, cache).status;
+      CHECK(st.code == gs::api::Code::kInvalidArgument && st.location == "within");
+    }
+  }
+  // Single level only (also flattened).
+  for (const auto& chain : {std::vector<std::string>{"holds", "made"}, std::vector<std::string>{"made", "holds"}}) {
+    HandTableQuery c;
+    c.group_by = chain;
+    auto st = query_hands(v, c, cache).status;
+    CHECK(st.code == gs::api::Code::kInvalidArgument);
+    CHECK(st.location == (chain[0] == "holds" ? "group_by/0" : "group_by/1"));
+    c.flatten = true;
+    st = query_hands(v, c, cache).status;
+    CHECK(st.code == gs::api::Code::kInvalidArgument);
+  }
+  // Under a filter: only the filtered hands count; a card no filtered hand holds has no row.
+  {
+    HandTableQuery f;
+    f.group_by = {"holds"};
+    f.filter = "AA**";
+    const HandTablePage fp = all_rows(v, f, cache);
+    CHECK(fp.status.ok());
+    const PloRangeExpr aa = PloRangeExpr::parse("AA**", 4);
+    uint32_t n = 0;
+    for (size_t i = 0; i < size_t(s.hs.size()); ++i)
+      if (!(s.hs.masks[i] & mask_of_cards(s.board)) && s.reach[i] > 0 && aa.match(s.hs.cards[i]) > 0) ++n;
+    CHECK_EQ(fp.totals.hands, n);
+    uint32_t aces = 0;
+    for (const auto& r : fp.rows)
+      if (rank_of(Card(r.order)) == 12) aces += r.hands;
+    CHECK(aces >= 2 * n);  // every hand holds at least two aces
+  }
+
+  // PLO5 and hold'em hand spaces; preflop (no board).
+  const Synth s5 = make_synth(Variant::kPlo5, "Ts9s4c8d2h", 1500, 73);
+  q = HandTableQuery{};
+  q.group_by = {"holds"};
+  q.fields = kAllFields;
+  const HandTablePage p5 = all_rows(s5.view(), q, cache);
+  CHECK(rows_match(p5, brute_holds(s5), 100));
+  uint32_t held5 = 0;
+  for (const auto& r : p5.rows) held5 += r.hands;
+  CHECK_EQ(held5, 5 * p5.totals.hands);
+  const Synth s2 = make_synth(Variant::kNlhe, "Ts9s4c", 300, 74);
+  const HandTablePage p2 = all_rows(s2.view(), q, cache);
+  CHECK(p2.status.ok());
+  CHECK(rows_match(p2, brute_holds(s2), 100));
+  uint32_t held2 = 0;
+  for (const auto& r : p2.rows) held2 += r.hands;
+  CHECK_EQ(held2, 2 * p2.totals.hands);
+  q.within = "holds:As";
+  q.group_by = {};
+  CHECK(query_hands(s2.view(), q, cache).status.ok());
+  const Synth sp = make_synth(Variant::kPlo4, "", 2000, 75);
+  q = HandTableQuery{};
+  q.group_by = {"holds"};
+  q.fields = kAllFields;
+  CHECK(rows_match(all_rows(sp.view(), q, cache), brute_holds(sp), 100));
+
+  // The key is listed (additive: last).
+  const gs::api::StringVec keys = gs::api::hand_group_keys();
+  CHECK(!keys.empty() && keys.back() == "holds");
+}
+
+// The cost of "holds" on a PLO4 flop-sized hand set (every hand off the board: 211,876), measured once and
+// reported, not gated (pl7e.md §2: target <= 16 ms per query on the real engine).
+TEST(pl7e_holds_cost) {
+  const std::vector<Card> board = board_of("Kh9h4c");
+  const HandSpace space(4);
+  std::vector<float> dense(space.size(), 1.0f);
+  const HandSet hs = hand_set_from_dense(space, dense, mask_of_cards(board));
+  CHECK_EQ(hs.size(), 211876);
+  const size_t n = size_t(hs.size()), na = 3;
+  std::mt19937_64 rng(76);
+  std::uniform_real_distribution<float> u01(0.f, 1.f);
+  std::vector<float> reach(n), matchups(n), ev(n), eq(n), strat(na * n), aev(na * n);
+  for (size_t i = 0; i < n; ++i) {
+    reach[i] = u01(rng);
+    matchups[i] = 1 + 100 * u01(rng);
+    ev[i] = 100 * u01(rng) - 20;
+    eq[i] = u01(rng);
+    float sum = 0;
+    for (size_t a = 0; a < na; ++a) sum += strat[a * n + i] = u01(rng) + 0.01f;
+    for (size_t a = 0; a < na; ++a) strat[a * n + i] /= sum, aev[a * n + i] = 80 * u01(rng) - 10;
+  }
+  HandQueryView v;
+  v.variant = Variant::kPlo4;
+  v.board = board;
+  v.hands = &hs;
+  v.reach = reach;
+  v.matchups = matchups;
+  v.actions = {"X", "B50", "B100"};
+  v.strategy = strat;
+  v.ev = ev;
+  v.equity = eq;
+  v.action_ev = aev;
+  v.pot = 100;
+  HandQueryCache cache;
+  HandTableQuery q;
+  q.group_by = {"holds"};
+  q.sort_key = "label";
+  q.descending = false;
+  q.limit = 52;
+  q.fields = uint32_t(HandTableField::kFreq) | uint32_t(HandTableField::kEv);  // the Key cards tab's Strategy view
+  const auto t0 = std::chrono::steady_clock::now();
+  const HandTablePage p = query_hands(v, q, cache);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(p.status.ok());
+  CHECK_EQ(p.total_rows, uint64_t(49));
+  CHECK_EQ(p.totals.hands, uint32_t(n));
+  uint32_t held = 0;
+  for (const auto& r : p.rows) held += r.hands;
+  CHECK_EQ(held, uint32_t(4 * n));
+  q.fields = kAllFields;
+  const auto t1 = std::chrono::steady_clock::now();
+  CHECK(query_hands(v, q, cache).status.ok());
+  const double ms_all = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+  std::printf("  holds on a PLO4 flop (%zu hands): %.1f ms (freq + EV), %.1f ms (all fields); target <= 16 ms\n", n,
+              ms, ms_all);
 }

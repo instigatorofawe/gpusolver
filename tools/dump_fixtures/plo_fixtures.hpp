@@ -4,6 +4,7 @@
 // across compilers).
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -21,5 +22,18 @@ struct Page {
 // fixed number of iterations (the engine's results do not depend on the thread count) and answers the fixture
 // queries. Empty with `error` set on failure.
 std::vector<Page> make(std::string& error);
+
+// PL7e (pl7e.md §3): the C7 runout report of exact PLO (tests/fixtures/plo/api/runouts_plo4.json): the turn
+// spot of make() (Jc8d5d2s, 20 iterations), template "X/X/D*" (the river after check-check: OOP to act),
+// kStrategy | kValues | kEquity. status not ok with `error` set on failure.
+struct Report {
+  std::string file;
+  std::string path_template;
+  uint32_t fields = 0;
+  RunoutReport report;
+};
+// `inspect` (optional) sees the solved turn solution and its report before the solution is released, so a test can check the report against
+// it without solving the spot again.
+Report make_runouts(std::string& error, const std::function<void(Solution&, const RunoutReport&)>& inspect = {});
 
 }  // namespace gs::api::plo_fixtures

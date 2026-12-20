@@ -78,6 +78,35 @@ component FilterChip inherits Rectangle {
     area := TouchArea { clicked => { root.toggled(); } }
 }
 
+// PL7e (pl7e.md §3): "Focus: <pinned group>" — a toggle chip with a tooltip.
+component FocusChip inherits Rectangle {
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> active: false;
+    callback toggled();
+    height: Size.control-h;
+    width: focus-txt.preferred-width + Space.md;
+    border-radius: Radius.chip;
+    border-width: Stroke.hairline;
+    border-color: active ? Accent.base : Border.control;
+    background: active ? Accent.base : focus-area.has-hover ? Surface.base : Surface.control;
+    accessible-role: AccessibleRole.button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: active;
+    accessible-action-default => { root.toggled(); }
+    focus-txt := Caption {
+        text: root.label;
+        tone: root.active ? Tone.on-accent : Tone.primary;
+        font-weight: root.active ? Type.semibold : Type.regular;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    focus-area := TouchArea { clicked => { root.toggled(); } }
+    if root.tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+}
+
 component MatrixCell inherits Rectangle {
     in property <RunoutCellData> cell;
     in property <bool> is-strategy: false;
@@ -272,6 +301,15 @@ export component RunoutsWindow inherits AppWindowBase {
     in-out property <bool> follow-browser: true;
     in-out property <int> active-tab: 0;  // 0 Grid, 1 Table
 
+    // PL7e group focus: the chip (shown while a group is pinned in the Browser or focus is on), its progress
+    in property <bool> focus-available: false;
+    in property <bool> focus-on: false;
+    in property <string> focus-label;     // "Focus: Top set · Nut FD"
+    in property <string> focus-tip;
+    in property <bool> focus-loading: false;
+    in property <float> focus-progress: 0;  // 0..1: the cards answered
+    in property <string> focus-status;    // "12 / 48 cards"
+
     // Metrics & filters
     in property <[RunoutMetricData]> metrics;
     in property <int> filter-tags: 0;
@@ -298,6 +336,7 @@ export component RunoutsWindow inherits AppWindowBase {
 
     // Table tab
     in property <[string]> table-columns;
+    in property <[string]> table-column-tips;  // PL7e: per column ("" = none)
     in property <int> table-sort-column: 0;
     in property <bool> table-sort-descending: true;
     in property <RunoutTableRowData> table-average-row;
@@ -319,6 +358,7 @@ export component RunoutsWindow inherits AppWindowBase {
     callback refresh-requested();
     callback tab-changed(int);
     callback close-requested();
+    callback focus-toggled();
 
     public function focus-window() { root-keys.focus(); }
 
@@ -362,6 +402,12 @@ export component RunoutsWindow inherits AppWindowBase {
                 HorizontalLayout {
                     spacing: Space.sm;
                     alignment: end;
+                    if root.focus-available: FocusChip {
+                        label: root.focus-label;
+                        tip: root.focus-tip;
+                        active: root.focus-on;
+                        toggled => { root.hovered-detail = ""; root.focus-toggled(); }
+                    }
                     follow-cb := CheckBox {
                         text: "Follow Browser";
                         checked: root.follow-browser;
@@ -384,6 +430,29 @@ export component RunoutsWindow inherits AppWindowBase {
                         text: "Table";
                         active: root.active-tab == 1;
                         clicked => { root.hovered-detail = ""; root.active-tab = 1; root.tab-changed(1); }
+                    }
+                }
+            }
+
+            // ---- PL7e: group focus progress (one query per next card, filled as they come)
+            if root.focus-on && root.focus-status != "": HorizontalLayout {
+                spacing: Space.sm;
+                Caption {
+                    text: root.focus-status;
+                    tone: root.focus-loading ? Tone.link : Tone.muted;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: Space.xs;
+                    border-radius: Radius.chip;
+                    background: Surface.control;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * Math.clamp(root.focus-progress, 0, 1);
+                        height: parent.height;
+                        border-radius: Radius.chip;
+                        background: Accent.base;
                     }
                 }
             }
@@ -705,6 +774,9 @@ export component RunoutsWindow inherits AppWindowBase {
                                         overflow: elide;
                                     }
                                     hdr-area := TouchArea { clicked => { root.table-sort-requested(ci); } }
+                                    if ci < root.table-column-tips.length && root.table-column-tips[ci] != "": Tooltip {
+                                        text: @markdown("\{root.table-column-tips[ci]}");
+                                    }
                                 }
                             }
                         }

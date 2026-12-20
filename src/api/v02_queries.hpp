@@ -21,11 +21,16 @@ namespace gs::api::detail {
 // The runout report of q.path_template from the backend's v0.1 queries: one chance() and one node() at the
 // chance node, then one navigate() per available card (gui_contracts.md §4.3). `cancelled` is polled between
 // cards (the facade's watermark check): when it turns true the answer is kCancelled.
-// A backend whose capabilities do not list "nlhe" (a PLO solution, pl4.md §11.3) answers kUnsupported: the
-// report reads 1,326-combo node views.
+// A backend whose capabilities do not list "nlhe" (a PLO solution, pl4.md §11.3) is served by the hand-space
+// path when hand_space_runouts() holds (PL7e, pl7e.md §3: range-level child NodeView aggregates, weights from
+// query_hands "holds" at the chance node); any other one answers kUnsupported.
 RunoutReport runout_report(session::SolveBackend& b, const RunoutQuery& q, const std::function<bool()>& cancelled);
-// Whether capabilities list the hold'em variant (PL4b: runout reports are hold'em only).
+// Whether capabilities list the hold'em variant (PL4b: the 1,326-combo runout report).
 bool holdem_variant(const Capabilities& c);
+// PL7e (pl7e.md §3): whether a solution without 1,326-combo node views gets runout reports from its hand
+// tables: a heads-up postflop solution with hand_tables that is exact (no card abstraction, not sampled; the
+// PLO4 blueprint keeps runouts off).
+bool hand_space_runouts(const Capabilities& c);
 
 // Fills NodeHeader::line_freq on `r` (every line header, and the node's header) from node() reach queries,
 // for a backend that left them at -1 although the query asked kLineFreq. `path` is the query's path.

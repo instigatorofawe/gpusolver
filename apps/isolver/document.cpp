@@ -668,13 +668,16 @@ MenuState Document::menu_state(std::string_view id) const {
                 (id == "view.layout.large" && mode == gs::app::BrowserLayoutMode::kLarge) ||
                 (id == "view.layout.small" && mode == gs::app::BrowserLayoutMode::kSmall);
   } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
-             id == "view.hand_layout.made_draw") {
+             id == "view.hand_layout.made_draw" || id == "view.hand_layout.key_cards") {
     const bool omaha = src && (w.browser().is_omaha() || w.omaha());
-    m.enabled = omaha && (id != "view.hand_layout.made_draw" || views_.plo_made_draw_enabled());
+    // Made x draw and Key cards (PL7e): postflop nodes only.
+    m.enabled = omaha && (id != "view.hand_layout.made_draw" || views_.plo_made_draw_enabled()) &&
+                (id != "view.hand_layout.key_cards" || views_.plo_key_cards_enabled());
     const auto cur = views_.plo_hand_layout();
     m.checked = omaha && ((id == "view.hand_layout.classes" && cur == gs::app::PloHandLayout::kClasses) ||
                           (id == "view.hand_layout.top_two" && cur == gs::app::PloHandLayout::kTopTwo) ||
-                          (id == "view.hand_layout.made_draw" && cur == gs::app::PloHandLayout::kMadeDraw));
+                          (id == "view.hand_layout.made_draw" && cur == gs::app::PloHandLayout::kMadeDraw) ||
+                          (id == "view.hand_layout.key_cards" && cur == gs::app::PloHandLayout::kKeyCards));
   } else if (id == "analysis.node_locking") {
     // UA1 / MC18 (gui_contracts.md §4.15): in a preflop document the node's flags decide (a live nlhe_mccfr job's
     // preflop decisions lock by hand class; an opened file shows the locks it holds read-only); heads-up documents
@@ -692,7 +695,10 @@ MenuState Document::menu_state(std::string_view id) const {
   } else if (id == "analysis.from_blueprint") {
     m.enabled = src && w.exact_link().has_value();
   } else if (id == "analysis.compare_blueprint") {
-    m.enabled = src && w.exact_link().has_value() && !w.omaha() && !w.browser().is_omaha();
+    // PL7e-3: PLO exact solves too (the compare table of the hand view's groups).
+    m.enabled = src && gs::app::plo_compare_blueprint_applies(w.exact_link().has_value(),
+                                                              w.omaha() || w.browser().is_omaha(),
+                                                              w.browser().supports_hand_tables());
   } else if (id == "analysis.solve_further") {
     const gs::app::ExactLink* l = ws_->exact_link_state();
     m.enabled = l && l->offer_solve_further && !solving();
@@ -755,9 +761,8 @@ void Document::command(std::string_view id) {
       set_status(why);  // UA4
     } else if (id == "analysis.runouts" || id == "view.runout_strip") {
       if (const std::string reason = ws_->runouts_disabled_reason(); !reason.empty()) set_status(reason);
-    } else if ((id == "analysis.compare_nodes" || id == "analysis.compare_blueprint") &&
-               (ws_->omaha() || ws_->browser().is_omaha())) {
-      set_status("Compare Nodes is not available for this game");
+    } else if (id == "analysis.compare_nodes" && (ws_->omaha() || ws_->browser().is_omaha())) {
+      set_status(gs::app::kPloCompareNodesReason);  // PL7e-3
     } else if (id == "analysis.node_locking") {
       if (const auto* snap = ws_->browser().snapshot()) {
         if (const auto acc = ws_->node_lock_access(snap->node()); !acc.reason.empty()) set_status(acc.reason);
@@ -870,7 +875,7 @@ bool Document::shell_command(std::string_view id) {
     else if (const std::string reason = w.runouts_disabled_reason(); !reason.empty())
       set_status(reason);
   } else if (id == "view.hand_layout.classes" || id == "view.hand_layout.top_two" ||
-             id == "view.hand_layout.made_draw") {
+             id == "view.hand_layout.made_draw" || id == "view.hand_layout.key_cards") {
     w.set_tab(Tab::kBrowser);
     apply_view();
     views_.command(id);
@@ -1660,15 +1665,22 @@ std::optional<Document::TabGeometry> Document::link_button_geometry(std::string_
 void Document::compare_with_blueprint() {
   if (!ws_ || closing_ || !compare_nodes_) return;
   std::weak_ptr<bool> alive = alive_;
-  app_.model().compare_with_blueprint(*ws_, [this, alive](const gs::app::AppModel::CrossCompare& c) {
+  auto done = [this, alive](const gs::app::AppModel::CrossCompare& c) {
     if (alive.expired() || !ws_ || closing_ || !compare_nodes_) return;
     if (!c.status.ok()) {
       set_status("Compare with Blueprint: " + (c.status.message.empty() ? std::string("failed") : c.status.message));
       return;
     }
     emit("compare-blueprint:" + c.before.header.path + "|" + c.after.header.path);
-    compare_nodes_->open_pair(c.before, c.after, c.before_label, c.after_label, false);
-  });
+    if (c.plo)
+      compare_nodes_->open_plo(c);  // PL7e-3: the compare table of the hand view's groups
+    else
+      compare_nodes_->open_pair(c.before, c.after, c.before_label, c.after_label, false);
+  };
+  if (ws_->omaha() || ws_->browser().is_omaha())
+    app_.model().compare_with_blueprint(*ws_, views_.plo_compare_query(), std::move(done));
+  else
+    app_.model().compare_with_blueprint(*ws_, std::move(done));
 }
 
 void Document::sync_status() {

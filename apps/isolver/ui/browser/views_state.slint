@@ -335,8 +335,9 @@ export global ViewsBridge {
     in property <string> customize-errors;
     // ---- PL7b: PLO Browser hand views (Classes | Top two | Made x draw, Hands paging). Off for NLHE.
     in property <bool> is-omaha: false;
-    in property <int> plo-hand-layout: 0;            // 0 Classes, 1 Top two, 2 Made x draw
+    in property <int> plo-hand-layout: 0;            // 0 Classes, 1 Top two, 2 Made x draw, 3 Key cards (PL7e)
     in property <bool> plo-made-draw-enabled: false; // postflop nodes only
+    in property <bool> plo-key-cards-enabled: false; // PL7e: postflop nodes only
     in property <[string]> plo-chain-presets;
     in-out property <int> plo-chain-preset-index: 0;
     in property <[PloCrumbData]> plo-breadcrumbs;
@@ -370,6 +371,7 @@ export global ViewsBridge {
     callback cell-hovered(int);
     callback cell-clicked(int);
     callback cell-toggled(int);
+    callback cell-command-clicked(int);         // ⌘ / Ctrl-click (PL7e): cell-toggled for every view but Key cards
     callback cell-activated(int);
     callback focus-moved(int);
     callback freeze-changed(bool);
@@ -399,6 +401,7 @@ export global ViewsBridge {
     callback grid2-cell-hovered(int);
     callback grid2-cell-clicked(int);
     callback grid2-cell-toggled(int);
+    callback grid2-cell-command-clicked(int);
     callback grid2-cell-activated(int);
     callback grid2-focus-moved(int);
     callback grid2-context-cell(int);

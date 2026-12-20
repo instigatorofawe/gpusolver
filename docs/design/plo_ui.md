@@ -433,7 +433,9 @@ gui.md §2.9) can reuse the component. Deferred to PL7e to keep PL7 near budget 
   node locks." (built, ruled out by the engine: rule 2). Blueprint bucket nodes keep `NodeLockAccess`'s existing
   read-only reason.
 - **Compare Nodes:** disabled with "Compare Nodes is not available for this game" in PL7; PL7e rebuilds it on
-  HandClassTable (before / after / diff columns per group row).
+  HandClassTable (before / after / diff columns per group row). As built (PL7e-3, pl7e.md §4): Compare with
+  Blueprint opens the compare table for a PLO exact solve with a blueprint link; Compare Nodes stays off with
+  "Compare Nodes compares a node before and after node locks; this engine does not support node locks."
 - **Node CSV export (⇧⌘E):** exports the hand view's current chain and filter; "All hands" pages through
   `group_by=[]` in a background job with progress.
 - **Action-box right-click "copy the range taking it":** copies class-weighted PL2 text, weights rounded to 1%,
