@@ -9,7 +9,7 @@ target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_api gpusolver_mccf
 # build's native one (gs::HybridSolver) behind the full-width trainer's engine factory.
 target_link_libraries(gpusolver_mccfr_tests PRIVATE gpusolver_hybrid_host gpusolver_gpu)
 target_compile_definitions(gpusolver_mccfr_tests PRIVATE GPUSOLVER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-gs_add_suite_test(gpusolver_mccfr_tests)  # four shards in ASan / UBSan builds (cmake/GpusolverSanitize.cmake)
+gs_add_suite_test(gpusolver_mccfr_tests SHARDS 6)  # six shards in ASan / UBSan builds (cmake/GpusolverSanitize.cmake)
 
 # V2 (preflop_scope.md §6; mc6.md §5): ES-MCCFR on heads-up push/fold 10 bb, 1e7 iterations, NashConv
 # <= 5e-4 bb with |value - v*| <= NashConv; deterministic mode bitwise the same at 1, 4 and 12 threads and

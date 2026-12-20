@@ -20,14 +20,21 @@ set(GPUSOLVER_SANITIZE "" CACHE STRING
   "Sanitizers to build with: '' (off), 'address,undefined', 'address', 'undefined' or 'thread'")
 set_property(CACHE GPUSOLVER_SANITIZE PROPERTY STRINGS "" "address,undefined" "address" "undefined" "thread")
 
-# gs_add_suite_test(<target>): the ctest entry of a self-registering test binary (tests/test_main.cpp). In an
-# ASan / UBSan build, where the large binaries outgrew one entry's time limit (gpusolver_tests 5,053 s and
-# gpusolver_mccfr_tests 4,640 s in the nightly full run, 2026-12-12), it is four entries <target>_shard<i>of4,
-# each running every fourth case (`--shard i/4`), which ctest -j can also run side by side.
+# gs_add_suite_test(<target> [SHARDS <n>]): the ctest entry of a self-registering test binary (tests/test_main.cpp).
+# In an ASan / UBSan build, where the large binaries outgrew one entry's time limit (gpusolver_tests 5,053 s and
+# gpusolver_mccfr_tests 4,640 s in the nightly full run, 2026-12-12), it is <n> entries <target>_shard<i>of<n>
+# (default 4), each running every n-th case (`--shard i/n`), which ctest -j can also run side by side.
+# gpusolver_mccfr_tests uses 6: its slowest of four shards reached 3,088 s of the 3,600 s limit on 2026-12-19 and
+# timed out once on a slower runner.
 function(gs_add_suite_test target)
+  cmake_parse_arguments(PARSE_ARGV 1 _gs "" "SHARDS" "")
+  if(NOT _gs_SHARDS)
+    set(_gs_SHARDS 4)
+  endif()
   if(GPUSOLVER_SANITIZE MATCHES "address|undefined")
-    foreach(i RANGE 0 3)
-      add_test(NAME ${target}_shard${i}of4 COMMAND ${target} --shard ${i}/4)
+    math(EXPR _last "${_gs_SHARDS} - 1")
+    foreach(i RANGE 0 ${_last})
+      add_test(NAME ${target}_shard${i}of${_gs_SHARDS} COMMAND ${target} --shard ${i}/${_gs_SHARDS})
     endforeach()
   else()
     add_test(NAME ${target} COMMAND ${target})

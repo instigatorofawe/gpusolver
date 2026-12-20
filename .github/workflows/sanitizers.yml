@@ -38,7 +38,8 @@ jobs:
   asan-ubsan:
     name: asan+ubsan (linux x86-64 clang, ${{ (github.event_name == 'schedule' || inputs.full) && 'full' || 'fast subset' }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # The full run took 137 min on 2026-12-19 (main's nightly) and ran past 150 on a slower runner the same day.
+    timeout-minutes: 180
     env:
       FULL: ${{ (github.event_name == 'schedule' || inputs.full) && '1' || '0' }}
     steps:
@@ -76,8 +77,8 @@ jobs:
 
       # The test preset sets ASAN_OPTIONS / UBSAN_OPTIONS / LSAN_OPTIONS and GPUSOLVER_TEST_TIME_SCALE.
       # GPUSOLVER_TEST_TIMES: each case's wall time (-V shows it for passing entries too). gpusolver_tests and
-      # gpusolver_mccfr_tests run as four shards each in this build (gs_add_suite_test): whole, they took 5,053 s
-      # and 4,640 s on 2026-12-12, past the 3,600 s limit.
+      # gpusolver_mccfr_tests run as four and six shards in this build (gs_add_suite_test): whole, they took
+      # 5,053 s and 4,640 s on 2026-12-12, past the 3,600 s limit.
       - name: Test (full suite)
         if: env.FULL == '1'
         env:
