@@ -132,7 +132,7 @@ std::vector<Page> make(std::string& error) {
   return out;
 }
 
-Report make_runouts(std::string& error) {
+Report make_runouts(std::string& error, const std::function<void(Solution&, const RunoutReport&)>& inspect) {
   Report r{"runouts_plo4.json", "X/X/D*", kStrategy | kValues | kEquity, {}};
   Job* job = nullptr;
   Solution* sol = solve(turn_spot(), 20, job, error);
@@ -144,6 +144,7 @@ Report make_runouts(std::string& error) {
   }
   r.report = sol->runouts(r.path_template, r.fields);
   if (!r.report.status.ok()) error = "runouts " + r.path_template + ": " + r.report.status.message;
+  else if (inspect) inspect(*sol, r.report);
   gs_api_solution_release(sol);
   gs_api_job_release(job);
   return r;

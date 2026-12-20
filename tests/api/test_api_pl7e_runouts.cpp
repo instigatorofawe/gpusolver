@@ -225,38 +225,36 @@ TEST(api_pl7e_runouts_stub) {
 // root only), and the report matches the committed C7 fixture within a tolerance.
 TEST(api_pl7e_runouts_fixture) {
   std::string error;
-  const plo_fixtures::Report rep = plo_fixtures::make_runouts(error);
+  bool inspected = false;
+  // The checks run on the fixture's own solution (one solve: this case is among the slowest under ASan).
+  const plo_fixtures::Report rep = plo_fixtures::make_runouts(error, [&](Solution& sol, const RunoutReport& report) {
+    inspected = true;
+    CHECK(sol.capabilities().runouts);
+    check_report_shape(report, sol);
+    // A row's values are the seat totals of query_hands at its target.
+    for (const RunoutRow& r : report.rows) {
+      if (!r.available) continue;
+      for (int s = 0; s < 2; ++s) {
+        HandTableQuery q;
+        q.path = r.path;
+        q.seat = s;
+        q.limit = 1;
+        q.fields = uint32_t(HandTableField::kEv) | uint32_t(HandTableField::kEquity);
+        const HandTablePage p = sol.query_hands(q);
+        CHECK(p.status.ok());
+        CHECK(rel(r.seat_ev[size_t(s)], p.totals.ev, 1e-9));
+        CHECK(rel(r.seat_equity[size_t(s)], p.totals.equity, 1e-9));
+      }
+      break;
+    }
+  });
   CHECK(rep.report.status.ok());
   if (!rep.report.status.ok()) {
     std::printf("  %s\n", error.c_str());
     return;
   }
-  {
-    JobRef job(built(gs::spot::kOmahaEngineId, turn_spot(), 20));
-    CHECK(bool(job));
-    if (job) {
-      SolRef sol(job->solution());
-      CHECK(sol->capabilities().runouts);
-      check_report_shape(rep.report, *sol.p);
-      // A row's values are the seat totals of query_hands at its target.
-      for (const RunoutRow& r : rep.report.rows) {
-        if (!r.available) continue;
-        for (int s = 0; s < 2; ++s) {
-          HandTableQuery q;
-          q.path = r.path;
-          q.seat = s;
-          q.limit = 1;
-          q.fields = uint32_t(HandTableField::kEv) | uint32_t(HandTableField::kEquity);
-          const HandTablePage p = sol->query_hands(q);
-          CHECK(p.status.ok());
-          CHECK(rel(r.seat_ev[size_t(s)], p.totals.ev, 1e-9));
-          CHECK(rel(r.seat_equity[size_t(s)], p.totals.equity, 1e-9));
-        }
-        break;
-      }
-      CHECK(rep.report.values_iteration >= 1);
-    }
-  }
+  CHECK(inspected);
+  CHECK(rep.report.values_iteration >= 1);
   const std::string path = std::string(GPUSOLVER_SOURCE_DIR) + "/tests/fixtures/plo/api/" + rep.file;
   std::ifstream f(path, std::ios::binary);
   CHECK(f.good());

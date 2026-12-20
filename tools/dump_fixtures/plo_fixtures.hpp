@@ -4,6 +4,7 @@
 // across compilers).
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,8 @@ struct Report {
   uint32_t fields = 0;
   RunoutReport report;
 };
-Report make_runouts(std::string& error);
+// `inspect` (optional) sees the solved turn solution and its report before the solution is released, so a test can check the report against
+// it without solving the spot again.
+Report make_runouts(std::string& error, const std::function<void(Solution&, const RunoutReport&)>& inspect = {});
 
 }  // namespace gs::api::plo_fixtures
