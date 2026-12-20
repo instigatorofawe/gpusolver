@@ -123,8 +123,12 @@ jobs:
           git diff --exit-code --stat tests/fixtures/api
 
   # The CUDA hybrid backend (docs/design/mp_p4b.md §7.1): NVIDIA's nvcc and runtime headers, no driver or GPU.
-  # Builds all five architectures and runs ctest: gpusolver_cuda_tests exits 77 (skipped) without a device and
-  # the hybrid paths fall back to cpu, so this checks the compile and the no-device paths.
+  # Builds everything for all five architectures, then runs only the tests whose code a CUDA build changes
+  # (GPUSOLVER_HAS_CUDA / GPUSOLVER_HAS_GPU_DEVICE: hu_backend, fw_engines, the hybrid and PLO offload seams,
+  # the CLI's backend fallback): gpusolver_cuda_tests exits 77 (skipped) without a device and the hybrid paths
+  # fall back to cpu, so this checks the compile and the no-device paths. The rest of ctest is the same code as
+  # the linux x86-64 job's and ran there (2026-12-20: the full ctest here took 33 min after an 11 min cold build
+  # and ran past the 45 min limit).
   cuda-compile:
     needs: skip-check
     if: >
@@ -161,8 +165,11 @@ jobs:
       - name: Build
         run: cmake --build --preset linux-clang-cuda
 
-      - name: Test
-        run: ctest --preset linux-clang-cuda
+      - name: Test (the CUDA-dependent cases)
+        run: |
+          ctest --preset linux-clang-cuda -R '^(gpusolver_cuda_tests|isolver_)' -E '^isolver_eval$'
+          ./build/linux-clang-cuda/tests/gpusolver_tests hybrid_ plo_offload api_hu_ api_gqos api_values api_solver api_e7b
+          ./build/linux-clang-cuda/tests/mccfr_engine/gpusolver_mccfr_tests mc11c_fw_gpu pl14_
 
   # macOS: this job is also the macOS engine job (full build incl. bench, full ctest, schemas, C7 fixtures),
   # so a run needs one macOS runner. macOS needs Xcode 26: Xcode 16's libc++ has no floating-point
