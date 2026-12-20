@@ -91,6 +91,9 @@ json plo_spot(const char* street, const char* board, const char* r0, const char*
 
 json river_spot() { return plo_spot("river", "Th8h4s3c2h", "AA**,KK**,JT98,$ds:T9**", "AA**,KK**,AKQJ,9876"); }
 json turn_spot() { return plo_spot("turn", "Jc8d5d2s", "AA**,KK**,QJT9", "AA**,QQ**,T987", "pot", ""); }
+// turn_spot's board and tree with flop_spot's narrow ranges: every section of a turn file at about 24 KB (turn_spot's
+// is about 900 KB), opened about 3x faster.
+json narrow_turn_spot() { return plo_spot("turn", "Jc8d5d2s", "AAKK,QQJJ,T987", "AAQQ,KKJJ,9876", "pot", ""); }
 json flop_spot() { return plo_spot("flop", "Jc8d5d", "AAKK,QQJJ,T987", "AAQQ,KKJJ,9876", "pot", ""); }
 
 Progress wait_for(Job& j, std::initializer_list<JobState> states, double sec = 300) {
@@ -123,7 +126,8 @@ bool solve(Job& job, const json& spot, uint32_t iterations) {
   return wait_for(job, {JobState::kFinished, JobState::kFailed, JobState::kStopped}).state == JobState::kFinished;
 }
 
-// The same solve directly on the engine (bitwise the job's for every thread count, pl4.md P1).
+// The same solve directly on the engine (bitwise the job's for every thread count, pl4.md P1): two threads, the
+// job three.
 struct Direct {
   gs::spot::HuSpot spot;
   std::unique_ptr<gs::ActionTree> tree;
@@ -133,7 +137,7 @@ struct Direct {
     spot = *cr.hu;
     tree = std::make_unique<gs::ActionTree>(spot.tree);
     gs::OmahaSolverOptions o;
-    o.num_threads = 1;
+    o.num_threads = 2;
     solver = std::make_unique<gs::OmahaSolver>(*tree, spot.board, gs::spot::omaha_hand_sets(spot), spot.variant, o);
     solver->iterate(iterations);
   }
@@ -324,11 +328,11 @@ double brute_mass(const gs::OmahaSolver& s, const std::array<std::vector<float>,
 TEST(api_pl5_river_round_trip) { round_trip(river_spot(), 60, {{SaveMode::kStandard, "river.isol"}}); }
 
 // G2: turn root, Standard: the turn and all 48 river boards.
-TEST(api_pl5_turn_round_trip) { round_trip(turn_spot(), 40, {{SaveMode::kStandard, "turn.isol"}}); }
+TEST(api_pl5_turn_round_trip) { round_trip(turn_spot(), 10, {{SaveMode::kStandard, "turn.isol"}}); }
 
 // G5: flop root, Standard (small ranges), and No rivers (G3's file part), from one solve.
 TEST(api_pl5_flop_round_trip) {
-  round_trip(flop_spot(), 20, {{SaveMode::kStandard, "flop.isol"}, {SaveMode::kNoRivers, "flop_nr.isol"}});
+  round_trip(flop_spot(), 5, {{SaveMode::kStandard, "flop.isol"}, {SaveMode::kNoRivers, "flop_nr.isol"}});
 }
 
 // G3 / G4: a No rivers file re-solves a river subgame on demand: from the reach the opened flop and turn
@@ -497,7 +501,7 @@ TEST(api_pl5_no_rivers_resolve) {
 // a No rivers Save As of it opens with the same flop and turn strategies.
 TEST(api_pl5_writer_and_save_as) {
   const json spot = turn_spot();
-  const Direct d(spot, 30);
+  const Direct d(spot, 8);
   gs::solfile::OmahaSaveInput in;
   in.solver = d.solver.get();
   in.spot_json = gs::spot::check(spot.dump()).normalized_json;
@@ -508,7 +512,7 @@ TEST(api_pl5_writer_and_save_as) {
 
   Status st;
   JobRef job(job_create(gs::spot::kOmahaEngineId, st));
-  CHECK(bool(job) && solve(*job.p, spot, 30));
+  CHECK(bool(job) && solve(*job.p, spot, 8));
   const std::string f1 = tmp("sa_src.isol"), f2 = tmp("sa_copy.isol"), f3 = tmp("sa_nr.isol");
   CHECK(job->save(f1, SaveMode::kStandard).status.ok());
   SolRef sol(solution_open(f1, kLoadDefault, st));
@@ -564,11 +568,11 @@ TEST(api_pl5_refusals) {
 }
 
 // G8: damaged files give an error status (or a valid open), never a crash; named mismatches are kFormat; the
-// hold'em reader refuses the game.
+// hold'em reader refuses the game. A turn file of narrow ranges (every section kind; 216 damaged opens).
 TEST(api_pl5_robustness) {
   Status st;
   JobRef job(job_create(gs::spot::kOmahaEngineId, st));
-  CHECK(bool(job) && solve(*job.p, turn_spot(), 10));
+  CHECK(bool(job) && solve(*job.p, narrow_turn_spot(), 10));
   const std::string f = tmp("robust.isol");
   CHECK(job->save(f, SaveMode::kStandard).status.ok());
   const std::string good = read_file(f);

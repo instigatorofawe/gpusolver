@@ -27,6 +27,7 @@
 #include "mccfr_engine/omaha_table_buckets.hpp"
 #include "mccfr_engine/variant_engine.hpp"
 #include "pl8_testing.hpp"
+#include "plo_table_testing.hpp"
 #include "test_framework.hpp"
 
 using namespace gs;
@@ -211,22 +212,10 @@ TEST(pl10_harness_bucketed_turn_es_and_t0) {
 // ---------------------------------------------------------------------------
 
 TEST(pl10_harness_pv7_blueprint_t1_t0_t3) {
-  const auto flop = cards_of("Kd7h2c");
-  const std::array<Card, 3> f3 = {flop[0], flop[1], flop[2]};
-  auto pool = pl8test::pool_of(2);
-
-  ca::OmahaBuildConfig bcfg;
-  bcfg.hole_cards = 4;
-  bcfg.flop_buckets = 8;
-  bcfg.turn_buckets = 16;
-  bcfg.river_buckets = 16;
-  bcfg.max_iters = 20;
-  bcfg.flop_runouts = 8;
-  bcfg.check_samples = {0, 0, 0};
-  bcfg.seed = 23;
-  bcfg.flops = {f3};
-  auto abs_ptr = std::make_shared<ca::OmahaAbstraction>(ca::build_omaha_abstraction(bcfg, pool.get()));
-  auto buckets = vm::table_bucketing(abs_ptr);
+  // The shared reduced PL9 table (plo_table_testing.hpp; built once per process) and its flop.
+  const std::array<Card, 3> f3 = plotable::the_flop();
+  const std::vector<Card> flop(f3.begin(), f3.end());
+  const auto buckets = plotable::reduced_buckets();
 
   const auto spot = pl8test::spot("plo4", "pl", {1000, 1000}, pl8test::pot_rules(), 0, false,
                                   nlohmann::json::array({pl8test::small_entry("a")}));
@@ -291,22 +280,10 @@ TEST(pl10_harness_pv7_blueprint_t1_t0_t3) {
 // ---------------------------------------------------------------------------
 
 TEST(pl10_harness_extract_blueprint_root_ranges_multiseat) {
-  const auto flop = cards_of("Kd7h2c");
-  const std::array<Card, 3> f3 = {flop[0], flop[1], flop[2]};
-  auto pool = pl8test::pool_of(2);
-
-  ca::OmahaBuildConfig bcfg;
-  bcfg.hole_cards = 4;
-  bcfg.flop_buckets = 8;
-  bcfg.turn_buckets = 8;
-  bcfg.river_buckets = 8;
-  bcfg.max_iters = 10;
-  bcfg.flop_runouts = 4;
-  bcfg.check_samples = {0, 0, 0};
-  bcfg.seed = 29;
-  bcfg.flops = {f3};
-  auto abs_ptr = std::make_shared<ca::OmahaAbstraction>(ca::build_omaha_abstraction(bcfg, pool.get()));
-  auto buckets = vm::table_bucketing(abs_ptr);
+  // The shared reduced PL9 table (plo_table_testing.hpp; built once per process) and its flop.
+  const std::array<Card, 3> f3 = plotable::the_flop();
+  const std::vector<Card> flop(f3.begin(), f3.end());
+  const auto buckets = plotable::reduced_buckets();
 
   const auto spot = pl8test::spot("plo4", "pl", {1000, 1000, 1000}, pl8test::pot_rules(), 0, false,
                                   nlohmann::json::array({pl8test::small_entry("a")}));

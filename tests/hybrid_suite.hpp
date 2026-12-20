@@ -281,8 +281,10 @@ EvalDiff compare_eval_paths(H& h) {
 // a partial and a full offload, unraked and raked (raked: the exploitability also needs current_values), and
 // after the host wrote a profile (set_average_strategy: the device's copy must be updated first). A device
 // without evaluation kernels (Metal) stays on the CPU path: gpu_evaluation() is false, values bitwise.
+// `checkpoints`: the iteration counts compared (early, mid, late); the host-emulated device (test_hybrid_host.cpp)
+// passes smaller ones (its arithmetic is the CPU's).
 template <class H, class Make = Construct<H>>
-void device_evaluation_matches_cpu_path(double tol, Make make = {}) {
+void device_evaluation_matches_cpu_path(double tol, Make make = {}, std::array<int, 3> checkpoints = {1, 8, 40}) {
   struct Spot {
     const char* name;
     TreeConfig cfg;
@@ -315,7 +317,7 @@ void device_evaluation_matches_cpu_path(double tol, Make make = {}) {
         continue;
       }
       int done = 0;
-      for (const int it : {1, 8, 40}) {
+      for (const int it : checkpoints) {
         h.iterate(it - done);
         done = it;
         const EvalDiff d = compare_eval_paths(h);

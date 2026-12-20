@@ -22,6 +22,7 @@
 #include "mccfr_engine/omaha_table_buckets.hpp"
 #include "mccfr_engine/variant_game.hpp"
 #include "pl8_testing.hpp"
+#include "plo_table_testing.hpp"
 #include "temp_dir.hpp"
 #include "test_framework.hpp"
 
@@ -33,34 +34,10 @@ using nlohmann::json;
 
 namespace {
 
-std::array<Card, 3> the_flop() { return {*gs::parse_card("Jh"), *gs::parse_card("8h"), *gs::parse_card("4c")}; }
-
-// One flop and its whole turn / river closure, small budgets, sampled flop runouts: seconds to build.
-const std::shared_ptr<const ca::OmahaAbstraction>& reduced_table() {
-  static const std::shared_ptr<const ca::OmahaAbstraction> a = [] {
-    ca::OmahaBuildConfig cfg;
-    cfg.preset = "test";
-    cfg.flop_buckets = 8;
-    cfg.turn_buckets = 16;
-    cfg.river_buckets = 24;
-    cfg.flop_runouts = 24;
-    cfg.max_iters = 20;
-    cfg.fit_per_bucket = 64;
-    cfg.check_samples = {0, 0, 0};
-    cfg.flops = {the_flop()};
-    gs::ThreadPoolOptions po;
-    po.num_threads = 4;
-    gs::ThreadPool pool(po);
-    const auto t0 = std::chrono::steady_clock::now();
-    auto r = std::make_shared<const ca::OmahaAbstraction>(ca::build_omaha_abstraction(cfg, &pool));
-    std::printf("  reduced PLO4 table (1 flop closure): %.2f s, dense buckets %u / %u / %u, %s\n",
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                r->num_dense_buckets(Street::kFlop), r->num_dense_buckets(Street::kTurn),
-                r->num_dense_buckets(Street::kRiver), r->fingerprint().c_str());
-    return r;
-  }();
-  return a;
-}
+// The shared reduced table (plo_table_testing.hpp): one flop and its whole turn / river closure, small budgets,
+// sampled flop runouts; built once per process.
+using plotable::the_flop;
+using plotable::reduced_table;
 
 // A random deal on the flop's closure: the flop in a random suit relabelling, a turn, a river, two disjoint hands.
 struct RandomDeal {

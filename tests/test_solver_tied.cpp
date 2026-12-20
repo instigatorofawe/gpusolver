@@ -389,9 +389,32 @@ TEST(tied_flop_sampling) {
     }
     CHECK_EQ(found, 2);
   }
-  // Draws follow the weights and the seed.
+  // Draws follow the weights and the seed. The draw is the trainer's (weights and seed), whatever its members: here
+  // one river board per flop (the flop with a turn and a river) on a river tree, the three flops' weights; a river
+  // member iterates many times faster than a flop game, and the draws are those of the flop games.
   {
-    auto s = g.trainer(1);
+    TreeConfig rc;
+    rc.initial_street = Street::kRiver;
+    rc.starting_pot = 100;
+    rc.effective_stack = 400;
+    rc.set_sizes(Street::kRiver, BetSizeOptions::parse("50%", "3x"));
+    const ActionTree river_tree(rc);
+    std::vector<std::vector<Card>> rivers;
+    std::vector<std::array<PrivateHands, 2>> river_hands;
+    for (const char* b : {"QsJh2h5c3d", "Ks7d3c5h2s", "9h8h7h2s4c"}) {
+      rivers.push_back(cards(b));
+      river_hands.push_back(hands_for(kBruteFlopOop, kBruteFlopIp, rivers.back()));
+    }
+    auto trainer = [&](uint64_t seed) {
+      TiedOptions o;
+      o.flops_per_iteration = 1;
+      o.seed = seed;
+      return std::make_unique<TiedTrainer>(
+          river_tree, g.weights,
+          [&](int f) { return std::make_unique<CpuSolver>(river_tree, rivers[size_t(f)], river_hands[size_t(f)], cpu_opts()); },
+          std::array<uint32_t, kNumStreets>{kStrengthBuckets, kStrengthBuckets, kStrengthBuckets}, strength_buckets, o);
+    };
+    auto s = trainer(3);
     std::vector<int> count(3, 0);
     for (int i = 0; i < 600; ++i) {
       s->iterate(1);
@@ -403,24 +426,25 @@ TEST(tied_flop_sampling) {
       std::printf("    flop %d: weight %.4f, drawn %.4f\n", f, p, count[size_t(f)] / 600.0);
       CHECK(std::fabs(count[size_t(f)] / 600.0 - p) < 4 * se);
     }
-    auto again = g.trainer(1);
+    auto again = trainer(3);
     again->iterate(600);
     CHECK(again->regrets() == s->regrets());
-    auto other = g.trainer(1, 0, 4);
+    auto other = trainer(4);
     other->iterate(600);
     CHECK(other->regrets() != s->regrets());
   }
   // Full width over the three flops and one flop per iteration (3x the iterations for the same flop work)
-  // both converge on the coupled game.
+  // both converge on the coupled game (to about a third of iteration 1's exploitability by 20 iterations / 60
+  // draws; no lower by 100 / 300).
   {
     auto fw = g.trainer(0);
     auto fs = g.trainer(1);
     fw->iterate(1);
     const double e1 = fw->exploitability_pct();
-    fw->iterate(99);
-    fs->iterate(300);
+    fw->iterate(19);
+    fs->iterate(60);
     const double efw = fw->exploitability_pct(), efs = fs->exploitability_pct();
-    std::printf("    coupled 3-flop game: 1 it %.4f%%, full width 100 it %.4f%%, sampled 300 draws %.4f%% pot\n",
+    std::printf("    coupled 3-flop game: 1 it %.4f%%, full width 20 it %.4f%%, sampled 60 draws %.4f%% pot\n",
                 e1, efw, efs);
     CHECK(efw < 0.5 * e1);
     CHECK(efs < 0.5 * e1);

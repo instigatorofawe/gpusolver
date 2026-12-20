@@ -2,6 +2,7 @@
 // test tables (a valid gs.abs/1 file of a few KB, the phases walked in about two seconds), but for
 // api_ua7_real_cancel_leaves_nothing (a real bring-up build cancelled early); the real pipeline's progress and the
 // other cancel points are tested in tests/abs/test_abs_ua7.cpp.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -84,6 +85,8 @@ TEST(api_ua7_specs_and_estimates) {
 }
 
 TEST(api_ua7_test_build_list_import_delete) {
+  // Test-table builds walk their phases in a fixed ~2 s, so independent builds run at once: the custom build with
+  // the preset's, then the custom spec's rebuild with a cancelled one (its own folder).
   gs::test::ScopedTempDir tmp("api_ua7");
   const fs::path cache = tmp.path() / "cache", other = tmp.path() / "other";
   AbstractionBuildSpec s;
@@ -92,6 +95,22 @@ TEST(api_ua7_test_build_list_import_delete) {
   s.seed = 42;
   s.dir = cache.string();
   s.test_tables = true;
+  // A preset's spec keeps gsabs's marker while it builds, and the header names the preset (built alongside).
+  AbstractionBuildSpec pre;
+  CHECK(abstraction_spec_of_preset("bringup", pre));
+  pre.dir = cache.string();
+  pre.test_tables = true;
+  AbstractionBuildControl ctl3;
+  AbstractionFileInfo pinfo;
+  Status pst;
+  bool marker_seen = false;
+  std::thread preset([&] { pst = build_abstraction(pre, ctl3, pinfo); });
+  std::thread watch([&] {
+    for (int i = 0; i < 400 && !marker_seen; ++i) {
+      marker_seen = fs::exists(cache / "bringup.gsabs-building");
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  });
   AbstractionBuildControl ctl;
   std::vector<int32_t> seen;
   std::atomic<bool> done{false};
@@ -106,6 +125,8 @@ TEST(api_ua7_test_build_list_import_delete) {
   const Status st = build_abstraction(s, ctl, info);
   done = true;
   poll.join();
+  preset.join();
+  watch.join();
   CHECK(st.ok());
   CHECK(info.complete && !info.full_size && info.named_by_fingerprint);
   CHECK((info.buckets == std::array<uint32_t, 3>{300, 400, 500}) && info.lloyd_updates == 60 && info.seed == "42");
@@ -115,49 +136,48 @@ TEST(api_ua7_test_build_list_import_delete) {
   bool ordered = true;
   for (size_t i = 1; i < seen.size(); ++i) ordered = ordered && seen[i] > seen[i - 1];
   CHECK(ordered && seen.size() >= 8);
-  // Deterministic: the same spec gives the same file, which is not written again.
+  CHECK(pst.ok());
+  CHECK(marker_seen && !fs::exists(cache / "bringup.gsabs-building"));
+  CHECK(pinfo.preset == "bringup" && pinfo.fingerprint != info.fingerprint);
+
+  // Cancelled (meanwhile, below): kCancelled, nothing left in the folder.
+  const fs::path cdir = tmp.path() / "cancelled";
+  AbstractionBuildSpec cs = pre;
+  cs.dir = cdir.string();
+  AbstractionBuildControl ctl4;
+  Status cst;
+  std::chrono::steady_clock::duration cancel_took{};
+  std::thread cancelled([&] {
+    std::thread canceller([&] {
+      while (ctl4.phase.load() < 3) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      ctl4.cancel = true;
+    });
+    AbstractionFileInfo none;
+    const auto t0 = std::chrono::steady_clock::now();
+    cst = build_abstraction(cs, ctl4, none);
+    canceller.join();
+    cancel_took = std::chrono::steady_clock::now() - t0;
+  });
+  // Deterministic: the same spec gives the same file, which is not written again (the folder keeps exactly the
+  // two files above).
+  auto sorted_names = [](const fs::path& d) {
+    std::vector<std::string> v = names_in(d);
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  const std::vector<std::string> before = sorted_names(cache);
+  CHECK(before.size() == 2);
   AbstractionBuildControl ctl2;
   AbstractionFileInfo again;
   const auto mtime = fs::last_write_time(info.path);
   CHECK(build_abstraction(s, ctl2, again).ok() && again.fingerprint == info.fingerprint);
   CHECK(fs::last_write_time(info.path) == mtime);
-  CHECK(names_in(cache).size() == 1);
-
-  // A preset's spec keeps gsabs's marker while it builds, and the header names the preset.
-  AbstractionBuildSpec pre;
-  CHECK(abstraction_spec_of_preset("bringup", pre));
-  pre.dir = cache.string();
-  pre.test_tables = true;
-  AbstractionBuildControl ctl3;
-  AbstractionFileInfo pinfo;
-  bool marker_seen = false;
-  std::thread watch([&] {
-    for (int i = 0; i < 400 && !marker_seen; ++i) {
-      marker_seen = fs::exists(cache / "bringup.gsabs-building");
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-  });
-  CHECK(build_abstraction(pre, ctl3, pinfo).ok());
-  watch.join();
-  CHECK(marker_seen && !fs::exists(cache / "bringup.gsabs-building"));
-  CHECK(pinfo.preset == "bringup" && pinfo.fingerprint != info.fingerprint);
-
-  // Cancelled: kCancelled, nothing left in the folder.
-  const fs::path cdir = tmp.path() / "cancelled";
-  AbstractionBuildSpec cs = pre;
-  cs.dir = cdir.string();
-  AbstractionBuildControl ctl4;
-  std::thread canceller([&] {
-    while (ctl4.phase.load() < 3) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    ctl4.cancel = true;
-  });
-  AbstractionFileInfo none;
-  const auto t0 = std::chrono::steady_clock::now();
-  const Status cst = build_abstraction(cs, ctl4, none);
-  canceller.join();
+  CHECK(sorted_names(cache) == before);
+  cancelled.join();
   CHECK(cst.code == Code::kCancelled);
-  CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+  CHECK(cancel_took < std::chrono::seconds(2));
   CHECK(names_in(cdir).empty());
+  AbstractionFileInfo none;
   // Invalid spec: refused before anything is done.
   AbstractionBuildSpec badspec = s;
   badspec.buckets[1] = 0;
@@ -228,15 +248,25 @@ TEST(api_ua7_fresh_marker_refused) {
   const Status st = build_abstraction(pre, ctl, info);
   CHECK(st.code == Code::kBusy && st.message.find("bringup") != std::string::npos);
   CHECK(fs::exists(marker) && names_in(dir).size() == 1 && ctl.phase.load() == -1);
-  // A custom spec has no marker: not affected.
+  // A custom spec has no marker: not affected. (It runs alongside the stale case below, which waits until the
+  // custom build is past its start, so it met the fresh marker.)
   AbstractionBuildSpec custom = pre;
   custom.buckets = {300, 300, 300};
   AbstractionBuildControl ctl2;
-  CHECK(build_abstraction(custom, ctl2, info).ok());
+  AbstractionFileInfo cinfo;
+  Status cst;
+  std::atomic<bool> custom_done{false};
+  std::thread custom_build([&] {
+    cst = build_abstraction(custom, ctl2, cinfo);
+    custom_done = true;
+  });
+  while (ctl2.phase.load() < 0 && !custom_done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   // Stale (older than kAbstractionBuildFreshSeconds): the build runs and removes it.
   fs::last_write_time(marker, fs::file_time_type::clock::now() - std::chrono::seconds(kAbstractionBuildFreshSeconds + 60));
   AbstractionBuildControl ctl3;
   CHECK(build_abstraction(pre, ctl3, info).ok() && info.preset == "bringup");
+  custom_build.join();
+  CHECK(cst.ok());
   CHECK(!fs::exists(marker) && names_in(dir).size() == 2);
 }
 

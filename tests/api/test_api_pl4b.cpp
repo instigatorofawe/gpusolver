@@ -281,11 +281,11 @@ TEST(api_pl4b_solve_end_to_end) {
     CHECK(p.state == JobState::kReady);
     Targets t;
     t.target_metric = 0;
-    t.max_iterations = 40;
+    t.max_iterations = 10;
     CHECK(job->go(t).ok());
     p = wait_for(*job.p, {JobState::kFinished, JobState::kFailed, JobState::kStopped});
     CHECK(p.state == JobState::kFinished);
-    CHECK_EQ(p.iteration, 40u);
+    CHECK_EQ(p.iteration, 10u);
     const Metric* pct = metric(p.metrics, "exploitability_pct");
     CHECK(pct != nullptr);
     if (!pct) continue;

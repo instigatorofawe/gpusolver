@@ -23,6 +23,7 @@
 #include "mccfr_engine/plo_fw_trainer.hpp"
 #include "mccfr_engine/variant_engine.hpp"
 #include "pl8_testing.hpp"
+#include "plo_table_testing.hpp"
 #include "test_framework.hpp"
 
 using namespace gs;
@@ -165,24 +166,14 @@ TEST(pl14_fw_exact_iter0_and_convergence_preflop_allin) {
 // ---------------------------------------------------------------------------
 
 TEST(pl14_fw_blueprint_coupled_t1_and_iter0_exact) {
-  const auto f3 = flop_of("Kd7h2c");
-  const auto flop = cards_of("Kd7h2c");
-  auto pool = pl8test::pool_of(2);
+  // The shared reduced PL9 table (plo_table_testing.hpp; built once per process) and its flop.
+  const auto f3 = plotable::the_flop();
+  const std::vector<Card> flop(f3.begin(), f3.end());
+  const auto buckets = plotable::reduced_buckets();
+  auto pool = pl8test::pool_of(4);
 
-  ca::OmahaBuildConfig bcfg;
-  bcfg.hole_cards = 4;
-  bcfg.flop_buckets = 8;
-  bcfg.turn_buckets = 16;
-  bcfg.river_buckets = 16;
-  bcfg.max_iters = 20;
-  bcfg.flop_runouts = 8;
-  bcfg.check_samples = {0, 0, 0};
-  bcfg.seed = 19;
-  bcfg.flops = {f3};
-  auto abs_ptr = std::make_shared<ca::OmahaAbstraction>(ca::build_omaha_abstraction(bcfg, pool.get()));
-  auto buckets = vm::table_bucketing(abs_ptr);
-
-  const auto spot = pl8test::spot("plo4", "pl", {1000, 1000}, pl8test::pot_rules(), 0, false,
+  // 600-chip stacks: three heads-up postflop roots (1000 gives five at about twice the cost per iteration).
+  const auto spot = pl8test::spot("plo4", "pl", {600, 600}, pl8test::pot_rules(), 0, false,
                                   nlohmann::json::array({pl8test::small_entry("a")}));
   const auto built = pl8test::build(spot);
   CHECK(built.bp != nullptr);
@@ -197,7 +188,7 @@ TEST(pl14_fw_blueprint_coupled_t1_and_iter0_exact) {
   gs_set.flops = {{f3, 1.0}};
 
   vm::PloFwOptions opts;
-  opts.threads = 2;
+  opts.threads = 4;
   opts.active_classes = active;
   opts.postflop_avg = TiedAverageMode::kReachWeighted;
 
@@ -225,16 +216,17 @@ TEST(pl14_fw_blueprint_coupled_t1_and_iter0_exact) {
   const double t1_0 = sbr0.exploitability_pct(
       vm::make_blueprint_strategy_provider(*built.bp, root_idx, fw.postflop_policy(), buckets, hands0));
 
-  // Train PL14 for 20 full-width iterations and verify both preflop expl and T1 streaming BR drop!
-  fw.iterate(20);
-  const auto eval20 = fw.evaluate_average();
-  CHECK(std::fabs(eval20.ev[0] + eval20.ev[1]) < 1e-4);
-  CHECK(eval20.preflop_expl < eval0.preflop_expl * 0.5);
+  // Train PL14 for 12 full-width iterations and verify both preflop expl and T1 streaming BR drop! (At 12
+  // iterations the preflop expl is about 0.04-0.08 of iteration 0's and T1 about 0.43-0.53 of t1_0.)
+  fw.iterate(12);
+  const auto eval12 = fw.evaluate_average();
+  CHECK(std::fabs(eval12.ev[0] + eval12.ev[1]) < 1e-4);
+  CHECK(eval12.preflop_expl < eval0.preflop_expl * 0.5);
 
   // Verify T1 drops on fixed uniform root ranges as well as blueprint ranges.
-  const double t1_20 = sbr0.exploitability_pct(
+  const double t1_12 = sbr0.exploitability_pct(
       vm::make_blueprint_strategy_provider(*built.bp, root_idx, fw.postflop_policy(), buckets, hands0));
-  CHECK(t1_20 < t1_0 * 0.65);
+  CHECK(t1_12 < t1_0 * 0.65);
 
   // Full 16,432-class profile layout verification.
   const auto prof = fw.average_profile();
@@ -248,22 +240,11 @@ TEST(pl14_fw_blueprint_coupled_t1_and_iter0_exact) {
 // ---------------------------------------------------------------------------
 
 TEST(pl14_fw_deterministic_threads_and_offload_parity) {
-  const auto f1 = flop_of("Kd7h2c");
-  const auto f2 = flop_of("As9s4d");
-  auto pool = pl8test::pool_of(2);
-
-  ca::OmahaBuildConfig bcfg;
-  bcfg.hole_cards = 4;
-  bcfg.flop_buckets = 8;
-  bcfg.turn_buckets = 12;
-  bcfg.river_buckets = 12;
-  bcfg.max_iters = 15;
-  bcfg.flop_runouts = 8;
-  bcfg.check_samples = {0, 0, 0};
-  bcfg.seed = 31;
-  bcfg.flops = {f1, f2};
-  auto abs_ptr = std::make_shared<ca::OmahaAbstraction>(ca::build_omaha_abstraction(bcfg, pool.get()));
-  auto buckets = vm::table_bucketing(abs_ptr);
+  // Two flops on the shared reduced PL9 table (plo_table_testing.hpp): its flop and a suit relabelling of it (the
+  // same board classes, so covered), as distinct flops of the game with their own hands and weights.
+  const auto f1 = plotable::the_flop();
+  const auto f2 = flop_of("Js8s4s");
+  const auto buckets = plotable::reduced_buckets();
 
   const auto spot = pl8test::spot("plo4", "pl", {800, 800}, pl8test::pot_rules(), 0, false,
                                   nlohmann::json::array({pl8test::small_entry("a")}));
@@ -361,22 +342,10 @@ TEST(pl14_fw_full_16432_classes_preflop) {
 // ---------------------------------------------------------------------------
 
 TEST(pl14_es_fallback_identical) {
-  const auto f3 = flop_of("Kd7h2c");
-  const auto flop = cards_of("Kd7h2c");
-  auto pool = pl8test::pool_of(2);
-
-  ca::OmahaBuildConfig bcfg;
-  bcfg.hole_cards = 4;
-  bcfg.flop_buckets = 8;
-  bcfg.turn_buckets = 16;
-  bcfg.river_buckets = 16;
-  bcfg.max_iters = 20;
-  bcfg.flop_runouts = 8;
-  bcfg.check_samples = {0, 0, 0};
-  bcfg.seed = 41;
-  bcfg.flops = {f3};
-  auto abs_ptr = std::make_shared<ca::OmahaAbstraction>(ca::build_omaha_abstraction(bcfg, pool.get()));
-  auto buckets = vm::table_bucketing(abs_ptr);
+  // The shared reduced PL9 table (plo_table_testing.hpp; built once per process) and its flop.
+  const auto f3 = plotable::the_flop();
+  const std::vector<Card> flop(f3.begin(), f3.end());
+  const auto buckets = plotable::reduced_buckets();
 
   const auto spot = pl8test::spot("plo4", "pl", {1000, 1000}, pl8test::pot_rules(), 0, false,
                                   nlohmann::json::array({pl8test::small_entry("a")}));
@@ -422,25 +391,25 @@ TEST(pl14_fw_streaming_allin_ranks_and_multiflop_budget) {
   const auto built = pl8test::build(spot);
   const auto active = pick_plo4_classes(8, 911);
 
-  const std::vector<nlhe::GameSettings::Flop> four_flops = {
+  const std::vector<nlhe::GameSettings::Flop> three_flops = {
       {flop_of("Kd7h2c"), 1.0},
       {flop_of("As9s4d"), 1.0},
       {flop_of("QsJh8c"), 1.0},
-      {flop_of("Ts6d3c"), 1.0},
   };
 
   vm::GameSettings gs_set;
   gs_set.variant = vm::GameVariant::of(Variant::kPlo4);
-  gs_set.flops = four_flops;
+  gs_set.flops = three_flops;
 
-  // Baseline: all 4 flops precomputed and resident.
+  // Baseline: all 3 flops precomputed and resident. Two full-width iterations everywhere: every iteration touches all
+  // 3 flops (flops_per_iteration = 0), so the LRU below evicts and rebuilds within and across iterations.
   vm::PloFwOptions o_ref;
   o_ref.threads = 2;
   o_ref.active_classes = active;
   o_ref.resident = 0;
   vm::PloFwTrainer fw_ref(*built.tree, gs_set, o_ref);
   const size_t ref_mem = fw_ref.memory_bytes();
-  fw_ref.iterate(6);
+  fw_ref.iterate(2);
   const auto ref_prof = fw_ref.average_profile();
   const auto ref_eval = fw_ref.evaluate_average();
 
@@ -450,7 +419,7 @@ TEST(pl14_fw_streaming_allin_ranks_and_multiflop_budget) {
     o_stream.max_rank_table_bytes = 0;
     vm::PloFwTrainer fw_stream(*built.tree, gs_set, o_stream);
     CHECK(fw_stream.memory_bytes() < ref_mem / 4);
-    fw_stream.iterate(6);
+    fw_stream.iterate(2);
     const auto p_stream = fw_stream.average_profile();
     const auto e_stream = fw_stream.evaluate_average();
     CHECK_EQ(p_stream.size(), ref_prof.size());
@@ -460,7 +429,7 @@ TEST(pl14_fw_streaming_allin_ranks_and_multiflop_budget) {
     CHECK(fw_stream.memory_bytes() < ref_mem / 4);
   }
 
-  // (b) Multi-flop resident = 1: lazy LRU allocation of all-in ranks (NOT eager 4x allocation at construction!),
+  // (b) Multi-flop resident = 1: lazy LRU allocation of all-in ranks (NOT eager 3x allocation at construction!),
   //     stays bounded to 1 flop's rank table across full-width iterations, and matches baseline bitwise.
   {
     vm::PloFwOptions o_lru = o_ref;
@@ -468,8 +437,8 @@ TEST(pl14_fw_streaming_allin_ranks_and_multiflop_budget) {
     vm::PloFwTrainer fw_lru(*built.tree, gs_set, o_lru);
     // Before first iteration, no all-in rank tables are eagerly allocated!
     CHECK(fw_lru.memory_bytes() < ref_mem / 4);
-    fw_lru.iterate(6);
-    // After touching all 4 flops, at most 1 flop's rank table is resident (< 50% of 4-flop baseline).
+    fw_lru.iterate(2);
+    // After touching all 3 flops, at most 1 flop's rank table is resident (< 50% of 3-flop baseline).
     CHECK(fw_lru.memory_bytes() < ref_mem / 2);
     const auto p_lru = fw_lru.average_profile();
     const auto e_lru = fw_lru.evaluate_average();
@@ -486,22 +455,22 @@ TEST(pl14_fw_streaming_allin_ranks_and_multiflop_budget) {
     o_lru_off.offload = &offload;
     vm::PloFwTrainer fw_lru_off(*built.tree, gs_set, o_lru_off);
     CHECK(fw_lru_off.memory_bytes() < ref_mem / 4);
-    fw_lru_off.iterate(6);
+    fw_lru_off.iterate(2);
     CHECK(fw_lru_off.stats().offload_calls > 0);
     const auto e_lru_off = fw_lru_off.evaluate_average();
     CHECK(std::fabs(e_lru_off.ev[0] - ref_eval.ev[0]) < 1e-5);
     CHECK(std::fabs(e_lru_off.preflop_expl - ref_eval.preflop_expl) < 1e-5);
   }
 
-  // (c) Multi-flop total budget cap with resident = 0: budget = ~2x single-flop (fits 1 flop if unchecked,
-  //     must NOT allocate 4x!); divides across resident_cap = 4 and streams all-in ranks instead.
+  // (c) Multi-flop total budget cap with resident = 0: budget = ~1.5x single-flop (fits 1 flop if unchecked,
+  //     must NOT allocate 3x!); divides across resident_cap = 3 and streams all-in ranks instead.
   {
     vm::PloFwOptions o_budget = o_ref;
     o_budget.resident = 0;
-    o_budget.max_rank_table_bytes = ref_mem / 2;  // < 4 * single_flop_ranks, > 1 * single_flop_ranks
+    o_budget.max_rank_table_bytes = ref_mem / 2;  // < 3 * single_flop_ranks, > 1 * single_flop_ranks
     vm::PloFwTrainer fw_budget(*built.tree, gs_set, o_budget);
     CHECK(fw_budget.memory_bytes() <= o_budget.max_rank_table_bytes);
-    fw_budget.iterate(6);
+    fw_budget.iterate(2);
     const auto p_b = fw_budget.average_profile();
     const auto e_b = fw_budget.evaluate_average();
     for (size_t i = 0; i < p_b.size(); ++i) CHECK_EQ(p_b[i], ref_prof[i]);

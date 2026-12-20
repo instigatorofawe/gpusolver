@@ -527,8 +527,10 @@ TEST(hybrid_host_device_evaluation_full_offload_is_cpu_bitwise) {
 TEST(hybrid_host_device_evaluation_matches_cpu_path) {
   // The suite body (CUDA runs it too): partial and full offload, automatic river segments, early / mid / late,
   // raked, a written profile. Same arithmetic as the CPU, so only the f64 association of the board sums
-  // differs (device boards in one partial sum, the CPU's segments in others).
-  hybrid_suite::device_evaluation_matches_cpu_path<HostHybrid<ResidentHostDevice>>(1e-9);
+  // differs (device boards in one partial sum, the CPU's segments in others). Early / mid / late at iterations
+  // 1 / 3 / 8 here (CUDA: 1 / 8 / 40): the host device's flop iterations were most of the time, and the
+  // differences do not grow with the iterate (0 at every checkpoint on the box).
+  hybrid_suite::device_evaluation_matches_cpu_path<HostHybrid<ResidentHostDevice>>(1e-9, {}, {1, 3, 8});
 }
 
 TEST(hybrid_host_partial_offload_matches_cpu) {
