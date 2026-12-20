@@ -62,8 +62,8 @@ std::array<gs::Card, 3> cards3(const char* s) {
   return {(*v)[0], (*v)[1], (*v)[2]};
 }
 
-// Game (c) small: the HU blueprint example at 5 bb, one bet size a street, raise cap 1, one flop, synthetic buckets
-// (the tool's reduced smoke).
+// Game (c) small: the HU blueprint example at 5 bb (three flop roots), one bet size a street, no raises (raise cap 0:
+// bet, call, fold), one flop, synthetic buckets (the tool's reduced smoke, without its raises).
 struct SmallReduced {
   std::unique_ptr<rules::PreflopTree> tree;
   nlhe::GameSettings settings;
@@ -80,7 +80,7 @@ struct SmallReduced {
           r["bet"] = std::string(st) == "flop" ? "50" : "75";
           r["raise"] = "3x";
         }
-      e["raise_cap"] = {1, 1, 1};
+      e["raise_cap"] = {0, 0, 0};
     }
     const gs::spot::CheckResult cr = gs::spot::check_preflop(s.dump());
     if (const auto* e = cr.first_error()) throw std::runtime_error(e->message);
@@ -363,7 +363,7 @@ TEST(mc11c_fw_harness_class_games_match_class_cfr) {
 }
 
 // (c) through the harness (U1 + U2): the tiny reduced game at full width over its flop, the flop set's class
-// tables, the postflop rows read by the flop-set evaluator; the abstract (IR) NashConv falls from 2 to 40
+// tables, the postflop rows read by the flop-set evaluator; the abstract (IR) NashConv falls from 2 to 20
 // iterations; the setup line names the roots and flops.
 TEST(mc11c_fw_harness_reduced_game) {
   const SmallReduced g;
@@ -388,9 +388,9 @@ TEST(mc11c_fw_harness_reduced_game) {
     eo.pr_best_response = false;
     eo.ir_sweeps = 1;
     double first = 0, last = 0;
-    for (int s = 1; s <= 20; ++s) {
+    for (int s = 1; s <= 10; ++s) {
       fw->step();
-      if (s != 1 && s != 20) continue;
+      if (s != 1 && s != 10) continue;
       const std::vector<double> pre = fw->preflop_profile();
       const nlhe::PostflopPolicy* post = fw->postflop();
       CHECK(post != nullptr);
@@ -400,7 +400,7 @@ TEST(mc11c_fw_harness_reduced_game) {
                   e.nash_conv_ir());
       CHECK_NEAR(e.value[0] + e.value[1], 0.0, 1e-9);
     }
-    CHECK_EQ(fw->iterations(), uint64_t(40));
+    CHECK_EQ(fw->iterations(), uint64_t(20));
     CHECK(last < first);
   });
 }

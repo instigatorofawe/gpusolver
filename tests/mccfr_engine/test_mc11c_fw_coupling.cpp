@@ -70,8 +70,12 @@ json fw_example_spot() {
   return json::parse(f)["spot"];
 }
 
-// mc11c_converge's --lean: one bet size a street (flop 50%, turn and river 75%), raise 3x, raise cap 1.
-void fw_lean(json& spot) {
+// Postflop menus: the example's (kFull); mc11c_converge's --lean (kLean: one bet size a street, flop 50%, turn and
+// river 75%, raise 3x, raise cap 1); kLeanNoRaises: the same bets, raise cap 0 (bet, call, fold: about a third of the
+// lean river nodes, for the tests whose claims do not depend on the tree's shape).
+enum class Menu { kFull, kLean, kLeanNoRaises };
+
+void fw_lean(json& spot, int raise_cap) {
   for (json& entry : spot["tree"]["postflop"]) {
     json& e = entry["tree"];
     for (const char* st : {"flop", "turn", "river"})
@@ -79,12 +83,12 @@ void fw_lean(json& spot) {
         r["bet"] = std::string(st) == "flop" ? "50" : "75";
         r["raise"] = "3x";
       }
-    e["raise_cap"] = {1, 1, 1};
+    e["raise_cap"] = {raise_cap, raise_cap, raise_cap};
   }
 }
 
-// Game (c): the HU blueprint example at `stack_bb` (0: as written), lean or not, over `buckets`, on `flops`; its
-// flop-set class tables and class game, and the PreflopGame the evaluator walks.
+// Game (c): the HU blueprint example at `stack_bb` (0: as written), postflop menu `menu`, over `buckets`, on `flops`;
+// its flop-set class tables and class game, and the PreflopGame the evaluator walks.
 struct FwGame {
   std::unique_ptr<rules::PreflopTree> tree;
   nlhe::GameSettings settings;
@@ -92,7 +96,7 @@ struct FwGame {
   pf::ClassTables tables;
   std::unique_ptr<pf::ClassGame> cg;
   // chip_unit > 0: the spot's chip unit (the example's is 1; its blinds and stacks are multiples of 10 and 50).
-  FwGame(double stack_bb, bool lean, std::shared_ptr<const nlhe::Bucketing> buckets,
+  FwGame(double stack_bb, Menu menu, std::shared_ptr<const nlhe::Bucketing> buckets,
          std::vector<nlhe::GameSettings::Flop> flops, gs::ThreadPool* pool, int64_t chip_unit = 0, int64_t bb_ante = 0) {
     json spot = fw_example_spot();
     if (chip_unit > 0) spot["game"]["chip_unit"] = chip_unit;
@@ -101,7 +105,7 @@ struct FwGame {
       const int64_t bb = spot["game"].value("bb", int64_t(100));
       for (json& seat : spot["seats"]) seat["stack"] = int64_t(std::llround(stack_bb * double(bb)));
     }
-    if (lean) fw_lean(spot);
+    if (menu != Menu::kFull) fw_lean(spot, menu == Menu::kLean ? 1 : 0);
     const gs::spot::CheckResult cr = gs::spot::check_preflop(spot.dump());
     if (const auto* e = cr.first_error()) throw std::runtime_error(e->message);
     rules::CompileResult c = rules::compile_json(cr.normalized_json);
@@ -403,15 +407,17 @@ TEST(mc11c_fw_coupling_class_tables_full_deck) {
 
 // Gate 2: the driver's current values (class game + engine root rows) = the evaluator's values of the same current
 // profile, at iteration 0 (uniform) and after a few iterations. Also: store-order rows of the game's size, the
-// roots and their nodes, a zero-sum game. Games: one flop (P(f) = 1); three flops of weights 1 / 2.5 / 0.7 (the sum
-// over flops of P(f) x root values against the evaluator's deal: a wrong flop weighting or normalization shows); a
-// big-blind ante (dead money at the flop roots: the rows' offset_s = fixed + pot / 2 is not 0); chip unit 10 (the
-// rows' S x chip_unit scale and the pot check in engine units). The chip-unit game is compared with the evaluator on
-// its own game (PreflopGame scales the templates' engine units to chips: mc11c.md §10.9.6, test_chip_unit.cpp) and
-// with the same game at chip unit 1 (same chips, engine trees in units of 10 chips), the latter only at iterations 0
-// and 1 (afterwards f32 rounding in other units flips near-tied regret matching, as the CPU and the GPU do).
-// Tolerance: absolute, 2e-6 of the 400-chip stack (8e-4 chips), as the zero-sum check: the engines' rows are f32
-// (measured worst 2.5e-4 to 3e-4 chips), and a relative tolerance would depend on the game's value.
+// roots and their nodes, a zero-sum game. Lean menu without raises; 4 bb (two roots: limped and raised) or 3 bb (one
+// root, limped: the engines' builds, a fixed 0.4 s each on the box, are most of the cost). Games: 4 bb, one flop
+// (P(f) = 1); 3 bb, three flops of weights 1 / 2.5 / 0.7 (the sum over flops of P(f) x root values against the
+// evaluator's deal: a wrong flop weighting or normalization shows); 3 bb, a big-blind ante (dead money at the flop
+// roots: the rows' offset_s = fixed + pot / 2 is not 0); 4 bb, chip unit 10 (the rows' S x chip_unit scale and the pot
+// check in engine units). The chip-unit game is compared with the evaluator on its own game (PreflopGame scales the
+// templates' engine units to chips: mc11c.md §10.9.6, test_chip_unit.cpp) and with the same game at chip unit 1 (same
+// chips, engine trees in units of 10 chips), the latter only at iterations 0 and 1 (afterwards f32 rounding in other
+// units flips near-tied regret matching, as the CPU and the GPU do).
+// Tolerance: absolute, 2e-6 of the 400-chip stack (8e-4 chips, at 3 bb too), as the zero-sum check: the engines' rows
+// are f32 (measured worst 2.5e-4 to 5.1e-4 chips), and a relative tolerance would depend on the game's value.
 namespace {
 constexpr double kGate2Tol = 2e-6 * 400;
 
@@ -420,8 +426,8 @@ std::vector<std::array<double, 2>> gate2(const FwGame& gm, const char* label, in
                                          const std::vector<int>& upto_list, gs::ThreadPool& pool,
                                          const std::vector<std::array<double, 2>>* ref = nullptr) {
   nlhe::FwPostflopOptions po;
-  po.threads = 2;
-  po.engines.threads = 2;
+  po.threads = 4;
+  po.engines.threads = 4;
   double t0 = now_s();
   nlhe::TiedRootValues rv(*gm.cg, gm.settings, po);
   std::printf("  %s: %d roots, %d flops, built in %.2f s, tables %.2f MB, memory %.1f MB (engine arenas estimated "
@@ -485,23 +491,23 @@ TEST(mc11c_fw_coupling_values_match_evaluator) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
   std::vector<std::array<double, 2>> unit1;
   {
-    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
-    unit1 = gate2(gm, "game (c) 4 bb lean, 1 flop, synthetic 6/6/6", 1, {0, 1, 3, 8}, pool);
+    FwGame gm(4, Menu::kLeanNoRaises, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+    unit1 = gate2(gm, "game (c) 4 bb lean without raises, 1 flop, synthetic 6/6/6", 1, {0, 1, 3, 8}, pool);
   }
   {
-    FwGame gm(4, true, synth(6),
+    FwGame gm(3, Menu::kLeanNoRaises, synth(6),
               {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 2.5}, {fw_cards3("AhQh3d"), 0.7}}, &pool);
-    gate2(gm, "3 flops (weights 1 / 2.5 / 0.7)", 3, {0, 1, 3}, pool);
+    gate2(gm, "3 bb, 3 flops (weights 1 / 2.5 / 0.7)", 3, {0, 1, 3}, pool);
   }
   {
-    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 0, 40);
+    FwGame gm(3, Menu::kLeanNoRaises, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 0, 40);
     bool dead = false;  // the ante is the big blind's alone: the flop roots' pots hold chips the seats did not match
     for (const auto& r : gm.settings.blueprint->roots()) dead |= r.pot != 2 * r.c_pre;
     CHECK(dead);
-    gate2(gm, "big-blind ante of 40, 1 flop", 1, {0, 1, 3}, pool);
+    gate2(gm, "3 bb, big-blind ante of 40, 1 flop", 1, {0, 1, 3}, pool);
   }
   {
-    FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 10);
+    FwGame gm(4, Menu::kLeanNoRaises, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool, 10);
     CHECK_EQ(int64_t(gm.tree->spot().chip_unit), int64_t(10));
     CHECK_EQ(int64_t(gm.settings.blueprint->tree_of(0).config().starting_pot) * 10, gm.settings.blueprint->root(0).pot);
     const std::vector<std::array<double, 2>> unit1_01(unit1.begin(), unit1.begin() + 2);  // iterations 0 and 1
@@ -509,10 +515,11 @@ TEST(mc11c_fw_coupling_values_match_evaluator) {
   }
 }
 
-// Gate 4 (synthetic buckets, always on): the evaluator's IR NashConv of the average falls over iterations.
+// Gate 4 (synthetic buckets, always on): the evaluator's IR NashConv of the average falls over iterations (1, 4, 16)
+// on game (c) at 4 bb, lean without raises, one flop (measured 147.5 / 50.5 / 5.2 chips).
 TEST(mc11c_fw_coupling_nashconv_falls) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
-  FwGame gm(4, true, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+  FwGame gm(4, Menu::kLeanNoRaises, synth(6), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
   nlhe::FwPostflopOptions po;
   po.threads = 2;
   po.engines.threads = 2;
@@ -520,7 +527,7 @@ TEST(mc11c_fw_coupling_nashconv_falls) {
   const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
   Driver d(*gm.cg, &rv);
   std::vector<double> nc;
-  for (const int upto : {1, 8, 32}) {
+  for (const int upto : {1, 4, 16}) {
     while (d.it < upto) d.step();
     const nlhe::FlopsEval e = eval_profile(ev, *gm.game, d.average(), rv.average_postflop(), true);
     nc.push_back(e.nash_conv_ir());
@@ -533,10 +540,12 @@ TEST(mc11c_fw_coupling_nashconv_falls) {
 // MC11c T0 averaging fix: FullWidthTrainer (which passes preflop own_reach to TiedRootValues) with
 // kReachWeighted and kDcfrWeighted eliminates the power-of-4 restart discontinuity across t = 16 -> 17,
 // actively wires own_reach into the postflop average, converges smoothly on game (c), and is bitwise
-// thread-count deterministic.
+// thread-count deterministic. Game (c) at 5 bb (three roots), lean without raises, synthetic 8/8/8, one flop; the
+// evaluator's IR NashConv with one sweep (measured: legacy jumps 10.0 chips at 16 -> 17, dcfr and reach 2.7 and 2.5).
+// Legacy runs to 17 only (nothing checks it at 32).
 TEST(mc11c_fw_coupling_averaging_modes) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
-  FwGame gm(5, true, synth(8), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+  FwGame gm(5, Menu::kLeanNoRaises, synth(8), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
   const nlhe::HuFlopsEvaluator ev(*gm.game, &pool);
 
   auto make_fw = [&](gs::TiedAverageMode mode, double gamma, bool reset_p4, int threads = 4) {
@@ -549,11 +558,11 @@ TEST(mc11c_fw_coupling_averaging_modes) {
     return std::make_unique<nlhe::FullWidthTrainer>(*gm.tree, gm.settings, gm.tables, fo);
   };
 
-  auto eval_ir4 = [&](const nlhe::FullWidthTrainer& tr) {
+  auto eval_ir = [&](const nlhe::FullWidthTrainer& tr) {
     const nlhe::TablePolicy tp(*gm.game, tr.average_postflop());
     nlhe::FlopsEvalOptions o;
     o.pr_best_response = false;
-    o.ir_sweeps = 4;
+    o.ir_sweeps = 1;
     return ev.evaluate(nlhe::Policy{tr.average_profile(), &tp}, o).nash_conv_ir();
   };
 
@@ -562,26 +571,25 @@ TEST(mc11c_fw_coupling_averaging_modes) {
   auto reach = make_fw(gs::TiedAverageMode::kReachWeighted, 2.0, false);
 
   reach->iterate(1);
-  const double rch1 = eval_ir4(*reach);
+  const double rch1 = eval_ir(*reach);
   reach->iterate(15);
   legacy->iterate(16);
   dcfr->iterate(16);
-  const double leg16 = eval_ir4(*legacy), dcfr16 = eval_ir4(*dcfr), rch16 = eval_ir4(*reach);
+  const double leg16 = eval_ir(*legacy), dcfr16 = eval_ir(*dcfr), rch16 = eval_ir(*reach);
 
   // Step across the t = 16 power-of-4 restart boundary.
   legacy->iterate(1);
   dcfr->iterate(1);
   reach->iterate(1);
-  const double leg17 = eval_ir4(*legacy), dcfr17 = eval_ir4(*dcfr), rch17 = eval_ir4(*reach);
+  const double leg17 = eval_ir(*legacy), dcfr17 = eval_ir(*dcfr), rch17 = eval_ir(*reach);
 
-  legacy->iterate(15);
   dcfr->iterate(15);
   reach->iterate(15);
-  const double leg32 = eval_ir4(*legacy), dcfr32 = eval_ir4(*dcfr), rch32 = eval_ir4(*reach);
+  const double dcfr32 = eval_ir(*dcfr), rch32 = eval_ir(*reach);
 
-  std::printf("  IR NashConv (4 sweeps, chips): rch1=%.4f; t=16/17/32: legacy %.4f / %.4f / %.4f; "
+  std::printf("  IR NashConv (1 sweep, chips): rch1=%.4f; t=16/17(/32): legacy %.4f / %.4f; "
               "dcfr %.4f / %.4f / %.4f; reach %.4f / %.4f / %.4f\n",
-              rch1, leg16, leg17, leg32, dcfr16, dcfr17, dcfr32, rch16, rch17, rch32);
+              rch1, leg16, leg17, dcfr16, dcfr17, dcfr32, rch16, rch17, rch32);
   // Significant convergence from iteration 1 and monotone progress across 16 -> 32.
   CHECK(rch16 < 0.5 * rch1);
   CHECK(rch32 < rch16);
@@ -618,17 +626,22 @@ TEST(mc11c_fw_coupling_averaging_modes) {
 
 // Gate 5: flop sampling. A draw (m = 3 of two flops) that holds both flops is, for that iteration, full width over
 // them with weights c / m (preflop and postflop state equal); every root draws the same flops; the same seed gives the
-// same run and another seed another one. One engine resident per root (rebuilt as needed: the engines are scratch).
+// same run and another seed another one. The sampled run keeps one engine resident per root (rebuilt as needed: the
+// engines are scratch), the full-width run and the seed runs keep every engine (so the first comparison also shows
+// that rebuilding does not change the state). Engine builds (a fixed 0.4 s each on the box) are most of the cost:
+// one seed whose draw holds both flops is compared, and the seed runs are on the game at 3 bb (one root). Game (c) at
+// 4 bb (two roots), lean without raises.
 TEST(mc11c_fw_coupling_flop_sampling) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{4, 0, gs::ThreadQos::kUserInitiated});
-  FwGame gm(4, true, synth(4), {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 1.0}}, &pool);
-  auto opts = [](int m, uint64_t seed) {
+  FwGame gm(4, Menu::kLeanNoRaises, synth(4), {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 1.0}}, &pool);
+  FwGame g3(3, Menu::kLeanNoRaises, synth(4), {{fw_cards3("Kd7h2c"), 1.0}, {fw_cards3("9s8s8d"), 1.0}}, &pool);
+  auto opts = [](int m, uint64_t seed, int resident) {
     nlhe::FwPostflopOptions po;
     po.threads = 2;
     po.engines.threads = 2;
     po.flops_per_iteration = m;
     po.seed = seed;
-    po.resident = 1;
+    po.resident = resident;
     return po;
   };
   struct State {
@@ -644,11 +657,11 @@ TEST(mc11c_fw_coupling_flop_sampling) {
     return s;
   };
   int checked = 0;
-  for (uint64_t seed = 1; seed <= 16 && checked < 2; ++seed) {
+  for (uint64_t seed = 1; seed <= 16 && checked < 1; ++seed) {
     std::array<int, 2> count{};
     State sampled;
     {
-      nlhe::TiedRootValues s(*gm.cg, gm.settings, opts(3, seed));
+      nlhe::TiedRootValues s(*gm.cg, gm.settings, opts(3, seed, 1));
       CHECK(s.roots() >= 2);
       Driver ds(*gm.cg, &s);
       ds.step();
@@ -662,7 +675,7 @@ TEST(mc11c_fw_coupling_flop_sampling) {
     nlhe::GameSettings w = gm.settings;
     w.flops[0].weight = count[0];
     w.flops[1].weight = count[1];
-    nlhe::TiedRootValues f(*gm.cg, w, opts(0, seed));
+    nlhe::TiedRootValues f(*gm.cg, w, opts(0, seed, 0));
     Driver df(*gm.cg, &f);
     df.step();
     std::printf("  seed %llu: draw %d / %d of 3\n", (unsigned long long)seed, count[0], count[1]);
@@ -673,11 +686,11 @@ TEST(mc11c_fw_coupling_flop_sampling) {
     CHECK(sampled.R == full.R);
     CHECK(sampled.C == full.C);
   }
-  CHECK_EQ(checked, 2);
+  CHECK_EQ(checked, 1);
   // Reproducible per seed.
   auto run = [&](uint64_t seed, std::vector<int>& draws) {
-    nlhe::TiedRootValues s(*gm.cg, gm.settings, opts(1, seed));
-    Driver d(*gm.cg, &s);
+    nlhe::TiedRootValues s(*g3.cg, g3.settings, opts(1, seed, 0));
+    Driver d(*g3.cg, &s);
     for (int i = 0; i < 6; ++i) {
       d.step();
       draws.insert(draws.end(), s.tied(0).last_draw().begin(), s.tied(0).last_draw().end());
@@ -701,7 +714,7 @@ TEST(mc11c_fw_coupling_flop_sampling) {
 
 TEST(mc11c_fw_coupling_refusals) {
   gs::ThreadPool pool(gs::ThreadPoolOptions{2, 0, gs::ThreadQos::kUserInitiated});
-  FwGame gm(3, true, synth(4), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
+  FwGame gm(3, Menu::kLean, synth(4), {{fw_cards3("Kd7h2c"), 1.0}}, &pool);
   nlhe::FwPostflopOptions po;
   po.threads = 1;
   po.engines.threads = 1;
@@ -811,7 +824,7 @@ TEST(mc11c_fw_coupling_default_abstraction) {
   std::vector<nlhe::GameSettings::Flop> flops;
   const auto all = gs::bench::canonical_flops();
   for (int i = 0; i < nflops; ++i) flops.push_back({all[size_t(i)].cards, double(all[size_t(i)].multiplicity)});
-  FwGame gm(0, lean, buckets, flops, &pool);
+  FwGame gm(0, lean ? Menu::kLean : Menu::kFull, buckets, flops, &pool);
   std::printf("  game (c): 100 bb, %s menu, K = %d, abstraction %u / %u / %u buckets; setup (abstraction, tables) %.1f s\n",
               lean ? "lean" : "full", nflops, buckets->buckets(0), buckets->buckets(1), buckets->buckets(2),
               now_s() - t0);

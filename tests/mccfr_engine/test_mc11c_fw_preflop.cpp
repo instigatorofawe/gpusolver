@@ -2,11 +2,11 @@
 // (FwPreflopCfr, src/mccfr_engine/fw_preflop.cpp). Gates: (1) without roots, iterate(n) is pushfold::Solver::step(n)
 // bit for bit (regrets, current, average sums and average) on game (a) (push/fold 10 bb) and game (b) (the HU 100bb
 // example's preflop with EQR and with equity leaves), for DCFR at the defaults and other parameters and for CFR+;
-// (2) it reaches the exact references' tolerance, NashConv <= 1e-6 bb, on (a) and (b); (3) an FwRootValues that
-// echoes the class game's own leaf rows (for every flop root, or a subset) changes nothing, bit for bit, and is
-// called in the iteration bracket of fw_preflop.hpp, while rows that differ do change the run; (4) current_values()
-// equals pushfold::evaluate_exact's values of the current profile (1e-12 relative), with and without roots. Plus the
-// constructor's refusals. The committed heads-up class table.
+// (2) it reaches the exact references' tolerance, NashConv <= 1e-6 bb, on (a) and on (b) at 30 bb; (3) an
+// FwRootValues that echoes the class game's own leaf rows (for every flop root, or a subset) changes nothing, bit for
+// bit, and is called in the iteration bracket of fw_preflop.hpp, while rows that differ do change the run; (4)
+// current_values() equals pushfold::evaluate_exact's values of the current profile (1e-12 relative), with and without
+// roots. Plus the constructor's refusals. The committed heads-up class table.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -18,6 +18,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -298,30 +299,44 @@ TEST(mc11c_fw_preflop_hu_leaf_bitwise) {
 }
 
 // Gate 2: NashConv of the average <= 1e-6 bb (the exact references' tolerance: mc11c_converge / mc8_eqr --fw-target)
-// on (a) and on (b) with both leaf models.
+// on (a) and on (b) with both leaf models. (b) at 30 bb: the same preflop rules with one raise level fewer before
+// the all-in (12 decisions, 14 at 100 bb), the tolerance in about 5,000 iterations (100 bb needs 15,000 with EQR
+// leaves and 19,000 with equity leaves, 20 s; gate 1 checks the trainer at 100 bb bit for bit against
+// pushfold::Solver). The three cases run on their own threads (the trainer is single-threaded).
 TEST(mc11c_fw_preflop_reaches_reference) {
   struct Case {
     const char* name;
     rules::PreflopTree tree;
     int64_t every, max;
+    double nc = 1, sec = 0, pre_sec = 0;
+    int64_t iterations = 0;
   };
   std::vector<Case> cases;
   cases.push_back({"pushfold 10bb", pushfold_tree(10), 100, 20000});
-  cases.push_back({"hu-leaf eqr", hu_leaf_tree("eqr"), 1000, 40000});
-  cases.push_back({"hu-leaf equity", hu_leaf_tree("equity"), 1000, 40000});
+  cases.push_back({"hu-leaf eqr 30bb", hu_leaf_tree("eqr", 30), 1000, 40000});
+  cases.push_back({"hu-leaf equity 30bb", hu_leaf_tree("equity", 30), 1000, 40000});
+  (void)tables();  // loaded once, before the threads
+  std::vector<std::thread> threads;
+  for (Case& c : cases)
+    threads.emplace_back([&c] {
+      const pf::ClassGame g(c.tree, tables(), pf::TerminalModel::kTrueGame);
+      nlhe::FwPreflopCfr fw(g);
+      const auto t0 = std::chrono::steady_clock::now();
+      double nc = nash_conv(g, fw.average());
+      while (nc > 1e-6 && fw.iterations() < c.max) {
+        fw.iterate(c.every);
+        nc = nash_conv(g, fw.average());
+      }
+      c.nc = nc;
+      c.iterations = fw.iterations();
+      c.sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      c.pre_sec = fw.preflop_seconds();
+    });
+  for (std::thread& t : threads) t.join();
   for (const Case& c : cases) {
-    const pf::ClassGame g(c.tree, tables(), pf::TerminalModel::kTrueGame);
-    nlhe::FwPreflopCfr fw(g);
-    const auto t0 = std::chrono::steady_clock::now();
-    double nc = nash_conv(g, fw.average());
-    while (nc > 1e-6 && fw.iterations() < c.max) {
-      fw.iterate(c.every);
-      nc = nash_conv(g, fw.average());
-    }
-    const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("  %s: NashConv %.3g bb after %lld iterations, %.2f s (class game %.2f s)\n", c.name, nc,
-                (long long)fw.iterations(), sec, fw.preflop_seconds());
-    CHECK(nc <= 1e-6);
+    std::printf("  %s: NashConv %.3g bb after %lld iterations, %.2f s (class game %.2f s)\n", c.name, c.nc,
+                (long long)c.iterations, c.sec, c.pre_sec);
+    CHECK(c.nc <= 1e-6);
   }
 }
 
