@@ -16,7 +16,7 @@ E / W / U / L / S = GUI and v0.2 (gui.md), MC = MCCFR (preflop_scope.md §8), UA
 - [trainer.md](trainer.md): TR: a trainer (play against the solver: postflop and preflop drills, end-to-end 6-max, multiway; actual and luck-adjusted results): scope
 - [plo_scope.md](plo_scope.md): Pot-limit Omaha (PLO): scope and design (abstracted MCCFR first, exact HU subgames as reference)
 - [plo_ui.md](plo_ui.md): PLO in iSolver: the UI design for PL7
-- [pl7e.md](pl7e.md): PL7e: Key cards, PLO runouts with group focus, and Compare with Blueprint for PLO (design, decisions accepted)
+- [pl7e.md](pl7e.md): PL7e: Key cards, PLO runouts with group focus, and Compare with Blueprint for PLO (done 2026-12-19)
 
 ## Contracts and file formats
 

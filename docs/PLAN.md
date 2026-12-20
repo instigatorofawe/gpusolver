@@ -743,7 +743,8 @@ package's design doc holds its results and open issues.
 - **PLO:** PL0-PL3, PL1m, PL3r, PL4 (+ PL4b), PL4v, PL4k, PL4g, PL5, PL6 (+ PL6w, PL6x), PL7 (PL7a-d PLO GUI in
   iSolver for both PLO heads-up postflop and PLO preflop/blueprint: Classes tree table, Top two 13×13, Made × draw,
   Hands tab, PLO filters/explorer/graph, PLO RangeSheet, `hu_postflop_omaha_stub`, Gallery page 8, `gate_pl7`;
-  pl7.md), PL8 (+ PL8b), PL9, **PL10** (streaming exact BR cross-checked to `0.000e+00` rel on turn & 4BP flop,
+  pl7.md), **PL7e** (2026-12-19, pl7e.md: Key cards tab on a multi-membership `holds` group key, PLO runouts
+  with group focus for PLO and NLHE, Compare with Blueprint for PLO as a Classes table), PL8 (+ PL8b), PL9, **PL10** (streaming exact BR cross-checked to `0.000e+00` rel on turn & 4BP flop,
   Omaha T0 bucket-tied exact CFR, `pl10_eval` PV5-PV7 harness; pl10.md), **PL11** (calibrated HU PLO4 blueprint
   report, monotonic Q1/Q2 ladders, Q4 blocker diagnostic, Q5 merge lossless, PV7 T1/T0 = 1.00–1.02×; pl11.md), and
   **PL14** (full-width over buckets HU PLO blueprint trainer with `OmahaOffload` CUDA seam, 7.1× faster with lower
@@ -788,15 +789,14 @@ Pick the next track from **Waiting on the user** or **Proposed** below.
   interop).
 - **PL4k's remaining speed targets** need inexact math.
 
-**Proposed, not scheduled**
-- **PL7e (plo_ui.md §10.2):** Key cards (blocker) tab, Runouts group focus, and Compare Nodes on `HandClassTable`.
-
 **Engine follow-ups (open, not scheduled):** wave A's `summary/categories` contract and `Store` indexing of
 `spot_key` v2 / textures; the streaming state writer for Full-save peak memory (S3 2.0 → 3.4 GB, v02_e7b.md
 open issue 4); the open issues of v02_wave_b.md §7, v02_e10_integration.md §6 (e.g. a lock-aware CUDA
 best-response kernel, locks dropped on rebuild, compact CUDA lock tables) and v02_e8b_e10b.md §8.2; PL4g's
 remainder (flop roots, API option, copy overlap, batched turn-street folds; pl4g.md §6.4); `hu_postflop_omaha`
-isomorphism / node locking / Full saves; `mw3_postflop` node locking.
+isomorphism / node locking / Full saves (Compare Nodes for PLO waits on node locking); `mw3_postflop` node
+locking; PL7e's open items (pl7e.md: real-engine solve-time estimates, PLO group locks, the Compare filter's
+suit-map limit, exact runout row weights, NLHE Blockers on the Key cards grid).
 
 **Deferred or options (by user decision unless noted)**
 - PL12 6-max PLO (abstracted 3-way postflop; exact 3-way PLO is computationally infeasible), PL13 PLO5 / PLO6.

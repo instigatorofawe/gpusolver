@@ -1,6 +1,6 @@
 # PL7e: Key cards, PLO runouts with group focus, and Compare with Blueprint for PLO
 
-Status: design, 2026-12-19; every §6 recommendation accepted by the user the same day. Refines the PL7e row of `plo_ui.md` §10.2 against the code on
+Status: done, 2026-12-19 (merged to main; CI and the full sanitizer run green); every §6 recommendation accepted by the user the same day. Refines the PL7e row of `plo_ui.md` §10.2 against the code on
 main (`1c9074dd`). Builds on PL7a-d (`pl7.md`).
 
 ## 1. What plo_ui.md planned, and what the code says now
