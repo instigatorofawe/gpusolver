@@ -89,6 +89,9 @@ struct LayoutOptions {
   // action's row (it is 65535 minus the others, at least 0): num_actions - 1 rows of average_stride(actor)
   // elements, about a third of the f32 bytes. Not with alias_regrets.
   bool compact_average = false;
+  // CpuSolverOptions::compact_river: the rows of a river instance are packed at the start of its block, for
+  // the board's own hand list, which only the engine knows. Offsets and sizes do not change.
+  bool compact_river = false;
 };
 
 // Scratch rows per board for node `n` (see file comment).

@@ -188,9 +188,15 @@ void showdown_raked_f64(const RiverTerminalIndex& ix, int ub, const float* reach
   }
 }
 
+static void refuse_compact_river(const TreeLayout& L, const TreeNode& n) {
+  if (L.options().compact_river && n.street == Street::kRiver)
+    throw std::logic_error("compact_river: no direct access to the river rows");
+}
+
 void arena_average_strategy(const TreeLayout& L, const Arena& arena, int nh, NodeRef at, float* out) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("average_strategy: not a decision node");
+  refuse_compact_river(L, n);
   if (L.options().compact_average) {
     const uint16_t* u = arena.at<uint16_t>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
     const size_t st = size_t(L.average_stride(n.player));
@@ -213,6 +219,7 @@ void arena_average_strategy(const TreeLayout& L, const Arena& arena, int nh, Nod
 void arena_current_strategy(const TreeLayout& L, const Arena& arena, int nh, NodeRef at, float* out) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("current_strategy: not a decision node");
+  refuse_compact_river(L, n);
   const float* r = arena.at<float>(L.offset(ArrayKind::kRegret, at.node, at.board));
   normalize_rows(r, size_t(L.strategy_stride(n.player)), n.num_children, nh, true, out, size_t(nh));
 }
@@ -221,6 +228,7 @@ void arena_set_average_strategy(const TreeLayout& L, Arena& arena, const SpotDat
                                 const float* strategy) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("set_average_strategy: not a decision node");
+  refuse_compact_river(L, n);
   const size_t st = size_t(L.strategy_stride(n.player));
   const int k = n.num_children, nh = sd.num_hands(n.player);
   const CardMask bm = board_mask(L, n.street, at.board);

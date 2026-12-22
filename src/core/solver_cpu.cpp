@@ -481,6 +481,7 @@ LayoutOptions CpuEngine::layout_options(const CpuSolverOptions& o) {
   l.river_scratch = false;
   l.alias_regrets = o.browse_only;
   l.compact_average = o.compact_average;
+  l.compact_river = o.compact_river;
   return l;
 }
 
@@ -507,6 +508,7 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   s0 = t.config().initial_street;
   river_root = s0 == Street::kRiver;
   for (int p = 0; p < 2; ++p) nh[p] = spot.num_hands(p);
+  if (opts.compact_river) build_river_hands();
 
   const size_t n_nodes = t.size();
   reg_off.assign(n_nodes, 0);
@@ -559,6 +561,9 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   build_upper_schedule();
   build_cpu_plan();
   build_pcs();
+  if (opts.compact_river && (pcs.on || opts.browse_only))
+    throw std::invalid_argument(
+        std::string(who) + ": compact_river does not support public chance sampling or browse-only solvers");
   if ((opts.average_start > 0 || opts.pair_average || opts.compact_average) && pcs.on)
     throw std::invalid_argument(std::string(who) +
                                 ": average_start, pair_average and compact_average do not support public "
@@ -1353,7 +1358,11 @@ void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
 
 template <Mode M>
 void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Workspace& ws) {
-  const int o = 1 - p, nt = nh[p], no = nh[o];
+  const int o = 1 - p;
+  const int ub = layout.river_unique_index(rb);
+  const bool compact = opts.compact_river;
+  const int nt = compact ? rhands[size_t(p)].len[size_t(ub)] : nh[p];
+  const int no = compact ? rhands[size_t(o)].len[size_t(ub)] : nh[o];
   float* rows = ws.rows;
   auto row = [&](uint32_t s) { return rows + size_t(s) * ss; };
   GS_PT_BEGIN(pt);
@@ -1362,7 +1371,14 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
   for (size_t j = 0; j < B.roots.size(); ++j) {
     float* dst = row(slot[B.roots[j]]);
     const int32_t parent = B.root_parent[j];
-    if (parent >= 0) {
+    if (compact) {
+      const float scale = parent >= 0 ? 1.0f / float(kNumCards - 4 - 4) : 1.0f;
+      const float* src = parent >= 0 ? upper_reach(p, uint32_t(parent), turn) : spot.weights[o].data();
+      const uint16_t* hand = &rhands[size_t(o)].hand[size_t(ub) * ss];
+      const int real = rhands[size_t(o)].real[size_t(ub)];
+      for (int i = 0; i < real; ++i) dst[i] = src[hand[i]] * scale;
+      std::fill(dst + real, dst + no, 0.f);
+    } else if (parent >= 0) {
       const float scale = 1.0f / float(kNumCards - 4 - 4);
       MapF(dst, no) = CMapF(upper_reach(p, uint32_t(parent), turn), no) * scale;
     } else {
@@ -1371,20 +1387,24 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
   }
 
   // Top-down: the opponent's nodes push sigma * reach to their children.
-  const size_t st_o = size_t(layout.strategy_stride(o));
+  const size_t st_o = compact ? round_up(size_t(no), 16) : size_t(layout.strategy_stride(o));
+  const auto average = [&](uint32_t n, int len) {
+    AverageRows a = average_rows(n, rb);
+    if (compact) a.stride = round_up(size_t(len), a.u16 ? 32 : 16);
+    return a;
+  };
   for (const uint32_t n : B.dec) {
     const TreeNode& N = tree->node(n);
     if (N.player != o) continue;
     const auto kids = tree->children(n);
     float* child[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) child[a] = row(slot[kids[a]]);
-    push_opp<M>(opts.simd_width, reg(n, rb), st_o, average_rows(n, rb), N.num_children, no, row(owner[p][n]),
+    push_opp<M>(opts.simd_width, reg(n, rb), st_o, average(n, no), N.num_children, no, row(owner[p][n]),
                 child);
   }
   GS_PT_LAP(pt, phase::kPush);
 
   // Terminals: lanes across the batch's showdowns / folds on this board.
-  const int ub = layout.river_unique_index(rb);
   const RiverTerminalIndex& ix = rix[size_t(p)];
   const int sw = opts.simd_width;
   {
@@ -1429,7 +1449,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
   GS_PT_LAP(pt, phase::kFold);
 
   // Bottom-up.
-  const size_t st_p = size_t(layout.strategy_stride(p));
+  const size_t st_p = compact ? round_up(size_t(nt), 16) : size_t(layout.strategy_stride(p));
   for (auto it = B.dec.rbegin(); it != B.dec.rend(); ++it) {
     const uint32_t n = *it;
     const TreeNode& N = tree->node(n);
@@ -1439,7 +1459,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     float* out = row(slot[n]);
     if (N.player == p) {
       const DiscountFactors d = M == Mode::kTrain && pcs_now ? pcs_factors(n, rb) : df;
-      trav_update<M>(opts.simd_width, reg(n, rb), st_p, average_rows(n, rb), N.num_children, nt, cfv, out, d);
+      trav_update<M>(opts.simd_width, reg(n, rb), st_p, average(n, nt), N.num_children, nt, cfv, out, d);
       if constexpr (M == Mode::kBestResponse)
         if (const int32_t e = locks.find(n, rb); e >= 0) locks.best_response(locks.entry(e), cfv, out);
     } else
@@ -1454,7 +1474,11 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
   const int nt = nh[p];
   if (river_root) {  // single board, single root (node 0)
     river_board<M>(p, B, 0, -1, ws);
-    std::memcpy(root_cfv[p].data(), ws.rows + size_t(slot[0]) * ss, size_t(nt) * sizeof(float));
+    const float* row = ws.rows + size_t(slot[0]) * ss;
+    if (opts.compact_river)
+      expand_river(p, layout.river_unique_index(0), row, root_cfv[p].data());
+    else
+      std::memcpy(root_cfv[p].data(), row, size_t(nt) * sizeof(float));
     return;
   }
   const int t = task.turn;
@@ -1470,7 +1494,12 @@ void CpuEngine::river_task(int p, const RiverPlan& plan, const Task& task, const
     river_board<M>(p, B, rb, t, ws);
     GS_PT_BEGIN(pt);
     for (size_t j = 0; j < B.roots.size(); ++j) {
-      const auto v = CMapF(ws.rows + size_t(slot[B.roots[j]]) * ss, nt).cast<double>();
+      const float* row = ws.rows + size_t(slot[B.roots[j]]) * ss;
+      if (opts.compact_river) {
+        expand_river(p, layout.river_unique_index(rb), row, ws.stage);
+        row = ws.stage;
+      }
+      const auto v = CMapF(row, nt).cast<double>();
       double* acc = ws.acc + j * root_stride;
       MapD(acc, nt) += v;
       for (uint8_t g : cg[size_t(rb)]) MapD(acc + (1 + g) * ss, nt) += v;
@@ -1550,6 +1579,109 @@ inline int64_t now_ns() {
       .count();
 }
 }  // namespace
+
+void CpuEngine::build_river_hands() {
+  constexpr uint16_t kNone = RiverTerminalIndex::kNoHand;
+  const auto& boards = layout.unique_river_boards();
+  const size_t nb = boards.size();
+  const int root = int(root_board.size());
+  std::array<std::vector<int>, 2> index;  // combo -> hand
+  for (int p = 0; p < 2; ++p) {
+    index[p].assign(size_t(kNumCombos), -1);
+    for (int h = 0; h < nh[p]; ++h) index[p][size_t(combo_index(spot.hands[p][size_t(h)]))] = h;
+    rhands[p].real.assign(nb, 0);
+    rhands[p].len.assign(nb, 0);
+    rhands[p].hand.assign(nb * ss, kNone);
+    rhands[p].slot.assign(nb * ss, kNone);
+  }
+  std::array<std::vector<std::vector<uint16_t>>, 2> lists, slots;
+  for (int p = 0; p < 2; ++p) lists[p].resize(nb), slots[p].resize(nb);
+  for (size_t u = 0; u < nb; ++u) {
+    // interchangeable_suits takes the root board first; the unique boards are sorted.
+    std::vector<Card> board = root_board;
+    CardMask bm = 0;
+    for (Card c : boards[u]) {
+      bm |= card_bit(c);
+      if (std::find(root_board.begin(), root_board.end(), c) == root_board.end()) board.push_back(c);
+    }
+    std::array<uint8_t, 4> canon{0, 1, 2, 3};
+    if (opts.use_isomorphism) canon = interchangeable_suits(board, spot.hands, spot.weights, root);
+    for (int p = 0; p < 2; ++p) {
+      const std::vector<Hole>& hands = spot.hands[p];
+      // rep[h]: the first hand of h's class under the swaps of interchangeable suits (union-find, minimum
+      // root).
+      std::vector<int> rep(hands.size());
+      for (size_t h = 0; h < hands.size(); ++h) rep[h] = int(h);
+      const auto find = [&](int h) {
+        while (rep[size_t(h)] != h) h = rep[size_t(h)];
+        return h;
+      };
+      for (int a = 0; a < 4; ++a)
+        for (int b = a + 1; b < 4; ++b) {
+          if (canon[size_t(a)] != canon[size_t(b)]) continue;
+          const auto perm = suit_swap(a, b);
+          for (size_t h = 0; h < hands.size(); ++h) {
+            if (hands[h].mask() & bm) continue;
+            const int j = index[p][size_t(combo_index(permute_suit(hands[h], perm)))];
+            const int x = find(int(h)), y = find(j);
+            rep[size_t(std::max(x, y))] = std::min(x, y);
+          }
+        }
+      uint16_t* hand = &rhands[p].hand[u * ss];
+      uint16_t* slot_u = &rhands[p].slot[u * ss];
+      int n = 0;
+      for (int h = 0; h < nh[p]; ++h) {
+        if (hands[size_t(h)].mask() & bm) continue;
+        const int r = find(h);
+        if (r == h) {
+          hand[n] = uint16_t(h);
+          slot_u[h] = uint16_t(n++);
+        } else {
+          slot_u[h] = slot_u[r];
+        }
+      }
+      rhands[p].real[u] = n;
+      rhands[p].len[u] = std::min(int(round_up(size_t(n), 16)), nh[p]);  // whole vectors where the row allows
+      lists[p][u].assign(hand, hand + rhands[p].len[u]);
+      slots[p][u].assign(slot_u, slot_u + nh[p]);
+    }
+  }
+  for (int p = 0; p < 2; ++p) rix[size_t(p)].compact(lists[p], lists[1 - p], slots[1 - p]);
+}
+
+void CpuEngine::expand_river(int p, int unique_board, const float* row, float* out) const {
+  const uint16_t* s = &rhands[size_t(p)].slot[size_t(unique_board) * ss];
+  for (int h = 0; h < nh[p]; ++h) out[h] = s[h] == RiverTerminalIndex::kNoHand ? 0.f : row[s[h]];
+}
+
+void CpuEngine::river_strategy(NodeRef at, bool average, float* out) const {
+  const TreeNode& N = tree->node(at.node);
+  if (N.kind != NodeKind::kDecision) throw std::invalid_argument("river_strategy: not a decision node");
+  const int p = N.player, k = N.num_children;
+  const size_t u = size_t(layout.river_unique_index(at.board));
+  const size_t len = size_t(rhands[size_t(p)].len[u]), n = size_t(nh[p]);
+  const uint16_t* s = &rhands[size_t(p)].slot[u * ss];
+  const bool u16 = average && opts.compact_average;
+  const size_t st = round_up(len, u16 ? 32 : 16);
+  const std::byte* base =
+      arena.at<std::byte>(average ? cum_off[at.node] + size_t(at.board) * cum_bs[at.node]
+                                  : reg_off[at.node] + size_t(at.board) * strat_bs[at.node]);
+  for (size_t h = 0; h < n; ++h) {
+    float x[kMaxActions], sum = 0;
+    for (int a = 0; a < k; ++a) {
+      x[a] = 0;
+      if (s[h] == RiverTerminalIndex::kNoHand) continue;
+      const size_t at_a = size_t(a) * st + s[h];
+      if (u16)
+        x[a] = a + 1 < k ? float(reinterpret_cast<const uint16_t*>(base)[at_a])
+                         : std::max(0.f, detail::kAverageOne - sum);
+      else
+        x[a] = std::max(0.f, reinterpret_cast<const float*>(base)[at_a]);
+      sum += x[a];
+    }
+    for (int a = 0; a < k; ++a) out[size_t(a) * n + h] = sum > 0 ? x[a] / sum : 1.0f / float(k);
+  }
+}
 
 void CpuEngine::fill_uniform_average() {
   // Zero f32 rows read as uniform; compact rows have to say so.
@@ -1693,6 +1825,7 @@ void CpuEngine::iterate(int n) {
 
 void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
+  if (opts.compact_river) throw std::logic_error("compact_river does not support bucket-tied training");
   if (opts.average_start > 0 || opts.pair_average || opts.compact_average)
     throw std::logic_error(
         "average_start, pair_average and compact_average do not support bucket-tied training");
@@ -1702,6 +1835,7 @@ void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
 
 CpuEngine::BuiltLocks CpuEngine::build_locks(const std::vector<Solver::NodeLock>& l) const {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot lock nodes");
+  if (opts.compact_river && !l.empty()) throw std::logic_error("compact_river does not support locked nodes");
   BuiltLocks b;
   b.locked.build(layout, spot, l, /*regrets=*/true, &b.unlocked);
   return b;
@@ -1811,10 +1945,14 @@ double CpuSolver::num_combinations() const { return impl_->spot.num_combinations
 
 void CpuSolver::average_strategy(NodeRef at, float* out) const {
   impl_->require_average();
+  if (impl_->opts.compact_river && tree().node(at.node).street == Street::kRiver)
+    return impl_->river_strategy(at, true, out);
   detail::arena_average_strategy(impl_->layout, impl_->arena, num_hands(tree().node(at.node).player), at, out);
 }
 void CpuSolver::current_strategy(NodeRef at, float* out) const {
   if (impl_->opts.browse_only) throw std::logic_error("browse-only solver: no regrets, no current strategy");
+  if (impl_->opts.compact_river && tree().node(at.node).street == Street::kRiver)
+    return impl_->river_strategy(at, false, out);
   detail::arena_current_strategy(impl_->layout, impl_->arena, num_hands(tree().node(at.node).player), at, out);
 }
 void CpuSolver::set_average_strategy(NodeRef at, const float* strategy) {
@@ -1851,5 +1989,13 @@ int CpuSolver::num_river_batches() const { return int(impl_->batches.size()); }
 int CpuSolver::river_segments() const { return impl_->segments; }
 int CpuSolver::simd_width() const { return impl_->opts.simd_width; }
 int CpuSolver::num_river_tasks() const { return int(impl_->cpu_plan.tasks.size()); }
+double CpuSolver::river_row_length() const {
+  if (!impl_->opts.compact_river) return 0.5 * (impl_->nh[0] + impl_->nh[1]);
+  double sum = 0;
+  size_t n = 0;
+  for (const auto& r : impl_->rhands)
+    for (int len : r.len) sum += len, ++n;
+  return sum / double(n);
+}
 
 }  // namespace gs

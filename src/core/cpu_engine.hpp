@@ -191,6 +191,19 @@ class CpuEngine {
   Arena arena;
   std::vector<RiverTerminalIndex> rix;  // [traverser], over layout.unique_river_boards()
   HandPermutations perms;
+  // opts.compact_river, by unique river board u: row entry i < real[u] holds hand hand[u * ss + i], entries
+  // [real[u], len[u]) are padding (reach 0); slot[u * ss + h] is hand h's entry, or kNoHand on a blocked
+  // hand.
+  struct RiverHands {
+    std::vector<int> real, len;
+    std::vector<uint16_t> hand, slot;
+  };
+  std::array<RiverHands, 2> rhands;  // [player], empty unless opts.compact_river
+  void build_river_hands();
+  // Copies a compact river cfv row of player p to one entry per hand (0 on blocked hands).
+  void expand_river(int p, int unique_board, const float* row, float* out) const;
+  // average_strategy / current_strategy of a river instance with compact rows.
+  void river_strategy(NodeRef at, bool average, float* out) const;
   std::unique_ptr<ThreadPool> pool;
 
   size_t ss = 0;  // floats per scratch / workspace row

@@ -62,6 +62,7 @@
 //                           (CpuSolverOptions::pair_average)
 //   --compact-average       cpu / hybrid: 16-bit average strategy without the last action
 //   (CpuSolverOptions::compact_average)
+//   --compact-river         cpu: river rows for each board's own hands (CpuSolverOptions::compact_river)
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
   bool pair_average = false;
   bool compact_average = false;
+  bool compact_river = false;
   int pot = 0, stack = 0, threads = 0, average_start = 0, max_iters = 5000, check_every = 10, chunk = -1,
       ring = -1;
   int batch_rows = 0, segments = 0;
@@ -229,6 +231,8 @@ int main(int argc, char** argv) {
       pair_average = true;
     else if (a == "--compact-average")
       compact_average = true;
+    else if (a == "--compact-river")
+      compact_river = true;
     else if (a == "--check-every") check_every = int_val();
     else if (a == "--fine-ratio") fine_ratio = std::atof(val().c_str());
     else if (a == "--chunk") chunk = int_val();
@@ -377,6 +381,7 @@ int main(int argc, char** argv) {
     if (solver) {
 #if GPUSOLVER_HAS_GPU_DEVICE
     } else if (backend == "hybrid") {
+      if (compact_river) throw std::invalid_argument("--compact-river: cpu backend only");
       HybridSolverOptions o;
       o.compact_average = compact_average;
       o.use_isomorphism = iso;
@@ -407,6 +412,7 @@ int main(int argc, char** argv) {
     } else {
       CpuSolverOptions o;
       o.compact_average = compact_average;
+      o.compact_river = compact_river;
       o.use_isomorphism = iso;
       o.num_threads = threads;
       o.batch_rows = batch_rows;

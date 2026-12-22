@@ -106,6 +106,12 @@ struct CpuSolverOptions {
   // iterations run so far. No gs.sol state saves; not browse-only, not with public chance sampling or
   // bucket-tied training.
   bool compact_average = false;
+  // River boards keep rows only for the hands that fit the board, and one row entry for hands that a suit
+  // swap of the board makes equivalent (only with use_isomorphism): fewer bytes per traversal, and shorter
+  // loops. Without the merging, every remaining hand's values are bitwise the same; merged hands agree up to
+  // rounding. No locks, no set_average_strategy on the river, no gs.sol state saves; not browse-only, not
+  // with public chance sampling or bucket-tied training.
+  bool compact_river = false;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };
@@ -173,6 +179,8 @@ class CpuSolver final : public Solver {
   int num_river_batches() const;
   int river_segments() const;
   int num_river_tasks() const;
+  // Average length of a river row (hands plus padding) over the unique river boards and both players.
+  double river_row_length() const;
   int simd_width() const;  // effective (resolved) CpuSolverOptions::simd_width
 
  private:

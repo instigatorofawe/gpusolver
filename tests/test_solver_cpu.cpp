@@ -475,6 +475,129 @@ TEST(solver_cpu_compact_average_set_strategy_and_refusals) {
   CHECK(threw);
 }
 
+// Largest difference of average and current strategies, over the hands that fit each instance's board.
+static double max_live_strategy_diff(const CpuSolver& x, const CpuSolver& y) {
+  double d = 0;
+  for (const NodeRef at : x.decision_instances()) {
+    const TreeNode& n = x.tree().node(at.node);
+    const auto& hands = x.hands(n.player);
+    const BoardInstance& bi = x.layout().board(n.street, at.board);
+    CardMask bm = 0;
+    for (int c = 0; c < bi.num_cards; ++c) bm |= card_bit(bi.cards[size_t(c)]);
+    const auto u = x.average_strategy(at), v = y.average_strategy(at);
+    std::vector<float> r(u.size()), s(u.size());
+    x.current_strategy(at, r.data());
+    y.current_strategy(at, s.data());
+    for (size_t i = 0; i < u.size(); ++i) {
+      if (hands[i % hands.size()].mask() & bm) continue;
+      d = std::max({d, std::fabs(double(u[i]) - double(v[i])), std::fabs(double(r[i]) - double(s[i]))});
+    }
+  }
+  return d;
+}
+
+TEST(solver_cpu_compact_river_is_bitwise_without_merging) {
+  // CpuSolverOptions::compact_river with use_isomorphism off only drops blocked hands: every other hand's
+  // strategy, the exploitability and the root values are bitwise the plain solve's.
+  TreeConfig river = turn_config();
+  river.initial_street = Street::kRiver;
+  TreeConfig raked = turn_config();
+  raked.rake_rate = 0.05;
+  raked.rake_cap = 3;
+  struct Spot {
+    TreeConfig cfg;
+    const char *board, *oop, *ip;
+  };
+  const Spot spots[] = {{turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp},
+                        {raked, "Ks7s2s5h", kTurnOop, kTurnIp},
+                        {river, "Ks7s2s5h9d", kTurnOop, kTurnIp},
+                        {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    for (const bool compact_average : {false, true})
+      for (const int simd : {4, 8, 16}) {
+        CpuSolverOptions o = cpu_opts(false, 3, 0, 0, simd);
+        o.compact_average = compact_average;
+        o.pair_average = compact_average;
+        CpuSolver a(tree, board, hands, o);
+        o.compact_river = true;
+        CpuSolver b(tree, board, hands, o);
+        CHECK(b.river_row_length() <= a.river_row_length());
+        for (const int n : {5, 20}) {
+          a.iterate(n);
+          b.iterate(n);
+          CHECK(max_live_strategy_diff(a, b) == 0);
+          CHECK(a.exploitability() == b.exploitability());
+          const RootValues u = a.root_values(), v = b.root_values();
+          CHECK(u.ev[0] == v.ev[0] && u.ev[1] == v.ev[1]);
+        }
+      }
+  }
+}
+
+TEST(solver_cpu_compact_river_merges_suit_twins) {
+  // With use_isomorphism, hands that a suit swap of the river board exchanges share a row entry: the same
+  // game. Three free suits (a monotone board) merge classes of up to six hands.
+  struct Spot {
+    TreeConfig cfg;
+    const char *board, *oop, *ip;
+  };
+  const Spot spots[] = {{turn_config(), "Ks7s2s5s", kTurnOop, kTurnIp},
+                        {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp},
+                        {brute_flop_config(), "QhJh2h", kBruteFlopOop, kBruteFlopIp}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    CpuSolverOptions o = cpu_opts(true, 3, 0, 0, 0);
+    CpuSolver a(tree, board, hands, o);
+    o.compact_river = true;
+    CpuSolver b(tree, board, hands, o);
+    CHECK(b.river_row_length() < a.river_row_length());
+    a.iterate(1);
+    b.iterate(1);
+    CHECK(max_live_strategy_diff(a, b) < 1e-4);
+    // Later iterates drift apart like any two solves with different rounding (regret matching is
+    // discontinuous), so compare the evaluation instead: the plain solver, given b's average strategy, finds
+    // the same exploitability.
+    for (const int n : {10, 60}) {
+      b.iterate(n);
+      for (const NodeRef at : a.decision_instances())
+        a.set_average_strategy(at, b.average_strategy(at).data());
+      CHECK(std::fabs(a.exploitability() - b.exploitability()) < 1e-5 * sp.cfg.starting_pot);
+      const RootValues u = a.root_values(), v = b.root_values();
+      CHECK(max_ev_diff(u, v) < 1e-4 * sp.cfg.starting_pot);
+    }
+  }
+}
+
+TEST(solver_cpu_compact_river_refusals) {
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  CpuSolverOptions o = cpu_opts(true, 3, 0, 0, 0);
+  CpuSolver a(tree, board, hands, o);
+  o.compact_river = true;
+  CpuSolver b(tree, board, hands, o);
+  bool threw = false;
+  try {
+    b.set_locks(make_locks(a, [](uint32_t n) { return n % 5 == 0; }, alternate_hands, 7));
+  } catch (const std::logic_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+  o.browse_only = true;
+  threw = false;
+  try {
+    CpuSolver c(tree, board, hands, o);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
 TEST(solver_cpu_bitwise_independent_of_simd_width) {
   // docs/design/multiplatform.md §11.2: the node and terminal kernels do the same per-lane operations at every
   // vector width (and the showdown lane grouping, which follows the width, does not change a terminal's
