@@ -60,6 +60,8 @@
 //   --pair-average          cpu / hybrid: update the average strategy every second iteration, two iterates at
 //   once
 //                           (CpuSolverOptions::pair_average)
+//   --compact-average       cpu / hybrid: 16-bit average strategy without the last action
+//   (CpuSolverOptions::compact_average)
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
@@ -149,6 +151,7 @@ int main(int argc, char** argv) {
   using namespace gs;
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
   bool pair_average = false;
+  bool compact_average = false;
   int pot = 0, stack = 0, threads = 0, average_start = 0, max_iters = 5000, check_every = 10, chunk = -1,
       ring = -1;
   int batch_rows = 0, segments = 0;
@@ -224,6 +227,8 @@ int main(int argc, char** argv) {
       average_start = int_val();
     else if (a == "--pair-average")
       pair_average = true;
+    else if (a == "--compact-average")
+      compact_average = true;
     else if (a == "--check-every") check_every = int_val();
     else if (a == "--fine-ratio") fine_ratio = std::atof(val().c_str());
     else if (a == "--chunk") chunk = int_val();
@@ -373,6 +378,7 @@ int main(int argc, char** argv) {
 #if GPUSOLVER_HAS_GPU_DEVICE
     } else if (backend == "hybrid") {
       HybridSolverOptions o;
+      o.compact_average = compact_average;
       o.use_isomorphism = iso;
       o.num_threads = threads;
       o.batch_rows = batch_rows;
@@ -400,6 +406,7 @@ int main(int argc, char** argv) {
 #endif
     } else {
       CpuSolverOptions o;
+      o.compact_average = compact_average;
       o.use_isomorphism = iso;
       o.num_threads = threads;
       o.batch_rows = batch_rows;

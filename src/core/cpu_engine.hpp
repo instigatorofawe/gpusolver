@@ -200,6 +200,7 @@ class CpuEngine {
 
   // Per node.
   std::vector<size_t> reg_off, cum_off, strat_bs;  // decision nodes: board 0 offset, bytes per board
+  std::vector<size_t> cum_bs;  // of the cumulative strategy (== strat_bs unless opts.compact_average)
   std::vector<size_t> scr_off, scr_bs;             // flop / turn nodes
   std::array<std::vector<uint32_t>, 2> owner;      // [trav]: flop / turn: node holding the reach row;
                                                    // river: workspace slot holding the reach
@@ -248,6 +249,7 @@ class CpuEngine {
   uint32_t iteration = 0;
   bool average_missing = false;  // the last iteration ran before opts.average_start: no average strategy yet
   bool average_ahead = false;  // pair_average: the average already includes iteration `iteration`'s strategy
+  void fill_uniform_average();
   void require_average() const;  // throws std::logic_error if average_missing
   Pcs pcs;
   bool pcs_now = false;  // inside a PCS training traversal
@@ -295,7 +297,21 @@ class CpuEngine {
     return arena.at<float>(scr_off[n] + size_t(b) * scr_bs[n] + size_t(row) * ss * sizeof(float));
   }
   float* reg(uint32_t n, int b) { return arena.at<float>(reg_off[n] + size_t(b) * strat_bs[n]); }
-  float* cum(uint32_t n, int b) { return arena.at<float>(cum_off[n] + size_t(b) * strat_bs[n]); }
+  float* cum(uint32_t n, int b) {
+    return arena.at<float>(cum_off[n] + size_t(b) * strat_bs[n]);
+  }  // f32 rows only
+  // Rows of either format for the node kernels.
+  struct AverageRows {
+    std::byte* p;
+    size_t stride;  // elements
+    bool u16;       // LayoutOptions::compact_average
+  };
+  AverageRows average_rows(uint32_t n, int b) {
+    const bool c = opts.compact_average;
+    const int pl = tree->node(n).player;
+    return {arena.at<std::byte>(cum_off[n] + size_t(b) * cum_bs[n]),
+            size_t(c ? layout.average_stride(pl) : layout.strategy_stride(pl)), c};
+  }
   // Reach of an upper (flop / turn) node instance for traverser p.
   float* upper_reach(int p, uint32_t n, int b) { return scr(owner[p][n], b, 0); }
   float* upper_cfv(uint32_t n, int b) { return scr(n, b, cfv_row(tree->node(n))); }

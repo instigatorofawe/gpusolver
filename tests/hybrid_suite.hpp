@@ -498,6 +498,73 @@ void pair_average_is_bitwise(Make make = {}) {
 }
 
 template <class H, class Make = Construct<H>>
+void compact_average_matches_f32(Make make = {}) {
+  // HybridSolverOptions::compact_average: bitwise the f32 solve's regrets; average strategies and
+  // exploitability up to the u16 rounding (also before the first iteration: uniform), with and without pairs
+  // and average_start, evaluated on the device and on the CPU. A strategy set on the host reaches the device.
+  // Locked device rows are refused.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const double pot = tree.config().starting_pot;
+  auto diff = [](auto& x, auto& y) {
+    double d = 0;
+    for (const NodeRef at : x.decision_instances()) {
+      const auto u = x.average_strategy(at), v = y.average_strategy(at);
+      for (size_t i = 0; i < u.size(); ++i) d = std::max(d, std::fabs(double(u[i]) - double(v[i])));
+    }
+    return d;
+  };
+  for (const bool pair : {false, true})
+    for (const uint32_t start : {0u, 4u}) {
+      auto o = hyb_opts(true, 0.5);
+      o.pair_average = pair;
+      o.average_start = start;
+      auto a = make(tree, board, hands, o);
+      o.compact_average = true;
+      auto b = make(tree, board, hands, o);
+      CHECK(b->gpu_enabled());
+      CHECK(b->arena_bytes() < a->arena_bytes());
+      CHECK(std::fabs(a->exploitability() - b->exploitability()) < 1e-3 * pot);
+      for (const int n : {5, 12, 7}) {
+        a->iterate(n);
+        b->iterate(n);
+        const double ea = a->exploitability();
+        b->set_gpu_evaluation(true);
+        CHECK(std::fabs(ea - b->exploitability()) < 1e-3 * pot);
+        CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+        CHECK(diff(*a, *b) < 2e-3);
+        b->set_gpu_evaluation(false);
+        CHECK(std::fabs(ea - b->exploitability()) < 1e-3 * pot);
+      }
+    }
+  auto o = hyb_opts(true, 0.5);
+  auto a = make(tree, board, hands, o);
+  a->iterate(9);
+  o.compact_average = true;
+  auto b = make(tree, board, hands, o);
+  for (const NodeRef at : a->decision_instances())
+    b->set_average_strategy(at, a->average_strategy(at).data());
+  CHECK(std::fabs(a->exploitability() - b->exploitability()) < 1e-3 * pot);
+  std::vector<Solver::NodeLock> locks;
+  for (const NodeRef at : a->decision_instances())
+    if (tree.node(at.node).street == Street::kRiver) {
+      Solver::NodeLock l;
+      l.at = at;
+      l.strategy = a->average_strategy(at);
+      locks.push_back(std::move(l));
+    }
+  bool threw = false;
+  try {
+    b->set_locks(locks);
+  } catch (const std::logic_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+  b->iterate(2);  // still usable
+}
+
+template <class H, class Make = Construct<H>>
 void reproducible_wide_ranges(Make make = {}) {
   // The same configuration solved three times gives bitwise identical regrets and cumulative strategies: wide
   // ranges (many hands per GPU thread, so threads of a threadgroup drift apart) on an S2-like turn spot, with

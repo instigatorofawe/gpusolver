@@ -391,6 +391,90 @@ TEST(solver_cpu_pair_average_is_bitwise) {
       }
 }
 
+TEST(solver_cpu_compact_average) {
+  // CpuSolverOptions::compact_average: bitwise the plain solve's regrets, and its average strategy up to the
+  // u16 rounding, with and without locks, pairs and average_start; the same bits at every SIMD width; a solve
+  // resumed from its state continues bitwise.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  const auto max_diff = [&](const CpuSolver& x, const CpuSolver& y) {
+    double d = 0;
+    for (const NodeRef at : x.decision_instances()) {
+      const auto u = x.average_strategy(at), v = y.average_strategy(at);
+      for (size_t i = 0; i < u.size(); ++i) d = std::max(d, std::fabs(double(u[i]) - double(v[i])));
+    }
+    return d;
+  };
+  for (const bool locked : {false, true})
+    for (const bool pair : {false, true})
+      for (const uint32_t start : {0u, 16u}) {
+        std::vector<std::byte> first;
+        for (const int simd : {4, 8, 16}) {
+          CpuSolverOptions o = cpu_opts(true, 3, 0, 0, simd);
+          o.pair_average = pair;
+          o.average_start = start;
+          CpuSolver a(tree, board, hands, o);
+          o.compact_average = true;
+          CpuSolver b(tree, board, hands, o), c(tree, board, hands, o);
+          CHECK(b.arena_bytes() < a.arena_bytes());
+          CHECK(max_diff(a, b) < 1e-4);  // both uniform before the first iteration
+          if (locked) {
+            const auto locks = make_locks(a, [](uint32_t n) { return n % 5 == 0; }, alternate_hands, 7);
+            for (CpuSolver* s : {&a, &b, &c}) s->set_locks(locks);
+          }
+          for (const int n : {21, 49, 30}) {  // 21, 70 (a restart at 64 in between), 100
+            a.iterate(n);
+            b.iterate(n);
+            CHECK(max_rel_arena_diff(b.layout(), b.arena(), a.layout(), a.arena(), a, ArrayKind::kRegret) ==
+                  0);
+            CHECK(max_diff(a, b) < 2e-3);
+            CHECK(std::fabs(a.exploitability() - b.exploitability()) < 1e-3 * tree.config().starting_pot);
+          }
+          b.iterate(1);
+          std::memcpy(c.state_arena().at<std::byte>(0), b.arena().at<std::byte>(0), b.arena_bytes());
+          c.set_iterations(b.iterations());
+          c.set_average_ahead(b.average_ahead());
+          b.iterate(4);
+          c.iterate(4);
+          const TreeLayout& L = b.layout();
+          const auto* p = b.arena().at<std::byte>(L.region_offset(ArrayKind::kCumStrategy));
+          const size_t bytes = L.region_bytes(ArrayKind::kCumStrategy);
+          CHECK(std::memcmp(p, c.arena().at<std::byte>(L.region_offset(ArrayKind::kCumStrategy)), bytes) ==
+                0);
+          if (first.empty()) first.assign(p, p + bytes);
+          CHECK(std::memcmp(p, first.data(), bytes) == 0);
+        }
+      }
+}
+
+TEST(solver_cpu_compact_average_set_strategy_and_refusals) {
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  CpuSolverOptions o = cpu_opts(true, 3, 0, 0, 0);
+  CpuSolver a(tree, board, hands, o);
+  a.iterate(20);
+  o.compact_average = true;
+  CpuSolver b(tree, board, hands, o);
+  for (const NodeRef at : a.decision_instances()) b.set_average_strategy(at, a.average_strategy(at).data());
+  double d = 0;
+  for (const NodeRef at : a.decision_instances()) {
+    const auto u = a.average_strategy(at), v = b.average_strategy(at);
+    for (size_t i = 0; i < u.size(); ++i) d = std::max(d, std::fabs(double(u[i]) - double(v[i])));
+  }
+  CHECK(d < 1e-4);
+  CHECK(std::fabs(a.exploitability() - b.exploitability()) < 1e-3 * tree.config().starting_pot);
+  o.browse_only = true;
+  bool threw = false;
+  try {
+    CpuSolver c(tree, board, hands, o);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
 TEST(solver_cpu_bitwise_independent_of_simd_width) {
   // docs/design/multiplatform.md §11.2: the node and terminal kernels do the same per-lane operations at every
   // vector width (and the showdown lane grouping, which follows the width, does not change a terminal's

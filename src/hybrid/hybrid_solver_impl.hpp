@@ -69,6 +69,7 @@ inline CpuSolverOptions engine_options(const HybridSolverOptions& o) {
   c.sampling = o.sampling;
   c.average_start = o.average_start;
   c.pair_average = o.pair_average;
+  c.compact_average = o.compact_average;
   return c;
 }
 
@@ -176,10 +177,10 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
     if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
-    if ((eng.opts.average_start > 0 || eng.opts.pair_average) &&
+    if ((eng.opts.average_start > 0 || eng.opts.pair_average || eng.opts.compact_average) &&
         !requires { requires bool(Device::kSkipAverage); })
       throw std::invalid_argument(
-          "HybridSolver: average_start and pair_average are not supported by this device");
+          "HybridSolver: average_start, pair_average and compact_average are not supported by this device");
     if (eng.pcs.on && !kActiveItems)
       throw std::invalid_argument("HybridSolver: this device cannot run chance sampling (no active list)");
     eng.enable_offload(this, f, max_parts());
@@ -251,6 +252,11 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
         }
       }
       if (unlocked_on_dev) ensure_host_current(kShardsAll);
+      if (eng.opts.compact_average)  // the devices keep locked rows as f32 values
+        for (const auto& e : b.locked.entries())
+          if (on_device(e.node, e.board))
+            throw std::logic_error(
+                "HybridSolver: compact_average does not support locked rows on the device's boards");
       std::vector<std::pair<size_t, size_t>> r;
       std::vector<float> vals;
       for (const auto& e : b.locked.entries())
@@ -619,9 +625,8 @@ ShardMap HybridSolver<Device>::Impl::shard_map() const {
     for (int t = 0; t < nt; ++t) {
       const int c0 = eng.turn_rivers(t).first, g1 = op.gpu_end[size_t(t)];
       if (g1 <= c0) continue;
-      const size_t bytes = size_t(g1 - c0) * eng.strat_bs[n];
-      m.ranges.push_back({eng.reg_off[n] + size_t(c0) * eng.strat_bs[n], bytes});
-      m.ranges.push_back({eng.cum_off[n] + size_t(c0) * eng.strat_bs[n], bytes});
+      m.ranges.push_back({eng.reg_off[n] + size_t(c0) * eng.strat_bs[n], size_t(g1 - c0) * eng.strat_bs[n]});
+      m.ranges.push_back({eng.cum_off[n] + size_t(c0) * eng.cum_bs[n], size_t(g1 - c0) * eng.cum_bs[n]});
     }
   }
   impl::coalesce(m.ranges);
@@ -664,7 +669,8 @@ size_t HybridSolver<Device>::Impl::resident_bytes(const RiverTables& T, int64_t 
                              (eng.pcs.on ? sizeof(ActiveItem) : 0));  // + the active list (MC15b)
   for (uint32_t n = 0; n < uint32_t(eng.tree->size()); ++n) {
     const TreeNode& N = eng.tree->node(n);
-    if (N.kind == NodeKind::kDecision && N.street == Street::kRiver) per_board += 2 * eng.strat_bs[n];
+    if (N.kind == NodeKind::kDecision && N.street == Street::kRiver)
+      per_board += eng.strat_bs[n] + eng.cum_bs[n];
   }
   size_t fixed = T.board_index.size() * sizeof(uint16_t);
   for (int p = 0; p < 2; ++p) {
@@ -843,6 +849,9 @@ void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
   if (mode == Mode::kTrain && eng.df.average == DiscountFactors::Average::kSkip) prm.keep = kCumSkip;
   if (mode == Mode::kTrain && eng.df.average == DiscountFactors::Average::kPair) prm.keep = kCumPair;
   prm.gamma_next = eng.df.gamma_next;
+  prm.avg_keep = eng.df.keep;
+  prm.avg_add = eng.df.add;
+  prm.avg_add_next = eng.df.add_next;
   prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
   prm.mode = mode == Mode::kTrain ? kRiverTrain : mode == Mode::kAverage ? kRiverAverage : kRiverBestResponse;
   // Public chance sampling: the draw's active list, parts and reach rows (only the drawn turns' rows).

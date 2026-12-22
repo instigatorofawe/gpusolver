@@ -81,6 +81,9 @@ struct HybridSolverOptions {
   // throws).
   uint32_t average_start = 0;
   bool pair_average = false;  // as CpuSolverOptions::pair_average; same devices as average_start
+  // As CpuSolverOptions::compact_average (also a third less device memory per board); same devices as
+  // average_start. set_locks throws std::logic_error if it locks rows on the device's boards.
+  bool compact_average = false;
   // Public chance sampling of training iterations (CpuSolverOptions::sampling; docs/design/mc15a.md,
   // mc15b.md): each iteration trains the drawn turn / river boards only, the device's share of them on the
   // device (its resident shards stay as at full width; only the drawn boards' items run). Requires

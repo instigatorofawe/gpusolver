@@ -211,12 +211,32 @@ struct BasicHostDevice<Resident>::Impl {
     // 2. Top-down: opponent nodes push sigma * reach into their children (training: regret matching;
     // evaluation: the cumulative strategy as it is).
     const bool train = prm.mode == kRiverTrain;
+    // Compact averages (DecOp::ast): hand i's k weights as f32, summing to the return value.
+    auto compact_row = [&](const DecOp& op, uint32_t i, float* x) {
+      const auto* u =
+          reinterpret_cast<const uint16_t*>(strat_base + op.cum_off + size_t(slot) * op.average_bytes());
+      float s = 0.0f;
+      for (uint32_t a = 0; a + 1 < op.k; ++a) {
+        x[a] = float(u[a * op.ast + i]);
+        s = s + x[a];
+      }
+      x[op.k - 1] = pos(65535.0f - s);
+      return s + x[op.k - 1];
+    };
     for (uint32_t d = pg.dec_begin; d < pg.dec_end; ++d) {
       const DecOp& op = D[d];
       if (!op.opp) continue;
       const float* R =
           reinterpret_cast<const float*>(strat_base + (train ? op.reg_off : op.cum_off) + size_t(slot) * op.bs);
       const float* reach = row(op.reach_row);
+      if (!train && op.ast) {
+        for (uint32_t j = 0; j < no; ++j) {
+          float x[kMaxActions];
+          const float Dn = compact_row(op, j, x);
+          for (uint32_t a = 0; a < op.k; ++a) row(C[2 * (op.child + a)])[j] = x[a] / Dn * reach[j];
+        }
+        continue;
+      }
       for (uint32_t j = 0; j < no; ++j) {
         float Dn = 0.0f;
         for (uint32_t a = 0; a < op.k; ++a) {
@@ -281,6 +301,19 @@ struct BasicHostDevice<Resident>::Impl {
         }
         continue;
       }
+      if (prm.mode == kRiverAverage && op.ast) {
+        for (uint32_t i = 0; i < nt; ++i) {
+          float x[kMaxActions];
+          const float Dn = compact_row(op, i, x);
+          float o = 0.0f;
+          for (uint32_t a = 0; a < op.k; ++a) {
+            const float c = row(C[2 * (op.child + a) + 1])[i];
+            o = a == 0 ? x[a] / Dn * c : o + x[a] / Dn * c;
+          }
+          O[i] = o;
+        }
+        continue;
+      }
       if (prm.mode == kRiverAverage) {  // CpuSolver's trav_k<Train = false> on the cumulative strategy
         const float* Cm = reinterpret_cast<const float*>(strat_base + op.cum_off + size_t(slot) * op.bs);
         for (uint32_t i = 0; i < nt; ++i) {
@@ -299,7 +332,11 @@ struct BasicHostDevice<Resident>::Impl {
       }
       float* R = reinterpret_cast<float*>(strat_base + op.reg_off + size_t(slot) * op.bs);
       float* Cm = reinterpret_cast<float*>(strat_base + op.cum_off + size_t(slot) * op.bs);
+      auto* Cu = reinterpret_cast<uint16_t*>(strat_base + op.cum_off + size_t(slot) * op.average_bytes());
+      const bool f32_cum = prm.keep != kCumSkip && !op.ast;
+      const bool u16_cum = prm.keep != kCumSkip && op.ast;
       for (uint32_t i = 0; i < nt; ++i) {
+        float s0[kMaxActions];  // u16_cum: this iteration's strategy
         float Dn = 0.0f;
         for (uint32_t a = 0; a < op.k; ++a) {
           const float x = pos(R[a * op.st + i]);
@@ -317,13 +354,27 @@ struct BasicHostDevice<Resident>::Impl {
           const float r = R[a * op.st + i];
           const float s = z ? op.u : pos(r) / Dn;
           const float c = row(C[2 * (op.child + a) + 1])[i];
-          if (prm.keep != kCumSkip) {
+          if (u16_cum) s0[a] = s;
+          if (f32_cum) {
             const float cv = Cm[a * op.st + i];
             Cm[a * op.st + i] = prm.gamma != 0.f ? cv * prm.gamma + s : s;
           }
           R[a * op.st + i] = (r * (std::signbit(r) ? prm.beta : prm.alpha) + c) - o;
         }
-        if (prm.keep == kCumPair) {  // the next iteration's strategy, from the regrets just written
+        if (u16_cum) {
+          float N = 0.0f, next[kMaxActions];
+          for (uint32_t a = 0; a < op.k; ++a) {
+            next[a] = pos(R[a * op.st + i]);
+            N = a == 0 ? next[a] : N + next[a];
+          }
+          const bool zn = std::bit_cast<uint32_t>(N) == 0u;
+          for (uint32_t a = 0; a + 1 < op.k; ++a) {
+            uint16_t& cv = Cu[a * op.ast + i];
+            float v = float(cv) * prm.avg_keep + s0[a] * prm.avg_add;
+            if (prm.keep == kCumPair) v = v + (zn ? op.u : next[a] / N) * prm.avg_add_next;
+            cv = uint16_t(int32_t(v + 0.5f));
+          }
+        } else if (prm.keep == kCumPair) {  // the next iteration's strategy, from the regrets just written
           float N = 0.0f;
           for (uint32_t a = 0; a < op.k; ++a) N = a == 0 ? pos(R[a * op.st + i]) : N + pos(R[a * op.st + i]);
           const bool zn = std::bit_cast<uint32_t>(N) == 0u;

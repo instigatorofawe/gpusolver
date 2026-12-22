@@ -85,6 +85,10 @@ struct LayoutOptions {
   // strategies, gsol_format.md / gui.md §3.7): about half of the strategy bytes. Training on such a layout
   // would read cumulative strategies as regrets, so a backend must refuse to iterate.
   bool alias_regrets = false;
+  // true: kCumStrategy holds the normalized average strategy as u16 fractions of 65535, without the last
+  // action's row (it is 65535 minus the others, at least 0): num_actions - 1 rows of average_stride(actor)
+  // elements, about a third of the f32 bytes. Not with alias_regrets.
+  bool compact_average = false;
 };
 
 // Scratch rows per board for node `n` (see file comment).
@@ -183,6 +187,8 @@ class TreeLayout {
   const std::vector<Hole>& hands(int p) const { return hands_[p]; }
   int num_hands(int p) const { return int(hands_[p].size()); }
   int strategy_stride(int p) const { return strategy_stride_[p]; }  // elements per action row
+  // LayoutOptions::compact_average: u16 elements per action row of kCumStrategy.
+  int average_stride(int p) const { return padded_hands(num_hands(p), sizeof(uint16_t)); }
   int scratch_stride() const { return scratch_stride_; }            // floats per scratch row
 
   // ---- Boards ----
@@ -223,8 +229,8 @@ class TreeLayout {
   // Bytes of one node instance (one board) in array k; 0 if the node has no such array.
   size_t node_bytes(ArrayKind k, uint32_t node) const { return bpb_[int(k)][node]; }
   // Byte offset of (node, board) in array k. For kRegret / kCumStrategy the instance holds
-  // num_actions rows of strategy_stride(actor) elements; for kScratch, scratch_rows rows of
-  // scratch_stride() floats.
+  // num_actions rows of strategy_stride(actor) elements (kCumStrategy with compact_average: see there); for
+  // kScratch, scratch_rows rows of scratch_stride() floats.
   size_t offset(ArrayKind k, uint32_t node, int board) const {
     const int s = street_index(tree_->node(node).street);
     const uint32_t c = chunk_of_[s][board];

@@ -99,6 +99,13 @@ struct CpuSolverOptions {
   // number the regrets are, and the average strategy is one iterate ahead (average_ahead()): a valid average,
   // whose exploitability is computed as usual. Not with public chance sampling or bucket-tied training.
   bool pair_average = false;
+  // Stores the average strategy normalized in 16 bits without the last action's row
+  // (LayoutOptions::compact_average): a third of the f32 bytes, so less memory and less traffic. Regrets and
+  // the iterates are bitwise the same as without it; the average differs by rounding (about 1e-5 per
+  // frequency and update). set_average_strategy and unlocked rows of set_locks take the weight of the
+  // iterations run so far. No gs.sol state saves; not browse-only, not with public chance sampling or
+  // bucket-tied training.
+  bool compact_average = false;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };

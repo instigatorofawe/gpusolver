@@ -47,6 +47,11 @@ struct SpotData {
 
 CardMask board_mask(const TreeLayout& layout, Street s, int b);
 
+// LayoutOptions::compact_average: a frequency in [0, 1] as a u16 fraction of 65535, and the rows of k actions
+// of one hand from the k - 1 stored ones (x_a sums to max(65535, sum of the stored ones), exact in f32).
+inline constexpr float kAverageOne = 65535.0f;
+inline uint16_t average_u16(float x) { return uint16_t(int32_t(x * kAverageOne + 0.5f)); }
+
 // dst[a * dst_stride + i] = row-normalized src over actions (pfs regret_matching / normalized_strategy):
 // x = clamp ? max(src, 0) : src; dst = x / sum_a x (summed in action order), or 1 / k where the sum is +0.
 // Row-wise so every loop vectorizes over hands; the arithmetic per element is the same as pfs's.

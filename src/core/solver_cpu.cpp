@@ -151,10 +151,75 @@ using simd::VI;
 using simd::pos;
 using simd::sel;
 
+// What a kernel reads its strategy from, with the matching normalization: regrets (regret matching), the f32
+// cumulative strategy, or the compact average (LayoutOptions::compact_average).
+enum class Src { kRegret, kF32, kU16 };
+using AverageRows = detail::CpuEngine::AverageRows;
+
+template <int V>
+inline VF<V> load_u16(const uint16_t* p) {
+  using H = uint16_t __attribute__((ext_vector_type(V)));
+  H h;
+  std::memcpy(&h, p, sizeof h);
+  return __builtin_convertvector(__builtin_convertvector(h, VI<V>), VF<V>);
+}
+template <int V>
+inline void store_u16(uint16_t* p, VF<V> x) {  // x in [0, 65535.99]: truncates
+  using H = uint16_t __attribute__((ext_vector_type(V)));
+  const H h = __builtin_convertvector(__builtin_convertvector(x, VI<V>), H);
+  std::memcpy(p, &h, sizeof h);
+}
+
+// x_a >= 0 and D = sum_a x_a (in action order) of hands [i, i + V); r_a: the row as stored (kRegret).
+template <Src S, int V>
+inline VF<V> load_rows(const std::byte* src, size_t st, int kk, int i, VF<V>* x,
+                       [[maybe_unused]] VF<V>* r = nullptr) {
+  VF<V> D;
+  if constexpr (S == Src::kU16) {
+    D = 0.f;
+    for (int a = 0; a + 1 < kk; ++a) {
+      x[a] = load_u16<V>(reinterpret_cast<const uint16_t*>(src) + size_t(a) * st + i);
+      D = D + x[a];
+    }
+    x[kk - 1] = pos<V>(detail::kAverageOne - D);
+    return D + x[kk - 1];
+  } else {
+    for (int a = 0; a < kk; ++a) {
+      const VF<V> v = simd::load<V>(reinterpret_cast<const float*>(src) + size_t(a) * st + i);
+      if (r) r[a] = v;
+      x[a] = S == Src::kRegret ? pos<V>(v) : v;
+      D = a == 0 ? x[a] : D + x[a];
+    }
+    return D;
+  }
+}
+template <Src S>
+inline float load_rows1(const std::byte* src, size_t st, int kk, int i, float* x,
+                        [[maybe_unused]] float* r = nullptr) {
+  float D = 0;
+  if constexpr (S == Src::kU16) {
+    for (int a = 0; a + 1 < kk; ++a) {
+      x[a] = float(reinterpret_cast<const uint16_t*>(src)[size_t(a) * st + size_t(i)]);
+      D += x[a];
+    }
+    x[kk - 1] = pos(detail::kAverageOne - D);
+    return D + x[kk - 1];
+  } else {
+    for (int a = 0; a < kk; ++a) {
+      const float v = reinterpret_cast<const float*>(src)[size_t(a) * st + size_t(i)];
+      if (r) r[a] = v;
+      x[a] = S == Src::kRegret ? pos(v) : v;
+      D = a == 0 ? x[a] : D + x[a];
+    }
+    return D;
+  }
+}
+
 // Opponent decision node, top-down: child_a = sigma_a * reach, hands [i, no) in steps of V; returns the
 // first hand not done.
-template <bool Clamp, int K, int V>
-inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const float* reach, float* const* child) {
+template <Src S, int K, int V>
+inline int push_opp_v(int i, const std::byte* src, size_t st, int kk, int no, const float* reach,
+                      float* const* child) {
   constexpr int kCap = K ? K : kMaxActions;
   const VF<V> uv = 1.0f / float(kk);
   for (; i + V <= no; i += V) {
@@ -167,72 +232,77 @@ inline int push_opp_v(int i, const float* src, size_t st, int kk, int no, const 
       continue;
     }
     VF<V> x[kCap];
-    VF<V> D;
-    for (int a = 0; a < kk; ++a) {
-      const VF<V> v = simd::load<V>(src + size_t(a) * st + i);
-      x[a] = Clamp ? pos<V>(v) : v;
-      D = a == 0 ? x[a] : D + x[a];
-    }
+    const VF<V> D = load_rows<S, V>(src, st, kk, i, x);
     const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
     for (int a = 0; a < kk; ++a) simd::store<V>(child[a] + i, sel<V>(z, uv, x[a] / D) * r);
   }
   return i;
 }
 
-template <bool Clamp, int K, int V>
-inline void push_opp_k(const float* src, size_t st, int k, int no, const float* reach, float* const* child) {
+template <Src S, int K, int V>
+inline void push_opp_k(const std::byte* src, size_t st, int k, int no, const float* reach,
+                       float* const* child) {
   constexpr int kCap = K ? K : kMaxActions;
   const int kk = K ? K : k;
   const float u = 1.0f / float(kk);
-  int i = push_opp_v<Clamp, K, V>(0, src, st, kk, no, reach, child);
-  if constexpr (V > 4) i = push_opp_v<Clamp, K, 4>(i, src, st, kk, no, reach, child);
+  int i = push_opp_v<S, K, V>(0, src, st, kk, no, reach, child);
+  if constexpr (V > 4) i = push_opp_v<S, K, 4>(i, src, st, kk, no, reach, child);
   for (; i < no; ++i) {
     float x[kCap];
-    float D = 0;
-    for (int a = 0; a < kk; ++a) {
-      const float v = src[size_t(a) * st + i];
-      x[a] = Clamp ? pos(v) : v;
-      D = a == 0 ? x[a] : D + x[a];
-    }
+    const float D = load_rows1<S>(src, st, kk, i, x);
     for (int a = 0; a < kk; ++a) child[a][i] = (std::bit_cast<uint32_t>(D) == 0 ? u : x[a] / D) * reach[i];
   }
 }
 
 template <Mode M>
-inline void push_opp(int w, const float* src, size_t st, int k, int no, const float* reach, float* const* child) {
-  constexpr bool c = M == Mode::kTrain;
-  simd::dispatch(w, [&]<int V>() {
-    switch (k) {
-      case 2: return push_opp_k<c, 2, V>(src, st, k, no, reach, child);
-      case 3: return push_opp_k<c, 3, V>(src, st, k, no, reach, child);
-      case 4: return push_opp_k<c, 4, V>(src, st, k, no, reach, child);
-      case 5: return push_opp_k<c, 5, V>(src, st, k, no, reach, child);
-      default: return push_opp_k<c, 0, V>(src, st, k, no, reach, child);
-    }
-  });
+inline void push_opp(int w, const float* reg, size_t st, const AverageRows& avg, int k, int no,
+                     const float* reach, float* const* child) {
+  auto run = [&]<Src S>(const std::byte* src, size_t s) {
+    simd::dispatch(w, [&]<int V>() {
+      switch (k) {
+        case 2:
+          return push_opp_k<S, 2, V>(src, s, k, no, reach, child);
+        case 3:
+          return push_opp_k<S, 3, V>(src, s, k, no, reach, child);
+        case 4:
+          return push_opp_k<S, 4, V>(src, s, k, no, reach, child);
+        case 5:
+          return push_opp_k<S, 5, V>(src, s, k, no, reach, child);
+        default:
+          return push_opp_k<S, 0, V>(src, s, k, no, reach, child);
+      }
+    });
+  };
+  if constexpr (M == Mode::kTrain) {
+    run.template operator()<Src::kRegret>(reinterpret_cast<const std::byte*>(reg), st);
+  } else if (avg.u16) {
+    run.template operator()<Src::kU16>(avg.p, avg.stride);
+  } else {
+    run.template operator()<Src::kF32>(avg.p, avg.stride);
+  }
 }
 
 // Traverser decision node, bottom-up (train / average). Train: cfv = sum sigma_a cfv_a,
 // cum = cum * gamma + sigma, regret = regret * (signbit(regret) ? beta : alpha) + cfv_a - cfv.
 // Hands [i, nt) in steps of V; returns the first hand not done.
-// Avg: what happens to the cumulative rows (DiscountFactors::Average).
-template <bool Train, Avg A, int K, int V>
-inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, const float* const* cfv,
-                  float* out, const DiscountFactors& df) {
+// S: kRegret trains; the others evaluate that average. A: what training does to the average rows
+// (DiscountFactors::Average); C: they are compact.
+template <Src S, Avg A, bool C, int K, int V>
+inline int trav_v(int i, float* reg, size_t st, const AverageRows& avg, int kk, int nt,
+                  const float* const* cfv, float* out, const DiscountFactors& df) {
+  constexpr bool Train = S == Src::kRegret;
   constexpr int kCap = K ? K : kMaxActions;
   [[maybe_unused]] const float gamma = df.gamma;
   [[maybe_unused]] const bool keep =
       gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
-  const float* src = Train ? reg : cum;
+  [[maybe_unused]] float* const cum = reinterpret_cast<float*>(avg.p);
+  [[maybe_unused]] uint16_t* const cu = reinterpret_cast<uint16_t*>(avg.p);
+  const size_t ast = avg.stride;
+  const std::byte* src = Train ? reinterpret_cast<const std::byte*>(reg) : avg.p;
   const VF<V> uv = 1.0f / float(kk), av = df.alpha, bv = df.beta;
   for (; i + V <= nt; i += V) {
     VF<V> r[kCap], s[kCap];
-    VF<V> D;
-    for (int a = 0; a < kk; ++a) {
-      r[a] = simd::load<V>(src + size_t(a) * st + i);
-      s[a] = Train ? pos<V>(r[a]) : r[a];
-      D = a == 0 ? s[a] : D + s[a];
-    }
+    const VF<V> D = load_rows<S, V>(src, Train ? st : ast, kk, i, s, r);
     const VI<V> z = (VI<V>)D == 0;  // +0 only (RefSolver: bit_cast(denom) == 0)
     for (int a = 0; a < kk; ++a) s[a] = sel<V>(z, uv, s[a] / D);
     VF<V> O;
@@ -245,8 +315,15 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
       VF<V> N;  // kPair: the next iteration's denominator
       for (int a = 0; a < kk; ++a) {
         if constexpr (A == Avg::kOne) {
-          float* cp = cum + size_t(a) * st + i;
-          simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
+          if constexpr (C) {
+            if (a + 1 < kk) {
+              uint16_t* cp = cu + size_t(a) * ast + i;
+              store_u16<V>(cp, load_u16<V>(cp) * df.keep + s[a] * df.add + 0.5f);
+            }
+          } else {
+            float* cp = cum + size_t(a) * ast + i;
+            simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
+          }
         }
         const VF<V> c = simd::load<V>(cfv[a] + i);
         r[a] = (r[a] * sel<V>((VI<V>)r[a] < 0, bv, av) + c) - O;  // coef by sign bit
@@ -259,11 +336,16 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
       if constexpr (A == Avg::kPair) {
         const float gn = df.gamma_next;
         const VI<V> zn = (VI<V>)N == 0;
-        for (int a = 0; a < kk; ++a) {
-          float* cp = cum + size_t(a) * st + i;
-          const VF<V> one = keep ? simd::load<V>(cp) * gamma + s[a] : s[a];
+        for (int a = 0; a < (C ? kk - 1 : kk); ++a) {
           const VF<V> next = sel<V>(zn, uv, r[a] / N);
-          simd::store<V>(cp, gn != 0.f ? one * gn + next : next);
+          if constexpr (C) {
+            uint16_t* cp = cu + size_t(a) * ast + i;
+            store_u16<V>(cp, load_u16<V>(cp) * df.keep + s[a] * df.add + next * df.add_next + 0.5f);
+          } else {
+            float* cp = cum + size_t(a) * ast + i;
+            const VF<V> one = keep ? simd::load<V>(cp) * gamma + s[a] : s[a];
+            simd::store<V>(cp, gn != 0.f ? one * gn + next : next);
+          }
         }
       }
     }
@@ -271,25 +353,25 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
   return i;
 }
 
-template <bool Train, Avg A, int K, int V>
-inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
-                   const DiscountFactors& df) {
+template <Src S, Avg A, bool C, int K, int V>
+inline void trav_k(float* reg, size_t st, const AverageRows& avg, int k, int nt, const float* const* cfv,
+                   float* out, const DiscountFactors& df) {
+  constexpr bool Train = S == Src::kRegret;
   constexpr int kCap = K ? K : kMaxActions;
   const int kk = K ? K : k;
   const float u = 1.0f / float(kk);
   const float alpha = df.alpha, beta = df.beta;
   [[maybe_unused]] const float gamma = df.gamma;
   [[maybe_unused]] const bool keep = gamma != 0.f;
-  int i = trav_v<Train, A, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
-  if constexpr (V > 4) i = trav_v<Train, A, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
+  int i = trav_v<S, A, C, K, V>(0, reg, st, avg, kk, nt, cfv, out, df);
+  if constexpr (V > 4) i = trav_v<S, A, C, K, 4>(i, reg, st, avg, kk, nt, cfv, out, df);
+  [[maybe_unused]] float* const cum = reinterpret_cast<float*>(avg.p);
+  [[maybe_unused]] uint16_t* const cu = reinterpret_cast<uint16_t*>(avg.p);
+  const size_t ast = avg.stride;
+  const std::byte* src = Train ? reinterpret_cast<const std::byte*>(reg) : avg.p;
   for (; i < nt; ++i) {
     float r[kCap], s[kCap];
-    float D = 0;
-    for (int a = 0; a < kk; ++a) {
-      r[a] = (Train ? reg : cum)[size_t(a) * st + i];
-      s[a] = Train ? pos(r[a]) : r[a];
-      D = a == 0 ? s[a] : D + s[a];
-    }
+    const float D = load_rows1<S>(src, Train ? st : ast, kk, i, s, r);
     for (int a = 0; a < kk; ++a) s[a] = std::bit_cast<uint32_t>(D) == 0 ? u : s[a] / D;
     float O = 0;
     for (int a = 0; a < kk; ++a) O = a == 0 ? s[a] * cfv[a][i] : O + s[a] * cfv[a][i];
@@ -297,11 +379,18 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
     if constexpr (Train) {
       for (int a = 0; a < kk; ++a) {
         if constexpr (A == Avg::kOne) {
-          float& cv = cum[size_t(a) * st + i];
-          cv = keep ? cv * gamma + s[a] : s[a];
+          if constexpr (C) {
+            if (a + 1 < kk) {
+              uint16_t& cv = cu[size_t(a) * ast + size_t(i)];
+              cv = uint16_t(int32_t(float(cv) * df.keep + s[a] * df.add + 0.5f));
+            }
+          } else {
+            float& cv = cum[size_t(a) * ast + size_t(i)];
+            cv = keep ? cv * gamma + s[a] : s[a];
+          }
         }
         r[a] = ((std::signbit(r[a]) ? r[a] * beta : r[a] * alpha) + cfv[a][i]) - O;
-        reg[size_t(a) * st + i] = r[a];
+        reg[size_t(a) * st + size_t(i)] = r[a];
       }
       if constexpr (A == Avg::kPair) {
         const float gn = df.gamma_next;
@@ -310,11 +399,16 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
           r[a] = pos(r[a]);
           N = a == 0 ? r[a] : N + r[a];
         }
-        for (int a = 0; a < kk; ++a) {
-          float& cv = cum[size_t(a) * st + i];
-          const float one = keep ? cv * gamma + s[a] : s[a];
+        for (int a = 0; a < (C ? kk - 1 : kk); ++a) {
           const float next = std::bit_cast<uint32_t>(N) == 0 ? u : r[a] / N;
-          cv = gn != 0.f ? one * gn + next : next;
+          if constexpr (C) {
+            uint16_t& cv = cu[size_t(a) * ast + size_t(i)];
+            cv = uint16_t(int32_t(float(cv) * df.keep + s[a] * df.add + next * df.add_next + 0.5f));
+          } else {
+            float& cv = cum[size_t(a) * ast + size_t(i)];
+            const float one = keep ? cv * gamma + s[a] : s[a];
+            cv = gn != 0.f ? one * gn + next : next;
+          }
         }
       }
     }
@@ -322,8 +416,8 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
 }
 
 template <Mode M>
-inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv,
-                        float* out, const DiscountFactors& df) {
+inline void trav_update(int w, float* reg, size_t st, const AverageRows& avg, int k, int nt,
+                        const float* const* cfv, float* out, const DiscountFactors& df) {
   if constexpr (M == Mode::kBestResponse) {
     MapF O(out, nt);
     O = CMapF(cfv[0], nt);
@@ -332,28 +426,34 @@ inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt,
       O = (O > C).select(O, C);
     }
   } else {
-    constexpr bool t = M == Mode::kTrain;
-    auto run = [&]<Avg C>() {
+    auto run = [&]<Src S, Avg A, bool C>() {
       simd::dispatch(w, [&]<int V>() {
         switch (k) {
           case 2:
-            return trav_k<t, C, 2, V>(reg, cum, st, k, nt, cfv, out, df);
+            return trav_k<S, A, C, 2, V>(reg, st, avg, k, nt, cfv, out, df);
           case 3:
-            return trav_k<t, C, 3, V>(reg, cum, st, k, nt, cfv, out, df);
+            return trav_k<S, A, C, 3, V>(reg, st, avg, k, nt, cfv, out, df);
           case 4:
-            return trav_k<t, C, 4, V>(reg, cum, st, k, nt, cfv, out, df);
+            return trav_k<S, A, C, 4, V>(reg, st, avg, k, nt, cfv, out, df);
           case 5:
-            return trav_k<t, C, 5, V>(reg, cum, st, k, nt, cfv, out, df);
+            return trav_k<S, A, C, 5, V>(reg, st, avg, k, nt, cfv, out, df);
           default:
-            return trav_k<t, C, 0, V>(reg, cum, st, k, nt, cfv, out, df);
+            return trav_k<S, A, C, 0, V>(reg, st, avg, k, nt, cfv, out, df);
         }
       });
     };
-    if constexpr (t) {
-      if (df.average == Avg::kSkip) return run.template operator()<Avg::kSkip>();
-      if (df.average == Avg::kPair) return run.template operator()<Avg::kPair>();
+    constexpr Src R = Src::kRegret;
+    if constexpr (M == Mode::kTrain) {
+      if (df.average == Avg::kSkip) return run.template operator()<R, Avg::kSkip, false>();
+      if (df.average == Avg::kPair)
+        return avg.u16 ? run.template operator()<R, Avg::kPair, true>()
+                       : run.template operator()<R, Avg::kPair, false>();
+      return avg.u16 ? run.template operator()<R, Avg::kOne, true>()
+                     : run.template operator()<R, Avg::kOne, false>();
+    } else {
+      return avg.u16 ? run.template operator()<Src::kU16, Avg::kSkip, false>()
+                     : run.template operator()<Src::kF32, Avg::kSkip, false>();
     }
-    run.template operator()<Avg::kOne>();
   }
 }
 
@@ -380,6 +480,7 @@ LayoutOptions CpuEngine::layout_options(const CpuSolverOptions& o) {
   l.terminal_lanes = 1;
   l.river_scratch = false;
   l.alias_regrets = o.browse_only;
+  l.compact_average = o.compact_average;
   return l;
 }
 
@@ -411,6 +512,7 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   reg_off.assign(n_nodes, 0);
   cum_off.assign(n_nodes, 0);
   strat_bs.assign(n_nodes, 0);
+  cum_bs.assign(n_nodes, 0);
   scr_off.assign(n_nodes, 0);
   scr_bs.assign(n_nodes, 0);
   for (uint32_t n = 0; n < n_nodes; ++n) {
@@ -421,6 +523,7 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
       reg_off[n] = r.offset;
       cum_off[n] = c.offset;
       strat_bs[n] = r.board_stride;
+      cum_bs[n] = c.board_stride;
     }
     if (N.street != Street::kRiver) {
       const TreeLayout::Block s = layout.block(ArrayKind::kScratch, n, 0);
@@ -456,9 +559,10 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   build_upper_schedule();
   build_cpu_plan();
   build_pcs();
-  if ((opts.average_start > 0 || opts.pair_average) && pcs.on)
+  if ((opts.average_start > 0 || opts.pair_average || opts.compact_average) && pcs.on)
     throw std::invalid_argument(std::string(who) +
-                                ": average_start and pair_average do not support public chance sampling");
+                                ": average_start, pair_average and compact_average do not support public "
+                                "chance sampling");
 
   // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of
   // kShowdownLanes (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
@@ -507,6 +611,7 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
       for (const auto& level : *levels) width = std::max(width, level.size());
   par_width = std::max(width, size_t(1));
   make_pool(opts.num_threads, opts.qos);
+  if (opts.compact_average) fill_uniform_average();
 
   for (int p = 0; p < 2; ++p) root_cfv[p].assign(size_t(nh[p]), 0.f);
 }
@@ -1188,9 +1293,8 @@ void CpuEngine::top_item(int p, const Item& it, const Workspace& ws) {
     const auto kids = tree->children(n);
     float* child[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) child[a] = scr(kids[a], b, 0);
-    const float* src = M == Mode::kTrain ? reg(n, b) : cum(n, b);
-    push_opp<M>(opts.simd_width, src, size_t(layout.strategy_stride(o)), N.num_children, no, upper_reach(p, n, b),
-                child);
+    push_opp<M>(opts.simd_width, reg(n, b), size_t(layout.strategy_stride(o)), average_rows(n, b),
+                N.num_children, no, upper_reach(p, n, b), child);
   }
 }
 
@@ -1236,8 +1340,8 @@ void CpuEngine::bot_item(int p, const Item& it, const Workspace& ws) {
       float* out = scr(n, b, 0);
       if (N.player == p) {
         const DiscountFactors d = M == Mode::kTrain && pcs_now ? pcs_factors(n, b) : df;
-        trav_update<M>(opts.simd_width, reg(n, b), cum(n, b), size_t(layout.strategy_stride(p)), N.num_children, nt,
-                       cfv, out, d);
+        trav_update<M>(opts.simd_width, reg(n, b), size_t(layout.strategy_stride(p)), average_rows(n, b),
+                       N.num_children, nt, cfv, out, d);
         if constexpr (M == Mode::kBestResponse)  // the constrained game: locked rows play the lock (E10)
           if (const int32_t e = locks.find(n, b); e >= 0) locks.best_response(locks.entry(e), cfv, out);
       } else
@@ -1274,8 +1378,8 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     const auto kids = tree->children(n);
     float* child[kMaxActions];
     for (int a = 0; a < N.num_children; ++a) child[a] = row(slot[kids[a]]);
-    const float* src = M == Mode::kTrain ? reg(n, rb) : cum(n, rb);
-    push_opp<M>(opts.simd_width, src, st_o, N.num_children, no, row(owner[p][n]), child);
+    push_opp<M>(opts.simd_width, reg(n, rb), st_o, average_rows(n, rb), N.num_children, no, row(owner[p][n]),
+                child);
   }
   GS_PT_LAP(pt, phase::kPush);
 
@@ -1335,7 +1439,7 @@ void CpuEngine::river_board(int p, const Batch& B, int rb, int turn, const Works
     float* out = row(slot[n]);
     if (N.player == p) {
       const DiscountFactors d = M == Mode::kTrain && pcs_now ? pcs_factors(n, rb) : df;
-      trav_update<M>(opts.simd_width, reg(n, rb), cum(n, rb), st_p, N.num_children, nt, cfv, out, d);
+      trav_update<M>(opts.simd_width, reg(n, rb), st_p, average_rows(n, rb), N.num_children, nt, cfv, out, d);
       if constexpr (M == Mode::kBestResponse)
         if (const int32_t e = locks.find(n, rb); e >= 0) locks.best_response(locks.entry(e), cfv, out);
     } else
@@ -1447,6 +1551,22 @@ inline int64_t now_ns() {
 }
 }  // namespace
 
+void CpuEngine::fill_uniform_average() {
+  // Zero f32 rows read as uniform; compact rows have to say so.
+  std::vector<std::pair<uint32_t, int>> work;  // (node, first board)
+  constexpr int kChunk = 16;
+  for (uint32_t n = 0; n < tree->size(); ++n)
+    if (tree->node(n).kind == NodeKind::kDecision)
+      for (int b = 0; b < layout.num_boards(tree->node(n).street); b += kChunk) work.push_back({n, b});
+  pool->parallel_for(0, work.size(), 0, [&](size_t i, int) {
+    const auto [n, b0] = work[i];
+    const int b1 = std::min(b0 + kChunk, layout.num_boards(tree->node(n).street));
+    uint16_t* u = arena.at<uint16_t>(cum_off[n] + size_t(b0) * cum_bs[n]);
+    std::fill(u, u + size_t(b1 - b0) * cum_bs[n] / sizeof(uint16_t),
+              detail::average_u16(1.0f / float(tree->node(n).num_children)));
+  });
+}
+
 void CpuEngine::require_average() const {
   if (average_missing) throw std::logic_error("no average strategy yet: iteration average_start has not run");
 }
@@ -1546,6 +1666,14 @@ void CpuEngine::iterate(int n) {
       df.gamma_next = discount_factors(opts.dcfr, iteration + 1).gamma;
       average_ahead = true;
     }
+    if (opts.compact_average && df.average != DiscountFactors::Average::kSkip) {
+      const bool pair = df.average == DiscountFactors::Average::kPair;
+      const double w0 = average_weight(opts.dcfr, iteration) * double(df.gamma), w1 = w0 + 1;
+      const double g = pair ? double(df.gamma_next) : 1.0, w2 = pair ? w1 * g + 1 : w1;
+      df.keep = float(w0 * g / w2);
+      df.add = float(65535.0 * g / w2);
+      df.add_next = pair ? float(65535.0 / w2) : 0.f;
+    }
     if (pcs.on) pcs_draw();
     for (int p = 0; p < 2; ++p) {
       traverse<Mode::kTrain>(p);
@@ -1565,8 +1693,9 @@ void CpuEngine::iterate(int n) {
 
 void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
-  if (opts.average_start > 0 || opts.pair_average)
-    throw std::logic_error("average_start and pair_average do not support bucket-tied training");
+  if (opts.average_start > 0 || opts.pair_average || opts.compact_average)
+    throw std::logic_error(
+        "average_start, pair_average and compact_average do not support bucket-tied training");
   df = d;
   traverse<Mode::kTrain>(p);
 }

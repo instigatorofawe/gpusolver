@@ -52,6 +52,9 @@ struct RiverParams {
   // place of the ones above (keep = gamma != 0). 0 = the items themselves (full width; every evaluation).
   uint32_t active = 0;
   float gamma_next = 0;  // kCumPair: gamma of the next iteration
+  // Compact averages (DecOp::ast != 0; kCumReset / kCumAdd / kCumPair): DiscountFactors::keep, add, add_next.
+  float avg_keep = 0, avg_add = 0, avg_add_next = 0;
+  uint32_t pad1 = 0;
 };
 
 // One entry of the active list (sampled training traversals): an item and the DCFR factors of its board for
@@ -77,9 +80,10 @@ struct DecOp {
   uint32_t child = 0;      // first pair in the child rows: (reach row to push into, cfv row) per action
   uint32_t st = 0;         // floats per action row of the regrets / cumulative strategy
   float u = 0;             // 1 / k
-  uint32_t pad = 0;
+  uint32_t ast = 0;        // != 0: compact average rows (LayoutOptions::compact_average), u16 per action row
   uint64_t reg_off = 0, cum_off = 0;  // arena bytes at river board 0
-  uint64_t bs = 0;                    // arena bytes per river board
+  uint64_t bs = 0;                    // arena bytes per river board (of the average: average_bytes())
+  uint64_t average_bytes() const { return ast ? uint64_t(k - 1) * ast * sizeof(uint16_t) : bs; }
 };
 
 struct TermGroup {  // up to 4 terminals of one kind (lanes); padding lanes read the zero row, write the junk row
@@ -107,7 +111,7 @@ struct TiedNode {
   uint32_t buckets = 0, pad = 0;      // the river's bucket count
 };
 
-static_assert(sizeof(RiverParams) == 64);
+static_assert(sizeof(RiverParams) == 80);  // Metal's mirror is the first 64 bytes (no compact averages there)
 static_assert(sizeof(SubtreeProg) == 48);
 static_assert(sizeof(DecOp) == 56);
 static_assert(sizeof(TermGroup) == 64);

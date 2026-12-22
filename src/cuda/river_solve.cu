@@ -52,6 +52,20 @@ __device__ __forceinline__ Lanes<L> lane_pay(const float* p) {
   return x;
 }
 
+// Compact averages (GsDecOp::ast): the node's u16 rows, and hand i's total weight with the last action's
+// (CpuSolver's load_rows<Src::kU16>: exact in f32).
+constexpr uint32_t kMaxCompactActions = 16;  // = gs::kMaxActions
+__device__ __forceinline__ uint16_t* compact_average(const GsRiverArgs& a, const GsDecOp& op, uint32_t slot) {
+  return reinterpret_cast<uint16_t*>(a.strat_base + op.cum_off +
+                                     uint64_t(slot) * (uint64_t(op.k - 1u) * op.ast * 2u));
+}
+__device__ __forceinline__ float compact_sum(const uint16_t* U, const GsDecOp& op, uint32_t i, float& last) {
+  float s = 0.0f;
+  for (uint32_t k = 0; k + 1 < op.k; ++k) s = s + float(U[size_t(k) * op.ast + i]);
+  last = pos(65535.0f - s);
+  return s + last;
+}
+
 // Raked (docs/design/rake.md): showdowns add rk x (compatible opponent reach); a separate instantiation, so the
 // unraked kernel carries no rake code. M: GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (one instantiation
 // each).
@@ -114,6 +128,19 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
       const float* R =
           reinterpret_cast<const float*>(a.strat_base + (kTrain ? op.reg_off : op.cum_off) + uint64_t(I.slot) * op.bs);
       const float* reach = W + size_t(op.reach_row) * ss;
+      if (!kTrain && op.ast) {
+        const uint16_t* U = compact_average(a, op, I.slot);
+        for (uint32_t j = tid; j < no; j += T) {
+          float last;
+          const float D = compact_sum(U, op, j, last);
+          const float rj = reach[j];
+          for (uint32_t k = 0; k < op.k; ++k) {
+            const float x = k + 1 < op.k ? float(U[size_t(k) * op.ast + j]) : last;
+            W[size_t(child_rows[2 * (op.child + k)]) * ss + j] = x / D * rj;
+          }
+        }
+        continue;
+      }
       for (uint32_t j = tid; j < no; j += T) {
         float D = 0.0f;
         for (uint32_t k = 0; k < op.k; ++k) {
@@ -254,6 +281,21 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
         }
         continue;
       } else if constexpr (M == GS_CUDA_RIVER_AVERAGE) {  // the average strategy's values
+        if (op.ast) {
+          const uint16_t* U = compact_average(a, op, I.slot);
+          for (uint32_t i = tid; i < nt; i += T) {
+            float last;
+            const float D = compact_sum(U, op, i, last);
+            float o = 0.0f;
+            for (uint32_t k = 0; k < op.k; ++k) {
+              const float s = (k + 1 < op.k ? float(U[size_t(k) * op.ast + i]) : last) / D;
+              const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
+              o = k == 0 ? s * c : o + s * c;
+            }
+            O[i] = o;
+          }
+          continue;
+        }
         const float* C = reinterpret_cast<const float*>(a.strat_base + op.cum_off + uint64_t(I.slot) * op.bs);
         for (uint32_t i = tid; i < nt; i += T) {
           float D = 0.0f;
@@ -274,6 +316,8 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
       }
       float* R = reinterpret_cast<float*>(a.strat_base + op.reg_off + uint64_t(I.slot) * op.bs);
       float* C = reinterpret_cast<float*>(a.strat_base + op.cum_off + uint64_t(I.slot) * op.bs);
+      uint16_t* U = compact_average(a, op, I.slot);
+      const bool u16_cum = !skip_cum && op.ast != 0u, f32_cum = !skip_cum && op.ast == 0u;
       for (uint32_t i = tid; i < nt; i += T) {
         float D = 0.0f;
         for (uint32_t k = 0; k < op.k; ++k) {
@@ -288,11 +332,20 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
           o = k == 0 ? s * c : o + s * c;
         }
         O[i] = o;
+        float part[kMaxCompactActions];
         for (uint32_t k = 0; k < op.k; ++k) {
           const float r = R[size_t(k) * op.st + i];
           const float s = z ? op.u : pos(r) / D;
           const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
-          if (!skip_cum) {
+          if (u16_cum && k + 1 < op.k) {  // a pair's second half is added below, before rounding
+            const float v = float(U[size_t(k) * op.ast + i]) * prm.avg_keep + s * prm.avg_add;
+            if (prm.keep == 3u) {
+              part[k] = v;
+            } else {
+              U[size_t(k) * op.ast + i] = uint16_t(int32_t(v + 0.5f));
+            }
+          }
+          if (f32_cum) {
             const float cv = C[size_t(k) * op.st + i];
             C[size_t(k) * op.st + i] = keep ? cv * gamma + s : s;
           }
@@ -307,6 +360,11 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
           const bool zn = is_pos_zero(N);
           for (uint32_t k = 0; k < op.k; ++k) {
             const float s = zn ? op.u : pos(R[size_t(k) * op.st + i]) / N;
+            if (u16_cum) {
+              if (k + 1 < op.k)
+                U[size_t(k) * op.ast + i] = uint16_t(int32_t(part[k] + s * prm.avg_add_next + 0.5f));
+              continue;
+            }
             const float cv = C[size_t(k) * op.st + i];
             C[size_t(k) * op.st + i] = prm.gamma_next != 0.0f ? cv * prm.gamma_next + s : s;
           }

@@ -36,6 +36,7 @@ class LockTable {
     int32_t board = 0;
     uint8_t player = 0, k = 0;
     uint32_t stride = 0;              // floats per action row
+    uint32_t average_stride = 0;      // != 0: compact_average rows (u16 per action row, no last action)
     size_t reg_off = 0, cum_off = 0;  // arena bytes of the instance's first action row
     uint32_t h0 = 0, h1 = 0;          // locked hands: hands_[h0, h1), ascending
     size_t vals = 0;                  // vals_[vals + a * (h1 - h0) + j]: action a of hand hands_[h0 + j]

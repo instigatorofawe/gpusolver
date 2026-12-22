@@ -159,11 +159,12 @@ inline ResidentLayout make_resident_layout(const RiverTables& T, const ShardMap&
 
   // River decision nodes (each is in both traversers' programs), by regret offset.
   struct Node {
-    uint64_t reg_off, cum_off, bs, reg_base, cum_base;
+    uint64_t reg_off, cum_off, bs, cum_bs, reg_base, cum_base;
   };
   std::vector<Node> nodes;
   for (int p = 0; p < 2; ++p)
-    for (const DecOp& d : T.decs[size_t(p)]) nodes.push_back({d.reg_off, d.cum_off, d.bs, 0, 0});
+    for (const DecOp& d : T.decs[size_t(p)])
+      nodes.push_back({d.reg_off, d.cum_off, d.bs, d.average_bytes(), 0, 0});
   std::sort(nodes.begin(), nodes.end(), [](const Node& a, const Node& b) { return a.reg_off < b.reg_off; });
   nodes.erase(std::unique(nodes.begin(), nodes.end(), [](const Node& a, const Node& b) { return a.reg_off == b.reg_off; }),
               nodes.end());
@@ -179,15 +180,15 @@ inline ResidentLayout make_resident_layout(const RiverTables& T, const ShardMap&
   size_t cur = 0;
   for (Node& n : nodes) {
     for (const bool cum : {false, true}) {
-      const uint64_t base = cur, arena0 = cum ? n.cum_off : n.reg_off;
+      const uint64_t base = cur, arena0 = cum ? n.cum_off : n.reg_off, bs = cum ? n.cum_bs : n.bs;
       (cum ? n.cum_base : n.reg_base) = base;
       uint32_t slot = 0;
       for (const auto& [rb, count] : runs) {
-        L.segments.push_back({size_t(arena0 + uint64_t(rb) * n.bs), size_t(base + uint64_t(slot) * n.bs),
-                              size_t(uint64_t(count) * n.bs), cum ? kShardCumulative : kShardRegrets});
+        L.segments.push_back({size_t(arena0 + uint64_t(rb) * bs), size_t(base + uint64_t(slot) * bs),
+                              size_t(uint64_t(count) * bs), cum ? kShardCumulative : kShardRegrets});
         slot += count;
       }
-      cur += size_t(uint64_t(L.slots) * n.bs);
+      cur += size_t(uint64_t(L.slots) * bs);
       if (cur > base) L.half_dev[cum ? 1 : 0].push_back({size_t(base), cur});
     }
   }
