@@ -82,6 +82,7 @@ inline void build_river_program(const gs::detail::CpuEngine& eng, int p, int lan
       op.reg_off = eng.reg_off[n];
       op.cum_off = eng.cum_off[n];
       op.bs = eng.strat_bs[n];
+      op.ast = eng.opts.compact_average ? uint32_t(eng.layout.average_stride(N.player)) : 0;
       for (uint32_t c : tree.children(n)) {
         C.push_back(own[c]);
         C.push_back(cfv[c]);

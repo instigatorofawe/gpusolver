@@ -125,6 +125,40 @@ RiverTerminalIndex::RiverTerminalIndex(std::vector<Hole> trav, std::vector<Hole>
   }
 }
 
+void RiverTerminalIndex::compact(const std::vector<std::vector<uint16_t>>& trav,
+                                 const std::vector<std::vector<uint16_t>>& opp,
+                                 const std::vector<std::vector<uint16_t>>& slot_of_opp) {
+  const size_t nt = trav_.size(), nb = boards_.size();
+  if (compacted() || trav.size() != nb || opp.size() != nb || slot_of_opp.size() != nb)
+    throw std::invalid_argument("RiverTerminalIndex::compact: bad hand lists");
+  std::vector<int16_t> same(nb * nt, -1);
+  row_trav_.resize(nb);
+  row_opp_.resize(nb);
+  for (size_t b = 0; b < nb; ++b) {
+    if (trav[b].size() > nt || opp[b].size() > opp_.size())
+      throw std::invalid_argument("RiverTerminalIndex::compact: too many hands");
+    row_trav_[b] = int(trav[b].size());
+    row_opp_[b] = int(opp[b].size());
+    const std::vector<uint16_t>& slot = slot_of_opp[b];
+    uint16_t* order = &concat_order_[b * size_t(concat_stride_)];
+    for (int k = 0; k < seg_[b * kSegCount + kSegCount - 1]; ++k) order[k] = slot[order[k]];
+    // The hands of a list ascend, so moving their records down in place never overwrites one still to be
+    // read.
+    TravLookup* lk = &lookup_[b * nt];
+    for (size_t i = 0; i < trav[b].size(); ++i) {
+      const uint16_t h = trav[b][i];
+      if (h == kNoHand) {
+        lk[i] = TravLookup{};
+        continue;
+      }
+      const int16_t sj = same_hand_[h];
+      same[b * nt + i] = sj >= 0 && lk[h].valid ? int16_t(slot[size_t(sj)]) : int16_t(-1);
+      lk[i] = lk[h];
+    }
+  }
+  board_same_ = std::move(same);
+}
+
 // ---------------------------------------------------------------------------
 // Reference kernels
 // ---------------------------------------------------------------------------
@@ -405,10 +439,10 @@ void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* rea
   constexpr int N = Lane<W, V>::N;
   using Vec = VF<V>;
   ScanScratch& S = scan_scratch();
-  const int nt = ix.n_trav(), no = ix.n_opp(), nv = ix.n_valid_opp(b);
+  const int nt = ix.row_trav(b), no = ix.row_opp(b), nv = ix.n_valid_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
-  const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
+  const TravLookup* lk = &ix.lookups()[size_t(b) * size_t(ix.n_trav())];
   const int len = seg[kSegCount - 1];
   const Planes<W, V> R(S.R, plane_stride<V>(no + 1)), P(S.P, plane_stride<V>(len + 1)),
       A(S.A, plane_stride<V>(kNumCards));
@@ -440,7 +474,7 @@ void showdown_lanes(const RiverTerminalIndex& ix, int b, const float* const* rea
     const Vec half_total = 0.5f * P.p[n][nv];
     for (int cc = 0; cc < kNumCards; ++cc) A.p[n][cc] = P.p[n][seg[1 + cc]] + P.p[n][seg[2 + cc]] - half_total;
   }
-  [[maybe_unused]] const int16_t* same = ix.same_hand().data();
+  [[maybe_unused]] const int16_t* same = ix.row_same(b);
   [[maybe_unused]] const Planes<W, V> B(S.B, plane_stride<V>(kNumCards));
   if constexpr (Raked) {
     for (int n = 0; n < N; ++n) {
@@ -487,11 +521,11 @@ void fold_lanes(const RiverTerminalIndex& ix, int b, const float* const* reach, 
   constexpr int N = Lane<W, V>::N;
   using Vec = VF<V>;
   ScanScratch& S = scan_scratch();
-  const int nt = ix.n_trav(), no = ix.n_opp();
+  const int nt = ix.row_trav(b), no = ix.row_opp(b);
   const uint16_t* order = &ix.concat_order()[size_t(b) * ix.concat_stride()];
   const uint16_t* seg = &ix.segments()[size_t(b) * kSegCount];
-  const TravLookup* lk = &ix.lookups()[size_t(b) * nt];
-  const int16_t* same = ix.same_hand().data();
+  const TravLookup* lk = &ix.lookups()[size_t(b) * size_t(ix.n_trav())];
+  const int16_t* same = ix.row_same(b);
   const Planes<W, V> R(S.R, plane_stride<V>(no + 1)), A(S.A, plane_stride<V>(kNumCards));
 
   interleave<W, V>(reach, no, R);

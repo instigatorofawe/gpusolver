@@ -95,6 +95,7 @@ void LockTable::build(const TreeLayout& L, const SpotData& sd, const std::vector
       e.player = uint8_t(n.player);
       e.k = uint8_t(k);
       e.stride = uint32_t(L.strategy_stride(n.player));
+      e.average_stride = L.options().compact_average ? uint32_t(L.average_stride(n.player)) : 0;
       e.reg_off = L.offset(ArrayKind::kRegret, node, board);
       e.cum_off = L.offset(ArrayKind::kCumStrategy, node, board);
       e.h0 = uint32_t(t.hands_.size());
@@ -137,13 +138,18 @@ void LockTable::write(Arena& arena, int player) const {
     const size_t n = e.h1 - e.h0;
     const uint16_t* h = hands_.data() + e.h0;
     float* reg = arena.at<float>(e.reg_off);
-    float* cum = arena.at<float>(e.cum_off);
+    float* cum = e.average_stride ? nullptr : arena.at<float>(e.cum_off);
+    uint16_t* avg = e.average_stride ? arena.at<uint16_t>(e.cum_off) : nullptr;
     for (uint32_t a = 0; a < e.k; ++a) {
       const float* v = vals_.data() + e.vals + size_t(a) * n;
       float* r = reg + size_t(a) * e.stride;
-      float* c = cum + size_t(a) * e.stride;
+      if (avg) {
+        if (a + 1 < e.k)
+          for (size_t j = 0; j < n; ++j) avg[size_t(a) * e.average_stride + h[j]] = average_u16(v[j]);
+      } else {
+        for (size_t j = 0; j < n; ++j) cum[size_t(a) * e.stride + h[j]] = v[j];
+      }
       for (size_t j = 0; j < n; ++j) {
-        c[h[j]] = v[j];
         if (regrets_) r[h[j]] = reg_scale_ == 1.0f ? v[j] : v[j] * reg_scale_;
       }
     }

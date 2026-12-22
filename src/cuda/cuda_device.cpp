@@ -38,6 +38,8 @@ static_assert(sizeof(hybrid::DecOp) == sizeof(GsDecOp) && offsetof(hybrid::DecOp
 static_assert(sizeof(hybrid::TermGroup) == sizeof(GsTermGroup) && offsetof(hybrid::TermGroup, rk) == offsetof(GsTermGroup, rk));
 static_assert(sizeof(hybrid::RiverItem) == sizeof(GsRiverItem) && offsetof(hybrid::RiverItem, slot) == offsetof(GsRiverItem, slot));
 static_assert(sizeof(TravLookup) == sizeof(GsTravLookup));
+static_assert(offsetof(hybrid::RiverParams, avg_add_next) == offsetof(GsRiverParams, avg_add_next) &&
+              offsetof(hybrid::DecOp, ast) == offsetof(GsDecOp, ast) && kMaxActions <= 16);
 static_assert(std::is_trivially_copyable_v<hybrid::RiverParams> && std::is_trivially_copyable_v<TravLookup>);
 
 namespace {

@@ -188,9 +188,30 @@ void showdown_raked_f64(const RiverTerminalIndex& ix, int ub, const float* reach
   }
 }
 
+static void refuse_compact_river(const TreeLayout& L, const TreeNode& n) {
+  if (L.options().compact_river && n.street == Street::kRiver)
+    throw std::logic_error("compact_river: no direct access to the river rows");
+}
+
 void arena_average_strategy(const TreeLayout& L, const Arena& arena, int nh, NodeRef at, float* out) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("average_strategy: not a decision node");
+  refuse_compact_river(L, n);
+  if (L.options().compact_average) {
+    const uint16_t* u = arena.at<uint16_t>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
+    const size_t st = size_t(L.average_stride(n.player));
+    const int last = n.num_children - 1;
+    for (int i = 0; i < nh; ++i) {
+      float D = 0;
+      for (int a = 0; a < last; ++a) D += float(u[size_t(a) * st + size_t(i)]);
+      const float l = D < kAverageOne ? kAverageOne - D : 0.f;
+      D += l;
+      for (int a = 0; a < last; ++a)
+        out[size_t(a) * size_t(nh) + size_t(i)] = float(u[size_t(a) * st + size_t(i)]) / D;
+      out[size_t(last) * size_t(nh) + size_t(i)] = l / D;
+    }
+    return;
+  }
   const float* s = arena.at<float>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
   normalize_rows(s, size_t(L.strategy_stride(n.player)), n.num_children, nh, false, out, size_t(nh));
 }
@@ -198,6 +219,15 @@ void arena_average_strategy(const TreeLayout& L, const Arena& arena, int nh, Nod
 void arena_current_strategy(const TreeLayout& L, const Arena& arena, int nh, NodeRef at, float* out) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("current_strategy: not a decision node");
+  refuse_compact_river(L, n);
+  if (L.options().half_regrets) {  // regret matching does not depend on the node's scale
+    const _Float16* h = arena.at<_Float16>(L.offset(ArrayKind::kRegret, at.node, at.board));
+    const size_t st = size_t(L.regret_stride(n.player));
+    std::vector<float> rows(size_t(n.num_children) * size_t(nh));
+    for (size_t a = 0; a < size_t(n.num_children); ++a)
+      for (size_t i = 0; i < size_t(nh); ++i) rows[a * size_t(nh) + i] = float(h[a * st + i]);
+    return normalize_rows(rows.data(), size_t(nh), n.num_children, nh, true, out, size_t(nh));
+  }
   const float* r = arena.at<float>(L.offset(ArrayKind::kRegret, at.node, at.board));
   normalize_rows(r, size_t(L.strategy_stride(n.player)), n.num_children, nh, true, out, size_t(nh));
 }
@@ -206,10 +236,26 @@ void arena_set_average_strategy(const TreeLayout& L, Arena& arena, const SpotDat
                                 const float* strategy) {
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("set_average_strategy: not a decision node");
-  float* s = arena.at<float>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
+  refuse_compact_river(L, n);
   const size_t st = size_t(L.strategy_stride(n.player));
   const int k = n.num_children, nh = sd.num_hands(n.player);
   const CardMask bm = board_mask(L, n.street, at.board);
+  if (L.options()
+          .compact_average) {  // stored normalized, so normalize here (uniform where the row sums to 0)
+    uint16_t* u = arena.at<uint16_t>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
+    const size_t ast = size_t(L.average_stride(n.player));
+    for (int i = 0; i < nh; ++i) {
+      const bool blocked = (sd.hand_mask[n.player][i] & bm) != 0;
+      float D = 0;
+      for (int a = 0; a < k; ++a) D += strategy[size_t(a) * nh + i];
+      const bool uniform = blocked || !(D > 0.f);
+      for (int a = 0; a + 1 < k; ++a)
+        u[size_t(a) * ast + size_t(i)] =
+            average_u16(uniform ? 1.0f / float(k) : strategy[size_t(a) * nh + i] / D);
+    }
+    return;
+  }
+  float* s = arena.at<float>(L.offset(ArrayKind::kCumStrategy, at.node, at.board));
   for (int i = 0; i < nh; ++i) {
     const bool blocked = (sd.hand_mask[n.player][i] & bm) != 0;
     for (int a = 0; a < k; ++a) s[a * st + i] = blocked ? 1.0f / float(k) : strategy[size_t(a) * nh + i];

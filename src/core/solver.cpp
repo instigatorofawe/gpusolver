@@ -22,6 +22,16 @@ DiscountFactors discount_factors(const DcfrParams& p, uint32_t t) {
   return {float(pa / (pa + 1.0)), float(pb / (pb + 1.0)), float(pg)};
 }
 
+double average_weight(const DcfrParams& p, uint32_t t) {
+  double w = 0;
+  for (uint32_t i = 0; i < t; ++i) w = w * double(discount_factors(p, i).gamma) + 1;
+  return w;
+}
+
+bool valid_average_start(const DcfrParams& p, uint32_t t) {
+  return t == 0 || discount_factors(p, t).gamma == 0.f;
+}
+
 double Solver::exploitability() {
   const auto br = best_response_values();
   if (!tree().config().raked()) return 0.5 * (br[0] + br[1]);

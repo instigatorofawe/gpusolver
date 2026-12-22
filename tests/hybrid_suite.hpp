@@ -20,6 +20,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -424,6 +425,143 @@ void deterministic(Make make = {}) {
   CHECK(same_strategy_arrays(*d, d->arena(), e->arena()));
   CHECK(a->exploitability() == b->exploitability());
   CHECK(d->exploitability() == e->exploitability());
+}
+
+template <class H, class Make = Construct<H>>
+void average_start_is_bitwise(Make make = {}) {
+  // HybridSolverOptions::average_start: the device and the CPU boards skip the average before iteration 4 /
+  // 16; from the restart on, regrets, cumulative strategies and the exploitability are bitwise those of a
+  // solve without it. Before it the regrets are, the cumulative strategies stay zero, and evaluations throw.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  for (const uint32_t start : {4u, 16u}) {
+    auto o = hyb_opts(true, 0.5);
+    auto a = make(tree, board, hands, o);
+    o.average_start = start;
+    auto b = make(tree, board, hands, o);
+    CHECK(b->gpu_enabled());
+    a->iterate(int(start));
+    b->iterate(int(start));
+    CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+    bool zero = true;
+    const TreeLayout& L = b->layout();
+    const float* c = b->arena().template at<float>(L.region_offset(ArrayKind::kCumStrategy));
+    for (size_t i = 0; i < L.region_bytes(ArrayKind::kCumStrategy) / sizeof(float); ++i)
+      zero = zero && c[i] == 0.f;
+    CHECK(zero);
+    bool threw = false;
+    try {
+      b->exploitability();
+    } catch (const std::logic_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    for (const int n : {1, 5}) {
+      a->iterate(n);
+      b->iterate(n);
+      CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+      CHECK(a->exploitability() == b->exploitability());
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void pair_average_is_bitwise(Make make = {}) {
+  // HybridSolverOptions::pair_average, alone and after average_start = 4: bitwise the plain solve after every
+  // even number of iterations (also across the restarts at 4 and 16 and with evaluations in between), and the
+  // plain regrets after odd ones.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  for (const uint32_t start : {0u, 4u}) {
+    auto o = hyb_opts(true, 0.5);
+    auto a = make(tree, board, hands, o);
+    o.pair_average = true;
+    o.average_start = start;
+    auto b = make(tree, board, hands, o);
+    CHECK(b->gpu_enabled());
+    for (int it = 1; it <= 20; ++it) {
+      a->iterate(1);
+      b->iterate(1);
+      if (uint32_t(it) <= start || it % 3 == 1) continue;
+      CHECK(b->average_ahead() == (it % 2 == 1));
+      if (it % 2 == 0) {
+        CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+        CHECK(a->exploitability() == b->exploitability());
+      } else {
+        CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+        CHECK(b->exploitability() > 0);
+      }
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
+void compact_average_matches_f32(Make make = {}) {
+  // HybridSolverOptions::compact_average: bitwise the f32 solve's regrets; average strategies and
+  // exploitability up to the u16 rounding (also before the first iteration: uniform), with and without pairs
+  // and average_start, evaluated on the device and on the CPU. A strategy set on the host reaches the device.
+  // Locked device rows are refused.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  const double pot = tree.config().starting_pot;
+  auto diff = [](auto& x, auto& y) {
+    double d = 0;
+    for (const NodeRef at : x.decision_instances()) {
+      const auto u = x.average_strategy(at), v = y.average_strategy(at);
+      for (size_t i = 0; i < u.size(); ++i) d = std::max(d, std::fabs(double(u[i]) - double(v[i])));
+    }
+    return d;
+  };
+  for (const bool pair : {false, true})
+    for (const uint32_t start : {0u, 4u}) {
+      auto o = hyb_opts(true, 0.5);
+      o.pair_average = pair;
+      o.average_start = start;
+      auto a = make(tree, board, hands, o);
+      o.compact_average = true;
+      auto b = make(tree, board, hands, o);
+      CHECK(b->gpu_enabled());
+      CHECK(b->arena_bytes() < a->arena_bytes());
+      CHECK(std::fabs(a->exploitability() - b->exploitability()) < 1e-3 * pot);
+      for (const int n : {5, 12, 7}) {
+        a->iterate(n);
+        b->iterate(n);
+        const double ea = a->exploitability();
+        b->set_gpu_evaluation(true);
+        CHECK(std::fabs(ea - b->exploitability()) < 1e-3 * pot);
+        CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+        CHECK(diff(*a, *b) < 2e-3);
+        b->set_gpu_evaluation(false);
+        CHECK(std::fabs(ea - b->exploitability()) < 1e-3 * pot);
+      }
+    }
+  auto o = hyb_opts(true, 0.5);
+  auto a = make(tree, board, hands, o);
+  a->iterate(9);
+  o.compact_average = true;
+  auto b = make(tree, board, hands, o);
+  for (const NodeRef at : a->decision_instances())
+    b->set_average_strategy(at, a->average_strategy(at).data());
+  CHECK(std::fabs(a->exploitability() - b->exploitability()) < 1e-3 * pot);
+  std::vector<Solver::NodeLock> locks;
+  for (const NodeRef at : a->decision_instances())
+    if (tree.node(at.node).street == Street::kRiver) {
+      Solver::NodeLock l;
+      l.at = at;
+      l.strategy = a->average_strategy(at);
+      locks.push_back(std::move(l));
+    }
+  bool threw = false;
+  try {
+    b->set_locks(locks);
+  } catch (const std::logic_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+  b->iterate(2);  // still usable
 }
 
 template <class H, class Make = Construct<H>>

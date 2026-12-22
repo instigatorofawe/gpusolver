@@ -585,6 +585,12 @@ std::string state_section(const Solver& s, const Arena& arena, Street street) {
   const TreeLayout& L = s.layout();
   if (L.options().strategy_type != StorageType::kF32) throw std::invalid_argument("gs.sol: state needs f32 rows");
   if (L.options().alias_regrets) throw std::invalid_argument("gs.sol: a browse-only solver has no state");
+  if (L.options().compact_average)
+    throw std::invalid_argument("gs.sol: state needs f32 averages (compact_average is set)");
+  if (L.options().half_regrets)
+    throw std::invalid_argument("gs.sol: state needs f32 regrets (half_regrets is set)");
+  if (L.options().compact_river)
+    throw std::invalid_argument("gs.sol: state needs full river rows (compact_river is set)");
   const auto nodes = decision_nodes(tree, street);
   if (nodes.empty()) return {};
   const uint64_t nb = uint64_t(L.num_boards(street));
@@ -1282,7 +1288,8 @@ uint32_t state_iteration(const FileInfo& fi) {
 }
 
 void load_state(const FileInfo& fi, const ActionTree& tree, const TreeLayout& L, Arena& arena) {
-  if (L.options().strategy_type != StorageType::kF32 || L.options().alias_regrets)
+  if (L.options().strategy_type != StorageType::kF32 || L.options().alias_regrets ||
+      L.options().compact_average || L.options().compact_river || L.options().half_regrets)
     throw std::invalid_argument("gs.sol: the solver cannot hold a training state");
   for (Street street : {Street::kFlop, Street::kTurn, Street::kRiver}) {
     const auto nodes = decision_nodes(tree, street);

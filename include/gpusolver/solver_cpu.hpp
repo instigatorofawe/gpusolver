@@ -86,6 +86,36 @@ struct CpuSolverOptions {
   // current / root values and average_cfv work as usual; iterate() and current_strategy() throw
   // std::logic_error (they need regrets).
   bool browse_only = false;
+  // Iterations t < average_start do not store the average strategy (0 = off, the default). It must be an
+  // iteration at which DCFR restarts the average (valid_average_start: 1, 4, 16, 64, ...), so the state after
+  // iteration average_start is bitwise the same as without it, while the earlier iterations move 40% fewer
+  // bytes of strategy state. Until iteration average_start has run there is no average strategy: everything
+  // that reads it (exploitability, values, average_strategy) throws std::logic_error. Not with public chance
+  // sampling or bucket-tied training.
+  uint32_t average_start = 0;
+  // Average updates in pairs: an even iteration t also adds iteration t + 1's strategy (already fixed by the
+  // regrets it writes), and iteration t + 1 leaves the cumulative strategies alone, which halves their
+  // traffic. After an even number of iterations the state is bitwise the same as without it. After an odd
+  // number the regrets are, and the average strategy is one iterate ahead (average_ahead()): a valid average,
+  // whose exploitability is computed as usual. Not with public chance sampling or bucket-tied training.
+  bool pair_average = false;
+  // Stores the average strategy normalized in 16 bits without the last action's row
+  // (LayoutOptions::compact_average): a third of the f32 bytes, so less memory and less traffic. Regrets and
+  // the iterates are bitwise the same as without it; the average differs by rounding (about 1e-5 per
+  // frequency and update). set_average_strategy and unlocked rows of set_locks take the weight of the
+  // iterations run so far. No gs.sol state saves; not browse-only, not with public chance sampling or
+  // bucket-tied training.
+  bool compact_average = false;
+  // River boards keep rows only for the hands that fit the board, and one row entry for hands that a suit
+  // swap of the board makes equivalent (only with use_isomorphism): fewer bytes per traversal, and shorter
+  // loops. Without the merging, every remaining hand's values are bitwise the same; merged hands agree up to
+  // rounding. No locks, no set_average_strategy on the river, no gs.sol state saves; not browse-only, not
+  // with public chance sampling or bucket-tied training.
+  bool compact_river = false;
+  // Stores the regrets as 16-bit floats, scaled by a power of two per node: half the regret bytes, so less
+  // memory and less traffic. The iterates differ from f32 by rounding (relative 2^-11 per update). No locks,
+  // no gs.sol state saves; not browse-only, not with public chance sampling or bucket-tied training.
+  bool half_regrets = false;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };
@@ -135,6 +165,11 @@ class CpuSolver final : public Solver {
   // traversal before they are read). Not for a browse-only solver (throws std::logic_error).
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  // With pair_average, after an odd number of iterations: the average already includes the next iteration's
+  // strategy. A caller that stores such a state must restore this too: set_iterations(t), then
+  // set_average_ahead(true).
+  bool average_ahead() const;
+  void set_average_ahead(bool ahead);
   // Public chance sampling over several solvers that share one iteration counter (bench/pcs_multiflop's global
   // flop time, MC15b): moves the counter forward to t (no-op if t <= iterations so far) as if the iterations
   // in between had run without drawing any of this solver's boards, so the catch-up discounts of the next
@@ -148,6 +183,8 @@ class CpuSolver final : public Solver {
   int num_river_batches() const;
   int river_segments() const;
   int num_river_tasks() const;
+  // Average length of a river row (hands plus padding) over the unique river boards and both players.
+  double river_row_length() const;
   int simd_width() const;  // effective (resolved) CpuSolverOptions::simd_width
 
  private:

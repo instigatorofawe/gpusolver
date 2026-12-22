@@ -203,15 +203,16 @@ concept GpuDevice =
 //                            it a strategy read of a device instance syncs its whole half (Metal: no-op).
 
 // Optional evaluation modes (docs/design/eng_gpu_br.md):
+//   D::kSkipAverage = true       training submits honour RiverParams::keep == kCumSkip (average_start)
 //   D::kEvaluationModes = true   submit() also runs RiverParams::mode kRiverAverage / kRiverBestResponse
 //                                (river_program.hpp): the average profile's values / a best response over the
 //                                part's items, reading only the cumulative strategies the device holds and
 //                                writing only its out rows. HybridSolver<D> then runs evaluations (best
-//                                responses, values, average_cfv) with the device's boards on the device, so no
-//                                shard is synced back for them. An evaluation submit() does not change the
-//                                shards, so the host's copies stay as they are (a resident model must not treat
-//                                it as the start of device ownership). Without it (Metal: zero-copy, nothing to
-//                                sync) evaluations run on the CPU.
+//                                responses, values, average_cfv) with the device's boards on the device, so
+//                                no shard is synced back for them. An evaluation submit() does not change the
+//                                shards, so the host's copies stay as they are (a resident model must not
+//                                treat it as the start of device ownership). Without it (Metal: zero-copy,
+//                                nothing to sync) evaluations run on the CPU.
 
 // Optional node-locking hooks (E10, docs/design/v02_e10.md), for devices with their own memory (resident):
 //   d.set_locked_rows(std::span<const ByteRange> rows, std::span<const float> values, size_t budget)

@@ -71,6 +71,22 @@ class RiverTerminalIndex {
   const std::vector<uint16_t>& trav_sorted() const { return trav_sorted_; }
   int n_valid_trav(int b) const { return n_valid_trav_[b]; }
 
+  // Per-board hand lists: board b's reach rows then hold the opponent hands opp[b] and its output rows the
+  // traverser hands trav[b] (positions in the original lists; kNoHand entries are padding), at the same
+  // strides. slot_of_opp[b][j] is the row position that holds hand j's reach (its own, or that of a hand
+  // which always has the same reach), for every hand j that fits the board. Only the W >= 4 kernels support a
+  // compacted index; the rank and trav_sorted tables keep the original numbering.
+  static constexpr uint16_t kNoHand = 0xFFFF;
+  void compact(const std::vector<std::vector<uint16_t>>& trav, const std::vector<std::vector<uint16_t>>& opp,
+               const std::vector<std::vector<uint16_t>>& slot_of_opp);
+  bool compacted() const { return !board_same_.empty(); }
+  // Row lengths and the same-hand table of board b (n_trav(), n_opp(), same_hand() unless compacted).
+  int row_trav(int b) const { return compacted() ? row_trav_[size_t(b)] : n_trav(); }
+  int row_opp(int b) const { return compacted() ? row_opp_[size_t(b)] : n_opp(); }
+  const int16_t* row_same(int b) const {
+    return compacted() ? &board_same_[size_t(b) * trav_.size()] : same_hand_.data();
+  }
+
  private:
   std::vector<Hole> trav_, opp_;
   std::vector<std::array<Card, 5>> boards_;
@@ -80,6 +96,8 @@ class RiverTerminalIndex {
   std::vector<uint16_t> concat_order_, seg_, trav_sorted_;
   std::vector<TravLookup> lookup_;
   std::vector<int16_t> same_hand_;
+  std::vector<int> row_trav_, row_opp_;  // compact(): [board]
+  std::vector<int16_t> board_same_;      // compact(): [board][n_trav]
 };
 
 // ---------------------------------------------------------------------------

@@ -39,8 +39,24 @@ struct DcfrParams {
 };
 struct DiscountFactors {
   float alpha = 0, beta = 0, gamma = 0;
+  // What the traversal does with the cumulative strategies: one update (cum = cum * gamma + sigma); nothing
+  // (they are neither read nor written: before CpuSolverOptions::average_start, and the second iteration of a
+  // pair); or this iteration's update and the next one's together (CpuSolverOptions::pair_average): sigma of
+  // iteration t + 1 follows from the regrets this traversal writes, so cum = (cum * gamma + sigma_t) *
+  // gamma_next + sigma_t+1.
+  enum class Average : uint32_t { kOne, kSkip, kPair };
+  Average average = Average::kOne;
+  float gamma_next = 0;  // kPair: gamma of iteration t + 1
+  // compact_average, in units of 1 / 65535: average = average * keep + sigma_t * add + sigma_{t+1} *
+  // add_next.
+  float keep = 0, add = 0, add_next = 0;
 };
 DiscountFactors discount_factors(const DcfrParams& p, uint32_t iteration);
+// Whether average_start = t is allowed: 0 (off), or an iteration t >= 1 whose gamma factor is 0 (with
+// reset_at_powers_of_4: 1, 4, 16, 64, ...), so that nothing accumulated before t can reach the average.
+bool valid_average_start(const DcfrParams& p, uint32_t t);
+// Total weight of the average strategy after iterations 0 .. t - 1 (1 for the last one, discounted by gamma).
+double average_weight(const DcfrParams& p, uint32_t t);
 
 // A decision (or any) node instance: template node id and board index on that node's street.
 struct NodeRef {

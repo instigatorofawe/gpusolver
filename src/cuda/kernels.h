@@ -89,7 +89,7 @@ typedef struct GsTerminalArgs {
  *   terminal tables  : table board board_index[item.river_board]
  * With the whole arena on the device, reach_base = strat_base = arena and slot = river_board (what Metal does).
  * ------------------------------------------------------------------------------------------------------- */
-typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
+typedef struct GsRiverParams { /* = gs::hybrid::RiverParams (80 bytes) */
   uint32_t n_trav, n_opp;
   uint32_t ss;            /* floats per workspace row */
   uint32_t concat_stride; /* RiverTerminalIndex::concat_stride() of this direction */
@@ -97,13 +97,17 @@ typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
   uint32_t out_stride;    /* floats per output row */
   uint32_t ws_floats;     /* floats per block workspace */
   float alpha, beta, gamma;
-  uint32_t keep;          /* gamma != 0: cum = cum * gamma + sigma, else cum = sigma */
+  uint32_t keep;          /* 1 (gamma != 0): cum = cum * gamma + sigma; 0: cum = sigma; 2: cum untouched;
+                             3: two updates at once (gamma, then gamma_next with the next strategy) */
   float root_scale;       /* 1 / 44 */
   uint32_t mode;          /* GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (gs::hybrid::kRiver*) */
   uint32_t active;        /* training, 1: [item_begin, item_end) index GsRiverArgs::active (public chance
                              sampling, MC15b): entry i runs item active[i].item with that entry's alpha / beta /
                              gamma (keep = gamma != 0); its output row stays out[item * out_stride] */
-  uint32_t pad2;
+  float gamma_next;       /* keep = 3 */
+  float avg_keep, avg_add, avg_add_next; /* compact averages: avg * avg_keep + sigma * avg_add (+ next sigma *
+                                            avg_add_next, keep = 3), in units of 1 / 65535, rounded */
+  uint32_t pad1;
 } GsRiverParams;
 
 typedef struct GsActiveItem { /* = gs::hybrid::ActiveItem (16 bytes) */
@@ -129,7 +133,8 @@ typedef struct GsDecOp { /* one river decision node (56 bytes) */
   uint32_t child;     /* first entry in child_rows: (reach row to push into, cfv row) per action */
   uint32_t st;        /* floats per action row of the regrets / cumulative strategy */
   float u;            /* 1 / k */
-  uint32_t pad;
+  uint32_t ast; /* != 0: the averages are compact: (k - 1) rows of ast u16 (the last action is 65535 minus the
+                   others) at cum_off + slot * (k - 1) * ast * 2 */
   uint64_t reg_off, cum_off; /* bytes from strat_base at storage slot 0 */
   uint64_t bs;               /* bytes per storage slot */
 } GsDecOp;
@@ -179,7 +184,7 @@ typedef struct GsRiverArgs {
 #if defined(__cplusplus)
 static_assert(sizeof(GsTravLookup) == 16, "GsTravLookup");
 static_assert(sizeof(GsTerminalParams) == 36, "GsTerminalParams");
-static_assert(sizeof(GsRiverParams) == 64, "GsRiverParams");
+static_assert(sizeof(GsRiverParams) == 80, "GsRiverParams");
 static_assert(sizeof(GsSubtreeProg) == 48, "GsSubtreeProg");
 static_assert(sizeof(GsDecOp) == 56, "GsDecOp");
 static_assert(sizeof(GsTermGroup) == 64, "GsTermGroup");
