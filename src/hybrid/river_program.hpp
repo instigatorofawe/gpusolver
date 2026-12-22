@@ -27,8 +27,9 @@
 
 namespace gs::hybrid {
 
-// RiverParams::keep: cum = sigma, cum = cum * gamma + sigma, or (devices with kSkipAverage) cum untouched.
-inline constexpr uint32_t kCumReset = 0, kCumAdd = 1, kCumSkip = 2;
+// RiverParams::keep: cum = sigma, cum = cum * gamma + sigma, or (devices with kSkipAverage) cum untouched
+// and the two iterations of a pair at once (DiscountFactors::Average; gamma 0 resets).
+inline constexpr uint32_t kCumReset = 0, kCumAdd = 1, kCumSkip = 2, kCumPair = 3;
 
 // RiverParams::mode.
 inline constexpr uint32_t kRiverTrain = 0, kRiverAverage = 1, kRiverBestResponse = 2;
@@ -50,7 +51,7 @@ struct RiverParams {
   // active[i].item (its output row stays out[item * out_stride]) with that entry's alpha / beta / gamma in
   // place of the ones above (keep = gamma != 0). 0 = the items themselves (full width; every evaluation).
   uint32_t active = 0;
-  uint32_t pad2 = 0;
+  float gamma_next = 0;  // kCumPair: gamma of the next iteration
 };
 
 // One entry of the active list (sampled training traversals): an item and the DCFR factors of its board for

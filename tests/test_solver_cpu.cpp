@@ -342,6 +342,55 @@ TEST(solver_cpu_average_start_is_bitwise) {
   CHECK(refused(o));
 }
 
+TEST(solver_cpu_pair_average_is_bitwise) {
+  // CpuSolverOptions::pair_average: iterations t (even) and t + 1 update the average in one pass. Bitwise the
+  // plain solve after every even count (every SIMD width, with and without locks and average_start); after an
+  // odd count the regrets are, and a solve resumed from that state with set_average_ahead continues bitwise.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  const auto same = [](const CpuSolver& x, const CpuSolver& y) {
+    return std::memcmp(x.arena().at<std::byte>(0), y.arena().at<std::byte>(0), x.arena_bytes()) == 0;
+  };
+  for (const int simd : {4, 8, 16})
+    for (const bool locked : {false, true})
+      for (const uint32_t start : {0u, 1u, 16u}) {
+        CpuSolverOptions o = cpu_opts(true, 3, 0, 0, simd);
+        CpuSolver a(tree, board, hands, o);
+        o.pair_average = true;
+        o.average_start = start;
+        CpuSolver b(tree, board, hands, o), c(tree, board, hands, o);
+        if (locked) {
+          const auto locks = make_locks(a, [](uint32_t n) { return n % 5 == 0; }, alternate_hands, 7);
+          for (CpuSolver* s : {&a, &b, &c}) s->set_locks(locks);
+        }
+        for (int it = 1; it <= 70; ++it) {
+          a.iterate(1);
+          b.iterate(1);
+          if (uint32_t(it) <= start) continue;
+          if (it % 2 == 0) {
+            CHECK(same(a, b));
+            CHECK(!b.average_ahead());
+          } else if (start != 1 || it > 2) {
+            CHECK(b.average_ahead());
+            CHECK(max_rel_arena_diff(b.layout(), b.arena(), a.layout(), a.arena(), a, ArrayKind::kRegret) ==
+                  0);
+          }
+        }
+        b.iterate(1);  // 71: resume c from b's odd state
+        std::memcpy(c.state_arena().at<std::byte>(0), b.arena().at<std::byte>(0), b.arena_bytes());
+        c.set_iterations(b.iterations());
+        c.set_average_ahead(b.average_ahead());
+        a.iterate(3);
+        b.iterate(2);
+        c.iterate(2);
+        CHECK(same(b, c));
+        a.iterate(1);
+        b.iterate(1);
+        CHECK(same(a, b));
+      }
+}
+
 TEST(solver_cpu_bitwise_independent_of_simd_width) {
   // docs/design/multiplatform.md §11.2: the node and terminal kernels do the same per-lane operations at every
   // vector width (and the showdown lane grouping, which follows the width, does not change a terminal's

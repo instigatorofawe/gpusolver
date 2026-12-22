@@ -93,6 +93,12 @@ struct CpuSolverOptions {
   // that reads it (exploitability, values, average_strategy) throws std::logic_error. Not with public chance
   // sampling or bucket-tied training.
   uint32_t average_start = 0;
+  // Average updates in pairs: an even iteration t also adds iteration t + 1's strategy (already fixed by the
+  // regrets it writes), and iteration t + 1 leaves the cumulative strategies alone, which halves their
+  // traffic. After an even number of iterations the state is bitwise the same as without it. After an odd
+  // number the regrets are, and the average strategy is one iterate ahead (average_ahead()): a valid average,
+  // whose exploitability is computed as usual. Not with public chance sampling or bucket-tied training.
+  bool pair_average = false;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };
@@ -142,6 +148,11 @@ class CpuSolver final : public Solver {
   // traversal before they are read). Not for a browse-only solver (throws std::logic_error).
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  // With pair_average, after an odd number of iterations: the average already includes the next iteration's
+  // strategy. A caller that stores such a state must restore this too: set_iterations(t), then
+  // set_average_ahead(true).
+  bool average_ahead() const;
+  void set_average_ahead(bool ahead);
   // Public chance sampling over several solvers that share one iteration counter (bench/pcs_multiflop's global
   // flop time, MC15b): moves the counter forward to t (no-op if t <= iterations so far) as if the iterations
   // in between had run without drawing any of this solver's boards, so the catch-up discounts of the next

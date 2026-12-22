@@ -57,6 +57,9 @@
 //   line:
 //                           root values (hex floats), a current strategy and a hash of the arena's regrets
 //                           and cumulative strategies (cpu / hybrid), to compare two builds bitwise
+//   --pair-average          cpu / hybrid: update the average strategy every second iteration, two iterates at
+//   once
+//                           (CpuSolverOptions::pair_average)
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
@@ -145,6 +148,7 @@ long long peak_rss_bytes() { return (long long)gs::platform::peak_rss_bytes(); }
 int main(int argc, char** argv) {
   using namespace gs;
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
+  bool pair_average = false;
   int pot = 0, stack = 0, threads = 0, average_start = 0, max_iters = 5000, check_every = 10, chunk = -1,
       ring = -1;
   int batch_rows = 0, segments = 0;
@@ -218,6 +222,8 @@ int main(int argc, char** argv) {
     else if (a == "--max-iters") max_iters = int_val();
     else if (a == "--average-start")
       average_start = int_val();
+    else if (a == "--pair-average")
+      pair_average = true;
     else if (a == "--check-every") check_every = int_val();
     else if (a == "--fine-ratio") fine_ratio = std::atof(val().c_str());
     else if (a == "--chunk") chunk = int_val();
@@ -372,6 +378,7 @@ int main(int argc, char** argv) {
       o.batch_rows = batch_rows;
       o.river_segments = segments;
       o.average_start = uint32_t(average_start);
+      o.pair_average = pair_average;
       o.gpu_fraction = gpu_fraction;
       o.gpu_parts = gpu_parts;
       o.gpu_threadgroups = gpu_tg;
@@ -398,6 +405,7 @@ int main(int argc, char** argv) {
       o.batch_rows = batch_rows;
       o.river_segments = segments;
       o.average_start = uint32_t(average_start);
+      o.pair_average = pair_average;
       o.qos = qos_or(o.qos);
       set_current_thread_qos(o.qos);  // the caller is pool participant 0
       auto s = std::make_unique<CpuSolver>(tree, board, hands, o);

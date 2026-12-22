@@ -177,6 +177,11 @@ TEST(hybrid_host_average_start_is_bitwise) {
   hybrid_suite::average_start_is_bitwise<hybrid::HybridSolver<hybrid::ResidentHostDevice>>();
 }
 
+TEST(hybrid_host_pair_average_is_bitwise) {
+  hybrid_suite::pair_average_is_bitwise<hybrid::HybridSolver<hybrid::HostDevice>>();
+  hybrid_suite::pair_average_is_bitwise<hybrid::HybridSolver<hybrid::ResidentHostDevice>>();
+}
+
 TEST(hybrid_host_tied_is_cpu_bitwise) {
   // Bucket-tied training (MC11b): zero-copy (the host operations on the device's arena) and resident without
   // the tied hooks (regret half synced back and forth around the host operations).

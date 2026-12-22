@@ -467,6 +467,37 @@ void average_start_is_bitwise(Make make = {}) {
 }
 
 template <class H, class Make = Construct<H>>
+void pair_average_is_bitwise(Make make = {}) {
+  // HybridSolverOptions::pair_average, alone and after average_start = 4: bitwise the plain solve after every
+  // even number of iterations (also across the restarts at 4 and 16 and with evaluations in between), and the
+  // plain regrets after odd ones.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  for (const uint32_t start : {0u, 4u}) {
+    auto o = hyb_opts(true, 0.5);
+    auto a = make(tree, board, hands, o);
+    o.pair_average = true;
+    o.average_start = start;
+    auto b = make(tree, board, hands, o);
+    CHECK(b->gpu_enabled());
+    for (int it = 1; it <= 20; ++it) {
+      a->iterate(1);
+      b->iterate(1);
+      if (uint32_t(it) <= start || it % 3 == 1) continue;
+      CHECK(b->average_ahead() == (it % 2 == 1));
+      if (it % 2 == 0) {
+        CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+        CHECK(a->exploitability() == b->exploitability());
+      } else {
+        CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+        CHECK(b->exploitability() > 0);
+      }
+    }
+  }
+}
+
+template <class H, class Make = Construct<H>>
 void reproducible_wide_ranges(Make make = {}) {
   // The same configuration solved three times gives bitwise identical regrets and cumulative strategies: wide
   // ranges (many hands per GPU thread, so threads of a threadgroup drift apart) on an S2-like turn spot, with

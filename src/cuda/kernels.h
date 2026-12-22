@@ -97,13 +97,14 @@ typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
   uint32_t out_stride;    /* floats per output row */
   uint32_t ws_floats;     /* floats per block workspace */
   float alpha, beta, gamma;
-  uint32_t keep;          /* 1 (gamma != 0): cum = cum * gamma + sigma; 0: cum = sigma; 2: cum untouched */
+  uint32_t keep;          /* 1 (gamma != 0): cum = cum * gamma + sigma; 0: cum = sigma; 2: cum untouched;
+                             3: two updates at once (gamma, then gamma_next with the next strategy) */
   float root_scale;       /* 1 / 44 */
   uint32_t mode;          /* GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (gs::hybrid::kRiver*) */
   uint32_t active;        /* training, 1: [item_begin, item_end) index GsRiverArgs::active (public chance
                              sampling, MC15b): entry i runs item active[i].item with that entry's alpha / beta /
                              gamma (keep = gamma != 0); its output row stays out[item * out_stride] */
-  uint32_t pad2;
+  float gamma_next;       /* keep = 3 */
 } GsRiverParams;
 
 typedef struct GsActiveItem { /* = gs::hybrid::ActiveItem (16 bytes) */

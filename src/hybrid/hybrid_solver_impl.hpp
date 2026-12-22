@@ -68,6 +68,7 @@ inline CpuSolverOptions engine_options(const HybridSolverOptions& o) {
   c.river_segments = o.river_segments;
   c.sampling = o.sampling;
   c.average_start = o.average_start;
+  c.pair_average = o.pair_average;
   return c;
 }
 
@@ -175,8 +176,10 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
     if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
-    if (eng.opts.average_start > 0 && !requires { requires bool(Device::kSkipAverage); })
-      throw std::invalid_argument("HybridSolver: average_start is not supported by this device");
+    if ((eng.opts.average_start > 0 || eng.opts.pair_average) &&
+        !requires { requires bool(Device::kSkipAverage); })
+      throw std::invalid_argument(
+          "HybridSolver: average_start and pair_average are not supported by this device");
     if (eng.pcs.on && !kActiveItems)
       throw std::invalid_argument("HybridSolver: this device cannot run chance sampling (no active list)");
     eng.enable_offload(this, f, max_parts());
@@ -836,9 +839,10 @@ void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
   prm.alpha = eng.df.alpha;
   prm.beta = eng.df.beta;
   prm.gamma = eng.df.gamma;
-  prm.keep = mode == Mode::kTrain && !eng.df.accumulate ? kCumSkip
-             : eng.df.gamma != 0.f                      ? kCumAdd
-                                                        : kCumReset;
+  prm.keep = eng.df.gamma != 0.f ? kCumAdd : kCumReset;
+  if (mode == Mode::kTrain && eng.df.average == DiscountFactors::Average::kSkip) prm.keep = kCumSkip;
+  if (mode == Mode::kTrain && eng.df.average == DiscountFactors::Average::kPair) prm.keep = kCumPair;
+  prm.gamma_next = eng.df.gamma_next;
   prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
   prm.mode = mode == Mode::kTrain ? kRiverTrain : mode == Mode::kAverage ? kRiverAverage : kRiverBestResponse;
   // Public chance sampling: the draw's active list, parts and reach rows (only the drawn turns' rows).
@@ -1112,9 +1116,17 @@ Arena& HybridSolver<Device>::state_arena() {
 }
 template <class Device>
 void HybridSolver<Device>::set_iterations(uint32_t t) {
-  impl_->eng.average_missing = false;  // the caller's state is taken as whole
+  impl_->eng.average_missing = impl_->eng.average_ahead = false;  // the caller's state is taken as whole
   impl_->eng.iteration = t;  // iterate() derives the DCFR discounts (CPU and RiverParams) from it
   impl_->eng.pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (as CpuSolver's)
+}
+template <class Device>
+bool HybridSolver<Device>::average_ahead() const {
+  return impl_->eng.average_ahead;
+}
+template <class Device>
+void HybridSolver<Device>::set_average_ahead(bool ahead) {
+  impl_->eng.average_ahead = ahead;
 }
 template <class Device>
 void HybridSolver<Device>::advance_iterations(uint32_t t) {

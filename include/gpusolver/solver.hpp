@@ -39,10 +39,14 @@ struct DcfrParams {
 };
 struct DiscountFactors {
   float alpha = 0, beta = 0, gamma = 0;
-  // false: the traversal leaves the cumulative strategies untouched (neither read nor written): the
-  // iterations before CpuSolverOptions::average_start, whose average the restart at average_start discards
-  // anyway.
-  bool accumulate = true;
+  // What the traversal does with the cumulative strategies: one update (cum = cum * gamma + sigma); nothing
+  // (they are neither read nor written: before CpuSolverOptions::average_start, and the second iteration of a
+  // pair); or this iteration's update and the next one's together (CpuSolverOptions::pair_average): sigma of
+  // iteration t + 1 follows from the regrets this traversal writes, so cum = (cum * gamma + sigma_t) *
+  // gamma_next + sigma_t+1.
+  enum class Average : uint32_t { kOne, kSkip, kPair };
+  Average average = Average::kOne;
+  float gamma_next = 0;  // kPair: gamma of iteration t + 1
 };
 DiscountFactors discount_factors(const DcfrParams& p, uint32_t iteration);
 // Whether average_start = t is allowed: 0 (off), or an iteration t >= 1 whose gamma factor is 0 (with

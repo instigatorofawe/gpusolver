@@ -319,9 +319,19 @@ struct BasicHostDevice<Resident>::Impl {
           const float c = row(C[2 * (op.child + a) + 1])[i];
           if (prm.keep != kCumSkip) {
             const float cv = Cm[a * op.st + i];
-            Cm[a * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
+            Cm[a * op.st + i] = prm.gamma != 0.f ? cv * prm.gamma + s : s;
           }
           R[a * op.st + i] = (r * (std::signbit(r) ? prm.beta : prm.alpha) + c) - o;
+        }
+        if (prm.keep == kCumPair) {  // the next iteration's strategy, from the regrets just written
+          float N = 0.0f;
+          for (uint32_t a = 0; a < op.k; ++a) N = a == 0 ? pos(R[a * op.st + i]) : N + pos(R[a * op.st + i]);
+          const bool zn = std::bit_cast<uint32_t>(N) == 0u;
+          for (uint32_t a = 0; a < op.k; ++a) {
+            const float s = zn ? op.u : pos(R[a * op.st + i]) / N;
+            float& cv = Cm[a * op.st + i];
+            cv = prm.gamma_next != 0.f ? cv * prm.gamma_next + s : s;
+          }
         }
       }
     }

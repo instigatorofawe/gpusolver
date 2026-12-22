@@ -80,6 +80,7 @@ struct HybridSolverOptions {
   // As CpuSolverOptions::average_start. Needs a device whose kernel can skip the average (CUDA; Metal:
   // throws).
   uint32_t average_start = 0;
+  bool pair_average = false;  // as CpuSolverOptions::pair_average; same devices as average_start
   // Public chance sampling of training iterations (CpuSolverOptions::sampling; docs/design/mc15a.md,
   // mc15b.md): each iteration trains the drawn turn / river boards only, the device's share of them on the
   // device (its resident shards stay as at full width; only the drawn boards' items run). Requires
@@ -174,6 +175,8 @@ class HybridSolver final : public Solver {
   // iterate() before writing.
   Arena& state_arena();
   void set_iterations(uint32_t t);
+  bool average_ahead() const;  // as CpuSolver's
+  void set_average_ahead(bool ahead);
   // As CpuSolver::advance_iterations (public chance sampling over several solvers; between iterate calls).
   void advance_iterations(uint32_t t);
 

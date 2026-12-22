@@ -51,6 +51,7 @@ TEST(cuda_hybrid_fixed_profile_equals_cpu) { fixed_profile_equals_cpu<CudaHybrid
 TEST(cuda_hybrid_converged_values_match_cpu) { converged_values_match_cpu<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_deterministic) { deterministic<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_average_start_is_bitwise) { average_start_is_bitwise<CudaHybrid>(MakeCuda{}); }
+TEST(cuda_hybrid_pair_average_is_bitwise) { pair_average_is_bitwise<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_reproducible_wide_ranges) { reproducible_wide_ranges<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_isomorphism_equivalence) { isomorphism_equivalence<CudaHybrid>(MakeCuda{}); }
 TEST(cuda_hybrid_falls_back_to_cpu) { falls_back_to_cpu<CudaHybrid>(MakeCuda{}); }

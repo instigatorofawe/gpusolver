@@ -145,6 +145,7 @@ constexpr int showdown_group_lanes([[maybe_unused]] int simd_width) {
 // scalar tail repeats the same operations, so the results do not depend on V. K is the action count when
 // known at compile time (0 = runtime k).
 
+using Avg = DiscountFactors::Average;
 using simd::VF;
 using simd::VI;
 using simd::pos;
@@ -214,8 +215,8 @@ inline void push_opp(int w, const float* src, size_t st, int k, int no, const fl
 // Traverser decision node, bottom-up (train / average). Train: cfv = sum sigma_a cfv_a,
 // cum = cum * gamma + sigma, regret = regret * (signbit(regret) ? beta : alpha) + cfv_a - cfv.
 // Hands [i, nt) in steps of V; returns the first hand not done.
-// Cum = false (training before average_start): the cumulative rows are neither read nor written.
-template <bool Train, bool Cum, int K, int V>
+// Avg: what happens to the cumulative rows (DiscountFactors::Average).
+template <bool Train, Avg A, int K, int V>
 inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, const float* const* cfv,
                   float* out, const DiscountFactors& df) {
   constexpr int kCap = K ? K : kMaxActions;
@@ -241,20 +242,36 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
     }
     simd::store<V>(out + i, O);
     if constexpr (Train) {
+      VF<V> N;  // kPair: the next iteration's denominator
       for (int a = 0; a < kk; ++a) {
-        if constexpr (Cum) {
+        if constexpr (A == Avg::kOne) {
           float* cp = cum + size_t(a) * st + i;
           simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
         }
         const VF<V> c = simd::load<V>(cfv[a] + i);
-        simd::store<V>(reg + size_t(a) * st + i, (r[a] * sel<V>((VI<V>)r[a] < 0, bv, av) + c) - O);  // coef by sign bit
+        r[a] = (r[a] * sel<V>((VI<V>)r[a] < 0, bv, av) + c) - O;  // coef by sign bit
+        simd::store<V>(reg + size_t(a) * st + i, r[a]);
+        if constexpr (A == Avg::kPair) {
+          r[a] = pos<V>(r[a]);
+          N = a == 0 ? r[a] : N + r[a];
+        }
+      }
+      if constexpr (A == Avg::kPair) {
+        const float gn = df.gamma_next;
+        const VI<V> zn = (VI<V>)N == 0;
+        for (int a = 0; a < kk; ++a) {
+          float* cp = cum + size_t(a) * st + i;
+          const VF<V> one = keep ? simd::load<V>(cp) * gamma + s[a] : s[a];
+          const VF<V> next = sel<V>(zn, uv, r[a] / N);
+          simd::store<V>(cp, gn != 0.f ? one * gn + next : next);
+        }
       }
     }
   }
   return i;
 }
 
-template <bool Train, bool Cum, int K, int V>
+template <bool Train, Avg A, int K, int V>
 inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
                    const DiscountFactors& df) {
   constexpr int kCap = K ? K : kMaxActions;
@@ -263,8 +280,8 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
   const float alpha = df.alpha, beta = df.beta;
   [[maybe_unused]] const float gamma = df.gamma;
   [[maybe_unused]] const bool keep = gamma != 0.f;
-  int i = trav_v<Train, Cum, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
-  if constexpr (V > 4) i = trav_v<Train, Cum, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
+  int i = trav_v<Train, A, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
+  if constexpr (V > 4) i = trav_v<Train, A, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
   for (; i < nt; ++i) {
     float r[kCap], s[kCap];
     float D = 0;
@@ -279,11 +296,26 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
     out[i] = O;
     if constexpr (Train) {
       for (int a = 0; a < kk; ++a) {
-        if constexpr (Cum) {
+        if constexpr (A == Avg::kOne) {
           float& cv = cum[size_t(a) * st + i];
           cv = keep ? cv * gamma + s[a] : s[a];
         }
-        reg[size_t(a) * st + i] = ((std::signbit(r[a]) ? r[a] * beta : r[a] * alpha) + cfv[a][i]) - O;
+        r[a] = ((std::signbit(r[a]) ? r[a] * beta : r[a] * alpha) + cfv[a][i]) - O;
+        reg[size_t(a) * st + i] = r[a];
+      }
+      if constexpr (A == Avg::kPair) {
+        const float gn = df.gamma_next;
+        float N = 0;
+        for (int a = 0; a < kk; ++a) {
+          r[a] = pos(r[a]);
+          N = a == 0 ? r[a] : N + r[a];
+        }
+        for (int a = 0; a < kk; ++a) {
+          float& cv = cum[size_t(a) * st + i];
+          const float one = keep ? cv * gamma + s[a] : s[a];
+          const float next = std::bit_cast<uint32_t>(N) == 0 ? u : r[a] / N;
+          cv = gn != 0.f ? one * gn + next : next;
+        }
       }
     }
   }
@@ -301,7 +333,7 @@ inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt,
     }
   } else {
     constexpr bool t = M == Mode::kTrain;
-    auto run = [&]<bool C>() {
+    auto run = [&]<Avg C>() {
       simd::dispatch(w, [&]<int V>() {
         switch (k) {
           case 2:
@@ -318,9 +350,10 @@ inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt,
       });
     };
     if constexpr (t) {
-      if (!df.accumulate) return run.template operator()<false>();
+      if (df.average == Avg::kSkip) return run.template operator()<Avg::kSkip>();
+      if (df.average == Avg::kPair) return run.template operator()<Avg::kPair>();
     }
-    run.template operator()<true>();
+    run.template operator()<Avg::kOne>();
   }
 }
 
@@ -423,8 +456,9 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   build_upper_schedule();
   build_cpu_plan();
   build_pcs();
-  if (opts.average_start > 0 && pcs.on)
-    throw std::invalid_argument(std::string(who) + ": average_start does not support public chance sampling");
+  if ((opts.average_start > 0 || opts.pair_average) && pcs.on)
+    throw std::invalid_argument(std::string(who) +
+                                ": average_start and pair_average do not support public chance sampling");
 
   // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of
   // kShowdownLanes (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
@@ -1503,8 +1537,15 @@ void CpuEngine::iterate(int n) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   for (int k = 0; k < n; ++k) {
     df = discount_factors(opts.dcfr, iteration);
-    df.accumulate = iteration >= opts.average_start;
-    average_missing = !df.accumulate;
+    average_missing = iteration < opts.average_start;
+    if (average_missing || average_ahead) {
+      df.average = DiscountFactors::Average::kSkip;
+      average_ahead = false;
+    } else if (opts.pair_average && iteration % 2 == 0) {
+      df.average = DiscountFactors::Average::kPair;
+      df.gamma_next = discount_factors(opts.dcfr, iteration + 1).gamma;
+      average_ahead = true;
+    }
     if (pcs.on) pcs_draw();
     for (int p = 0; p < 2; ++p) {
       traverse<Mode::kTrain>(p);
@@ -1524,7 +1565,8 @@ void CpuEngine::iterate(int n) {
 
 void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
-  if (opts.average_start > 0) throw std::logic_error("average_start does not support bucket-tied training");
+  if (opts.average_start > 0 || opts.pair_average)
+    throw std::logic_error("average_start and pair_average do not support bucket-tied training");
   df = d;
   traverse<Mode::kTrain>(p);
 }
@@ -1665,10 +1707,12 @@ Arena& CpuSolver::state_arena() {
   return impl_->arena;
 }
 void CpuSolver::set_iterations(uint32_t t) {
-  impl_->average_missing = false;  // the caller's state is taken as whole
+  impl_->average_missing = impl_->average_ahead = false;  // the caller's state is taken as whole
   impl_->iteration = t;  // also browse-only: the loaded solution's iteration, for the views
   impl_->pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (no catch-up owed)
 }
+bool CpuSolver::average_ahead() const { return impl_->average_ahead; }
+void CpuSolver::set_average_ahead(bool ahead) { impl_->average_ahead = ahead; }
 void CpuSolver::advance_iterations(uint32_t t) {
   if (impl_->opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   impl_->pcs_advance(t);

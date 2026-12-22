@@ -247,6 +247,7 @@ class CpuEngine {
   DiscountFactors df;
   uint32_t iteration = 0;
   bool average_missing = false;  // the last iteration ran before opts.average_start: no average strategy yet
+  bool average_ahead = false;  // pair_average: the average already includes iteration `iteration`'s strategy
   void require_average() const;  // throws std::logic_error if average_missing
   Pcs pcs;
   bool pcs_now = false;  // inside a PCS training traversal
