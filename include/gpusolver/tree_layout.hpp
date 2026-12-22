@@ -92,6 +92,9 @@ struct LayoutOptions {
   // CpuSolverOptions::compact_river: the rows of a river instance are packed at the start of its block, for
   // the board's own hand list, which only the engine knows. Offsets and sizes do not change.
   bool compact_river = false;
+  // true: kRegret holds IEEE half floats, in units of a scale per node that only the engine knows:
+  // num_actions rows of regret_stride(actor) elements. Not with alias_regrets.
+  bool half_regrets = false;
 };
 
 // Scratch rows per board for node `n` (see file comment).
@@ -192,6 +195,8 @@ class TreeLayout {
   int strategy_stride(int p) const { return strategy_stride_[p]; }  // elements per action row
   // LayoutOptions::compact_average: u16 elements per action row of kCumStrategy.
   int average_stride(int p) const { return padded_hands(num_hands(p), sizeof(uint16_t)); }
+  // LayoutOptions::half_regrets: 2-byte elements per action row of kRegret.
+  int regret_stride(int p) const { return padded_hands(num_hands(p), sizeof(uint16_t)); }
   int scratch_stride() const { return scratch_stride_; }            // floats per scratch row
 
   // ---- Boards ----

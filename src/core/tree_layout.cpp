@@ -53,15 +53,16 @@ struct Sizing {
   int decision_rows = 1;
   int lanes = kTerminalLanes;
   bool river_scratch = true;
-  bool compact_average = false;
-  std::array<int, 2> average_stride{};
+  bool compact_average = false, half_regrets = false;
+  std::array<int, 2> average_stride{};  // of any 2-byte rows
 
-  Sizing(std::array<int, 2> n, StorageType t, int drows, int lanes_, bool river_scratch_, bool compact)
-      : elem(storage_bytes(t)),
-        decision_rows(drows),
-        lanes(lanes_),
-        river_scratch(river_scratch_),
-        compact_average(compact) {
+  Sizing(std::array<int, 2> n, const LayoutOptions& o)
+      : elem(storage_bytes(o.strategy_type)),
+        decision_rows(o.decision_scratch_rows),
+        lanes(o.terminal_lanes),
+        river_scratch(o.river_scratch),
+        compact_average(o.compact_average),
+        half_regrets(o.half_regrets) {
     for (int p = 0; p < 2; ++p) {
       strategy_stride[p] = padded_hands(n[p], elem);
       average_stride[p] = padded_hands(n[p], sizeof(uint16_t));
@@ -76,6 +77,8 @@ struct Sizing {
     if (n.kind != NodeKind::kDecision) return 0;
     if (k == ArrayKind::kCumStrategy && compact_average)
       return size_t(n.num_children - 1) * average_stride[n.player] * sizeof(uint16_t);
+    if (k == ArrayKind::kRegret && half_regrets)
+      return size_t(n.num_children) * average_stride[n.player] * sizeof(uint16_t);
     return size_t(n.num_children) * strategy_stride[n.player] * elem;
   }
   // Bytes per board of the zero-filled lane-padding slots appended to the river fold / showdown groups.
@@ -101,8 +104,7 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
                              const std::array<int64_t, kNumStreets>& boards,
                              const std::array<int64_t, kNumStreets>& scratch_boards,
                              const LayoutOptions& opts) {
-  const Sizing sz(num_hands, opts.strategy_type, opts.decision_scratch_rows, opts.terminal_lanes,
-                  opts.river_scratch, opts.compact_average);
+  const Sizing sz(num_hands, opts);
   MemoryEstimate m;
   m.scratch_stride = sz.scratch_stride;
   m.strategy_stride = sz.strategy_stride;
@@ -116,10 +118,11 @@ MemoryEstimate estimate_impl(const ActionTree& tree, std::array<int, 2> num_hand
     m.scratch_by_kind[int(n.kind)] += sz.bytes(ArrayKind::kScratch, n) * sb;
     m.instances[int(n.kind)] += int64_t(b);
     if (n.kind == NodeKind::kDecision)
-      m.unpadded_strategy_bytes += size_t(num_hands[n.player]) * b *
-                                   (size_t(n.num_children) * sz.elem +
-                                    (opts.compact_average ? size_t(n.num_children - 1) * sizeof(uint16_t)
-                                                          : size_t(n.num_children) * sz.elem));
+      m.unpadded_strategy_bytes +=
+          size_t(num_hands[n.player]) * b *
+          (size_t(n.num_children) * (opts.half_regrets ? sizeof(uint16_t) : sz.elem) +
+           (opts.compact_average ? size_t(n.num_children - 1) * sizeof(uint16_t)
+                                 : size_t(n.num_children) * sz.elem));
   }
   const int sr = street_index(Street::kRiver);
   const int nf = tree.count(Street::kRiver, NodeKind::kFold),
@@ -169,6 +172,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
     : tree_(&tree), opts_(opts), hands_(std::move(hands)) {
   auto bad = [](const std::string& m) { throw std::invalid_argument("TreeLayout: " + m); };
   if (opts_.compact_average && opts_.alias_regrets) bad("compact_average needs a regret region of its own");
+  if (opts_.half_regrets && opts_.alias_regrets) bad("half_regrets needs a regret region of its own");
   const Street initial = tree.config().initial_street;
   const int s0 = street_index(initial), sr = street_index(Street::kRiver);
 
@@ -280,8 +284,7 @@ TreeLayout::TreeLayout(const ActionTree& tree, std::vector<Card> board,
   }
 
   // ---- Sizes and prefixes ----
-  const Sizing sz({num_hands(0), num_hands(1)}, opts_.strategy_type, opts_.decision_scratch_rows,
-                  opts_.terminal_lanes, opts_.river_scratch, opts_.compact_average);
+  const Sizing sz({num_hands(0), num_hands(1)}, opts_);
   strategy_stride_ = sz.strategy_stride;
   scratch_stride_ = sz.scratch_stride;
   const size_t n_nodes = tree.size();

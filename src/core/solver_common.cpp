@@ -220,6 +220,14 @@ void arena_current_strategy(const TreeLayout& L, const Arena& arena, int nh, Nod
   const TreeNode& n = L.tree().node(at.node);
   if (n.kind != NodeKind::kDecision) throw std::invalid_argument("current_strategy: not a decision node");
   refuse_compact_river(L, n);
+  if (L.options().half_regrets) {  // regret matching does not depend on the node's scale
+    const _Float16* h = arena.at<_Float16>(L.offset(ArrayKind::kRegret, at.node, at.board));
+    const size_t st = size_t(L.regret_stride(n.player));
+    std::vector<float> rows(size_t(n.num_children) * size_t(nh));
+    for (size_t a = 0; a < size_t(n.num_children); ++a)
+      for (size_t i = 0; i < size_t(nh); ++i) rows[a * size_t(nh) + i] = float(h[a * st + i]);
+    return normalize_rows(rows.data(), size_t(nh), n.num_children, nh, true, out, size_t(nh));
+  }
   const float* r = arena.at<float>(L.offset(ArrayKind::kRegret, at.node, at.board));
   normalize_rows(r, size_t(L.strategy_stride(n.player)), n.num_children, nh, true, out, size_t(nh));
 }

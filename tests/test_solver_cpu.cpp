@@ -573,6 +573,49 @@ TEST(solver_cpu_compact_river_merges_suit_twins) {
   }
 }
 
+TEST(solver_cpu_half_regrets) {
+  // CpuSolverOptions::half_regrets: half the regret bytes; the first iterate agrees with f32 up to the
+  // rounding, the solve converges far below any practical target, the reported exploitability is right for
+  // its average strategy (checked by the plain solver), and every SIMD width gives the same bits, alone and
+  // with the other storage options.
+  struct Spot {
+    TreeConfig cfg;
+    const char *board, *oop, *ip;
+  };
+  const Spot spots[] = {{turn_config(), "Ks7s2s5h", kTurnOop, kTurnIp},
+                        {brute_flop_config(), "QsJh2h", kBruteFlopOop, kBruteFlopIp}};
+  for (const Spot& sp : spots) {
+    const auto board = cards(sp.board);
+    const ActionTree tree(sp.cfg);
+    const auto hands = hands_for(sp.oop, sp.ip, board);
+    CpuSolver judge(tree, board, hands, cpu_opts(true, 3, 0, 0, 0));
+    CpuSolver one(tree, board, hands, cpu_opts(true, 3, 0, 0, 0));
+    one.iterate(1);
+    for (const bool other : {false, true}) {
+      std::vector<std::byte> first;
+      for (const int simd : {4, 8, 16}) {
+        CpuSolverOptions o = cpu_opts(true, 3, 0, 0, simd);
+        o.half_regrets = true;
+        o.compact_average = o.pair_average = o.compact_river = other;
+        CpuSolver b(tree, board, hands, o);
+        CHECK(b.layout().region_bytes(ArrayKind::kRegret) < judge.layout().region_bytes(ArrayKind::kRegret));
+        b.iterate(1);
+        if (!other) CHECK(max_live_strategy_diff(one, b) < 5e-3);  // a pair's average is one iterate ahead
+        b.iterate(799);
+        CHECK(b.exploitability() < 2e-4 * sp.cfg.starting_pot);  // f32: 0.5e-4 and 0.1e-4
+        const auto* p = b.arena().at<std::byte>(0);
+        if (first.empty()) first.assign(p, p + b.arena_bytes());
+        // The scratch region also holds padding; compare the training state.
+        const size_t n = b.layout().region_offset(ArrayKind::kScratch);
+        CHECK(std::memcmp(p, first.data(), n) == 0);
+        for (const NodeRef at : judge.decision_instances())
+          judge.set_average_strategy(at, b.average_strategy(at).data());
+        CHECK(std::fabs(judge.exploitability() - b.exploitability()) < 1e-5 * sp.cfg.starting_pot);
+      }
+    }
+  }
+}
+
 TEST(solver_cpu_compact_river_refusals) {
   const auto board = cards("QsJh2h");
   const ActionTree tree(brute_flop_config());
@@ -589,13 +632,17 @@ TEST(solver_cpu_compact_river_refusals) {
   }
   CHECK(threw);
   o.browse_only = true;
-  threw = false;
-  try {
-    CpuSolver c(tree, board, hands, o);
-  } catch (const std::invalid_argument&) {
-    threw = true;
+  for (const bool half : {false, true}) {
+    o.compact_river = !half;
+    o.half_regrets = half;
+    threw = false;
+    try {
+      CpuSolver c(tree, board, hands, o);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    CHECK(threw);
   }
-  CHECK(threw);
 }
 
 TEST(solver_cpu_bitwise_independent_of_simd_width) {

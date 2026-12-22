@@ -112,6 +112,10 @@ struct CpuSolverOptions {
   // rounding. No locks, no set_average_strategy on the river, no gs.sol state saves; not browse-only, not
   // with public chance sampling or bucket-tied training.
   bool compact_river = false;
+  // Stores the regrets as 16-bit floats, scaled by a power of two per node: half the regret bytes, so less
+  // memory and less traffic. The iterates differ from f32 by rounding (relative 2^-11 per update). No locks,
+  // no gs.sol state saves; not browse-only, not with public chance sampling or bucket-tied training.
+  bool half_regrets = false;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };

@@ -313,7 +313,22 @@ class CpuEngine {
   float* cum(uint32_t n, int b) {
     return arena.at<float>(cum_off[n] + size_t(b) * strat_bs[n]);
   }  // f32 rows only
-  // Rows of either format for the node kernels.
+  // Regret rows of either format for the node kernels.
+  struct RegretRows {
+    std::byte* p;
+    size_t stride;  // elements
+    bool half;      // LayoutOptions::half_regrets, in units of 1 / scale
+    float scale;
+  };
+  RegretRows regret_rows(uint32_t n, int b) {
+    const bool h = opts.half_regrets;
+    const int pl = tree->node(n).player;
+    return {arena.at<std::byte>(reg_off[n] + size_t(b) * strat_bs[n]),
+            size_t(h ? layout.regret_stride(pl) : layout.strategy_stride(pl)), h, h ? regret_scale[n] : 1.f};
+  }
+  std::vector<float> regret_scale;  // [node], opts.half_regrets only
+  void build_regret_scales();
+  // Average rows of either format.
   struct AverageRows {
     std::byte* p;
     size_t stride;  // elements
