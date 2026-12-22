@@ -39,8 +39,15 @@ struct DcfrParams {
 };
 struct DiscountFactors {
   float alpha = 0, beta = 0, gamma = 0;
+  // false: the traversal leaves the cumulative strategies untouched (neither read nor written): the
+  // iterations before CpuSolverOptions::average_start, whose average the restart at average_start discards
+  // anyway.
+  bool accumulate = true;
 };
 DiscountFactors discount_factors(const DcfrParams& p, uint32_t iteration);
+// Whether average_start = t is allowed: 0 (off), or an iteration t >= 1 whose gamma factor is 0 (with
+// reset_at_powers_of_4: 1, 4, 16, 64, ...), so that nothing accumulated before t can reach the average.
+bool valid_average_start(const DcfrParams& p, uint32_t t);
 
 // A decision (or any) node instance: template node id and board index on that node's street.
 struct NodeRef {

@@ -317,8 +317,10 @@ struct BasicHostDevice<Resident>::Impl {
           const float r = R[a * op.st + i];
           const float s = z ? op.u : pos(r) / Dn;
           const float c = row(C[2 * (op.child + a) + 1])[i];
-          const float cv = Cm[a * op.st + i];
-          Cm[a * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
+          if (prm.keep != kCumSkip) {
+            const float cv = Cm[a * op.st + i];
+            Cm[a * op.st + i] = prm.keep ? cv * prm.gamma + s : s;
+          }
           R[a * op.st + i] = (r * (std::signbit(r) ? prm.beta : prm.alpha) + c) - o;
         }
       }

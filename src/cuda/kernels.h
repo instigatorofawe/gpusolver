@@ -97,7 +97,7 @@ typedef struct GsRiverParams { /* = gs::metal::RiverParams (64 bytes) */
   uint32_t out_stride;    /* floats per output row */
   uint32_t ws_floats;     /* floats per block workspace */
   float alpha, beta, gamma;
-  uint32_t keep;          /* gamma != 0: cum = cum * gamma + sigma, else cum = sigma */
+  uint32_t keep;          /* 1 (gamma != 0): cum = cum * gamma + sigma; 0: cum = sigma; 2: cum untouched */
   float root_scale;       /* 1 / 44 */
   uint32_t mode;          /* GS_CUDA_RIVER_TRAIN / _AVERAGE / _BEST_RESPONSE (gs::hybrid::kRiver*) */
   uint32_t active;        /* training, 1: [item_begin, item_end) index GsRiverArgs::active (public chance

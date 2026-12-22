@@ -246,6 +246,8 @@ class CpuEngine {
   LockTable locks;
   DiscountFactors df;
   uint32_t iteration = 0;
+  bool average_missing = false;  // the last iteration ran before opts.average_start: no average strategy yet
+  void require_average() const;  // throws std::logic_error if average_missing
   Pcs pcs;
   bool pcs_now = false;  // inside a PCS training traversal
   std::array<std::vector<float>, 2> equity;

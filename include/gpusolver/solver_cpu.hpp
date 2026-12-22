@@ -86,6 +86,13 @@ struct CpuSolverOptions {
   // current / root values and average_cfv work as usual; iterate() and current_strategy() throw
   // std::logic_error (they need regrets).
   bool browse_only = false;
+  // Iterations t < average_start do not store the average strategy (0 = off, the default). It must be an
+  // iteration at which DCFR restarts the average (valid_average_start: 1, 4, 16, 64, ...), so the state after
+  // iteration average_start is bitwise the same as without it, while the earlier iterations move 40% fewer
+  // bytes of strategy state. Until iteration average_start has run there is no average strategy: everything
+  // that reads it (exploitability, values, average_strategy) throws std::logic_error. Not with public chance
+  // sampling or bucket-tied training.
+  uint32_t average_start = 0;
   // Public chance sampling of training iterations (MC15a); default off (full width).
   ChanceSampling sampling;
 };

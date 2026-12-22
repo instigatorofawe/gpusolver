@@ -20,6 +20,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -424,6 +425,45 @@ void deterministic(Make make = {}) {
   CHECK(same_strategy_arrays(*d, d->arena(), e->arena()));
   CHECK(a->exploitability() == b->exploitability());
   CHECK(d->exploitability() == e->exploitability());
+}
+
+template <class H, class Make = Construct<H>>
+void average_start_is_bitwise(Make make = {}) {
+  // HybridSolverOptions::average_start: the device and the CPU boards skip the average before iteration 4 /
+  // 16; from the restart on, regrets, cumulative strategies and the exploitability are bitwise those of a
+  // solve without it. Before it the regrets are, the cumulative strategies stay zero, and evaluations throw.
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(flop_config());
+  const auto hands = hands_for(kTurnOop, kTurnIp, board);
+  for (const uint32_t start : {4u, 16u}) {
+    auto o = hyb_opts(true, 0.5);
+    auto a = make(tree, board, hands, o);
+    o.average_start = start;
+    auto b = make(tree, board, hands, o);
+    CHECK(b->gpu_enabled());
+    a->iterate(int(start));
+    b->iterate(int(start));
+    CHECK(max_rel_diff(b->arena(), a->arena(), *a, ArrayKind::kRegret) == 0);
+    bool zero = true;
+    const TreeLayout& L = b->layout();
+    const float* c = b->arena().template at<float>(L.region_offset(ArrayKind::kCumStrategy));
+    for (size_t i = 0; i < L.region_bytes(ArrayKind::kCumStrategy) / sizeof(float); ++i)
+      zero = zero && c[i] == 0.f;
+    CHECK(zero);
+    bool threw = false;
+    try {
+      b->exploitability();
+    } catch (const std::logic_error&) {
+      threw = true;
+    }
+    CHECK(threw);
+    for (const int n : {1, 5}) {
+      a->iterate(n);
+      b->iterate(n);
+      CHECK(same_strategy_arrays(*a, a->arena(), b->arena()));
+      CHECK(a->exploitability() == b->exploitability());
+    }
+  }
 }
 
 template <class H, class Make = Construct<H>>

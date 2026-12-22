@@ -10,6 +10,7 @@
 #include "gpusolver/pfs_ref.hpp"
 #include "gpusolver/solver_cpu.hpp"
 #include "gpusolver/solver_ref.hpp"
+#include "lock_test_util.hpp"
 #include "solver_test_util.hpp"
 #include "test_framework.hpp"
 
@@ -279,6 +280,66 @@ TEST(solver_cpu_bitwise_independent_of_thread_count) {
       for (int p = 0; p < 2; ++p) CHECK(rv.ev[p] == rv0.ev[p]);
     }
   }
+}
+
+TEST(solver_cpu_average_start_is_bitwise) {
+  // CpuSolverOptions::average_start: DCFR restarts the average at iterations 1, 4, 16, 64, ..., so skipping
+  // the cumulative strategies before one of them leaves every later state bitwise unchanged; at every SIMD
+  // width, with and without locked rows. Before it there is no average strategy and reading it throws.
+  const auto throws_logic = [](auto&& fn) {
+    try {
+      fn();
+    } catch (const std::logic_error&) {
+      return true;
+    }
+    return false;
+  };
+  const auto board = cards("QsJh2h");
+  const ActionTree tree(brute_flop_config());
+  const auto hands = hands_for(kBruteFlopOop, kBruteFlopIp, board);
+  for (const int simd : {4, 8, 16})
+    for (const bool locked : {false, true})
+      for (const uint32_t start : {1u, 16u, 64u}) {
+        CpuSolverOptions o = cpu_opts(true, 3, 0, 0, simd);
+        CpuSolver a(tree, board, hands, o);
+        o.average_start = start;
+        CpuSolver b(tree, board, hands, o);
+        if (locked) {
+          const auto locks = make_locks(a, [](uint32_t n) { return n % 5 == 0; }, alternate_hands, 7);
+          CHECK(!locks.empty());
+          a.set_locks(locks);
+          b.set_locks(locks);
+        }
+        a.iterate(int(start));
+        b.iterate(int(start));
+        CHECK(throws_logic([&] { b.exploitability(); }));
+        CHECK(throws_logic([&] { b.root_values(); }));
+        CHECK(throws_logic([&] { b.average_strategy(NodeRef{0, 0}); }));
+        a.iterate(1);
+        b.iterate(1);
+        for (int k = 0; k < 2; ++k) {
+          CHECK(std::memcmp(a.arena().at<std::byte>(0), b.arena().at<std::byte>(0), a.arena_bytes()) == 0);
+          CHECK(a.exploitability() == b.exploitability());
+          a.iterate(7);
+          b.iterate(7);
+        }
+      }
+  // Only restarts of the average are allowed, and no public chance sampling.
+  const auto refused = [&](CpuSolverOptions o) {
+    try {
+      CpuSolver s(tree, board, hands, o);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  CpuSolverOptions o = cpu_opts(false);
+  o.average_start = 63;
+  CHECK(refused(o));
+  o.average_start = 64;
+  CHECK(!refused(o));
+  o.dcfr.reset_at_powers_of_4 = false;
+  CHECK(refused(o));
 }
 
 TEST(solver_cpu_bitwise_independent_of_simd_width) {

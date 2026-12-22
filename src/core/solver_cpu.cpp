@@ -214,12 +214,14 @@ inline void push_opp(int w, const float* src, size_t st, int k, int no, const fl
 // Traverser decision node, bottom-up (train / average). Train: cfv = sum sigma_a cfv_a,
 // cum = cum * gamma + sigma, regret = regret * (signbit(regret) ? beta : alpha) + cfv_a - cfv.
 // Hands [i, nt) in steps of V; returns the first hand not done.
-template <bool Train, int K, int V>
-inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, const float* const* cfv, float* out,
-                  const DiscountFactors& df) {
+// Cum = false (training before average_start): the cumulative rows are neither read nor written.
+template <bool Train, bool Cum, int K, int V>
+inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, const float* const* cfv,
+                  float* out, const DiscountFactors& df) {
   constexpr int kCap = K ? K : kMaxActions;
-  const float gamma = df.gamma;
-  const bool keep = gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
+  [[maybe_unused]] const float gamma = df.gamma;
+  [[maybe_unused]] const bool keep =
+      gamma != 0.f;  // cum * 0 + sigma == sigma exactly (cum is finite and >= 0)
   const float* src = Train ? reg : cum;
   const VF<V> uv = 1.0f / float(kk), av = df.alpha, bv = df.beta;
   for (; i + V <= nt; i += V) {
@@ -240,8 +242,10 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
     simd::store<V>(out + i, O);
     if constexpr (Train) {
       for (int a = 0; a < kk; ++a) {
-        float* cp = cum + size_t(a) * st + i;
-        simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
+        if constexpr (Cum) {
+          float* cp = cum + size_t(a) * st + i;
+          simd::store<V>(cp, keep ? simd::load<V>(cp) * gamma + s[a] : s[a]);
+        }
         const VF<V> c = simd::load<V>(cfv[a] + i);
         simd::store<V>(reg + size_t(a) * st + i, (r[a] * sel<V>((VI<V>)r[a] < 0, bv, av) + c) - O);  // coef by sign bit
       }
@@ -250,16 +254,17 @@ inline int trav_v(int i, float* reg, float* cum, size_t st, int kk, int nt, cons
   return i;
 }
 
-template <bool Train, int K, int V>
+template <bool Train, bool Cum, int K, int V>
 inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float* const* cfv, float* out,
                    const DiscountFactors& df) {
   constexpr int kCap = K ? K : kMaxActions;
   const int kk = K ? K : k;
   const float u = 1.0f / float(kk);
-  const float alpha = df.alpha, beta = df.beta, gamma = df.gamma;
-  const bool keep = gamma != 0.f;
-  int i = trav_v<Train, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
-  if constexpr (V > 4) i = trav_v<Train, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
+  const float alpha = df.alpha, beta = df.beta;
+  [[maybe_unused]] const float gamma = df.gamma;
+  [[maybe_unused]] const bool keep = gamma != 0.f;
+  int i = trav_v<Train, Cum, K, V>(0, reg, cum, st, kk, nt, cfv, out, df);
+  if constexpr (V > 4) i = trav_v<Train, Cum, K, 4>(i, reg, cum, st, kk, nt, cfv, out, df);
   for (; i < nt; ++i) {
     float r[kCap], s[kCap];
     float D = 0;
@@ -274,8 +279,10 @@ inline void trav_k(float* reg, float* cum, size_t st, int k, int nt, const float
     out[i] = O;
     if constexpr (Train) {
       for (int a = 0; a < kk; ++a) {
-        float& cv = cum[size_t(a) * st + i];
-        cv = keep ? cv * gamma + s[a] : s[a];
+        if constexpr (Cum) {
+          float& cv = cum[size_t(a) * st + i];
+          cv = keep ? cv * gamma + s[a] : s[a];
+        }
         reg[size_t(a) * st + i] = ((std::signbit(r[a]) ? r[a] * beta : r[a] * alpha) + cfv[a][i]) - O;
       }
     }
@@ -294,15 +301,26 @@ inline void trav_update(int w, float* reg, float* cum, size_t st, int k, int nt,
     }
   } else {
     constexpr bool t = M == Mode::kTrain;
-    simd::dispatch(w, [&]<int V>() {
-      switch (k) {
-        case 2: return trav_k<t, 2, V>(reg, cum, st, k, nt, cfv, out, df);
-        case 3: return trav_k<t, 3, V>(reg, cum, st, k, nt, cfv, out, df);
-        case 4: return trav_k<t, 4, V>(reg, cum, st, k, nt, cfv, out, df);
-        case 5: return trav_k<t, 5, V>(reg, cum, st, k, nt, cfv, out, df);
-        default: return trav_k<t, 0, V>(reg, cum, st, k, nt, cfv, out, df);
-      }
-    });
+    auto run = [&]<bool C>() {
+      simd::dispatch(w, [&]<int V>() {
+        switch (k) {
+          case 2:
+            return trav_k<t, C, 2, V>(reg, cum, st, k, nt, cfv, out, df);
+          case 3:
+            return trav_k<t, C, 3, V>(reg, cum, st, k, nt, cfv, out, df);
+          case 4:
+            return trav_k<t, C, 4, V>(reg, cum, st, k, nt, cfv, out, df);
+          case 5:
+            return trav_k<t, C, 5, V>(reg, cum, st, k, nt, cfv, out, df);
+          default:
+            return trav_k<t, C, 0, V>(reg, cum, st, k, nt, cfv, out, df);
+        }
+      });
+    };
+    if constexpr (t) {
+      if (!df.accumulate) return run.template operator()<false>();
+    }
+    run.template operator()<true>();
   }
 }
 
@@ -345,6 +363,10 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   if (opts.simd_width != 0 && !simd::valid_width(opts.simd_width))
     throw std::invalid_argument(std::string(who) + ": simd_width must be 0, 4, 8 or 16");
   opts.simd_width = simd::resolve(opts.simd_width);
+  if (!valid_average_start(opts.dcfr, opts.average_start))
+    throw std::invalid_argument(std::string(who) +
+                                ": average_start must be 0 or an iteration at which the average "
+                                "strategy restarts (1, 4, 16, 64, ...)");
   for (int p = 0; p < 2; ++p) rix.emplace_back(spot.hands[p], spot.hands[1 - p], layout.unique_river_boards());
   perms = hand_permutations(spot.hands);
   ss = size_t(layout.scratch_stride());
@@ -401,6 +423,8 @@ CpuEngine::CpuEngine(const ActionTree& t, std::vector<Card> board, std::array<Pr
   build_upper_schedule();
   build_cpu_plan();
   build_pcs();
+  if (opts.average_start > 0 && pcs.on)
+    throw std::invalid_argument(std::string(who) + ": average_start does not support public chance sampling");
 
   // Batch lane tables (need owners): each batch's river terminals in id order, in lane groups of
   // kShowdownLanes (showdowns) / 16 (folds); a tail of at most 4 (8) uses the 4- (8-) lane kernel, padded.
@@ -1389,8 +1413,13 @@ inline int64_t now_ns() {
 }
 }  // namespace
 
+void CpuEngine::require_average() const {
+  if (average_missing) throw std::logic_error("no average strategy yet: iteration average_start has not run");
+}
+
 template <Mode M>
 void CpuEngine::traverse(int p) {
+  if constexpr (M != Mode::kTrain) require_average();
   const int o = 1 - p;
   const bool off = offload != nullptr && (M == Mode::kTrain || offload_eval);
   constexpr bool kStats = M == Mode::kTrain;  // HybridStats cover training traversals only
@@ -1474,6 +1503,8 @@ void CpuEngine::iterate(int n) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
   for (int k = 0; k < n; ++k) {
     df = discount_factors(opts.dcfr, iteration);
+    df.accumulate = iteration >= opts.average_start;
+    average_missing = !df.accumulate;
     if (pcs.on) pcs_draw();
     for (int p = 0; p < 2; ++p) {
       traverse<Mode::kTrain>(p);
@@ -1493,6 +1524,7 @@ void CpuEngine::iterate(int n) {
 
 void CpuEngine::train_traversal(int p, const DiscountFactors& d) {
   if (opts.browse_only) throw std::logic_error("browse-only solver: no regrets, cannot iterate");
+  if (opts.average_start > 0) throw std::logic_error("average_start does not support bucket-tied training");
   df = d;
   traverse<Mode::kTrain>(p);
 }
@@ -1607,6 +1639,7 @@ const std::vector<float>& CpuSolver::initial_weights(int p) const { return impl_
 double CpuSolver::num_combinations() const { return impl_->spot.num_combinations; }
 
 void CpuSolver::average_strategy(NodeRef at, float* out) const {
+  impl_->require_average();
   detail::arena_average_strategy(impl_->layout, impl_->arena, num_hands(tree().node(at.node).player), at, out);
 }
 void CpuSolver::current_strategy(NodeRef at, float* out) const {
@@ -1632,6 +1665,7 @@ Arena& CpuSolver::state_arena() {
   return impl_->arena;
 }
 void CpuSolver::set_iterations(uint32_t t) {
+  impl_->average_missing = false;  // the caller's state is taken as whole
   impl_->iteration = t;  // also browse-only: the loaded solution's iteration, for the views
   impl_->pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (no catch-up owed)
 }

@@ -19,13 +19,16 @@
 //                           rake_pct= rake_cap= (ev_oop + ev_ip = pot minus the expected rake). CAP 0 means
 //                           no rake (pfs rule; a warning is printed); an empty CAP is rejected
 // Solver:
-//   --backend cpu|hybrid|ref|resident   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU + GPU);
+//   --backend cpu|hybrid|ref|resident   cpu (default) = CpuSolver (M4); hybrid = HybridSolver (M6, CPU +
+//   GPU);
 //                              ref = RefSolver (M3, single-threaded); resident (CUDA builds; prototype,
-//                              docs/design/eng_gpu_resident.md) = the device-resident engine (whole arena in device
-//                              memory, CUDA Graph replay of each iteration; turn and flop roots): when the spot is
-//                              not supported or does not fit, prints "resident: fallback ..." and runs hybrid.
-//                              Uses --gpu-threads, --gpu-lanes, --gpu-tg (persistent river blocks), --gpu-budget
-//   --no-graph              resident: issue each iteration's launches directly instead of replaying a CUDA Graph
+//                              docs/design/eng_gpu_resident.md) = the device-resident engine (whole arena in
+//                              device memory, CUDA Graph replay of each iteration; turn and flop roots): when
+//                              the spot is not supported or does not fit, prints "resident: fallback ..." and
+//                              runs hybrid. Uses --gpu-threads, --gpu-lanes, --gpu-tg (persistent river
+//                              blocks), --gpu-budget
+//   --no-graph              resident: issue each iteration's launches directly instead of replaying a CUDA
+//   Graph
 //   --threads N             pool participants (default: all cores); ref always runs 1 thread; cpu / hybrid
 //                           cap it at the spot's parallel width (1 for a river root): RESULT threads= is
 //                           effective. hybrid: the CPU pool (GPU submission and completion need no thread)
@@ -42,8 +45,8 @@
 //   --gpu-budget MIB        hybrid with CUDA: device memory the hybrid may use (gpu_memory_budget; lowers the
 //                           fraction to fit). Default: the free device memory less a reserve
 //   --cpu-eval              hybrid: best responses and values on the CPU after a shard sync (gpu_evaluation
-//                           off; the behaviour before docs/design/eng_gpu_br.md). Default: on the device when it
-//                           has evaluation kernels (CUDA); Metal always evaluates on the CPU
+//                           off; the behaviour before docs/design/eng_gpu_br.md). Default: on the device when
+//                           it has evaluation kernels (CUDA); Metal always evaluates on the CPU
 //   --compare-eval          hybrid with device evaluations: at every check also compute the best responses
 //                           (and, raked, the values) on the CPU path, and the root values at the end; prints
 //                           "  cmp ..." lines and adds eval_cmp_br / eval_cmp_expl / eval_cmp_ev (largest
@@ -57,20 +60,25 @@
 // Run:
 //   --targets 1,0.5,0.3     exploitability targets, % of the starting pot (tokens kept verbatim in RESULT)
 //   --max-iters N           default 5000
+//   --average-start N       cpu / hybrid: do not store the average strategy before iteration index N (0 =
+//   off; 1, 4,
+//                           16, 64, ...: CpuSolverOptions::average_start). No checks until N + 1 iterations
+//                           ran
 //   --check-every N         default 10
 //   --fine-ratio R          default 1.5
 //   --check-rule predict|fine   when exploitability is computed (default predict). Both check every N
-//                           iterations (multiples of N) and stop when every target is reached or at max-iters.
-//                           Once the last value is <= R x the loosest target not reached yet ("fine zone"):
-//                           fine (poc_flop.rs's rule, the one before docs/design/eng_gpu_br.md): after every
-//                           iteration. predict (src/session/check_schedule.hpp): fits log(exploitability)
-//                           against log(iteration) over the checks since DCFR's last average restart
-//                           (iteration indices 1, 4, 16, 64, 256, ...: the exploitability jumps there): the
-//                           last 4, and those extended back until they span 20% of the iterations; in each one
-//                           standard error off the slope, a prediction from the last check; the earlier one
-//                           counts. Checks again after max(1, floor(S x the predicted iterations to that
-//                           target)) iterations, at most N and at most up to iteration 4^k before the next
-//                           restart; every iteration when no fit decreases, or 2 or fewer iterations are left
+//                           iterations (multiples of N) and stop when every target is reached or at
+//                           max-iters. Once the last value is <= R x the loosest target not reached yet
+//                           ("fine zone"): fine (poc_flop.rs's rule, the one before
+//                           docs/design/eng_gpu_br.md): after every iteration. predict
+//                           (src/session/check_schedule.hpp): fits log(exploitability) against log(iteration)
+//                           over the checks since DCFR's last average restart (iteration indices 1, 4, 16,
+//                           64, 256, ...: the exploitability jumps there): the last 4, and those extended
+//                           back until they span 20% of the iterations; in each one standard error off the
+//                           slope, a prediction from the last check; the earlier one counts. Checks again
+//                           after max(1, floor(S x the predicted iterations to that target)) iterations, at
+//                           most N and at most up to iteration 4^k before the next restart; every iteration
+//                           when no fit decreases, or 2 or fewer iterations are left
 //   --predict-safety S      predict: the share of the predicted distance to skip (default 0.5; smaller = more
 //                           checks, a smaller miss)
 // Best-response time is measured separately and excluded from solve time; setup (tree, layout, arena,
@@ -137,7 +145,8 @@ long long peak_rss_bytes() { return (long long)gs::platform::peak_rss_bytes(); }
 int main(int argc, char** argv) {
   using namespace gs;
   std::string board_text, ref_path, backend = "cpu", targets_text = "1,0.5,0.3";
-  int pot = 0, stack = 0, threads = 0, max_iters = 5000, check_every = 10, chunk = -1, ring = -1;
+  int pot = 0, stack = 0, threads = 0, average_start = 0, max_iters = 5000, check_every = 10, chunk = -1,
+      ring = -1;
   int batch_rows = 0, segments = 0;
   [[maybe_unused]] int gpu_parts = 0, gpu_tg = 0, gpu_threads = 0, gpu_lanes = 0, gpu_budget_mib = 0;  // hybrid only
   std::string qos_name;  // empty: the backend's default
@@ -207,6 +216,8 @@ int main(int argc, char** argv) {
       bits = true;
     else if (a == "--targets") targets_text = val();
     else if (a == "--max-iters") max_iters = int_val();
+    else if (a == "--average-start")
+      average_start = int_val();
     else if (a == "--check-every") check_every = int_val();
     else if (a == "--fine-ratio") fine_ratio = std::atof(val().c_str());
     else if (a == "--chunk") chunk = int_val();
@@ -360,6 +371,7 @@ int main(int argc, char** argv) {
       o.num_threads = threads;
       o.batch_rows = batch_rows;
       o.river_segments = segments;
+      o.average_start = uint32_t(average_start);
       o.gpu_fraction = gpu_fraction;
       o.gpu_parts = gpu_parts;
       o.gpu_threadgroups = gpu_tg;
@@ -385,6 +397,7 @@ int main(int argc, char** argv) {
       o.num_threads = threads;
       o.batch_rows = batch_rows;
       o.river_segments = segments;
+      o.average_start = uint32_t(average_start);
       o.qos = qos_or(o.qos);
       set_current_thread_qos(o.qos);  // the caller is pool participant 0
       auto s = std::make_unique<CpuSolver>(tree, board, hands, o);
@@ -406,6 +419,10 @@ int main(int argc, char** argv) {
       std::printf("note: --chunk / --ring are ignored by the %s backend\n", backend.c_str());
     std::fflush(stdout);
 
+    if (average_start < 0 || (average_start > 0 && max_iters <= average_start))
+      usage("--average-start must be >= 0 and below --max-iters");
+    if (average_start > 0 && backend != "cpu" && backend != "hybrid")
+      usage("--average-start: cpu and hybrid only");
     const size_t nt = targets.size();
     std::vector<double> cross_s(nt, -1.0), cross_w(nt, -1.0);
     std::vector<long> cross_it(nt, -1), cross_gap(nt, -1);
@@ -435,7 +452,7 @@ int main(int argc, char** argv) {
       } else {
         check = check || done >= next_check;
       }
-      if (check) {
+      if (check && done > average_start) {
         const double tb = now();
         last_pct = solver->exploitability_pct();
         br_s += now() - tb;

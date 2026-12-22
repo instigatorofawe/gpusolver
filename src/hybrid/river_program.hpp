@@ -27,6 +27,9 @@
 
 namespace gs::hybrid {
 
+// RiverParams::keep: cum = sigma, cum = cum * gamma + sigma, or (devices with kSkipAverage) cum untouched.
+inline constexpr uint32_t kCumReset = 0, kCumAdd = 1, kCumSkip = 2;
+
 // RiverParams::mode.
 inline constexpr uint32_t kRiverTrain = 0, kRiverAverage = 1, kRiverBestResponse = 2;
 
@@ -38,7 +41,7 @@ struct RiverParams {
   uint32_t out_stride = 0;     // floats per output row
   uint32_t ws_floats = 0;      // floats per threadgroup workspace
   float alpha = 0, beta = 0, gamma = 0;
-  uint32_t keep = 0;           // gamma != 0: cum = cum * gamma + sigma, else cum = sigma
+  uint32_t keep = 0;  // kCumAdd (gamma != 0), kCumReset (gamma == 0) or kCumSkip (before average_start)
   float root_scale = 0;        // 1 / 44
   uint32_t mode = kRiverTrain;  // kRiverTrain / kRiverAverage / kRiverBestResponse (Metal's mirror: pad0; it
                                 // runs training only)

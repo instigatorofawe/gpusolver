@@ -40,6 +40,7 @@ class BasicHostDevice {
  public:
   static constexpr size_t kArenaAlignment = 64;
   static constexpr bool kEvaluationModes = true;
+  static constexpr bool kSkipAverage = true;
 
   explicit BasicHostDevice(CompletionLog& log);
   ~BasicHostDevice();  // drains the queue

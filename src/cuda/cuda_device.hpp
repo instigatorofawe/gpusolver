@@ -57,6 +57,7 @@ class CudaDevice {
   // Best responses and average-profile values on the resident shards (gpu_device.hpp, evaluation modes): no
   // shard sync for an evaluation (docs/design/eng_gpu_br.md).
   static constexpr bool kEvaluationModes = true;
+  static constexpr bool kSkipAverage = true;
 
   // Device 0. Throws std::runtime_error if there is no usable CUDA device.
   explicit CudaDevice(hybrid::CompletionLog& log);

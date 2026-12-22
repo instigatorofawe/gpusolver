@@ -67,6 +67,7 @@ inline CpuSolverOptions engine_options(const HybridSolverOptions& o) {
   c.batch_rows = o.batch_rows;
   c.river_segments = o.river_segments;
   c.sampling = o.sampling;
+  c.average_start = o.average_start;
   return c;
 }
 
@@ -174,6 +175,8 @@ struct HybridSolver<Device>::Impl final : gs::detail::RiverOffload {
       throw std::invalid_argument("HybridSolver: gpu_threads must be a multiple of 32 in [64, 1024]");
     if (n_tg < 1 || opts.gpu_parts < 0 || opts.gpu_parts > 64)
       throw std::invalid_argument("HybridSolver: gpu_threadgroups must be >= 1 and gpu_parts in [0, 64]");
+    if (eng.opts.average_start > 0 && !requires { requires bool(Device::kSkipAverage); })
+      throw std::invalid_argument("HybridSolver: average_start is not supported by this device");
     if (eng.pcs.on && !kActiveItems)
       throw std::invalid_argument("HybridSolver: this device cannot run chance sampling (no active list)");
     eng.enable_offload(this, f, max_parts());
@@ -833,7 +836,9 @@ void HybridSolver<Device>::Impl::submit(int p, gs::detail::Mode mode) {
   prm.alpha = eng.df.alpha;
   prm.beta = eng.df.beta;
   prm.gamma = eng.df.gamma;
-  prm.keep = eng.df.gamma != 0.f;
+  prm.keep = mode == Mode::kTrain && !eng.df.accumulate ? kCumSkip
+             : eng.df.gamma != 0.f                      ? kCumAdd
+                                                        : kCumReset;
   prm.root_scale = 1.0f / float(kNumCards - 4 - 4);
   prm.mode = mode == Mode::kTrain ? kRiverTrain : mode == Mode::kAverage ? kRiverAverage : kRiverBestResponse;
   // Public chance sampling: the draw's active list, parts and reach rows (only the drawn turns' rows).
@@ -1055,6 +1060,7 @@ double HybridSolver<Device>::num_combinations() const {
 
 template <class Device>
 void HybridSolver<Device>::average_strategy(NodeRef at, float* out) const {
+  impl_->eng.require_average();
   const auto lock = impl_->read_instance(kShardCumulative, at);  // that instance's cumulative strategy only
   const auto& e = impl_->eng;
   gs::detail::arena_average_strategy(e.layout, e.arena, num_hands(tree().node(at.node).player), at, out);
@@ -1106,6 +1112,7 @@ Arena& HybridSolver<Device>::state_arena() {
 }
 template <class Device>
 void HybridSolver<Device>::set_iterations(uint32_t t) {
+  impl_->eng.average_missing = false;  // the caller's state is taken as whole
   impl_->eng.iteration = t;  // iterate() derives the DCFR discounts (CPU and RiverParams) from it
   impl_->eng.pcs_rewind();   // PCS: the state counts as trained through iteration t - 1 (as CpuSolver's)
 }

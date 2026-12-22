@@ -82,6 +82,7 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
     uint32_t id = it;
     float alpha = prm.alpha, beta = prm.beta, gamma = prm.gamma;
     bool keep = prm.keep != 0u;
+    const bool skip_cum = prm.keep == 2u;  // before average_start: the cumulative rows are not touched
     if (kTrain && a.factors) {  // device-resident engine: this iteration's factors from device memory
       alpha = a.factors[0];
       beta = a.factors[1];
@@ -291,8 +292,10 @@ __global__ void __launch_bounds__(1024) river_train_kernel(GsRiverParams prm, Gs
           const float r = R[size_t(k) * op.st + i];
           const float s = z ? op.u : pos(r) / D;
           const float c = W[size_t(child_rows[2 * (op.child + k) + 1]) * ss + i];
-          const float cv = C[size_t(k) * op.st + i];
-          C[size_t(k) * op.st + i] = keep ? cv * gamma + s : s;
+          if (!skip_cum) {
+            const float cv = C[size_t(k) * op.st + i];
+            C[size_t(k) * op.st + i] = keep ? cv * gamma + s : s;
+          }
           R[size_t(k) * op.st + i] = (r * (sign_bit(r) ? beta : alpha) + c) - o;
         }
       }

@@ -77,6 +77,9 @@ struct HybridSolverOptions {
   // CPU after syncing the shards' cumulative strategies back. Changes values only in the last bits
   // (set_gpu_evaluation switches it between calls).
   bool gpu_evaluation = true;
+  // As CpuSolverOptions::average_start. Needs a device whose kernel can skip the average (CUDA; Metal:
+  // throws).
+  uint32_t average_start = 0;
   // Public chance sampling of training iterations (CpuSolverOptions::sampling; docs/design/mc15a.md,
   // mc15b.md): each iteration trains the drawn turn / river boards only, the device's share of them on the
   // device (its resident shards stay as at full width; only the drawn boards' items run). Requires
